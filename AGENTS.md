@@ -1,3 +1,9 @@
+# Project: oxc-factory
+
+We are building an autonomous software factory for open source projects.
+
+It is built on top of Cloudflare, using the `cf` CLI. `cf` is a local dev dependency, so run it with `vpx cf <command>`.
+
 <!--VITE PLUS START-->
 
 # Using Vite+, the Unified Toolchain for the Web

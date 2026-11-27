@@ -9,6 +9,7 @@
     "prepare": "vp config"
   },
   "devDependencies": {
+    "cf": "catalog:",
     "vite-plus": "catalog:"
   },
   "devEngines": {
