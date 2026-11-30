@@ -48,9 +48,11 @@ jobs:
           # GitHub reserves the GITHUB_ prefix for secret names.
           APP_ID: ${{ secrets.APP_ID }}
           APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+          # Authorizes `POST /run` (the Run workflow).
+          RUN_TOKEN: ${{ secrets.RUN_TOKEN }}
         run: |
           set -euo pipefail
-          for name in CLOUDFLARE_API_TOKEN AI_GATEWAY_ACCOUNT_ID AI_GATEWAY_API_TOKEN APP_ID APP_PRIVATE_KEY; do
+          for name in CLOUDFLARE_API_TOKEN AI_GATEWAY_ACCOUNT_ID AI_GATEWAY_API_TOKEN APP_ID APP_PRIVATE_KEY RUN_TOKEN; do
             if [ -z "${!name}" ]; then echo "::error::Missing secret for $name"; exit 1; fi
           done
           secrets="$RUNNER_TEMP/worker-secrets.json"
@@ -63,6 +65,7 @@ jobs:
             AI_GATEWAY_ACCOUNT_ID: env.AI_GATEWAY_ACCOUNT_ID,
             AI_GATEWAY_API_TOKEN: env.AI_GATEWAY_API_TOKEN,
             GITHUB_APP_ID: env.APP_ID,
-            GITHUB_APP_PRIVATE_KEY: env.GITHUB_APP_PRIVATE_KEY
+            GITHUB_APP_PRIVATE_KEY: env.GITHUB_APP_PRIVATE_KEY,
+            RUN_TOKEN: env.RUN_TOKEN
           }' > "$secrets"
           vpx cf deploy --prebuilt --secrets-file "$secrets" --message "$GITHUB_SHA"

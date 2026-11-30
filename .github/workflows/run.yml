@@ -1,0 +1,26 @@
+name: Run bump-deps
+
+# Starts a bump-deps run now instead of waiting for the Monday cron.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  run:
+    name: run bump-deps
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start run
+        env:
+          # The deployed Worker's URL, e.g. https://bump-deps.<subdomain>.workers.dev
+          BUMP_DEPS_URL: ${{ vars.BUMP_DEPS_URL }}
+          RUN_TOKEN: ${{ secrets.RUN_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BUMP_DEPS_URL" ] || [ -z "$RUN_TOKEN" ]; then
+            echo "::error::Set the BUMP_DEPS_URL variable and the RUN_TOKEN secret"; exit 1
+          fi
+          id=$(curl -fsS -X POST -H "Authorization: Bearer $RUN_TOKEN" "${BUMP_DEPS_URL%/}/run" | jq -r .id)
+          echo "Started $id"
+          echo "Started bump-deps run \`$id\`. Status: \`vpx cf workflows instances get bump-deps $id\`" >> "$GITHUB_STEP_SUMMARY"

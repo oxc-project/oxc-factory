@@ -258,9 +258,11 @@ export class BumpAgent extends Think<Env> {
     if (container?.running) await container.destroy();
   }
 
-  /** Starts (or joins) the run for the given day. Called from the cron handler. */
-  async startRun(date: string): Promise<string> {
-    const id = `bump-${date}`;
+  /**
+   * Starts (or joins) a run. The cron passes only the date, so a re-delivered cron joins that
+   * day's run; manual runs pass their own `id`.
+   */
+  async startRun(date: string, id = `bump-${date}`): Promise<string> {
     try {
       return await this.runWorkflow("BUMP_WORKFLOW", { date }, { id });
     } catch (error) {

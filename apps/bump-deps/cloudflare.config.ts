@@ -19,8 +19,10 @@ export default defineConfig({
     compatibilityDate: "2026-11-23",
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
-    // Mondays at 02:00 UTC.
+    // Mondays at 02:00 UTC. Manual runs: `POST /run` (see src/index.ts).
     triggers: [triggers.scheduled({ schedule: "0 2 * * 1" })],
+    // Persist Worker logs so runs can be inspected after the fact (dashboard or `cf logs`).
+    observability: { enabled: true },
     exports: {
       BumpAgent: exports.durableObject({ storage: "sqlite", container: sandbox }),
       BumpDepsWorkflow: exports.workflow({
@@ -46,6 +48,8 @@ export default defineConfig({
       GITHUB_APP_ID: bindings.secret(),
       /** PKCS#8 PEM; convert GitHub's key with `openssl pkcs8 -topk8 -nocrypt -in key.pem`. */
       GITHUB_APP_PRIVATE_KEY: bindings.secret(),
+      /** Bearer token for `POST /run`, which starts a run outside the cron. */
+      RUN_TOKEN: bindings.secret(),
     },
   },
   containers: [sandbox],
