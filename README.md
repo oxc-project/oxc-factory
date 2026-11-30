@@ -32,7 +32,7 @@ One-time setup:
 
 1. Pick a GitHub App installed on the target repository with **Contents** and **Pull requests** read/write (and Metadata read); no webhook is needed. Generate a private key for it.
 2. Create a Cloudflare API token with **Workers Editor** on the account that hosts the Worker. Containers need the Workers Paid plan.
-3. Add these secrets to the `production` environment in the repository settings (GitHub reserves the `GITHUB_` prefix):
+3. Add these repository secrets (GitHub reserves the `GITHUB_` prefix):
 
    | GitHub secret           | Value                                                                   |
    | ----------------------- | ----------------------------------------------------------------------- |

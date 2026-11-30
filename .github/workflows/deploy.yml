@@ -22,7 +22,6 @@ jobs:
   deploy:
     name: deploy bump-deps
     runs-on: ubuntu-latest
-    environment: production
     env:
       CF_SEND_TELEMETRY: "false"
     steps:
