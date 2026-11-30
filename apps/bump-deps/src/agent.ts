@@ -28,6 +28,17 @@ const SANDBOX_IMAGE = "cloudflare/debian-trixie";
 const SANDBOX_INSTANCE = "standard-2";
 /** Default per-command limit for agent commands, in seconds. */
 const COMMAND_TIMEOUT_S = 600;
+/** Where the standalone Vite+ CLI is installed in the sandbox. */
+const VP_HOME = "/opt/vite-plus";
+/**
+ * Environment for every sandbox command. PATH is set in full because exec does not run a
+ * shell profile. CI=1 keeps installers and package managers non-interactive.
+ */
+const SANDBOX_ENV: Record<string, string> = {
+  VP_HOME,
+  PATH: `${VP_HOME}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+  CI: "1",
+};
 
 export interface CommandResult {
   exitCode: number;
@@ -166,7 +177,7 @@ export class BumpAgent extends Think<Env> {
     // `timeout` stops the command and every process it started.
     const process = await container.exec(["timeout", "--kill-after=5", timeout, ...argv], {
       cwd: options.cwd ?? WORKSPACE,
-      env: options.env,
+      env: { ...SANDBOX_ENV, ...options.env },
       stdin: options.stdin === undefined ? undefined : new Blob([options.stdin]).stream(),
     });
     const output = await process.output();
@@ -195,17 +206,24 @@ export class BumpAgent extends Think<Env> {
     }
   }
 
-  /** Installs git and Vite+ into the managed image. Skips tools that are already there. */
+  /**
+   * Installs git and the standalone Vite+ CLI into the managed image. Skips tools that are
+   * already there. The npm `vite-plus` package is not enough: only the standalone CLI can
+   * provision the Node.js and pnpm versions the repository pins.
+   */
   async #bootstrap(): Promise<void> {
     const script = [
       "set -e",
-      "if ! command -v git >/dev/null; then",
+      "if ! command -v git >/dev/null || ! command -v curl >/dev/null; then",
       "  apt-get update -qq",
-      "  apt-get install -qq --yes --no-install-recommends ca-certificates git",
+      "  apt-get install -qq --yes --no-install-recommends ca-certificates curl git",
       "  rm -rf /var/lib/apt/lists/*",
       "fi",
-      // The global `vp` defers to the repository's own vite-plus version once installed.
-      "command -v vp >/dev/null || npm install --global --no-fund --no-audit vite-plus@latest",
+      // CI=1 runs the installer silently; VP_HOME (from SANDBOX_ENV) pins where it installs.
+      "command -v vp >/dev/null || curl -fsSL https://vite.plus | VP_NODE_MANAGER=yes VP_PM_MANAGER=yes bash",
+      // `bash -l` (the agent's run_command) resets PATH in /etc/profile; restore it there.
+      `printf 'export VP_HOME=%s\\nexport PATH="%s/bin:$PATH"\\n' "$VP_HOME" "$VP_HOME" > /etc/profile.d/vite-plus.sh`,
+      "vp --version",
     ].join("\n");
     this.#assertOk(
       "bootstrap",
