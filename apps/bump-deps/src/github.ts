@@ -1,0 +1,58 @@
+/**
+ * GitHub access for the bump-deps workflow: Octokit authenticated as the GitHub App's
+ * installation, with `octokit-plugin-create-pull-request` for commit-and-PR in one call.
+ */
+import { App, Octokit as OctokitCore } from "octokit";
+import { DELETE_FILE, createPullRequest } from "octokit-plugin-create-pull-request";
+
+export const Octokit = OctokitCore.plugin(createPullRequest).defaults({
+  userAgent: "oxc-factory-bump-deps",
+});
+export type Octokit = InstanceType<typeof Octokit>;
+
+export interface AppCredentials {
+  appId: string;
+  /** PKCS#8 PEM ("-----BEGIN PRIVATE KEY-----"); WebCrypto cannot read GitHub's PKCS#1 keys. */
+  privateKey: string;
+}
+
+// A type alias (not an interface) so it satisfies Octokit's index-signature parameter types.
+export type RepoRef = {
+  owner: string;
+  repo: string;
+};
+
+export function parseRepo(fullName: string): RepoRef {
+  const [owner, repo, ...rest] = fullName.split("/");
+  if (!owner || !repo || rest.length > 0) {
+    throw new Error(`Invalid repository "${fullName}", expected "owner/repo"`);
+  }
+  return { owner, repo };
+}
+
+/** Returns Octokit authenticated as the App's installation on `ref`. */
+export async function connect(creds: AppCredentials, ref: RepoRef): Promise<Octokit> {
+  const app = new App({ appId: creds.appId, privateKey: creds.privateKey, Octokit });
+  const { data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref);
+  // App builds installation clients from the `Octokit` class passed above, plugin included;
+  // its return type just doesn't carry the plugin.
+  return (await app.getInstallationOctokit(installation.id)) as Octokit;
+}
+
+export interface FileChange {
+  path: string;
+  /** Base64 file content, or null when the file was deleted. */
+  contentBase64: string | null;
+}
+
+/** Converts sandbox changes to the plugin's `files` map. */
+export function toPluginFiles(files: FileChange[]) {
+  return Object.fromEntries(
+    files.map(({ path, contentBase64 }) => [
+      path,
+      contentBase64 === null
+        ? DELETE_FILE
+        : { content: contentBase64, encoding: "base64" as const },
+    ]),
+  );
+}

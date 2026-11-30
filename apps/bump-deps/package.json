@@ -1,0 +1,28 @@
+{
+  "name": "bump-deps",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typegen": "cf workers types",
+    "typecheck": "cf workers types && vp check --no-fmt --no-lint"
+  },
+  "dependencies": {
+    "@cloudflare/think": "catalog:",
+    "agents": "catalog:",
+    "ai": "catalog:",
+    "just-bash": "catalog:",
+    "octokit": "catalog:",
+    "octokit-plugin-create-pull-request": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "catalog:",
+    "cf": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

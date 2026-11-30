@@ -4,6 +4,16 @@ We are building an autonomous software factory for open source projects.
 
 It is built on top of Cloudflare, using the `cf` CLI. `cf` is a local dev dependency, so run it with `vpx cf <command>`.
 
+## Agents
+
+- `apps/bump-deps`: the dependency-upgrade agent (Cloudflare Worker).
+  - `src/agent.ts`: `BumpAgent`, a Think agent (Agents SDK) with the sandbox Container and the model tools (`run_command`, `write_file`, `fetch_url`).
+  - `src/workflow.ts`: `BumpDepsWorkflow`, the durable run (prepare, outdated, agent turn, verify, commit, PR, auto-merge).
+  - `src/prompt.ts`: the agent's system prompt. `src/report.ts`: the structured report schema and PR body.
+  - `src/github.ts`: GitHub App client. Credentials stay in Workflow steps, never in the sandbox or agent tools.
+  - `cloudflare.config.ts`: bindings, cron, container. Worker types are generated into `.cloudflare/types` by `vp run -r typegen` (part of `vp run ready`).
+- The sandbox uses the Cloudflare-managed `cloudflare/debian-trixie` image; `prepare()` installs git and Vite+ into it. Do not add a Dockerfile: building one needs Docker, and `vp run ready` must keep working inside the agent's own sandbox, which has none.
+
 <!--VITE PLUS START-->
 
 # Using Vite+, the Unified Toolchain for the Web

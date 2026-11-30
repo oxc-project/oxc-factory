@@ -1,0 +1,272 @@
+import { Think } from "@cloudflare/think";
+import { createAI } from "agents/models/ai-sdk";
+import { tool } from "ai";
+import { z } from "zod";
+import { SYSTEM_PROMPT } from "./prompt.ts";
+import {
+  MAX_OUTPUT_CHARS,
+  WORKSPACE,
+  assertFetchAllowed,
+  parsePorcelainZ,
+  resolveWorkspacePath,
+  truncateHead,
+  truncateTail,
+} from "./tools.ts";
+import type { FileChange } from "./github.ts";
+
+/** GLM-5.3 on Workers AI, called through AI Gateway. */
+export const MODEL = "@cf/zai-org/glm-5.3";
+
+/** Keep the sandbox for 30 minutes after the last command. */
+const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
+/**
+ * Cloudflare-managed sandbox image (Node.js 24 on Debian Trixie slim), so there is no
+ * Dockerfile to build. git and Vite+ are installed by `prepare()`.
+ */
+const SANDBOX_IMAGE = "cloudflare/debian-trixie";
+/** Sized for `vp run ready`: 1 vCPU, 6 GiB memory. */
+const SANDBOX_INSTANCE = "standard-2";
+/** Default per-command limit for agent commands, in seconds. */
+const COMMAND_TIMEOUT_S = 600;
+
+export interface CommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface OutdatedResult {
+  count: number;
+  /** Raw `vp outdated --format json` output, passed to the agent. */
+  json: string;
+}
+
+/**
+ * The bump-deps agent: a Think agent whose Durable Object owns a Container
+ * sandbox. The sandbox holds a public clone of the target repository and never
+ * receives credentials; GitHub writes happen in the Workflow, outside this class.
+ */
+export class BumpAgent extends Think<Env> {
+  override maxSteps = 80;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const container = ctx.container;
+    if (container?.running) {
+      void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
+    }
+  }
+
+  override getModel() {
+    // The AI Gateway lives in a different Cloudflare account, so it is reached over HTTPS
+    // with that account's id and API token, through its `default` gateway.
+    return createAI({
+      accountId: this.env.AI_GATEWAY_ACCOUNT_ID,
+      apiToken: this.env.AI_GATEWAY_API_TOKEN,
+    })(MODEL);
+  }
+
+  override getSystemPrompt() {
+    return SYSTEM_PROMPT;
+  }
+
+  // Only expose the sandbox tools, not Think's built-in workspace tools.
+  // Think appends its structured-output tool for step.prompt() turns itself.
+  override beforeTurn() {
+    return { activeTools: ["run_command", "write_file", "fetch_url"] };
+  }
+
+  override getTools() {
+    return {
+      run_command: tool({
+        description:
+          "Run a bash command in /workspace inside the Linux sandbox. Returns the exit code and the tail of stdout and stderr.",
+        inputSchema: z.object({
+          command: z.string().describe("The command, run with bash -lc"),
+          timeoutSeconds: z
+            .number()
+            .int()
+            .min(1)
+            .max(1800)
+            .optional()
+            .describe(`Time limit, default ${COMMAND_TIMEOUT_S}`),
+        }),
+        execute: ({ command, timeoutSeconds }) => this.runCommand(command, timeoutSeconds),
+      }),
+      write_file: tool({
+        description: "Create or replace a file inside /workspace with the given content.",
+        inputSchema: z.object({
+          path: z.string().describe("Path relative to /workspace, or absolute under /workspace"),
+          content: z.string().describe("The complete new file content"),
+        }),
+        execute: async ({ path, content }) => {
+          const target = resolveWorkspacePath(path);
+          const result = await this.#exec(
+            ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", target],
+            {
+              stdin: content,
+            },
+          );
+          return result.exitCode === 0
+            ? `Wrote ${target}`
+            : `Failed to write ${target}: ${result.stderr}`;
+        },
+      }),
+      fetch_url: tool({
+        description:
+          "Fetch a release notes page, changelog or package metadata. Allowed hosts: github.com, raw.githubusercontent.com, api.github.com, registry.npmjs.org.",
+        inputSchema: z.object({ url: z.string().describe("An https URL on an allowed host") }),
+        execute: async ({ url }) => {
+          const parsed = assertFetchAllowed(url);
+          const response = await fetch(parsed, {
+            headers: {
+              "User-Agent": "oxc-factory-bump-deps",
+              Accept: "text/markdown, text/plain, application/json, text/html",
+            },
+          });
+          const text = await response.text();
+          return `HTTP ${response.status}\n${truncateHead(text)}`;
+        },
+      }),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Sandbox helpers. Public methods are called over RPC by BumpDepsWorkflow.
+
+  #ensureStarted(): Container {
+    const container = this.ctx.container;
+    if (!container) throw new Error("No container is configured for BumpAgent");
+    if (!container.running) {
+      // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
+      container.start({
+        image: SANDBOX_IMAGE,
+        instance: SANDBOX_INSTANCE,
+        enableInternet: true,
+      });
+    }
+    return container;
+  }
+
+  async #exec(
+    argv: string[],
+    options: { cwd?: string; stdin?: string; timeoutSeconds?: number } = {},
+  ): Promise<CommandResult> {
+    const container = this.#ensureStarted();
+    await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+    const timeout = String(options.timeoutSeconds ?? COMMAND_TIMEOUT_S);
+    // `timeout` stops the command and every process it started.
+    const process = await container.exec(["timeout", "--kill-after=5", timeout, ...argv], {
+      cwd: options.cwd ?? WORKSPACE,
+      stdin: options.stdin === undefined ? undefined : new Blob([options.stdin]).stream(),
+    });
+    const output = await process.output();
+    const decoder = new TextDecoder();
+    return {
+      exitCode: output.exitCode,
+      stdout: decoder.decode(output.stdout),
+      stderr: decoder.decode(output.stderr),
+    };
+  }
+
+  async runCommand(command: string, timeoutSeconds?: number): Promise<CommandResult> {
+    const result = await this.#exec(["bash", "-lc", command], { timeoutSeconds });
+    return {
+      exitCode: result.exitCode,
+      stdout: truncateTail(result.stdout, MAX_OUTPUT_CHARS),
+      stderr: truncateTail(result.stderr, MAX_OUTPUT_CHARS),
+    };
+  }
+
+  #assertOk(step: string, result: CommandResult): void {
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `${step} failed with exit code ${result.exitCode}\n${truncateTail(result.stdout + result.stderr, 4000)}`,
+      );
+    }
+  }
+
+  /** Installs git and Vite+ into the managed image. Skips tools that are already there. */
+  async #bootstrap(): Promise<void> {
+    const script = [
+      "set -e",
+      "if ! command -v git >/dev/null; then",
+      "  apt-get update -qq",
+      "  apt-get install -qq --yes --no-install-recommends ca-certificates git",
+      "  rm -rf /var/lib/apt/lists/*",
+      "fi",
+      // The global `vp` defers to the repository's own vite-plus version once installed.
+      "command -v vp >/dev/null || npm install --global --no-fund --no-audit vite-plus@latest",
+    ].join("\n");
+    this.#assertOk(
+      "bootstrap",
+      await this.#exec(["sh", "-c", script], { cwd: "/", timeoutSeconds: 600 }),
+    );
+  }
+
+  /** Fresh anonymous clone of the target repository and an install. */
+  async prepare(repo: string): Promise<{ headSha: string }> {
+    await this.#bootstrap();
+    this.#assertOk("clean workspace", await this.#exec(["rm", "-rf", WORKSPACE], { cwd: "/" }));
+    const clone = await this.#exec(
+      ["git", "clone", "--depth=1", "--", `https://github.com/${repo}.git`, WORKSPACE],
+      { cwd: "/" },
+    );
+    this.#assertOk("git clone", clone);
+    this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
+    const head = await this.#exec(["git", "rev-parse", "HEAD"]);
+    this.#assertOk("git rev-parse", head);
+    return { headSha: head.stdout.trim() };
+  }
+
+  async outdated(): Promise<OutdatedResult> {
+    const result = await this.#exec(["vp", "outdated", "-r", "-w", "--format", "json"]);
+    // pnpm exits 1 when it finds outdated packages.
+    if (result.exitCode !== 0 && result.exitCode !== 1) this.#assertOk("vp outdated", result);
+    const json = result.stdout.trim() || "{}";
+    const parsed = JSON.parse(json) as Record<string, unknown> | unknown[];
+    const count = Array.isArray(parsed) ? parsed.length : Object.keys(parsed).length;
+    return { count, json };
+  }
+
+  /** The factory's own check, independent of what the agent reported. */
+  async verify(): Promise<{ ok: boolean; log: string }> {
+    const result = await this.#exec(["vp", "run", "ready"], { timeoutSeconds: 1800 });
+    return { ok: result.exitCode === 0, log: truncateTail(result.stdout + result.stderr, 8000) };
+  }
+
+  /** Changed files relative to HEAD, with base64 contents for the GitHub API. */
+  async changedFiles(): Promise<FileChange[]> {
+    this.#assertOk("git add", await this.#exec(["git", "add", "--all"]));
+    const status = await this.#exec(["git", "status", "--porcelain=v1", "-z"]);
+    this.#assertOk("git status", status);
+    const files: FileChange[] = [];
+    for (const entry of parsePorcelainZ(status.stdout)) {
+      if (entry.deleted) {
+        files.push({ path: entry.path, contentBase64: null });
+        continue;
+      }
+      const content = await this.#exec(["base64", "-w0", "--", entry.path]);
+      this.#assertOk(`read ${entry.path}`, content);
+      files.push({ path: entry.path, contentBase64: content.stdout.trim() });
+    }
+    return files;
+  }
+
+  async destroySandbox(): Promise<void> {
+    const container = this.ctx.container;
+    if (container?.running) await container.destroy();
+  }
+
+  /** Starts (or joins) the run for the given day. Called from the cron handler. */
+  async startRun(date: string): Promise<string> {
+    const id = `bump-${date}`;
+    try {
+      return await this.runWorkflow("BUMP_WORKFLOW", { date }, { id });
+    } catch (error) {
+      // Re-delivered cron for the same day: the instance already exists.
+      if (error instanceof Error && /already exists/i.test(error.message)) return id;
+      throw error;
+    }
+  }
+}
