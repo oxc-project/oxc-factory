@@ -1,7 +1,14 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import type { BumpAgent } from "./agent.ts";
-import { connect, parseRepo, toPluginFiles, type Octokit, type RepoRef } from "./github.ts";
+import {
+  connect,
+  createReadToken,
+  parseRepo,
+  toPluginFiles,
+  type Octokit,
+  type RepoRef,
+} from "./github.ts";
 import { prTitle, renderPrBody, reportSchema } from "./report.ts";
 
 export const BRANCH = "factory/bump-deps";
@@ -43,7 +50,19 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
       const { headSha } = await step.do(
         "prepare",
         { retries: { limit: 2, delay: "1 minute", backoff: "constant" }, timeout: "20 minutes" },
-        () => this.agent.prepare(repo),
+        // The read-only clone token is created and revoked inside this step and never returned,
+        // so it is not stored in workflow state and is dead before the agent runs.
+        async () => {
+          const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey } = this.env;
+          const read = await createReadToken({ appId, privateKey }, this.#repo);
+          try {
+            return await this.agent.prepare(repo, read.token);
+          } finally {
+            await read.revoke().catch((error: unknown) => {
+              console.warn("Could not revoke the clone token; it expires within an hour", error);
+            });
+          }
+        },
       );
 
       const outdated = await step.do("outdated", { timeout: "10 minutes" }, () =>

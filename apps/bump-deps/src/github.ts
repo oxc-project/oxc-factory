@@ -39,6 +39,32 @@ export async function connect(creds: AppCredentials, ref: RepoRef): Promise<Octo
   return (await app.getInstallationOctokit(installation.id)) as Octokit;
 }
 
+export interface ReadToken {
+  token: string;
+  /** Revokes the token right away instead of waiting for its 1-hour expiry. */
+  revoke(): Promise<void>;
+}
+
+/**
+ * A short-lived token that can only read `ref`'s contents, for cloning a private repository
+ * into the sandbox. Revoke it as soon as the clone is done.
+ */
+export async function createReadToken(creds: AppCredentials, ref: RepoRef): Promise<ReadToken> {
+  const app = new App({ appId: creds.appId, privateKey: creds.privateKey });
+  const { data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref);
+  const { data } = await app.octokit.rest.apps.createInstallationAccessToken({
+    installation_id: installation.id,
+    repositories: [ref.repo],
+    permissions: { contents: "read" },
+  });
+  return {
+    token: data.token,
+    revoke: async () => {
+      await new OctokitCore({ auth: data.token }).rest.apps.revokeInstallationAccessToken();
+    },
+  };
+}
+
 export interface FileChange {
   path: string;
   /** Base64 file content, or null when the file was deleted. */

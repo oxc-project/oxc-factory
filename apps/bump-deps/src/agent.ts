@@ -153,7 +153,12 @@ export class BumpAgent extends Think<Env> {
 
   async #exec(
     argv: string[],
-    options: { cwd?: string; stdin?: string; timeoutSeconds?: number } = {},
+    options: {
+      cwd?: string;
+      env?: Record<string, string>;
+      stdin?: string;
+      timeoutSeconds?: number;
+    } = {},
   ): Promise<CommandResult> {
     const container = this.#ensureStarted();
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
@@ -161,6 +166,7 @@ export class BumpAgent extends Think<Env> {
     // `timeout` stops the command and every process it started.
     const process = await container.exec(["timeout", "--kill-after=5", timeout, ...argv], {
       cwd: options.cwd ?? WORKSPACE,
+      env: options.env,
       stdin: options.stdin === undefined ? undefined : new Blob([options.stdin]).stream(),
     });
     const output = await process.output();
@@ -207,13 +213,26 @@ export class BumpAgent extends Think<Env> {
     );
   }
 
-  /** Fresh anonymous clone of the target repository and an install. */
-  async prepare(repo: string): Promise<{ headSha: string }> {
+  /**
+   * Fresh shallow clone of the target repository and an install.
+   *
+   * `cloneToken` (a read-only token for private repositories) reaches only the `git clone`
+   * process, through git's environment config: it is not in argv, `.git/config` or any file,
+   * so later commands and the agent cannot see it. The workflow revokes it after this returns.
+   */
+  async prepare(repo: string, cloneToken?: string): Promise<{ headSha: string }> {
     await this.#bootstrap();
     this.#assertOk("clean workspace", await this.#exec(["rm", "-rf", WORKSPACE], { cwd: "/" }));
+    const auth: Record<string, string> = cloneToken
+      ? {
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+          GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${cloneToken}`)}`,
+        }
+      : {};
     const clone = await this.#exec(
       ["git", "clone", "--depth=1", "--", `https://github.com/${repo}.git`, WORKSPACE],
-      { cwd: "/" },
+      { cwd: "/", env: { GIT_TERMINAL_PROMPT: "0", ...auth } },
     );
     this.#assertOk("git clone", clone);
     this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
