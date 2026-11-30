@@ -142,6 +142,9 @@ export class BumpAgent extends Think<Env> {
       container.start({
         image: SANDBOX_IMAGE,
         instance: SANDBOX_INSTANCE,
+        // The image's default command exits immediately, which stops the container and kills
+        // every exec (exit 137). Keep it alive; commands run through `exec`.
+        entrypoint: ["sleep", "infinity"],
         enableInternet: true,
       });
     }
