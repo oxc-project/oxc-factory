@@ -1,0 +1,67 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/bump-deps/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-bump-deps
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy bump-deps
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      CF_SEND_TELEMETRY: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@0072dab61af1caed438a55cb90c8d6dc0dfa09ce # v1.22.0
+        with:
+          node-version: "24"
+          cache: true
+      # Generates Worker types, checks, and builds; the deploy below uploads this build.
+      - run: vp run ready
+      # Secrets reach only this step. They are uploaded with the new Worker version, so code
+      # and secrets always change together.
+      - name: Deploy
+        working-directory: apps/bump-deps
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AI_GATEWAY_ACCOUNT_ID: ${{ secrets.AI_GATEWAY_ACCOUNT_ID }}
+          AI_GATEWAY_API_TOKEN: ${{ secrets.AI_GATEWAY_API_TOKEN }}
+          # GitHub reserves the GITHUB_ prefix for secret names.
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AI_GATEWAY_ACCOUNT_ID AI_GATEWAY_API_TOKEN APP_ID APP_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then echo "::error::Missing secret for $name"; exit 1; fi
+          done
+          secrets="$RUNNER_TEMP/worker-secrets.json"
+          trap 'rm -f "$secrets"' EXIT
+          umask 077
+          # GitHub hands out PKCS#1 keys; WebCrypto in the Worker needs PKCS#8.
+          GITHUB_APP_PRIVATE_KEY="$(printf '%s\n' "$APP_PRIVATE_KEY" | openssl pkey)"
+          export GITHUB_APP_PRIVATE_KEY
+          jq -n '{
+            AI_GATEWAY_ACCOUNT_ID: env.AI_GATEWAY_ACCOUNT_ID,
+            AI_GATEWAY_API_TOKEN: env.AI_GATEWAY_API_TOKEN,
+            GITHUB_APP_ID: env.APP_ID,
+            GITHUB_APP_PRIVATE_KEY: env.GITHUB_APP_PRIVATE_KEY
+          }' > "$secrets"
+          vpx cf deploy --prebuilt --secrets-file "$secrets" --message "$GITHUB_SHA"
