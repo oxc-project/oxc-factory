@@ -1,0 +1,74 @@
+name: Triage relay
+
+# Forwards issue events to the factory's `POST /webhook`, signed with the webhook secret the way
+# a GitHub App delivery is. It needs no App webhook, and it can reach a Worker behind Cloudflare
+# Access: when CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
+#
+# It runs with secrets on events anyone can cause, so it never checks out code and never puts
+# event text into a command: the payload reaches curl as a file. The factory's route() decides
+# what starts a run; the `if` below only skips events route() always ignores.
+on:
+  issues:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  relay:
+    name: relay
+    if: >-
+      github.event.sender.type != 'Bot' && !github.event.issue.pull_request &&
+      (github.event_name == 'issues' ||
+      contains(github.event.comment.body, '/triage') ||
+      (github.event.comment.user.login == github.event.issue.user.login &&
+      contains(github.event.issue.labels.*.name, 'triage: needs info')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Forward to the factory
+        env:
+          # The deployed factory Worker's URL, e.g. https://factory.<subdomain>.workers.dev
+          FACTORY_URL: ${{ vars.FACTORY_URL }}
+          WEBHOOK_SECRET: ${{ secrets.CAPTAIN_WEBHOOK_SECRET }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          EVENT: ${{ github.event_name }}
+          # One delivery per relay run: re-running this job redelivers, and the factory dedupes it.
+          DELIVERY: actions-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$FACTORY_URL" ] || [ -z "$WEBHOOK_SECRET" ]; then
+            echo "::error::Set the FACTORY_URL variable and the CAPTAIN_WEBHOOK_SECRET secret"; exit 1
+          fi
+          # Secrets stay off command lines: node reads the key from the environment, and curl
+          # reads the headers from a private file.
+          signature=$(node -e '
+            const { createHmac } = require("node:crypto");
+            const { readFileSync } = require("node:fs");
+            const body = readFileSync(process.env.GITHUB_EVENT_PATH);
+            process.stdout.write(createHmac("sha256", process.env.WEBHOOK_SECRET).update(body).digest("hex"));
+          ')
+          umask 077
+          headers="$RUNNER_TEMP/factory-headers"
+          response="$RUNNER_TEMP/factory-response"
+          trap 'rm -f "$headers" "$response"' EXIT
+          {
+            echo "Content-Type: application/json"
+            echo "X-GitHub-Event: $EVENT"
+            echo "X-GitHub-Delivery: $DELIVERY"
+            echo "X-Hub-Signature-256: sha256=$signature"
+            if [ -n "$CF_ACCESS_CLIENT_ID" ]; then
+              echo "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID"
+              echo "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET"
+            fi
+          } > "$headers"
+          status=$(curl -sS -o "$response" -w '%{http_code}' -X POST -H @"$headers" \
+            --data-binary @"$GITHUB_EVENT_PATH" "${FACTORY_URL%/}/webhook")
+          # A redirect or 403 here is Cloudflare Access turning the request away.
+          if [[ "$status" != 2* ]]; then
+            echo "::error::The factory answered HTTP $status: $(head -c 300 "$response")"; exit 1
+          fi
+          echo "Delivered $EVENT as $DELIVERY: $(cat "$response")"
+          echo "Delivered \`$EVENT\` as \`$DELIVERY\`: \`$(cat "$response")\`" >> "$GITHUB_STEP_SUMMARY"

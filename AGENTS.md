@@ -43,6 +43,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/agents.ts`: the agent registry.
   - `src/server/`: Cloudflare API calls and server functions.
   - `src/run-view.ts`: the serializable view models.
+- `.github/workflows/triage-relay.yml`: forwards the repository's issue events to `POST /webhook`, signed like an App webhook delivery, with an Access service token when one is set.
 - `.agents/skills/bump-deps/SKILL.md` and `.agents/skills/triage/SKILL.md`: the skills the agents follow on this repository. Changing them changes what the agents do here.
 
 ## Rules
@@ -74,6 +75,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - The factory decides the state label (`finalState`). Classification labels are applied only if the repository already has them, and never `triage:` ones.
 - Who may rerun triage is checked in `load-issue` against live data (`hasWriteAccess`), not from the webhook payload: webhooks report private organization members as contributors.
 - `step.reportComplete` comes after the cleanup step, so the issue's next queued run never meets this run's sandbox.
+- The relay workflow runs with secrets on events anyone can cause. It never checks out code and never puts event text into a command: the payload reaches curl as a file, and secrets stay off command lines. Its `if` may only skip events `route()` always ignores; `route()` decides.
 
 ### Sandbox
 
