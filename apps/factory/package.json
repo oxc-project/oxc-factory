@@ -1,11 +1,12 @@
 {
-  "name": "bump-deps",
+  "name": "factory",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "cf dev",
     "build": "cf build",
     "deploy": "cf deploy",
+    "test": "vp test",
     "typegen": "cf workers types",
     "typecheck": "cf workers types && vp check --no-fmt --no-lint"
   },

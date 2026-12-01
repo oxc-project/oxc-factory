@@ -1,0 +1,354 @@
+import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
+import type { AgentWorkflowEvent } from "agents/workflows";
+import {
+  GITHUB_RETRY,
+  connectApp,
+  createReadToken,
+  parseRepo,
+  toPluginFiles,
+  upsertMarkedComment,
+  type AppCredentials,
+  type RepoRef,
+} from "../github.ts";
+import { describeError, log } from "../log.ts";
+import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
+import type { TriageAgent } from "./agent.ts";
+import type { IssueContext } from "./context.ts";
+import { loadIssue, setState } from "./issue.ts";
+import {
+  STATE_LABELS,
+  finalState,
+  selectClassificationLabels,
+  type TriageState,
+} from "./labels.ts";
+import { SKILL_PATH, fixPrompt, investigatePrompt } from "./prompt.ts";
+import {
+  commentMarker,
+  fixSchema,
+  investigationSchema,
+  noFixReason,
+  prTitle,
+  renderComment,
+  renderPrBody,
+  shouldFix,
+  type FixOutcome,
+  type FixReport,
+  type Investigation,
+} from "./report.ts";
+import type { Trigger } from "./webhook.ts";
+
+export type TriageResult =
+  | { status: "skipped"; reason: string }
+  | {
+      status: "triaged";
+      state: TriageState;
+      kind: Investigation["kind"];
+      reproduction: Investigation["reproduction"]["status"];
+      fix: FixOutcome["status"];
+      pr: string | null;
+      comment: string;
+    };
+
+type VerifyResult = { ok: true } | { ok: false; outcome: FixOutcome };
+
+/** The branch a fix for issue `n` is pushed to. */
+export function fixBranch(issue: number): string {
+  return `factory/triage-${issue}`;
+}
+
+function listPaths(paths: readonly string[]): string {
+  return paths.map((path) => `\`${path.replaceAll("`", "")}\``).join(", ");
+}
+
+/**
+ * One triage run on one issue: investigate in the sandbox, fix when the bug is confirmed,
+ * verify the fix independently, then report on the issue. The agent never writes to GitHub;
+ * every write happens in a step here, from what the agent returned.
+ */
+export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
+  get #repo(): RepoRef {
+    return parseRepo(this.env.TRIAGE_REPO);
+  }
+
+  get #creds(): AppCredentials {
+    return { appId: this.env.GITHUB_APP_ID, privateKey: this.env.GITHUB_APP_PRIVATE_KEY };
+  }
+
+  override async run(
+    event: AgentWorkflowEvent<Trigger>,
+    step: ThinkWorkflowStep,
+  ): Promise<TriageResult> {
+    const trigger = event.payload;
+    const runId = event.instanceId;
+    let result: TriageResult;
+    try {
+      result = await this.#triage(trigger, runId, step);
+    } catch (error) {
+      // Reached once, when a step has run out of retries and the run is failing.
+      log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+      try {
+        await step.do("mark-failed", GITHUB_RETRY, async () => {
+          const { github } = await connectApp(this.#creds, this.#repo);
+          await setState(github, this.#repo, trigger.issue, "failed");
+        });
+      } catch {
+        // Best effort; the run's own error is the one to report.
+      }
+      throw error;
+    } finally {
+      await step.do(
+        "cleanup",
+        { retries: { limit: 3, delay: "10 seconds", backoff: "constant" } },
+        () => this.agent.destroySandbox(),
+      );
+    }
+    // After cleanup, so the next queued run on this issue never meets this run's sandbox.
+    await step.reportComplete(result);
+    return result;
+  }
+
+  async #triage(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<TriageResult> {
+    const repo = this.env.TRIAGE_REPO;
+
+    const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
+      log("run-start", { runId, repo, trigger });
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const loaded = await loadIssue(github, this.#repo, trigger);
+      if ("skip" in loaded) {
+        log("run-end", { runId, status: "skipped", reason: loaded.skip });
+        return loaded;
+      }
+      await setState(github, this.#repo, trigger.issue, "inProgress");
+      log("issue-loaded", {
+        runId,
+        issue: loaded.issue.url,
+        comments: loaded.issue.comments.length,
+        labels: loaded.issue.labels,
+      });
+      return loaded;
+    });
+    if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
+    const { issue } = loaded;
+
+    // Earlier runs are on the issue as comments; this run starts a fresh conversation. A step,
+    // so a replay never clears a prompt this run already submitted.
+    await step.do("reset-conversation", () => this.agent.resetConversation());
+
+    const { headSha } = await step.do(
+      "prepare",
+      { retries: { limit: 2, delay: "1 minute", backoff: "constant" }, timeout: "20 minutes" },
+      // The read-only clone token is created and revoked inside this step and never returned,
+      // so it is not stored in workflow state and is dead before the agent runs.
+      async () => {
+        const read = await createReadToken(this.#creds, this.#repo);
+        log("github-app", { runId, app: read.appSlug });
+        try {
+          const prepared = await this.agent.prepare(repo, runId, read.token, { history: true });
+          log("prepared", { runId, headSha: prepared.headSha });
+          return prepared;
+        } finally {
+          await read.revoke().catch((error: unknown) => {
+            log("clone-token-revoke-failed", { runId, ...describeError(error) }, "warn");
+          });
+        }
+      },
+    );
+
+    const skill = await step.do("read-skill", { timeout: "2 minutes" }, async () => {
+      const content = await this.agent.readSkill(SKILL_PATH);
+      log("skill", { runId, path: SKILL_PATH, content });
+      return content;
+    });
+
+    const investigation = await step.prompt("investigate", {
+      prompt: investigatePrompt({ repo, headSha, skill, issue }),
+      output: investigationSchema,
+      timeout: "90 minutes",
+    });
+    await step.do("record-investigation", async () => {
+      log("investigation", { runId, ...investigation });
+    });
+
+    const fix: FixOutcome = shouldFix(investigation)
+      ? await this.#fix(issue, investigation, headSha, runId, step)
+      : { status: "not-attempted", reason: noFixReason(investigation) };
+
+    const state = finalState(investigation, fix.status === "pr-opened");
+    const duplicateOf =
+      investigation.duplicateOf !== issue.number &&
+      issue.openIssues.some((other) => other.number === investigation.duplicateOf)
+        ? investigation.duplicateOf
+        : null;
+
+    const comment = await step.do("comment", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const body = renderComment({ runId, headSha, state, investigation, fix, duplicateOf });
+      const url = await upsertMarkedComment(
+        github,
+        this.#repo,
+        issue.number,
+        botLogin,
+        commentMarker(runId),
+        body,
+      );
+      log("comment", { runId, url });
+      return url;
+    });
+
+    await step.do("labels", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      await setState(github, this.#repo, issue.number, state);
+      const added = selectClassificationLabels(
+        investigation.labels,
+        issue.repoLabels.map((label) => label.name),
+      );
+      if (added.length > 0) {
+        await github.rest.issues.addLabels({
+          ...this.#repo,
+          issue_number: issue.number,
+          labels: added,
+        });
+      }
+      log("labels", { runId, state: STATE_LABELS[state].name, added });
+      log("run-end", { runId, status: state, fix: fix.status });
+    });
+
+    return {
+      status: "triaged",
+      state,
+      kind: investigation.kind,
+      reproduction: investigation.reproduction.status,
+      fix: fix.status,
+      pr: fix.status === "pr-opened" ? fix.url : null,
+      comment,
+    };
+  }
+
+  /** Has the agent fix the bug, checks the fix independently, and opens the pull request. */
+  async #fix(
+    issue: IssueContext,
+    investigation: Investigation,
+    headSha: string,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<FixOutcome> {
+    // Investigation leaves scratch files behind; none of them belong in the fix.
+    await step.do("reset-workspace", { timeout: "20 minutes" }, () => this.agent.resetWorkspace());
+
+    const report = await step.prompt("fix", {
+      prompt: fixPrompt(headSha, investigation),
+      output: fixSchema,
+      timeout: "2 hours",
+    });
+
+    // Do not take the agent's word for it.
+    const verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
+      log("fix-report", { runId, ...report });
+      return this.#verify(report, runId);
+    });
+    if (!verified.ok) return verified.outcome;
+
+    return step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome> => {
+      // Read and commit in one step so file contents never land in persisted step output.
+      const files = await this.agent.changedFiles();
+      const paths = files.map((file) => file.path);
+      log("changed-files", {
+        runId,
+        files: files.map((f) => (f.contentBase64 === null ? `D ${f.path}` : f.path)),
+      });
+      // Hard rule, independent of the prompt and the skill; checked again here because
+      // verification itself can change files. See src/protected.ts.
+      const forbidden = paths.filter(isTriageForbiddenPath);
+      if (forbidden.length > 0) {
+        log("protected-change-rejected", { runId, paths: forbidden }, "error");
+        return {
+          status: "discarded",
+          reason: `it changed ${listPaths(forbidden)}, which a triage fix may not touch.`,
+        };
+      }
+      if (files.length === 0) return { status: "discarded", reason: "it changed no files." };
+
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const repo = this.#repo;
+      const branch = fixBranch(issue.number);
+      // `update: true` force-pushes the branch; never overwrite someone's commits on it.
+      const { data: open } = await github.rest.pulls.list({
+        ...repo,
+        state: "open",
+        head: `${repo.owner}:${branch}`,
+      });
+      for (const existing of open) {
+        const commits = await github.paginate(github.rest.pulls.listCommits, {
+          ...repo,
+          pull_number: existing.number,
+          per_page: 100,
+        });
+        if (commits.some((commit) => commit.author?.login !== botLogin)) {
+          log("fix-branch-has-other-commits", { runId, pr: existing.html_url });
+          return { status: "human-pr", url: existing.html_url };
+        }
+      }
+
+      const title = prTitle(report, issue.title, issue.number);
+      const response = await github.createPullRequest({
+        ...repo,
+        head: branch,
+        title,
+        body: renderPrBody({
+          runId,
+          issue: issue.number,
+          investigation,
+          fix: report,
+          paths,
+          sensitive: paths.filter(isSensitivePath),
+        }),
+        update: true,
+        changes: {
+          files: toPluginFiles(files),
+          commit: `${title}\n\nAutomated by the oxc-factory triage agent (${runId}) for #${issue.number}.`,
+        },
+      });
+      if (!response) return { status: "discarded", reason: "GitHub saw no changes in it." };
+      const { number, html_url } = response.data;
+      log("pull-request", { runId, number, url: html_url });
+      return { status: "pr-opened", number, url: html_url };
+    });
+  }
+
+  async #verify(report: FixReport, runId: string): Promise<VerifyResult> {
+    if (!report.fixed) {
+      return {
+        ok: false,
+        outcome: { status: "not-fixed", reason: report.reason.trim() || "no reason given." },
+      };
+    }
+    const paths = (await this.agent.changedPaths()).map((entry) => entry.path);
+    if (paths.length === 0) {
+      return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
+    }
+    const forbidden = paths.filter(isTriageForbiddenPath);
+    if (forbidden.length > 0) {
+      log("protected-change-rejected", { runId, paths: forbidden }, "error");
+      return {
+        ok: false,
+        outcome: {
+          status: "discarded",
+          reason: `it changed ${listPaths(forbidden)}, which a triage fix may not touch.`,
+        },
+      };
+    }
+    const result = await this.agent.verify();
+    log(
+      "verify",
+      { runId, ok: result.ok, log: result.ok ? undefined : result.log },
+      result.ok ? "info" : "warn",
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        outcome: { status: "discarded", reason: "`vp run ready` failed on it in the sandbox." },
+      };
+    }
+    return { ok: true };
+  }
+}

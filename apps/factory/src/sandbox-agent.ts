@@ -2,7 +2,6 @@ import { Think } from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
 import { tool } from "ai";
 import { z } from "zod";
-import { SKILL_PATH, SYSTEM_PROMPT } from "./prompt.ts";
 import {
   MAX_OUTPUT_CHARS,
   WORKSPACE,
@@ -14,6 +13,7 @@ import {
 } from "./tools.ts";
 import type { FileChange } from "./github.ts";
 import { LOG_OUTPUT_CHARS, log } from "./log.ts";
+import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 
 /** GLM-5.3 on Workers AI, called through AI Gateway. */
 export const MODEL = "@cf/zai-org/glm-5.3";
@@ -60,18 +60,6 @@ const BOOTSTRAP_SCRIPT = [
   "vp --version",
 ].join("\n");
 
-/**
- * Container snapshot taken right after the bootstrap (system packages and Vite+), so later
- * runs skip it. It holds no repository files: every run clones and installs afresh.
- */
-interface StoredSnapshot {
-  id: string;
-  /** Hash of what produced it; a snapshot from another image or bootstrap is not reused. */
-  key: string;
-  createdAt: number;
-  size: number;
-}
-const SNAPSHOT_STORAGE_KEY = "sandboxSnapshot";
 /** Retake the snapshot weekly, so the tools in it stay current. */
 const SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Bump to invalidate stored snapshots when what goes into them changes outside the hash. */
@@ -96,13 +84,24 @@ export interface CommandResult {
   stderr: string;
 }
 
+export interface PrepareOptions {
+  /**
+   * Clone the full history instead of only the head commit, so `git log` and `git blame` work.
+   * Git cannot fetch missing objects later: the clone token is revoked once `prepare()` returns.
+   */
+  history?: boolean;
+}
+
 /**
- * The bump-deps agent: a Think agent whose Durable Object owns a Container
- * sandbox. The sandbox holds a public clone of the target repository and never
- * receives credentials; GitHub writes happen in the Workflow, outside this class.
+ * A Think agent whose Durable Object owns a Container sandbox. The sandbox holds a clone of the
+ * target repository and never receives credentials; GitHub writes happen in the Workflows,
+ * outside this class. Subclasses supply the system prompt and the snapshot name.
  */
-export class BumpAgent extends Think<Env> {
+export abstract class SandboxAgent extends Think<Env> {
   override maxSteps = 80;
+
+  /** Names this class's snapshot in the registry, and the snapshots it takes. */
+  protected abstract readonly snapshotName: string;
 
   /** The workflow instance this sandbox is serving, for tagging logs. Persisted by `prepare`. */
   #runId: string | undefined;
@@ -122,10 +121,6 @@ export class BumpAgent extends Think<Env> {
       accountId: this.env.AI_GATEWAY_ACCOUNT_ID,
       apiToken: this.env.AI_GATEWAY_API_TOKEN,
     })(MODEL);
-  }
-
-  override getSystemPrompt() {
-    return SYSTEM_PROMPT;
   }
 
   // Only expose the sandbox tools, not Think's built-in workspace tools.
@@ -171,13 +166,13 @@ export class BumpAgent extends Think<Env> {
       }),
       fetch_url: tool({
         description:
-          "Fetch a release notes page, changelog or package metadata. Allowed hosts: github.com, raw.githubusercontent.com, api.github.com, registry.npmjs.org.",
+          "Fetch release notes, a changelog, an issue, or package metadata. Allowed hosts: github.com, raw.githubusercontent.com, api.github.com, registry.npmjs.org.",
         inputSchema: z.object({ url: z.string().describe("An https URL on an allowed host") }),
         execute: async ({ url }) => {
           const parsed = assertFetchAllowed(url);
           const response = await fetch(parsed, {
             headers: {
-              "User-Agent": "oxc-factory-bump-deps",
+              "User-Agent": "oxc-factory",
               Accept: "text/markdown, text/plain, application/json, text/html",
             },
           });
@@ -196,7 +191,7 @@ export class BumpAgent extends Think<Env> {
   }
 
   // -------------------------------------------------------------------------
-  // Sandbox helpers. Public methods are called over RPC by BumpDepsWorkflow.
+  // Sandbox helpers. Public methods are called over RPC by the Workflows.
 
   /**
    * Starts the sandbox for a new run: from the stored snapshot when it matches the current
@@ -205,9 +200,9 @@ export class BumpAgent extends Think<Env> {
    */
   async #startSandbox(options: { ignoreSnapshot?: boolean } = {}): Promise<StoredSnapshot | null> {
     const container = this.ctx.container;
-    if (!container) throw new Error("No container is configured for BumpAgent");
+    if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
     if (container.running) return null;
-    const stored = await this.ctx.storage.get<StoredSnapshot>(SNAPSHOT_STORAGE_KEY);
+    const stored = await snapshotRegistry(this.env).get(this.snapshotName);
     const snapshot =
       !options.ignoreSnapshot && stored?.key === (await snapshotKey()) ? stored : null;
     // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
@@ -234,7 +229,7 @@ export class BumpAgent extends Think<Env> {
    */
   #runningContainer(): Container {
     const container = this.ctx.container;
-    if (!container) throw new Error("No container is configured for BumpAgent");
+    if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
     if (!container.running) {
       throw new Error(
         "The sandbox stopped since prepare(); its workspace is gone. Rerun the workflow.",
@@ -246,14 +241,16 @@ export class BumpAgent extends Think<Env> {
   /** Snapshots the bootstrapped sandbox, for the next run to restore. */
   async #saveSnapshot(): Promise<void> {
     const started = Date.now();
-    const snapshot = await this.#runningContainer().snapshotContainer({ name: "bump-deps" });
+    const snapshot = await this.#runningContainer().snapshotContainer({
+      name: this.snapshotName,
+    });
     const stored: StoredSnapshot = {
       id: snapshot.id,
       key: await snapshotKey(),
       createdAt: Date.now(),
       size: snapshot.size,
     };
-    await this.ctx.storage.put(SNAPSHOT_STORAGE_KEY, stored);
+    await snapshotRegistry(this.env).put(this.snapshotName, stored);
     log("snapshot-saved", {
       runId: await this.#currentRunId(),
       snapshotId: stored.id,
@@ -348,13 +345,18 @@ export class BumpAgent extends Think<Env> {
   }
 
   /**
-   * Fresh shallow clone of the target repository and an install.
+   * Fresh clone of the target repository and an install.
    *
    * `cloneToken` (a read-only token for private repositories) reaches only the `git clone`
    * process, through git's environment config: it is not in argv, `.git/config` or any file,
    * so later commands and the agent cannot see it. The workflow revokes it after this returns.
    */
-  async prepare(repo: string, runId: string, cloneToken?: string): Promise<{ headSha: string }> {
+  async prepare(
+    repo: string,
+    runId: string,
+    cloneToken?: string,
+    options: PrepareOptions = {},
+  ): Promise<{ headSha: string }> {
     this.#runId = runId;
     await this.ctx.storage.put("runId", runId);
     let restored = await this.#startSandbox();
@@ -368,7 +370,7 @@ export class BumpAgent extends Think<Env> {
         { runId, snapshotId: restored.id, error: String(error) },
         "warn",
       );
-      await this.ctx.storage.delete(SNAPSHOT_STORAGE_KEY);
+      await snapshotRegistry(this.env).deleteIf(this.snapshotName, restored.id);
       await this.destroySandbox();
       restored = await this.#startSandbox({ ignoreSnapshot: true });
       await this.#bootstrap();
@@ -389,25 +391,49 @@ export class BumpAgent extends Think<Env> {
         }
       : {};
     const clone = await this.#exec(
-      ["git", "clone", "--depth=1", "--", `https://github.com/${repo}.git`, WORKSPACE],
-      { cwd: "/", env: { GIT_TERMINAL_PROMPT: "0", ...auth } },
+      [
+        "git",
+        "clone",
+        ...(options.history ? ["--single-branch"] : ["--depth=1"]),
+        "--",
+        `https://github.com/${repo}.git`,
+        WORKSPACE,
+      ],
+      { cwd: "/", env: { GIT_TERMINAL_PROMPT: "0", ...auth }, timeoutSeconds: 900 },
     );
     this.#assertOk("git clone", clone);
+    // Automatic repacking can stall a single `git blame` for many minutes.
+    this.#assertOk("git config", await this.#exec(["git", "config", "gc.auto", "0"]));
     this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
     const head = await this.#exec(["git", "rev-parse", "HEAD"]);
     this.#assertOk("git rev-parse", head);
     return { headSha: head.stdout.trim() };
   }
 
-  /** The repository's bump-deps skill. Throws if the repository does not have one. */
-  async readSkill(): Promise<string> {
-    const result = await this.#exec(["cat", "--", SKILL_PATH], { quietStdout: true });
+  /** A skill the repository commits, by path. Throws if the repository does not have it. */
+  async readSkill(path: string): Promise<string> {
+    const result = await this.#exec(["cat", "--", path], { quietStdout: true });
     if (result.exitCode !== 0) {
       throw new Error(
-        `${SKILL_PATH} not found in the repository. Commit a skill there that tells the agent what to upgrade.`,
+        `${path} not found in the repository. Commit a skill there that tells the agent what to do.`,
       );
     }
     return result.stdout;
+  }
+
+  /**
+   * Puts the workspace back to the cloned commit with fresh dependencies, discarding every
+   * change and untracked file, ignored ones included (`node_modules` is reinstalled instead).
+   */
+  async resetWorkspace(): Promise<void> {
+    this.#assertOk("git reset", await this.#exec(["git", "reset", "--hard", "HEAD"]));
+    this.#assertOk("git clean", await this.#exec(["git", "clean", "-ffdx", "-e", "node_modules"]));
+    this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
+  }
+
+  /** Forgets the model conversation, so a new run starts without an earlier run's turns. */
+  async resetConversation(): Promise<void> {
+    await this.clearMessages();
   }
 
   /** The factory's own check, independent of what the agent reported. */
@@ -416,13 +442,18 @@ export class BumpAgent extends Think<Env> {
     return { ok: result.exitCode === 0, log: truncateTail(result.stdout + result.stderr, 8000) };
   }
 
-  /** Changed files relative to HEAD, with base64 contents for the GitHub API. */
-  async changedFiles(): Promise<FileChange[]> {
+  /** Paths changed relative to HEAD, untracked files included. */
+  async changedPaths(): Promise<{ path: string; deleted: boolean }[]> {
     this.#assertOk("git add", await this.#exec(["git", "add", "--all"]));
     const status = await this.#exec(["git", "status", "--porcelain=v1", "-z"]);
     this.#assertOk("git status", status);
+    return parsePorcelainZ(status.stdout);
+  }
+
+  /** Changed files relative to HEAD, with base64 contents for the GitHub API. */
+  async changedFiles(): Promise<FileChange[]> {
     const files: FileChange[] = [];
-    for (const entry of parsePorcelainZ(status.stdout)) {
+    for (const entry of await this.changedPaths()) {
       if (entry.deleted) {
         files.push({ path: entry.path, contentBase64: null });
         continue;
@@ -443,19 +474,5 @@ export class BumpAgent extends Think<Env> {
   async destroySandbox(): Promise<void> {
     const container = this.ctx.container;
     if (container?.running) await container.destroy();
-  }
-
-  /**
-   * Starts (or joins) a run. The cron passes only the date, so a re-delivered cron joins that
-   * day's run; manual runs pass their own `id`.
-   */
-  async startRun(date: string, id = `bump-${date}`): Promise<string> {
-    try {
-      return await this.runWorkflow("BUMP_WORKFLOW", { date }, { id });
-    } catch (error) {
-      // Re-delivered cron for the same day: the instance already exists.
-      if (error instanceof Error && /already exists/i.test(error.message)) return id;
-      throw error;
-    }
   }
 }

@@ -1,19 +1,20 @@
 /**
- * Prints a bump-deps run's logs like a CI log.
+ * Prints a factory run's logs like a CI log.
  *
- *   vpx apps/bump-deps/scripts/logs.ts              # list recent runs
- *   vpx apps/bump-deps/scripts/logs.ts <run-id>     # one run's log
- *   vpx apps/bump-deps/scripts/logs.ts <run-id> -v  # full command output
+ *   vpx apps/factory/scripts/logs.ts              # list recent runs of every workflow
+ *   vpx apps/factory/scripts/logs.ts <run-id>     # one run's log
+ *   vpx apps/factory/scripts/logs.ts <run-id> -v  # full command output
  *
- * Uses the local `cf` login (`vpx cf auth login`). Set CLOUDFLARE_ACCOUNT_ID if the login
- * can reach more than one account.
+ * The workflow is taken from the run id (`bump-*` or `triage-*`); pass `--workflow <name>` for
+ * any other id. Uses the local `cf` login (`vpx cf auth login`). Set CLOUDFLARE_ACCOUNT_ID if
+ * the login can reach more than one account.
  */
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const WORKFLOW = "bump-deps";
+const WORKFLOWS = ["bump-deps", "triage"] as const;
 /** Margin around the run's start and end when querying logs. */
 const MARGIN_MS = 60_000;
 const QUERY_LIMIT = 2000;
@@ -53,15 +54,29 @@ interface LogEvent {
   $metadata: { level?: string; message?: string; type?: string; trigger?: string };
 }
 
+/** The workflow a run id belongs to: run ids start with the agent's name. */
+function workflowFor(runId: string): string {
+  const workflow = WORKFLOWS.find((name) =>
+    runId.startsWith(name === "bump-deps" ? "bump-" : `${name}-`),
+  );
+  if (!workflow) {
+    throw new Error(`Cannot tell the workflow of ${runId}; pass --workflow <name>.`);
+  }
+  return workflow;
+}
+
 function listRuns(): void {
-  const runs = cf(["workflows", "instances", "list", "--workflow-name", WORKFLOW]) as {
-    id: string;
-    status: string;
-    created_on?: string;
-    modified_on?: string;
-  }[];
-  for (const run of runs.slice(0, 20)) {
-    console.log(`${run.created_on ?? ""}  ${run.status.padEnd(10)}  ${run.id}`);
+  for (const workflow of WORKFLOWS) {
+    const runs = cf(["workflows", "instances", "list", "--workflow-name", workflow]) as {
+      id: string;
+      status: string;
+      created_on?: string;
+      modified_on?: string;
+    }[];
+    console.log(`${workflow}:`);
+    for (const run of runs.slice(0, 20)) {
+      console.log(`  ${run.created_on ?? ""}  ${run.status.padEnd(10)}  ${run.id}`);
+    }
   }
 }
 
@@ -102,14 +117,14 @@ function render(event: LogEvent, verbose: boolean): string | null {
   return lines.join("\n");
 }
 
-function showRun(runId: string, verbose: boolean): void {
+function showRun(runId: string, workflow: string, verbose: boolean): void {
   const instance = cf([
     "workflows",
     "instances",
     "get",
     runId,
     "--workflow-name",
-    WORKFLOW,
+    workflow,
   ]) as Instance;
   const start = Date.parse(instance.start ?? new Date().toISOString());
   const end = instance.end ? Date.parse(instance.end) : Date.now();
@@ -126,7 +141,7 @@ function showRun(runId: string, verbose: boolean): void {
 
   // Filtering by our fields server-side does not match, so query the window and filter here.
   const body = {
-    queryId: `bump-deps-logs-${runId}`,
+    queryId: `factory-logs-${runId}`,
     timeframe: { from: start - MARGIN_MS, to: end + MARGIN_MS },
     view: "events",
     limit: QUERY_LIMIT,
@@ -160,6 +175,10 @@ function showRun(runId: string, verbose: boolean): void {
 
 const args = process.argv.slice(2);
 const verbose = args.includes("-v") || args.includes("--verbose");
-const runId = args.find((arg) => !arg.startsWith("-"));
-if (runId) showRun(runId, verbose);
+const workflowFlag = args.indexOf("--workflow");
+const workflow = workflowFlag === -1 ? undefined : args[workflowFlag + 1];
+const runId = args.find(
+  (arg, i) => !arg.startsWith("-") && (workflowFlag === -1 || i !== workflowFlag + 1),
+);
+if (runId) showRun(runId, workflow ?? workflowFor(runId), verbose);
 else listRuns();

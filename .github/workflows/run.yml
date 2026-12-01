@@ -1,26 +1,42 @@
-name: Run bump-deps
+name: Run an agent
 
-# Starts a bump-deps run now instead of waiting for the Monday cron.
+# Starts a factory run now: bump-deps instead of waiting for the Monday cron, or triage on one
+# issue, as a maintainer's `/triage` comment would.
 on:
   workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number to triage. Leave empty to run bump-deps.
+        required: false
+        type: string
 
 permissions: {}
 
 jobs:
   run:
-    name: run bump-deps
+    name: run
     runs-on: ubuntu-latest
     steps:
       - name: Start run
         env:
-          # The deployed Worker's URL, e.g. https://bump-deps.<subdomain>.workers.dev
-          BUMP_DEPS_URL: ${{ vars.BUMP_DEPS_URL }}
+          # The deployed factory Worker's URL, e.g. https://factory.<subdomain>.workers.dev
+          FACTORY_URL: ${{ vars.FACTORY_URL }}
           RUN_TOKEN: ${{ secrets.RUN_TOKEN }}
+          ISSUE: ${{ inputs.issue }}
         run: |
           set -euo pipefail
-          if [ -z "$BUMP_DEPS_URL" ] || [ -z "$RUN_TOKEN" ]; then
-            echo "::error::Set the BUMP_DEPS_URL variable and the RUN_TOKEN secret"; exit 1
+          if [ -z "$FACTORY_URL" ] || [ -z "$RUN_TOKEN" ]; then
+            echo "::error::Set the FACTORY_URL variable and the RUN_TOKEN secret"; exit 1
           fi
-          id=$(curl -fsS -X POST -H "Authorization: Bearer $RUN_TOKEN" "${BUMP_DEPS_URL%/}/run" | jq -r .id)
-          echo "Started $id"
-          echo "Started bump-deps run \`$id\`. Status: \`vpx cf workflows instances get bump-deps $id\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ISSUE" ]; then
+            if ! [[ "$ISSUE" =~ ^[1-9][0-9]*$ ]]; then echo "::error::issue must be a number"; exit 1; fi
+            workflow=triage
+            response=$(curl -fsS -X POST -H "Authorization: Bearer $RUN_TOKEN" \
+              -H "Content-Type: application/json" --data "{\"issue\":$ISSUE}" "${FACTORY_URL%/}/triage")
+          else
+            workflow=bump-deps
+            response=$(curl -fsS -X POST -H "Authorization: Bearer $RUN_TOKEN" "${FACTORY_URL%/}/run")
+          fi
+          id=$(jq -r .id <<<"$response")
+          echo "Started $workflow run $id: $response"
+          echo "Started $workflow run \`$id\`. Status: \`vpx cf workflows instances get $id --workflow-name $workflow\`" >> "$GITHUB_STEP_SUMMARY"
