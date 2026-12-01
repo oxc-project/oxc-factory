@@ -1,0 +1,29 @@
+/**
+ * The factory's agents. Each page under /agents/$agent is generic over this list, so adding
+ * an agent here is enough to get its runs and logs on the website.
+ */
+export interface Agent {
+  /** URL segment, e.g. /agents/bump-deps. */
+  id: string;
+  name: string;
+  description: string;
+  /** Name of the Cloudflare Workflow that runs it. */
+  workflow: string;
+  /** Human-readable schedule, if it runs on a cron. */
+  schedule?: string;
+}
+
+export const AGENTS: readonly Agent[] = [
+  {
+    id: "bump-deps",
+    name: "bump-deps",
+    description:
+      "Upgrades outdated dependencies, fixes breaking changes until `vp run ready` passes, and opens an auto-merging pull request.",
+    workflow: "bump-deps",
+    schedule: "Mondays 02:00 UTC",
+  },
+];
+
+export function findAgent(id: string): Agent | undefined {
+  return AGENTS.find((agent) => agent.id === id);
+}

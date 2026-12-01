@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - apps/bump-deps/**
+      - apps/website/**
+      - vite.config.ts
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -15,12 +17,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-bump-deps
+  group: deploy
   cancel-in-progress: false
 
 jobs:
   deploy:
-    name: deploy bump-deps
+    name: deploy
     runs-on: ubuntu-latest
     env:
       CF_SEND_TELEMETRY: "false"
@@ -36,7 +38,7 @@ jobs:
       - run: vp run ready
       # Secrets reach only this step. They are uploaded with the new Worker version, so code
       # and secrets always change together.
-      - name: Deploy
+      - name: Deploy bump-deps
         working-directory: apps/bump-deps
         env:
           # Deploys to the account this token belongs to. CLOUDFLARE_ACCOUNT_ID is deliberately
@@ -68,4 +70,20 @@ jobs:
             GITHUB_APP_PRIVATE_KEY: env.GITHUB_APP_PRIVATE_KEY,
             RUN_TOKEN: env.RUN_TOKEN
           }' > "$secrets"
+          vpx cf deploy --prebuilt --secrets-file "$secrets" --message "$GITHUB_SHA"
+      - name: Deploy website
+        working-directory: apps/website
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # Read-only token the website uses to show runs and logs (Workflows, Workers Logs).
+          CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_READ_TOKEN; do
+            if [ -z "${!name}" ]; then echo "::error::Missing secret for $name"; exit 1; fi
+          done
+          secrets="$RUNNER_TEMP/website-secrets.json"
+          trap 'rm -f "$secrets"' EXIT
+          umask 077
+          jq -n '{CLOUDFLARE_READ_TOKEN: env.CLOUDFLARE_READ_TOKEN}' > "$secrets"
           vpx cf deploy --prebuilt --secrets-file "$secrets" --message "$GITHUB_SHA"

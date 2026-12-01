@@ -8,13 +8,20 @@ catalogMode: prefer
 catalog:
   "@cloudflare/think": ^0.24.0
   "@cloudflare/vite-plugin": 2.0.0-rc.5
+  "@tanstack/react-router": ^1.170.46
+  "@tanstack/react-start": ^1.170.0
   "@types/node": ^26.6.5
+  "@types/react": ^19.3.3
+  "@types/react-dom": ^19.3.0
+  "@vitejs/plugin-react": ^6.3.0
   agents: ^0.34.1
   ai: ^7.0.183
   cf: 1.0.0-rc.6
   just-bash: ^3.6.1
   octokit: ^5.0.5
   octokit-plugin-create-pull-request: ^6.0.1
+  react: ^19.3.1
+  react-dom: ^19.3.1
   typescript: ^7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
