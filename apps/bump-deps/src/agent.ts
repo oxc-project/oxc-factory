@@ -13,6 +13,7 @@ import {
   truncateTail,
 } from "./tools.ts";
 import type { FileChange } from "./github.ts";
+import { LOG_OUTPUT_CHARS, log } from "./log.ts";
 
 /** GLM-5.3 on Workers AI, called through AI Gateway. */
 export const MODEL = "@cf/zai-org/glm-5.3";
@@ -60,6 +61,9 @@ export interface OutdatedResult {
 export class BumpAgent extends Think<Env> {
   override maxSteps = 80;
 
+  /** The workflow instance this sandbox is serving, for tagging logs. Persisted by `prepare`. */
+  #runId: string | undefined;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const container = ctx.container;
@@ -102,7 +106,8 @@ export class BumpAgent extends Think<Env> {
             .optional()
             .describe(`Time limit, default ${COMMAND_TIMEOUT_S}`),
         }),
-        execute: ({ command, timeoutSeconds }) => this.runCommand(command, timeoutSeconds),
+        execute: ({ command, timeoutSeconds }) =>
+          this.runCommand(command, timeoutSeconds, "run_command"),
       }),
       write_file: tool({
         description: "Create or replace a file inside /workspace with the given content.",
@@ -114,9 +119,7 @@ export class BumpAgent extends Think<Env> {
           const target = resolveWorkspacePath(path);
           const result = await this.#exec(
             ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", target],
-            {
-              stdin: content,
-            },
+            { stdin: content, source: "write_file" },
           );
           return result.exitCode === 0
             ? `Wrote ${target}`
@@ -136,6 +139,13 @@ export class BumpAgent extends Think<Env> {
             },
           });
           const text = await response.text();
+          log("fetch", {
+            runId: await this.#currentRunId(),
+            source: "fetch_url",
+            url: parsed.href,
+            status: response.status,
+            chars: text.length,
+          });
           return `HTTP ${response.status}\n${truncateHead(text)}`;
         },
       }),
@@ -162,15 +172,27 @@ export class BumpAgent extends Think<Env> {
     return container;
   }
 
+  /** The current run's ID, from memory or (after the Durable Object restarted) storage. */
+  async #currentRunId(): Promise<string | undefined> {
+    this.#runId ??= await this.ctx.storage.get<string>("runId");
+    return this.#runId;
+  }
+
   async #exec(
     argv: string[],
     options: {
       cwd?: string;
+      /** Extra environment for this command only. Never logged. */
       env?: Record<string, string>;
       stdin?: string;
       timeoutSeconds?: number;
+      /** Who ran the command, for the log: a factory step or one of the agent's tools. */
+      source?: string;
+      /** Leave stdout out of the log, for commands whose output is file contents. */
+      quietStdout?: boolean;
     } = {},
   ): Promise<CommandResult> {
+    const started = Date.now();
     const container = this.#ensureStarted();
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
     const timeout = String(options.timeoutSeconds ?? COMMAND_TIMEOUT_S);
@@ -182,15 +204,37 @@ export class BumpAgent extends Think<Env> {
     });
     const output = await process.output();
     const decoder = new TextDecoder();
-    return {
+    const result = {
       exitCode: output.exitCode,
       stdout: decoder.decode(output.stdout),
       stderr: decoder.decode(output.stderr),
     };
+    log(
+      "exec",
+      {
+        runId: await this.#currentRunId(),
+        source: options.source ?? "factory",
+        argv,
+        cwd: options.cwd ?? WORKSPACE,
+        exitCode: result.exitCode,
+        durationMs: Date.now() - started,
+        stdinChars: options.stdin?.length,
+        stdout: options.quietStdout
+          ? `[${result.stdout.length} characters omitted]`
+          : truncateTail(result.stdout, LOG_OUTPUT_CHARS),
+        stderr: truncateTail(result.stderr, LOG_OUTPUT_CHARS),
+      },
+      result.exitCode === 0 ? "info" : "warn",
+    );
+    return result;
   }
 
-  async runCommand(command: string, timeoutSeconds?: number): Promise<CommandResult> {
-    const result = await this.#exec(["bash", "-lc", command], { timeoutSeconds });
+  async runCommand(
+    command: string,
+    timeoutSeconds?: number,
+    source = "factory",
+  ): Promise<CommandResult> {
+    const result = await this.#exec(["bash", "-lc", command], { timeoutSeconds, source });
     return {
       exitCode: result.exitCode,
       stdout: truncateTail(result.stdout, MAX_OUTPUT_CHARS),
@@ -238,7 +282,9 @@ export class BumpAgent extends Think<Env> {
    * process, through git's environment config: it is not in argv, `.git/config` or any file,
    * so later commands and the agent cannot see it. The workflow revokes it after this returns.
    */
-  async prepare(repo: string, cloneToken?: string): Promise<{ headSha: string }> {
+  async prepare(repo: string, runId: string, cloneToken?: string): Promise<{ headSha: string }> {
+    this.#runId = runId;
+    await this.ctx.storage.put("runId", runId);
     await this.#bootstrap();
     this.#assertOk("clean workspace", await this.#exec(["rm", "-rf", WORKSPACE], { cwd: "/" }));
     const auth: Record<string, string> = cloneToken
@@ -286,7 +332,7 @@ export class BumpAgent extends Think<Env> {
         files.push({ path: entry.path, contentBase64: null });
         continue;
       }
-      const content = await this.#exec(["base64", "-w0", "--", entry.path]);
+      const content = await this.#exec(["base64", "-w0", "--", entry.path], { quietStdout: true });
       this.#assertOk(`read ${entry.path}`, content);
       files.push({ path: entry.path, contentBase64: content.stdout.trim() });
     }

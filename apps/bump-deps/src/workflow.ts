@@ -9,6 +9,7 @@ import {
   type Octokit,
   type RepoRef,
 } from "./github.ts";
+import { describeError, log } from "./log.ts";
 import { prTitle, renderPrBody, reportSchema } from "./report.ts";
 
 export const BRANCH = "factory/bump-deps";
@@ -53,21 +54,26 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         // The read-only clone token is created and revoked inside this step and never returned,
         // so it is not stored in workflow state and is dead before the agent runs.
         async () => {
+          log("run-start", { runId, repo, params: event.payload });
           const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey } = this.env;
           const read = await createReadToken({ appId, privateKey }, this.#repo);
           try {
-            return await this.agent.prepare(repo, read.token);
+            const prepared = await this.agent.prepare(repo, runId, read.token);
+            log("prepared", { runId, headSha: prepared.headSha });
+            return prepared;
           } finally {
             await read.revoke().catch((error: unknown) => {
-              console.warn("Could not revoke the clone token; it expires within an hour", error);
+              log("clone-token-revoke-failed", { runId, ...describeError(error) }, "warn");
             });
           }
         },
       );
 
-      const outdated = await step.do("outdated", { timeout: "10 minutes" }, () =>
-        this.agent.outdated(),
-      );
+      const outdated = await step.do("outdated", { timeout: "10 minutes" }, async () => {
+        const result = await this.agent.outdated();
+        log("outdated", { runId, count: result.count, outdated: result.json });
+        return result;
+      });
       if (outdated.count === 0) {
         await step.do("close-stale-pr", GITHUB_RETRY, async () => {
           const github = await this.#github();
@@ -84,7 +90,9 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
               body: "All dependencies are up to date; closing.",
             });
             await github.rest.pulls.update({ ...repo, pull_number: pr.number, state: "closed" });
+            log("stale-pr-closed", { runId, pr: pr.html_url });
           }
+          log("run-end", { runId, status: "up-to-date" });
         });
         return { status: "up-to-date" };
       }
@@ -106,16 +114,32 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
       });
 
       // Do not take the agent's word for it.
-      const verify = await step.do("verify", { timeout: "40 minutes" }, () => this.agent.verify());
-      if (!verify.ok) {
-        console.error(`[${runId}] vp run ready failed after the agent turn:\n${verify.log}`);
-        return { status: "verify-failed", log: verify.log };
-      }
+      const verify = await step.do("verify", { timeout: "40 minutes" }, async () => {
+        log("agent-report", {
+          runId,
+          upgraded: report.upgraded,
+          skipped: report.skipped,
+          codeChanges: report.codeChanges,
+        });
+        const result = await this.agent.verify();
+        log("verify", { runId, ok: result.ok }, result.ok ? "info" : "error");
+        if (!result.ok)
+          log("run-end", { runId, status: "verify-failed", log: result.log }, "error");
+        return result;
+      });
+      if (!verify.ok) return { status: "verify-failed", log: verify.log };
 
       const pr = await step.do("pull-request", GITHUB_RETRY, async () => {
         // Read and commit in one step so file contents never land in persisted step output.
         const files = await this.agent.changedFiles();
-        if (files.length === 0) return null;
+        log("changed-files", {
+          runId,
+          files: files.map((f) => (f.contentBase64 === null ? `D ${f.path}` : f.path)),
+        });
+        if (files.length === 0) {
+          log("run-end", { runId, status: "no-changes" });
+          return null;
+        }
         const github = await this.#github();
         // Commits on the default branch head, force-updates BRANCH, and opens or updates the PR.
         const response = await github.createPullRequest({
@@ -129,8 +153,12 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
             commit: `${prTitle(report)}\n\nAutomated by the oxc-factory bump-deps agent (${runId}).`,
           },
         });
-        if (!response) return null;
+        if (!response) {
+          log("run-end", { runId, status: "no-changes" });
+          return null;
+        }
         const { number, node_id, html_url } = response.data;
+        log("pull-request", { runId, number, url: html_url });
         return { number, node_id, html_url };
       });
       if (!pr) return { status: "no-changes" };
@@ -146,9 +174,14 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           }`,
           { id: pr.node_id },
         );
+        log("run-end", { runId, status: "pr-opened", url: pr.html_url });
       });
 
       return { status: "pr-opened", url: pr.html_url };
+    } catch (error) {
+      // Reached once, when a step has run out of retries and the run is failing.
+      log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+      throw error;
     } finally {
       await step.do(
         "cleanup",
