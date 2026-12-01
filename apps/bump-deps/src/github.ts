@@ -41,6 +41,8 @@ export async function connect(creds: AppCredentials, ref: RepoRef): Promise<Octo
 
 export interface ReadToken {
   token: string;
+  /** Slug of the App the credentials belong to, logged so a wrong key shows up at once. */
+  appSlug: string;
   /** Revokes the token right away instead of waiting for its 1-hour expiry. */
   revoke(): Promise<void>;
 }
@@ -59,6 +61,7 @@ export async function createReadToken(creds: AppCredentials, ref: RepoRef): Prom
   });
   return {
     token: data.token,
+    appSlug: installation.app_slug,
     revoke: async () => {
       await new OctokitCore({ auth: data.token }).rest.apps.revokeInstallationAccessToken();
     },

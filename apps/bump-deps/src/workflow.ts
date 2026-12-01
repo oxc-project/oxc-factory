@@ -57,6 +57,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           log("run-start", { runId, repo, params: event.payload });
           const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey } = this.env;
           const read = await createReadToken({ appId, privateKey }, this.#repo);
+          log("github-app", { runId, app: read.appSlug });
           try {
             const prepared = await this.agent.prepare(repo, runId, read.token);
             log("prepared", { runId, headSha: prepared.headSha });

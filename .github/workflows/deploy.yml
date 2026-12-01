@@ -47,9 +47,10 @@ jobs:
           # The AI Gateway's own account and key, uploaded as Worker secrets.
           AI_GATEWAY_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           AI_GATEWAY_API_TOKEN: ${{ secrets.CLOUDFLARE_API_KEY }}
+          # The oxc-captain GitHub App (org secrets), which clones, commits, and opens the PRs.
           # GitHub reserves the GITHUB_ prefix for secret names.
-          APP_ID: ${{ secrets.APP_ID }}
-          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+          APP_ID: ${{ secrets.CAPTAIN_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.CAPTAIN_KEY }}
           # Authorizes `POST /run` (the Run workflow).
           RUN_TOKEN: ${{ secrets.RUN_TOKEN }}
         run: |
