@@ -41,6 +41,51 @@ const SANDBOX_ENV: Record<string, string> = {
   CI: "1",
 };
 
+/**
+ * Installs git and the standalone Vite+ CLI into the managed image, skipping tools that are
+ * already there (as in a restored snapshot). The npm `vite-plus` package is not enough: only
+ * the standalone CLI can provision the Node.js and pnpm versions the repository pins.
+ */
+const BOOTSTRAP_SCRIPT = [
+  "set -e",
+  "if ! command -v git >/dev/null || ! command -v curl >/dev/null; then",
+  "  apt-get update -qq",
+  "  apt-get install -qq --yes --no-install-recommends ca-certificates curl git",
+  "  rm -rf /var/lib/apt/lists/*",
+  "fi",
+  // CI=1 runs the installer silently; VP_HOME (from SANDBOX_ENV) pins where it installs.
+  "command -v vp >/dev/null || curl -fsSL https://vite.plus | VP_NODE_MANAGER=yes VP_PM_MANAGER=yes bash",
+  // `bash -l` (the agent's run_command) resets PATH in /etc/profile; restore it there.
+  `printf 'export VP_HOME=%s\\nexport PATH="%s/bin:$PATH"\\n' "$VP_HOME" "$VP_HOME" > /etc/profile.d/vite-plus.sh`,
+  "vp --version",
+].join("\n");
+
+/**
+ * Container snapshot taken after every installation in `prepare()` (system packages, Vite+,
+ * the Node.js and pnpm it provisions, and the pnpm store), so later runs skip them.
+ */
+interface StoredSnapshot {
+  id: string;
+  /** Hash of what produced it; a snapshot from another image or bootstrap is not reused. */
+  key: string;
+  createdAt: number;
+  size: number;
+}
+const SNAPSHOT_STORAGE_KEY = "sandboxSnapshot";
+/** Retake the snapshot weekly, so its cached dependencies stay close to the lockfile. */
+const SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function snapshotKey(): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify([SANDBOX_IMAGE, VP_HOME, BOOTSTRAP_SCRIPT])),
+  );
+  return [...new Uint8Array(digest)]
+    .slice(0, 8)
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 export interface CommandResult {
   exitCode: number;
   stdout: string;
@@ -155,21 +200,68 @@ export class BumpAgent extends Think<Env> {
   // -------------------------------------------------------------------------
   // Sandbox helpers. Public methods are called over RPC by BumpDepsWorkflow.
 
-  #ensureStarted(): Container {
+  /**
+   * Starts the sandbox for a new run: from the stored snapshot when it matches the current
+   * image and bootstrap, otherwise from the image. Returns the snapshot it restored, if any.
+   * Only `prepare()` starts the sandbox; see `#runningContainer()`.
+   */
+  async #startSandbox(options: { ignoreSnapshot?: boolean } = {}): Promise<StoredSnapshot | null> {
+    const container = this.ctx.container;
+    if (!container) throw new Error("No container is configured for BumpAgent");
+    if (container.running) return null;
+    const stored = await this.ctx.storage.get<StoredSnapshot>(SNAPSHOT_STORAGE_KEY);
+    const snapshot =
+      !options.ignoreSnapshot && stored?.key === (await snapshotKey()) ? stored : null;
+    // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
+    container.start({
+      ...(snapshot ? { containerSnapshot: { id: snapshot.id } } : { image: SANDBOX_IMAGE }),
+      instance: SANDBOX_INSTANCE,
+      // The image's default command exits immediately, which stops the container and kills
+      // every exec (exit 137). Keep it alive; commands run through `exec`.
+      entrypoint: ["sleep", "infinity"],
+      enableInternet: true,
+    });
+    log("sandbox-start", {
+      runId: await this.#currentRunId(),
+      source: snapshot ? "snapshot" : "image",
+      snapshotId: snapshot?.id,
+      snapshotAgeMs: snapshot ? Date.now() - snapshot.createdAt : undefined,
+    });
+    return snapshot;
+  }
+
+  /**
+   * The running sandbox. Throws if it stopped since `prepare()`: starting a new one here
+   * would silently run later steps without the clone and the agent's changes.
+   */
+  #runningContainer(): Container {
     const container = this.ctx.container;
     if (!container) throw new Error("No container is configured for BumpAgent");
     if (!container.running) {
-      // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
-      container.start({
-        image: SANDBOX_IMAGE,
-        instance: SANDBOX_INSTANCE,
-        // The image's default command exits immediately, which stops the container and kills
-        // every exec (exit 137). Keep it alive; commands run through `exec`.
-        entrypoint: ["sleep", "infinity"],
-        enableInternet: true,
-      });
+      throw new Error(
+        "The sandbox stopped since prepare(); its workspace is gone. Rerun the workflow.",
+      );
     }
     return container;
+  }
+
+  /** Snapshots the sandbox after all installations, for the next run to restore. */
+  async #saveSnapshot(): Promise<void> {
+    const started = Date.now();
+    const snapshot = await this.#runningContainer().snapshotContainer({ name: "bump-deps" });
+    const stored: StoredSnapshot = {
+      id: snapshot.id,
+      key: await snapshotKey(),
+      createdAt: Date.now(),
+      size: snapshot.size,
+    };
+    await this.ctx.storage.put(SNAPSHOT_STORAGE_KEY, stored);
+    log("snapshot-saved", {
+      runId: await this.#currentRunId(),
+      snapshotId: stored.id,
+      sizeBytes: stored.size,
+      durationMs: Date.now() - started,
+    });
   }
 
   /** The current run's ID, from memory or (after the Durable Object restarted) storage. */
@@ -193,7 +285,7 @@ export class BumpAgent extends Think<Env> {
     } = {},
   ): Promise<CommandResult> {
     const started = Date.now();
-    const container = this.#ensureStarted();
+    const container = this.#runningContainer();
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
     const timeout = String(options.timeoutSeconds ?? COMMAND_TIMEOUT_S);
     // `timeout` stops the command and every process it started.
@@ -250,28 +342,10 @@ export class BumpAgent extends Think<Env> {
     }
   }
 
-  /**
-   * Installs git and the standalone Vite+ CLI into the managed image. Skips tools that are
-   * already there. The npm `vite-plus` package is not enough: only the standalone CLI can
-   * provision the Node.js and pnpm versions the repository pins.
-   */
   async #bootstrap(): Promise<void> {
-    const script = [
-      "set -e",
-      "if ! command -v git >/dev/null || ! command -v curl >/dev/null; then",
-      "  apt-get update -qq",
-      "  apt-get install -qq --yes --no-install-recommends ca-certificates curl git",
-      "  rm -rf /var/lib/apt/lists/*",
-      "fi",
-      // CI=1 runs the installer silently; VP_HOME (from SANDBOX_ENV) pins where it installs.
-      "command -v vp >/dev/null || curl -fsSL https://vite.plus | VP_NODE_MANAGER=yes VP_PM_MANAGER=yes bash",
-      // `bash -l` (the agent's run_command) resets PATH in /etc/profile; restore it there.
-      `printf 'export VP_HOME=%s\\nexport PATH="%s/bin:$PATH"\\n' "$VP_HOME" "$VP_HOME" > /etc/profile.d/vite-plus.sh`,
-      "vp --version",
-    ].join("\n");
     this.#assertOk(
       "bootstrap",
-      await this.#exec(["sh", "-c", script], { cwd: "/", timeoutSeconds: 600 }),
+      await this.#exec(["sh", "-c", BOOTSTRAP_SCRIPT], { cwd: "/", timeoutSeconds: 600 }),
     );
   }
 
@@ -285,7 +359,22 @@ export class BumpAgent extends Think<Env> {
   async prepare(repo: string, runId: string, cloneToken?: string): Promise<{ headSha: string }> {
     this.#runId = runId;
     await this.ctx.storage.put("runId", runId);
-    await this.#bootstrap();
+    let restored = await this.#startSandbox();
+    try {
+      await this.#bootstrap();
+    } catch (error) {
+      if (!restored) throw error;
+      // The snapshot expired or does not restore; rebuild from the image.
+      log(
+        "snapshot-restore-failed",
+        { runId, snapshotId: restored.id, error: String(error) },
+        "warn",
+      );
+      await this.ctx.storage.delete(SNAPSHOT_STORAGE_KEY);
+      await this.destroySandbox();
+      restored = await this.#startSandbox({ ignoreSnapshot: true });
+      await this.#bootstrap();
+    }
     this.#assertOk("clean workspace", await this.#exec(["rm", "-rf", WORKSPACE], { cwd: "/" }));
     const auth: Record<string, string> = cloneToken
       ? {
@@ -302,6 +391,14 @@ export class BumpAgent extends Think<Env> {
     this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
     const head = await this.#exec(["git", "rev-parse", "HEAD"]);
     this.#assertOk("git rev-parse", head);
+    // Everything is installed now. The clone token is not on disk (see above), so it is not
+    // in the snapshot; the next run deletes this clone and clones afresh.
+    if (!restored || Date.now() - restored.createdAt > SNAPSHOT_MAX_AGE_MS) {
+      await this.#saveSnapshot().catch((error: unknown) => {
+        // A missing cache only makes the next run slower; do not fail this one.
+        log("snapshot-save-failed", { runId, error: String(error) }, "warn");
+      });
+    }
     return { headSha: head.stdout.trim() };
   }
 
