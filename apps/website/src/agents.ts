@@ -18,7 +18,7 @@ export const AGENTS: readonly Agent[] = [
     id: "bump-deps",
     name: "bump-deps",
     description:
-      "Upgrades outdated dependencies, fixes breaking changes until `vp run ready` passes, and opens an auto-merging pull request.",
+      "Follows the repository's bump-deps skill to upgrade dependencies and toolchain pins, fixes breaking changes until `vp run ready` passes, and opens an auto-merging pull request.",
     workflow: "bump-deps",
     schedule: "Mondays 02:00 UTC",
   },

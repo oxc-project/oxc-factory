@@ -10,6 +10,7 @@ import {
   type RepoRef,
 } from "./github.ts";
 import { describeError, log } from "./log.ts";
+import { SKILL_PATH } from "./prompt.ts";
 import { prTitle, renderPrBody, reportSchema } from "./report.ts";
 
 export const BRANCH = "factory/bump-deps";
@@ -20,7 +21,6 @@ export interface BumpParams {
 }
 
 export type BumpResult =
-  | { status: "up-to-date" }
   | { status: "no-changes" }
   | { status: "verify-failed"; log: string }
   | { status: "pr-opened"; url: string };
@@ -69,45 +69,23 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         },
       );
 
-      const outdated = await step.do("outdated", { timeout: "10 minutes" }, async () => {
-        const result = await this.agent.outdated();
-        log("outdated", { runId, count: result.count, outdated: result.json });
-        return result;
+      const skill = await step.do("read-skill", { timeout: "2 minutes" }, async () => {
+        const content = await this.agent.readSkill();
+        log("skill", { runId, path: SKILL_PATH, content });
+        return content;
       });
-      if (outdated.count === 0) {
-        await step.do("close-stale-pr", GITHUB_RETRY, async () => {
-          const github = await this.#github();
-          const repo = this.#repo;
-          const { data: open } = await github.rest.pulls.list({
-            ...repo,
-            state: "open",
-            head: `${repo.owner}:${BRANCH}`,
-          });
-          for (const pr of open) {
-            await github.rest.issues.createComment({
-              ...repo,
-              issue_number: pr.number,
-              body: "All dependencies are up to date; closing.",
-            });
-            await github.rest.pulls.update({ ...repo, pull_number: pr.number, state: "closed" });
-            log("stale-pr-closed", { runId, pr: pr.html_url });
-          }
-          log("run-end", { runId, status: "up-to-date" });
-        });
-        return { status: "up-to-date" };
-      }
 
       const report = await step.prompt("upgrade", {
         prompt: [
           `Repository: ${repo} (cloned at /workspace, commit ${headSha}).`,
           "",
-          `These ${outdated.count} dependencies are outdated (output of \`vp outdated -r -w --format json\`):`,
+          `The repository's skill, \`${SKILL_PATH}\`:`,
           "",
-          "```json",
-          outdated.json,
-          "```",
+          "<skill>",
+          skill.trim(),
+          "</skill>",
           "",
-          "Upgrade them following your instructions, make sure `vp run ready` passes, then return the report.",
+          "Follow the skill: decide what to upgrade, upgrade it, make sure verification passes, then return the report.",
         ].join("\n"),
         output: reportSchema,
         timeout: "3 hours",
@@ -136,10 +114,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           runId,
           files: files.map((f) => (f.contentBase64 === null ? `D ${f.path}` : f.path)),
         });
-        if (files.length === 0) {
-          log("run-end", { runId, status: "no-changes" });
-          return null;
-        }
+        if (files.length === 0) return null;
         const github = await this.#github();
         // Commits on the default branch head, force-updates BRANCH, and opens or updates the PR.
         const response = await github.createPullRequest({
@@ -153,15 +128,33 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
             commit: `${prTitle(report)}\n\nAutomated by the oxc-factory bump-deps agent (${runId}).`,
           },
         });
-        if (!response) {
-          log("run-end", { runId, status: "no-changes" });
-          return null;
-        }
+        if (!response) return null;
         const { number, node_id, html_url } = response.data;
         log("pull-request", { runId, number, url: html_url });
         return { number, node_id, html_url };
       });
-      if (!pr) return { status: "no-changes" };
+      if (!pr) {
+        await step.do("close-stale-pr", GITHUB_RETRY, async () => {
+          const github = await this.#github();
+          const repo = this.#repo;
+          const { data: open } = await github.rest.pulls.list({
+            ...repo,
+            state: "open",
+            head: `${repo.owner}:${BRANCH}`,
+          });
+          for (const pr of open) {
+            await github.rest.issues.createComment({
+              ...repo,
+              issue_number: pr.number,
+              body: "Everything is up to date; closing.",
+            });
+            await github.rest.pulls.update({ ...repo, pull_number: pr.number, state: "closed" });
+            log("stale-pr-closed", { runId, pr: pr.html_url });
+          }
+          log("run-end", { runId, status: "no-changes" });
+        });
+        return { status: "no-changes" };
+      }
 
       await step.do("auto-merge", GITHUB_RETRY, async () => {
         const github = await this.#github();

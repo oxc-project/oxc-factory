@@ -8,8 +8,9 @@ It is built on top of Cloudflare, using the `cf` CLI. `cf` is a local dev depend
 
 - `apps/bump-deps`: the dependency-upgrade agent (Cloudflare Worker).
   - `src/agent.ts`: `BumpAgent`, a Think agent (Agents SDK) with the sandbox Container and the model tools (`run_command`, `write_file`, `fetch_url`).
-  - `src/workflow.ts`: `BumpDepsWorkflow`, the durable run (prepare, outdated, agent turn, verify, commit, PR, auto-merge).
+  - `src/workflow.ts`: `BumpDepsWorkflow`, the durable run (prepare, read skill, agent turn, verify, commit, PR, auto-merge).
   - `src/prompt.ts`: the agent's system prompt. `src/report.ts`: the structured report schema and PR body.
+  - What to upgrade is up to the agent, guided by the target repository's skill at `.agents/skills/bump-deps/SKILL.md` (`SKILL_PATH`); a run fails if the repository has none. This repository's own skill covers npm packages, prerelease tracks, pnpm, Node.js, and GitHub Actions.
   - `src/github.ts`: GitHub App client. Credentials stay in Workflow steps, never in the sandbox or agent tools.
   - `cloudflare.config.ts`: bindings, cron, container. Worker types are generated into `.cloudflare/types` by `vp run -r typegen` (part of `vp run ready`).
 - The sandbox uses the Cloudflare-managed `cloudflare/debian-trixie` image; `prepare()` installs git and Vite+ into it. Do not add a Dockerfile: building one needs Docker, and `vp run ready` must keep working inside the agent's own sandbox, which has none.

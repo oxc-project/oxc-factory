@@ -5,22 +5,26 @@ export const reportSchema = z.object({
   upgraded: z
     .array(
       z.object({
-        name: z.string().describe("Package name"),
+        kind: z
+          .string()
+          .describe("What was upgraded: npm, package-manager, node, github-action, or similar"),
+        name: z.string().describe("Package, tool, or action name"),
         from: z.string().describe("Previous version or range"),
         to: z.string().describe("New version or range"),
         notes: z.string().describe("Breaking changes handled, or empty"),
       }),
     )
-    .describe("Dependencies that were upgraded"),
+    .describe("Everything that was upgraded"),
   skipped: z
     .array(
       z.object({
+        kind: z.string().describe("Same kinds as in upgraded"),
         name: z.string(),
         latest: z.string().describe("Latest available version"),
         reason: z.string().describe("Why the upgrade was not applied"),
       }),
     )
-    .describe("Outdated dependencies that were deliberately left alone"),
+    .describe("Available upgrades that were deliberately left alone"),
   codeChanges: z
     .string()
     .describe("Summary of source code changes made to fix breaking changes, or empty"),
@@ -45,18 +49,26 @@ export function renderPrBody(report: Report, runId: string): string {
   if (report.upgraded.length === 0) {
     lines.push("_None._");
   } else {
-    lines.push("| Package | From | To | Notes |", "| --- | --- | --- | --- |");
+    lines.push("| Kind | Name | From | To | Notes |", "| --- | --- | --- | --- | --- |");
     for (const dep of report.upgraded) {
       lines.push(
-        `| \`${cell(dep.name)}\` | ${cell(dep.from)} | ${cell(dep.to)} | ${cell(dep.notes)} |`,
+        `| ${cell(dep.kind)} | \`${cell(dep.name)}\` | ${cell(dep.from)} | ${cell(dep.to)} | ${cell(dep.notes)} |`,
       );
     }
   }
 
   if (report.skipped.length > 0) {
-    lines.push("", "### Skipped", "", "| Package | Latest | Reason |", "| --- | --- | --- |");
+    lines.push(
+      "",
+      "### Skipped",
+      "",
+      "| Kind | Name | Latest | Reason |",
+      "| --- | --- | --- | --- |",
+    );
     for (const dep of report.skipped) {
-      lines.push(`| \`${cell(dep.name)}\` | ${cell(dep.latest)} | ${cell(dep.reason)} |`);
+      lines.push(
+        `| ${cell(dep.kind)} | \`${cell(dep.name)}\` | ${cell(dep.latest)} | ${cell(dep.reason)} |`,
+      );
     }
   }
 

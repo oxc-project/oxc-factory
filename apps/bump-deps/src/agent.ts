@@ -2,7 +2,7 @@ import { Think } from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
 import { tool } from "ai";
 import { z } from "zod";
-import { SYSTEM_PROMPT } from "./prompt.ts";
+import { SKILL_PATH, SYSTEM_PROMPT } from "./prompt.ts";
 import {
   MAX_OUTPUT_CHARS,
   WORKSPACE,
@@ -94,12 +94,6 @@ export interface CommandResult {
   exitCode: number;
   stdout: string;
   stderr: string;
-}
-
-export interface OutdatedResult {
-  count: number;
-  /** Raw `vp outdated --format json` output, passed to the agent. */
-  json: string;
 }
 
 /**
@@ -405,14 +399,15 @@ export class BumpAgent extends Think<Env> {
     return { headSha: head.stdout.trim() };
   }
 
-  async outdated(): Promise<OutdatedResult> {
-    const result = await this.#exec(["vp", "outdated", "-r", "-w", "--format", "json"]);
-    // pnpm exits 1 when it finds outdated packages.
-    if (result.exitCode !== 0 && result.exitCode !== 1) this.#assertOk("vp outdated", result);
-    const json = result.stdout.trim() || "{}";
-    const parsed = JSON.parse(json) as Record<string, unknown> | unknown[];
-    const count = Array.isArray(parsed) ? parsed.length : Object.keys(parsed).length;
-    return { count, json };
+  /** The repository's bump-deps skill. Throws if the repository does not have one. */
+  async readSkill(): Promise<string> {
+    const result = await this.#exec(["cat", "--", SKILL_PATH], { quietStdout: true });
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `${SKILL_PATH} not found in the repository. Commit a skill there that tells the agent what to upgrade.`,
+      );
+    }
+    return result.stdout;
   }
 
   /** The factory's own check, independent of what the agent reported. */

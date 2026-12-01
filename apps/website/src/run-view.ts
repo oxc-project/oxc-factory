@@ -46,7 +46,7 @@ export interface LogEntry {
   level: "debug" | "info" | "warn" | "error";
   /** `exec`: a sandbox command. `event`: a structured milestone. `platform`: a runtime event. */
   kind: "exec" | "event" | "platform";
-  /** Event name (`run-start`, `outdated`, ...) or the platform message. */
+  /** Event name (`run-start`, `exec`, ...) or the platform message. */
   title: string;
   /** For events: a one-line preview of the fields, and all of them as pretty JSON. */
   summary?: string;
