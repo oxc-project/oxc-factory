@@ -13,7 +13,7 @@ It is built on top of Cloudflare, using the `cf` CLI. `cf` is a local dev depend
   - `src/github.ts`: GitHub App client. Credentials stay in Workflow steps, never in the sandbox or agent tools.
   - `cloudflare.config.ts`: bindings, cron, container. Worker types are generated into `.cloudflare/types` by `vp run -r typegen` (part of `vp run ready`).
 - The sandbox uses the Cloudflare-managed `cloudflare/debian-trixie` image; `prepare()` installs git and Vite+ into it. Do not add a Dockerfile: building one needs Docker, and `vp run ready` must keep working inside the agent's own sandbox, which has none.
-- After all installations, `prepare()` saves a Container snapshot (public beta) and later runs start from it. It is retaken weekly, and whenever the image or `BOOTSTRAP_SCRIPT` changes (its key hashes both). Only `prepare()` starts the sandbox: if it stops mid-run, later steps fail instead of running on an empty one.
+- Right after the bootstrap, before cloning, `prepare()` saves a Container snapshot (public beta) and later runs start from it, so it holds tools only and every run clones and installs afresh. It is retaken weekly, and whenever the image or `BOOTSTRAP_SCRIPT` changes (its key hashes both). Only `prepare()` starts the sandbox: if it stops mid-run, later steps fail instead of running on an empty one.
 
 ## Website
 

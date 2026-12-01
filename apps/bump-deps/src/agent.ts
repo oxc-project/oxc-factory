@@ -61,8 +61,8 @@ const BOOTSTRAP_SCRIPT = [
 ].join("\n");
 
 /**
- * Container snapshot taken after every installation in `prepare()` (system packages, Vite+,
- * the Node.js and pnpm it provisions, and the pnpm store), so later runs skip them.
+ * Container snapshot taken right after the bootstrap (system packages and Vite+), so later
+ * runs skip it. It holds no repository files: every run clones and installs afresh.
  */
 interface StoredSnapshot {
   id: string;
@@ -72,13 +72,17 @@ interface StoredSnapshot {
   size: number;
 }
 const SNAPSHOT_STORAGE_KEY = "sandboxSnapshot";
-/** Retake the snapshot weekly, so its cached dependencies stay close to the lockfile. */
+/** Retake the snapshot weekly, so the tools in it stay current. */
 const SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** Bump to invalidate stored snapshots when what goes into them changes outside the hash. */
+const SNAPSHOT_VERSION = 2;
 
 async function snapshotKey(): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(JSON.stringify([SANDBOX_IMAGE, VP_HOME, BOOTSTRAP_SCRIPT])),
+    new TextEncoder().encode(
+      JSON.stringify([SNAPSHOT_VERSION, SANDBOX_IMAGE, VP_HOME, BOOTSTRAP_SCRIPT]),
+    ),
   );
   return [...new Uint8Array(digest)]
     .slice(0, 8)
@@ -245,7 +249,7 @@ export class BumpAgent extends Think<Env> {
     return container;
   }
 
-  /** Snapshots the sandbox after all installations, for the next run to restore. */
+  /** Snapshots the bootstrapped sandbox, for the next run to restore. */
   async #saveSnapshot(): Promise<void> {
     const started = Date.now();
     const snapshot = await this.#runningContainer().snapshotContainer({ name: "bump-deps" });
@@ -375,6 +379,13 @@ export class BumpAgent extends Think<Env> {
       restored = await this.#startSandbox({ ignoreSnapshot: true });
       await this.#bootstrap();
     }
+    // Snapshot the tools only, before any repository files exist, so restores start clean.
+    if (!restored || Date.now() - restored.createdAt > SNAPSHOT_MAX_AGE_MS) {
+      await this.#saveSnapshot().catch((error: unknown) => {
+        // A missing cache only makes the next run slower; do not fail this one.
+        log("snapshot-save-failed", { runId, error: String(error) }, "warn");
+      });
+    }
     this.#assertOk("clean workspace", await this.#exec(["rm", "-rf", WORKSPACE], { cwd: "/" }));
     const auth: Record<string, string> = cloneToken
       ? {
@@ -391,14 +402,6 @@ export class BumpAgent extends Think<Env> {
     this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
     const head = await this.#exec(["git", "rev-parse", "HEAD"]);
     this.#assertOk("git rev-parse", head);
-    // Everything is installed now. The clone token is not on disk (see above), so it is not
-    // in the snapshot; the next run deletes this clone and clones afresh.
-    if (!restored || Date.now() - restored.createdAt > SNAPSHOT_MAX_AGE_MS) {
-      await this.#saveSnapshot().catch((error: unknown) => {
-        // A missing cache only makes the next run slower; do not fail this one.
-        log("snapshot-save-failed", { runId, error: String(error) }, "warn");
-      });
-    }
     return { headSha: head.stdout.trim() };
   }
 
