@@ -1,6 +1,6 @@
 ---
 name: bump-deps
-description: Keep this repository's dependencies and toolchain pins up to date. Use when upgrading npm packages, the pnpm version, the Node.js version, or GitHub Actions.
+description: Keep this repository's dependencies and toolchain pins up to date. Use when upgrading npm packages, the pnpm version, the minimum Node.js version, or GitHub Actions.
 ---
 
 # Upgrading dependencies in oxc-factory
@@ -14,12 +14,14 @@ Go through every source of versions, not just `package.json` dependencies.
 1. **npm packages.** Run `vp outdated -r --format json` (all workspace packages, not only the root; do not pass `-w`). Shared versions live in the `catalog:` section of `pnpm-workspace.yaml`. Workspace packages refer to them with `"catalog:"`, so change the catalog, not the package.
 2. **Prerelease tracks.** Some catalog entries are pinned to a prerelease (for example `2.0.0-rc.5`). `vp outdated` compares against the `latest` dist-tag and misses newer prereleases. For each prerelease pin, run `vp pm view <name> dist-tags --json` and `vp pm view <name> versions --json`. Move to the newest version on the same track (`rc`, `beta`, ...) or to a stable release that is newer. Never move from a prerelease to an older stable version.
 3. **pnpm.** `devEngines.packageManager.version` in the root `package.json`. Use the newest pnpm release from `vp pm view pnpm dist-tags --json`. Majors are allowed if `vp install` and `vp run ready` pass.
-4. **Node.js.** The `node-version` inputs in `.github/workflows/*.yml` should track the newest Active LTS or Current major listed at https://nodejs.org/dist/index.json. Keep `engines.node` in `package.json` as the minimum supported version, and only raise it if an upgraded dependency requires a newer Node.js.
+4. **Node.js.** Keep `engines.node` in `package.json` as the minimum supported version, and only raise it if an upgraded dependency requires a newer Node.js.
 5. **GitHub Actions.** Every `uses:` in `.github/workflows/*.yml` is pinned to a full commit SHA with a `# vX.Y.Z` comment. Keep that format. Steps:
    - Find the newest release with `https://api.github.com/repos/<owner>/<repo>/releases/latest`.
    - Resolve its tag to a commit SHA with `https://api.github.com/repos/<owner>/<repo>/commits/<tag>` (the `sha` field).
-   - Update the SHA and the comment together.
+   - Update the SHA and the comment together. The comment must name the exact tag, since the factory checks that the tag points at the SHA.
    - Read the release notes before a major bump.
+
+Re-pinning actions is the only change the factory commits under `.github/`. Leave everything else there alone, including the `node-version` inputs.
 
 ## Release age
 

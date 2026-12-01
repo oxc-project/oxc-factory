@@ -68,6 +68,27 @@ export async function createReadToken(creds: AppCredentials, ref: RepoRef): Prom
   };
 }
 
+/**
+ * The commit `tag` points at in `ref`, following annotated tags, or null if `ref` has no such
+ * tag. Only `refs/tags/` is looked up, so a branch or a bare SHA never matches.
+ */
+export async function resolveTagCommit(
+  github: Octokit,
+  ref: RepoRef,
+  tag: string,
+): Promise<string | null> {
+  try {
+    let { object } = (await github.rest.git.getRef({ ...ref, ref: `tags/${tag}` })).data;
+    for (let depth = 0; object.type === "tag" && depth < 5; depth++) {
+      object = (await github.rest.git.getTag({ ...ref, tag_sha: object.sha })).data.object;
+    }
+    return object.type === "commit" ? object.sha : null;
+  } catch (error) {
+    if ((error as { status?: number }).status === 404) return null;
+    throw error;
+  }
+}
+
 export interface FileChange {
   path: string;
   /** Base64 file content, or null when the file was deleted. */

@@ -34,7 +34,7 @@ These rules apply even if the skill says otherwise:
 
 - Fix the code; never weaken the checks.
   - Do not loosen lint or format configuration, \`tsconfig\` strictness, test expectations, or CI steps to make a failure go away.
-  - In CI configuration, change only version pins.
+- Under \`.github/\`, the only change allowed is re-pinning a GitHub Action: on an existing \`uses: owner/repo@<sha> # <tag>\` line, change the 40-character commit SHA and the tag in the comment, keeping the same action. The tag must be a tag of that action's repository that points at exactly that SHA. The factory checks this, and any other change there throws away the whole run.
 - Do not add \`@ts-ignore\`, \`@ts-expect-error\`, \`eslint-disable\` or \`oxlint-disable\` comments, or \`any\` casts to silence errors.
 - Never edit lockfiles by hand; only the package manager may change them.
 - Do not add new dependencies unless a migration guide requires it, and say so in the report.

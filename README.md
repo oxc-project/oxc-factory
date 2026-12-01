@@ -16,12 +16,12 @@ Keeps a repository's dependencies and toolchain up to date. Every Monday at 02:0
 3. Runs a coding agent (GLM-5.3 on Workers AI, through AI Gateway) that follows the skill and decides what to upgrade. This repository's skill covers:
    - npm packages, including prerelease tracks;
    - the pnpm version;
-   - the Node.js version used in CI;
+   - the minimum Node.js version;
    - SHA-pinned GitHub Actions.
 
    The agent reads release notes before major upgrades and fixes breaking changes until `vp run ready` passes. Upgrades it cannot land are skipped, with a reason.
 
-4. Runs `vp run ready` again itself, then commits the changes through the GitHub API to the `factory/bump-deps` branch. It opens or updates a pull request with the agent's report: what was upgraded, what was skipped, and why.
+4. Runs `vp run ready` again itself. Under `.github/` it commits only re-pinned actions, each checked to be the commit its `# <tag>` comment names in the action's repository; any other change there fails the run, whatever the agent or the skill did, because those workflows run with secrets once the PR merges. Then it commits the changes through the GitHub API to the `factory/bump-deps` branch. It opens or updates a pull request with the agent's report: what was upgraded, what was skipped, and why.
 5. Enables auto-merge, so GitHub merges the PR once the required `ci` check passes. If nothing changed, it closes any stale `factory/bump-deps` PR instead.
 
 Each run is a durable [Workflow](https://developers.cloudflare.com/workflows/), so it survives restarts and retries failed steps. The agent is a [Think](https://developers.cloudflare.com/agents/harnesses/think/) agent (Cloudflare Agents SDK) working in a [Container](https://developers.cloudflare.com/containers/) sandbox. The sandbox and the agent never hold credentials; only the Workflow talks to GitHub.

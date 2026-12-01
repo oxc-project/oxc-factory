@@ -434,6 +434,12 @@ export class BumpAgent extends Think<Env> {
     return files;
   }
 
+  /** A file's content at the cloned commit, or null if it did not exist there. */
+  async headFile(path: string): Promise<string | null> {
+    const result = await this.#exec(["git", "show", `HEAD:${path}`], { quietStdout: true });
+    return result.exitCode === 0 ? result.stdout : null;
+  }
+
   async destroySandbox(): Promise<void> {
     const container = this.ctx.container;
     if (container?.running) await container.destroy();

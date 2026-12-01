@@ -1,3 +1,4 @@
+import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import type { BumpAgent } from "./agent.ts";
@@ -5,13 +6,21 @@ import {
   connect,
   createReadToken,
   parseRepo,
+  resolveTagCommit,
   toPluginFiles,
+  type FileChange,
   type Octokit,
   type RepoRef,
 } from "./github.ts";
 import { describeError, log } from "./log.ts";
 import { SKILL_PATH } from "./prompt.ts";
 import { prTitle, renderPrBody, reportSchema } from "./report.ts";
+import {
+  checkActionPinChange,
+  decodeBase64Utf8,
+  isProtectedPath,
+  type ActionPin,
+} from "./protected.ts";
 
 export const BRANCH = "factory/bump-deps";
 
@@ -39,6 +48,46 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
   #github(): Promise<Octokit> {
     const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey } = this.env;
     return connect({ appId, privateKey }, this.#repo);
+  }
+
+  /**
+   * Fails the run (without retries) unless every change under `.github/` only re-pins existing
+   * GitHub Actions, each to the commit its `# <tag>` comment names in the action's own
+   * repository. Checking the tag matters: GitHub resolves a fork's commit SHA through the
+   * upstream repository's name, so a well-formed SHA alone proves nothing.
+   */
+  async #assertProtectedChangesAllowed(
+    files: FileChange[],
+    github: Octokit,
+    runId: string,
+  ): Promise<void> {
+    const reject = (reason: string): never => {
+      log("protected-change-rejected", { runId, reason }, "error");
+      throw new NonRetryableError(`No pull request was opened. ${reason}`);
+    };
+    const pins: ActionPin[] = [];
+    for (const file of files.filter((f) => isProtectedPath(f.path))) {
+      const before = await this.agent.headFile(file.path);
+      const after = file.contentBase64 === null ? null : decodeBase64Utf8(file.contentBase64);
+      const check = checkActionPinChange(file.path, before, after);
+      if (!check.ok) reject(check.reason);
+      else pins.push(...check.pins);
+    }
+    for (const pin of pins) {
+      const commit = await resolveTagCommit(github, { owner: pin.owner, repo: pin.repo }, pin.tag);
+      if (commit !== pin.sha) {
+        reject(
+          `${pin.path}:${pin.line}: ${pin.action}@${pin.sha} is not tag ${pin.tag} of ${pin.owner}/${pin.repo}` +
+            (commit ? ` (the tag points at ${commit})` : " (no such tag)"),
+        );
+      }
+    }
+    if (pins.length > 0) {
+      log("action-pins-verified", {
+        runId,
+        pins: pins.map((p) => `${p.path}:${p.line} ${p.action}@${p.sha} # ${p.tag}`),
+      });
+    }
   }
 
   override async run(
@@ -117,6 +166,8 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         });
         if (files.length === 0) return null;
         const github = await this.#github();
+        // Hard rule, independent of the prompt and the skill; see src/protected.ts.
+        await this.#assertProtectedChangesAllowed(files, github, runId);
         // Commits on the default branch head, force-updates BRANCH, and opens or updates the PR.
         const response = await github.createPullRequest({
           ...this.#repo,

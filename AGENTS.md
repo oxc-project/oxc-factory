@@ -42,6 +42,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 
 ### bump-deps
 
+- Under `.github/`, the factory commits only re-pinned `uses:` lines whose `# <tag>` resolves to the pinned SHA in the action's repository (`src/protected.ts`, enforced in the pull-request step). Do not loosen it: those workflows run with deploy secrets after auto-merge.
 - What to upgrade belongs in the target repository's skill, not in the factory code. `src/prompt.ts` holds only rules that apply to every repository.
 - Emit Workflow logs inside `step.do` callbacks. Code outside steps reruns on every replay, so logs there would be duplicated.
 - Log through `log(event, fields)` in `src/log.ts`, so the website and `scripts/logs.ts` can show the event name and its fields.
