@@ -3,6 +3,7 @@ import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflo
 import type { AgentWorkflowEvent } from "agents/workflows";
 import type { BumpAgent } from "./agent.ts";
 import {
+  GITHUB_RETRY,
   connect,
   createReadToken,
   parseRepo,
@@ -11,8 +12,8 @@ import {
   type FileChange,
   type Octokit,
   type RepoRef,
-} from "./github.ts";
-import { describeError, log } from "./log.ts";
+} from "../github.ts";
+import { describeError, log } from "../log.ts";
 import { SKILL_PATH } from "./prompt.ts";
 import { prTitle, renderPrBody, reportSchema } from "./report.ts";
 import {
@@ -20,7 +21,7 @@ import {
   decodeBase64Utf8,
   isProtectedPath,
   type ActionPin,
-} from "./protected.ts";
+} from "../protected.ts";
 
 export const BRANCH = "factory/bump-deps";
 
@@ -33,11 +34,6 @@ export type BumpResult =
   | { status: "no-changes" }
   | { status: "verify-failed"; log: string }
   | { status: "pr-opened"; url: string };
-
-const GITHUB_RETRY = {
-  retries: { limit: 5, delay: "10 seconds", backoff: "exponential" },
-  timeout: "5 minutes",
-} as const;
 
 export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
   get #repo(): RepoRef {
@@ -120,7 +116,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
       );
 
       const skill = await step.do("read-skill", { timeout: "2 minutes" }, async () => {
-        const content = await this.agent.readSkill();
+        const content = await this.agent.readSkill(SKILL_PATH);
         log("skill", { runId, path: SKILL_PATH, content });
         return content;
       });

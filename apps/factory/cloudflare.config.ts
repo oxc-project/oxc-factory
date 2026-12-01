@@ -1,0 +1,84 @@
+import { bindings, defineConfig, defineContainer, exports, triggers } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+const WORKER = "factory";
+
+/**
+ * Linux sandboxes for the agents, one container application per agent class. Each Durable
+ * Object picks the image when it starts its container (the Cloudflare-managed
+ * `cloudflare/debian-trixie`), so nothing is built here and Docker is not needed to deploy.
+ */
+const bumpSandbox = defineContainer({
+  name: "factory-bump-deps-sandbox",
+  schedulingPolicy: "durable-object",
+});
+const triageSandbox = defineContainer({
+  name: "factory-triage-sandbox",
+  schedulingPolicy: "durable-object",
+});
+
+const RETENTION = { successRetention: "30 days", errorRetention: "30 days" } as const;
+
+export default defineConfig({
+  worker: {
+    name: WORKER,
+    compatibilityDate: "2026-11-23",
+    compatibilityFlags: ["nodejs_compat"],
+    entrypoint,
+    // bump-deps: Mondays at 02:00 UTC. Manual runs and the GitHub webhook: see src/index.ts.
+    triggers: [triggers.scheduled({ schedule: "0 2 * * 1" })],
+    // Persist Worker logs so runs can be inspected after the fact (dashboard or `cf logs`).
+    observability: { enabled: true },
+    exports: {
+      BumpAgent: exports.durableObject({ storage: "sqlite", container: bumpSandbox }),
+      TriageAgent: exports.durableObject({ storage: "sqlite", container: triageSandbox }),
+      SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
+      // The Workflow names are what the website and `scripts/logs.ts` look runs up by.
+      BumpDepsWorkflow: exports.workflow({
+        name: "bump-deps",
+        concurrency: { limit: 1 },
+        defaultRetention: RETENTION,
+      }),
+      // Each run holds a sandbox; at most this many run at once, the rest wait their turn.
+      TriageWorkflow: exports.workflow({
+        name: "triage",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
+    },
+    env: {
+      // Agent bindings are named after their class (BumpAgent → BUMP_AGENT): the Agents SDK
+      // finds a workflow's agent by that name.
+      BUMP_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BumpAgent" }),
+      TRIAGE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "TriageAgent" }),
+      SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
+      BUMP_WORKFLOW: bindings.workflow({
+        name: "bump-deps",
+        worker: WORKER,
+        exportName: "BumpDepsWorkflow",
+      }),
+      TRIAGE_WORKFLOW: bindings.workflow({
+        name: "triage",
+        worker: WORKER,
+        exportName: "TriageWorkflow",
+      }),
+      /** The repository bump-deps keeps up to date. */
+      TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
+      /** The repository whose issues triage handles; webhooks from other repositories are ignored. */
+      TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
+      /** Cloudflare account that owns the AI Gateway; may differ from the deploy account. */
+      AI_GATEWAY_ACCOUNT_ID: bindings.secret(),
+      /** API token for the gateway account, with Workers AI Read. */
+      AI_GATEWAY_API_TOKEN: bindings.secret(),
+      /** The GitHub App installed on TARGET_REPO and TRIAGE_REPO. */
+      GITHUB_APP_ID: bindings.secret(),
+      /** PKCS#8 PEM; convert GitHub's key with `openssl pkcs8 -topk8 -nocrypt -in key.pem`. */
+      GITHUB_APP_PRIVATE_KEY: bindings.secret(),
+      /** The GitHub App's webhook secret, which signs every delivery to `POST /webhook`. */
+      GITHUB_WEBHOOK_SECRET: bindings.secret(),
+      /** Bearer token for `POST /run` and `POST /triage`, which start runs by hand. */
+      RUN_TOKEN: bindings.secret(),
+    },
+  },
+  containers: [bumpSandbox, triageSandbox],
+});

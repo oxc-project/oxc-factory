@@ -1,14 +1,20 @@
 /**
- * GitHub access for the bump-deps workflow: Octokit authenticated as the GitHub App's
+ * GitHub access for the factory's workflows: Octokit authenticated as the GitHub App's
  * installation, with `octokit-plugin-create-pull-request` for commit-and-PR in one call.
  */
 import { App, Octokit as OctokitCore } from "octokit";
 import { DELETE_FILE, createPullRequest } from "octokit-plugin-create-pull-request";
 
 export const Octokit = OctokitCore.plugin(createPullRequest).defaults({
-  userAgent: "oxc-factory-bump-deps",
+  userAgent: "oxc-factory",
 });
 export type Octokit = InstanceType<typeof Octokit>;
+
+/** Retries for workflow steps that call the GitHub API. */
+export const GITHUB_RETRY = {
+  retries: { limit: 5, delay: "10 seconds", backoff: "exponential" },
+  timeout: "5 minutes",
+} as const;
 
 export interface AppCredentials {
   appId: string;
@@ -32,11 +38,23 @@ export function parseRepo(fullName: string): RepoRef {
 
 /** Returns Octokit authenticated as the App's installation on `ref`. */
 export async function connect(creds: AppCredentials, ref: RepoRef): Promise<Octokit> {
+  return (await connectApp(creds, ref)).github;
+}
+
+/**
+ * Octokit authenticated as the App's installation on `ref`, and the login the App writes as
+ * (`<slug>[bot]`), for telling the factory's own comments and commits from people's.
+ */
+export async function connectApp(
+  creds: AppCredentials,
+  ref: RepoRef,
+): Promise<{ github: Octokit; botLogin: string }> {
   const app = new App({ appId: creds.appId, privateKey: creds.privateKey, Octokit });
   const { data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref);
   // App builds installation clients from the `Octokit` class passed above, plugin included;
   // its return type just doesn't carry the plugin.
-  return (await app.getInstallationOctokit(installation.id)) as Octokit;
+  const github = (await app.getInstallationOctokit(installation.id)) as Octokit;
+  return { github, botLogin: `${installation.app_slug}[bot]` };
 }
 
 export interface ReadToken {
@@ -105,4 +123,100 @@ export function toPluginFiles(files: FileChange[]) {
         : { content: contentBase64, encoding: "base64" as const },
     ]),
   );
+}
+
+function status(error: unknown): number | undefined {
+  return (error as { status?: number }).status;
+}
+
+/** Whether `login` may push to `ref`: write, maintain or admin. */
+export async function hasWriteAccess(
+  github: Octokit,
+  ref: RepoRef,
+  login: string,
+): Promise<boolean> {
+  try {
+    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+      ...ref,
+      username: login,
+    });
+    // `permission` folds maintain into write and triage into read.
+    return data.permission === "admin" || data.permission === "write";
+  } catch (error) {
+    if (status(error) === 404) return false;
+    throw error;
+  }
+}
+
+export interface LabelSpec {
+  name: string;
+  color: string;
+  description: string;
+}
+
+/** Creates the labels in `specs` that `existing` lacks. Tolerates a concurrent create. */
+export async function ensureLabels(
+  github: Octokit,
+  ref: RepoRef,
+  existing: readonly string[],
+  specs: readonly LabelSpec[],
+): Promise<void> {
+  const have = new Set(existing.map((name) => name.toLowerCase()));
+  for (const spec of specs) {
+    if (have.has(spec.name.toLowerCase())) continue;
+    try {
+      await github.rest.issues.createLabel({ ...ref, ...spec });
+    } catch (error) {
+      // 422: someone created it meanwhile.
+      if (status(error) !== 422) throw error;
+    }
+  }
+}
+
+/** Removes `names` from an issue, ignoring labels it no longer has. */
+export async function removeLabels(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  names: readonly string[],
+): Promise<void> {
+  for (const name of names) {
+    try {
+      await github.rest.issues.removeLabel({ ...ref, issue_number: issue, name });
+    } catch (error) {
+      if (status(error) !== 404) throw error;
+    }
+  }
+}
+
+/**
+ * Updates the comment of `author` on `issue` that contains `marker`, or creates it. Looking
+ * first makes a retried step update its comment instead of posting a second one.
+ */
+export async function upsertMarkedComment(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  author: string,
+  marker: string,
+  body: string,
+): Promise<string> {
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...ref,
+    issue_number: issue,
+    per_page: 100,
+  });
+  const existing = comments.find(
+    (comment) => comment.user?.login === author && comment.body?.includes(marker),
+  );
+  if (existing) {
+    const { data } = await github.rest.issues.updateComment({
+      ...ref,
+      comment_id: existing.id,
+      body,
+    });
+    return data.html_url;
+  }
+  const { data } = await github.rest.issues.createComment({ ...ref, issue_number: issue, body });
+  return data.html_url;
 }

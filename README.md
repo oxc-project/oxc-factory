@@ -1,11 +1,11 @@
 # oxc-factory
 
-An autonomous software factory for open source projects: agents that do a project's routine maintenance without a human in the loop, and open pull requests that merge themselves once CI passes. It runs on Cloudflare: Workers, Workflows, Containers, and Workers AI.
+An autonomous software factory for open source projects: agents that do a project's routine maintenance without a human in the loop. Dependency upgrades open pull requests that merge themselves once CI passes; issue fixes open pull requests for a maintainer to review. It runs on Cloudflare: Workers, Durable Objects, Workflows, Containers, Workers AI, and AI Gateway (see [How it runs on Cloudflare](#how-it-runs-on-cloudflare)).
 
-| App              | What it is                                                                        |
-| ---------------- | --------------------------------------------------------------------------------- |
-| `apps/bump-deps` | The dependency-upgrade agent, a Cloudflare Worker.                                |
-| `apps/website`   | The factory's website: agents, their runs, and run logs. A TanStack Start Worker. |
+| App            | What it is                                                                        |
+| -------------- | --------------------------------------------------------------------------------- |
+| `apps/factory` | The agents, bump-deps and triage: one Cloudflare Worker.                          |
+| `apps/website` | The factory's website: agents, their runs, and run logs. A TanStack Start Worker. |
 
 ## bump-deps
 
@@ -24,7 +24,7 @@ Keeps a repository's dependencies and toolchain up to date. Every Monday at 02:0
 4. Runs `vp run ready` again itself. Under `.github/` it commits only re-pinned actions, each checked to be the commit its `# <tag>` comment names in the action's repository; any other change there fails the run, whatever the agent or the skill did, because those workflows run with secrets once the PR merges. Then it commits the changes through the GitHub API to the `factory/bump-deps` branch. It opens or updates a pull request with the agent's report: what was upgraded, what was skipped, and why.
 5. Enables auto-merge, so GitHub merges the PR once the required `ci` check passes. If nothing changed, it closes any stale `factory/bump-deps` PR instead.
 
-Each run is a durable [Workflow](https://developers.cloudflare.com/workflows/), so it survives restarts and retries failed steps. The agent is a [Think](https://developers.cloudflare.com/agents/harnesses/think/) agent (Cloudflare Agents SDK) working in a [Container](https://developers.cloudflare.com/containers/) sandbox. The sandbox and the agent never hold credentials; only the Workflow talks to GitHub.
+The sandbox and the agent never hold credentials; only the Workflow talks to GitHub.
 
 ### Using it on a repository
 
@@ -43,21 +43,86 @@ Whatever the skill says, the agent may never:
 - hand-edit lockfiles;
 - edit the skill.
 
-### Credentials
+## triage
 
-The Worker has these secrets, all uploaded by the Deploy workflow:
+Triages a repository's issues. When an issue is opened or reopened, it:
+
+1. Re-reads the issue and its comments. It stops if the issue is closed or labeled `triage: skip`, and otherwise labels it `triage: in progress`.
+2. Starts a Linux sandbox and clones the repository with its history, the same way bump-deps does.
+3. Reads the repository's skill, [`.agents/skills/triage/SKILL.md`](.agents/skills/triage/SKILL.md). The skill says what can be reproduced and how, which labels mean what, and when to fix; a run fails if the repository has none.
+4. Runs the agent on the issue. The agent decides the issue's kind, tries to reproduce it in the sandbox, and finds the root cause.
+5. For a reproduced bug with a confident root cause, it resets the sandbox and asks the agent to fix the bug with a regression test.
+   - Then it runs `vp run ready` itself. A fix that fails, or that touches `.github/`, `.agents/` or `.vite-hooks/`, is discarded.
+   - Otherwise it opens or updates a pull request from `factory/triage-<number>`, which says `Fixes #<number>`. The PR never merges on its own.
+6. Posts one comment with what it found: the reproduction, its output, the root cause, a possible duplicate, the fix, and any questions for the reporter.
+7. Sets one state label: `triage: fix proposed`, `triage: confirmed`, `triage: needs info`, `triage: not reproduced`, or `triage: done`, or `triage: failed` if the run fails. It also adds the skill's classification labels, but only labels the repository already has.
+
+A run starts again on these comments:
+
+- **`/triage`**, from someone who can push to the repository;
+- **the author's reply**, while the issue is labeled `triage: needs info`.
+
+Other comments, bots (the factory included), and pull requests are ignored.
+
+Each issue has its own agent, which queues runs: one runs at a time, and the newest request waits for it. At most two issues are triaged at once.
+
+The agent reads the issue as untrusted text. It holds no credentials, and everything it writes is posted by the Workflow:
+
+- mentions in its text never notify anyone;
+- labels it suggests are applied only if they exist;
+- its fix is a pull request for a maintainer to review.
+
+### Using it on a repository
+
+1. Commit a skill at `.agents/skills/triage/SKILL.md`, in the same format as bump-deps' skill. [This repository's skill](.agents/skills/triage/SKILL.md) is an example.
+2. Set `TRIAGE_REPO` in `apps/factory/cloudflare.config.ts`.
+3. Subscribe the GitHub App's webhook to issue events (see [Deploy](#deploy)).
+
+## Credentials
+
+The factory Worker has these secrets, all uploaded by the Deploy workflow:
 
 | Worker secret                                   | Purpose                                                                                                                                                                        |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `AI_GATEWAY_ACCOUNT_ID`, `AI_GATEWAY_API_TOKEN` | The account that owns the AI Gateway (its `default` gateway) and a token with **Workers AI Read** on it. It may be a different account from the one the Worker is deployed to. |
-| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`       | The GitHub App that clones, commits, and opens PRs. The key is PKCS#8; the Deploy workflow converts GitHub's key.                                                              |
-| `RUN_TOKEN`                                     | Bearer token for `POST /run`, which starts a run outside the cron.                                                                                                             |
+| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`       | The GitHub App that clones, commits, comments, labels, and opens PRs. The key is PKCS#8; the Deploy workflow converts GitHub's key.                                            |
+| `GITHUB_WEBHOOK_SECRET`                         | The GitHub App's webhook secret. `POST /webhook` rejects deliveries without a valid signature.                                                                                 |
+| `RUN_TOKEN`                                     | Bearer token for `POST /run` and `POST /triage`, which start runs by hand.                                                                                                     |
 
 ## Website
 
 Lists each agent's runs, with status, steps, errors, and the full log of every run. The log includes every sandbox command, the agent's report, and the PR. Active runs refresh live. It reads Cloudflare Workflows and Workers Logs with the read-only `CLOUDFLARE_READ_TOKEN`.
 
 The pages are generic over the agent registry in `apps/website/src/agents.ts`, so a new agent needs only an entry there.
+
+## How it runs on Cloudflare
+
+Everything is declared in each app's `cloudflare.config.ts` and deployed with `cf`.
+
+```
+cron, POST /run ──────────────┐
+GitHub webhook, POST /triage ─┴─► factory Worker ─┬─► BumpAgent (per repository) ─► BumpDepsWorkflow ─┐
+                                                  └─► TriageAgent (per issue) ────► TriageWorkflow ───┤
+                                                      each agent owns a Container sandbox ◄─ commands ─┤
+                                                                                                       ├─► agent turns ─► AI Gateway ─► Workers AI
+                                                                                                       └─► GitHub API
+website Worker ─► Cloudflare API (read-only) ─► Workflows, Workers Logs
+```
+
+| Primitive                                                                                                                   | Used for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Workers](https://developers.cloudflare.com/workers/)                                                                       | Two Workers. `factory` has a cron trigger (`0 2 * * 1`) for bump-deps and serves `POST /webhook` (the GitHub App's webhook, verified with `GITHUB_WEBHOOK_SECRET`) and `POST /run` and `POST /triage`, guarded by `RUN_TOKEN`. `oxc-factory` serves the website.                                                                                                                                                                                                                                               |
+| [Durable Objects](https://developers.cloudflare.com/durable-objects/)                                                       | SQLite-backed. `BumpAgent`, one per target repository (named after `TARGET_REPO`), and `TriageAgent`, one per issue (`<repo>#<number>`). Each owns its sandbox Container, runs the agent's turns, and stores the current run id; `TriageAgent` also queues the issue's runs (one active, one pending). `SnapshotRegistry` holds each agent class's sandbox snapshot record.                                                                                                                                    |
+| [Agents SDK](https://developers.cloudflare.com/agents/), [Think](https://developers.cloudflare.com/agents/harnesses/think/) | `BumpAgent` and `TriageAgent` are Think agents sharing a `SandboxAgent` base: Think supplies the model loop, the tool calls (`run_command`, `write_file`, `fetch_url`), and the structured-output turns that return the reports.                                                                                                                                                                                                                                                                               |
+| [Workflows](https://developers.cloudflare.com/workflows/)                                                                   | `BumpDepsWorkflow` and `TriageWorkflow` (both `ThinkWorkflow`s) are the runs. Each step is durable and retried on its own, so a restart resumes where it stopped. `step.prompt` runs an agent turn as a step and validates its output against a schema. bump-deps runs one at a time and triage two; instances are kept for 30 days. The cron's instance id is `bump-<date>`, so a re-delivered cron joins that day's run; a triage run's id includes the webhook delivery id, so a redelivery is a duplicate. |
+| [Containers](https://developers.cloudflare.com/containers/)                                                                 | The Linux sandboxes (`factory-bump-deps-sandbox` and `factory-triage-sandbox`, `standard-2`), from the Cloudflare-managed `cloudflare/debian-trixie` image, so there is no Dockerfile. Only the prepare step starts one; it stops after 30 idle minutes and is destroyed at cleanup.                                                                                                                                                                                                                           |
+| Container snapshots                                                                                                         | After installing git and Vite+, prepare snapshots the sandbox before cloning, so the snapshot holds tools only. Later runs, on any issue, restore it and skip the bootstrap. It is keyed on the image and bootstrap script, retaken weekly, and rebuilt if a restore fails.                                                                                                                                                                                                                                    |
+| [Workers AI](https://developers.cloudflare.com/workers-ai/)                                                                 | The model, GLM-5.3 (`@cf/zai-org/glm-5.3`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| [AI Gateway](https://developers.cloudflare.com/ai-gateway/)                                                                 | Every model call goes through the `default` gateway, over HTTPS with `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN`. That account may differ from the one the Workers run in.                                                                                                                                                                                                                                                                                                                              |
+| [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)                                  | Both Workers enable observability. The factory writes structured JSON events (`log(event, fields)`) tagged with the run id; the website and `scripts/logs.ts` query them back per run.                                                                                                                                                                                                                                                                                                                         |
+| [Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)                                                 | GitHub App (with its webhook secret), AI Gateway, `RUN_TOKEN`, and the website's read token. GitHub credentials are used only inside Workflow steps; the AI Gateway token only for the Durable Object's model calls. None reaches the sandbox or the agent's tools.                                                                                                                                                                                                                                            |
+
+The website has no bindings to the agents. Its server functions call the Cloudflare REST API with `CLOUDFLARE_READ_TOKEN`: the Workflows API for runs and steps, and the Workers Observability telemetry query API for logs. The token must reach exactly one account.
 
 ## Deploy
 
@@ -69,7 +134,10 @@ One-time setup:
    - **Contents**, **Pull requests**, **Issues** and **Workflows**: read and write;
    - **Metadata**: read.
 
-   No webhook is needed. Generate a private key for it.
+   Generate a private key for it. For triage, also set up its webhook:
+   - **Webhook URL:** `https://factory.<subdomain>.workers.dev/webhook`, the factory Worker's URL. An App has only one webhook URL, so check that it isn't in use for something else.
+   - **Webhook secret:** a random string.
+   - **Events:** **Issues** and **Issue comment**.
 
 2. **Cloudflare deploy token.** Create a Cloudflare API token for the account that hosts the Workers, with these permissions:
    - **Workers Scripts: Edit**;
@@ -81,46 +149,49 @@ One-time setup:
 3. **Cloudflare read token.** Create a second, read-only token for the website, with read access to **Workflows** and **Workers Observability**.
 4. **Secrets.** Add these Actions secrets, either on the repository or on the organization:
 
-   | Actions secret          | Value                                                     |
-   | ----------------------- | --------------------------------------------------------- |
-   | `CLOUDFLARE_API_TOKEN`  | The deploy token (step 2)                                 |
-   | `CLOUDFLARE_READ_TOKEN` | The read token (step 3)                                   |
-   | `CLOUDFLARE_ACCOUNT_ID` | The AI Gateway's account; becomes `AI_GATEWAY_ACCOUNT_ID` |
-   | `CLOUDFLARE_API_KEY`    | The AI Gateway's token; becomes `AI_GATEWAY_API_TOKEN`    |
-   | `CAPTAIN_ID`            | The GitHub App's ID; becomes `GITHUB_APP_ID`              |
-   | `CAPTAIN_KEY`           | The `.pem` GitHub downloaded, as is                       |
-   | `RUN_TOKEN`             | A random string                                           |
+   | Actions secret           | Value                                                     |
+   | ------------------------ | --------------------------------------------------------- |
+   | `CLOUDFLARE_API_TOKEN`   | The deploy token (step 2)                                 |
+   | `CLOUDFLARE_READ_TOKEN`  | The read token (step 3)                                   |
+   | `CLOUDFLARE_ACCOUNT_ID`  | The AI Gateway's account; becomes `AI_GATEWAY_ACCOUNT_ID` |
+   | `CLOUDFLARE_API_KEY`     | The AI Gateway's token; becomes `AI_GATEWAY_API_TOKEN`    |
+   | `CAPTAIN_ID`             | The GitHub App's ID; becomes `GITHUB_APP_ID`              |
+   | `CAPTAIN_KEY`            | The `.pem` GitHub downloaded, as is                       |
+   | `CAPTAIN_WEBHOOK_SECRET` | The App's webhook secret; becomes `GITHUB_WEBHOOK_SECRET` |
+   | `RUN_TOKEN`              | A random string                                           |
 
 5. **Repository settings.** Enable **Allow auto-merge**, and require the `ci` status check on `main`.
 6. **First deploy.** Run the Deploy workflow from the Actions tab.
 
 ## Running and inspecting
 
-- Start a run now, instead of waiting for Monday:
+- Start a bump-deps run now, instead of waiting for Monday:
 
   ```bash
   vpx cf workflows instances create bump-deps --body '{"instance_id":"bump-manual-<id>","params":{"date":"<YYYY-MM-DD>","__agentName":"<owner/repo>","__agentBinding":"BUMP_AGENT","__workflowName":"BUMP_WORKFLOW"}}'
   ```
 
-  The [Run workflow](.github/workflows/run.yml) does the same through `POST /run`. To use it, set the `BUMP_DEPS_URL` variable, and make sure the Worker URL is reachable from Actions.
+- Triage an issue now: comment `/triage` on it, or call `POST /triage` with `{"issue": <number>}`. Unlike creating the instance by hand, this goes through the issue's run queue.
+
+- The [Run workflow](.github/workflows/run.yml) calls `POST /run`, or `POST /triage` when given an issue number. To use it, set the `FACTORY_URL` variable, and make sure the Worker URL is reachable from Actions.
 
 - See a run's status and per-step errors:
 
   ```bash
-  vpx cf workflows instances get <run-id> --workflow-name bump-deps
+  vpx cf workflows instances get <run-id> --workflow-name <bump-deps|triage>
   ```
 
 - Read a run's log in the terminal. This uses the local `cf` login.
 
   ```bash
-  vpx apps/bump-deps/scripts/logs.ts [run-id] [-v]
+  vpx apps/factory/scripts/logs.ts [run-id] [-v]
   ```
 
   You can also read it on the website.
 
 ## Development
 
-- Generate Worker types, then check and build everything, as CI does:
+- Generate Worker types, then check, test, and build everything, as CI does:
 
   ```bash
   vp run ready
@@ -132,4 +203,4 @@ One-time setup:
   vp run dev
   ```
 
-  Running the bump-deps sandbox locally under `vpx cf dev` needs a local Docker engine.
+  Running the agents' sandboxes locally under `vpx cf dev` needs a local Docker engine.

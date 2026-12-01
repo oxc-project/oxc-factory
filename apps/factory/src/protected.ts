@@ -1,7 +1,8 @@
 /**
- * The factory's hard rule for `.github/`, independent of the prompt and the skill. Those
- * workflows run with deploy secrets once a pull request auto-merges, so the only change the
- * factory commits there is a GitHub Action's pinned version:
+ * The factory's hard rules for what it commits, independent of the prompt and the skill.
+ *
+ * bump-deps: `.github/` workflows run with deploy secrets once a pull request auto-merges, so
+ * the only change the factory commits there is a GitHub Action's pinned version:
  *
  *   uses: owner/repo[/path]@<40-hex SHA> # <tag>
  *
@@ -11,13 +12,42 @@
 
 export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
 
-/** Whether `path` is under a protected prefix. Case-insensitive, to be safe. */
-export function isProtectedPath(path: string): boolean {
-  const normalized = path
+/**
+ * Triage: a fix written from an issue (untrusted text) never touches these. Workflows pushed
+ * to a branch in the repository run with its secrets before anyone reviews the pull request,
+ * skills steer the agents, and Git hooks run on maintainers' machines.
+ */
+export const TRIAGE_FORBIDDEN_PREFIXES = [".github/", ".agents/", ".vite-hooks/"] as const;
+
+/**
+ * Files a reviewer should look at twice in a triage fix: they run in CI or at deploy time,
+ * where the deploy credentials are.
+ */
+const SENSITIVE_FILE =
+  /(?:^|\/)(?:package\.json|pnpm-[^/]*|cloudflare\.config\.ts|vite\.config\.ts)$/;
+
+function normalizePath(path: string): string {
+  return path
     .replace(/^(?:\.\/)+/, "")
     .replace(/^\/+/, "")
     .toLowerCase();
+}
+
+/** Whether `path` is under a protected prefix. Case-insensitive, to be safe. */
+export function isProtectedPath(path: string): boolean {
+  const normalized = normalizePath(path);
   return PROTECTED_PATH_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+/** Whether a triage fix may not change `path`. Case-insensitive, to be safe. */
+export function isTriageForbiddenPath(path: string): boolean {
+  const normalized = normalizePath(path);
+  return TRIAGE_FORBIDDEN_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+/** Whether `path` runs in CI or at deploy time; see `SENSITIVE_FILE`. */
+export function isSensitivePath(path: string): boolean {
+  return SENSITIVE_FILE.test(normalizePath(path));
 }
 
 /** A pinned action reference: `owner/repo[/path]@sha # tag`. Quoted values are not accepted. */

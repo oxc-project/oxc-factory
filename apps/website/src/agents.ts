@@ -22,6 +22,13 @@ export const AGENTS: readonly Agent[] = [
     workflow: "bump-deps",
     schedule: "Mondays 02:00 UTC",
   },
+  {
+    id: "triage",
+    name: "triage",
+    description:
+      "Triages each new issue: follows the repository's triage skill to reproduce it and find the cause, comments and labels, and opens a fix pull request for confirmed bugs. It never merges.",
+    workflow: "triage",
+  },
 ];
 
 export function findAgent(id: string): Agent | undefined {

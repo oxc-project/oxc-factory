@@ -1,0 +1,136 @@
+/**
+ * The triage workflow's GitHub reads and label writes. Called from inside workflow steps, with
+ * an Octokit the step connected itself.
+ */
+import {
+  ensureLabels,
+  hasWriteAccess,
+  removeLabels,
+  type Octokit,
+  type RepoRef,
+} from "../github.ts";
+import { isBot } from "./webhook.ts";
+import type { Trigger } from "./webhook.ts";
+import {
+  MAX_BODY_CHARS,
+  MAX_COMMENTS,
+  MAX_COMMENT_CHARS,
+  truncate,
+  type IssueContext,
+} from "./context.ts";
+import {
+  SKIP_LABEL,
+  STATE_LABELS,
+  hasLabel,
+  isTriageLabel,
+  staleStateLabels,
+  type TriageState,
+} from "./labels.ts";
+
+/** How many other open issues the agent sees, for spotting duplicates. */
+const OPEN_ISSUES = 100;
+
+type LabelLike = string | { name?: string };
+
+function labelNames(labels: readonly LabelLike[]): string[] {
+  return labels
+    .map((label) => (typeof label === "string" ? label : (label.name ?? "")))
+    .filter(Boolean);
+}
+
+/**
+ * Loads the issue as it is now (not as the webhook described it), or says why this run should
+ * not triage it. Also creates any missing state label.
+ */
+export async function loadIssue(
+  github: Octokit,
+  ref: RepoRef,
+  trigger: Trigger,
+): Promise<{ skip: string } | { issue: IssueContext }> {
+  const { data: issue } = await github.rest.issues.get({ ...ref, issue_number: trigger.issue });
+  if (issue.pull_request) return { skip: "it is a pull request" };
+  if (issue.state !== "open") return { skip: "the issue is closed" };
+  const labels = labelNames(issue.labels);
+  if (hasLabel(labels, SKIP_LABEL)) return { skip: `the issue is labeled ${SKIP_LABEL}` };
+  if (trigger.kind === "command") {
+    const commenter = trigger.commenter ?? "";
+    if (!commenter || !(await hasWriteAccess(github, ref, commenter))) {
+      return { skip: `${commenter || "the commenter"} cannot push to the repository` };
+    }
+  }
+  if (trigger.kind === "reply" && !hasLabel(labels, STATE_LABELS.needsInfo.name)) {
+    return { skip: `the issue is no longer labeled ${STATE_LABELS.needsInfo.name}` };
+  }
+
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...ref,
+    issue_number: issue.number,
+    per_page: 100,
+  });
+  const repoLabels = await github.paginate(github.rest.issues.listLabelsForRepo, {
+    ...ref,
+    per_page: 100,
+  });
+  await ensureLabels(
+    github,
+    ref,
+    repoLabels.map((label) => label.name),
+    Object.values(STATE_LABELS),
+  );
+  const { data: open } = await github.rest.issues.listForRepo({
+    ...ref,
+    state: "open",
+    sort: "created",
+    direction: "desc",
+    per_page: OPEN_ISSUES,
+  });
+
+  const recent = comments.slice(-MAX_COMMENTS);
+  return {
+    issue: {
+      number: issue.number,
+      url: issue.html_url,
+      title: issue.title,
+      author: issue.user?.login ?? "ghost",
+      association: issue.author_association ?? "NONE",
+      createdAt: issue.created_at,
+      labels,
+      body: truncate(issue.body ?? "", MAX_BODY_CHARS),
+      comments: recent.map((comment) => ({
+        author: comment.user?.login ?? "ghost",
+        association: comment.author_association,
+        bot: isBot(comment.user ?? undefined),
+        createdAt: comment.created_at,
+        body: truncate(comment.body ?? "", MAX_COMMENT_CHARS),
+      })),
+      omittedComments: comments.length - recent.length,
+      repoLabels: repoLabels
+        .filter((label) => !isTriageLabel(label.name))
+        .map((label) => ({ name: label.name, description: label.description ?? "" })),
+      openIssues: open
+        .filter((other) => !other.pull_request && other.number !== issue.number)
+        .map((other) => ({ number: other.number, title: other.title })),
+    },
+  };
+}
+
+/** Makes `state` the issue's only state label, reading its labels as they are now. */
+export async function setState(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  state: TriageState,
+): Promise<void> {
+  const current = labelNames(
+    await github.paginate(github.rest.issues.listLabelsOnIssue, {
+      ...ref,
+      issue_number: issue,
+      per_page: 100,
+    }),
+  );
+  await removeLabels(github, ref, issue, staleStateLabels(current, state));
+  const name = STATE_LABELS[state].name;
+  if (!hasLabel(current, name)) {
+    await github.rest.issues.addLabels({ ...ref, issue_number: issue, labels: [name] });
+  }
+}

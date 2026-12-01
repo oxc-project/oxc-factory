@@ -4,34 +4,46 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 
 ## Commands
 
-- Run `vp run ready` before you finish. It generates Worker types, runs `vp check` (format, lint, types), and builds every app. CI runs the same command, and it is the required `ci` check.
+- Run `vp run ready` before you finish. It generates Worker types, runs `vp check` (format, lint, types), runs every app's `test` script, and builds every app. CI runs the same command, and it is the required `ci` check.
+- Unit tests live next to the code as `*.test.ts`, import from `vite-plus/test`, and cover pure modules only. `apps/factory/vite.config.ts` leaves the Workers plugin out in test mode, so they run in Node.
 - Run `cf` as `vpx cf <command>`; it is a local dev dependency.
 - `.github/workflows/deploy.yml` deploys on push to `main`, uploading the code and the Worker secrets together.
-- To test bump-deps end to end after a deploy, follow the steps in the README's "Running and inspecting" section:
-  - start a run with `vpx cf workflows instances create bump-deps --body ...`;
-  - watch it with `vpx cf workflows instances get <id> --workflow-name bump-deps`;
-  - read its log with `vpx apps/bump-deps/scripts/logs.ts <id>`.
+- To test an agent end to end after a deploy, follow the steps in the README's "Running and inspecting" section:
+  - start a bump-deps run with `vpx cf workflows instances create bump-deps --body ...`, or a triage run with `POST /triage` (or a `/triage` comment on an issue);
+  - watch it with `vpx cf workflows instances get <id> --workflow-name <bump-deps|triage>`;
+  - read its log with `vpx apps/factory/scripts/logs.ts <id>`.
 
 ## Code map
 
-- `apps/bump-deps`, the dependency-upgrade agent:
-  - `src/index.ts`: the Worker entry. It handles the cron and `POST /run`.
-  - `src/workflow.ts`: `BumpDepsWorkflow`, the run.
-    - Steps: prepare → read-skill → upgrade (the agent's turn, `step.prompt`) → verify → pull-request → auto-merge, or close-stale-pr when nothing changed → cleanup.
-  - `src/agent.ts`: `BumpAgent`, a Think agent whose Durable Object owns the sandbox Container.
+- `apps/factory`, the agents, deployed as the `factory` Worker:
+  - `src/index.ts`: the Worker entry. It handles the cron, `POST /run`, `POST /triage`, and `POST /webhook`.
+  - `src/sandbox-agent.ts`: `SandboxAgent`, the Think agent base class whose Durable Object owns a sandbox Container.
     - The sandbox bootstrap and snapshots.
     - The model tools: `run_command`, `write_file`, `fetch_url`.
-  - `src/prompt.ts`: the system prompt and `SKILL_PATH`.
-  - `src/report.ts`: the report schema and the PR body.
-  - `src/github.ts`: the GitHub App client.
+  - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
+  - `src/github.ts`: the GitHub App client and shared GitHub helpers.
+  - `src/protected.ts`: the paths the factory refuses to commit.
   - `src/log.ts`: structured logs.
-  - `cloudflare.config.ts`: bindings, secrets, cron, container.
+  - `src/bump-deps/`, the dependency-upgrade agent:
+    - `workflow.ts`: `BumpDepsWorkflow`, the run.
+      - Steps: prepare → read-skill → upgrade (the agent's turn, `step.prompt`) → verify → pull-request → auto-merge, or close-stale-pr when nothing changed → cleanup.
+    - `agent.ts`: `BumpAgent`, one per target repository.
+    - `prompt.ts`: the system prompt and `SKILL_PATH`.
+    - `report.ts`: the report schema and the PR body.
+  - `src/triage/`, the issue-triage agent:
+    - `webhook.ts`: signature verification and `route()`, which decides what starts a run.
+    - `agent.ts`: `TriageAgent`, one per issue. It queues the issue's runs: one active, at most one pending.
+    - `workflow.ts`: `TriageWorkflow`, the run.
+      - Steps: load-issue → reset-conversation → prepare → read-skill → investigate (`step.prompt`) → record-investigation → for confirmed bugs, reset-workspace → fix (`step.prompt`) → verify → pull-request → comment → labels → cleanup, or mark-failed → cleanup.
+    - `issue.ts`: loading the issue and setting its state label.
+    - `labels.ts`, `report.ts`, `context.ts`, `prompt.ts`: state labels, output schemas and rendering, the issue as the prompt shows it, and the system prompt.
+  - `cloudflare.config.ts`: bindings, secrets, cron, containers.
 - `apps/website`, a TanStack Start app deployed as the `oxc-factory` Worker:
   - `src/routes/`: the pages.
   - `src/agents.ts`: the agent registry.
   - `src/server/`: Cloudflare API calls and server functions.
   - `src/run-view.ts`: the serializable view models.
-- `.agents/skills/bump-deps/SKILL.md`: the skill bump-deps follows when it runs on this repository. Changing it changes what the agent upgrades here.
+- `.agents/skills/bump-deps/SKILL.md` and `.agents/skills/triage/SKILL.md`: the skills the agents follow on this repository. Changing them changes what the agents do here.
 
 ## Rules
 
@@ -40,18 +52,34 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - Credentials stay in Workflow steps. Never pass a token to the sandbox or to the agent's tools, and never return one from a step, because step results are persisted.
 - The clone token is the only exception. It is contents:read only, it is created and revoked inside the prepare step, and it reaches git only through `GIT_CONFIG_*` env vars.
 
+### Workflows
+
+- Emit Workflow logs inside `step.do` callbacks. Code outside steps reruns on every replay, so logs there would be duplicated. `step.prompt` is not a `step.do`: log its result in the next step.
+- Log through `log(event, fields)` in `src/log.ts`, so the website and `scripts/logs.ts` can show the event name and its fields.
+- What an agent does on a repository belongs in that repository's skill, not in the factory code. Each agent's `prompt.ts` holds only rules that apply to every repository.
+
 ### bump-deps
 
 - Under `.github/`, the factory commits only re-pinned `uses:` lines whose `# <tag>` resolves to the pinned SHA in the action's repository (`src/protected.ts`, enforced in the pull-request step). Do not loosen it: those workflows run with deploy secrets after auto-merge.
-- What to upgrade belongs in the target repository's skill, not in the factory code. `src/prompt.ts` holds only rules that apply to every repository.
-- Emit Workflow logs inside `step.do` callbacks. Code outside steps reruns on every replay, so logs there would be duplicated.
-- Log through `log(event, fields)` in `src/log.ts`, so the website and `scripts/logs.ts` can show the event name and its fields.
+
+### triage
+
+- Issue text is untrusted. The prompt wraps it in `<issue>` and says so, but the real protection is structural:
+  - the agent holds no credentials;
+  - the Workflow does every write;
+  - the fix is never auto-merged.
+    Keep it that way.
+- A triage fix never touches `.github/`, `.agents/` or `.vite-hooks/` (`TRIAGE_FORBIDDEN_PREFIXES` in `src/protected.ts`, checked in verify and again in pull-request). Workflows pushed to a branch run with the repository's secrets before review.
+- Agent text reaches GitHub only through `neutralize()` in `src/triage/report.ts`, so it cannot mention people or forge the factory's comment markers.
+- The factory decides the state label (`finalState`). Classification labels are applied only if the repository already has them, and never `triage:` ones.
+- Who may rerun triage is checked in `load-issue` against live data (`hasWriteAccess`), not from the webhook payload: webhooks report private organization members as contributors.
+- `step.reportComplete` comes after the cleanup step, so the issue's next queued run never meets this run's sandbox.
 
 ### Sandbox
 
 - The sandbox uses the Cloudflare-managed `cloudflare/debian-trixie` image, and `prepare()` installs git and Vite+ into it.
 - Do not add a Dockerfile. Building one needs Docker, and `vp run ready` must keep working inside the agent's own sandbox, which has none.
-- `prepare()` saves a Container snapshot right after the bootstrap, before cloning, so the snapshot holds tools only. Its key hashes the image and `BOOTSTRAP_SCRIPT`.
+- `prepare()` saves a Container snapshot right after the bootstrap, before cloning, so the snapshot holds tools only. Its key hashes the image and `BOOTSTRAP_SCRIPT`. It is stored in `SnapshotRegistry` under the agent's `snapshotName`, so every Durable Object of that class (every issue, for triage) restores the same one.
   - Bump `SNAPSHOT_VERSION` to retire a snapshot for any other reason.
 - Only `prepare()` starts the sandbox. Later steps must fail if it is gone, never start an empty one.
 
