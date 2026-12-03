@@ -13,7 +13,7 @@
   ],
   "brief": "Read decisions.md first, then results/r02-a1.json for the finding. Stack B, top layer: branch factory-foundation/t11-unstable-gate from t05's branch (factory-foundation/t05-safe-text). mergeReadiness() treats mergeable_state 'unstable' as ready (review/pr.ts:247 at t02). On a repository whose base branch has no required status checks, a pending or failing check also reads 'unstable', so the factory would merge, and deploy, before CI passes. Done when:\n- 'unstable' counts as ready only if the base branch has required status checks, read live through the REST API (branch protection or rulesets, whichever applies; handle a 404 or no permission as 'none');\n- without required checks, the merge waits until every check run and status on the pinned head SHA has completed successfully;\n- the README and AGENTS.md say so.\nNever loosen mergeDecision(). Unit-test the pure decision. Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydZKmzetD2TPenQ5AM3",
   "attempts": 1,
   "wip_branch": null,
