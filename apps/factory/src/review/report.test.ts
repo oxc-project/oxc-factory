@@ -38,6 +38,7 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     paths: ["apps/factory/src/sandbox-agent.ts"],
     draft: false,
     complete: true,
+    compareError: null,
     skipped: false,
     retargetedTo: null,
     ...overrides,
@@ -66,6 +67,14 @@ describe("mergeDecision", () => {
         reason: "GitHub did not list all of its changed files",
       });
     }
+  });
+
+  it("says when GitHub could not compare it at all", () => {
+    const failed = input({ complete: false, compareError: "Server Error (HTTP 500)" });
+    expect(mergeDecision(failed)).toEqual({
+      merge: false,
+      reason: "GitHub could not compare it with its base branch (Server Error (HTTP 500))",
+    });
   });
 
   it("never merges a pull request retargeted after the review read its base", () => {

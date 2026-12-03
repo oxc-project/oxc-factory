@@ -54,6 +54,8 @@ export interface MergeInput {
   paths: readonly string[];
   /** Whether `paths` is known to be the whole list; GitHub caps the lists it returns. */
   complete: boolean;
+  /** Why GitHub could not compare the reviewed commit with its base, or null if it did. */
+  compareError: string | null;
   draft: boolean;
   skipped: boolean;
   /**
@@ -93,6 +95,12 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.skipped) return { merge: false, reason: "it is labeled `review: skip`" };
   if (input.retargetedTo !== null) {
     return { merge: false, reason: retargetedReason(input.retargetedTo) };
+  }
+  if (input.compareError !== null) {
+    return {
+      merge: false,
+      reason: `GitHub could not compare it with its base branch (${input.compareError})`,
+    };
   }
   if (!input.complete) {
     return { merge: false, reason: "GitHub did not list all of its changed files" };
