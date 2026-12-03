@@ -9,7 +9,7 @@
   ],
   "brief": "Read decisions.md, then results/r04-a1.json (nit #6) and results/f03-a1.json. r04 #6 was assigned to f03, but its code (othersCommits/foreignCommits) exists only on t04's branch, so f03 could not fix it. On factory-foundation/t04-triage-pipeline (after f04's commits), fix r04 #6: commits from a squash-merged triage PR (branch kept) are never reachable from main, so a maintainer's fixup there blocks triage of that issue for good, with a /tree/ link to a dead branch. f04 runs before this task and writes the same branch; start from its head, dc4513f. Note f04 replaced othersCommits with branchState (b92008b) and changed how the App's commits are recognized (d93fa85); fix #6 on that code.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydZcsQKwnwXPm4DVo22",
   "attempts": 1,
   "wip_branch": null,
