@@ -1,0 +1,12 @@
+{
+  "task": "rf10b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "22dfe0baf2e8cd3188e0f19d37f6bbb21269de95",
+  "reviewed": "factory-foundation/t10-exclusive-prepare, fix commit ab98461..22dfe0b only (AGENTS.md, sandbox-agent.ts, sandbox-generation.ts and its test, tools.ts)",
+  "gate": "vp run ready (node_modules/.bin/vp, pnpm 12.25.1 --frozen-lockfile, lockfile unchanged, tree clean after) on 22dfe0b: pass, exit 0, 6/6 tasks, 15 test files, 126 tests, no lint or type errors, both apps build",
+  "summary": "No must-fix findings. All three rf10 findings are fixed. #1: #startSandbox now waits at most DESTROY_TIMEOUT_MS (5 min) for destroys in flight (DestroyTracker.settled, sandbox-agent.ts:301) and fails the start when exceeded; the start's own destroy of a running sandbox is bounded too (:292-296). The generation is still re-checked after the awaits and right before the synchronous start() (:305). 10 minutes of worst-case waiting fits PREPARE_STEP's 50 minutes. #2: the tracking is a pure DestroyTracker (sandbox-generation.ts:70-94) with four tests; the 'tracked while waiting' test really exercises the drain loop (without the loop it would resolve after the first destroy). #3: AGENTS.md:31 and :136-137 and sandbox-generation.ts:7-8 and :55-56 now say cleanup claims a generation. Moving withTimeout to tools.ts keeps it pure and unchanged. Security rules are untouched: no change to credentials, tokens, merge gates or neutralize(). Findings, ranked:\n1. nit (consistency, low impact) apps/factory/src/sandbox-agent.ts:679, :700, :775 and :926: #destroy() still awaits container.destroy() with no bound, while the start's own destroy is now bounded. A hang there costs the attempt its step timeout (or the cleanup step's retries) rather than failing after 5 minutes; later starts are still protected by settled(). Optional: wrap #destroyContainer's await in #destroy with the same withTimeout.\n2. noting only: a destroy that never settles stays in DestroyTracker's chain for the Durable Object instance's lifetime, so every later start in that instance fails after 5 minutes until the instance is evicted. That fails closed and is strictly better than before (an unbounded hang); not a defect.",
+  "gotchas": [
+    "setup-repo failed as decisions.md says; npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile in a detached worktree, then node_modules/.bin/vp, left the lockfile unchanged."
+  ]
+}
