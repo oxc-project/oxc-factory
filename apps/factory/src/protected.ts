@@ -8,9 +8,9 @@
  *
  * on a line that already existed, with the same prefix and the same action. The workflow then
  * checks that `<tag>` is a tag of `owner/repo` pointing at exactly that SHA (see `ActionPin`).
- * Everywhere else, bump-deps is barred from `BUMP_DEPS_FORBIDDEN_PREFIXES`, apart from test
- * files in the factory's source, and from every Vite and Cloudflare config
- * (`isBumpDepsForbiddenPath`).
+ * Everywhere else, bump-deps is barred from `BUMP_DEPS_FORBIDDEN_PREFIXES`, from every build
+ * config, test file, package manager hook and patch file (`isBumpDepsForbiddenPath`), and from
+ * any change to package manager files but registry versions (`src/manifests.ts`).
  */
 
 export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
@@ -29,15 +29,26 @@ export const TRIAGE_FORBIDDEN_PREFIXES = [".github/", ".agents/", ".vite-hooks/"
  */
 export const FACTORY_SOURCE_PREFIX = "apps/factory/src/";
 
-/** Unit tests in the factory's source: nothing the Worker bundles imports them. */
-const TEST_FILE = /\.test\.ts$/;
+/**
+ * Every Vite, Cloudflare and Wrangler config, at any depth: they decide what is built, bundled
+ * and deployed. Every extension the tools look up counts, since `vite.config.js` would take
+ * precedence over `vite.config.ts`, and `cf` also reads `wrangler.json`, `wrangler.jsonc` and
+ * `wrangler.toml`.
+ */
+const BUILD_CONFIG =
+  /(?:^|\/)(?:(?:vite|cloudflare)\.config\.[cm]?[jt]s|wrangler\.(?:json|jsonc|toml))$/;
 
 /**
- * Every Vite and Cloudflare config, at any depth: they decide what is built, bundled and
- * deployed. Every extension the tools look up counts, since `vite.config.js` would take
- * precedence over `vite.config.ts`.
+ * Files that run code when the repository is installed, tested or built, at any depth:
+ * - every file Vitest would run as a test: the deploy runs the tests before it builds the Worker,
+ *   in the same checkout, so a test could rewrite the source that ships;
+ * - pnpm's install hooks (`.pnpmfile.cjs`, `.pnpmfile.mjs`) and `.npmrc`, which can redirect
+ *   where packages come from;
+ * - patch files, which pnpm applies to installed packages (`.patch`, or anything in a `patches/`
+ *   directory; the workflow also bars the files `patchedDependencies` names).
  */
-const BUILD_CONFIG = /(?:^|\/)(?:vite|cloudflare)\.config\.[cm]?[jt]s$/;
+const RUNS_AT_BUILD =
+  /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|\.pnpmfile\.[cm]?js|\.npmrc|[^/]+\.patch)$|(?:^|\/)patches(?:\/|$)/;
 
 /**
  * bump-deps: its pull request merges without review, so it never changes what a triage fix
@@ -51,10 +62,9 @@ export const BUMP_DEPS_FORBIDDEN_PREFIXES = [
 
 /**
  * Files a reviewer should look at twice in a triage fix: they run in CI or at deploy time,
- * where the deploy credentials are.
+ * where the deploy credentials are. Build configs (`BUILD_CONFIG`) count too.
  */
-const SENSITIVE_FILE =
-  /(?:^|\/)(?:package\.json|pnpm-[^/]*|cloudflare\.config\.ts|vite\.config\.ts)$/;
+const SENSITIVE_FILE = /(?:^|\/)(?:package\.json|pnpm-[^/]*|\.pnpmfile\.[cm]?js|\.npmrc)$/;
 
 function normalizePath(path: string): string {
   return path
@@ -86,24 +96,29 @@ export function isTriageForbiddenPath(path: string): boolean {
 }
 
 /**
- * Whether bump-deps may not change `path`: under `BUMP_DEPS_FORBIDDEN_PREFIXES` (a `*.test.ts`
- * file inside the factory's source excepted), or a Vite or Cloudflare config. Case-insensitive,
- * to be safe.
+ * Whether bump-deps may not change `path`: under `BUMP_DEPS_FORBIDDEN_PREFIXES`, a build config
+ * (`BUILD_CONFIG`), or a file that runs at install, test or build time (`RUNS_AT_BUILD`).
+ * Case-insensitive, to be safe.
  */
 export function isBumpDepsForbiddenPath(path: string): boolean {
   const normalized = normalizePath(path);
-  const isFactoryTest = normalized.startsWith(FACTORY_SOURCE_PREFIX) && TEST_FILE.test(normalized);
   return (
-    BUMP_DEPS_FORBIDDEN_PREFIXES.some(
-      (prefix) =>
-        touches(normalized, prefix) && !(prefix === FACTORY_SOURCE_PREFIX && isFactoryTest),
-    ) || BUILD_CONFIG.test(normalized)
+    BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => touches(normalized, prefix)) ||
+    BUILD_CONFIG.test(normalized) ||
+    RUNS_AT_BUILD.test(normalized)
   );
 }
 
-/** Whether `path` runs in CI or at deploy time; see `SENSITIVE_FILE`. */
+/** Whether `path` is one of `paths`, compared the way the bars compare paths. */
+export function isSamePath(path: string, paths: readonly string[]): boolean {
+  const normalized = normalizePath(path);
+  return paths.some((other) => normalizePath(other) === normalized);
+}
+
+/** Whether `path` runs in CI or at deploy time; see `SENSITIVE_FILE` and `BUILD_CONFIG`. */
 export function isSensitivePath(path: string): boolean {
-  return SENSITIVE_FILE.test(normalizePath(path));
+  const normalized = normalizePath(path);
+  return SENSITIVE_FILE.test(normalized) || BUILD_CONFIG.test(normalized);
 }
 
 /** A pinned action reference: `owner/repo[/path]@sha # tag`. Quoted values are not accepted. */
