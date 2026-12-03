@@ -5,7 +5,7 @@
   "files": [],
   "brief": "Stack A's top fix layer. Create factory-foundation/t17-review-fixes-a from factory-foundation/t14-repo-policy at cb7af03 with a normal push. Fix t07's A1, A2, A3 (must-fix) and the bug nits A4, A6, A7, A8 and A9's code part; fold in A5 and A9's wording (docs).\nAlso close the gap t16's evaluation found: the review merge gate checks the fixed TRIAGE_FORBIDDEN_PREFIXES, not the repository's t14 policy. mergeDecision() for triage fixes must also refuse any path the base commit's .agents/policy.json forbids for triage, read from the base SHA via the GitHub API like the skill. Fail closed on an invalid policy, and never loosen the existing gates. Note: Stack B (t02/t11) also changes review/report.ts and moves merge helpers to review/merge.ts; keep this change small and say in the result what will conflict when the stacks combine.\nRead decisions.md (including \"A a\"), results/t07-a1.json and REVIEW.md on wip/factory-foundation-t07 (00d80fa). For each finding report fixed (SHA), refuted (evidence) or won't-fix (reason). Gate as usual (vp run ready with the repo-local node_modules/.bin/vp; pnpm 12.25.1), with tests for each fix. After the first normal push, add commits by plain `git push` only: never rebase, never force-push, never touch another branch, never push to main. Check %an/%cn before every push. Report sha, branch, gate, and a \"plan\" (PR title and body draft for t08, per writing-commits-and-prs). Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydbCFNTtCpQnA293TG4",
   "attempts": 1,
   "wip_branch": null,
