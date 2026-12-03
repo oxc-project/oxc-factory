@@ -228,6 +228,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           log("already-on-default-branch", { runId, branch: base });
           return null;
         }
+        const branch = { repositoryId: repository.node_id, branch: BUMP_DEPS_BRANCH };
         // Moves the branch only if no one else has a pull request open from it.
         const outcome = await openOrUpdatePullRequest(github, ref, {
           head: BUMP_DEPS_BRANCH,
@@ -235,8 +236,21 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           title: prTitle(report),
           body: renderPrBody(report, runId),
           botLogin,
-          moveHead: () => forceBranch(github, ref, BUMP_DEPS_BRANCH, commit.sha),
-          restoreHead: (move) => restoreBranch(github, ref, BUMP_DEPS_BRANCH, move),
+          moveHead: () => forceBranch(github, ref, { ...branch, sha: commit.sha }),
+          restoreHead: async (move) => {
+            try {
+              const restore = await restoreBranch(github, ref, { ...branch, move });
+              log("branch-restore", { runId, ...move, restore });
+              return restore;
+            } catch (error) {
+              log(
+                "branch-restore",
+                { runId, ...move, restore: "failed", ...describeError(error) },
+                "error",
+              );
+              throw error;
+            }
+          },
         });
         if (outcome.status === "human-pr") {
           const { url, restore } = outcome;

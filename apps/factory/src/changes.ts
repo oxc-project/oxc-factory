@@ -162,28 +162,74 @@ export interface HeadMove {
   to: string;
 }
 
+/** The object id that, as a ref's old value, says the ref does not exist, and as its new value
+ * deletes it. */
+export const NO_REF = "0".repeat(40);
+
+/** The `refUpdates` entry that moves `branch` from `from` to `to`; null means no branch. */
+export function refUpdate(branch: string, from: string | null, to: string | null) {
+  return {
+    name: `refs/heads/${branch}`,
+    beforeOid: from ?? NO_REF,
+    afterOid: to ?? NO_REF,
+    force: true,
+  };
+}
+
 /**
- * Points `branch` at `sha`, creating it or force-updating it, and returns the move: `from` is
- * the tip read just before the update.
+ * Points `branch` at `to` (null: deletes it), but only if it still points at `from` (null: only
+ * if it does not exist), so a push made since `from` was read is never dropped. Throws when the
+ * branch moved; read it again before retrying. `repositoryId` is the repository's node id.
+ */
+export async function moveBranch(
+  github: Octokit,
+  options: { repositoryId: string; branch: string; from: string | null; to: string | null },
+): Promise<void> {
+  // REST cannot compare and swap a ref; GraphQL's updateRefs can, atomically. It was once
+  // behind the update-refs preview; the header is ignored where it no longer is.
+  await github.graphql(
+    `mutation ($repositoryId: ID!, $refUpdates: [RefUpdate!]!) {
+      updateRefs(input: { repositoryId: $repositoryId, refUpdates: $refUpdates }) {
+        clientMutationId
+      }
+    }`,
+    {
+      headers: { accept: "application/vnd.github.update-refs-preview+json" },
+      repositoryId: options.repositoryId,
+      refUpdates: [refUpdate(options.branch, options.from, options.to)],
+    },
+  );
+}
+
+/** Where `branch` points, or null if there is no such branch. */
+export async function branchTip(
+  github: Octokit,
+  ref: RepoRef,
+  branch: string,
+): Promise<string | null> {
+  try {
+    const { data } = await github.rest.git.getRef({ ...ref, ref: `heads/${branch}` });
+    return data.object.sha;
+  } catch (error) {
+    if (httpStatus(error) === 404) return null;
+    throw error;
+  }
+}
+
+/**
+ * Points `branch` at `sha`, creating it if needed, from the tip read just before (`moveBranch`),
+ * and returns the move. `from` is exact: a push after the read fails the move, and a retry
+ * reads that push.
  */
 export async function forceBranch(
   github: Octokit,
   ref: RepoRef,
-  branch: string,
-  sha: string,
+  options: { repositoryId: string; branch: string; sha: string },
 ): Promise<HeadMove> {
-  let from: string;
-  try {
-    const { data } = await github.rest.git.getRef({ ...ref, ref: `heads/${branch}` });
-    from = data.object.sha;
-  } catch (error) {
-    if (httpStatus(error) !== 404) throw error;
-    await github.rest.git.createRef({ ...ref, ref: `refs/heads/${branch}`, sha });
-    return { from: null, to: sha };
-  }
-  // Any error here is real (a protected branch, say), not a missing branch.
-  await github.rest.git.updateRef({ ...ref, ref: `heads/${branch}`, sha, force: true });
-  return { from, to: sha };
+  const from = await branchTip(github, ref, options.branch);
+  if (from === options.sha) return { from, to: options.sha };
+  await moveBranch(github, { ...options, from, to: options.sha });
+  return { from, to: options.sha };
 }
 
 /** What undoing a move does, given the branch's tip now (`current`, null: it is gone). */
@@ -199,9 +245,9 @@ export type RestorePlan =
  * they are.
  */
 export function restorePlan(current: string | null, move: HeadMove): RestorePlan {
+  if (move.from === move.to) return { kind: "leave", reason: "unchanged" };
   if (current === null) return { kind: "leave", reason: "gone" };
   if (current !== move.to) return { kind: "leave", reason: "moved" };
-  if (move.from === move.to) return { kind: "leave", reason: "unchanged" };
   return move.from === null ? { kind: "delete" } : { kind: "update", sha: move.from };
 }
 
@@ -209,40 +255,43 @@ export function restorePlan(current: string | null, move: HeadMove): RestorePlan
 export type RestoreOutcome = "restored" | "deleted" | "left-moved" | "left-gone" | "left-unchanged";
 
 /**
- * Undoes `move` (`restorePlan`) on `branch` through REST. REST cannot compare and swap a ref,
- * so the check that the branch is still at `move.to` and the write are two calls; a push in
- * between is the only one it can drop. Use a compare-and-swap where one is available.
+ * Undoes `move` on `branch` with a compare-and-swap from `move.to` (`moveBranch`): back to
+ * `move.from`, or deleting the branch if the move created it. When the swap is refused, the
+ * branch is read again: if it no longer points at the App's commit, someone pushed to it or
+ * deleted it, and it is left as they made it (`restorePlan`); otherwise the refusal is real and
+ * is thrown.
  */
 export async function restoreBranch(
   github: Octokit,
   ref: RepoRef,
-  branch: string,
-  move: HeadMove,
+  options: { repositoryId: string; branch: string; move: HeadMove },
 ): Promise<RestoreOutcome> {
-  let current: string | null;
+  const { repositoryId, branch, move } = options;
+  const plan = restorePlan(move.to, move);
+  if (plan.kind === "leave") return `left-${plan.reason}`;
   try {
-    const { data } = await github.rest.git.getRef({ ...ref, ref: `heads/${branch}` });
-    current = data.object.sha;
+    await moveBranch(github, { repositoryId, branch, from: move.to, to: move.from });
+    return plan.kind === "delete" ? "deleted" : "restored";
   } catch (error) {
-    if (httpStatus(error) !== 404) throw error;
-    current = null;
+    const outcome = refusedRestoreOutcome(await branchTip(github, ref, branch), move);
+    if (outcome === null) throw error;
+    return outcome;
   }
+}
+
+/**
+ * What a refused restore of `move` (`restoreBranch`) did, from the branch's tip read after the
+ * refusal (`current`, null: gone): at `move.from` already, the restore took effect and only its
+ * answer was lost; away from the App's commit, someone moved or deleted the branch
+ * (`left-moved`, `left-gone`); still at the App's commit, the refusal was real (null).
+ */
+export function refusedRestoreOutcome(
+  current: string | null,
+  move: HeadMove,
+): RestoreOutcome | null {
+  if (current === move.from) return current === null ? "deleted" : "restored";
   const plan = restorePlan(current, move);
-  switch (plan.kind) {
-    case "leave":
-      return `left-${plan.reason}`;
-    case "delete":
-      await github.rest.git.deleteRef({ ...ref, ref: `heads/${branch}` });
-      return "deleted";
-    case "update":
-      await github.rest.git.updateRef({
-        ...ref,
-        ref: `heads/${branch}`,
-        sha: plan.sha,
-        force: true,
-      });
-      return "restored";
-  }
+  return plan.kind === "leave" ? `left-${plan.reason}` : null;
 }
 
 /** Who opened a pull request, as `pulls.list` reports it; `null` for a deleted account. */
@@ -265,9 +314,21 @@ export function choosePullRequest<P extends PullRequestAuthor>(
   return ours ? { kind: "ours", pull: ours } : { kind: "none" };
 }
 
+/** How undoing a move ended, or `failed: <error>` when the restore itself threw. */
+export type RestoreResult = RestoreOutcome | `failed: ${string}`;
+
+/** Runs `restore`, turning a throw into `failed: <its message>`. */
+async function tryRestore(restore: () => Promise<RestoreOutcome>): Promise<RestoreResult> {
+  try {
+    return await restore();
+  } catch (error) {
+    return `failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
 export type PullRequestOutcome =
   | { status: "opened" | "updated"; number: number; node_id: string; html_url: string }
-  | { status: "human-pr"; url: string; restore?: RestoreOutcome | "failed" };
+  | { status: "human-pr"; url: string; restore?: RestoreResult };
 
 /**
  * Moves `head` (through `moveHead`) and opens a pull request from it into `base`, or updates
@@ -278,10 +339,14 @@ export type PullRequestOutcome =
  * Someone else's open pull request from `head` is theirs: moving the branch would put the App's
  * commit on their pull request, and updating would retitle it. So it returns `human-pr` for it
  * before moving the branch. One opened while the branch moved is found by a second check, before
- * any update; then the move is undone (`restoreHead`, which reports how in `restore`), so their
- * pull request gets its head back and never carries the App's commit. A failed restore is
- * reported as `failed`, not thrown: a retry would find their pull request before moving and no
- * longer know the tip to restore.
+ * any update; then the move is undone (`restoreHead`), and `restore` reports how. The restore
+ * is best effort: it leaves a branch someone pushed to or deleted since, and it can fail, and in
+ * those cases the App's commit stays on their pull request for a person to remove. A failed
+ * restore is reported as `failed: <error>`, not thrown: a retry would find their pull request
+ * before moving and no longer know the tip to restore.
+ *
+ * For the same reason, when anything after the move throws, the move is undone first and the
+ * error is thrown after it, so the retry starts from the branch as it was.
  */
 export async function openOrUpdatePullRequest(
   github: Octokit,
@@ -308,25 +373,30 @@ export async function openOrUpdatePullRequest(
   const before = await choose();
   if (before.kind === "theirs") return { status: "human-pr", url: before.pull.html_url };
   const move = await moveHead();
-  const choice = await choose();
-  if (choice.kind === "theirs") {
-    const restore = await restoreHead(move).catch(() => "failed" as const);
-    return { status: "human-pr", url: choice.pull.html_url, restore };
+  try {
+    const choice = await choose();
+    if (choice.kind === "theirs") {
+      const restore = await tryRestore(() => restoreHead(move));
+      return { status: "human-pr", url: choice.pull.html_url, restore };
+    }
+    const { data } =
+      choice.kind === "ours"
+        ? await github.rest.pulls.update({
+            ...ref,
+            pull_number: choice.pull.number,
+            title,
+            body,
+            base,
+          })
+        : await github.rest.pulls.create({ ...ref, head, base, title, body });
+    return {
+      status: choice.kind === "ours" ? "updated" : "opened",
+      number: data.number,
+      node_id: data.node_id,
+      html_url: data.html_url,
+    };
+  } catch (error) {
+    await tryRestore(() => restoreHead(move));
+    throw error;
   }
-  const { data } =
-    choice.kind === "ours"
-      ? await github.rest.pulls.update({
-          ...ref,
-          pull_number: choice.pull.number,
-          title,
-          body,
-          base,
-        })
-      : await github.rest.pulls.create({ ...ref, head, base, title, body });
-  return {
-    status: choice.kind === "ours" ? "updated" : "opened",
-    number: data.number,
-    node_id: data.node_id,
-    html_url: data.html_url,
-  };
 }
