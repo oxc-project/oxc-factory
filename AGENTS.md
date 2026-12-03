@@ -44,7 +44,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `webhook.ts`: `route()`, which decides what starts a run.
     - `agent.ts`: `TriageAgent`, one per issue.
     - `workflow.ts`: `TriageWorkflow`, the run.
-      - Steps: load-issue → reset-conversation → prepare → read-skill → investigate (`step.prompt`) → record-investigation → for confirmed bugs, reset-workspace → fix (`step.prompt`) → verify → pull-request → request-review; for feature requests, find-owners → assign → then comment → labels → cleanup, or mark-failed → cleanup.
+      - Steps: load-issue → reset-conversation → prepare → read-skill → investigate (`step.prompt`) → record-investigation → for confirmed bugs, reset-workspace → fix (`step.prompt`) → verify → pull-request → request-review, or close-stale-pr when the fix leaves nothing to change; for feature requests, find-owners → assign → then comment → labels → cleanup, or mark-failed → cleanup.
     - `issue.ts`: loading the issue and setting its state label.
     - `labels.ts`, `report.ts`, `context.ts`, `prompt.ts`: state labels, output schemas and rendering, the issue as the prompt shows it, and the system prompt.
   - `src/review/`, the pull-request review agent:

@@ -66,7 +66,13 @@ export type TriageResult =
       comment: string;
     };
 
-type VerifyResult = { ok: true } | { ok: false; outcome: FixOutcome };
+/**
+ * A fix that leaves nothing to change on the default branch. It is discarded like any other, and
+ * an earlier run's pull request for the issue is closed (`#closeStalePullRequest`).
+ */
+type UpToDate = { status: "up-to-date"; reason: string };
+
+type VerifyResult = { ok: true } | { ok: false; outcome: FixOutcome | UpToDate };
 
 /** Most code owners a feature request is assigned to. */
 const MAX_ASSIGNEES = 3;
@@ -324,9 +330,27 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       log("fix-report", { runId, ...report });
       return this.#verify(report, headSha, runId);
     });
-    if (!verified.ok) return verified.outcome;
+    const result = verified.ok
+      ? await this.#pullRequest(issue, investigation, report, headSha, runId, step)
+      : verified.outcome;
+    if (result.status === "up-to-date") {
+      await this.#closeStalePullRequest(issue.number, result.reason, runId, step);
+      return { status: "discarded", reason: result.reason };
+    }
+    if (result.status === "pr-opened") await this.#requestReview(result.number, runId, step);
+    return result;
+  }
 
-    const outcome = await step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome> => {
+  /** Commits a verified fix on `headSha` and opens its pull request. */
+  async #pullRequest(
+    issue: IssueContext,
+    investigation: Investigation,
+    report: FixReport,
+    headSha: string,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<FixOutcome | UpToDate> {
+    return step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome | UpToDate> => {
       // Checked again here because verification itself can move HEAD.
       const moved = await this.#movedHead(headSha, runId);
       if (moved) return moved;
@@ -337,7 +361,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       // Checked again here because verification itself can change files.
       const forbidden = forbiddenChange(paths, runId);
       if (forbidden) return forbidden;
-      if (files.length === 0) return { status: "discarded", reason: "it changed no files." };
+      if (files.length === 0) return { status: "up-to-date", reason: "it changed no files." };
 
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const repo = this.#repo;
@@ -366,10 +390,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         files,
         message: `${title}\n\nAutomated by the oxc-factory triage agent (${runId}) for #${issue.number}.`,
       });
-      if (!commit) return { status: "discarded", reason: "GitHub saw no changes in it." };
+      if (!commit) return { status: "up-to-date", reason: "GitHub saw no changes in it." };
       if (await alreadyOnBranch(github, repo, base, commit.entries)) {
         log("already-on-default-branch", { runId, branch: base });
-        return { status: "discarded", reason: `${inlineCode(base)} already has the same change.` };
+        return { status: "up-to-date", reason: `${inlineCode(base)} already has the same change.` };
       }
       // Only from the commit read above: a push since then fails the step, and its retry
       // finds that push.
@@ -397,8 +421,47 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       log("pull-request", { runId, number, url: html_url, commit: commit.sha });
       return { status: "pr-opened", number, url: html_url };
     });
-    if (outcome.status === "pr-opened") await this.#requestReview(outcome.number, runId, step);
-    return outcome;
+  }
+
+  /**
+   * Closes the issue's open fix pull request when a new run finds nothing left to fix
+   * (`reason`), unless its branch holds someone else's commits. A failure here leaves the pull
+   * request open and does not fail the triage.
+   */
+  async #closeStalePullRequest(
+    issue: number,
+    reason: string,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<void> {
+    await step
+      .do("close-stale-pr", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const repo = this.#repo;
+        const branch = triageFixBranch(issue);
+        const { data: repository } = await github.rest.repos.get(repo);
+        const base = repository.default_branch;
+        const { tip, foreign } = await branchState(github, repo, { branch, base, botLogin });
+        // No branch, or a person's work on it: theirs to close.
+        if (tip === null || foreign.length > 0) return;
+        const { data: open } = await github.rest.pulls.list({
+          ...repo,
+          state: "open",
+          head: `${repo.owner}:${branch}`,
+        });
+        for (const stale of open) {
+          await github.rest.issues.createComment({
+            ...repo,
+            issue_number: stale.number,
+            body: `A new triage run of #${issue} discarded its fix, which leaves nothing to change on ${inlineCode(base)}: ${reason} Closing.`,
+          });
+          await github.rest.pulls.update({ ...repo, pull_number: stale.number, state: "closed" });
+          log("stale-pr-closed", { runId, pr: stale.html_url });
+        }
+      })
+      .catch(() => {
+        // The step's own error is recorded with the run; the triage carries on.
+      });
   }
 
   /**
@@ -448,7 +511,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     }
     const paths = (await this.agent.changedPaths(headSha)).map((entry) => entry.path);
     if (paths.length === 0) {
-      return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
+      return { ok: false, outcome: { status: "up-to-date", reason: "it changed no files." } };
     }
     const forbidden = forbiddenChange(paths, runId);
     if (forbidden) return { ok: false, outcome: forbidden };
