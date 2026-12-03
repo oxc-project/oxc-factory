@@ -10,7 +10,7 @@
   "brief": "Round 2 of fixes for layer t11 (decisions.md: \"Fix all review bugs please\"; the last automatic round). Read decisions.md, then results/rf11-a1.json. On factory-foundation/t11-unstable-gate (now 9ea3298), fix rf11's must-fix #1 (checksReadiness returns ready at once for clean/has_hooks with unreadable checks: apply the NO_CHECKS_GRACE_MINUTES wait on that path too, with a test) and nits #2\u2013#5. The merge gate must never get looser than at b2fa8a5.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydcDamb5uWyetwMk2Fm",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
