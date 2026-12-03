@@ -28,6 +28,7 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
 - r05's nit (2026-12-03, relayed): the user picked "Fix it (Recommended)": "t12 on top of Stack B after t11: defuse every close/fix/resolve keyword whatever follows it, with tests. Own review r12."
 
 - Review findings (2026-12-03, relayed): "Fix all bugs they found". This replaces the f04 setup above.
+- t06's credentials exception (2026-12-03, relayed): the user picked "Keep, narrowed (Recommended)": "Keep the exception, but mint a metadata:read-only token and revoke it right after the call (like createReadToken), and word AGENTS.md as two narrowly scoped exceptions." f06 does this.
 
 ## Standing rule for review findings
 
