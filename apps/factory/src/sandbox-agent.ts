@@ -6,11 +6,13 @@ import {
   MAX_OUTPUT_CHARS,
   WORKSPACE,
   assertFetchAllowed,
-  parsePorcelainZ,
+  parseRawDiffZ,
+  type RawDiffEntry,
   resolveWorkspacePath,
   truncateHead,
   truncateTail,
 } from "./tools.ts";
+import { fileMode } from "./changes.ts";
 import type { FileChange } from "./github.ts";
 import { LOG_OUTPUT_CHARS, log } from "./log.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
@@ -535,33 +537,49 @@ export abstract class SandboxAgent extends Think<Env> {
     return { ok: result.exitCode === 0, log: truncateTail(result.stdout + result.stderr, 8000) };
   }
 
-  /** Paths changed relative to HEAD, untracked files included. */
-  async changedPaths(): Promise<{ path: string; deleted: boolean }[]> {
+  /**
+   * Paths that differ between commit `base` and the working tree, untracked files included,
+   * wherever HEAD is now. Pass the `headSha` prepare() returned; `HEAD` (the default) is what
+   * the agent left, which the agent or a dependency script can move.
+   */
+  async changedPaths(base = "HEAD"): Promise<RawDiffEntry[]> {
+    if (base !== "HEAD" && !FULL_SHA.test(base)) throw new Error(`Invalid commit ${base}`);
     this.#assertOk("git add", await this.#exec(["git", "add", "--all"]));
-    const status = await this.#exec(["git", "status", "--porcelain=v1", "-z"]);
-    this.#assertOk("git status", status);
-    return parsePorcelainZ(status.stdout);
+    const diff = await this.#exec([
+      "git",
+      "diff",
+      "--cached",
+      "--raw",
+      "-z",
+      "--no-renames",
+      "--no-abbrev",
+      base,
+      "--",
+    ]);
+    this.#assertOk("git diff", diff);
+    return parseRawDiffZ(diff.stdout);
   }
 
-  /** Changed files relative to HEAD, with base64 contents for the GitHub API. */
-  async changedFiles(): Promise<FileChange[]> {
+  /**
+   * Files that differ between commit `base` and the working tree (see `changedPaths`), with
+   * their modes and base64 contents as staged: a symbolic link's content is its target.
+   */
+  async changedFiles(base = "HEAD"): Promise<FileChange[]> {
     const files: FileChange[] = [];
-    for (const entry of await this.changedPaths()) {
-      if (entry.deleted) {
-        files.push({ path: entry.path, contentBase64: null });
+    for (const entry of await this.changedPaths(base)) {
+      const mode = fileMode(entry);
+      if (mode === null || entry.blob === null) {
+        files.push({ path: entry.path, contentBase64: null, mode: null });
         continue;
       }
-      const content = await this.#exec(["base64", "-w0", "--", entry.path], { quietStdout: true });
+      const content = await this.#exec(
+        ["bash", "-c", 'set -o pipefail; git cat-file blob "$1" | base64 -w0', "bash", entry.blob],
+        { quietStdout: true },
+      );
       this.#assertOk(`read ${entry.path}`, content);
-      files.push({ path: entry.path, contentBase64: content.stdout.trim() });
+      files.push({ path: entry.path, contentBase64: content.stdout.trim(), mode });
     }
     return files;
-  }
-
-  /** A file's content at the cloned commit, or null if it did not exist there. */
-  async headFile(path: string): Promise<string | null> {
-    const result = await this.#exec(["git", "show", `HEAD:${path}`], { quietStdout: true });
-    return result.exitCode === 0 ? result.stdout : null;
   }
 
   async destroySandbox(): Promise<void> {
