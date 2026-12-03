@@ -1,0 +1,37 @@
+{
+  "task": "f14",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "9f83d5f1b5524b6491ca5d7f2876a937fc369383",
+  "branch": "factory-foundation/t14-repo-policy",
+  "base": "3c120ba (fast-forward, one commit)",
+  "gate": "pass: node_modules/.bin/vp run ready on the final tree after pnpm@12.25.1 install --frozen-lockfile (17 test files, 203 tests, 6/6 tasks; 1 pre-existing lint warning in changes.test.ts:157)",
+  "summary": "All three r14 findings fixed in 9f83d5f; nit 4 skipped (noting only). (1) fixed: github.ts gains entryAt() (missing / file / other: dir, submodule, unresolved symlink), fileAt() wraps it; pure policyFromEntry() in policy.ts treats any non-file as invalid ('a <type>, not a file'), tested; steps.ts readPolicyFile() returns the ParsedPolicy (logs policy-read/policy-invalid), readPolicy() (bump-deps) throws NonRetryableError on it as before. (2) fixed, option chosen: invalid policy becomes a fix outcome that keeps the comment. Triage's read-policy step (still at the start of #fix) uses readPolicyFile; when invalid it returns {status:'not-attempted'} (not 'discarded', since no fix was written; 'discarded' renders as 'I wrote a fix but discarded it') with a factory-written reason naming .agents/policy.json and the commit; the parse error stays in the policy-invalid log because it can quote file text. The run skips reset-workspace and the 2-hour fix prompt, still posts the investigation and labels. Documented in README 'Repository policy' and AGENTS.md (rules + triage step list). (3) fixed: touchesPattern matches a path that is a parent of any possible match segment by segment, wildcards included, up to the pattern's first '**' (crates/oxc and crates match crates/*/src/; apps/web/src matches apps/*/src/**/fixtures/). Beyond a '**' every path could be a parent (matching them would bar e.g. every file for **/*.snap), so there the changed-file deletions remain the cover; documented in the doc comment, AGENTS.md, and tests. protected.test.ts's pin against the old function still passes.",
+  "findings": [
+    {
+      "rank": 1,
+      "outcome": "fixed",
+      "sha": "9f83d5f1b5524b6491ca5d7f2876a937fc369383"
+    },
+    {
+      "rank": 2,
+      "outcome": "fixed",
+      "sha": "9f83d5f1b5524b6491ca5d7f2876a937fc369383",
+      "choice": "invalid policy -> not-attempted fix outcome; comment kept"
+    },
+    {
+      "rank": 3,
+      "outcome": "fixed",
+      "sha": "9f83d5f1b5524b6491ca5d7f2876a937fc369383",
+      "note": "parents matched up to the first **; past it, won't-fix by design (would bar everything), deletions cover it"
+    },
+    {
+      "rank": 4,
+      "outcome": "skipped (noting only)"
+    }
+  ],
+  "gotchas": [
+    "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's fix (npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked in a worktree at /home/user/t14."
+  ],
+  "wip_branch": "wip/factory-foundation-f14"
+}
