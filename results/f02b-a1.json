@@ -1,0 +1,58 @@
+{
+  "task": "f02b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "79cc9b060bb75612775f957b2f73a3c8b01e2c75",
+  "branch": "factory-foundation/t02-review-gate",
+  "gate": "vp run ready (node_modules/.bin/vp 1.8.0, pnpm 12.25.1 install --frozen-lockfile) at 79cc9b0: pass, 6/6 tasks, 10 test files, 93 tests, worktree clean. Baseline at a0be5f9 also passed.",
+  "findings": {
+    "rf02#1": {
+      "result": "fixed",
+      "sha": "f47e6c5",
+      "note": "stopReason() returns {status, reason}; a retarget is 'not-merged' (report-not-merged comments), the rest stay 'stopped'. Used by both the merge checks and the merge step. Test in merge.test.ts."
+    },
+    "rf02#2": {
+      "result": "fixed",
+      "sha": "f47e6c5",
+      "note": "#decide passes retargetedTo (current.base.ref vs pr.baseRef) to mergeDecision(), which adds a no-merge path (tightening only), so the posted review says it won't merge. movedReason() keeps close/push as 'superseded': a retarget there would otherwise end silently with no review. A retarget between merge-decision and post-review is caught by the merge checks, which now comment (#1). Test in report.test.ts."
+    },
+    "rf02#3": {
+      "result": "fixed",
+      "sha": "3f2351f",
+      "note": "try/catch moved inside the compare step around compareCommits only; only errors with an HTTP status become complete:false. connectApp/token errors and code bugs propagate and fail the run. Trade-off: a transient 5xx from compare is no longer retried by the step; it ends 'not merged' with a comment (retry with /review), as rf02 suggested."
+    },
+    "rf02#4": {
+      "result": "fixed",
+      "sha": "3f2351f",
+      "note": "MergeInput.compareError; mergeDecision() says 'GitHub could not compare it with its base branch (<error>)'. Test added."
+    },
+    "rf02#5": {
+      "result": "fixed",
+      "sha": "d469013",
+      "note": "readSkillAt's missing / not-a-file / too-large / empty errors are NonRetryableError."
+    },
+    "rf02#6": {
+      "result": "fixed",
+      "sha": "d469013",
+      "note": "403 whose response body contains too_large maps to the same over-1-MB message. Unverified against live GitHub, as in the finding."
+    },
+    "rf02#7": {
+      "result": "fixed",
+      "sha": "d469013",
+      "note": "An empty (whitespace-only) SKILL.md fails, non-retryable. Only the review's reader; bump-deps/triage readers belong to the other stack."
+    },
+    "rf02#8": {
+      "result": "fixed",
+      "sha": "79cc9b0"
+    },
+    "rf02#9": {
+      "result": "fixed",
+      "sha": "f47e6c5"
+    }
+  },
+  "summary": "Four fast-forward commits on t02 (a0be5f9..79cc9b0), %an/%cn Dunqing on all. f47e6c5: a retarget ends as not-merged with a comment, and mergeDecision() refuses a retarget seen at decision time (README/AGENTS.md updated). 3f2351f: compare catch narrowed to compare's HTTP errors, with its own merge reason. d469013: readSkillAt fails non-retryably, maps 403 too_large, rejects an empty skill. 79cc9b0: AGENTS.md names readSkillAt(). mergeDecision() gains only no-merge paths; the gate is not loosened. Workflow I/O changes are untested per AGENTS.md's pure-only rule; the pure parts (stopReason, mergeDecision) have tests.",
+  "gotchas": [
+    "setup-repo failed at session start; decisions.md's pnpm 12.25.1 fix worked as-is."
+  ],
+  "wip_branch": "wip/factory-foundation-f02b"
+}
