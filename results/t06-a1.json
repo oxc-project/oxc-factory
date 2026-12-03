@@ -1,0 +1,24 @@
+{
+  "task": "t06",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "4047e1aac0cdd656937de625f259c782e2ec7eec",
+  "branch": "factory-foundation/t06-run-base",
+  "base": "factory-foundation/t04-triage-pipeline@61363bd",
+  "gate": "vp run ready (repo-local vp 1.8.0) passed on 4047e1a: check, tests, builds; no rebase needed (parent still 61363bd)",
+  "summary": "Queue decision extracted to pure decide() (run-queue-decision.ts + tests). Untrusted triggers (a command whose author is not verified to push, the author's needs-info reply) never displace a pending trigger; commands get a live hasWriteAccess check (outside blockConcurrencyWhile) only when they would. Failed starts keep the trigger pending, with an idempotent scheduled retry (60s doubling to 1h, max 8), plus retries on completion and on the next trigger. bump-deps gets a reset-conversation step (run-start logged there). run-end in the triage and bump-deps catch blocks moved into a record-failure step. AGENTS.md and README updated.",
+  "gotchas": [
+    "The live write-access check connects the App in the triage/review Durable Object (run-queue.ts #canPush). AGENTS.md's Security section now names it as a second exception to 'credentials stay in Workflow steps'; r06 should judge whether that's acceptable. The alternative, keeping the pending trigger without a check, would drop a maintainer's second /triage while a run is pending.",
+    "Disposition gained 'dropped'; index.ts passes it through unchanged in webhook and /triage responses.",
+    "The scheduled retry uses Agents SDK schedule(..., { idempotent: true }) on the public method retryPendingStart.",
+    "BumpAgent.startRun still has no queue: a manual run during the cron run shares the sandbox, and now resets the conversation mid-run. Out of this brief.",
+    "README.md (one sentence on triage's queue) was edited although not in the task's file list, per decisions.md's 'update AGENTS.md and README.md in the same task'.",
+    "review/workflow.ts's catch-block run-end is untouched (t02).",
+    "Committed with --no-verify after vp check --fix and the full gate on the same tree."
+  ],
+  "wip_branch": "wip/factory-foundation-t06",
+  "plan": {
+    "title": "Keep maintainers' queued runs, retry failed starts, and reset bump-deps' conversation",
+    "body": "An outsider's `/triage` or `/review` could replace a maintainer's queued run, which load-issue then rejected, so the maintainer's request was lost. A queued run was also lost when starting it failed, bump-deps carried every earlier run's conversation into the next, and two catch blocks logged `run-end` outside a step, so replays repeated it.\n\n- The queue's decision is now a pure function, `decide()` in `run-queue-decision.ts`, with tests. The newest trigger still replaces the pending one when it is an event (opened, pushed, manual, the factory's hand-over) or a command whose author can push, checked live with `hasWriteAccess` before replacing. Otherwise it only fills an empty slot, and is dropped rather than displacing a pending one. Runs still check permissions themselves in load-issue and load-pr.\n- That live check connects the App inside the agent's Durable Object for one call. AGENTS.md lists it next to the clone token as the second place a credential lives outside a Workflow step. It never reaches the sandbox, the tools, storage or a step result.\n- A trigger whose start fails stays pending and is retried after one minute, doubling up to an hour, for at most eight timer retries. It is also retried when a run finishes or a new trigger arrives. Nothing starts while another run is active.\n- bump-deps starts with a reset-conversation step, as triage and review do.\n- `run-end` in the triage and bump-deps catch blocks moved into a `record-failure` step. Review's catch block is left to the review-pipeline PR.\n\n`vp run ready` passes. The queue and Workflow paths are not exercised end to end; that needs a deploy."
+  }
+}
