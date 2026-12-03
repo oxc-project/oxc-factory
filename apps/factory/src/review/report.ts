@@ -8,6 +8,7 @@ import {
   triageHumanMerge,
   type PathChange,
 } from "../protected.ts";
+import { retargetedReason } from "./merge.ts";
 
 /** What the agent returns after reviewing. Every field is required; see the sentinels. */
 export const reviewSchema = z.object({
@@ -81,6 +82,11 @@ export interface MergeInput {
    * path it changes.
    */
   fileCount: { listed: number; changed: number };
+  /**
+   * The base branch it merges into now, when that changed after the review read the old
+   * base's skill and diff; null when it did not.
+   */
+  retargetedTo: string | null;
 }
 
 /** The most files `pulls.listFiles` lists for one pull request. */
@@ -120,6 +126,9 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   if (!input.eligibility.eligible) return { merge: false, reason: input.eligibility.reason };
   if (input.draft) return { merge: false, reason: "it is a draft" };
   if (input.skipped) return { merge: false, reason: "it is labeled `review: skip`" };
+  if (input.retargetedTo !== null) {
+    return { merge: false, reason: retargetedReason(input.retargetedTo) };
+  }
   if (!input.complete) {
     return { merge: false, reason: "GitHub did not list all of its changed files" };
   }

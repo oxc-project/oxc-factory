@@ -38,16 +38,23 @@ describe("stopReason", () => {
     expect(stopReason(state(), REVIEWED)).toBeNull();
   });
 
-  it("stops on a close, a push, a retarget, a draft or review: skip", () => {
-    expect(stopReason(state({ open: false }), REVIEWED)).toBe("it was closed");
-    expect(stopReason(state({ headSha: "0".repeat(40) }), REVIEWED)).toBe("someone pushed to it");
-    expect(stopReason(state({ baseRef: "next" }), REVIEWED)).toBe(
-      "its base branch changed to next",
+  it("stops on a close, a push, a draft or review: skip", () => {
+    const stopped = (reason: string) => ({ status: "stopped", reason });
+    expect(stopReason(state({ open: false }), REVIEWED)).toEqual(stopped("it was closed"));
+    expect(stopReason(state({ headSha: "0".repeat(40) }), REVIEWED)).toEqual(
+      stopped("someone pushed to it"),
     );
-    expect(stopReason(state({ draft: true }), REVIEWED)).toBe("it became a draft");
-    expect(stopReason(state({ labels: ["Review: Skip"] }), REVIEWED)).toBe(
-      "it was labeled review: skip",
+    expect(stopReason(state({ draft: true }), REVIEWED)).toEqual(stopped("it became a draft"));
+    expect(stopReason(state({ labels: ["Review: Skip"] }), REVIEWED)).toEqual(
+      stopped("it was labeled review: skip"),
     );
+  });
+
+  it("does not merge a retargeted pull request, and says why, since no run starts for it", () => {
+    expect(stopReason(state({ baseRef: "next" }), REVIEWED)).toEqual({
+      status: "not-merged",
+      reason: "its base branch changed to `next` after the review read the old one",
+    });
   });
 });
 

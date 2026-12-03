@@ -58,7 +58,10 @@ export type MergeOutcome =
   /** Something stopped the merge; the run says why on the pull request. */
   /** `final` when another `/review` cannot merge it either (`MergeDecision`'s `final`). */
   | { status: "not-merged"; reason: string; final?: true }
-  /** Someone pushed, closed it, made it a draft or labeled it `review: skip`: no comment. */
+  /**
+   * Someone pushed (which starts its own run), closed it, made it a draft or labeled it
+   * `review: skip`: no comment. A retarget starts no run, so it ends as `not-merged`.
+   */
   | { status: "stopped"; reason: string };
 
 export type ReviewResult =
@@ -265,7 +268,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const ref = this.#repo;
     const { files, complete, error } = compared;
 
-    // After listing, so the head, draft and label state are no older than the list.
+    // After listing, so the head, base, draft and label state are no older than the list.
     const { data: current } = await github.rest.pulls.get({ ...ref, pull_number: pr.number });
     const moved = movedReason(current, pr.headSha);
     if (moved) {
@@ -290,6 +293,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       policy,
       links,
       fileCount: { listed: files.length, changed: current.changed_files },
+      // No run starts for a retarget, so the decision posted with this review says it.
+      retargetedTo: current.base.ref === pr.baseRef ? null : current.base.ref,
     });
     log("merge-decision", { runId, files: files.length, complete, compareError: error, decision });
     return { status: "decided", verdict, decision };
@@ -405,7 +410,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           outcome: { status, reason } satisfies MergeOutcome,
         });
         const stop = stopReason(mergeState(current), pr);
-        if (stop) return end("stopped", stop);
+        if (stop) return end(stop.status, stop.reason);
         // Only the required checks count: a failing optional check leaves it `unstable`.
         const readiness = mergeReadiness(current.mergeable_state);
         if (readiness.state === "refused") return end("not-merged", readiness.reason);
@@ -477,8 +482,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       // Anything may have changed since the last check; `sha` below only covers a push.
       const stop = stopReason(mergeState(current), pr);
       if (stop) {
-        log("merge-stopped", { runId, reason: stop });
-        return { status: "stopped", reason: stop };
+        log("merge-stopped", { runId, ...stop });
+        return stop;
       }
       if (pr.eligibility.eligible && pr.eligibility.as === "triage-fix") {
         // The policy may have changed on the default branch while the checks ran: check the
