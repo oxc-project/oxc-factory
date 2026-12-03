@@ -173,7 +173,7 @@ export async function loadCheckGate(
 ): Promise<CheckGate> {
   const denied = (error: unknown) => {
     const code = httpStatus(error);
-    if (code === 403 || code === 404) return null;
+    if (code === 404 || (code === 403 && !isRateLimited(error))) return null;
     throw error;
   };
   const branch = await github.rest.repos
@@ -192,12 +192,45 @@ export async function loadCheckGate(
       per_page: 100,
     })
     .catch(denied);
-  const statuses = await github
-    .paginate(github.rest.repos.listCommitStatusesForRef, { ...ref, ref: headSha, per_page: 100 })
-    .catch(denied);
+  const statuses = await latestStatuses(github, ref, headSha).catch(denied);
   if (!runs || !statuses) return { required: false, checks: null };
   return {
     required: false,
     checks: [...runs.map(checkRunResult), ...commitStatusResults(statuses)],
   };
+}
+
+/**
+ * The latest status of each context on `sha`, from the combined status, which Octokit's
+ * paginate() cannot page.
+ */
+async function latestStatuses(github: Octokit, ref: RepoRef, sha: string) {
+  const statuses: { context: string; state: string }[] = [];
+  for (let page = 1; ; page++) {
+    const { data } = await github.rest.repos.getCombinedStatusForRef({
+      ...ref,
+      ref: sha,
+      per_page: 100,
+      page,
+    });
+    statuses.push(...data.statuses);
+    if (data.statuses.length < 100 || statuses.length >= data.total_count) return statuses;
+  }
+}
+
+/**
+ * Whether a 403 is GitHub's rate limit, primary or secondary, rather than a missing
+ * permission. A rate-limited read is retried, not taken as unreadable.
+ */
+export function isRateLimited(error: unknown): boolean {
+  const { response, message } = error as {
+    response?: { headers?: Record<string, string | number | undefined> };
+    message?: string;
+  };
+  const headers = response?.headers ?? {};
+  return (
+    String(headers["x-ratelimit-remaining"]) === "0" ||
+    headers["retry-after"] !== undefined ||
+    /rate limit/i.test(message ?? "")
+  );
 }
