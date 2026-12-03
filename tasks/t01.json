@@ -10,7 +10,7 @@
   "brief": "Read decisions.md first: its rules (landing, stacks, gate, identity, gotchas) apply. Paths are under apps/factory/src/ unless they start with apps/ or a dot. Stack A, first layer: branch factory-foundation/t01-fresh-sandbox from origin/main. Problem: #startSandbox (sandbox-agent.ts:224) returns null when the container is already running, and prepare() (:383-405) then snapshots that used container under the class-wide key, before wiping /workspace. A prepare retry after a failed `vp install` (an untrusted PR's postinstall in review) reuses the container: the retry's git clone exposes the clone token to processes left running, and the poisoned container becomes every later run's snapshot. Done when: prepare() never reuses a running container (it destroys it, logs that it did, and starts fresh), and a snapshot is only ever taken of a container this prepare() call started from the image and bootstrapped, before any clone. Keep 'only prepare() starts the sandbox' and the snapshot key semantics. Extract any decision logic you can into a pure, unit-tested function. Update AGENTS.md's Sandbox section if the rules change. Avoid every other part of sandbox-agent.ts (changedPaths, changedFiles, headFile, resetWorkspace, readSkill belong to t03/t04). Skills: writing-commits-and-prs, cloudflare:durable-objects if useful.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydYMebBRKCqeDBtQ8JQ",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
