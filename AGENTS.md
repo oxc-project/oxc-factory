@@ -25,7 +25,8 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/steps.ts`: what the Workflows share: step retry settings, `prepareSandbox()`, the prepare step, which creates and revokes the clone token, and `readChanges()`, which fails a step without retries on a change the factory does not commit (a submodule).
   - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage and review agents. It queues runs: one active, at most one pending, kept and retried when its start fails.
   - `src/run-queue-decision.ts`: `decide()`, the queue's pure decision: what a new trigger does, and when a command's author must be checked before it may take or replace the pending trigger.
-  - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
+  - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshots.
+  - `src/environment.ts`: a repository's `.agents/environment.json`: its schema, the environment snapshot's key, and when to restore or build it.
   - `src/sandbox-start.ts`: what `prepare()` starts the sandbox from, and when it saves a snapshot.
   - `src/github.ts`: the GitHub App client and shared GitHub helpers.
   - `src/branches.ts`: the branches bump-deps and triage push to, by which the review agent tells the factory's own pull requests apart.
@@ -127,6 +128,12 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - Every `prepare()` starts a fresh sandbox. A sandbox still running from an earlier run or attempt is destroyed, never reused: processes left in it could read the next clone's token.
 - `prepare()` saves a Container snapshot only of a sandbox it started from the image, right after the bootstrap and before cloning, so the snapshot holds tools only and nothing else ever ran in it (`shouldSaveSnapshot()`). A snapshot over a week old is not restored; that run starts from the image and saves a new one. Its key hashes the image and `BOOTSTRAP_SCRIPT`. It is stored in `SnapshotRegistry` under the agent's `snapshotName`, so every Durable Object of that class (every issue, for triage) restores the same one.
   - Bump `SNAPSHOT_VERSION` to retire a snapshot for any other reason.
+- A repository's environment (`.agents/environment.json`, see README's "Repository environments") is read in the prepare step through the GitHub API from the default branch's head, never from the workspace or a pull request.
+  - `prepare()` builds its snapshot only in a sandbox it just started: bootstrap, fetch of that commit, the setup, then the snapshot, before any pull request, agent turn or fix runs. It destroys that sandbox and restores the snapshot, so nothing the setup left running survives into the run.
+  - The clone token reaches only `git` through `GIT_CONFIG_*`, never the setup; the build refuses to snapshot if git config holds an auth header.
+  - `env` is non-secret, and `parseEnvironment()` refuses factory-set, `GIT_*`, `LD_*` and credential-like names. Do not loosen it.
+  - The key hashes the tools snapshot's key, the repository, the setup, `env` and the cache key files' blob SHAs. The snapshot keeps the week's age limit, counted from its tools (`toolsCreatedAt`).
+  - Any failure falls back to the tools snapshot and a fresh clone, logged. A failed setup is not retried for a day with the same key.
 - Only `prepare()` starts the sandbox. Later steps must fail if it is gone, never start an empty one.
 
 ### Website

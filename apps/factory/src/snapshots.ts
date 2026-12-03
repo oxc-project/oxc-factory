@@ -1,21 +1,27 @@
 import { DurableObject } from "cloudflare:workers";
+import type { SetupFailure } from "./environment.ts";
 
 /**
- * A Container snapshot of a sandbox started from the image, taken right after the bootstrap
- * (system packages and Vite+) and before anything else ran in it, so later runs skip it. It
- * holds no repository files: every run clones and installs afresh.
+ * A Container snapshot that later runs restore to skip setup. Either a tools snapshot, of a
+ * sandbox started from the image and taken right after the bootstrap (system packages and
+ * Vite+) before anything else ran in it, with no repository files; or a repository's
+ * environment snapshot, taken right after its setup ran on a clone of the default branch
+ * (`src/environment.ts`).
  */
 export interface StoredSnapshot {
   id: string;
   /** Hash of what produced it; a snapshot from another image or bootstrap is not reused. */
   key: string;
   createdAt: number;
+  /** For an environment snapshot, when the tools it was built on were installed. */
+  toolsCreatedAt?: number;
   size: number;
 }
 
 /**
- * Where agents keep their sandbox snapshots, one per agent class. A snapshot restores in any
- * Durable Object of the class that took it, so every per-issue triage agent shares one.
+ * Where agents keep their sandbox snapshots: one tools snapshot per agent class, and one
+ * environment snapshot per agent class and repository. A snapshot restores in any Durable Object
+ * of the class that took it, so every per-issue triage agent shares them.
  */
 export class SnapshotRegistry extends DurableObject<Env> {
   async get(name: string): Promise<StoredSnapshot | null> {
@@ -30,6 +36,15 @@ export class SnapshotRegistry extends DurableObject<Env> {
   async deleteIf(name: string, id: string): Promise<void> {
     const stored = await this.ctx.storage.get<StoredSnapshot>(name);
     if (stored?.id === id) await this.ctx.storage.delete(name);
+  }
+
+  /** The last failed setup of environment `name`, if any. */
+  async getSetupFailure(name: string): Promise<SetupFailure | null> {
+    return (await this.ctx.storage.get<SetupFailure>(`${name}:setup-failed`)) ?? null;
+  }
+
+  async putSetupFailure(name: string, failure: SetupFailure): Promise<void> {
+    await this.ctx.storage.put(`${name}:setup-failed`, failure);
   }
 }
 

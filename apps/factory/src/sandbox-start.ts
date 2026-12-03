@@ -19,7 +19,9 @@ export function chooseSandboxSource(
   options: { ignoreSnapshot?: boolean } = {},
 ): SandboxSource {
   if (options.ignoreSnapshot || !stored || stored.key !== key) return { from: "image" };
-  if (now - stored.createdAt > SNAPSHOT_MAX_AGE_MS) return { from: "image" };
+  // An environment snapshot is as old as the tools snapshot it was built on.
+  const age = now - Math.min(stored.createdAt, stored.toolsCreatedAt ?? stored.createdAt);
+  if (age > SNAPSHOT_MAX_AGE_MS) return { from: "image" };
   return { from: "snapshot", snapshot: stored };
 }
 

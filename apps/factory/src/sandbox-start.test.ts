@@ -25,6 +25,13 @@ describe("chooseSandboxSource", () => {
     expect(chooseSandboxSource(edge, "k1", NOW).from).toBe("snapshot");
   });
 
+  it("ages an environment snapshot by the tools it was built on", () => {
+    const built = { ...stored, toolsCreatedAt: NOW - SNAPSHOT_MAX_AGE_MS - 1 };
+    expect(chooseSandboxSource(built, "k1", NOW)).toEqual({ from: "image" });
+    const fresh = { ...stored, toolsCreatedAt: NOW - 2000 };
+    expect(chooseSandboxSource(fresh, "k1", NOW).from).toBe("snapshot");
+  });
+
   it("starts from the image when told to ignore the snapshot", () => {
     expect(chooseSandboxSource(stored, "k1", NOW, { ignoreSnapshot: true })).toEqual({
       from: "image",
