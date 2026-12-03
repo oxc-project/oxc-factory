@@ -242,9 +242,8 @@ export interface WaitedCheck {
 }
 
 /**
- * How many merge checks must see no check on the commit (or checks the App cannot read on a
- * `clean` or `has_hooks` commit) before a base branch that requires none takes that as all
- * passed, so CI that registers its first check late is still waited for. Only merge checks
+ * How many merge checks must see no check on the commit before a base branch that requires
+ * none takes that as all passed, so CI that registers its first check late is still waited for. Only merge checks
  * that read the checks count; minutes spent `blocked` or `unknown` do not.
  */
 export const NO_CHECKS_GRACE_MINUTES = 3;
@@ -457,32 +456,32 @@ export function mergeReadiness(
 }
 
 /**
- * Whether every check passed, for a base branch that requires none. A `clean` or `has_hooks`
- * commit whose checks the App cannot read merges after the same grace as one with no check,
- * since GitHub reports every check that has registered as passed.
+ * Why a commit whose checks the App cannot read never merges. It fails closed: an install
+ * without these permissions gets no auto-merge until it grants them.
+ */
+export const UNREADABLE_CHECKS_REASON =
+  "the base branch requires no status checks, and the factory cannot read the commit's checks to wait for them: the GitHub App needs read access to Checks and Commit statuses";
+
+/**
+ * Whether every check passed, for a base branch that requires none. A commit whose checks the
+ * App cannot read never merges, whatever its state, since a check it cannot see may be failing
+ * or not registered yet.
  */
 function checksReadiness(
   mergeableState: string,
   checks: readonly CheckResult[] | null,
   noChecksBefore: number,
 ): Readiness {
-  if (checks && checks.length > 0) {
+  if (!checks) return { state: "refused", reason: UNREADABLE_CHECKS_REASON };
+  if (checks.length > 0) {
     const failed = checks.find((check) => check.completed && !check.passed);
     if (failed) return { state: "wait", check: { name: failed.name, failed: true } };
     const pending = checks.find((check) => !check.completed);
     if (pending) return { state: "wait", check: { name: pending.name, failed: false } };
     return { state: "ready" };
   }
-  if (mergeableState === "unstable") {
-    // Something has not passed: a check the App cannot read, or one not listed yet.
-    return checks
-      ? { state: "wait" }
-      : {
-          state: "refused",
-          reason:
-            "the base branch requires no status checks, and the factory cannot read the commit's checks to wait for them",
-        };
-  }
+  // Something has not passed that the checks do not list yet.
+  if (mergeableState === "unstable") return { state: "wait" };
   // No check seen: CI may not have registered one yet.
   return noChecksBefore >= NO_CHECKS_GRACE_MINUTES
     ? { state: "ready" }

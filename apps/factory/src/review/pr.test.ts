@@ -9,6 +9,7 @@ import {
   mergeReadiness,
   needsCheckGate,
   NO_CHECKS_GRACE_MINUTES,
+  UNREADABLE_CHECKS_REASON,
   stopReason,
   waitedReason,
   type CheckResult,
@@ -96,14 +97,16 @@ describe("mergeReadiness", () => {
     expect(mergeReadiness("unstable", none(), late)).toEqual({ state: "wait" });
   });
 
-  it("refuses unstable when it cannot read the checks, and trusts clean after the grace", () => {
-    expect(mergeReadiness("unstable", unreadable, 0)).toMatchObject({ state: "refused" });
-    for (const s of ["clean", "has_hooks"]) {
-      for (let before = 0; before < NO_CHECKS_GRACE_MINUTES; before++) {
-        expect(mergeReadiness(s, unreadable, before)).toEqual({ state: "wait", noChecks: true });
+  it("refuses every state when it cannot read the checks, naming the permissions", () => {
+    for (const s of ["clean", "has_hooks", "unstable"]) {
+      for (const before of [0, late, late + 5]) {
+        expect(mergeReadiness(s, unreadable, before)).toEqual({
+          state: "refused",
+          reason: UNREADABLE_CHECKS_REASON,
+        });
       }
-      expect(mergeReadiness(s, unreadable, late)).toEqual({ state: "ready" });
     }
+    expect(UNREADABLE_CHECKS_REASON).toContain("Checks and Commit statuses");
   });
 
   it("waits while GitHub blocks the merge or is still computing", () => {
