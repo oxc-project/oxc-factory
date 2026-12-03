@@ -10,7 +10,7 @@
   "brief": "Read decisions.md, then results/r09-a1.json. On factory-foundation/t09-repo-environments (now 7df5cdc), fix r09's findings #1\u2013#10: the four must-fix items (#1 the clone token reaches hooks/config left by the setup: run token-bearing git with hooks and global/system config disabled, or fetch into a fresh .git, and refuse to snapshot unexpected .git config or hooks; #2 the tools snapshot must be bootstrapped and saved without the repository's env; #3 bound the whole environment build well under the prepare step, or give it its own budget, and record a timed-out build; #4 record every build failure by key, with a shorter window for transient ones) and nits #5\u2013#10. t10 is building on t09's branch in parallel and owns PREPARE_STEP's timeout: do not change PREPARE_STEP; for #3, bound the build inside the current step and say in the result what t10 should know.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogyda4MqCkCmC2X2HS6h6",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
