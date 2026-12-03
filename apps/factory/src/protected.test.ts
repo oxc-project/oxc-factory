@@ -88,6 +88,9 @@ describe("protected paths", () => {
     expect(isBumpDepsForbiddenPath("apps/website/vite.config.ts")).toBe(true);
     expect(isBumpDepsForbiddenPath("packages/a/b/vite.config.mts")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/factory/vite.config.js")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/vitest.config.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("vitest.config.mjs")).toBe(true);
+    expect(isBumpDepsForbiddenPath("vitest.workspace.json")).toBe(true);
     expect(isBumpDepsForbiddenPath("cloudflare.config.ts")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/factory/cloudflare.config.ts")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/factory/src/vite.config.ts")).toBe(true);
@@ -124,6 +127,7 @@ describe("protected paths", () => {
     expect(isSensitivePath("apps/factory/cloudflare.config.ts")).toBe(true);
     expect(isSensitivePath("vite.config.ts")).toBe(true);
     expect(isSensitivePath("apps/factory/vite.config.js")).toBe(true);
+    expect(isSensitivePath("apps/factory/vitest.config.ts")).toBe(true);
     expect(isSensitivePath("vite.config.mts")).toBe(true);
     expect(isSensitivePath("apps/factory/cloudflare.config.js")).toBe(true);
     expect(isSensitivePath("apps/factory/wrangler.toml")).toBe(true);

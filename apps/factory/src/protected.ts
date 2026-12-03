@@ -28,13 +28,14 @@ export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
 export const TRIAGE_FORBIDDEN_PREFIXES = [".github/", ".agents/", ".vite-hooks/"] as const;
 
 /**
- * Every Vite, Cloudflare and Wrangler config, at any depth: they decide what is built, bundled
- * and deployed. Every extension the tools look up counts, since `vite.config.js` would take
- * precedence over `vite.config.ts`, and `cf` also reads `wrangler.json`, `wrangler.jsonc` and
- * `wrangler.toml`.
+ * Every Vite, Vitest, Cloudflare and Wrangler config, at any depth: they decide what is built,
+ * tested, bundled and deployed. Every extension the tools look up counts, since `vite.config.js`
+ * would take precedence over `vite.config.ts`, Vitest prefers `vitest.config.*` to the Vite config
+ * (a `globalSetup` there runs before the deploy builds), and `cf` also reads `wrangler.json`,
+ * `wrangler.jsonc` and `wrangler.toml`.
  */
 const BUILD_CONFIG =
-  /(?:^|\/)(?:(?:vite|cloudflare)\.config\.[cm]?[jt]s|wrangler\.(?:json|jsonc|toml))$/;
+  /(?:^|\/)(?:(?:vite|vitest|cloudflare)\.config\.[cm]?[jt]s|vitest\.workspace\.(?:[cm]?[jt]s|json)|wrangler\.(?:json|jsonc|toml))$/;
 
 /**
  * Every file Vitest would run as a test, at any depth: where a repository's deploy runs the tests

@@ -77,7 +77,7 @@ export function policyRules(policy: RepoPolicy): string {
   }
   if (policy.tests_and_build_configs_run_at_deploy) {
     rules.push(
-      "- Its tests and build configs run where its deploy credentials are: do not change any test file (`*.test.*`, `*.spec.*`) or any `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file, at any depth.",
+      "- Its tests and build configs run where its deploy credentials are: do not change any test file (`*.test.*`, `*.spec.*`) or any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, at any depth.",
     );
   }
   if (rules.length === 0) {

@@ -36,7 +36,7 @@ Its pull request merges without review, so the factory limits what it commits, w
 - Under `.github/`, the only change is a re-pinned action: an existing `uses:` line moved to the commit that its `# <tag>` comment names in the action's own repository, because those workflows run with deploy secrets once the pull request merges.
 - Nothing under `.agents/` (the skills and the policy) or `.vite-hooks/`.
 - No `.npmrc`, `.pnpmfile.*` or patch file (`*.patch`, anything in a `patches/` directory, or a file `patchedDependencies` names), at any depth: they decide what gets installed.
-- Nothing the repository's [policy](#repository-policy) forbids. This repository's forbids the factory's own source, `apps/factory/src/`, since every module there runs in the same Worker as the merge gate, and every `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file and test file (`*.test.*`, `*.spec.*`), since the deploy runs the tests before it builds the Worker.
+- Nothing the repository's [policy](#repository-policy) forbids. This repository's forbids the factory's own source, `apps/factory/src/`, since every module there runs in the same Worker as the merge gate, and every `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file and test file (`*.test.*`, `*.spec.*`), since the deploy runs the tests before it builds the Worker.
 - A file written at a parent directory's path, such as `.agents` or `apps/factory`, counts as a change to everything below it.
 - In `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`, only registry versions: each dependency, catalog or override it adds or changes must be a version from the registry, never a `link:`, `file:`, `workspace:`, git or URL specifier, and the lockfile may gain no entry resolved outside the registry. `scripts`, workspace `packages`, `patchedDependencies` and every other setting stay as they are; only the versions in `engines`, `packageManager` and `devEngines` may change.
 
@@ -103,7 +103,7 @@ The factory, not the agent, decides whether to merge. It merges only when all of
 - the review approves;
 - the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is the triage agent's fix, from `factory/triage-<number>`, with only the factory's own commits;
 - it changes nothing under `.github/`, `.agents/` or `.vite-hooks/`;
-- for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file.
+- for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file.
 
 Everything else gets the review and waits for a maintainer. The factory reviews outside contributors' pull requests but never merges them.
 
@@ -155,7 +155,7 @@ A repository can forbid the agents more paths than the factory always does. Comm
 ```
 
 - `bump_deps_forbidden` lists paths bump-deps may not change, and `triage_forbidden` paths a triage fix may not change. bump-deps may not change either list's paths, since its pull request merges without review. An entry is a path prefix (a directory with or without its trailing `/`, or a file), or a glob, where `*` and `?` match within one directory and a `**` segment matches any number of them. Matching ignores case. A file or symbolic link written at a parent directory of an entry's literal part (`crates` for `crates/*/src/`) counts as a change to it, and so does a symbolic link at a parent of anything the entry could match up to its first `**` (`crates/oxc`), since the link can make a new match; a regular file there cannot.
-- `tests_and_build_configs_run_at_deploy` says that the repository's tests and build configs run where its deploy credentials are, as this repository's do: its deploy runs the tests before it builds, in the same checkout. bump-deps then may not change any test file (`*.test.*`, `*.spec.*`) or `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file, at any depth.
+- `tests_and_build_configs_run_at_deploy` says that the repository's tests and build configs run where its deploy credentials are, as this repository's do: its deploy runs the tests before it builds, in the same checkout. bump-deps then may not change any test file (`*.test.*`, `*.spec.*`) or `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, at any depth.
 
 Every field is optional, and other fields are refused. The file is at most 16 KB, with at most 100 entries per list.
 
