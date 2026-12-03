@@ -104,8 +104,11 @@ export function retargetedReason(baseRef: string): string {
 
 export type Readiness =
   | { state: "ready" }
-  /** `check` is the check the merge waits for, on a base branch that requires none. */
-  | { state: "wait"; check?: WaitedCheck }
+  /**
+   * `check` is the check the merge waits for, on a base branch that requires none. `noChecks`
+   * marks a wait for a first check, which counts toward `NO_CHECKS_GRACE_MINUTES`.
+   */
+  | { state: "wait"; check?: WaitedCheck; noChecks?: true }
   | { state: "refused"; reason: string };
 
 /** A check that has not passed yet: still running, or failed and waiting for a re-run. */
@@ -115,8 +118,10 @@ export interface WaitedCheck {
 }
 
 /**
- * How many merge checks see no check on the commit before a base branch that requires none
- * takes that as all passed, so CI that registers its first check late is still waited for.
+ * How many merge checks must see no check on the commit (or checks the App cannot read on a
+ * `clean` or `has_hooks` commit) before a base branch that requires none takes that as all
+ * passed, so CI that registers its first check late is still waited for. Only merge checks
+ * that read the checks count; minutes spent `blocked` or `unknown` do not.
  */
 export const NO_CHECKS_GRACE_MINUTES = 3;
 
@@ -221,13 +226,13 @@ export function needsCheckGate(mergeableState: string): boolean {
  * - blocked (a required check or another branch rule is unmet), unknown (still computing):
  *   wait.
  *
- * `gate` is read only for the states `needsCheckGate()` names. `minute` counts the merge
- * checks so far, from 1.
+ * `gate` is read only for the states `needsCheckGate()` names. `noChecksBefore` counts the
+ * earlier merge checks that waited with `noChecks`.
  */
 export function mergeReadiness(
   mergeableState: string,
   gate: CheckGate | undefined,
-  minute: number,
+  noChecksBefore: number,
 ): Readiness {
   switch (mergeableState) {
     case "clean":
@@ -236,7 +241,7 @@ export function mergeReadiness(
       if (!gate) return { state: "wait" };
       return gate.required
         ? { state: "ready" }
-        : checksReadiness(mergeableState, gate.checks, minute);
+        : checksReadiness(mergeableState, gate.checks, noChecksBefore);
     case "dirty":
       return { state: "refused", reason: "it has merge conflicts" };
     case "behind":
@@ -250,32 +255,36 @@ export function mergeReadiness(
 }
 
 /**
- * Whether every check passed, for a base branch that requires none. A `clean` commit whose
- * checks the App cannot read still merges, since GitHub reports all of them passed.
+ * Whether every check passed, for a base branch that requires none. A `clean` or `has_hooks`
+ * commit whose checks the App cannot read merges after the same grace as one with no check,
+ * since GitHub reports every check that has registered as passed.
  */
 function checksReadiness(
   mergeableState: string,
   checks: readonly CheckResult[] | null,
-  minute: number,
+  noChecksBefore: number,
 ): Readiness {
-  if (!checks) {
-    return mergeableState === "unstable"
-      ? {
+  if (checks && checks.length > 0) {
+    const failed = checks.find((check) => check.completed && !check.passed);
+    if (failed) return { state: "wait", check: { name: failed.name, failed: true } };
+    const pending = checks.find((check) => !check.completed);
+    if (pending) return { state: "wait", check: { name: pending.name, failed: false } };
+    return { state: "ready" };
+  }
+  if (mergeableState === "unstable") {
+    // Something has not passed: a check the App cannot read, or one not listed yet.
+    return checks
+      ? { state: "wait" }
+      : {
           state: "refused",
           reason:
             "the base branch requires no status checks, and the factory cannot read the commit's checks to wait for them",
-        }
-      : { state: "ready" };
+        };
   }
-  const failed = checks.find((check) => check.completed && !check.passed);
-  if (failed) return { state: "wait", check: { name: failed.name, failed: true } };
-  const pending = checks.find((check) => !check.completed);
-  if (pending) return { state: "wait", check: { name: pending.name, failed: false } };
-  if (checks.length > 0) return { state: "ready" };
-  // No check yet: CI may not have registered one. `unstable` says something has not passed.
-  return mergeableState !== "unstable" && minute > NO_CHECKS_GRACE_MINUTES
+  // No check seen: CI may not have registered one yet.
+  return noChecksBefore >= NO_CHECKS_GRACE_MINUTES
     ? { state: "ready" }
-    : { state: "wait" };
+    : { state: "wait", noChecks: true };
 }
 
 /**

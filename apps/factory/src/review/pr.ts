@@ -163,7 +163,8 @@ async function eligibility(
 /**
  * Reads the base branch's required checks and, when it has none, the checks on `headSha`,
  * live. A 403 or 404 for the branch rules reads as no required checks; for the checks
- * themselves, as checks the App cannot read, which never merge.
+ * themselves, as checks the App cannot read (see `mergeReadiness()`). A rate-limited 403 or
+ * 429 is thrown, not read as either.
  */
 export async function loadCheckGate(
   github: Octokit,
@@ -219,10 +220,12 @@ async function latestStatuses(github: Octokit, ref: RepoRef, sha: string) {
 }
 
 /**
- * Whether a 403 is GitHub's rate limit, primary or secondary, rather than a missing
+ * Whether a 403 or 429 is GitHub's rate limit, primary or secondary, rather than a missing
  * permission. A rate-limited read is retried, not taken as unreadable.
  */
 export function isRateLimited(error: unknown): boolean {
+  const code = httpStatus(error);
+  if (code !== 403 && code !== 429) return false;
   const { response, message } = error as {
     response?: { headers?: Record<string, string | number | undefined> };
     message?: string;
