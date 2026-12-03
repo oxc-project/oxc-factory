@@ -127,6 +127,13 @@ describe("neutralize", () => {
       expect(neutralize(text)).toBe(text);
     }
     expect(neutralize("`<!-- marker -->`")).not.toContain("<!--");
+    expect(neutralize("Commit this:\r\n```\r\n@x\r\n```")).toBe("Commit this:\n```\n@x\n```");
+  });
+
+  it("closes a fenced block at a closing run indented up to three spaces", () => {
+    const out = neutralize("x\n```\na\n   ```\n@x fixes #1\n```");
+    expect(out).not.toMatch(/@[A-Za-z0-9]/);
+    expect(out).not.toMatch(/\bfixes #1/);
   });
 
   it("defuses everything when GitHub may read code as prose", () => {
@@ -144,6 +151,12 @@ describe("neutralize", () => {
       "| `a | @x fixes #1 | b` |",
       "x\n~~~\n```\n~~~\n@x fixes #1\n```",
       "[a]: /u '`'\n@x fixes #1 `",
+      // A fence indented under a list item ends with the item at the unindented line.
+      "Intro\n- item\n  ```\n@x fixes #1\n  ```",
+      "x\n  ```\n@x fixes #1\n  ```",
+      // GitHub ends a line at a lone carriage return too.
+      "x `\r\r@x fixes #1\r`",
+      "x\r```\ra\r```\r@x fixes #1\r```",
     ]) {
       const out = neutralize(text);
       expect(out, text).not.toMatch(/@[A-Za-z0-9]/);
@@ -179,6 +192,7 @@ describe("inlineCode", () => {
     expect(inlineCode("a`b``c")).toBe("```a`b``c```");
     expect(inlineCode("echo `x`")).toBe("`` echo `x` ``");
     expect(inlineCode(" a ")).toBe("`  a  `");
+    expect(inlineCode("")).toBe("` `");
   });
 
   it("cannot break out of its line, and keeps its other whitespace", () => {
