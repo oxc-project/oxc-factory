@@ -1,0 +1,18 @@
+{
+  "status": "landed",
+  "sha": "455ef61",
+  "branch": "wip/factory-foundation-t13",
+  "paths": ["docs/design/self-development.md", "docs/design/self-improve.md"],
+  "summary": [
+    "Added docs/design/self-development.md on wip/factory-foundation-t13 (fast-forward 0c3a3c9 -> 455ef61, Dunqing/Dunqing; docs only, vp check passed, CI not run).",
+    "Direction = issue form (goal, constraints, done conditions, out of scope); a live-checked writer's /plan starts a planner that writes this run's board shape to factory/plan-<n>, validated in code (DAG, disjoint areas, floor tasks marked human), approved by /approve <board-sha>.",
+    "Implementer generalizes triage's fix path; the task's file area becomes an enforced allowlist; no stacks in v1 (tasks base on merged deps) to avoid this run's force-push denial and restack.",
+    "Review via the existing agent, fast-forward fix tasks capped at 2 rounds then a question to a person; floor = merge gate, change bars, .github/.agents, all of apps/factory/src (same-isolate), merged only by hand; self-improve findings become maintenance tasks or draft directions.",
+    "Five phases with done conditions (plan only -> build -> progress/resume -> off-floor auto-merge on other repos -> maybe stacks) and seven open questions; self-improve.md got a short section 7 cross-link."
+  ],
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's pnpm 12.25.1 fix worked.",
+    "t14 was still running, so policy-file statements are marked as proposed in t14, not verified in code.",
+    "The step.waitForEvent wait limit for multi-day human answers is marked unverified."
+  ]
+}
