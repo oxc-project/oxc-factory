@@ -43,7 +43,8 @@ export interface BumpParams {
 export type BumpResult =
   | { status: "no-changes" }
   | { status: "verify-failed"; log: string }
-  | { status: "pr-opened"; url: string };
+  | { status: "pr-opened"; url: string }
+  | { status: "human-pr"; url: string };
 
 function rejectChange(runId: string, reason: string): never {
   log("protected-change-rejected", { runId, reason }, "error");
@@ -69,6 +70,11 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
   /** Connects inside the step that uses it, so tokens are never returned from a step. */
   async #github(): Promise<Octokit> {
     return (await connectApp(appCredentials(this.env), this.#repo)).github;
+  }
+
+  /** `#github()` with the App's login, for telling its pull requests from people's. */
+  async #app(): Promise<{ github: Octokit; botLogin: string }> {
+    return connectApp(appCredentials(this.env), this.#repo);
   }
 
   /**
@@ -204,7 +210,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         const files = await readChanges(this.agent, headSha);
         log("changed-files", { runId, files: describeChanges(files) });
         if (files.length === 0) return null;
-        const github = await this.#github();
+        const { github, botLogin } = await this.#app();
         const ref = this.#repo;
         // Hard rule, independent of the prompt and the skill; see src/protected.ts.
         await this.#assertChangesAllowed(files, github, headSha, runId);
@@ -221,26 +227,35 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           log("already-on-default-branch", { runId, branch: base });
           return null;
         }
-        await forceBranch(github, ref, BUMP_DEPS_BRANCH, commit.sha);
-        const { number, node_id, html_url } = await openOrUpdatePullRequest(github, ref, {
+        // Moves the branch only if no one else has a pull request open from it.
+        const outcome = await openOrUpdatePullRequest(github, ref, {
           head: BUMP_DEPS_BRANCH,
           base,
           title: prTitle(report),
           body: renderPrBody(report, runId),
+          botLogin,
+          moveHead: () => forceBranch(github, ref, BUMP_DEPS_BRANCH, commit.sha),
         });
+        if (outcome.status === "human-pr") {
+          log("run-end", { runId, status: "human-pr", url: outcome.url }, "error");
+          return outcome;
+        }
+        const { number, node_id, html_url } = outcome;
         log("pull-request", { runId, number, url: html_url, commit: commit.sha });
-        return { number, node_id, html_url };
+        return { status: "pr-opened" as const, node_id, html_url };
       });
+      if (pr?.status === "human-pr") return pr;
       if (!pr) {
         await step.do("close-stale-pr", GITHUB_RETRY, async () => {
-          const github = await this.#github();
+          const { github, botLogin } = await this.#app();
           const ref = this.#repo;
           const { data: open } = await github.rest.pulls.list({
             ...ref,
             state: "open",
             head: `${ref.owner}:${BUMP_DEPS_BRANCH}`,
           });
-          for (const stale of open) {
+          // Only the App's own: someone else's pull request from the branch is theirs to close.
+          for (const stale of open.filter((pull) => pull.user?.login === botLogin)) {
             await github.rest.issues.createComment({
               ...ref,
               issue_number: stale.number,

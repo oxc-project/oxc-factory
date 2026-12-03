@@ -174,30 +174,82 @@ export async function forceBranch(
   await github.rest.git.updateRef({ ...ref, ref: `heads/${branch}`, sha, force: true });
 }
 
+/** Who opened a pull request, as `pulls.list` reports it; `null` for a deleted account. */
+export interface PullRequestAuthor {
+  user: { login: string } | null;
+}
+
 /**
- * Opens a pull request from `head` into `base`, or updates the open one from `head`: its title,
- * its body, and its base, in case someone retargeted it. Looking it up by `base` would miss a
- * retargeted one, and creating a second pull request from the same head fails.
+ * Which open pull request from the factory's branch a run may update: the App's own, unless
+ * anyone else has one open from that branch (`theirs`), which the run must leave alone. A pull
+ * request with no author (a deleted account) counts as someone else's.
+ */
+export function choosePullRequest<P extends PullRequestAuthor>(
+  open: readonly P[],
+  botLogin: string,
+): { kind: "theirs"; pull: P } | { kind: "ours"; pull: P } | { kind: "none" } {
+  const theirs = open.find((pull) => pull.user?.login !== botLogin);
+  if (theirs) return { kind: "theirs", pull: theirs };
+  const ours = open[0];
+  return ours ? { kind: "ours", pull: ours } : { kind: "none" };
+}
+
+export type PullRequestOutcome =
+  | { status: "opened" | "updated"; number: number; node_id: string; html_url: string }
+  | { status: "human-pr"; url: string };
+
+/**
+ * Moves `head` (through `moveHead`) and opens a pull request from it into `base`, or updates
+ * the App's open one from it: its title, its body, and its base, in case someone retargeted
+ * it. Looking it up by `base` would miss a retargeted one, and creating a second pull request
+ * from the same head fails.
+ *
+ * Someone else's open pull request from `head` is theirs: moving the branch would replace their
+ * head and updating would retitle it, and the review agent would judge the App's change by their
+ * authorship. So it returns `human-pr` for it, before moving the branch, and again before any
+ * update if one was opened while the branch moved. REST has no compare-and-swap across the two,
+ * so a pull request opened in that window can still see the move, but never a retitle.
  */
 export async function openOrUpdatePullRequest(
   github: Octokit,
   ref: RepoRef,
-  options: { head: string; base: string; title: string; body: string },
-): Promise<{ number: number; node_id: string; html_url: string }> {
-  const { data: open } = await github.rest.pulls.list({
-    ...ref,
-    state: "open",
-    head: `${ref.owner}:${options.head}`,
-  });
-  const existing = open[0];
-  const { data } = existing
-    ? await github.rest.pulls.update({
-        ...ref,
-        pull_number: existing.number,
-        title: options.title,
-        body: options.body,
-        base: options.base,
-      })
-    : await github.rest.pulls.create({ ...ref, ...options });
-  return { number: data.number, node_id: data.node_id, html_url: data.html_url };
+  options: {
+    head: string;
+    base: string;
+    title: string;
+    body: string;
+    botLogin: string;
+    moveHead: () => Promise<void>;
+  },
+): Promise<PullRequestOutcome> {
+  const { head, base, title, body, botLogin, moveHead } = options;
+  const choose = async () => {
+    const { data: open } = await github.rest.pulls.list({
+      ...ref,
+      state: "open",
+      head: `${ref.owner}:${head}`,
+    });
+    return choosePullRequest(open, botLogin);
+  };
+  const before = await choose();
+  if (before.kind === "theirs") return { status: "human-pr", url: before.pull.html_url };
+  await moveHead();
+  const choice = await choose();
+  if (choice.kind === "theirs") return { status: "human-pr", url: choice.pull.html_url };
+  const { data } =
+    choice.kind === "ours"
+      ? await github.rest.pulls.update({
+          ...ref,
+          pull_number: choice.pull.number,
+          title,
+          body,
+          base,
+        })
+      : await github.rest.pulls.create({ ...ref, head, base, title, body });
+  return {
+    status: choice.kind === "ours" ? "updated" : "opened",
+    number: data.number,
+    node_id: data.node_id,
+    html_url: data.html_url,
+  };
 }
