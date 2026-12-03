@@ -63,6 +63,21 @@ export class SandboxGenerations {
 }
 
 /**
+ * Runs `action` for a fallback path, where a failure must not fail the step: returns undefined
+ * when it succeeds, or its error as a string to log. A `StaleAttempt` still throws, so a
+ * replaced attempt stops instead of falling back.
+ */
+export async function bestEffort(action: () => Promise<unknown>): Promise<string | undefined> {
+  try {
+    await action();
+    return undefined;
+  } catch (error) {
+    if (error instanceof StaleAttempt) throw error;
+    return String(error);
+  }
+}
+
+/**
  * Tracks the container destroys a Durable Object has in flight. A destroy cannot be called back,
  * so a sandbox start waits for every one, including those started while it waits, before it
  * starts its own container.
