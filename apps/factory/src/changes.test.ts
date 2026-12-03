@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { describeChanges, fileMode, policyViolations, treeEntries } from "./changes.ts";
+import {
+  describeChanges,
+  fileMode,
+  foreignCommits,
+  policyViolations,
+  treeEntries,
+} from "./changes.ts";
 import type { FileChange } from "./github.ts";
 import { isBumpDepsForbiddenPath } from "./protected.ts";
 
@@ -48,5 +54,20 @@ describe("change pipeline", () => {
       "link (120000)",
       "D .agents/skills/bump-deps/SKILL.md",
     ]);
+  });
+
+  it("finds the commits on a branch that the App did not author", () => {
+    const bot = "factory[bot]";
+    const mine = { sha: "a", author: { login: bot } };
+    expect(foreignCommits([mine], 1, bot)).toEqual([]);
+    expect(
+      foreignCommits(
+        [mine, { sha: "b", author: { login: "someone" } }, { sha: "c", author: null }],
+        3,
+        bot,
+      ),
+    ).toEqual(["b", "c"]);
+    // Commits GitHub did not list are never assumed to be the App's.
+    expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
   });
 });

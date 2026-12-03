@@ -138,6 +138,52 @@ export async function alreadyOnBranch(
   }
 }
 
+/** A commit as GitHub lists it: its author's account, null when no account matches. */
+export interface ListedCommit {
+  sha: string;
+  author: { login: string } | null;
+}
+
+/**
+ * The commits on a branch that `botLogin` did not author, given the commits it holds that the
+ * default branch does not (`listed`, of `total`). Commits GitHub did not list count as foreign,
+ * so a branch too long to read is never overwritten.
+ */
+export function foreignCommits(
+  listed: readonly ListedCommit[],
+  total: number,
+  botLogin: string,
+): string[] {
+  const foreign = listed
+    .filter((commit) => commit.author?.login !== botLogin)
+    .map((commit) => commit.sha);
+  if (total > listed.length) foreign.push(`${total - listed.length} commits not listed`);
+  return foreign;
+}
+
+/**
+ * The commits on `branch` that are not on `base` and that `botLogin` did not author, or none if
+ * the branch does not exist. Check this before `forceBranch`, which would drop them.
+ */
+export async function othersCommits(
+  github: Octokit,
+  ref: RepoRef,
+  options: { branch: string; base: string; botLogin: string },
+): Promise<string[]> {
+  try {
+    const { data } = await github.rest.repos.compareCommitsWithBasehead({
+      ...ref,
+      basehead: `${options.base}...${options.branch}`,
+      per_page: 100,
+    });
+    return foreignCommits(data.commits, data.total_commits, options.botLogin);
+  } catch (error) {
+    // 404: no such branch.
+    if (httpStatus(error) === 404) return [];
+    throw error;
+  }
+}
+
 /** Points `branch` at `sha`, creating it or force-updating it. */
 export async function forceBranch(
   github: Octokit,

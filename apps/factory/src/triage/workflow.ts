@@ -2,6 +2,14 @@ import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflo
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { reviewAgent } from "../agents.ts";
 import { triageFixBranch } from "../branches.ts";
+import {
+  alreadyOnBranch,
+  commitChanges,
+  describeChanges,
+  forceBranch,
+  openOrUpdatePullRequest,
+  othersCommits,
+} from "../changes.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import {
   appCredentials,
@@ -9,7 +17,6 @@ import {
   fileAt,
   hasWriteAccess,
   parseRepo,
-  toPluginFiles,
   upsertMarkedComment,
   type AppCredentials,
   type RepoRef,
@@ -300,8 +307,11 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<FixOutcome> {
-    // Investigation leaves scratch files behind; none of them belong in the fix.
-    await step.do("reset-workspace", { timeout: "20 minutes" }, () => this.agent.resetWorkspace());
+    // Investigation leaves scratch files behind, and may have checked out another commit (a
+    // bisect); the fix starts from the cloned commit, as its prompt says.
+    await step.do("reset-workspace", { timeout: "20 minutes" }, () =>
+      this.agent.resetWorkspace(headSha),
+    );
 
     const report = await step.prompt("fix", {
       prompt: fixPrompt(headSha, investigation),
@@ -312,18 +322,15 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // Do not take the agent's word for it.
     const verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
       log("fix-report", { runId, ...report });
-      return this.#verify(report, runId);
+      return this.#verify(report, headSha, runId);
     });
     if (!verified.ok) return verified.outcome;
 
     const outcome = await step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome> => {
       // Read and commit in one step so file contents never land in persisted step output.
-      const files = await this.agent.changedFiles();
+      const files = await this.agent.changedFiles(headSha);
       const paths = files.map((file) => file.path);
-      log("changed-files", {
-        runId,
-        files: files.map((f) => (f.contentBase64 === null ? `D ${f.path}` : f.path)),
-      });
+      log("changed-files", { runId, files: describeChanges(files) });
       // Checked again here because verification itself can change files.
       const forbidden = forbiddenChange(paths, runId);
       if (forbidden) return forbidden;
@@ -332,28 +339,39 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const repo = this.#repo;
       const branch = triageFixBranch(issue.number);
-      // `update: true` force-pushes the branch; never overwrite someone's commits on it.
-      const { data: open } = await github.rest.pulls.list({
-        ...repo,
-        state: "open",
-        head: `${repo.owner}:${branch}`,
-      });
-      for (const existing of open) {
-        const commits = await github.paginate(github.rest.pulls.listCommits, {
+      const { data: repository } = await github.rest.repos.get(repo);
+      const base = repository.default_branch;
+      // The branch is force-updated below; never drop someone's commits on it, whether or not
+      // a pull request is open for it.
+      const others = await othersCommits(github, repo, { branch, base, botLogin });
+      if (others.length > 0) {
+        const { data: open } = await github.rest.pulls.list({
           ...repo,
-          pull_number: existing.number,
-          per_page: 100,
+          state: "open",
+          head: `${repo.owner}:${branch}`,
         });
-        if (commits.some((commit) => commit.author?.login !== botLogin)) {
-          log("fix-branch-has-other-commits", { runId, pr: existing.html_url });
-          return { status: "human-pr", url: existing.html_url };
-        }
+        const url =
+          open[0]?.html_url ?? `https://github.com/${repo.owner}/${repo.repo}/tree/${branch}`;
+        log("fix-branch-has-other-commits", { runId, branch, url, commits: others });
+        return { status: "human-pr", url };
       }
 
       const title = prTitle(report, issue.title, issue.number);
-      const response = await github.createPullRequest({
-        ...repo,
+      // Built on the cloned commit, so main's newer commits are merged, never reverted.
+      const commit = await commitChanges(github, repo, {
+        base: headSha,
+        files,
+        message: `${title}\n\nAutomated by the oxc-factory triage agent (${runId}) for #${issue.number}.`,
+      });
+      if (!commit) return { status: "discarded", reason: "GitHub saw no changes in it." };
+      if (await alreadyOnBranch(github, repo, base, commit.entries)) {
+        log("already-on-default-branch", { runId, branch: base });
+        return { status: "discarded", reason: `${inlineCode(base)} already has the same change.` };
+      }
+      await forceBranch(github, repo, branch, commit.sha);
+      const { number, html_url } = await openOrUpdatePullRequest(github, repo, {
         head: branch,
+        base,
         title,
         body: renderPrBody({
           runId,
@@ -365,15 +383,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
           paths,
           sensitive: paths.filter(isSensitivePath),
         }),
-        update: true,
-        changes: {
-          files: toPluginFiles(files),
-          commit: `${title}\n\nAutomated by the oxc-factory triage agent (${runId}) for #${issue.number}.`,
-        },
       });
-      if (!response) return { status: "discarded", reason: "GitHub saw no changes in it." };
-      const { number, html_url } = response.data;
-      log("pull-request", { runId, number, url: html_url });
+      log("pull-request", { runId, number, url: html_url, commit: commit.sha });
       return { status: "pr-opened", number, url: html_url };
     });
     if (outcome.status === "pr-opened") await this.#requestReview(outcome.number, runId, step);
@@ -405,14 +416,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       });
   }
 
-  async #verify(report: FixReport, runId: string): Promise<VerifyResult> {
+  async #verify(report: FixReport, headSha: string, runId: string): Promise<VerifyResult> {
     if (!report.fixed) {
       return {
         ok: false,
         outcome: { status: "not-fixed", reason: report.reason.trim() || "no reason given." },
       };
     }
-    const paths = (await this.agent.changedPaths()).map((entry) => entry.path);
+    const paths = (await this.agent.changedPaths(headSha)).map((entry) => entry.path);
     if (paths.length === 0) {
       return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
     }
