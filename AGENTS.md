@@ -28,7 +28,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshots.
   - `src/environment.ts`: a repository's `.agents/environment.json`: its schema, the environment snapshot's key, and when to restore or build it.
   - `src/sandbox-start.ts`: what `prepare()` starts the sandbox from, and when it saves a snapshot.
-  - `src/sandbox-generation.ts`: the generation each `prepare()` call claims, which makes an earlier, still running call stale.
+  - `src/sandbox-generation.ts`: the generation each `prepare()` call (and the cleanup step) claims, which makes an earlier, still running call stale, and `DestroyTracker`, the container destroys in flight.
   - `src/github.ts`: the GitHub App client and shared GitHub helpers.
   - `src/branches.ts`: the branches bump-deps and triage push to, by which the review agent tells the factory's own pull requests apart.
   - `src/codeowners.ts`: CODEOWNERS parsing and matching, for assigning feature requests.
@@ -133,7 +133,8 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - The key hashes the tools snapshot's key, the repository, the setup, `env` and the cache key files' blob SHAs. The snapshot keeps the week's age limit, counted from its tools (`toolsCreatedAt`).
   - Any failure falls back to the tools snapshot and a fresh clone, logged. A failed setup is not retried for a day with the same key.
 - Only `prepare()` starts the sandbox. Later steps must fail if it is gone, never start an empty one.
-- `prepare()` is exclusive per Durable Object. A prepare step that times out leaves its RPC running while the retry runs, so each call claims a new generation in Durable Object storage before anything else. Every sandbox start, command, snapshot and destroy that `prepare()` makes checks it first and fails if a newer call claimed one, so a stale attempt never touches a newer attempt's container or the snapshot registry. Pass `attempt` to every sandbox operation in the prepare path.
+- `prepare()` is exclusive per Durable Object. A prepare step that times out leaves its RPC running while the retry runs, so each call claims a new generation in Durable Object storage before anything else. Every sandbox start, command, snapshot and destroy that `prepare()` makes checks it first and fails if a newer call claimed one, so a stale attempt never touches a newer attempt's container or the snapshot registry. Pass `attempt` to every sandbox operation in the prepare path. The cleanup step (`destroySandbox()`) claims a generation too, so a timed-out attempt cannot start a sandbox after cleanup.
+  - A sandbox start waits for every container destroy in flight (`DestroyTracker`), bounded by `DESTROY_TIMEOUT_MS`; a destroy that does not settle in time fails the start.
   - `PREPARE_STEP`'s timeout stays under the clone token's one-hour lifetime, since an attempt past it cannot fetch. It is a realistic bound for a first environment build, not the sum of the prepare path's command limits.
 
 ### Website

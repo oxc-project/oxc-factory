@@ -11,13 +11,14 @@ import {
   resolveWorkspacePath,
   truncateHead,
   truncateTail,
+  withTimeout,
 } from "./tools.ts";
 import { fileMode } from "./changes.ts";
 import type { FileChange } from "./github.ts";
 import { LOG_OUTPUT_CHARS, log } from "./log.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
-import { SandboxGenerations, StaleAttempt } from "./sandbox-generation.ts";
+import { DestroyTracker, SandboxGenerations, StaleAttempt } from "./sandbox-generation.ts";
 import {
   chooseEnvironmentStart,
   environmentKey,
@@ -85,18 +86,12 @@ const SETUP_TIMEOUT_S = 900;
  */
 const SNAPSHOT_TIMEOUT_MS = 5 * 60 * 1000;
 
-/** Rejects if `promise` does not settle within `ms`. It is not cancelled. */
-async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} took over ${ms / 1000} seconds`)), ms);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
+/**
+ * Time limit for waiting on container destroys before a sandbox start. A destroy that has not
+ * settled by then fails the start, so one that never settles cannot hold every later attempt in
+ * this Durable Object until its step times out.
+ */
+const DESTROY_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** Durations of `prepare()`'s phases in milliseconds, summed per phase, for the log. */
 class Phases {
@@ -187,7 +182,7 @@ export abstract class SandboxAgent extends Think<Env> {
    * The container destroys this Durable Object has in flight. A destroy cannot be called back, so
    * a newer attempt waits for one a stale attempt started before it starts its own container.
    */
-  #destroying: Promise<unknown> = Promise.resolve();
+  readonly #destroys = new DestroyTracker();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -294,12 +289,16 @@ export abstract class SandboxAgent extends Think<Env> {
     if (container.running) {
       log("sandbox-discarded", { runId: await this.#currentRunId() }, "warn");
       this.#generations.assertCurrent(attempt, "sandbox start");
-      await this.#destroyContainer(container);
+      await withTimeout(
+        this.#destroyContainer(container),
+        DESTROY_TIMEOUT_MS,
+        "Destroying the previous sandbox",
+      );
       if (container.running) throw new Error("The previous sandbox is still running.");
     }
     // A destroy that a stale attempt started before this attempt claimed its generation could
     // still tear down the container started below; let it finish first.
-    await this.#destroysSettled();
+    await this.#destroys.settled(DESTROY_TIMEOUT_MS);
     if (container.running) throw new Error("The previous sandbox is still running.");
     // `start()` is synchronous, so nothing can claim a newer generation or start a destroy
     // between this check and it.
@@ -927,20 +926,8 @@ export abstract class SandboxAgent extends Think<Env> {
     if (container?.running) await this.#destroyContainer(container);
   }
 
-  /** Destroys `container`, tracked in `#destroying`. Call it right after a generation check. */
+  /** Destroys `container`, tracked in `#destroys`. Call it right after a generation check. */
   #destroyContainer(container: Container): Promise<void> {
-    const destroyed = container.destroy();
-    const previous = this.#destroying;
-    this.#destroying = Promise.allSettled([previous, destroyed]);
-    return destroyed;
-  }
-
-  /** Waits for every container destroy in flight, including ones started while waiting. */
-  async #destroysSettled(): Promise<void> {
-    let pending: Promise<unknown>;
-    do {
-      pending = this.#destroying;
-      await pending;
-    } while (pending !== this.#destroying);
+    return this.#destroys.track(container.destroy());
   }
 }
