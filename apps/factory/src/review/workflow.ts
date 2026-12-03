@@ -216,11 +216,11 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     });
 
     // Its own step, so a comparison GitHub cannot make (a huge diff that errors or times out)
-    // ends in "not merged" instead of failing the run before the review is posted.
-    let compared: Compared;
-    try {
-      compared = await step.do("compare", GITHUB_RETRY, async (): Promise<Compared> => {
-        const { github } = await connectApp(this.#creds, this.#repo);
+    // ends in "not merged" instead of failing the run before the review is posted. Only the
+    // compare API's own HTTP errors do: a token or code failure still fails the run.
+    const compared = await step.do("compare", GITHUB_RETRY, async (): Promise<Compared> => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      try {
         const { data: comparison } = await github.rest.repos.compareCommits({
           ...this.#repo,
           // base...head: the changes since their merge base, as the pull request's diff shows them.
@@ -229,10 +229,11 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           per_page: 1,
         });
         return { ...comparedFiles(comparison.files), error: null };
-      });
-    } catch (error) {
-      compared = { files: [], complete: false, error: describeError(error).message };
-    }
+      } catch (error) {
+        if (httpStatus(error) === undefined) throw error;
+        return { files: [], complete: false, error: describeError(error).message };
+      }
+    });
 
     // Its own step, so a retried post-review posts and acts on the decision recorded here.
     const decided = await step.do("merge-decision", GITHUB_RETRY, async (): Promise<Decided> => {
@@ -288,6 +289,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       eligibility: pr.eligibility,
       paths,
       complete,
+      compareError: error,
       draft: current.draft ?? false,
       skipped: hasLabel(labelNames(current.labels), SKIP_LABEL),
       policy,
