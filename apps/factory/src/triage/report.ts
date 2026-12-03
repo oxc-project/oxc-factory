@@ -164,7 +164,7 @@ export function renderComment(input: CommentInput): string {
       "",
       "<details><summary>Output</summary>",
       "",
-      fence(neutralize(inv.reproduction.evidence), "text"),
+      fence(inv.reproduction.evidence, "text"),
       "",
       "</details>",
     );
@@ -272,7 +272,7 @@ export function renderPrBody(input: PrBodyInput): string {
   }
   lines.push("", "### Tests", "");
   if (input.fix.tests.length === 0) lines.push("_None reported._");
-  for (const test of input.fix.tests) lines.push(`- ${inlineCode(neutralize(test))}`);
+  for (const test of input.fix.tests) lines.push(`- ${inlineCode(test)}`);
   lines.push("", "### Files", "");
   for (const path of input.paths) lines.push(`- ${inlineCode(path)}`);
   if (input.sensitive.length > 0) {
