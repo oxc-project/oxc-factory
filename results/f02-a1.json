@@ -1,0 +1,38 @@
+{
+  "task": "f02",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "a0be5f90d733d3783204485b4d2eeecf97b87e00",
+  "branch": "factory-foundation/t02-review-gate",
+  "gate": "vp run ready (node_modules/.bin/vp 1.8.0) at a0be5f9: pass, 6/6 tasks, 10 test files, 90 tests. Pushed by fast-forward 351adaf..a0be5f9; %an/%cn Dunqing on all four commits.",
+  "findings": {
+    "r02#2": {
+      "outcome": "fixed",
+      "sha": "ab086fa",
+      "detail": "compareCommits moved into its own `compare` step (GITHUB_RETRY). If that step fails for good, the error is caught outside it and the list counts as incomplete (complete:false, compareError logged in merge-decision). So the review is posted and the PR is not merged ('GitHub did not list all of its changed files'). Transient errors still retry. The redundant pre-compare head check in #decide was dropped; the check after listing remains. AGENTS.md step list and gate text, and README's gate bullet, updated."
+    },
+    "r02#3": {
+      "outcome": "fixed",
+      "sha": "a0be5f9",
+      "detail": "read-skill now uses a review-local readSkillAt() instead of fileAt(). It errors on a 404 ('not found'), on a non-file (directory, or a symlink the API does not resolve to an in-repo file), and on encoding != base64 (the API's >1 MB case returns encoding 'none' with empty content). github.ts's fileAt was left alone because it is shared and Stack A edits github.ts. Behavior with a real >1 MB file and a real symlink is from GitHub's contents API docs, not checked live: the session can read only attached repositories, and none has a symlink or a >1 MB file (pnpm-lock.yaml at 226 KB returns base64)."
+    },
+    "r02#4": {
+      "outcome": "fixed",
+      "sha": "7a4da6f",
+      "detail": "MergeState gains baseRef; stopReason(current, {headSha, baseRef}) stops with 'its base branch changed to X'. Every merge check and the merge step pass the PR from load-pr. A test was added; the README and AGENTS.md stop lists were updated."
+    },
+    "r02#6": {
+      "outcome": "fixed",
+      "sha": "e6c751d",
+      "detail": "New apps/factory/src/review/merge.ts (no I/O) holds ChangedFile, toChangedFile, changedPaths, COMPARE_FILE_CAP, comparedFiles, MergeState, stopReason, Readiness, mergeReadiness, waitedReason. pr.test.ts was renamed to merge.test.ts. pr.ts keeps loadPullRequest/eligibility/headControlledByAuthor. AGENTS.md code map updated."
+    },
+    "r02#1": { "outcome": "not in scope", "detail": "Given to t11." },
+    "r02#5": { "outcome": "not in scope", "detail": "Stack A's; f01 fixed it." }
+  },
+  "summary": "Fixed r02 #2, #3, #4 and #6 in four fast-forward commits on factory-foundation/t02-review-gate (351adaf..a0be5f9): the pure merge helpers moved to review/merge.ts; the merge stops when the PR is retargeted; a compare that keeps failing gives 'not merged' instead of a failed run; read-skill names why SKILL.md cannot be read (missing, not a file, over 1 MB). Only Stack B/review files plus AGENTS.md and README.md changed. No rebases and no force pushes. t05/t11/t12 need the restack onto a0be5f9. Expect conflicts there: AGENTS.md (review code map lines 52-54, 102, 108), README.md (lines 90, 96), and imports from ./pr.ts if later layers use the moved helpers.",
+  "gotchas": [
+    "setup-repo failed with the pnpm 10/12 lockfile issue again; decisions.md's fix worked (pnpm 12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp).",
+    "`vp check` reports ~159 type errors (Env, Response, step.do) until `vp run -r typegen` has generated the Worker types; `vp run ready` does that first."
+  ],
+  "wip_branch": "wip/factory-foundation-f02"
+}
