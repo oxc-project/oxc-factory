@@ -29,7 +29,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/branches.ts`: the branches bump-deps and triage push to, by which the review agent tells the factory's own pull requests apart.
   - `src/codeowners.ts`: CODEOWNERS parsing and matching, for assigning feature requests.
   - `src/webhook.ts`: webhook signature verification, delivery ids, labels and bots, shared by the agents' `route()`s.
-  - `src/markdown.ts`: `neutralize()`, `absolutize()`, `fence()` and `inlineCode()`, which make agent text safe to post and its repository links absolute.
+  - `src/markdown.ts`: the only path for agent text to GitHub: `neutralize()` and `agentMarkdown()` for prose, `inlineCode()` and `fence()` for paths and code, `blobLink()` for links to repository files, and `absolutize()`, which makes relative repository links absolute.
   - `src/protected.ts`: the paths the factory refuses to commit or merge.
   - `src/log.ts`: structured logs.
   - `src/bump-deps/`, the dependency-upgrade agent:
@@ -86,7 +86,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - the fix merges only through the review agent, under `mergeDecision()`.
     Keep it that way.
 - A triage fix never touches `.github/`, `.agents/` or `.vite-hooks/` (`TRIAGE_FORBIDDEN_PREFIXES` in `src/protected.ts`, checked in verify and again in pull-request). Workflows pushed to a branch run with the repository's secrets before review.
-- Agent text reaches GitHub only through `neutralize()` in `src/markdown.ts`, so it cannot mention people or forge the factory's comment markers. This holds for every agent.
+- Agent text reaches GitHub only through `src/markdown.ts`, for every agent: prose through `neutralize()` (or `agentMarkdown()`), paths and code through `inlineCode()` or `fence()`, and links to files through `blobLink()`. So it cannot mention people, forge the factory's comment markers, close issues with a closing keyword, or break out of a code span or a link. The factory's own `Fixes #<issue>` line is the only closing keyword it writes.
 - The factory decides the state label (`finalState`). Classification labels are applied only if the repository already has them, and never `triage:` ones.
 - A feature request is assigned only to users that CODEOWNERS names, at the commit the agent read, for the files the agent lists, who pass `hasWriteAccess` live (find-owners). The agent names files, never people: never take an assignee from agent or issue text.
 - Who may rerun triage is checked in `load-issue` against live data (`hasWriteAccess`), not from the webhook payload: webhooks report private organization members as contributors.
