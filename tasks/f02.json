@@ -3,7 +3,8 @@
   "title": "Fix r02's findings on t02; rebase t05, t11, t12",
   "depends_on": [
     "r11",
-    "t12"
+    "t12",
+    "r12"
   ],
   "files": [
     "the owning layer's files for each finding",
