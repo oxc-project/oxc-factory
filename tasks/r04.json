@@ -11,7 +11,7 @@
   "session": "session_018ogydct9k2yvFvhTq53nnW",
   "attempts": 1,
   "wip_branch": null,
-  "approval": "Answered: \"Fix in t04, after t06 (Recommended)\". The fix is task f04; r04 counts as done and is not requeued.",
+  "approval": "Answered: first \"Fix in t04, after t06 (Recommended)\", then the standing rule \"Fix all bugs they found\": fixed in f04 (r04 nits #4 and #6 in f03).",
   "blocked_by": null,
   "archived": false
 }

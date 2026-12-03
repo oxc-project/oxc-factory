@@ -2,7 +2,8 @@
   "id": "t10",
   "title": "prepare() exclusive per Durable Object: stale attempts abort",
   "depends_on": [
-    "t09"
+    "t09",
+    "f06"
   ],
   "files": [
     "apps/factory/src/sandbox-agent.ts (#startSandbox, #exec, destroySandbox, prepare)",

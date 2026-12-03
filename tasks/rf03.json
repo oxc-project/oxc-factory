@@ -1,0 +1,17 @@
+{
+  "id": "rf03",
+  "title": "Review f03's fix commits and rebases",
+  "depends_on": [
+    "f03"
+  ],
+  "files": [],
+  "brief": "Read-only review of fix task f03: only its fix commits, as listed in results/f03-a<n>.json (n = the task's attempts in tasks/f03.json), plus a check that each rebase it did changed nothing but the base (git range-diff of the old and new range of each rebased branch). Do not push code and do not edit any branch except the board's results file.\n- Read decisions.md (the \"Standing rule for review findings\"), tasks/f03.json, the review result(s) it answers, and the project's AGENTS.md. Form your own view before reading f03's summary.\n- For each finding, is it fixed, or is the refutation or won't-fix sound? Use the code-review skill at high effort on the fix commits. Are AGENTS.md's security rules kept, and do the fixes have tests?\n- Run the gate (vp run ready, with the repository's node_modules/.bin/vp; decisions.md has the pnpm gotcha) on the top rebased branch.\n- Result: status 'landed' with sha = the reviewed fix SHA, gate = your gate run, and summary = the findings ranked, each marked must-fix or nit with file:line. Your findings are not auto-fixed: the dispatcher sends them to the user.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

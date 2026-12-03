@@ -2,7 +2,7 @@
   "id": "t09",
   "title": "Per-repo sandbox environments: setup script from the repo, snapshot per repo",
   "depends_on": [
-    "f04"
+    "t06"
   ],
   "files": [
     "apps/factory/src/sandbox-agent.ts (prepare, #startSandbox, #saveSnapshot, snapshot key)",

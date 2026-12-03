@@ -27,6 +27,24 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
 - r04's question (2026-12-03, relayed): the user picked "Fix in t04, after t06 (Recommended)": "Task f04 waits for t06 to land (so it doesn't race t06's worker), commits the fix on t04's branch, rebases t06's branch onto it, then t09 builds on that. Each PR stays self-contained. Own review rf04." t09 now depends on f04.
 - r05's nit (2026-12-03, relayed): the user picked "Fix it (Recommended)": "t12 on top of Stack B after t11: defuse every close/fix/resolve keyword whatever follows it, with tests. Own review r12."
 
+- Review findings (2026-12-03, relayed): "Fix all bugs they found". This replaces the f04 setup above.
+
+## Standing rule for review findings
+
+- A review (rNN) with must-fix findings or bug nits no longer blocks for the user. It lands, and the dispatcher adds a fix task fNN.
+- fNN fixes every finding in results/rNN-a<n>.json, except:
+  - findings already given to their own task (r01 #1 → t10, r02 #1 → t11, r05 #1 → t12);
+  - findings the reviewer marked "noting only" or not a defect.
+- For each finding, the fix worker reports one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason).
+- A fix goes on the branch of the layer that owns the code. For example, a fix in t03's code that r04 found goes into f03. If the owning file belongs to the other stack, the fix goes there.
+- A fix task commits on its layer's branch and reruns the gate. Then it rebases every landed layer above it in the same stack, in order, rerunning the gate on each and pushing with --force-with-lease. It checks %an/%cn throughout and reports every new SHA. The user's branch approval covers these factory-foundation/* branches.
+- Never rebase a branch whose worker is running: the fix task depends on that layer instead.
+- Fix tasks in one stack run one at a time, bottom-up: each depends on the previous fix in its stack.
+- A layer that hasn't started yet bases on its parent's branch after that parent's fixes. A layer that was running when a fix below it landed gets rebased by the next fix task after it lands.
+- Each fNN gets a review rfNN, which checks only the fix commits and that the rebases changed nothing but the base. rfNN findings are not auto-fixed: they go to the report session for the user.
+- t07 depends on every fNN and rfNN.
+- Fix chains: Stack A: f01 → f03 → f04 → f06 (f06 also waits for r06 and t09, and rebases t09); t10 waits for f06. Stack B: f02 (waits for r11 and t12) → f05 → f11.
+
 ## Rules for every task, set by the setup session from the decisions above
 
 - **Never push to main.** main is Boshen's, and every push to it deploys production with secrets.
