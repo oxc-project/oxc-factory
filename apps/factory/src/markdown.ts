@@ -11,18 +11,30 @@
 const ZWSP = "\u200b";
 
 /**
- * GitHub's closing keywords followed by an issue reference (`#12`, `GH-12`, `owner/repo#12`,
- * or an issue URL), with markdown emphasis or a link bracket in between.
+ * GitHub's closing keywords as whole words, whatever follows them. GitHub accepts many forms
+ * of issue reference after a keyword (`#12`, `GH-12`, `owner/repo#12`, URLs bare or in `<>`,
+ * escaped or quoted), so the keyword itself is defused rather than the reference. A keyword
+ * inside a longer word (`prefix`, `fixture`, `enclosed`) is left alone; `_` counts as a word
+ * boundary, so `__Fixes__` is defused too.
  */
 const CLOSING_KEYWORD =
-  /(?<!\w)(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?=[*_~]*:?[*_~]*\s+[[(*_~]*(?:#\d|gh-\d|[\w.-]+\/[\w.-]+#\d|https?:\/\/))/gi;
+  /(?<![\p{L}\p{N}])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?![\p{L}\p{N}])/giu;
+
+/**
+ * A conventional-commit `fix` header at the start of a title (`fix: crash`, `fix(scope)!: keep`)
+ * whose description starts with a plain word. A reference cannot follow the keyword there, and
+ * the header is a pull request title's and its squash commit's type, so it stays literal.
+ */
+const CONVENTIONAL_FIX = /^fix(?:\([^()\s]*\))?!?: \p{L}+(?=\s|$)/u;
 
 /**
  * Makes agent-written text safe to post:
  *
  * - `@name` does not notify anyone;
  * - `<!--` cannot open an HTML comment, which could forge the factory's markers or hide text;
- * - a closing keyword (`Closes #12`) cannot close an issue when a pull request merges.
+ * - a closing keyword (`Closes #12`, `fixes <https://github.com/o/r/issues/7>`) cannot close an
+ *   issue when a pull request merges: every one gets a zero-width space, whatever follows it,
+ *   except a title's conventional-commit `fix` type (see `CONVENTIONAL_FIX`).
  *
  * Code is defused too: telling code from prose the way GitHub does is a whole CommonMark parser,
  * and a mistake there would let a mention or a closing keyword through. The cost is cosmetic: a
@@ -33,7 +45,11 @@ export function neutralize(text: string): string {
   return defuseComments(
     text
       .replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`)
-      .replaceAll(CLOSING_KEYWORD, (keyword) => `${keyword[0]}${ZWSP}${keyword.slice(1)}`),
+      .replaceAll(CLOSING_KEYWORD, (keyword, offset: number, whole: string) =>
+        offset === 0 && CONVENTIONAL_FIX.test(whole)
+          ? keyword
+          : `${keyword[0]}${ZWSP}${keyword.slice(1)}`,
+      ),
   );
 }
 
