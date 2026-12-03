@@ -221,12 +221,21 @@ export abstract class SandboxAgent extends Think<Env> {
    * token from the next clone, and could end up in the snapshot.
    * Only `prepare()` starts the sandbox; see `#runningContainer()`.
    */
-  async #startSandbox(options: { ignoreSnapshot?: boolean } = {}): Promise<SandboxSource> {
+  async #startSandbox(
+    options: { ignoreSnapshot?: boolean; previousRunId?: string } = {},
+  ): Promise<SandboxSource> {
     const container = this.ctx.container;
     if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
     if (container.running) {
-      log("sandbox-discarded", { runId: await this.#currentRunId() }, "warn");
+      log(
+        "sandbox-discarded",
+        { runId: await this.#currentRunId(), previousRunId: options.previousRunId },
+        "warn",
+      );
       await container.destroy();
+      // destroy() stops the container immediately, but `running` may lag behind it; monitor()
+      // settles once it has exited (rejecting if it exited with an error, which is expected).
+      if (container.running) await container.monitor().catch(() => {});
       if (container.running) throw new Error("The previous sandbox is still running.");
     }
     const source = chooseSandboxSource(
@@ -393,9 +402,10 @@ export abstract class SandboxAgent extends Think<Env> {
     cloneToken?: string,
     options: PrepareOptions = {},
   ): Promise<Prepared> {
+    const previousRunId = await this.#currentRunId();
     this.#runId = runId;
     await this.ctx.storage.put("runId", runId);
-    let source = await this.#startSandbox();
+    let source = await this.#startSandbox({ previousRunId });
     try {
       await this.#bootstrap();
     } catch (error) {
