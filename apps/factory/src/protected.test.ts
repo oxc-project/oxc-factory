@@ -30,6 +30,10 @@ describe("protected paths", () => {
     expect(isBumpDepsForbiddenPath("pnpm-lock.yaml")).toBe(false);
     expect(isBumpDepsForbiddenPath("apps/factory/src/github.ts")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/factory/src/triage/workflow.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/webhook.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/index.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/markdown.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/webhook.test.ts")).toBe(false);
     expect(isBumpDepsForbiddenPath("apps/factory/src/log.ts")).toBe(false);
     expect(isBumpDepsForbiddenPath("apps/factory/src/protected.test.tsx")).toBe(false);
   });

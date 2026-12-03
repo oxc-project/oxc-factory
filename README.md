@@ -35,7 +35,7 @@ Its pull request merges without review, so the factory limits what it commits, w
 
 - Under `.github/`, the only change is a re-pinned action: an existing `uses:` line moved to the commit that its `# <tag>` comment names in the action's own repository, because those workflows run with deploy secrets once the pull request merges.
 - Nothing under `.agents/` (the skills) or `.vite-hooks/`.
-- None of the factory's safety files, the code that decides what it commits and merges: `protected.ts`, `changes.ts`, `sandbox-agent.ts`, `tools.ts`, `steps.ts`, `github.ts`, `branches.ts`, `bump-deps/workflow.ts`, `triage/workflow.ts` and everything under `review/` in `apps/factory/src/`, and every `cloudflare.config.ts`. A file written at a parent directory's path, such as `.agents`, counts as a change to everything below it.
+- None of the factory's safety files, the code that decides what it commits and merges: `protected.ts`, `changes.ts`, `sandbox-agent.ts`, `tools.ts`, `steps.ts`, `github.ts`, `branches.ts`, `webhook.ts`, `index.ts`, `markdown.ts`, `bump-deps/workflow.ts`, `triage/workflow.ts` and everything under `review/` in `apps/factory/src/`, and every `cloudflare.config.ts`. A file written at a parent directory's path, such as `.agents`, counts as a change to everything below it.
 
 It checks the changes against the commit it cloned, read from GitHub, not against the sandbox's Git history, which the agent can rewrite.
 
