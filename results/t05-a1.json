@@ -1,0 +1,22 @@
+{
+  "task": "t05",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "b5db4513237412be7e7e54a6da5c36e6146e2aa5",
+  "branch": "factory-foundation/t05-safe-text",
+  "base": "factory-foundation/t02-review-gate 351adaf",
+  "gate": "vp run ready (node_modules/.bin/vp 1.8.0): pass, 11 test files, 103 tests, all apps built",
+  "summary": "markdown.ts is the one path for agent text: neutralize() now also defuses closing keywords (close/fix/resolve forms before #N, GH-N, owner/repo#N or a URL) with a zero-width space after the first letter; inlineCode() collapses whitespace so paths cannot leave the span; new blobLink() percent-encodes each path segment (incl. ( ) @ ! ' *); new agentMarkdown() = absolutize(neutralize()). review/report.ts uses blobLink (link() removed), neutralizes decision.reason, renders checks via inlineCode. bump-deps/report.ts neutralizes notes/reason/kind/from/to/latest and codeChanges, names via inlineCode. triage/report.ts uses agentMarkdown. AGENTS.md rule and code map updated. Tests in markdown, review, triage, and a new bump-deps/report.test.ts.",
+  "gotchas": [
+    "triage/workflow.ts:80 uses inlineCode for forbidden paths; it gets the newline fix without touching workflow.ts.",
+    "triage commit messages use prTitle(), which neutralizes, so keywords in the agent's title are defused in the commit too; bump-deps commit text has no agent text.",
+    "Review checks now drop backticks (inlineCode) instead of turning them into apostrophes; the existing test was updated.",
+    "Created apps/factory/src/bump-deps/report.test.ts (not listed in files, but the brief asks for regression tests for each case).",
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE; the decisions.md fix (pnpm 12.25.1, frozen lockfile) worked."
+  ],
+  "wip_branch": "wip/factory-foundation-t05",
+  "plan": {
+    "title": "Send all agent text to GitHub through markdown.ts",
+    "body": "Agent text could reach GitHub without being made safe, though AGENTS.md says it goes through `neutralize()` for every agent:\n\n- A review finding's file link used `encodeURI`, which leaves `)` and `@`, so a finding on the path `x)@org/team` ended the link early and mentioned the team.\n- The bump-deps pull request body posted the agent's notes, skip reasons and code changes unchanged.\n- `inlineCode()` kept line breaks, so a changed file path could leave its code span in the review's merge reason and in a triage fix's body.\n- A closing keyword in agent text, such as \"Closes #12\", closed an unrelated issue when the fix merged.\n\n`src/markdown.ts` is now the one path for agent text: `neutralize()` also defuses closing keywords before an issue reference, `inlineCode()` keeps its text on one line, and the new `blobLink()` percent-encodes every path segment of a file link. `agentMarkdown()` replaces each agent's own neutralize-then-absolutize helper, and the triage pull request's own `Fixes #<issue>` line stays the only closing keyword the factory writes. AGENTS.md's rule now names these helpers.\n\n`vp run ready` passes, with regression tests for each case, including a new test file for the bump-deps body."
+  }
+}
