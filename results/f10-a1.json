@@ -1,0 +1,52 @@
+{
+  "task": "f10",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "ab9846116a999854cb23176ad6934dddb9147dca",
+  "branch": "factory-foundation/t10-exclusive-prepare",
+  "gate": "vp run ready (repo-local node_modules/.bin/vp, pnpm 12.25.1 --frozen-lockfile, lockfile unchanged) on ab98461: pass, exit 0, 6/6 tasks, 15 test files, 122 tests, both apps build",
+  "findings": {
+    "1": {
+      "outcome": "fixed",
+      "sha": "ab98461",
+      "how": "PREPARE_STEP timeout 2 hours -> 50 minutes, under the clone token's 1-hour lifetime (minted once per attempt in prepareSandbox()); the comment gives that reason and says a retry mints a fresh token and restores the environment snapshot if one was saved."
+    },
+    "2": {
+      "outcome": "fixed",
+      "sha": "ab98461",
+      "how": "destroySandbox() calls #destroy(this.#generations.claim()), so a timed-out prepare attempt still running is stale after cleanup and cannot start a container. #destroy's attempt is now required."
+    },
+    "3": {
+      "outcome": "fixed",
+      "sha": "ab98461",
+      "how": "Every container destroy goes through #destroyContainer(), which tracks in-flight destroys in #destroying; #startSandbox awaits #destroysSettled() (and rechecks running) right before its final generation check and synchronous start(), so a destroy a stale attempt issued before the newer claim finishes before the new container starts. Destroys issued after a claim are already blocked by the synchronous assertCurrent just before them."
+    },
+    "4": {
+      "outcome": "fixed",
+      "sha": "ab98461",
+      "how": "steps.ts comment and AGENTS.md now describe the timeout as a realistic bound under the token lifetime, not a sum of command limits."
+    },
+    "5": {
+      "outcome": "fixed",
+      "sha": "ab98461",
+      "how": "The tools-snapshot catch calls assertCurrent(attempt) before logging, so an interrupted stale snapshot throws StaleAttempt instead of logging snapshot-save-failed."
+    },
+    "6": {
+      "outcome": "won't-fix (logged)",
+      "sha": "ab98461",
+      "reason": "Same as r01 #4: the Container binding has no snapshot delete API; an unregistered snapshot expires after 30 days. The stale path now logs snapshot-orphaned with name and snapshotId before throwing StaleAttempt, so orphans are visible."
+    },
+    "7": {
+      "outcome": "skipped",
+      "reason": "Marked noting only (pre-existing, BumpAgent has no run queue)."
+    }
+  },
+  "summary": "r10 findings 1-6 handled in one fast-forward commit ab98461 on t10 (from e0e6bbf): prepare timeout capped at 50 min under the token lifetime, cleanup claims a generation, newer attempts wait for in-flight destroys, stale snapshot errors stay StaleAttempt, orphaned stale snapshots are logged (no delete API). AGENTS.md updated. Gate passed.",
+  "gotchas": [
+    "Restack with t09's f09 (42e80f6): PREPARE_STEP is now 50 min; f09's ENVIRONMENT_BUILD_MS (8 min) is 16% of it, within the ~40% rule, so keep both. f09 did not touch PREPARE_STEP, so steps.ts should merge cleanly; README's 'within 8 minutes' stays true.",
+    "Restack conflicts in sandbox-agent.ts: f09 changes #exec (withoutRepoEnv), #startTools/#bootstrap signatures, #startEnvironment/#buildEnvironment and adds #cleanGitDir/#setSandboxEnv; f10 changes #startSandbox (destroy tracking + #destroysSettled), the tools-snapshot catch, #saveSnapshot's post-snapshot check, destroySandbox/#destroy, and adds #destroying/#destroyContainer/#destroysSettled. Keep both sides; any new container.destroy() f09 added must go through #destroyContainer, and any new #destroy call must pass an attempt (the parameter is no longer optional).",
+    "f09 renamed setup failures to build failures (getSetupFailure -> build-failed records); f10 does not touch snapshots.ts.",
+    "setup-repo failed as decisions.md says; npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile worked."
+  ],
+  "wip_branch": "wip/factory-foundation-f10"
+}
