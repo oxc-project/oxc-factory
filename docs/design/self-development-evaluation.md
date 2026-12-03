@@ -23,7 +23,9 @@ Each claim is marked:
 ### 1. GitHub
 
 - **Use an issue, not a Discussion, for the thread.**
-  - Repository Discussions have no REST API. Reading and commenting need GraphQL (`addDiscussionComment`) and the App's Discussions permission **[docs]**.
+  - Repository Discussions have undocumented REST read endpoints. `GET /repos/{o}/{r}/discussions`, `/discussions/{n}` and `/discussions/{n}/comments` exist: on this repository, which has Discussions off, they answer 410 "Discussions are disabled", and their `documentation_url` points to `rest/repos/discussions`. An unknown route answers 404 **[code: probed 2026-12-03]**.
+  - That docs page redirects to the Discussions product docs, and GitHub closed the docs request for it without saying whether the endpoints are official ([github/docs#44098](https://github.com/github/docs/issues/44098)) **[docs]**.
+  - No REST write endpoint is documented or reported. Commenting goes through GraphQL `addDiscussionComment` with the App's Discussions permission **[docs]**. A REST write was not probed **[unverified]**.
   - The `discussion` and `discussion_comment` webhooks and Actions triggers are in public preview **[docs]**.
   - Issues work over REST and already reach the factory through `relay.yml` **[code]**.
   - GraphQL itself is not the blocker. The App's token can call it **[docs]**, and t03's `moveBranch` already uses `updateRefs` for compare-and-swap (`changes.ts:188-192` on t14) **[code]**. That call has not run against the live API, because these sessions block GraphQL **[run]**.
