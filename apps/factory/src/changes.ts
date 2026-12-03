@@ -43,6 +43,15 @@ export function fileMode(entry: RawDiffEntry): FileMode {
   return mode as FileMode;
 }
 
+/** The paths in `entries` that `fileMode` refuses: submodules and anything else not a file. */
+export function unsupportedPaths(entries: readonly RawDiffEntry[]): string[] {
+  return entries
+    .filter((entry) =>
+      [entry.oldMode, entry.newMode].some((mode) => mode !== null && !FILE_MODES.has(mode)),
+    )
+    .map((entry) => entry.path);
+}
+
 /** Whether `error` is `fileMode`'s refusal, which no retry changes. */
 export function isUnsupportedModeError(error: unknown): boolean {
   return error instanceof Error && error.message.includes(UNSUPPORTED_MODE);

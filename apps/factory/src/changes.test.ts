@@ -16,6 +16,7 @@ import {
   restorePlan,
   type RestoreOutcome,
   treeEntries,
+  unsupportedPaths,
   withoutMerged,
 } from "./changes.ts";
 import type { FileChange, Octokit } from "./github.ts";
@@ -46,6 +47,22 @@ describe("change pipeline", () => {
     expect(() =>
       fileMode({ path: "x", oldMode: "160000", newMode: "100644", blob: "a".repeat(40) }),
     ).toThrow(/mode 160000/);
+  });
+
+  it("lists the paths fileMode refuses, so verify can discard them first", () => {
+    const blob = "a".repeat(40);
+    const entries = [
+      { path: "src/a.ts", oldMode: "100644", newMode: "100644", blob },
+      { path: "vendor/lib", oldMode: null, newMode: "160000", blob },
+      { path: "old-sub", oldMode: "160000", newMode: null, blob: null },
+      { path: "link", oldMode: "100644", newMode: "120000", blob },
+    ];
+    expect(unsupportedPaths(entries)).toEqual(["vendor/lib", "old-sub"]);
+    for (const entry of entries) {
+      const refused = unsupportedPaths([entry]).length > 0;
+      if (refused) expect(() => fileMode(entry)).toThrow();
+      else expect(() => fileMode(entry)).not.toThrow();
+    }
   });
 
   it("tells its refusal from other errors, after a trip over RPC", () => {

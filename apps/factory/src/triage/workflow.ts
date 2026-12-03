@@ -9,7 +9,9 @@ import {
   describeChanges,
   moveBranch,
   openOrUpdatePullRequest,
+  isUnsupportedModeError,
   restoreBranch,
+  unsupportedPaths,
 } from "../changes.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import {
@@ -20,6 +22,7 @@ import {
   parseRepo,
   upsertMarkedComment,
   type AppCredentials,
+  type FileChange,
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
@@ -108,6 +111,19 @@ function forbiddenChange(
   return {
     status: "discarded",
     reason: `it changed ${forbidden.map(inlineCode).join(", ")}, which a triage fix may not touch.`,
+  };
+}
+
+const NOT_A_FILE =
+  "not a file or a symbolic link (a submodule, say), which the factory does not commit.";
+
+/** The outcome for a fix that changed `paths`, which are not files (`unsupportedPaths()`). */
+function unsupportedChange(paths: readonly string[], runId: string): FixOutcome | null {
+  if (paths.length === 0) return null;
+  log("unsupported-change-rejected", { runId, paths }, "error");
+  return {
+    status: "discarded",
+    reason: `it changed ${paths.map(inlineCode).join(", ")}, which is ${NOT_A_FILE}`,
   };
 }
 
@@ -401,7 +417,15 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const moved = await this.#movedHead(headSha, runId);
       if (moved) return moved;
       // Read and commit in one step so file contents never land in persisted step output.
-      const files = await readChanges(this.agent, headSha);
+      let files: FileChange[];
+      try {
+        files = await readChanges(this.agent, headSha);
+      } catch (error) {
+        // Verification itself can add a submodule after verify's check.
+        if (!isUnsupportedModeError(error)) throw error;
+        log("unsupported-change-rejected", { runId, error: (error as Error).message }, "error");
+        return { status: "discarded", reason: `it changed something ${NOT_A_FILE}` };
+      }
       const paths = files.map((file) => file.path);
       log("changed-files", { runId, files: describeChanges(files) });
       // Checked again here because verification itself can change files.
@@ -603,13 +627,17 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // First, so a diff from another commit is reported as that, not as what it touches.
     const moved = await this.#movedHead(headSha, runId);
     if (moved) return { ok: false, outcome: moved };
-    const changes = (await this.agent.changedPaths(headSha)).map((entry) => ({
+    const entries = await this.agent.changedPaths(headSha);
+    const changes = entries.map((entry) => ({
       path: entry.path,
       link: isLinkChange(entry.oldMode, entry.newMode),
     }));
     if (changes.length === 0) {
       return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
     }
+    // The pull-request step cannot commit these, so a fix that has them is discarded here.
+    const unsupported = unsupportedChange(unsupportedPaths(entries), runId);
+    if (unsupported) return { ok: false, outcome: unsupported };
     const forbidden = forbiddenChange(changes, policy, runId);
     if (forbidden) return { ok: false, outcome: forbidden };
     const result = await this.agent.verify();
