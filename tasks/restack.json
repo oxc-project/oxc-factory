@@ -76,6 +76,6 @@
   "attempts": 0,
   "wip_branch": null,
   "approval": null,
-  "blocked_by": "rf12c must-fix findings sent to the user",
+  "blocked_by": "must-fix findings from rf12c and rf04c sent to the user",
   "archived": false
 }
