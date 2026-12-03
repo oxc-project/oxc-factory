@@ -183,6 +183,11 @@ export abstract class SandboxAgent extends Think<Env> {
   #sandboxEnv: Record<string, string> | undefined;
   /** Which `prepare()` attempt may use the sandbox; see `src/sandbox-generation.ts`. */
   readonly #generations: SandboxGenerations;
+  /**
+   * The container destroys this Durable Object has in flight. A destroy cannot be called back, so
+   * a newer attempt waits for one a stale attempt started before it starts its own container.
+   */
+  #destroying: Promise<unknown> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -289,10 +294,15 @@ export abstract class SandboxAgent extends Think<Env> {
     if (container.running) {
       log("sandbox-discarded", { runId: await this.#currentRunId() }, "warn");
       this.#generations.assertCurrent(attempt, "sandbox start");
-      await container.destroy();
+      await this.#destroyContainer(container);
       if (container.running) throw new Error("The previous sandbox is still running.");
     }
-    // `start()` is synchronous, so nothing can claim a newer generation between this check and it.
+    // A destroy that a stale attempt started before this attempt claimed its generation could
+    // still tear down the container started below; let it finish first.
+    await this.#destroysSettled();
+    if (container.running) throw new Error("The previous sandbox is still running.");
+    // `start()` is synchronous, so nothing can claim a newer generation or start a destroy
+    // between this check and it.
     this.#generations.assertCurrent(attempt, "sandbox start");
     const snapshot = source.from === "snapshot" ? source.snapshot : undefined;
     // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
@@ -347,6 +357,8 @@ export abstract class SandboxAgent extends Think<Env> {
         .time("toolsSnapshot", () => this.#saveSnapshot(this.snapshotName, { key }, attempt))
         .catch(async (error: unknown) => {
           if (error instanceof StaleAttempt) throw error;
+          // A newer attempt destroying this sandbox fails the snapshot with a container error.
+          this.#generations.assertCurrent(attempt, "snapshot");
           // A missing cache only makes the next run slower; do not fail this one.
           log(
             "snapshot-save-failed",
@@ -393,7 +405,15 @@ export abstract class SandboxAgent extends Think<Env> {
       SNAPSHOT_TIMEOUT_MS,
       "Container snapshot",
     );
-    this.#generations.assertCurrent(attempt, "snapshot");
+    if (this.#generations.current() !== attempt) {
+      // The Container binding cannot delete a snapshot; an unregistered one expires on its own.
+      log("snapshot-orphaned", {
+        runId: await this.#currentRunId(),
+        name,
+        snapshotId: snapshot.id,
+      });
+      this.#generations.assertCurrent(attempt, "snapshot");
+    }
     const stored: StoredSnapshot = {
       id: snapshot.id,
       ...fields,
@@ -892,15 +912,35 @@ export abstract class SandboxAgent extends Think<Env> {
     return files;
   }
 
-  /** Destroys the sandbox; the cleanup step. */
+  /**
+   * Destroys the sandbox; the cleanup step. It claims a generation first, so a timed-out
+   * `prepare()` attempt whose RPC is still running cannot start a sandbox after cleanup.
+   */
   async destroySandbox(): Promise<void> {
-    await this.#destroy(undefined);
+    await this.#destroy(this.#generations.claim());
   }
 
   /** Destroys the sandbox, unless `attempt` is a stale `prepare()` attempt. */
-  async #destroy(attempt: number | undefined): Promise<void> {
+  async #destroy(attempt: number): Promise<void> {
     const container = this.ctx.container;
     this.#generations.assertCurrent(attempt, "sandbox destroy");
-    if (container?.running) await container.destroy();
+    if (container?.running) await this.#destroyContainer(container);
+  }
+
+  /** Destroys `container`, tracked in `#destroying`. Call it right after a generation check. */
+  #destroyContainer(container: Container): Promise<void> {
+    const destroyed = container.destroy();
+    const previous = this.#destroying;
+    this.#destroying = Promise.allSettled([previous, destroyed]);
+    return destroyed;
+  }
+
+  /** Waits for every container destroy in flight, including ones started while waiting. */
+  async #destroysSettled(): Promise<void> {
+    let pending: Promise<unknown>;
+    do {
+      pending = this.#destroying;
+      await pending;
+    } while (pending !== this.#destroying);
   }
 }

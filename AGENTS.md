@@ -134,7 +134,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - Any failure falls back to the tools snapshot and a fresh clone, logged. A failed setup is not retried for a day with the same key.
 - Only `prepare()` starts the sandbox. Later steps must fail if it is gone, never start an empty one.
 - `prepare()` is exclusive per Durable Object. A prepare step that times out leaves its RPC running while the retry runs, so each call claims a new generation in Durable Object storage before anything else. Every sandbox start, command, snapshot and destroy that `prepare()` makes checks it first and fails if a newer call claimed one, so a stale attempt never touches a newer attempt's container or the snapshot registry. Pass `attempt` to every sandbox operation in the prepare path.
-  - `PREPARE_STEP`'s timeout covers the sum of the prepare path's command limits; raise it when they grow.
+  - `PREPARE_STEP`'s timeout stays under the clone token's one-hour lifetime, since an attempt past it cannot fetch. It is a realistic bound for a first environment build, not the sum of the prepare path's command limits.
 
 ### Website
 
