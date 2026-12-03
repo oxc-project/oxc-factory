@@ -1,0 +1,15 @@
+{
+  "task": "f05c",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "2ef2ef7b460250c3d29d566b63a30b9403b72ce6",
+  "branch": "factory-foundation/t05-safe-text",
+  "gate": "vp run ready (repo node_modules/.bin/vp, pnpm 12.25.1 frozen install) at 2ef2ef7 in worktree /home/user/f05c: pass, 11 test files, 111 tests, all tasks and apps built; lockfile untouched",
+  "summary": "One fast-forward commit on t05 (c5fcd34..2ef2ef7, 'Defuse code in agent text too'). neutralize() defuses everything again, as before f05: mentions, closing keywords and <!-- everywhere, code included. Removed codeRanges(), lineFeeds() and the prose/code split that f05 and f05b added; kept defuseComments() (used by inlineCode() and fence()) and all of f05's other fixes (inlineCode() keeping backticks/whitespace and the '` `' empty case, blobLink() encoding and ./.. refusal, ZWSP escape, bump-deps/triage/review wiring, agentMarkdown() order). Tests: the 'leaves code as written' test became 'defuses code too', which pins the defused suggestion block as the documented cosmetic limitation (r05 #2); every rf05/rf05b bypass input plus the code-span and fence cases is now asserted defused, alone and behind '- **Blocking** a.ts: ', including rf05b's indented and first-line tilde inputs. One review test changed: the merge reason's inline-coded path now gets ZWSPs (`@\\u200borg/team C\\u200bloses #1`). inlineCode()'s doc no longer says 'as in neutralize()'.\nFindings: r05 #2 won't-fix by user decision ('all as recommended': defuse everything; cosmetic cost documented in neutralize()'s doc and a test). rf05 #1 and #2 and rf05b #1 fixed (2ef2ef7): the fence/code detection they bypass no longer exists, so the bypass inputs are defused (tests). rf05 #3 (ZWSP escape) stays fixed; rf05 #4 (inlineCode('')) stays fixed. AGENTS.md/README need no change: neither described code skipping. Not verified on github.com; output contains no '@' followed by an alphanumeric and no keyword+#1, so it is safe whatever the parse.",
+  "gotchas": [
+    "Restack vs t12 (factory-foundation/t12-closing-keywords @7079b3b, based on t05's b5db451): t12 rewrites CLOSING_KEYWORD and the keyword replace inside neutralize() and adds neutralizeAfterKeyword(). t05 now has neutralize() as one expression: defuseComments(text.replaceAll(@...).replaceAll(CLOSING_KEYWORD, ...)). Resolve by taking t12's CLOSING_KEYWORD and replace callback inside t05's single-expression neutralize(), keeping defuseComments() (inlineCode()/fence() use it) and dropping any codeRanges/neutralizeProse/lineFeeds that a 3-way merge might resurrect from e3718c0/c5fcd34. t12's tests that expected code left as written (if any) must expect ZWSPs now.",
+    "markdown.test.ts's neutralize describe block was rewritten at the end ('defuses code too', 'defuses text that GitHub may read as code or as prose'); t12 adds tests in the same block, so expect a conflict there: keep both.",
+    "The pre-commit hook's vp check --fix ran cleanly; a sed by line number on markdown.ts hit the wrong line once, so verify doc edits by content."
+  ],
+  "wip_branch": "wip/factory-foundation-f05c"
+}
