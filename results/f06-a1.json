@@ -1,0 +1,70 @@
+{
+  "task": "f06",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "5a1c4bf",
+  "branch": "factory-foundation/t06-run-base",
+  "gate": "vp run ready (repo node_modules/.bin/vp, pnpm 12.25.1 frozen install) at 5a1c4bf: pass, 13 test files, 108 tests, all 6 tasks successful; lockfile untouched",
+  "findings": [
+    {
+      "finding": "MUST-FIX run-queue.ts:209 retry timer dedupes onto its own running job",
+      "result": "fixed",
+      "sha": "5a1c4bf",
+      "how": "retryPendingStart is scheduled with payload {failures}, so each try's timer is a distinct job; still idempotent per try."
+    },
+    {
+      "finding": "MUST-FIX run-queue-decision.ts:63-68 unchecked writer trigger takes the empty pending slot",
+      "result": "fixed",
+      "sha": "5a1c4bf",
+      "how": "decide() asks for the live check before a writer command takes an empty slot (active run present) and drops it if its author can't push, so the author's later unverified reply still queues. New decide() tests cover both steps and the outsider-then-reply sequence."
+    },
+    {
+      "finding": "Credentials exception (user decision 'Keep, narrowed')",
+      "result": "fixed",
+      "sha": "5a1c4bf",
+      "how": "github.ts: createScopedToken(creds, ref, read-only permissions), with createReadToken now a wrapper. #canPush mints a metadata:read token for the one repository and revokes it in finally. AGENTS.md Security now states one rule with two scoped exceptions (clone token, queue's write-access token)."
+    },
+    {
+      "finding": "nit run-queue.ts:100/89-93/177 'already exists' treated as finished",
+      "result": "fixed",
+      "sha": "5a1c4bf",
+      "how": "#start checks the existing instance's status on 'already exists'; if it isn't finished it is adopted as started and stored under UNTRACKED_KEY, which #activeRun checks alongside the SDK's tracked runs (cleared when it reports or is found finished). The SDK calls onWorkflowComplete for untracked runs too (onWorkflowCallback doesn't require the row)."
+    },
+    {
+      "finding": "nit run-queue.ts:216-231 #canPush maps check errors to false",
+      "result": "fixed",
+      "sha": "5a1c4bf",
+      "how": "#canPush logs and rethrows, so enqueue throws and the webhook/POST /triage fails (relay run fails visibly; the request-review step retries). README and AGENTS.md say so."
+    },
+    {
+      "finding": "nit run-queue.ts:131-145 no retry after #activeRun throws or an assumed-active run",
+      "result": "fixed",
+      "sha": "5a1c4bf",
+      "how": "#activeRun now reports whether the active run is confirmed. #startPending schedules a retry via #startFailed when the run is only assumed active (status unreadable) or when starting throws."
+    },
+    {
+      "finding": "nit bump-deps/workflow.ts:117 overlapping manual and cron runs clear each other's conversation",
+      "result": "won't-fix",
+      "reason": "Out of t06's scope, as the brief says: it needs bump-deps runs serialized (BumpAgent queueing), which isn't a trivial change."
+    },
+    {
+      "finding": "nit run-queue.ts:47 concurrent maintainer commands can leave the older one pending",
+      "result": "fixed",
+      "sha": "5a1c4bf",
+      "how": "enqueue assigns an arrival order inside blockConcurrencyWhile; a trusted pending trigger keeps its order, and decide() (state.pendingNewer) won't let an older trusted trigger replace a newer one. Tested."
+    },
+    {
+      "finding": "nit AGENTS.md:72-73 'only exception' contradiction",
+      "result": "fixed",
+      "sha": "5a1c4bf",
+      "how": "Reworded as two scoped exceptions (see credentials exception)."
+    }
+  ],
+  "summary": "Landed one fast-forward commit 5a1c4bf on factory-foundation/t06-run-base (from 4047e1a). It fixes both must-fix items and five nits, and applies the user's narrowed credentials exception. The bump-deps serialization nit is won't-fix (out of scope). No rebases or force-pushes; t09 was untouched, so the restack must carry 5a1c4bf into t09/t10. The changes affect run-queue.ts, run-queue-decision.ts and its test, github.ts, AGENTS.md and README.md.",
+  "gotchas": [
+    "setup-repo fails with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile in a worktree works.",
+    "Restack: t09 (and t10) sit on 4047e1a; expect conflicts in AGENTS.md's Security section and run-queue.ts if t09/t10 touch them.",
+    "Behavior change for rf06 to judge: a writer command now costs one live check whenever a run is active (not only when replacing), and a GitHub error on that check now returns 500 instead of a 202 'dropped'."
+  ],
+  "wip_branch": "wip/factory-foundation-f06"
+}
