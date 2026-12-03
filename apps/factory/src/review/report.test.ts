@@ -177,6 +177,7 @@ describe("placeFindings", () => {
     const { inline, general } = placeFindings(
       [
         { path: "./src/a.ts", line: 11, severity: "blocking", body: "Ask @alice." },
+        { path: "/src/a.ts", line: 10, severity: "question", body: "Rooted." },
         { path: "src/a.ts", line: 30, severity: "suggestion", body: "Outside the diff." },
         { path: "src/a.ts", line: 0, severity: "question", body: "Whole file." },
         { path: "src/b.ts", line: 10, severity: "suggestion", body: "Not in the diff." },
@@ -187,6 +188,7 @@ describe("placeFindings", () => {
     );
     expect(inline).toEqual([
       { path: "src/a.ts", line: 11, side: "RIGHT", body: "**Blocking**: Ask @​alice." },
+      { path: "src/a.ts", line: 10, side: "RIGHT", body: "**Question**: Rooted." },
     ]);
     expect(general.map((finding) => finding.body)).toEqual([
       "Outside the diff.",
@@ -220,7 +222,7 @@ describe("renderReviewBody", () => {
     expect(body).toContain("@​alice");
     expect(body).not.toContain("<!-- marker");
     expect(body).toContain("I won't merge this: the review did not approve.");
-    expect(body).toContain("- `vp run ready`");
+    expect(body).toContain("- ``vp `run` ready``");
     expect(body.startsWith("<!-- oxc-factory:review run=review-15-actions-1 -->")).toBe(true);
   });
 });
@@ -247,7 +249,7 @@ describe("paths in the review body", () => {
 
   it("keeps a finding's path with line breaks on its line", () => {
     const body = render("a.ts\n\n@org/team");
-    expect(body).toContain("- **Question** [`a.ts @org/team:1`](");
+    expect(body).toContain("- **Question** [`a.ts  @org/team:1`](");
     expect(body.split("\n").some((line) => line.startsWith("@org"))).toBe(false);
   });
 
@@ -255,10 +257,10 @@ describe("paths in the review body", () => {
     const decision = mergeDecision(input({ paths: [".github/x\n\n@org/team Closes #1"] }));
     expect(decision).toEqual({
       merge: false,
-      reason: "it changes `.github/x @org/team Closes #1`, which only a maintainer merges",
+      reason: "it changes `.github/x  @org/team Closes #1`, which only a maintainer merges",
     });
     const body = render("a.ts", decision);
-    expect(body).toContain("I won't merge this: it changes `.github/x @");
+    expect(body).toContain("I won't merge this: it changes `.github/x  @org/team Closes #1`");
     expect(body.split("\n").some((line) => line.startsWith("@org"))).toBe(false);
   });
 });

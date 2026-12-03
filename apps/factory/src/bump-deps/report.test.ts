@@ -29,7 +29,7 @@ describe("renderPrBody", () => {
 
   it("keeps each upgrade on its table row, with names as code", () => {
     expect(body).toContain("| npm | `@types/node` | 24.0.0 | 24.1.0 |");
-    expect(body).toContain("| npm | `zod @x` | 5.0.0 |");
+    expect(body).toContain("| npm | ``zod` @x`` | 5.0.0 |");
     expect(body).toContain("\\| injected \\|");
   });
 });

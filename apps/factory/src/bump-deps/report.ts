@@ -38,9 +38,9 @@ function cell(text: string): string {
   return text.replaceAll("|", "\\|").replaceAll(/\s+/g, " ").trim() || "—";
 }
 
-/** Agent prose as a table cell. */
+/** Agent prose as a table cell, neutralized once it is one line, as GitHub will parse it. */
 function proseCell(text: string): string {
-  return cell(neutralize(text));
+  return neutralize(cell(text));
 }
 
 export function prTitle(report: Report): string {
