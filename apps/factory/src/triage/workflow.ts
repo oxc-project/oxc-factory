@@ -112,8 +112,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     try {
       result = await this.#triage(trigger, runId, step);
     } catch (error) {
-      // Reached once, when a step has run out of retries and the run is failing.
-      log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+      // Code outside steps reruns on every replay, and the steps below replay the run.
+      await step
+        .do("record-failure", async () => {
+          log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+        })
+        .catch(() => {
+          // Best effort; the run's own error is the one to report.
+        });
       try {
         await step.do("mark-failed", GITHUB_RETRY, async () => {
           const { github } = await connectApp(this.#creds, this.#repo);

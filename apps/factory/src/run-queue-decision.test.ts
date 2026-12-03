@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vite-plus/test";
+import { decide, MAX_START_FAILURES, retryDelay } from "./run-queue-decision.ts";
+
+const idle = { active: null, pending: null };
+const running = { active: "run-a", pending: null };
+const waiting = { active: "run-a", pending: "run-b" };
+const stuck = { active: null, pending: "run-b" };
+
+describe("decide", () => {
+  it("recognizes the active and the pending run", () => {
+    expect(decide(waiting, "run-a", "event")).toEqual({ action: "duplicate" });
+    expect(decide(waiting, "run-b", "unverified")).toEqual({ action: "duplicate" });
+  });
+
+  it("starts any trigger when nothing runs or waits", () => {
+    for (const kind of ["event", "writer", "unverified"] as const) {
+      expect(decide(idle, "run-c", kind)).toEqual({ action: "start", dropPending: false });
+    }
+  });
+
+  it("queues any trigger in an empty pending slot, without a check", () => {
+    for (const kind of ["event", "writer", "unverified"] as const) {
+      expect(decide(running, "run-c", kind)).toEqual({ action: "queue", replaces: null });
+    }
+  });
+
+  it("lets an event replace the pending trigger", () => {
+    expect(decide(waiting, "run-c", "event")).toEqual({ action: "queue", replaces: "run-b" });
+  });
+
+  it("checks a command's author before it may replace the pending trigger", () => {
+    expect(decide(waiting, "run-c", "writer")).toEqual({ action: "check" });
+    expect(decide(waiting, "run-c", "writer", true)).toEqual({
+      action: "queue",
+      replaces: "run-b",
+    });
+    expect(decide(waiting, "run-c", "writer", false)).toEqual({ action: "keep-pending" });
+  });
+
+  it("never lets an unverified trigger displace the pending one", () => {
+    expect(decide(waiting, "run-c", "unverified")).toEqual({ action: "keep-pending" });
+    expect(decide(stuck, "run-c", "unverified")).toEqual({ action: "start-pending" });
+  });
+
+  it("starts a pending trigger that failed to start before an untrusted one", () => {
+    expect(decide(stuck, "run-c", "event")).toEqual({ action: "start", dropPending: true });
+    expect(decide(stuck, "run-c", "writer")).toEqual({ action: "check" });
+    expect(decide(stuck, "run-c", "writer", true)).toEqual({ action: "start", dropPending: true });
+    expect(decide(stuck, "run-c", "writer", false)).toEqual({ action: "start-pending" });
+  });
+});
+
+describe("retryDelay", () => {
+  it("backs off from a minute to an hour, then stops", () => {
+    expect(retryDelay(1)).toBe(60);
+    expect(retryDelay(2)).toBe(120);
+    expect(retryDelay(7)).toBe(3600);
+    expect(retryDelay(MAX_START_FAILURES)).toBeNull();
+  });
+});
