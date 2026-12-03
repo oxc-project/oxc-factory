@@ -3,6 +3,7 @@
  * verifies the signature and hands the trigger to the issue's agent.
  */
 import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
+import type { Authority } from "../run-queue-decision.ts";
 import { SKIP_LABEL, STATE_LABELS } from "./labels.ts";
 
 /** What started a triage run. `command` and `reply` are checked again by the workflow. */
@@ -26,6 +27,20 @@ export const TRIAGE_COMMAND = "/triage";
 /** The Workflow instance id for a trigger: `[A-Za-z0-9_-]`, at most 100 characters. */
 export function triageRunId(trigger: Pick<Trigger, "issue" | "deliveryId">): string {
   return `triage-${trigger.issue}-${trigger.deliveryId}`;
+}
+
+/**
+ * How far the issue's queue may trust a trigger (see `decide()`): a `/triage` command needs a
+ * commenter who can push, checked live; the author's reply rests on a label only the run checks.
+ */
+export function triggerAuthority(trigger: Trigger): Authority {
+  if (trigger.kind === "command") {
+    return trigger.commenter
+      ? { kind: "writer", login: trigger.commenter }
+      : { kind: "unverified" };
+  }
+  if (trigger.kind === "reply") return { kind: "unverified" };
+  return { kind: "event" };
 }
 
 /**

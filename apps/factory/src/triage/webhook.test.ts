@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { WebhookPayload } from "../webhook.ts";
-import { route, triageRunId } from "./webhook.ts";
+import { route, triageRunId, triggerAuthority } from "./webhook.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const DELIVERY = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
@@ -124,5 +124,21 @@ describe("triageRunId", () => {
   it("is a valid Workflow instance id", () => {
     const id = triageRunId({ issue: 123456, deliveryId: DELIVERY });
     expect(id).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/);
+  });
+});
+
+describe("triggerAuthority", () => {
+  it("checks the commenter of /triage, and trusts events", () => {
+    const base = { issue: 7, deliveryId: DELIVERY };
+    expect(triggerAuthority({ ...base, kind: "command", commenter: "bob" })).toEqual({
+      kind: "writer",
+      login: "bob",
+    });
+    expect(triggerAuthority({ ...base, kind: "command" })).toEqual({ kind: "unverified" });
+    expect(triggerAuthority({ ...base, kind: "reply", commenter: "alice" })).toEqual({
+      kind: "unverified",
+    });
+    expect(triggerAuthority({ ...base, kind: "opened" })).toEqual({ kind: "event" });
+    expect(triggerAuthority({ ...base, kind: "manual" })).toEqual({ kind: "event" });
   });
 });
