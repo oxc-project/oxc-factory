@@ -193,9 +193,9 @@ const HTML_BLOCK_START = /^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+[ \t>]*)*<[A-Za-
  *   spaces, as CommonMark's closing fence is.
  *
  * Uncertain: a fence on the first line, where a caller may have put text before it on the same
- * line, unless `startsLine` says it did not; any other line with ```` ``` ```` or `~~~` (indented, nested, in a list item or quote,
- * a tilde fence); a fence that does not close; a line that may start an HTML block; a bare
- * `\r`, which CommonMark also reads as a line break.
+ * line, unless `startsLine` says it did not; any other line with ```` ``` ```` or `~~~`
+ * (indented, nested, in a list item or quote, a tilde fence); a fence that does not close; a
+ * line that may start an HTML block; a bare `\r`, which CommonMark also reads as a line break.
  */
 function fencedBlocks(text: string, startsLine: boolean): Array<[number, number]> | null {
   if (/\r(?!\n)/.test(text)) return null;
