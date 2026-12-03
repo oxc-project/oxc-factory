@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentMarkdown, fence, inlineCode, neutralize } from "../markdown.ts";
+import { agentMarkdown, fence, inlineCode, neutralizeAfterKeyword } from "../markdown.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -240,9 +240,10 @@ export function prTitle(fix: FixReport, issueTitle: string, issue: number): stri
   const subject = issueTitle
     .replaceAll(/\s+/g, " ")
     .trim()
-    .replace(/^fix(?:\([^()]*\))?!?: */i, "");
-  // Neutralized whole, so the literal `fix` stays only before a plain word (`fix: #9` closes #9).
-  return `${neutralize(`fix: ${subject.slice(0, 150)}`)} (#${issue})`;
+    .replace(/^(?:fix(?:\([^()]*\))?!?:\s*)+/i, "");
+  if (!subject) return `fix: issue #${issue}`;
+  // The literal `fix: ` stays the type; a leading reference in the subject is defused instead.
+  return `fix: ${neutralizeAfterKeyword(subject.slice(0, 150))} (#${issue})`;
 }
 
 export interface PrBodyInput {

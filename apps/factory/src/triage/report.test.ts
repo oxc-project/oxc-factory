@@ -265,9 +265,29 @@ describe("pull request", () => {
     );
     expect(prTitle({ ...fixReport, title: "" }, "fix: crash", 7)).toBe("fix: crash (#7)");
     expect(prTitle({ ...fixReport, title: "" }, "Fix(x): crash", 7)).toBe("fix: crash (#7)");
-    for (const issueTitle of ["#9 crashes", "fix: #9", "GH-9 crashes"]) {
-      expect(prTitle({ ...fixReport, title: "" }, issueTitle, 7)).toMatch(/^f\u200bix: /);
+    const fallback = (issueTitle: string) => prTitle({ ...fixReport, title: "" }, issueTitle, 7);
+    for (const issueTitle of [
+      "[linter] crash",
+      "`no-foo` false positive",
+      "Panic: x",
+      "1.2 regression",
+      "can't parse",
+    ]) {
+      expect(fallback(issueTitle)).toBe(`fix: ${issueTitle} (#7)`);
     }
+    for (const [issueTitle, subject] of [
+      ["#9 crashes", "#9 crashes"],
+      ["fix: #9", "#9"],
+      ["GH-9 crashes", "GH-9 crashes"],
+      ["o/r#9 crashes", "o/r#9 crashes"],
+      ["https://github.com/o/r/issues/9", "https://github.com/o/r/issues/9"],
+    ]) {
+      expect(fallback(issueTitle)).toBe(`fix: \u200b${subject} (#7)`);
+    }
+    expect(fallback("fix: fix(x): crash")).toBe("fix: crash (#7)");
+    expect(fallback("fix:")).toBe("fix: issue #7");
+    expect(fallback("fix(x):  ")).toBe("fix: issue #7");
+    expect(fallback("fixes #3 sometimes")).toBe("fix: f\u200bixes #3 sometimes (#7)");
   });
 
   it("links the issue and warns about sensitive files", () => {
