@@ -6,7 +6,7 @@ import {
   stopReason,
   waitedReason,
   type MergeState,
-} from "./pr.ts";
+} from "./merge.ts";
 
 const SHA = "8c79f1f232351812ea917f1f38fd8b9508dba0af";
 

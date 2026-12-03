@@ -18,13 +18,12 @@ import type { ReviewAgent } from "./agent.ts";
 import {
   changedPaths,
   comparedFiles,
-  loadPullRequest,
   mergeReadiness,
   stopReason,
   waitedReason,
   type MergeState,
-  type PullRequestContext,
-} from "./pr.ts";
+} from "./merge.ts";
+import { loadPullRequest, type PullRequestContext } from "./pr.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
   diffLines,

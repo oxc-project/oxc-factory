@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { changedPaths, headControlledByAuthor, type PullRequestContext } from "./pr.ts";
+import { changedPaths } from "./merge.ts";
+import { headControlledByAuthor, type PullRequestContext } from "./pr.ts";
 import { escapeWrapperTags, renderFiles, renderPullRequest } from "./prompt.ts";
 import {
   diffLines,
