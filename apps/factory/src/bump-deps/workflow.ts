@@ -9,6 +9,7 @@ import {
   describeChanges,
   forceBranch,
   openOrUpdatePullRequest,
+  restoreBranch,
   policyViolations,
 } from "../changes.ts";
 import {
@@ -235,10 +236,12 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           body: renderPrBody(report, runId),
           botLogin,
           moveHead: () => forceBranch(github, ref, BUMP_DEPS_BRANCH, commit.sha),
+          restoreHead: (move) => restoreBranch(github, ref, BUMP_DEPS_BRANCH, move),
         });
         if (outcome.status === "human-pr") {
-          log("run-end", { runId, status: "human-pr", url: outcome.url }, "error");
-          return outcome;
+          const { url, restore } = outcome;
+          log("run-end", { runId, status: "human-pr", url, restore }, "error");
+          return { status: "human-pr" as const, url };
         }
         const { number, node_id, html_url } = outcome;
         log("pull-request", { runId, number, url: html_url, commit: commit.sha });

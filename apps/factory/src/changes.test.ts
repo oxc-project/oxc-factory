@@ -4,10 +4,13 @@ import {
   describeChanges,
   fileMode,
   isUnsupportedModeError,
+  openOrUpdatePullRequest,
   policyViolations,
+  restorePlan,
+  type RestoreOutcome,
   treeEntries,
 } from "./changes.ts";
-import type { FileChange } from "./github.ts";
+import type { FileChange, Octokit } from "./github.ts";
 import { isBumpDepsForbiddenPath } from "./protected.ts";
 
 const files: FileChange[] = [
@@ -121,5 +124,84 @@ describe("choosePullRequest", () => {
   it("does not match the App's login by prefix or case", () => {
     expect(choosePullRequest([pull(5, "oxc-factory")], bot).kind).toBe("theirs");
     expect(choosePullRequest([pull(6, "OXC-factory[bot]")], bot).kind).toBe("theirs");
+  });
+});
+
+describe("restorePlan", () => {
+  const app = "a".repeat(40);
+  const prior = "b".repeat(40);
+  const pushed = "c".repeat(40);
+
+  it("moves the branch back to the tip it had", () => {
+    expect(restorePlan(app, { from: prior, to: app })).toEqual({ kind: "update", sha: prior });
+  });
+
+  it("deletes a branch the move created", () => {
+    expect(restorePlan(app, { from: null, to: app })).toEqual({ kind: "delete" });
+  });
+
+  it("leaves a branch someone pushed to since, whether or not the move created it", () => {
+    for (const from of [prior, null]) {
+      expect(restorePlan(pushed, { from, to: app })).toEqual({ kind: "leave", reason: "moved" });
+    }
+  });
+
+  it("leaves a branch someone deleted since", () => {
+    expect(restorePlan(null, { from: prior, to: app })).toEqual({ kind: "leave", reason: "gone" });
+  });
+
+  it("leaves a branch the move did not change", () => {
+    expect(restorePlan(app, { from: app, to: app })).toEqual({
+      kind: "leave",
+      reason: "unchanged",
+    });
+  });
+});
+
+describe("openOrUpdatePullRequest", () => {
+  const bot = "oxc-factory[bot]";
+  const ref = { owner: "o", repo: "r" };
+  const move = { from: "b".repeat(40), to: "a".repeat(40) };
+  const theirs = { number: 7, user: { login: "octocat" }, html_url: "https://x/7" };
+  /** A GitHub whose `pulls.list` answers each call with the next list; other calls fail. */
+  const github = (...lists: unknown[][]) =>
+    ({
+      rest: { pulls: { list: async () => ({ data: lists.shift() ?? [] }) } },
+    }) as unknown as Octokit;
+  const run = (gh: Octokit, restoreHead: () => Promise<RestoreOutcome>) => {
+    const calls: string[] = [];
+    const outcome = openOrUpdatePullRequest(gh, ref, {
+      head: "factory/bump-deps",
+      base: "main",
+      title: "t",
+      body: "b",
+      botLogin: bot,
+      moveHead: async () => (calls.push("move"), move),
+      restoreHead: async (m) => (calls.push(`restore ${m.from}`), restoreHead()),
+    });
+    return { calls, outcome };
+  };
+
+  it("refuses before moving when someone else's pull request is open", async () => {
+    const { calls, outcome } = run(github([theirs]), async () => "restored");
+    expect(await outcome).toEqual({ status: "human-pr", url: theirs.html_url });
+    expect(calls).toEqual([]);
+  });
+
+  it("moves the branch back when someone else's pull request appears during the move", async () => {
+    const { calls, outcome } = run(github([], [theirs]), async () => "restored");
+    expect(await outcome).toEqual({
+      status: "human-pr",
+      url: theirs.html_url,
+      restore: "restored",
+    });
+    expect(calls).toEqual(["move", `restore ${move.from}`]);
+  });
+
+  it("reports a failed restore instead of throwing", async () => {
+    const { outcome } = run(github([], [theirs]), async () => {
+      throw new Error("boom");
+    });
+    expect(await outcome).toEqual({ status: "human-pr", url: theirs.html_url, restore: "failed" });
   });
 });
