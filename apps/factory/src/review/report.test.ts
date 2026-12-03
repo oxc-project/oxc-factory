@@ -9,6 +9,7 @@ import {
   renderReviewBody,
   reviewEvent,
   type Eligibility,
+  type Finding,
   type MergeInput,
   type Review,
 } from "./report.ts";
@@ -169,6 +170,8 @@ describe("placeFindings", () => {
         { path: "src/b.ts", line: 10, severity: "suggestion", body: "Not in the diff." },
       ],
       commentable,
+      "oxc-project/oxc-factory",
+      SHA,
     );
     expect(inline).toEqual([
       { path: "src/a.ts", line: 11, side: "RIGHT", body: "**Blocking**: Ask @​alice." },
@@ -207,6 +210,47 @@ describe("renderReviewBody", () => {
     expect(body).toContain("I won't merge this: the review did not approve.");
     expect(body).toContain("- `vp 'run' ready`");
     expect(body.startsWith("<!-- oxc-factory:review run=review-15-actions-1 -->")).toBe(true);
+  });
+});
+
+describe("relative links in agent text", () => {
+  const repo = "oxc-project/oxc-factory";
+  const finding: Finding = {
+    path: "apps/factory/src/review/report.ts",
+    line: 1,
+    severity: "blocking",
+    body: "This mirrors [triage](apps/factory/src/triage/report.ts).",
+  };
+
+  it("makes an inline comment's relative link absolute at the reviewed commit", () => {
+    const { inline } = placeFindings([finding], new Map([[finding.path, new Set([1])]]), repo, SHA);
+    expect(inline[0]?.body).toContain(
+      `[triage](https://github.com/${repo}/blob/${SHA}/apps/factory/src/triage/report.ts)`,
+    );
+    expect(inline[0]?.body).not.toContain("](apps/");
+  });
+
+  it("makes the summary's and a general finding's relative links absolute", () => {
+    const general: Finding = { ...finding, line: 0 };
+    const body = renderReviewBody({
+      runId: "review-18-links",
+      repo,
+      headSha: SHA,
+      verdict: "request-changes",
+      review: review({
+        summary: "See [the skill](.agents/skills/review/SKILL.md).",
+        findings: [general],
+      }),
+      general: [general],
+      decision: { merge: false, reason: "the review did not approve" },
+    });
+    expect(body).toContain(
+      `[the skill](https://github.com/${repo}/blob/${SHA}/.agents/skills/review/SKILL.md)`,
+    );
+    expect(body).toContain(
+      `[triage](https://github.com/${repo}/blob/${SHA}/apps/factory/src/triage/report.ts)`,
+    );
+    expect(body).not.toContain("](apps/");
   });
 });
 
