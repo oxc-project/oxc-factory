@@ -146,6 +146,11 @@ export async function fileAt(
   try {
     const { data } = await github.rest.repos.getContent({ ...ref, path, ref: sha });
     if (Array.isArray(data) || data.type !== "file") return null;
+    // Above 1 MB (a lockfile, say) the contents API leaves `content` empty; the blob has it.
+    if (data.encoding === "none") {
+      const { data: blob } = await github.rest.git.getBlob({ ...ref, file_sha: data.sha });
+      return decodeBase64Utf8(blob.content);
+    }
     return decodeBase64Utf8(data.content);
   } catch (error) {
     if (httpStatus(error) === 404) return null;

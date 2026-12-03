@@ -23,10 +23,12 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
+import { checkManifestChange, isManifestPath, patchedDependencyPaths } from "../manifests.ts";
 import {
   checkActionPinChange,
   isBumpDepsForbiddenPath,
   isProtectedPath,
+  isSamePath,
   type ActionPin,
 } from "../protected.ts";
 import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox, readChanges } from "../steps.ts";
@@ -70,12 +72,17 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
   }
 
   /**
-   * Fails the run (without retries) unless the changes keep to bump-deps' policy: nothing under
-   * `isBumpDepsForbiddenPath`, and under `.github/` only re-pins of existing GitHub Actions,
-   * each to the commit its `# <tag>` comment names in the action's own repository. Checking the
-   * tag matters: GitHub resolves a fork's commit SHA through the upstream repository's name, so
-   * a well-formed SHA alone proves nothing. The old content is read from GitHub at `headSha`,
-   * the commit the pull request is built on, never from the sandbox.
+   * Fails the run (without retries) unless the changes keep to bump-deps' policy:
+   * - nothing under `isBumpDepsForbiddenPath`, nor a patch file the root manifests'
+   *   `patchedDependencies` name;
+   * - in package.json, pnpm-workspace.yaml and pnpm-lock.yaml, only registry versions
+   *   (`checkManifestChange`);
+   * - under `.github/`, only re-pins of existing GitHub Actions, each to the commit its `# <tag>`
+   *   comment names in the action's own repository. Checking the tag matters: GitHub resolves a
+   *   fork's commit SHA through the upstream repository's name, so a well-formed SHA alone
+   *   proves nothing.
+   * The old content is read from GitHub at `headSha`, the commit the pull request is built on,
+   * never from the sandbox.
    */
   async #assertChangesAllowed(
     files: FileChange[],
@@ -85,6 +92,32 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
   ): Promise<void> {
     const reject = (reason: string): never => rejectChange(runId, reason);
     assertPathsAllowed(files, runId);
+    const patches: string[] = [];
+    for (const path of ["package.json", "pnpm-workspace.yaml"]) {
+      patches.push(
+        ...patchedDependencyPaths(path, await fileAt(github, this.#repo, path, headSha)),
+      );
+    }
+    const patched = files.filter((file) => isSamePath(file.path, patches));
+    if (patched.length > 0) {
+      reject(
+        `bump-deps may not change ${patched.map((f) => f.path).join(", ")}, which patchedDependencies names; a human has to make this upgrade.`,
+      );
+    }
+    const problems: string[] = [];
+    for (const file of files.filter((f) => isManifestPath(f.path))) {
+      if (file.contentBase64 !== null && file.mode !== "100644") {
+        reject(`${file.path}: becomes mode ${file.mode}, not a regular file`);
+      }
+      const before = await fileAt(github, this.#repo, file.path, headSha);
+      const after = file.contentBase64 === null ? null : decodeBase64Utf8(file.contentBase64);
+      problems.push(...checkManifestChange(file.path, before, after));
+    }
+    if (problems.length > 0) {
+      reject(
+        `bump-deps may only change registry versions in package manager files: ${problems.join("; ")}. A human has to make this upgrade.`,
+      );
+    }
     const pins: ActionPin[] = [];
     for (const file of files.filter((f) => isProtectedPath(f.path))) {
       if (file.contentBase64 !== null && file.mode !== "100644") {
@@ -155,8 +188,9 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           skipped: report.skipped,
           codeChanges: report.codeChanges,
         });
-        // Fail before the long verification if the agent touched a barred path.
-        assertPathsAllowed(await readChanges(this.agent, headSha), runId);
+        // Fail before the long verification if the changes break the policy.
+        const files = await readChanges(this.agent, headSha);
+        await this.#assertChangesAllowed(files, await this.#github(), headSha, runId);
         const result = await this.agent.verify();
         log("verify", { runId, ok: result.ok }, result.ok ? "info" : "error");
         if (!result.ok)

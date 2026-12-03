@@ -35,10 +35,11 @@ Its pull request merges without review, so the factory limits what it commits, w
 
 - Under `.github/`, the only change is a re-pinned action: an existing `uses:` line moved to the commit that its `# <tag>` comment names in the action's own repository, because those workflows run with deploy secrets once the pull request merges.
 - Nothing under `.agents/` (the skills) or `.vite-hooks/`.
-- Nothing in the factory's own source, `apps/factory/src/`, except its unit tests (`*.test.ts`): every module there runs in the same Worker as the merge gate.
-- No `vite.config.*` or `cloudflare.config.*` file, at any depth. A file written at a parent directory's path, such as `.agents` or `apps/factory`, counts as a change to everything below it.
+- Nothing in the factory's own source, `apps/factory/src/`: every module there runs in the same Worker as the merge gate.
+- Nothing that runs when the repository is installed, tested or built, at any depth: no `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file, no test file (`*.test.*`, `*.spec.*`), since the deploy runs the tests before it builds the Worker, and no `.npmrc`, `.pnpmfile.*` or patch file (`*.patch`, anything in a `patches/` directory, or a file `patchedDependencies` names). A file written at a parent directory's path, such as `.agents` or `apps/factory`, counts as a change to everything below it.
+- In `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`, only registry versions: each dependency, catalog or override it adds or changes must be a version from the registry, never a `link:`, `file:`, `workspace:`, git or URL specifier, and the lockfile may gain no entry resolved outside the registry. `scripts`, workspace `packages`, `patchedDependencies` and every other setting stay as they are; only the versions in `engines`, `packageManager` and `devEngines` may change.
 
-It checks the paths before verification and again before committing, and checks the changes against the commit it cloned, read from GitHub, not against the sandbox's Git history, which the agent can rewrite.
+It checks these before verification and again before committing, and checks the changes against the commit it cloned, read from GitHub, not against the sandbox's Git history, which the agent can rewrite.
 
 This repository's skill upgrades npm packages (prerelease tracks included), pnpm, the minimum Node.js version, and SHA-pinned GitHub Actions.
 
@@ -101,7 +102,7 @@ The factory, not the agent, decides whether to merge. It merges only when all of
 - the review approves;
 - the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is the triage agent's fix, from `factory/triage-<number>`, with only the factory's own commits;
 - it changes nothing under `.github/`, `.agents/` or `.vite-hooks/`;
-- for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `cloudflare.config.ts` or `vite.config.ts`.
+- for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file.
 
 Everything else gets the review and waits for a maintainer. The factory reviews outside contributors' pull requests but never merges them.
 
