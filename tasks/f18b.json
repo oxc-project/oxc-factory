@@ -1,0 +1,17 @@
+{
+  "id": "f18b",
+  "title": "Fix rf18's findings on t18 (round 2)",
+  "depends_on": [
+    "rf18"
+  ],
+  "files": [],
+  "brief": "Second automatic fix round for t18 (decisions.md: \"Fix all review bugs please\"; this is the last automatic round). Read decisions.md and results/rf18-a1.json. On factory-foundation/t18-review-fixes-b (now bae5374), fix rf18's findings 1-3:\n(1) must-fix: endsToken keeps a keyword at the end of the text, but bump-deps' table neutralizes each cell separately, so from='1.0/fixes', to='#7' renders as 'fixes\\n#7' in an auto-merging PR. Make the end-of-text case opt-in (or neutralize the whole row once / exclude proseCell), fail closed, with the table case as a test;\n(2) floor the compare rate-limit wait (e.g. 1 s) or cap attempts, so retry-after: 0 can't spin; (3) rewrap the doc lines over 100 columns.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 → t10, r02 #1 → t11, r05 #1 → t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": "session_018ogydYD3Akv5iiCb54sMYY",
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
