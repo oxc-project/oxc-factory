@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { SandboxGenerations, StaleAttempt, type GenerationStore } from "./sandbox-generation.ts";
+import {
+  DestroyTracker,
+  SandboxGenerations,
+  StaleAttempt,
+  type GenerationStore,
+} from "./sandbox-generation.ts";
 
 function store(): GenerationStore {
   const map = new Map<string, unknown>();
@@ -42,5 +47,54 @@ describe("SandboxGenerations", () => {
     generations.claim();
     generations.claim();
     expect(() => generations.assertCurrent(undefined, "vp run ready")).not.toThrow();
+  });
+});
+
+function deferred(): { promise: Promise<void>; resolve: () => void; reject: (e: Error) => void } {
+  let resolve!: () => void;
+  let reject!: (e: Error) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("DestroyTracker", () => {
+  it("settles at once with nothing tracked", async () => {
+    await expect(new DestroyTracker().settled(1000)).resolves.toBeUndefined();
+  });
+
+  it("waits for a destroy, and for one tracked while waiting", async () => {
+    const tracker = new DestroyTracker();
+    const first = deferred();
+    const second = deferred();
+    void tracker.track(first.promise);
+    let done = false;
+    const settled = tracker.settled(1000).then(() => (done = true));
+    void tracker.track(second.promise);
+    first.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(done).toBe(false);
+    second.resolve();
+    await settled;
+    expect(done).toBe(true);
+  });
+
+  it("counts a failed destroy as settled, and returns it unchanged", async () => {
+    const tracker = new DestroyTracker();
+    const failing = deferred();
+    const tracked = tracker.track(failing.promise);
+    failing.reject(new Error("destroy failed"));
+    await expect(tracked).rejects.toThrow("destroy failed");
+    await expect(tracker.settled(1000)).resolves.toBeUndefined();
+  });
+
+  it("fails when a destroy does not settle in time", async () => {
+    const tracker = new DestroyTracker();
+    void tracker.track(new Promise(() => {}));
+    await expect(tracker.settled(10)).rejects.toThrow(
+      "Waiting for earlier sandbox destroys took over 0.01 seconds",
+    );
   });
 });

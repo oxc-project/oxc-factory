@@ -17,6 +17,19 @@ export function truncateTail(text: string, max = MAX_OUTPUT_CHARS): string {
   return `[... ${text.length - max} earlier characters truncated ...]\n${text.slice(-max)}`;
 }
 
+/** Rejects if `promise` does not settle within `ms`. It is not cancelled. */
+export async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took over ${ms / 1000} seconds`)), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /** Truncates from the end, for documents read top-down. */
 export function truncateHead(text: string, max = MAX_FETCH_CHARS): string {
   if (text.length <= max) return text;

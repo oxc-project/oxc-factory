@@ -4,8 +4,11 @@
  * send commands to the one container. Each `prepare()` claims the next generation when it is
  * called, before anything else, and every sandbox start, command, snapshot and destroy it makes
  * checks that its generation is still the latest. A stale attempt then fails without touching
- * the container a newer attempt started.
+ * the container a newer attempt started. The cleanup step (`destroySandbox()`) claims one too,
+ * so a timed-out attempt cannot start a sandbox after cleanup.
  */
+
+import { withTimeout } from "./tools.ts";
 
 /** The synchronous key-value storage of a SQLite-backed Durable Object (`ctx.storage.kv`). */
 export interface GenerationStore {
@@ -49,12 +52,43 @@ export class SandboxGenerations {
   }
 
   /**
-   * Throws `StaleAttempt` unless `generation` is the latest. Steps after `prepare()` pass no
-   * generation: they run against whatever sandbox the latest attempt started.
+   * Throws `StaleAttempt` unless `generation` is the latest. Steps between `prepare()` and
+   * cleanup pass no generation: they run against whatever sandbox the latest attempt started.
    */
   assertCurrent(generation: number | undefined, action: string): void {
     if (generation === undefined) return;
     const current = this.current();
     if (generation !== current) throw new StaleAttempt(generation, current, action);
+  }
+}
+
+/**
+ * Tracks the container destroys a Durable Object has in flight. A destroy cannot be called back,
+ * so a sandbox start waits for every one, including those started while it waits, before it
+ * starts its own container.
+ */
+export class DestroyTracker {
+  #pending: Promise<unknown> = Promise.resolve();
+
+  /** Adds `destroy` to the tracked set and returns it unchanged. */
+  track<T>(destroy: Promise<T>): Promise<T> {
+    this.#pending = Promise.allSettled([this.#pending, destroy]);
+    return destroy;
+  }
+
+  /**
+   * Resolves once every tracked destroy has settled, whether it succeeded or failed. Rejects if
+   * they have not all settled within `ms`, so one that never settles cannot hold a start forever.
+   */
+  settled(ms: number): Promise<void> {
+    return withTimeout(this.#drain(), ms, "Waiting for earlier sandbox destroys");
+  }
+
+  async #drain(): Promise<void> {
+    let pending: Promise<unknown>;
+    do {
+      pending = this.#pending;
+      await pending;
+    } while (pending !== this.#pending);
   }
 }
