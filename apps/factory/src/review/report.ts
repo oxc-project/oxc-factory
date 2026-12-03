@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { absolutize, inlineCode, neutralize } from "../markdown.ts";
-import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
+import { POLICY_PATH, type ParsedPolicy } from "../policy.ts";
+import { isSensitivePath, isTriageForbiddenPath, triageForbidden } from "../protected.ts";
 
 /** What the agent returns after reviewing. Every field is required; see the sentinels. */
 export const reviewSchema = z.object({
@@ -53,6 +54,12 @@ export interface MergeInput {
   paths: readonly string[];
   draft: boolean;
   skipped: boolean;
+  /**
+   * The repository's policy at the base commit (`readPolicyFile`), which a triage fix must also
+   * obey; null when it was not read. Only a triage fix needs it, and none merges without a valid
+   * one.
+   */
+  policy: ParsedPolicy | null;
 }
 
 export type Eligibility =
@@ -75,7 +82,8 @@ function listPaths(paths: readonly string[]): string {
  * - never a change to `.github/`, `.agents/` or `.vite-hooks/`: workflows run with deploy
  *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines;
  * - a triage fix, written from an untrusted issue, also never changes a file that runs in CI
- *   or at deploy time (`isSensitivePath`).
+ *   or at deploy time (`isSensitivePath`), nor a path the base commit's policy forbids a triage
+ *   fix (`triageForbidden`), and never merges when that policy is invalid or unread.
  */
 export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.verdict !== "approve") return { merge: false, reason: "the review did not approve" };
@@ -90,6 +98,20 @@ export function mergeDecision(input: MergeInput): MergeDecision {
     };
   }
   if (input.eligibility.as === "triage-fix") {
+    if (!input.policy?.ok) {
+      const state = input.policy ? "is invalid" : "could not be read";
+      return { merge: false, reason: `the base commit's ${inlineCode(POLICY_PATH)} ${state}` };
+    }
+    // The file list has no modes: count every path as a possible symbolic link, the stricter
+    // check, as `touchesPattern` explains.
+    const forbid = triageForbidden(input.policy.policy);
+    const barred = input.paths.filter((path) => forbid({ path, link: true }));
+    if (barred.length > 0) {
+      return {
+        merge: false,
+        reason: `this triage fix changes ${listPaths(barred)}, which the repository's policy forbids a triage fix`,
+      };
+    }
     const sensitive = input.paths.filter(isSensitivePath);
     if (sensitive.length > 0) {
       return {

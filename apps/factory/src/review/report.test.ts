@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { NO_POLICY } from "../policy.ts";
 import { changedPaths, headControlledByAuthor, type PullRequestContext } from "./pr.ts";
 import { escapeWrapperTags, renderFiles, renderPullRequest } from "./prompt.ts";
 import {
@@ -37,6 +38,7 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     paths: ["apps/factory/src/sandbox-agent.ts"],
     draft: false,
     skipped: false,
+    policy: { ok: true, policy: NO_POLICY },
     ...overrides,
   };
 }
@@ -98,6 +100,35 @@ describe("mergeDecision", () => {
       });
       // A maintainer may change them.
       expect(mergeDecision(input({ paths }))).toEqual({ merge: true });
+    }
+  });
+
+  it("never merges a triage fix that changes what the base commit's policy forbids", () => {
+    const policy = { ok: true as const, policy: { ...NO_POLICY, triage_forbidden: ["infra/"] } };
+    const paths = ["src/a.ts", "infra/deploy.sh"];
+    expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths, policy }))).toEqual({
+      merge: false,
+      reason:
+        "this triage fix changes `infra/deploy.sh`, which the repository's policy forbids a triage fix",
+    });
+    // Any path could be a symbolic link standing in for the forbidden directory's parent.
+    const globbed = { ok: true as const, policy: { ...NO_POLICY, triage_forbidden: ["*/src/"] } };
+    expect(
+      mergeDecision(input({ eligibility: TRIAGE_FIX, paths: ["app"], policy: globbed })),
+    ).toMatchObject({ merge: false });
+    expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths: ["docs/a.md"], policy }))).toEqual(
+      { merge: true },
+    );
+    // The policy is the repository's rule for triage fixes; a maintainer's merge does not read it.
+    expect(mergeDecision(input({ paths, policy: null }))).toEqual({ merge: true });
+  });
+
+  it("never merges a triage fix when the base commit's policy is invalid or unread", () => {
+    for (const policy of [{ ok: false as const, error: "not JSON" }, null]) {
+      expect(mergeDecision(input({ eligibility: TRIAGE_FIX, policy }))).toMatchObject({
+        merge: false,
+        reason: expect.stringContaining("`.agents/policy.json`"),
+      });
     }
   });
 

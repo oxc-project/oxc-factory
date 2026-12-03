@@ -11,7 +11,13 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
+import {
+  CLEANUP_STEP,
+  GITHUB_RETRY,
+  PREPARE_STEP,
+  prepareSandbox,
+  readPolicyFile,
+} from "../steps.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { ReviewAgent } from "./agent.ts";
 import { changedPaths, loadPullRequest, toChangedFile, type PullRequestContext } from "./pr.ts";
@@ -187,7 +193,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
 
     const posted = await step.do("post-review", GITHUB_RETRY, async (): Promise<Posted> => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      return this.#post(github, botLogin, pr, review, runId);
+      return this.#post(github, botLogin, pr, prepared.baseSha, review, runId);
     });
     if (posted.status === "superseded") {
       return { done: { status: "superseded", reason: posted.reason } };
@@ -200,6 +206,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     github: Octokit,
     botLogin: string,
     pr: PullRequestContext,
+    baseSha: string,
     review: Review,
     runId: string,
   ): Promise<Posted> {
@@ -218,12 +225,19 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       per_page: 100,
     });
     const verdict = effectiveVerdict(review);
+    // A triage fix must also obey the repository's policy, read from the base commit like the
+    // skill, so the pull request cannot change the rules it is merged under.
+    const policy =
+      pr.eligibility.eligible && pr.eligibility.as === "triage-fix"
+        ? await readPolicyFile(github, ref, baseSha, runId)
+        : null;
     const decision = mergeDecision({
       verdict,
       eligibility: pr.eligibility,
       paths: changedPaths(files.map(toChangedFile)),
       draft: current.draft ?? false,
       skipped: hasLabel(labelNames(current.labels), SKIP_LABEL),
+      policy,
     });
 
     const marker = reviewMarker(runId);

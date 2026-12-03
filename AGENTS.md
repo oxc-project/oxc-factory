@@ -117,7 +117,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - an approval with no blocking finding;
   - of a pull request whose author can push (checked live with `hasWriteAccess`) from a branch only they or the repository's writers can push to (`headControlledByAuthor`), or of a triage fix opened by the App from `factory/triage-<n>` with only its own commits;
   - that changes nothing under `TRIAGE_FORBIDDEN_PREFIXES`;
-  - and, for a triage fix, no `isSensitivePath` file.
+  - and, for a triage fix, no `isSensitivePath` file and no path the base commit's `.agents/policy.json` forbids a triage fix (read in post-review with `readPolicyFile` at `prepared.baseSha`, every path checked as a possible symbolic link, since the file list has no modes); an invalid or unread policy merges no triage fix.
     Do not loosen these, and keep outside contributors' pull requests out of them.
 - Pull request text, code and changed files are untrusted. The prompt wraps the title and body in `<pull_request>`, but the protection is structural: the agent holds no credentials, the Workflow does every write, and the gates above hold whatever the verdict.
 - The skill is read from the base commit (`readSkill(path, baseSha)`), never from the pull request, so a pull request cannot instruct its own reviewer.
