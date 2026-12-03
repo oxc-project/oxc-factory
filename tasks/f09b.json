@@ -11,9 +11,9 @@
   "model": null,
   "status": "running",
   "session": "session_018ogydcjJh7jEEtrUJHfiV8",
-  "attempts": 1,
+  "attempts": 2,
   "wip_branch": null,
   "approval": null,
-  "blocked_by": "scope question to the user: (A) revert the credential-free fetch and document the trust model, or (B) keep it and add the docs",
+  "blocked_by": null,
   "archived": false
 }
