@@ -14,6 +14,7 @@ import {
 } from "./environment.ts";
 import {
   Octokit,
+  connectApp,
   createReadToken,
   entryAt,
   fileAt,
@@ -77,13 +78,14 @@ export async function prepareSandbox(
   const read = await createReadToken(creds, parseRepo(repo));
   log("github-app", { runId, app: read.appSlug });
   try {
-    // Any failure to read the environment falls back to a run without one.
-    const environment = await readEnvironment(new Octokit({ auth: read.token }), repo, runId).catch(
-      (error: unknown) => {
+    // Any failure to read the environment falls back to a run without one. It is read with the
+    // App's client, like the policy and the skill, so the clone token only ever reaches git.
+    const environment = await connectApp(creds, parseRepo(repo))
+      .then(({ github }) => readEnvironment(github, repo, runId))
+      .catch((error: unknown) => {
         log("environment-read-failed", { runId, ...describeError(error) }, "warn");
         return null;
-      },
-    );
+      });
     const prepared = await agent.prepare(repo, runId, read.token, {
       ...options,
       ...(environment ? { environment } : {}),

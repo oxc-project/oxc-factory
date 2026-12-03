@@ -73,7 +73,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 ### Security
 
 - Credentials stay in Workflow steps. Never pass a token to the sandbox or to the agent's tools, and never return one from a step, because step results are persisted. There are two exceptions, each a read-only token scoped to the one repository, created by `createScopedToken()` in `src/github.ts` and revoked right after its one use:
-  - The clone token. It is contents:read only, it is created and revoked inside the prepare step (`prepareSandbox()` in `src/steps.ts`), and it reaches git only through `GIT_CONFIG_*` env vars.
+  - The clone token. It is contents:read only, it is created and revoked inside the prepare step (`prepareSandbox()` in `src/steps.ts`), and it reaches git only through `GIT_CONFIG_*` env vars. Nothing else uses it: the prepare step reads the environment file with the App's own client, as other steps read the policy and the skill.
   - The queue's write-access token. It is metadata:read only, and `QueuedSandboxAgent` creates it in its Durable Object, outside any step, to check live whether a `/triage` or `/review` command's author can push before the command takes or displaces the pending slot. It never reaches the sandbox, the tools, storage or a step result.
 
 ### Workflows
