@@ -9,6 +9,7 @@ import {
   describeChanges,
   moveBranch,
   openOrUpdatePullRequest,
+  restoreBranch,
 } from "../changes.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import {
@@ -406,15 +407,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         log("already-on-default-branch", { runId, branch: base });
         return { status: "up-to-date", reason: `${inlineCode(base)} already has the same change.` };
       }
-      // Only from the commit read above: a push since then fails the step, and its retry
-      // finds that push.
-      await moveBranch(github, {
-        repositoryId: repository.node_id,
-        branch,
-        from: tip,
-        to: commit.sha,
-      });
-      const { number, html_url } = await openOrUpdatePullRequest(github, repo, {
+      const branchRef = { repositoryId: repository.node_id, branch };
+      // Moves the branch only from the tip read above, so a push since then fails the step and
+      // its retry finds that push; and only if no one else has a pull request open from it.
+      const outcome = await openOrUpdatePullRequest(github, repo, {
         head: branch,
         base,
         title,
@@ -428,7 +424,34 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
           paths,
           sensitive: paths.filter(isSensitivePath),
         }),
+        botLogin,
+        moveHead: async () => {
+          if (tip !== commit.sha) {
+            await moveBranch(github, { ...branchRef, from: tip, to: commit.sha });
+          }
+          return { from: tip, to: commit.sha };
+        },
+        restoreHead: async (move) => {
+          try {
+            const restore = await restoreBranch(github, repo, { ...branchRef, move });
+            log("branch-restore", { runId, ...move, restore });
+            return restore;
+          } catch (error) {
+            log(
+              "branch-restore",
+              { runId, ...move, restore: "failed", ...describeError(error) },
+              "error",
+            );
+            throw error;
+          }
+        },
       });
+      if (outcome.status === "human-pr") {
+        const { url, restore } = outcome;
+        log("fix-branch-has-other-pr", { runId, branch, url, restore }, restore ? "warn" : "info");
+        return { status: "human-pr", url };
+      }
+      const { number, html_url } = outcome;
       log("pull-request", { runId, number, url: html_url, commit: commit.sha });
       return { status: "pr-opened", number, url: html_url };
     });
