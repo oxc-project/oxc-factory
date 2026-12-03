@@ -1,0 +1,21 @@
+{
+  "task": "rf14",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "9f83d5f1b5524b6491ca5d7f2876a937fc369383",
+  "branch": "factory-foundation/t14-repo-policy",
+  "reviewed": "3c120ba..9f83d5f (one commit)",
+  "gate": "pass: node_modules/.bin/vp run ready at 9f83d5f after pnpm@12.25.1 install --frozen-lockfile (17 test files, 203 tests, 6/6 tasks); confirms f14's report",
+  "summary": "r14 #1 fixed: entryAt() reports dir/submodule/unresolved symlink as 'other' and policyFromEntry() makes it policy-invalid (tested); bump-deps still throws NonRetryableError. r14 #2 fixed: triage's read-policy uses readPolicyFile(); invalid -> 'not-attempted' fix with a factory-written reason (inlineCode path, short SHA, no file text), skips reset-workspace and the fix prompt, still posts the investigation and labels (finalState unaffected). r14 #3 fixed for the stated case (crates/oxc matches crates/*/src/, parents up to first **), but it overreaches, see #1. Floor unchanged: protected.ts and protected.test.ts untouched, the pin test passes; this repo's effective policy is unchanged (its only touchesPattern entry, apps/factory/src/, is literal, and TEST_FILE/BUILD_CONFIG are regexes). Security rules kept: credentials stay in step.do, the step returns only policy JSON or a parse error, no new GitHub text from agent or file. Findings, ranked: (1) must-fix (bug, fails closed but breaks bump-deps): apps/factory/src/policy.ts:169-174 - the new wildcard parent clause matches files that cannot be a parent of any match: touchesPattern('package.json','*/src/') and ('pnpm-lock.yaml','*/src/') are true (verified), so a policy entry like '*/src/' or '*/tests/**' in either list makes every bump fail at verify and discards triage fixes touching root files; 'packages/README.md' is barred by 'packages/*/src/'. Only a symlink (or a new entry where a directory was) can create a match; a modified regular file cannot, and replaced tracked directories already show up as matching deletions. Fix: limit the wildcard-segment parent rule to symlinks/added non-regular entries (pass the change's mode/kind), or drop it for wildcard segments and rely on deletions as past '**'. (2) nit (pre-existing, same fail-open class as r14 #1): apps/factory/src/github.ts:165 / steps.ts readPolicyFile - if '.agents' itself is a symlink or submodule, getContent('.agents/policy.json') 404s and is read as 'missing' -> floor only, while the sandbox follows the symlink to the skills; check entryAt('.agents') on a missing read and treat a non-directory as policy-invalid. Only a default-branch commit can cause it. (3) nit: README.md:157 (Repository policy) still says 'a parent directory of an entry's literal part'; AGENTS.md was updated but README not. (4) nit: apps/factory/src/triage/workflow.ts:343 - an invalid-policy run ends as status 'triaged' with fix 'not-attempted', indistinguishable in run-end/website from an investigation that warranted no fix; previously it failed visibly. Add a distinct field (e.g. policyInvalid) to run-end. (5) nit: apps/factory/src/policy.ts:158 - doc comment line ~130 chars, not re-wrapped.",
+  "findings": [
+    {"rank": 1, "severity": "must-fix", "where": "apps/factory/src/policy.ts:169-174", "issue": "wildcard parent clause bars files that cannot be parents (e.g. root package.json for '*/src/'), breaking bump-deps"},
+    {"rank": 2, "severity": "nit (pre-existing)", "where": "apps/factory/src/github.ts:165, steps.ts readPolicyFile", "issue": "policy under a symlinked/submodule .agents reads as missing (fails open to floor)"},
+    {"rank": 3, "severity": "nit", "where": "README.md:157", "issue": "README still describes parents of the literal part only"},
+    {"rank": 4, "severity": "nit", "where": "apps/factory/src/triage/workflow.ts:343", "issue": "invalid policy not distinguishable in run-end/run status"},
+    {"rank": 5, "severity": "nit", "where": "apps/factory/src/policy.ts:158", "issue": "doc comment not re-wrapped"}
+  ],
+  "gotchas": [
+    "setup-repo failed (ERR_PNPM_BROKEN_LOCKFILE); decisions.md's fix (npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked in a worktree at /home/user/r14.",
+    "vitest swallows console.log in a probe test; 'node_modules/.bin/vpx <file>.ts' prints directly."
+  ]
+}
