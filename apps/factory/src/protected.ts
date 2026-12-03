@@ -31,6 +31,10 @@ export const TRIAGE_FORBIDDEN_PREFIXES = [".github/", ".agents/", ".vite-hooks/"
  * - `steps.ts`: the clone token.
  * - `github.ts`: `hasWriteAccess`, which the review merge gate trusts.
  * - `branches.ts`: how the review agent recognizes the factory's own pull requests.
+ * - `webhook.ts`, `index.ts`: webhook signature checks, and the labels (`review: skip`) the
+ *   merge gate reads.
+ * - `markdown.ts`: `neutralize()`, which keeps agent text from mentioning people or forging the
+ *   factory's comment markers.
  * - `bump-deps/workflow.ts`, `triage/workflow.ts`: the checks each agent's commits pass.
  * - `review/`: the merge gate.
  */
@@ -42,6 +46,9 @@ export const FACTORY_SAFETY_PREFIXES = [
   "apps/factory/src/steps.ts",
   "apps/factory/src/github.ts",
   "apps/factory/src/branches.ts",
+  "apps/factory/src/webhook.ts",
+  "apps/factory/src/index.ts",
+  "apps/factory/src/markdown.ts",
   "apps/factory/src/bump-deps/workflow.ts",
   "apps/factory/src/triage/workflow.ts",
   "apps/factory/src/review/",
