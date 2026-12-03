@@ -14,5 +14,5 @@
   "wip_branch": "wip/factory-foundation-f01",
   "approval": "Resolved by \"One restack at the end (Recommended)\": f01 counts as landed for its fast-forward fix on t01 (e958b60). Its rebased layers on wip/factory-foundation-f01 (9477be7) were not pushed; the restack task may start from them.",
   "blocked_by": null,
-  "archived": false
+  "archived": true
 }

@@ -13,5 +13,5 @@
   "wip_branch": null,
   "approval": "Answered: first \"Fix in t04, after t06 (Recommended)\", then the standing rule \"Fix all bugs they found\": fixed in f04 (r04 nits #4 and #6 in f03).",
   "blocked_by": null,
-  "archived": false
+  "archived": true
 }
