@@ -4,7 +4,8 @@
   "depends_on": [
     "f04",
     "r06",
-    "t09"
+    "t09",
+    "r09"
   ],
   "files": [
     "the owning layer's files for each finding",
