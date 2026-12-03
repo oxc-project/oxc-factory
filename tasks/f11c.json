@@ -1,0 +1,17 @@
+{
+  "id": "f11c",
+  "title": "Refuse merges when checks are unreadable (user-approved)",
+  "depends_on": [],
+  "files": [
+    "only the named layer's branch (fast-forward commits)"
+  ],
+  "brief": "User-approved round for layer t11 (not automatic; the cap does not apply). Read decisions.md and results/rf11b-a1.json. On factory-foundation/t11-unstable-gate (now 11057c1):\n- In every mergeable state, including clean and has_hooks: if the App can't read the head commit's check runs or statuses (403 or 404), don't merge. Report it as not merged, with a reason that names the missing Checks / Commit statuses read permission, as b2fa8a5 did.\n- Add unit tests for the clean, has_hooks and unstable states with unreadable checks.\n- Update the README's review section to say that auto-merge needs Checks and Commit statuses read access.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

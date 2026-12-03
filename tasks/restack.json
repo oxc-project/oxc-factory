@@ -56,7 +56,9 @@
     "f03c",
     "rf03c",
     "f10b",
-    "rf10b"
+    "rf10b",
+    "f11c",
+    "rf11c"
   ],
   "files": [],
   "brief": "Read decisions.md. For each stack bottom-up (A: t01 \u2192 t03 \u2192 t04 \u2192 t06 \u2192 t09 \u2192 t10; B: t02 \u2192 t05 \u2192 t11 \u2192 t12), rebase each layer's branch onto its parent's final tip.\n- Resolve conflicts keeping both sides' intent.\n- Rerun the gate on every layer.\n- Check %an/%cn on every commit.\n- Push each rebased layer to a new branch, wip/factory-foundation-restack-<id>. That is a normal, non-force push.\n- Then write status 'blocked' with the exact plan, one line per branch: `git push --force-with-lease=<branch>:<old sha> origin <new sha>:refs/heads/<branch>`, plus the range-diff summary per layer and any conflict you resolved.\n- The user approves the plan in this session. Then run exactly those pushes and report landed with every new SHA.\nf01's rebased layers on wip/factory-foundation-f01 (9477be7) may serve as a starting point for t03\u2013t06, but later fix commits on those branches must be included.\nAlso from rf01 #3: once both stacks combine, SandboxAgent.readSkill's `at` parameter has no caller (review reads the skill via fileAt()) and its doc and AGENTS.md must agree; t07 checks this, and the restack must not lose either side.\nf03 expects restack conflicts on t04: triage/workflow.ts (readChanges import and its changedFiles call), changes.ts (openOrUpdatePullRequest/forceBranch next to othersCommits), and AGENTS.md's steps.ts line.\nf05 expects a conflict when t12 rebases onto t05's e3718c0: markdown.ts's neutralize is split into neutralizeProse; keep t12's keyword regex inside neutralizeProse().\nf10 expects Stack A conflicts in sandbox-agent.ts with f09: keep both sides; any container.destroy() f09 added must go through f10's #destroyContainer, and any #destroy call must pass an attempt. PREPARE_STEP is 50 min (f10); f09's ENVIRONMENT_BUILD_MS 8 min stays. See results/f10-a1.json and results/f09-a1.json gotchas.",
