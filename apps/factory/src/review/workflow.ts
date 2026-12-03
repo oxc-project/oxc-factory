@@ -18,6 +18,7 @@ import type { ReviewAgent } from "./agent.ts";
 import {
   changedPaths,
   comparedFiles,
+  loadCheckGate,
   loadPullRequest,
   mergeReadiness,
   stopReason,
@@ -357,9 +358,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   /**
-   * Waits for the required checks on the reviewed commit, then squash-merges exactly that
-   * commit. Stops when anyone pushes, closes the pull request, makes it a draft or labels it
-   * `review: skip` first.
+   * Waits for the required checks on the reviewed commit (every check, when the base branch
+   * requires none), then squash-merges exactly that commit. Stops when anyone pushes, closes
+   * the pull request, makes it a draft or labels it `review: skip` first.
    */
   async #merge(
     pr: PullRequestContext,
@@ -369,6 +370,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const ref = this.#repo;
     let outcome: MergeOutcome | null = null;
     let lastState: string | null = null;
+    let lastPending: string | undefined;
     for (let minute = 1; minute <= MERGE_WAIT_MINUTES && !outcome; minute++) {
       const check = await step.do(`merge-check-${minute}`, GITHUB_RETRY, async () => {
         const { github } = await connectApp(this.#creds, ref);
@@ -382,19 +384,30 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         });
         const stop = stopReason(mergeState(current), pr.headSha);
         if (stop) return end("stopped", stop);
-        // Only the required checks count: a failing optional check leaves it `unstable`.
-        const readiness = mergeReadiness(current.mergeable_state);
+        // `unstable` means the required checks passed only if the base branch has some;
+        // without them, the merge waits for every check on the reviewed commit.
+        const gate = await loadCheckGate(github, ref, current.base.ref, pr.headSha);
+        const readiness = mergeReadiness(current.mergeable_state, gate);
         if (readiness.state === "refused") return end("not-merged", readiness.reason);
-        return { state: readiness.state, mergeableState: current.mergeable_state };
+        if (readiness.state === "ready") return { state: "ready" as const };
+        return {
+          state: "wait" as const,
+          mergeableState: current.mergeable_state,
+          pending: readiness.pending,
+        };
       });
       if (check.state === "done") outcome = check.outcome;
       else if (check.state === "ready") outcome = await this.#squash(pr, runId, step);
       else {
         lastState = check.mergeableState;
+        lastPending = check.pending;
         if (minute < MERGE_WAIT_MINUTES) await step.sleep(`merge-wait-${minute}`, "1 minute");
       }
     }
-    outcome ??= { status: "not-merged", reason: waitedReason(lastState, MERGE_WAIT_MINUTES) };
+    outcome ??= {
+      status: "not-merged",
+      reason: waitedReason(lastState, MERGE_WAIT_MINUTES, lastPending),
+    };
 
     if (outcome.status === "not-merged") {
       const reason = outcome.reason;

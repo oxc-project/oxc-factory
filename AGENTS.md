@@ -49,7 +49,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `webhook.ts`: `route()`, which decides what starts a run.
     - `agent.ts`: `ReviewAgent`, one per pull request.
     - `workflow.ts`: `ReviewWorkflow`, the run.
-      - Steps: load-pr → reset-conversation → prepare (checks out the pull request's head) → read-skill (from the base commit, through the API) → review (`step.prompt`) → record-review → merge-decision → post-review → cleanup → if `mergeDecision()` allows, merge-check-N and merge-wait-N until the required checks pass → merge, or report-not-merged when it cannot → finish.
+      - Steps: load-pr → reset-conversation → prepare (checks out the pull request's head) → read-skill (from the base commit, through the API) → review (`step.prompt`) → record-review → merge-decision → post-review → cleanup → if `mergeDecision()` allows, merge-check-N and merge-wait-N until the required checks pass (every check, without required ones) → merge, or report-not-merged when it cannot → finish.
     - `pr.ts`: loading the pull request, deciding who may have it merged (`Eligibility`), and the merge checks' pure logic (`stopReason()`, `mergeReadiness()`).
     - `report.ts`, `prompt.ts`: the output schema, `mergeDecision()`, review rendering, and the prompts.
   - `cloudflare.config.ts`: bindings, secrets, cron, containers.
@@ -106,7 +106,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - The skill is read from the base commit through the GitHub API (`fileAt(..., baseSha)`), never from the pull request or the sandbox, where the pull request's own code has run (`vp install`), so a pull request cannot instruct its own reviewer.
 - The sandbox holds exactly the head that load-pr read: prepare fails as superseded if `refs/pull/N/head` moved. The merge is pinned to that commit (`pulls.merge` with `sha`), and every merge check, the merge step included, stops on a push, a close, a draft or `review: skip` (`stopReason()`).
 - The merge decision is its own step, before post-review, so a retried post-review posts, and the run acts on, the one decision recorded there.
-- The merge waits for the required checks only: `unstable` (an optional check failing) merges, and the not-merged comment names what GitHub last reported (`mergeReadiness()`, `waitedReason()`).
+- The merge waits for the required checks only: `unstable` (an optional check failing) merges, but only when the base branch requires status checks, read live in every merge check from its branch protection and rulesets (`loadCheckGate()`, where a 403 or 404 reads as none). Without them, `unstable` also means a check pending or failing, so the merge waits until every check run and commit status on the reviewed commit has passed, and refuses on a failed one or checks it cannot read. The not-merged comment names what GitHub last reported, or the check it waited for (`mergeReadiness()`, `waitedReason()`).
 - The merge waits after the cleanup step, so no sandbox is held while checks run.
 - GitHub lets no one approve their own pull request, so on the App's own the review is a COMMENT (`reviewEvent`); the merge decision does not depend on the review event.
 
