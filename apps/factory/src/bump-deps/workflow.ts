@@ -43,6 +43,22 @@ export type BumpResult =
   | { status: "verify-failed"; log: string }
   | { status: "pr-opened"; url: string };
 
+function rejectChange(runId: string, reason: string): never {
+  log("protected-change-rejected", { runId, reason }, "error");
+  throw new NonRetryableError(`No pull request was opened. ${reason}`);
+}
+
+/** Fails the run (without retries) if any change is under `isBumpDepsForbiddenPath`. */
+function assertPathsAllowed(files: FileChange[], runId: string): void {
+  const forbidden = policyViolations(files, isBumpDepsForbiddenPath);
+  if (forbidden.length > 0) {
+    rejectChange(
+      runId,
+      `bump-deps may not change ${forbidden.join(", ")} (see src/protected.ts); a human has to make this upgrade.`,
+    );
+  }
+}
+
 export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
   get #repo(): RepoRef {
     return parseRepo(this.env.TARGET_REPO);
@@ -67,14 +83,8 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
     headSha: string,
     runId: string,
   ): Promise<void> {
-    const reject = (reason: string): never => {
-      log("protected-change-rejected", { runId, reason }, "error");
-      throw new NonRetryableError(`No pull request was opened. ${reason}`);
-    };
-    const forbidden = policyViolations(files, isBumpDepsForbiddenPath);
-    if (forbidden.length > 0) {
-      reject(`bump-deps may not change ${forbidden.join(", ")}; see src/protected.ts.`);
-    }
+    const reject = (reason: string): never => rejectChange(runId, reason);
+    assertPathsAllowed(files, runId);
     const pins: ActionPin[] = [];
     for (const file of files.filter((f) => isProtectedPath(f.path))) {
       if (file.contentBase64 !== null && file.mode !== "100644") {
@@ -145,6 +155,8 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           skipped: report.skipped,
           codeChanges: report.codeChanges,
         });
+        // Fail before the long verification if the agent touched a barred path.
+        assertPathsAllowed(await readChanges(this.agent, headSha), runId);
         const result = await this.agent.verify();
         log("verify", { runId, ok: result.ok }, result.ok ? "info" : "error");
         if (!result.ok)
