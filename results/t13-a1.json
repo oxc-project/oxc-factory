@@ -1,0 +1,19 @@
+{
+  "task": "t13",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "0c3a3c9212c3d5ed58334e33b9fde5cb355b30e8",
+  "branch": "wip/factory-foundation-t13",
+  "doc": "docs/design/self-improve.md",
+  "summary": [
+    "Signals: Workflow instances (30 days), Workers Logs (short retention, unverified), review outputs, others' commits on factory/* branches, triage labels; outputs phase from report issue to skill PRs to code PRs.",
+    "Trigger: weekly cron after bump-deps plus a manual POST /improve; scheduled() and POST /run today only start bump-deps, so both need dispatch.",
+    "Safety: no new merge path. mergeDecision() already refuses App PRs not from factory/triage-<n>, and anything under .agents/; t03's same-isolate argument bars apps/factory/src/. A path bar via policyViolations() also keeps it off its own skill and .agents/environment.json.",
+    "Reuses t06 QueuedSandboxAgent/decide()/record-failure, t01/t09 sandbox, t03 changes.ts pipeline (commitChanges on headSha, moveBranch, openOrUpdatePullRequest), t05 agentMarkdown().",
+    "Phases v1 reports, v2 skill PRs, v3 code PRs, each with a done condition; 6 open questions (report channel, v3 code scope, log retention/D1, other repos, cost cap, reviewer)."
+  ],
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; decisions.md's pnpm 12.25.1 fix worked.",
+    "The pre-commit vp check --fix reformats Markdown tables; run vp check --fix before committing."
+  ]
+}
