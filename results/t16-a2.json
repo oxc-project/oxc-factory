@@ -1,0 +1,18 @@
+{
+  "status": "landed",
+  "sha": "d7f2c57",
+  "branch": "wip/factory-foundation-t13",
+  "path": "docs/design/self-development-evaluation.md",
+  "summary": [
+    "Added docs/design/self-development-evaluation.md on wip/factory-foundation-t13 (fast-forward 455ef61 -> 8d908ff -> d7f2c57, Dunqing/Dunqing; docs only, vp check passed, CI not run). self-development.md unchanged.",
+    "Compares A (t15 /plan pipeline), B (humans coordinate from sessions), T (thread coordinator, policy in a skill) and C (coordination model as the factory's core, agents as task types), with claims marked code/docs/run/estimate/unverified.",
+    "Findings: use an issue, not a Discussion (Discussions have undocumented REST reads, writes need GraphQL); Workflows can wait a year for approvals; a long thread grows cost (~10M input tokens/20 turns, estimate) and injection surface; a skill cannot steer merges, but rules that must hold stay in code.",
+    "Option C: t03, t06, t09 carry over; t14's policy keys are per agent; the merge gate's Eligibility must be rewritten, and bump-deps' bar sits outside the gate. Gap: review checks fixed TRIAGE_FORBIDDEN_PREFIXES, not t14's policy, at merge.",
+    "Recommendation: keep B until v1; build T on A's code checks with a stateless coordinator per issue thread that only proposes; stage toward C (per-task-type eligibility first, then fold bump-deps and triage in one at a time). Wrong if directions are rare, plans settle up front, compaction proves cheap, or many repos come soon."
+  ],
+  "gotchas": [
+    "setup-repo failed; decisions.md's pnpm 12.25.1 fix worked.",
+    "The user switched to talking to this worker directly (relayed by the report session) and accepted the evaluation with 'Ok fine' after the Discussions REST correction.",
+    "The auto-mode check denied a write probe (POST) of the Discussions REST API; REST discussion writes remain unverified."
+  ]
+}
