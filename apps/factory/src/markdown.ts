@@ -39,6 +39,38 @@ const ASCII_WORD_CHAR = /[A-Za-z0-9]/;
 const IN_TOKEN = /^[./?=+%_-][A-Za-z0-9]/;
 
 /**
+ * What may come right before a closing keyword that ends a URL's path segment, query value or
+ * anchor (`src/fix)`, `?state=closed&x=1`, `README.md#fixes)`, `<https://x.com/a/fixes>`).
+ */
+const TOKEN_BEFORE_END = /[/?=#.]/;
+
+/**
+ * Whether the closing keyword at `[start, end)` of `text` ends a URL's path segment, query value
+ * or anchor, so it cannot close an issue (see `TOKEN_BEFORE_END`). After it may come:
+ *
+ * - the end of the text. Callers follow it with their own text, never a reference;
+ * - `)`, which renders as itself, or ends a link destination that renders as no text;
+ * - another query parameter, `&name=`, which no entity matches: an entity ends with `;`;
+ * - `>`, then the end, a letter, a digit, one of `)` `.` `,` `;` `?` `'` `"` `/` `-`, or spaces
+ *   and a `SAFE_DESCRIPTION`. Rendering drops an autolink's `>`, so `<https://x.com/a/fixes> #7`
+ *   reads as `https://x.com/a/fixes #7`, and what follows the `>` must not be a reference.
+ *
+ * Never whitespace, `:`, an entity or markup right after the keyword.
+ */
+function endsToken(text: string, start: number, end: number): boolean {
+  if (!TOKEN_BEFORE_END.test(text[start - 1] ?? "")) return false;
+  const after = text.slice(end);
+  if (after === "" || after.startsWith(")") || /^&[A-Za-z0-9_-]+=/.test(after)) return true;
+  if (!after.startsWith(">")) return false;
+  const rest = after.slice(1);
+  return (
+    rest === "" ||
+    /^[A-Za-z0-9).,;?'"/-]/.test(rest) ||
+    (/^[ \t]/.test(rest) && SAFE_DESCRIPTION.test(rest.trimStart()))
+  );
+}
+
+/**
  * Text that may follow a closing keyword without forming an issue reference: its first word is
  * plain ASCII letters, digits and hyphens, followed by whitespace or the end (`crash`,
  * `no-foo false positive`). The word may also hold an inner apostrophe (`don't`) and end with
@@ -68,11 +100,19 @@ export interface NeutralizeOptions {
   /**
    * The text is posted as an issue comment, a review or a review comment, where a closing
    * keyword closes nothing: closing keywords in fenced code blocks, ```` ```suggestion ````
-   * blocks included, are then left alone, so code and suggestions stay as written. Leave it
-   * unset for a pull request body: its squash commit message can be the body as plain text,
-   * where a fence is no code.
+   * blocks included, are then left alone, and `inlineCode()` leaves them alone too. Mentions are
+   * still defused, in code too, so an `@param` or `@scope/x` in a block, and in a suggestion
+   * committed from it, keeps its zero-width space. Leave it unset for a pull request body: its
+   * squash commit message can be the body as plain text, where a fence is no code.
    */
   comment?: boolean;
+  /**
+   * With `comment`: the caller puts the text at the start of a line, after a blank line or a
+   * heading, with nothing before it on that line. A fence on its first line then counts like
+   * any other (see `fencedBlocks()`). Leave it unset when anything precedes the text on its
+   * line, such as a list marker or `**Blocking**:`.
+   */
+  startsLine?: boolean;
 }
 
 /**
@@ -86,8 +126,8 @@ export interface NeutralizeOptions {
  *
  * Two kinds of closing keyword are left alone:
  *
- * - one inside a URL, a domain or a path (see `IN_TOKEN`), which nothing can make close an
- *   issue;
+ * - one inside a URL, a domain or a path, or at the end of one (see `IN_TOKEN` and
+ *   `endsToken()`), which nothing can make close an issue;
  * - with `{ comment: true }`, one in a fenced code block, but only when `fencedBlocks()` is
  *   sure where every fence is. Otherwise every keyword is defused, code included: a mistake
  *   there would let a keyword through.
@@ -96,7 +136,7 @@ export interface NeutralizeOptions {
  * mention or a keyword in it gets only a zero-width space.
  */
 export function neutralize(text: string, options: NeutralizeOptions = {}): string {
-  const code = options.comment ? (fencedBlocks(text) ?? []) : [];
+  const code = options.comment ? (fencedBlocks(text, options.startsLine ?? false) ?? []) : [];
   const keywords = defuseKeywords(text, (offset) =>
     code.some(([start, end]) => start <= offset && offset < end),
   );
@@ -105,12 +145,14 @@ export function neutralize(text: string, options: NeutralizeOptions = {}): strin
 
 /**
  * Puts a zero-width space into every closing keyword in `text`, except a keyword inside a longer
- * ASCII word or a URL (see `IN_TOKEN`), and one at an offset that `keep` accepts.
+ * ASCII word or a URL (see `IN_TOKEN` and `endsToken()`), and one at an offset that `keep`
+ * accepts.
  */
 function defuseKeywords(text: string, keep: (offset: number) => boolean = () => false): string {
   return text.replaceAll(CLOSING_KEYWORD, (keyword, offset: number) =>
     ASCII_WORD_CHAR.test(text[offset - 1] ?? "") ||
     IN_TOKEN.test(text.slice(offset + keyword.length, offset + keyword.length + 2)) ||
+    endsToken(text, offset, offset + keyword.length) ||
     keep(offset)
       ? keyword
       : `${keyword[0]}${ZWSP}${keyword.slice(1)}`,
@@ -136,11 +178,11 @@ const HTML_BLOCK_START = /^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+[ \t>]*)*<[A-Za-
  *   spaces, as CommonMark's closing fence is.
  *
  * Uncertain: a fence on the first line, where a caller may have put text before it on the same
- * line; any other line with ```` ``` ```` or `~~~` (indented, nested, in a list item or quote,
+ * line, unless `startsLine` says it did not; any other line with ```` ``` ```` or `~~~` (indented, nested, in a list item or quote,
  * a tilde fence); a fence that does not close; a line that may start an HTML block; a bare
  * `\r`, which CommonMark also reads as a line break.
  */
-function fencedBlocks(text: string): Array<[number, number]> | null {
+function fencedBlocks(text: string, startsLine: boolean): Array<[number, number]> | null {
   if (/\r(?!\n)/.test(text)) return null;
   const blocks: Array<[number, number]> = [];
   let open: { start: number; ticks: number } | null = null;
@@ -154,7 +196,7 @@ function fencedBlocks(text: string): Array<[number, number]> | null {
         open = null;
       }
     } else {
-      const opener = index > 0 ? /^(`{3,})[^`]*$/.exec(line) : null;
+      const opener = index > 0 || startsLine ? /^(`{3,})[^`]*$/.exec(line) : null;
       if (opener) {
         open = { start: offset, ticks: opener[1].length };
       } else if (/`{3}|~{3}/.test(line) || HTML_BLOCK_START.test(line)) {
@@ -287,14 +329,17 @@ export function repoPath(path: string): string {
 /**
  * Inline code around `text` on one line, with every other character shown as written. Its
  * backtick fence is longer than any run in `text`, so `text` cannot close the span. Its line
- * breaks become spaces, so it cannot end the paragraph and start a block of its own. `<!--` and
- * closing keywords are defused, as `neutralize()` defuses them (keywords in URLs and paths stay):
- * a squash commit message can hold the span as plain text, where `fixes #12` closes #12.
- * Mentions are not: they do nothing in a span `text` cannot close, nor in a commit message.
+ * breaks become spaces, so it cannot end the paragraph and start a block of its own. `<!--` is
+ * defused. Closing keywords are defused as `neutralize()` defuses them (keywords in URLs and
+ * paths stay), unless `{ comment: true }` says the span is posted in a comment or review, where
+ * nothing closes: in a pull request body, a squash commit message can hold the span as plain
+ * text, where `fixes #12` closes #12. Mentions are not defused: they do nothing in a span `text`
+ * cannot close, nor in a commit message.
  */
-export function inlineCode(text: string): string {
+export function inlineCode(text: string, options: NeutralizeOptions = {}): string {
+  const line = text.replaceAll(/\r\n?|\n/g, " ");
   // No code span is empty, so empty text gets a space, which a span of spaces keeps.
-  const flat = defuseComments(defuseKeywords(text.replaceAll(/\r\n?|\n/g, " "))) || " ";
+  const flat = defuseComments(options.comment ? line : defuseKeywords(line)) || " ";
   const ticks = "`".repeat(longestRun(flat) + 1);
   // GitHub strips one space from each end when both ends have one, and a backtick at an end
   // would join the fence, so pad with a space then.
@@ -313,11 +358,17 @@ function longestRun(text: string): number {
  * `x)@org/team` cannot end the link target early and leave a mention behind it. A path with a
  * `.` or `..` segment gets the label alone: browsers resolve those segments even when they are
  * percent-encoded, so `../../evil/repo` would link out of the repository under a label that
- * looks like a file in it.
+ * looks like a file in it. `options` are `inlineCode()`'s, for the label.
  */
-export function blobLink(repo: string, sha: string, path: string, line = 0): string {
+export function blobLink(
+  repo: string,
+  sha: string,
+  path: string,
+  line = 0,
+  options: NeutralizeOptions = {},
+): string {
   const clean = repoPath(path).toWellFormed();
-  const label = inlineCode(line > 0 ? `${clean}:${line}` : clean);
+  const label = inlineCode(line > 0 ? `${clean}:${line}` : clean, options);
   const segments = clean.split("/");
   if (segments.some((segment) => segment === "." || segment === "..")) return label;
   const encoded = segments

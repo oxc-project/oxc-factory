@@ -154,8 +154,11 @@ export function renderComment(input: CommentInput): string {
   const { investigation: inv, fix } = input;
   const agentText = (text: string) =>
     agentMarkdown(text, input.repo, input.headSha, { comment: true });
+  // For text the comment puts at the start of a line, after a blank line.
+  const agentBlock = (text: string) =>
+    agentMarkdown(text, input.repo, input.headSha, { comment: true, startsLine: true });
   const lines: string[] = [commentMarker(input.runId)];
-  lines.push(`### Triage: ${HEADLINES[input.state]}`, "", agentText(inv.summary.trim()), "");
+  lines.push(`### Triage: ${HEADLINES[input.state]}`, "", agentBlock(inv.summary.trim()), "");
   const finding = isFeature(inv)
     ? `**Recommendation:** ${inv.feature.recommendation}`
     : `**Reproduction:** ${inv.reproduction.status}`;
@@ -164,7 +167,7 @@ export function renderComment(input: CommentInput): string {
   );
 
   if (inv.reproduction.steps.trim()) {
-    lines.push("", "#### Reproduction", "", agentText(inv.reproduction.steps.trim()));
+    lines.push("", "#### Reproduction", "", agentBlock(inv.reproduction.steps.trim()));
   }
   if (inv.reproduction.evidence.trim()) {
     lines.push(
@@ -177,7 +180,7 @@ export function renderComment(input: CommentInput): string {
     );
   }
   if (inv.rootCause.trim()) {
-    lines.push("", "#### Root cause", "", agentText(inv.rootCause.trim()));
+    lines.push("", "#### Root cause", "", agentBlock(inv.rootCause.trim()));
   }
   if (input.duplicateOf !== null) {
     lines.push("", "#### Possible duplicate", "", `This may duplicate #${input.duplicateOf}.`);
@@ -185,7 +188,7 @@ export function renderComment(input: CommentInput): string {
 
   if (isFeature(inv)) {
     lines.push("", "#### Recommendation", "");
-    lines.push(agentText(inv.feature.rationale.trim()) || "_No reasons given._");
+    lines.push(agentBlock(inv.feature.rationale.trim()) || "_No reasons given._");
     lines.push("", "#### Owner", "", renderOwners(input.owners));
   } else {
     lines.push("", "#### Fix", "", renderFix(fix, agentText));
@@ -230,7 +233,7 @@ function renderOwners(owners: OwnerOutcome | null): string {
   switch (owners?.status) {
     case "assigned": {
       const plural = owners.owners.length > 1;
-      return `I assigned it to ${owners.owners.map(inlineCode).join(", ")}, the code owner${plural ? "s" : ""} of what it would change, to decide whether to take it. This recommendation is not a decision.`;
+      return `I assigned it to ${owners.owners.map((owner) => inlineCode(owner, { comment: true })).join(", ")}, the code owner${plural ? "s" : ""} of what it would change, to decide whether to take it. This recommendation is not a decision.`;
     }
     case "already-assigned":
       return "It already has an assignee, so I left its assignees alone. This recommendation is not a decision.";
@@ -298,7 +301,7 @@ export function renderPrBody(input: PrBodyInput): string {
     lines.push(
       "",
       `> [!WARNING]`,
-      `> This fix changes files that run in CI or at deploy time: ${input.sensitive.map(inlineCode).join(", ")}. Check them closely.`,
+      `> This fix changes files that run in CI or at deploy time: ${input.sensitive.map((path) => inlineCode(path)).join(", ")}. Check them closely.`,
     );
   }
   lines.push(
