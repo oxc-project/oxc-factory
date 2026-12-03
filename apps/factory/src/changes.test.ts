@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  branchState,
   choosePullRequest,
   describeChanges,
   fileMode,
@@ -103,6 +104,34 @@ describe("change pipeline", () => {
     ).toEqual(["b", "c"]);
     // Commits GitHub did not list are never assumed to be the App's.
     expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
+  });
+
+  describe("branchState", () => {
+    const repo = { owner: "o", repo: "r" };
+    const options = { branch: "factory/triage-1", base: "main", botLogin: "factory[bot]" };
+    const notFound = () => Promise.reject(Object.assign(new Error("Not Found"), { status: 404 }));
+    // Only the two calls branchState makes; anything else fails the test.
+    const github = (getRef: () => Promise<unknown>, compare: () => Promise<unknown>) =>
+      ({
+        rest: { git: { getRef }, repos: { compareCommitsWithBasehead: compare } },
+      }) as unknown as Octokit;
+
+    it("finds no commits on a branch that does not exist", async () => {
+      const compare = () => Promise.reject(new Error("compare called"));
+      expect(await branchState(github(notFound, compare), repo, options)).toEqual({
+        tip: null,
+        foreign: [],
+      });
+    });
+
+    it("counts a branch with no history in common with the base as foreign", async () => {
+      const tip = "c".repeat(40);
+      const getRef = () => Promise.resolve({ data: { object: { sha: tip } } });
+      expect(await branchState(github(getRef, notFound), repo, options)).toEqual({
+        tip,
+        foreign: [`${tip} (no history in common with main)`],
+      });
+    });
   });
 });
 
