@@ -3,6 +3,7 @@ import {
   choosePullRequest,
   describeChanges,
   fileMode,
+  foreignCommits,
   forceBranch,
   isUnsupportedModeError,
   NO_REF,
@@ -87,6 +88,21 @@ describe("change pipeline", () => {
       "D .agents/skills/bump-deps/SKILL.md",
       "D old.sh",
     ]);
+  });
+
+  it("finds the commits on a branch that the App did not author", () => {
+    const bot = "factory[bot]";
+    const mine = { sha: "a", author: { login: bot } };
+    expect(foreignCommits([mine], 1, bot)).toEqual([]);
+    expect(
+      foreignCommits(
+        [mine, { sha: "b", author: { login: "someone" } }, { sha: "c", author: null }],
+        3,
+        bot,
+      ),
+    ).toEqual(["b", "c"]);
+    // Commits GitHub did not list are never assumed to be the App's.
+    expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
   });
 });
 

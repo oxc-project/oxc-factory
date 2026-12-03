@@ -81,7 +81,9 @@ export function investigatePrompt({ repo, headSha, skill, issue }: InvestigateIn
 
 export function fixPrompt(headSha: string, investigation: Investigation): string {
   return [
-    `Now fix the bug. The workspace was reset to a clean checkout of ${headSha} with dependencies installed, so recreate any files you still need.`,
+    `Now fix the bug. The workspace was reset to a clean, detached checkout of ${headSha} with dependencies installed, so recreate any files you still need.`,
+    "",
+    `Leave your changes in the working tree, on ${headSha}: the factory takes the difference between that commit and the working tree, whatever HEAD points at, so do not check out another commit to build the fix on.`,
     "",
     "Your investigation found:",
     "",

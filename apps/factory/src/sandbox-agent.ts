@@ -517,12 +517,22 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   /**
-   * Puts the workspace back to the cloned commit with fresh dependencies, discarding every
+   * Puts the workspace back to commit `sha` (the `headSha` prepare() returned), detached, with
+   * fresh dependencies, wherever the agent moved HEAD (a checkout, a bisect). Discards every
    * change and untracked file, ignored ones included (`node_modules` is reinstalled instead).
    */
-  async resetWorkspace(): Promise<void> {
-    this.#assertOk("git reset", await this.#exec(["git", "reset", "--hard", "HEAD"]));
+  async resetWorkspace(sha: string): Promise<void> {
+    if (!FULL_SHA.test(sha)) throw new Error(`Invalid commit ${sha}`);
+    this.#assertOk("git reset", await this.#exec(["git", "reset", "--hard", "--quiet"]));
+    // Ends a bisect the agent left running; fails harmlessly when there is none.
+    await this.#exec(["git", "bisect", "reset", "--quiet"]);
+    this.#assertOk(
+      "git checkout",
+      await this.#exec(["git", "checkout", "--quiet", "--force", "--detach", sha]),
+    );
     this.#assertOk("git clean", await this.#exec(["git", "clean", "-ffdx", "-e", "node_modules"]));
+    const head = await this.#revParse("HEAD");
+    if (head !== sha) throw new Error(`The workspace is at ${head}, not ${sha}.`);
     this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
   }
 
