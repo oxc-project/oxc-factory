@@ -59,6 +59,14 @@ The user's answer to the force-push denial (2026-12-03, relayed): they picked "O
 - The task "restack" depends on every implementation, fix and fix-review task. It rebases both stacks bottom-up, pushes each rebased layer to wip/factory-foundation-restack-<id>, and blocks with its exact force-push plan for the user to approve in its own session.
 - t07 depends on restack and reviews the restacked branches.
 
+## "Fix all review bugs please" (widens the standing rule, 2026-12-03, relayed)
+
+- Findings from fix reviews (rfNN) are auto-fixed too, by fNNb with review rfNNb. Same rules apply: fast-forward commits on the owning layer's branch only, and a review of only the new commits.
+- At most 2 fix rounds per layer. If the review after the second round still finds must-fix bugs, they go to the report session for the user, with no third round.
+- Every finding counts: must-fix, nits that are bugs, and pre-existing bugs in the code a layer touches. Exceptions: findings already given to their own task, findings marked "noting only" or not a defect, and won't-fix items with a stated reason (e.g. an API limit).
+- t07's findings follow the same rule after the restack: fixes go fast-forward on the restacked branches, each with its own review.
+- The restack depends on every fix and fix review, including fNNb and rfNNb.
+
 ## Rules for every task, set by the setup session from the decisions above
 
 - **Never push to main.** main is Boshen's, and every push to it deploys production with secrets.
