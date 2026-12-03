@@ -7,7 +7,7 @@ import {
   branchState,
   commitChanges,
   describeChanges,
-  moveBranch,
+  forceBranch,
   openOrUpdatePullRequest,
   isLinkFileChange,
   isUnsupportedModeError,
@@ -496,12 +496,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
           sensitive: paths.filter(isSensitivePath),
         }),
         botLogin,
-        moveHead: async () => {
-          if (tip !== commit.sha) {
-            await moveBranch(github, { ...branchRef, from: tip, to: commit.sha });
-          }
-          return { from: tip, to: commit.sha };
-        },
+        moveHead: () => forceBranch(github, { ...branchRef, from: tip, sha: commit.sha }),
         restoreHead: async (move) => {
           try {
             const restore = await restoreBranch(github, repo, { ...branchRef, move });

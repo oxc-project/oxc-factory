@@ -470,7 +470,7 @@ describe("branch compare-and-swap", () => {
   it("moves the branch from the tip it read, or creates it", async () => {
     for (const tip of [prior, null]) {
       const { gh, updates } = github([tip]);
-      expect(await forceBranch(gh, ref, { repositoryId, branch, sha: app })).toEqual({
+      expect(await forceBranch(gh, { repositoryId, branch, from: tip, sha: app })).toEqual({
         from: tip,
         to: app,
       });
@@ -480,7 +480,7 @@ describe("branch compare-and-swap", () => {
 
   it("does not write a branch already at the commit", async () => {
     const { gh, updates } = github([app]);
-    expect(await forceBranch(gh, ref, { repositoryId, branch, sha: app })).toEqual({
+    expect(await forceBranch(gh, { repositoryId, branch, from: app, sha: app })).toEqual({
       from: app,
       to: app,
     });
@@ -489,7 +489,9 @@ describe("branch compare-and-swap", () => {
 
   it("throws when the branch moves between the read and the swap", async () => {
     const { gh } = github([prior], new Error("stale"));
-    await expect(forceBranch(gh, ref, { repositoryId, branch, sha: app })).rejects.toThrow("stale");
+    await expect(forceBranch(gh, { repositoryId, branch, from: prior, sha: app })).rejects.toThrow(
+      "stale",
+    );
   });
 
   it("restores from the App's commit to the prior tip, or deletes a branch the move created", async () => {

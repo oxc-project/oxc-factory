@@ -383,19 +383,17 @@ export async function branchTip(
 }
 
 /**
- * Points `branch` at `sha`, creating it if needed, from the tip read just before (`moveBranch`),
- * and returns the move. `from` is exact: a push after the read fails the move, and a retry
- * reads that push.
+ * Points `branch` at `sha` from `from`, the tip `branchState` read (null: creates it), and
+ * returns the move. `from` is exact: a push since the read fails the move, and a retry reads
+ * that push.
  */
 export async function forceBranch(
   github: Octokit,
-  ref: RepoRef,
-  options: { repositoryId: string; branch: string; sha: string },
+  options: { repositoryId: string; branch: string; from: string | null; sha: string },
 ): Promise<HeadMove> {
-  const from = await branchTip(github, ref, options.branch);
-  if (from === options.sha) return { from, to: options.sha };
-  await moveBranch(github, { ...options, from, to: options.sha });
-  return { from, to: options.sha };
+  const { from, sha } = options;
+  if (from !== sha) await moveBranch(github, { ...options, from, to: sha });
+  return { from, to: sha };
 }
 
 /** What undoing a move does, given the branch's tip now (`current`, null: it is gone). */
