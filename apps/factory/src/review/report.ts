@@ -188,7 +188,7 @@ export function placeFindings(
         path,
         line: finding.line,
         side: "RIGHT",
-        body: `${SEVERITY[finding.severity]}: ${agentMarkdown(finding.body.trim(), repo, headSha)}`,
+        body: `${SEVERITY[finding.severity]}: ${agentMarkdown(finding.body.trim(), repo, headSha, { comment: true })}`,
       });
     } else {
       general.push(finding);
@@ -232,7 +232,8 @@ export interface ReviewBodyInput {
 
 export function renderReviewBody(input: ReviewBodyInput): string {
   const { review } = input;
-  const agentText = (text: string) => agentMarkdown(text, input.repo, input.headSha);
+  const agentText = (text: string) =>
+    agentMarkdown(text, input.repo, input.headSha, { comment: true });
   const lines: string[] = [reviewMarker(input.runId)];
   lines.push(`### Review: ${HEADLINES[input.verdict]}`, "", agentText(review.summary.trim()), "");
   lines.push(

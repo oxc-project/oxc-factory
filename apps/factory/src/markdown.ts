@@ -2,7 +2,8 @@
  * Text the agents wrote, made safe to post on GitHub. Agent-written text reaches GitHub only
  * through these helpers:
  *
- * - prose through `neutralize()`, or `agentMarkdown()` where relative links should resolve;
+ * - prose through `neutralize()`, or `agentMarkdown()` where relative links should resolve, with
+ *   `{ comment: true }` for a comment or review;
  * - a pull request title through `neutralizeTitle()`, or `neutralizeAfterKeyword()` for the
  *   subject of a title the factory builds as `fix: ${subject}`;
  * - paths and other code through `inlineCode()` or `fence()`;
@@ -26,6 +27,16 @@ const ZWSP = "\u200b";
  */
 const CLOSING_KEYWORD = /(?:close[sd]?|(?:fi|\ufb01)x(?:e[sd])?|resolve[sd]?)(?![\p{L}\p{N}])/giu;
 const ASCII_WORD_CHAR = /[A-Za-z0-9]/;
+
+/**
+ * What may follow a closing keyword inside a URL, a domain or a path (`fix.rs`, `src/fix/a.ts`,
+ * `?q=fixed+x`, `fix-up`): one of `.` `/` `-` `?` `=` `+` `%` `_`, then an ASCII letter or
+ * digit. GitHub closes an issue only when whitespace, or a colon and whitespace, follows the
+ * keyword, and none of these characters can turn into either: none of them starts an entity,
+ * an escape, a tag or a link, and `_` before a letter or digit cannot end emphasis. So such a
+ * keyword is left alone, in code and prose alike, and the URL keeps working.
+ */
+const IN_TOKEN = /^[./?=+%_-][A-Za-z0-9]/;
 
 /**
  * Text that may follow a closing keyword without forming an issue reference: its first word is
@@ -53,30 +64,106 @@ const SCOPE_REFERENCE = /#\d|gh-\d|www\.|:\/\/|\/(?:issues|pull)\//i;
  */
 const CONVENTIONAL_FIX = /^fix(?:\(([^()\s&<]*)\))?!?: /;
 
+export interface NeutralizeOptions {
+  /**
+   * The text is posted as an issue comment, a review or a review comment, where a closing
+   * keyword closes nothing: closing keywords in fenced code blocks, ```` ```suggestion ````
+   * blocks included, are then left alone, so code and suggestions stay as written. Leave it
+   * unset for a pull request body: its squash commit message can be the body as plain text,
+   * where a fence is no code.
+   */
+  comment?: boolean;
+}
+
 /**
  * Makes agent-written text safe to post:
  *
- * - `@name` does not notify anyone;
+ * - `@name` does not notify anyone, in code too;
  * - `<!--` cannot open an HTML comment, which could forge the factory's markers or hide text;
  * - a closing keyword (`Closes #12`, `fixes <https://github.com/o/r/issues/7>`) cannot close an
- *   issue when a pull request merges: every one gets a zero-width space, whatever follows it.
- *   Only `neutralizeTitle()` keeps a title's conventional-commit `fix` type.
+ *   issue when a pull request merges: every one gets a zero-width space, whatever reference
+ *   follows it. Only `neutralizeTitle()` keeps a title's conventional-commit `fix` type.
  *
- * Code is defused too: telling code from prose the way GitHub does is a whole CommonMark parser,
- * and a mistake there would let a mention or a closing keyword through. The cost is cosmetic: a
- * mention or closing keyword in code gets a zero-width space, which copying the code, or
- * committing a suggestion, picks up.
+ * Two kinds of closing keyword are left alone:
+ *
+ * - one inside a URL, a domain or a path (see `IN_TOKEN`), which nothing can make close an
+ *   issue;
+ * - with `{ comment: true }`, one in a fenced code block, but only when `fencedBlocks()` is
+ *   sure where every fence is. Otherwise every keyword is defused, code included: a mistake
+ *   there would let a keyword through.
+ *
+ * Inline code is defused like prose: telling it apart takes a CommonMark inline parser, and a
+ * mention or a keyword in it gets only a zero-width space.
  */
-export function neutralize(text: string): string {
-  return defuseComments(
-    text
-      .replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`)
-      .replaceAll(CLOSING_KEYWORD, (keyword, offset: number, whole: string) =>
-        ASCII_WORD_CHAR.test(whole[offset - 1] ?? "")
-          ? keyword
-          : `${keyword[0]}${ZWSP}${keyword.slice(1)}`,
-      ),
+export function neutralize(text: string, options: NeutralizeOptions = {}): string {
+  const code = options.comment ? (fencedBlocks(text) ?? []) : [];
+  const keywords = defuseKeywords(text, (offset) =>
+    code.some(([start, end]) => start <= offset && offset < end),
   );
+  return defuseComments(keywords.replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`));
+}
+
+/**
+ * Puts a zero-width space into every closing keyword in `text`, except a keyword inside a longer
+ * ASCII word or a URL (see `IN_TOKEN`), and one at an offset that `keep` accepts.
+ */
+function defuseKeywords(text: string, keep: (offset: number) => boolean = () => false): string {
+  return text.replaceAll(CLOSING_KEYWORD, (keyword, offset: number) =>
+    ASCII_WORD_CHAR.test(text[offset - 1] ?? "") ||
+    IN_TOKEN.test(text.slice(offset + keyword.length, offset + keyword.length + 2)) ||
+    keep(offset)
+      ? keyword
+      : `${keyword[0]}${ZWSP}${keyword.slice(1)}`,
+  );
+}
+
+/**
+ * A line that may start an HTML block, at any depth of block quotes and list items. Until its
+ * end condition, which may be far below, a fence line is HTML and not a fence.
+ */
+const HTML_BLOCK_START = /^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+[ \t>]*)*<[A-Za-z/!?]/;
+
+/**
+ * The fenced code blocks in `text`, as `[start, end)` offsets from their opening line to the end
+ * of their closing line, or null when it is not sure where they are. Telling a fence the way
+ * GitHub does takes a whole CommonMark block parser, so only one shape counts, and any other
+ * fence-like line makes the whole text uncertain:
+ *
+ * - a block opens with a backtick fence at column 0, with no backtick in its info string. At
+ *   column 0 it is in no list item or block quote, and it cannot be the lazy continuation of a
+ *   paragraph, so it closes any open one;
+ * - it closes at a later line that is only a backtick run at least as long, after up to three
+ *   spaces, as CommonMark's closing fence is.
+ *
+ * Uncertain: a fence on the first line, where a caller may have put text before it on the same
+ * line; any other line with ```` ``` ```` or `~~~` (indented, nested, in a list item or quote,
+ * a tilde fence); a fence that does not close; a line that may start an HTML block; a bare
+ * `\r`, which CommonMark also reads as a line break.
+ */
+function fencedBlocks(text: string): Array<[number, number]> | null {
+  if (/\r(?!\n)/.test(text)) return null;
+  const blocks: Array<[number, number]> = [];
+  let open: { start: number; ticks: number } | null = null;
+  let offset = 0;
+  for (const [index, raw] of text.split("\n").entries()) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const end = offset + raw.length;
+    if (open) {
+      if (new RegExp(`^ {0,3}\`{${open.ticks},}[ \\t]*$`).test(line)) {
+        blocks.push([open.start, end]);
+        open = null;
+      }
+    } else {
+      const opener = index > 0 ? /^(`{3,})[^`]*$/.exec(line) : null;
+      if (opener) {
+        open = { start: offset, ticks: opener[1].length };
+      } else if (/`{3}|~{3}/.test(line) || HTML_BLOCK_START.test(line)) {
+        return null;
+      }
+    }
+    offset = end + 1;
+  }
+  return open ? null : blocks;
 }
 
 function defuseComments(text: string): string {
@@ -114,8 +201,13 @@ export function neutralizeAfterKeyword(text: string): string {
  * (see `absolutize()`), then `neutralize()`d. In that order, `neutralize()` meets the `@` of a
  * relative `packages/@scope/x` already percent-encoded, and cannot break the link.
  */
-export function agentMarkdown(text: string, repo: string, sha: string): string {
-  return neutralize(absolutize(text, repo, sha));
+export function agentMarkdown(
+  text: string,
+  repo: string,
+  sha: string,
+  options: NeutralizeOptions = {},
+): string {
+  return neutralize(absolutize(text, repo, sha), options);
 }
 
 /**
@@ -195,12 +287,14 @@ export function repoPath(path: string): string {
 /**
  * Inline code around `text` on one line, with every other character shown as written. Its
  * backtick fence is longer than any run in `text`, so `text` cannot close the span. Its line
- * breaks become spaces, so it cannot end the paragraph and start a block of its own. Only
- * `<!--` is defused: mentions and issue references do nothing in a span `text` cannot close.
+ * breaks become spaces, so it cannot end the paragraph and start a block of its own. `<!--` and
+ * closing keywords are defused, as `neutralize()` defuses them (keywords in URLs and paths stay):
+ * a squash commit message can hold the span as plain text, where `fixes #12` closes #12.
+ * Mentions are not: they do nothing in a span `text` cannot close, nor in a commit message.
  */
 export function inlineCode(text: string): string {
   // No code span is empty, so empty text gets a space, which a span of spaces keeps.
-  const flat = defuseComments(text.replaceAll(/\r\n?|\n/g, " ")) || " ";
+  const flat = defuseComments(defuseKeywords(text.replaceAll(/\r\n?|\n/g, " "))) || " ";
   const ticks = "`".repeat(longestRun(flat) + 1);
   // GitHub strips one space from each end when both ends have one, and a backtick at an end
   // would join the fence, so pad with a space then.
@@ -239,8 +333,9 @@ export function blobLink(repo: string, sha: string, path: string, line = 0): str
 }
 
 /**
- * A code block around `text` that `text` cannot close, whatever backticks it contains. Like
- * `inlineCode()`, it defuses only `<!--`.
+ * A code block around `text` that `text` cannot close, whatever backticks it contains. It
+ * defuses only `<!--`, so it is for comments: in a pull request body, use `inlineCode()`, which
+ * also defuses closing keywords.
  */
 export function fence(text: string, lang = ""): string {
   const ticks = "`".repeat(Math.max(3, longestRun(text) + 1));

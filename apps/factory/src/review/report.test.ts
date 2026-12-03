@@ -275,7 +275,7 @@ describe("paths in the review body", () => {
     const decision = mergeDecision(input({ paths: [".github/x\n\n@org/team Closes #1"] }));
     expect(decision).toEqual({
       merge: false,
-      reason: "it changes `.github/x  @org/team Closes #1`, which only a maintainer merges",
+      reason: "it changes `.github/x  @org/team C\u200bloses #1`, which only a maintainer merges",
     });
     const body = render("a.ts", decision);
     expect(body).toContain(

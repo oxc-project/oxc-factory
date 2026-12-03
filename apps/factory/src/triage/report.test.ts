@@ -151,7 +151,7 @@ describe("renderComment", () => {
     expect(body).toContain("`triage: fix proposed`");
   });
 
-  it("shows the agent's output and test commands as written", () => {
+  it("shows the agent's output and test commands as written, but for closing keywords in the body", () => {
     const comment = renderComment({
       runId: "triage-7-abc",
       repo: "o/r",
@@ -179,7 +179,9 @@ describe("renderComment", () => {
       paths: [],
       sensitive: [],
     });
-    expect(body).toContain("- `cargo test resolve @x`");
+    // In the body, a closing keyword in code is defused too: the squash commit message can be
+    // the body as plain text.
+    expect(body).toContain("- `cargo test r\u200besolve @x`");
   });
 
   it("makes the agent's relative repository links absolute", () => {
