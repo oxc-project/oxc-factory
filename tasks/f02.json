@@ -1,22 +1,19 @@
 {
   "id": "f02",
-  "title": "Fix r02's findings on t02; rebase t05, t11, t12",
+  "title": "Fix r02's findings on t02",
   "depends_on": [
-    "r11",
-    "t12",
-    "r12"
+    "r02"
   ],
   "files": [
-    "the owning layer's files for each finding",
-    "stack branches above the fixed layer (rebases, --force-with-lease)"
+    "only the named layer's branch (fast-forward commits)"
   ],
-  "brief": "Read decisions.md, then results/r02-a1.json. On factory-foundation/t02-review-gate, fix r02's findings #2, #3, #4 and #6 (#1 is t11's; #5 is Stack A's, in f01). Then rebase t05, t11 and t12 onto it, in order.\nFollow decisions.md's \"Standing rule for review findings\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nCommit the fix on the owning layer's branch and rerun the gate. Then rebase every landed layer above it in the same stack, in order (rebase --onto the new parent head). Rerun the gate on each rebased branch and push it with --force-with-lease; the user's branch approval covers factory-foundation/* branches. Never rebase a branch whose task is 'running' on the board: if one is, stop and report status 'blocked' with a question. Check %an/%cn throughout, and report every new SHA in the result as \"shas\": {\"<branch>\": \"<sha>\"}. Skills: writing-commits-and-prs.",
+  "brief": "Read decisions.md, then results/r02-a1.json. On factory-foundation/t02-review-gate (now 351adaf), fix r02's findings #2, #3, #4 and #6 (#1 is t11's; #5 was Stack A's and f01 fixed it).\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "blocked",
+  "status": "running",
   "session": null,
-  "attempts": 0,
+  "attempts": 1,
   "wip_branch": null,
   "approval": null,
-  "blocked_by": "f01 (force-push permission)",
+  "blocked_by": null,
   "archived": false
 }

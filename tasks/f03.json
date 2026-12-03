@@ -1,20 +1,19 @@
 {
   "id": "f03",
-  "title": "Fix r03's findings and r04 #4, #6 on t03; rebase t04, t06",
+  "title": "Fix r03's findings and r04 #4, #6 on t03",
   "depends_on": [
-    "f01"
+    "r03"
   ],
   "files": [
-    "the owning layer's files for each finding",
-    "stack branches above the fixed layer (rebases, --force-with-lease)"
+    "only the named layer's branch (fast-forward commits)"
   ],
-  "brief": "Read decisions.md, then results/r03-a1.json and results/r04-a1.json. On factory-foundation/t03-change-pipeline (as rebased by f01), fix r03's two must-fix findings and its nits, plus r04's nits #4 and #6, which are in t03's changes.ts. Then rebase t04 and t06 onto it, in order.\nFollow decisions.md's \"Standing rule for review findings\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nCommit the fix on the owning layer's branch and rerun the gate. Then rebase every landed layer above it in the same stack, in order (rebase --onto the new parent head). Rerun the gate on each rebased branch and push it with --force-with-lease; the user's branch approval covers factory-foundation/* branches. Never rebase a branch whose task is 'running' on the board: if one is, stop and report status 'blocked' with a question. Check %an/%cn throughout, and report every new SHA in the result as \"shas\": {\"<branch>\": \"<sha>\"}. Skills: writing-commits-and-prs.",
+  "brief": "Read decisions.md, then results/r03-a1.json and results/r04-a1.json. On factory-foundation/t03-change-pipeline (now 034f3e5), fix r03's two must-fix findings and its nits, plus r04's nits #4 and #6, which are in t03's changes.ts.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "blocked",
+  "status": "running",
   "session": null,
-  "attempts": 0,
+  "attempts": 1,
   "wip_branch": null,
   "approval": null,
-  "blocked_by": "f01",
+  "blocked_by": null,
   "archived": false
 }

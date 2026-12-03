@@ -8,11 +8,11 @@
   ],
   "brief": "Read decisions.md, then results/r01-a1.json and results/r02-a1.json. On factory-foundation/t01-fresh-sandbox, fix r01's findings #2\u2013#6, plus r02's #5 (the stale readSkill(path, at) doc in sandbox-agent.ts, which Stack A owns). Then rebase t03, t04 and t06 onto it, in order.\nFollow decisions.md's \"Standing rule for review findings\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nCommit the fix on the owning layer's branch and rerun the gate. Then rebase every landed layer above it in the same stack, in order (rebase --onto the new parent head). Rerun the gate on each rebased branch and push it with --force-with-lease; the user's branch approval covers factory-foundation/* branches. Never rebase a branch whose task is 'running' on the board: if one is, stop and report status 'blocked' with a question. Check %an/%cn throughout, and report every new SHA in the result as \"shas\": {\"<branch>\": \"<sha>\"}. Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "blocked",
+  "status": "landed",
   "session": "session_018ogydcm85b2jRjUHynVvNX",
   "attempts": 1,
   "wip_branch": "wip/factory-foundation-f01",
-  "approval": null,
+  "approval": "Resolved by \"One restack at the end (Recommended)\": f01 counts as landed for its fast-forward fix on t01 (e958b60). Its rebased layers on wip/factory-foundation-f01 (9477be7) were not pushed; the restack task may start from them.",
   "blocked_by": null,
   "archived": false
 }

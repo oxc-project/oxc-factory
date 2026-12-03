@@ -46,6 +46,19 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
 - t07 depends on every fNN and rfNN.
 - Fix chains: Stack A: f01 → f03 → f04 → f06 (f06 also waits for r06 and t09, and rebases t09); t10 waits for f06. Stack B: f02 (waits for r11 and t12) → f05 → f11.
 
+## One restack at the end (amends the standing rule)
+
+The user's answer to the force-push denial (2026-12-03, relayed): they picked "One restack at the end (Recommended)": "Fix tasks only fast-forward their own layer's branch, no rebases. Before t07, one restack task rebases both stacks onto the fixed layers, reruns each gate, and asks you to approve its exact force-pushes once, in its own session. t07 then reviews the restacked result; t08's PR approval comes after."
+
+- Every fNN only adds commits to its own layer's branch and pushes by fast-forward. It never rebases or force-pushes anything.
+- Fix tasks are not serialized. Each depends only on the review it answers.
+- rfNN reviews check only the fix commits.
+- A fix to code owned by another layer still goes on that layer's branch.
+- f01 counts as landed for its fast-forward fix on t01 (e958b60). Its rebased layers on wip/factory-foundation-f01 (9477be7) were never pushed.
+- t10 bases on t09's branch as it is. t12 stays as it is.
+- The task "restack" depends on every implementation, fix and fix-review task. It rebases both stacks bottom-up, pushes each rebased layer to wip/factory-foundation-restack-<id>, and blocks with its exact force-push plan for the user to approve in its own session.
+- t07 depends on restack and reviews the restacked branches.
+
 ## Rules for every task, set by the setup session from the decisions above
 
 - **Never push to main.** main is Boshen's, and every push to it deploys production with secrets.
