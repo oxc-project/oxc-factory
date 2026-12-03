@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { fence, neutralize } from "../markdown.ts";
+import { absolutize, fence, neutralize } from "../markdown.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -99,6 +99,8 @@ const HEADLINES: Record<TriageState, string> = {
 
 export interface CommentInput {
   runId: string;
+  /** `owner/repo`, for absolute links: relative ones resolve against the page and 404. */
+  repo: string;
   headSha: string;
   state: TriageState;
   investigation: Investigation;
@@ -109,14 +111,16 @@ export interface CommentInput {
 
 export function renderComment(input: CommentInput): string {
   const { investigation: inv, fix } = input;
+  // Agent-written markdown as posted: mention-safe, and relative repository links absolute.
+  const agentText = (text: string) => absolutize(neutralize(text), input.repo, input.headSha);
   const lines: string[] = [commentMarker(input.runId)];
-  lines.push(`### Triage: ${HEADLINES[input.state]}`, "", neutralize(inv.summary.trim()), "");
+  lines.push(`### Triage: ${HEADLINES[input.state]}`, "", agentText(inv.summary.trim()), "");
   lines.push(
     `**Kind:** ${KIND_NAMES[inv.kind]} · **Reproduction:** ${inv.reproduction.status} · **Confidence:** ${inv.confidence} · **Label:** \`${STATE_LABELS[input.state].name}\``,
   );
 
   if (inv.reproduction.steps.trim()) {
-    lines.push("", "#### Reproduction", "", neutralize(inv.reproduction.steps.trim()));
+    lines.push("", "#### Reproduction", "", agentText(inv.reproduction.steps.trim()));
   }
   if (inv.reproduction.evidence.trim()) {
     lines.push(
@@ -129,7 +133,7 @@ export function renderComment(input: CommentInput): string {
     );
   }
   if (inv.rootCause.trim()) {
-    lines.push("", "#### Root cause", "", neutralize(inv.rootCause.trim()));
+    lines.push("", "#### Root cause", "", agentText(inv.rootCause.trim()));
   }
   if (input.duplicateOf !== null) {
     lines.push("", "#### Possible duplicate", "", `This may duplicate #${input.duplicateOf}.`);
@@ -148,10 +152,10 @@ export function renderComment(input: CommentInput): string {
       );
       break;
     case "discarded":
-      lines.push(`I wrote a fix but discarded it: ${neutralize(fix.reason)}`);
+      lines.push(`I wrote a fix but discarded it: ${agentText(fix.reason)}`);
       break;
     case "not-fixed":
-      lines.push(`I tried to fix it but could not: ${neutralize(fix.reason)}`);
+      lines.push(`I tried to fix it but could not: ${agentText(fix.reason)}`);
       break;
     case "not-attempted":
       lines.push(`I did not try a fix: ${fix.reason}.`);
@@ -160,7 +164,7 @@ export function renderComment(input: CommentInput): string {
 
   if (inv.reproduction.status === "needs-info" && inv.questions.length > 0) {
     lines.push("", "#### What I need", "");
-    for (const question of inv.questions) lines.push(`- ${neutralize(question.trim())}`);
+    for (const question of inv.questions) lines.push(`- ${agentText(question.trim())}`);
     lines.push("", "Reply on this issue and I'll try again.");
   }
 
@@ -182,6 +186,10 @@ export function prTitle(fix: FixReport, issueTitle: string, issue: number): stri
 export interface PrBodyInput {
   runId: string;
   issue: number;
+  /** `owner/repo`, for absolute links: relative ones resolve against the page and 404. */
+  repo: string;
+  /** The commit the investigation and the fix are based on, for absolute links. */
+  headSha: string;
   investigation: Investigation;
   fix: FixReport;
   /** Changed paths. */
@@ -191,6 +199,7 @@ export interface PrBodyInput {
 }
 
 export function renderPrBody(input: PrBodyInput): string {
+  const agentText = (text: string) => absolutize(neutralize(text), input.repo, input.headSha);
   const lines: string[] = [
     `Fixes #${input.issue}.`,
     "",
@@ -198,10 +207,10 @@ export function renderPrBody(input: PrBodyInput): string {
     "",
     "### Changes",
     "",
-    neutralize(input.fix.summary.trim()) || "_No summary._",
+    agentText(input.fix.summary.trim()) || "_No summary._",
   ];
   if (input.investigation.rootCause.trim()) {
-    lines.push("", "### Root cause", "", neutralize(input.investigation.rootCause.trim()));
+    lines.push("", "### Root cause", "", agentText(input.investigation.rootCause.trim()));
   }
   lines.push("", "### Tests", "");
   if (input.fix.tests.length === 0) lines.push("_None reported._");

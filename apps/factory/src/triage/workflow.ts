@@ -184,7 +184,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
 
     const comment = await step.do("comment", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const body = renderComment({ runId, headSha, state, investigation, fix, duplicateOf });
+      const body = renderComment({ runId, repo, headSha, state, investigation, fix, duplicateOf });
       const url = await upsertMarkedComment(
         github,
         this.#repo,
@@ -299,6 +299,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         body: renderPrBody({
           runId,
           issue: issue.number,
+          repo: this.env.TRIAGE_REPO,
+          headSha,
           investigation,
           fix: report,
           paths,
