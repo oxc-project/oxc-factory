@@ -10,7 +10,7 @@
   "brief": "Round 2 of fixes for layer t06 (decisions.md: \"Fix all review bugs please\"; the last automatic round). Read decisions.md, then results/rf06-a1.json. On factory-foundation/t06-run-base (now 5a1c4bf), fix rf06's two must-fix findings (#1: start-pending must drop a non-trusted writer once the stuck pending run has started, with a decide() test; #2: on 'already exists' with an unknown run state, do not adopt the run as started and do not clear the maintainer's pending trigger) and its nits. Keep the user's \"Keep, narrowed\" credentials rule exactly.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydcPxcECggQHY7fWV9P",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
