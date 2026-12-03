@@ -1,0 +1,28 @@
+{
+  "task": "f05",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "e3718c08f29e2ec1cdca4161cb38b43dac66a5d1",
+  "branch": "factory-foundation/t05-safe-text",
+  "base_before": "b5db4513237412be7e7e54a6da5c36e6146e2aa5",
+  "gate": "vp run ready (repo node_modules/.bin/vp, pnpm 12.25.1 frozen install) at e3718c0: pass, 11 test files, 111 tests, 6/6 tasks, all apps built; lockfile untouched",
+  "findings": {
+    "r05#1": "skipped: given to t12",
+    "r05#2": "fixed (e3718c0): neutralize() leaves code spans and fences as written (only <!-- is still defused there, since markers are found by raw includes()). It skips code only where GitHub surely renders code: fences only at a line start after the first line (the first line follows factory text), inline spans closed on their own line with no '|'; any unclosed run, backslash-escaped backtick, raw HTML '<[A-Za-z/!?]', reference definition, or link destination/autolink that could hold a backtick makes it defuse the whole text, as before. Tests cover 11 such misparse cases. Also covers r12 #3.",
+    "r05#3": "fixed (e3718c0): inlineCode() keeps backticks, using a longer fence with space padding; checks and triage test commands now go through inlineCode() alone (no neutralize), so 'vp `run` ready' shows as written.",
+    "r05#4": "fixed (e3718c0): inlineCode() turns only line breaks into spaces; 'a  b.sh' stays.",
+    "r05#5": "fixed (e3718c0): blobLink() gives a path with a '.' or '..' segment its label only, no link. Encoding was not enough: WHATWG URL parsing treats %2E%2E as '..'.",
+    "r05#6": "fixed (e3718c0): toWellFormed() before encoding in blobLink() and absolutize()'s absolute().",
+    "r05#7": "fixed (e3718c0): agentMarkdown() now absolutizes then neutralizes, and absolute() percent-encodes '@', so packages/@scope/x links work.",
+    "r05#8": "won't-fix here: renderPrBody(report, runId) has no repo or commit, and passing them needs bump-deps/workflow.ts, which Stack A (t03/t06) owns; stacks share no files. Follow-up after restack: pass repo and the PR's head sha and use agentMarkdown() for codeChanges.",
+    "r05#9": "fixed (e3718c0): new repoPath() in markdown.ts, used by placeFindings() and blobLink(); a '/src/a.ts' finding goes inline (test).",
+    "r12#3": "fixed (e3718c0) with r05 #2."
+  },
+  "summary": "One commit on t05 fixes r05 #2-#7 and #9 (and r12 #3). neutralize() now leaves code as written where GitHub surely renders it as code, and otherwise defuses everything, so a misparse can only over-defuse. inlineCode() keeps backticks and whitespace; fence()/inlineCode() defuse <!-- themselves. blobLink() refuses dot segments and survives lone surrogates; agentMarkdown() absolutizes first. bump-deps neutralizes table cells after flattening them (a fence skipped on a multi-line cell would have become prose on the row). #8 is won't-fix here because it needs Stack A's bump-deps/workflow.ts.",
+  "gotchas": [
+    "Restack/t12: t12 defuses every keyword word. With agentMarkdown() now absolutizing first, absolute URLs reach neutralize(); at t12 a path such as src/fix/a.ts in a URL gets a ZWSP (it did before too, in the relative target). t12's rebase onto e3718c0 will conflict in markdown.ts (neutralize split into neutralizeProse); keep t12's keyword regex inside neutralizeProse().",
+    "Unverified, pre-existing, not changed: HTML entities such as '&#64;name' render as '@name'; whether GitHub's mention filter notifies on them was not tested.",
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; the documented pnpm 12.25.1 fix worked in a worktree at /home/user/f05."
+  ],
+  "wip_branch": "wip/factory-foundation-f05"
+}
