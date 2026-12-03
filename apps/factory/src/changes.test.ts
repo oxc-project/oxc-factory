@@ -3,9 +3,14 @@ import {
   choosePullRequest,
   describeChanges,
   fileMode,
+  forceBranch,
   isUnsupportedModeError,
+  NO_REF,
   openOrUpdatePullRequest,
   policyViolations,
+  refUpdate,
+  refusedRestoreOutcome,
+  restoreBranch,
   restorePlan,
   type RestoreOutcome,
   treeEntries,
@@ -202,6 +207,161 @@ describe("openOrUpdatePullRequest", () => {
     const { outcome } = run(github([], [theirs]), async () => {
       throw new Error("boom");
     });
-    expect(await outcome).toEqual({ status: "human-pr", url: theirs.html_url, restore: "failed" });
+    expect(await outcome).toEqual({
+      status: "human-pr",
+      url: theirs.html_url,
+      restore: "failed: boom",
+    });
+  });
+
+  it("moves the branch back before rethrowing an error after the move", async () => {
+    // The second pulls.list fails, as a transient error would.
+    const gh = {
+      rest: {
+        pulls: {
+          list: async () => {
+            if (listed++ > 0) throw new Error("502");
+            return { data: [] };
+          },
+        },
+      },
+    } as unknown as Octokit;
+    let listed = 0;
+    const { calls, outcome } = run(gh, async () => {
+      throw new Error("restore failed too");
+    });
+    await expect(outcome).rejects.toThrow("502");
+    expect(calls).toEqual(["move", `restore ${move.from}`]);
+  });
+});
+
+describe("branch compare-and-swap", () => {
+  const ref = { owner: "o", repo: "r" };
+  const app = "a".repeat(40);
+  const prior = "b".repeat(40);
+  const pushed = "c".repeat(40);
+  const repositoryId = "R_1";
+  const branch = "factory/bump-deps";
+
+  it("uses the all-zero id for a missing branch, before and after", () => {
+    expect(refUpdate(branch, null, app)).toEqual({
+      name: `refs/heads/${branch}`,
+      beforeOid: NO_REF,
+      afterOid: app,
+      force: true,
+    });
+    expect(refUpdate(branch, app, null)).toMatchObject({ beforeOid: app, afterOid: NO_REF });
+  });
+
+  /**
+   * A GitHub whose branch points at `tips[0]` (null: missing), then `tips[1]`, and so on, and
+   * whose updateRefs fails with `refuse` when given; it records each ref update.
+   */
+  const github = (tips: (string | null)[], refuse?: Error) => {
+    const updates: unknown[] = [];
+    const gh = {
+      graphql: async (_query: string, variables: { refUpdates: unknown[] }) => {
+        if (refuse) throw refuse;
+        updates.push(...variables.refUpdates);
+        return {};
+      },
+      rest: {
+        git: {
+          getRef: async () => {
+            const sha = tips.length > 1 ? tips.shift() : tips[0];
+            if (sha === null || sha === undefined)
+              throw Object.assign(new Error("Not Found"), { status: 404 });
+            return { data: { object: { sha } } };
+          },
+        },
+      },
+    } as unknown as Octokit;
+    return { gh, updates };
+  };
+
+  it("moves the branch from the tip it read, or creates it", async () => {
+    for (const tip of [prior, null]) {
+      const { gh, updates } = github([tip]);
+      expect(await forceBranch(gh, ref, { repositoryId, branch, sha: app })).toEqual({
+        from: tip,
+        to: app,
+      });
+      expect(updates).toEqual([refUpdate(branch, tip, app)]);
+    }
+  });
+
+  it("does not write a branch already at the commit", async () => {
+    const { gh, updates } = github([app]);
+    expect(await forceBranch(gh, ref, { repositoryId, branch, sha: app })).toEqual({
+      from: app,
+      to: app,
+    });
+    expect(updates).toEqual([]);
+  });
+
+  it("throws when the branch moves between the read and the swap", async () => {
+    const { gh } = github([prior], new Error("stale"));
+    await expect(forceBranch(gh, ref, { repositoryId, branch, sha: app })).rejects.toThrow("stale");
+  });
+
+  it("restores from the App's commit to the prior tip, or deletes a branch the move created", async () => {
+    for (const [from, outcome] of [
+      [prior, "restored"],
+      [null, "deleted"],
+    ] as const) {
+      const { gh, updates } = github([app]);
+      const move = { from, to: app };
+      expect(await restoreBranch(gh, ref, { repositoryId, branch, move })).toBe(outcome);
+      expect(updates).toEqual([refUpdate(branch, app, from)]);
+    }
+  });
+
+  it("does nothing for a move that changed nothing", async () => {
+    const { gh, updates } = github([app]);
+    const move = { from: app, to: app };
+    expect(await restoreBranch(gh, ref, { repositoryId, branch, move })).toBe("left-unchanged");
+    expect(updates).toEqual([]);
+  });
+
+  it("reports a refused swap from the branch as it is after the refusal", async () => {
+    const move = { from: prior, to: app };
+    for (const [tip, outcome] of [
+      [pushed, "left-moved"],
+      [null, "left-gone"],
+      [prior, "restored"],
+    ] as const) {
+      const { gh } = github([tip], new Error("stale"));
+      expect(await restoreBranch(gh, ref, { repositoryId, branch, move })).toBe(outcome);
+    }
+  });
+
+  it("throws a refusal while the branch still points at the App's commit", async () => {
+    const { gh } = github([app], new Error("forbidden"));
+    const move = { from: prior, to: app };
+    await expect(restoreBranch(gh, ref, { repositoryId, branch, move })).rejects.toThrow(
+      "forbidden",
+    );
+  });
+});
+
+describe("refusedRestoreOutcome", () => {
+  const app = "a".repeat(40);
+  const prior = "b".repeat(40);
+  const pushed = "c".repeat(40);
+
+  it("counts a branch already back where it was as restored or deleted", () => {
+    expect(refusedRestoreOutcome(prior, { from: prior, to: app })).toBe("restored");
+    expect(refusedRestoreOutcome(null, { from: null, to: app })).toBe("deleted");
+  });
+
+  it("leaves a branch someone moved or deleted", () => {
+    expect(refusedRestoreOutcome(pushed, { from: prior, to: app })).toBe("left-moved");
+    expect(refusedRestoreOutcome(pushed, { from: null, to: app })).toBe("left-moved");
+    expect(refusedRestoreOutcome(null, { from: prior, to: app })).toBe("left-gone");
+  });
+
+  it("treats a refusal at the App's commit as real", () => {
+    expect(refusedRestoreOutcome(app, { from: prior, to: app })).toBeNull();
+    expect(refusedRestoreOutcome(app, { from: null, to: app })).toBeNull();
   });
 });
