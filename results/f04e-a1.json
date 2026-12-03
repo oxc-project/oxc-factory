@@ -1,0 +1,26 @@
+{
+  "task": "f04e",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "f03a908",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "gate": "pass: node_modules/.bin/vp run ready (vp v1.8.0) at f03a908 after npm i -g pnpm@12.25.1 and pnpm install --frozen-lockfile; 6/6 tasks successful, 13 test files / 143 tests passed (131 before), vp check no warnings or errors in 69 files, tree clean. Baseline gate at e02436f also passed before the change.",
+  "summary": [
+    "One fast-forward commit e02436f..f03a908 (Dunqing/Dunqing): 'Move and restore the bump-deps branch only by compare-and-swap'.",
+    "rf04d MUST-FIX 1: fixed (f03a908). changes.ts gains t04's moveBranch (GraphQL updateRefs with beforeOid, same signature plus `to: null` to delete) with refUpdate() and NO_REF exported. restoreBranch(github, ref, {repositoryId, branch, move}) swaps from move.to to move.from (all-zero oid when the move created the branch). On a refusal it re-reads the ref: refusedRestoreOutcome() maps a ref away from the App's commit to left-moved / left-gone, a ref already at move.from to restored / deleted (lost answer), and a ref still at move.to to a real error that is thrown. restorePlan now checks 'unchanged' first.",
+    "NIT 2: fixed (f03a908). openOrUpdatePullRequest wraps everything after moveHead in try/catch; a throw runs restoreHead(move) (errors swallowed) and then rethrows the original error.",
+    "NIT 3: fixed (f03a908). forceBranch(github, ref, {repositoryId, branch, sha}) reads the tip (branchTip) and moves by CAS from it, so `from` is exact; a push in between fails the move and the step's retry reads it. A branch already at sha is not written (restore then reports left-unchanged).",
+    "NIT 4: fixed (f03a908). AGENTS.md and README step 4 say deleting a branch the run created closes the pull request from it.",
+    "NIT 5: fixed (f03a908). A failed restore is `failed: <error message>` (RestoreResult) in human-pr's restore, logged in run-end; bump-deps' restoreHead also logs every restore as branch-restore, with describeError on failure.",
+    "NIT 6: fixed (f03a908). The doc comment, AGENTS.md and README call the restore best effort and point to run-end's `restore` field (left-moved, left-gone, failed: <error>). AGENTS.md also states the branch moves only by compare-and-swap.",
+    "Tests added in changes.test.ts: refUpdate's zero oids; forceBranch from tip / create / no-op / stale refusal; restoreBranch restore, delete, unchanged, refused-and-moved/gone/already-restored, refused-at-App-commit throws; refusedRestoreOutcome cases; restore-then-rethrow on an error after the move; failed restore keeps its message.",
+    "Security rules kept: no token reaches the sandbox or a step result (pull-request step still returns {status, url} / {status, node_id, html_url}); all writes stay in the Workflow; policy checks and mergeDecision untouched."
+  ],
+  "gotchas": [
+    "updateRefs is untested against the live GitHub API (GraphQL is blocked in these sessions). Unverified assumptions: beforeOid is enforced with force: true; an all-zero beforeOid creates and an all-zero afterOid deletes; a stale beforeOid makes octokit's graphql throw. The restore does not depend on the error text: it re-reads the ref after any refusal. The App needs contents:write for updateRefs as for REST.",
+    "Restack must reconcile t04: keep t03's moveBranch (its options now allow `to: null`) and drop t04's copy and its NO_REF; t03's forceBranch now takes {repositoryId, branch, sha} and returns HeadMove, while t04's own forceBranch(github, ref, branch, sha): void must be dropped or its callers moved to t03's; t04's triage/workflow.ts (moveBranch from branchState's tip at ~:411) can stay as is, and triage's openOrUpdatePullRequest call must pass botLogin, moveHead and restoreHead (restoreBranch(github, repo, {repositoryId: repository.node_id, branch, move})) per f04d's notes; changes.test.ts and AGENTS.md:86 / README conflicts keep both sides.",
+    "setup-repo failed at session start (ERR_PNPM_BROKEN_LOCKFILE); decisions.md's pnpm 12.25.1 fix worked, lockfile unchanged.",
+    "After a restore on the error path, a retry re-moves the branch; if pulls.create succeeded but its answer was lost and the move created the branch, the restore deletes it and closes the App's new PR, and the retry opens another. Harmless but noted."
+  ],
+  "wip_branch": "wip/factory-foundation-f04e"
+}
