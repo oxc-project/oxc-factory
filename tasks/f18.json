@@ -1,0 +1,17 @@
+{
+  "id": "f18",
+  "title": "Fix r18's findings on t18",
+  "depends_on": [
+    "r18"
+  ],
+  "files": [],
+  "brief": "Read decisions.md (including \"A a\") and results/r18-a1.json. On factory-foundation/t18-review-fixes-b (now 0ba6ce7), fix r18's findings 1-6:\n(1) must-fix: a keyword that ends a URL path, query value or anchor before ')', '>' or the end still gets a ZWSP; extend IN_TOKEN fail-closed as r18 suggests (keep a keyword that directly follows '/', '?', '=', '#' or '.' and is directly followed by ')', '>' or the end, never by whitespace, ':' or '&'), with every r18 example as a test and the existing bypass tests still passing;\n(2) the compare retry should respect retry-after / x-ratelimit-reset within the step timeout, or throw on rate limits so GITHUB_RETRY backs off;\n(3) inlineCode in comments: defuse keywords only where text can close an issue (PR bodies), keep them in comments; fix the test wording;\n(4) NeutralizeOptions doc; (5) a fence on the text's first line, if a caller option for 'starts a line' is cheap; (6) the B5 wording leftovers in apps/website/src/agents.ts:36 and review/workflow.ts:102.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 → t10, r02 #1 → t11, r05 #1 → t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": "session_018ogydatdUHKANPyCxAUR4v",
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
