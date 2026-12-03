@@ -1,0 +1,19 @@
+{
+  "id": "f10",
+  "title": "Fix r10's findings on t10",
+  "depends_on": [
+    "r10"
+  ],
+  "files": [
+    "only the named layer's branch (fast-forward commits)"
+  ],
+  "brief": "Read decisions.md, then results/r10-a1.json. On factory-foundation/t10-exclusive-prepare (now e0e6bbf), fix r10's findings: every bug nit, including #1 (the clone token expires after an hour, so cap PREPARE_STEP under the token lifetime with the reason in the comment, or mint a fresh token for the late fetches) and #2 (destroySandbox() must claim a generation before destroying). Note f09 added ENVIRONMENT_BUILD_MS (8 min) on t09's branch, which t10's branch does not have yet; keep the step timeout compatible (f09: build budget at most ~40% of the step), and say in the result what the restack must reconcile.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
