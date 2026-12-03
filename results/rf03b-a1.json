@@ -1,0 +1,20 @@
+{
+  "task": "rf03b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "d3df857",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "reviewed": "906e3d8..d3df857 (one commit, d3df857), authored and committed by Dunqing <dengqing0821@gmail.com>, fast-forward on 906e3d8",
+  "gate": "pass: node_modules/.bin/vp run ready at d3df857 in a detached worktree (pnpm 12.25.1, pnpm install --frozen-lockfile); check clean on 67 files, 12 test files / 98 tests passed, 6/6 tasks built, exit 0, tree clean after",
+  "summary": [
+    "MUST-FIX (design, for the user) apps/factory/src/protected.ts:43 FACTORY_SAFETY_PREFIXES - a per-file list cannot protect the merge gate, because every module bundled into the factory Worker runs in the same isolate as the gate. log.ts is imported by review/workflow.ts:13 and stays editable by bump-deps (protected.test.ts asserts isBumpDepsForbiddenPath('apps/factory/src/log.ts') === false). An auto-merged bump-deps change to log.ts (or run-queue.ts, agents.ts, codeowners.ts, snapshots.ts, sandbox-start.ts, triage/*, bump-deps/* other than workflow.ts) can, at module load, wrap globalThis.fetch or patch built-ins and make the gate see no `review: skip` label or a passing decision, without touching webhook.ts or review/. This is the class rf03's must-fix and r03 #1 closed file by file; each round finds the next file. Fix: bar bump-deps from all of apps/factory/src/ (keeping *.test.ts editable if wanted) and the vite.config.ts files, so a bump needing Worker source changes fails and waits for a human, as the user's 'Bar it in code' decision describes. Third-party code in an upgraded dependency remains trusted, as it inherently is for bump-deps.",
+    "nit apps/factory/src/protected.ts:43 - if the per-file list is kept instead, sandbox-start.ts (shouldSaveSnapshot/chooseSandboxSource, which decide what becomes every run's class-wide snapshot - t01's fix for the a9013cd snapshot finding) and snapshots.ts are missing, same reasoning as sandbox-agent.ts.",
+    "rf03 must-fix fixed (d3df857): webhook.ts and index.ts added to FACTORY_SAFETY_PREFIXES (protected.ts:49-50), the doc comment and README.md:38; protected.test.ts:33-36 asserts both are forbidden and webhook.test.ts is not. Verified the gate's imports: review/pr.ts:9 and review/workflow.ts:15 read hasLabel/labelNames from ../webhook.ts; index.ts:5 imports verifySignature. Exact-path entries go through touches(), so webhook.test.ts and markdown.test.ts stay editable.",
+    "rf03 nit fixed (d3df857): markdown.ts added with doc comment, README and test.",
+    "Security rules kept: the commit only narrows what bump-deps may commit; no credential, step or sandbox code changed. AGENTS.md:82's rule ('A file that decides what the factory commits or merges belongs in FACTORY_SAFETY_PREFIXES') still reads correctly. deploy.yml's 'vp run ready' step has no secrets, so build-time config is not a secret-exposure path on its own."
+  ],
+  "gotchas": [
+    "setup-repo failed with the pnpm 10 lockfile issue as decisions.md says; npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile in a detached worktree worked, lockfile unchanged.",
+    "f03b's result was read after forming this review's view of the diff."
+  ]
+}
