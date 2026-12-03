@@ -16,5 +16,7 @@
   "wip_branch": "wip/factory-foundation-t13",
   "approval": null,
   "blocked_by": null,
-  "archived": false
+  "archived": false,
+  "user_directed": true,
+  "note": "The user talks to this session directly until the final plan comes out. Don't treat it as failed when idle; don't interrupt, archive or message it. It doesn't block t07, t08 or the finish."
 }
