@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentMarkdown, blobLink, inlineCode, neutralize } from "../markdown.ts";
+import { agentMarkdown, blobLink, inlineCode, neutralize, repoPath } from "../markdown.ts";
 import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
 import { retargetedReason } from "./merge.ts";
 
@@ -182,7 +182,7 @@ export function placeFindings(
   const inline: InlineComment[] = [];
   const general: Finding[] = [];
   for (const finding of findings) {
-    const path = finding.path.replace(/^(?:\.\/)+/, "");
+    const path = repoPath(finding.path);
     if (finding.line > 0 && commentable.get(path)?.has(finding.line)) {
       inline.push({
         path,
@@ -251,7 +251,7 @@ export function renderReviewBody(input: ReviewBodyInput): string {
   if (review.checks.length > 0) {
     lines.push("", "#### Checks I ran", "");
     for (const check of review.checks) {
-      lines.push(`- ${inlineCode(neutralize(check.trim()))}`);
+      lines.push(`- ${inlineCode(check.trim())}`);
     }
   }
   lines.push(

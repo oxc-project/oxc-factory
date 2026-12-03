@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { absolutize, blobLink, fence, inlineCode, neutralize } from "./markdown.ts";
+import { absolutize, agentMarkdown, blobLink, fence, inlineCode, neutralize } from "./markdown.ts";
 
 describe("absolutize", () => {
   it("rewrites relative repository paths to the commit's blob URL", () => {
@@ -115,6 +115,55 @@ describe("neutralize", () => {
       expect(neutralize(text)).toBe(text);
     }
   });
+
+  it("leaves code as written, except for HTML comments", () => {
+    for (const text of [
+      "Use `@param` and `// fixes #12`.",
+      "Commit this:\n```suggestion\n/** @param x */ // fixes #12\n```\nThen run it.",
+      "Also:\n~~~\nclose(@x) fixes #1\n~~~",
+      "Unterminated:\n````\n@x fixes #1",
+      "A link [a](https://github.com/o/r/blob/abc/a.ts) and `@x`.",
+    ]) {
+      expect(neutralize(text)).toBe(text);
+    }
+    expect(neutralize("`<!-- marker -->`")).not.toContain("<!--");
+  });
+
+  it("defuses everything when GitHub may read code as prose", () => {
+    for (const text of [
+      // The first line follows the factory's text, so this fence opens no block.
+      "```\n@x fixes #1\n```",
+      // GitHub pairs these backticks across the line break, so `@x` is prose.
+      "`a\nb` @x fixes #1 `c`",
+      "a ```\n\n@x fixes #1 ```",
+      "\\`@x fixes #1`",
+      '<span title="`">@x fixes #1`</span>',
+      "[a](/x '`') @x fixes #1 `",
+      "[a](b(c)`d) @x fixes #1 `",
+      "see http://a.b/` @x fixes #1 `",
+      "| `a | @x fixes #1 | b` |",
+      "x\n~~~\n```\n~~~\n@x fixes #1\n```",
+      "[a]: /u '`'\n@x fixes #1 `",
+    ]) {
+      const out = neutralize(text);
+      expect(out, text).not.toMatch(/@[A-Za-z0-9]/);
+      expect(out, text).not.toMatch(/\bfixes #1/);
+    }
+  });
+});
+
+describe("agentMarkdown", () => {
+  it("keeps a relative link to a scoped package working", () => {
+    expect(agentMarkdown("See [x](packages/@scope/x) @y.", "o/r", "abc")).toBe(
+      "See [x](https://github.com/o/r/blob/abc/packages/%40scope/x) @\u200by.",
+    );
+  });
+
+  it("does not throw on a lone surrogate", () => {
+    expect(agentMarkdown("[x](a\ud800.ts)", "o/r", "abc")).toBe(
+      "[x](https://github.com/o/r/blob/abc/a%EF%BF%BD.ts)",
+    );
+  });
 });
 
 describe("fence", () => {
@@ -126,12 +175,20 @@ describe("fence", () => {
 });
 
 describe("inlineCode", () => {
-  it("cannot be closed by the coded text", () => {
-    expect(inlineCode("a`b``c")).toBe("`abc`");
+  it("cannot be closed by the coded text, which keeps its backticks", () => {
+    expect(inlineCode("a`b``c")).toBe("```a`b``c```");
+    expect(inlineCode("echo `x`")).toBe("`` echo `x` ``");
+    expect(inlineCode(" a ")).toBe("`  a  `");
   });
 
-  it("cannot break out of its line", () => {
-    expect(inlineCode("a.ts\n\n# Heading\r\n@org/team")).toBe("`a.ts # Heading @org/team`");
+  it("cannot break out of its line, and keeps its other whitespace", () => {
+    expect(inlineCode("a.ts\n\n# Heading\r\n@org/team")).toBe("`a.ts  # Heading @org/team`");
+    expect(inlineCode("a  b.sh")).toBe("`a  b.sh`");
+  });
+
+  it("defuses HTML comments", () => {
+    expect(inlineCode("<!-- marker -->")).not.toContain("<!--");
+    expect(fence("<!-- marker -->")).not.toContain("<!--");
   });
 });
 
@@ -154,7 +211,18 @@ describe("blobLink", () => {
 
   it("keeps a path with line breaks on one line", () => {
     expect(blobLink("o/r", "abc", "a\n- b`.ts")).toBe(
-      "[`a - b.ts`](https://github.com/o/r/blob/abc/a%0A-%20b%60.ts)",
+      "[``a - b`.ts``](https://github.com/o/r/blob/abc/a%0A-%20b%60.ts)",
+    );
+  });
+
+  it("does not link a path out of the repository", () => {
+    expect(blobLink("o/r", "abc", "../../../../evil/repo", 2)).toBe("`../../../../evil/repo:2`");
+    expect(blobLink("o/r", "abc", "a/./b")).toBe("`a/./b`");
+  });
+
+  it("does not throw on a lone surrogate", () => {
+    expect(blobLink("o/r", "abc", "a\ud800.ts")).toBe(
+      "[`a\ufffd.ts`](https://github.com/o/r/blob/abc/a%EF%BF%BD.ts)",
     );
   });
 });

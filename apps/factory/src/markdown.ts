@@ -8,7 +8,7 @@
  */
 
 /** A zero-width space: it breaks GitHub's patterns without changing what readers see. */
-const ZWSP = "\u200b";
+const ZWSP = "​";
 
 /**
  * GitHub's closing keywords followed by an issue reference (`#12`, `GH-12`, `owner/repo#12`,
@@ -23,20 +23,111 @@ const CLOSING_KEYWORD =
  * - `@name` does not notify anyone;
  * - `<!--` cannot open an HTML comment, which could forge the factory's markers or hide text;
  * - a closing keyword (`Closes #12`) cannot close an issue when a pull request merges.
+ *
+ * Code is left as written, so copying it, or committing a suggestion, picks up no zero-width
+ * space: mentions and issue references do nothing in code. Only `<!--` is defused there too,
+ * because the factory finds its markers in the raw text. Code is left alone only where GitHub
+ * surely renders it as code (see `codeRanges()`); otherwise the whole text is defused.
  */
 export function neutralize(text: string): string {
+  let out = "";
+  let from = 0;
+  for (const [start, end] of codeRanges(text) ?? []) {
+    out += neutralizeProse(text.slice(from, start)) + text.slice(start, end);
+    from = end;
+  }
+  out += neutralizeProse(text.slice(from));
+  return defuseComments(out);
+}
+
+function neutralizeProse(text: string): string {
   return text
     .replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`)
-    .replaceAll("<!--", `<${ZWSP}!--`)
     .replaceAll(CLOSING_KEYWORD, (keyword) => `${keyword[0]}${ZWSP}${keyword.slice(1)}`);
 }
 
+function defuseComments(text: string): string {
+  return text.replaceAll("<!--", `<${ZWSP}!--`);
+}
+
 /**
- * Agent-written markdown as posted on `repo`: `neutralize()`d, with relative repository links
- * made absolute at `sha` (see `absolutize()`).
+ * The code in `text`, as `[start, end)` ranges, or `null` when GitHub might render part of it as
+ * prose. Taking prose for code would let a mention through, so this errs toward `null`:
+ *
+ * - a fenced code block counts only at the start of a line after the first, because the first
+ *   line follows the factory's own text (`- **Blocking** path: `), where it starts no line;
+ * - an inline code span must close on its own line and hold no `|`, which splits table cells;
+ * - a backtick run that closes nothing, or follows a backslash, gives `null`. So does raw HTML
+ *   (`<` before a letter, `/`, `!` or `?`), or a link destination, reference definition or
+ *   autolink that could hold a backtick, since GitHub would pair the backtick runs differently.
+ */
+function codeRanges(text: string): [number, number][] | null {
+  const ranges: [number, number][] = [];
+  for (let start = 0; start < text.length;) {
+    const newline = text.indexOf("\n", start);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const fence = start > 0 && /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(text.slice(start, lineEnd));
+    if (fence) {
+      const run = fence[1];
+      const close = new RegExp(`^ {0,3}${run[0]}{${run.length},}[ \\t]*$`, "gm");
+      close.lastIndex = lineEnd + 1;
+      const closed = lineEnd < text.length ? close.exec(text) : null;
+      const end = closed ? closed.index + closed[0].length : text.length;
+      ranges.push([start, end]);
+      start = end + 1;
+      continue;
+    }
+    for (let i = start; i < lineEnd;) {
+      if (text[i] !== "`") {
+        i++;
+        continue;
+      }
+      if (text[i - 1] === "\\") return null;
+      let ticks = 0;
+      while (text[i + ticks] === "`") ticks++;
+      const close = new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`, "g");
+      close.lastIndex = i + ticks;
+      const closed = close.exec(text.slice(0, lineEnd));
+      if (!closed || text.slice(i, closed.index).includes("|")) return null;
+      ranges.push([i, closed.index + ticks]);
+      i = closed.index + ticks;
+    }
+    start = lineEnd + 1;
+  }
+
+  const inProse = (index: number) => !ranges.some(([start, end]) => start <= index && index < end);
+  let prose = "";
+  let from = 0;
+  for (const [start, end] of ranges) {
+    prose += `${text.slice(from, start)}\0`;
+    from = end;
+  }
+  prose += text.slice(from);
+  if (/<[A-Za-z/!?]/.test(prose)) return null;
+  if (ranges.length > 0 && prose.includes("]:")) return null;
+  for (const match of text.matchAll(/\]\(/g)) {
+    if (!inProse(match.index)) continue;
+    let depth = 1;
+    for (let i = match.index + 2; depth > 0; i++) {
+      if (i === text.length || /[`"'<\\]/.test(text[i])) return null;
+      if (text[i] === "(") depth++;
+      if (text[i] === ")") depth--;
+    }
+  }
+  // A GFM autolink runs to the next space or `<`, over backticks too.
+  for (const match of text.matchAll(/:\/\/|www\./gi)) {
+    if (inProse(match.index) && /^[^\s<]*`/.test(text.slice(match.index))) return null;
+  }
+  return ranges;
+}
+
+/**
+ * Agent-written markdown as posted on `repo`: relative repository links made absolute at `sha`
+ * (see `absolutize()`), then `neutralize()`d. In that order, `neutralize()` meets the `@` of a
+ * relative `packages/@scope/x` already percent-encoded, and cannot break the link.
  */
 export function agentMarkdown(text: string, repo: string, sha: string): string {
-  return absolutize(neutralize(text), repo, sha);
+  return neutralize(absolutize(text, repo, sha));
 }
 
 /**
@@ -98,29 +189,55 @@ function codeEnd(text: string, i: number): number {
   return i + ticks;
 }
 
-/** The absolute URL for a link target, or `target` unchanged if it is not a relative path. */
+/**
+ * The absolute URL for a link target, or `target` unchanged if it is not a relative path. Its
+ * `@` is percent-encoded, so `neutralize()` leaves the URL intact.
+ */
 function absolute(target: string, repo: string, sha: string): string {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#|<)/i.test(target)) return target;
-  return `https://github.com/${repo}/blob/${sha}/${encodeURI(target.replace(/^(?:\.?\/)+/, ""))}`;
+  const path = encodeURI(repoPath(target).toWellFormed()).replaceAll("@", "%40");
+  return `https://github.com/${repo}/blob/${sha}/${path}`;
+}
+
+/** `path` relative to the repository root: without leading `./` or `/`. */
+export function repoPath(path: string): string {
+  return path.replace(/^(?:\.?\/)+/, "");
 }
 
 /**
- * Inline code around `text` on one line. It loses its backticks, so it cannot close the span,
- * and its line breaks, so it cannot end the paragraph and start a block of its own.
+ * Inline code around `text` on one line, with every other character shown as written. Its
+ * backtick fence is longer than any run in `text`, so `text` cannot close the span. Its line
+ * breaks become spaces, so it cannot end the paragraph and start a block of its own. Only
+ * `<!--` is defused, as in `neutralize()`: mentions and issue references do nothing in code.
  */
 export function inlineCode(text: string): string {
-  return `\`${text.replaceAll("`", "").replaceAll(/\s+/g, " ")}\``;
+  const flat = defuseComments(text.replaceAll(/\r\n?|\n/g, " "));
+  const ticks = "`".repeat(longestRun(flat) + 1);
+  // GitHub strips one space from each end when both ends have one, and a backtick at an end
+  // would join the fence, so pad with a space then.
+  const pad = /^`|`$|^ .*[^ ].* $/.test(flat) ? " " : "";
+  return `${ticks}${pad}${flat}${pad}${ticks}`;
+}
+
+/** The length of the longest backtick run in `text`. */
+function longestRun(text: string): number {
+  return Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
 }
 
 /**
  * A link to `path` (at `line`, if positive) in `repo` at `sha`, labeled with the path as inline
  * code. Each path segment is percent-encoded, `(`, `)` and `@` included, so a path such as
- * `x)@org/team` cannot end the link target early and leave a mention behind it.
+ * `x)@org/team` cannot end the link target early and leave a mention behind it. A path with a
+ * `.` or `..` segment gets the label alone: browsers resolve those segments even when they are
+ * percent-encoded, so `../../evil/repo` would link out of the repository under a label that
+ * looks like a file in it.
  */
 export function blobLink(repo: string, sha: string, path: string, line = 0): string {
-  const clean = path.replace(/^(?:\.?\/)+/, "");
-  const encoded = clean
-    .split("/")
+  const clean = repoPath(path).toWellFormed();
+  const label = inlineCode(line > 0 ? `${clean}:${line}` : clean);
+  const segments = clean.split("/");
+  if (segments.some((segment) => segment === "." || segment === "..")) return label;
+  const encoded = segments
     .map((segment) =>
       encodeURIComponent(segment).replaceAll(
         /[!'()*]/g,
@@ -129,13 +246,14 @@ export function blobLink(repo: string, sha: string, path: string, line = 0): str
     )
     .join("/");
   const anchor = line > 0 ? `#L${line}` : "";
-  const label = line > 0 ? `${clean}:${line}` : clean;
-  return `[${inlineCode(label)}](https://github.com/${repo}/blob/${sha}/${encoded}${anchor})`;
+  return `[${label}](https://github.com/${repo}/blob/${sha}/${encoded}${anchor})`;
 }
 
-/** A code block around `text` that `text` cannot close, whatever backticks it contains. */
+/**
+ * A code block around `text` that `text` cannot close, whatever backticks it contains. Like
+ * `inlineCode()`, it defuses only `<!--`.
+ */
 export function fence(text: string, lang = ""): string {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
-  const ticks = "`".repeat(Math.max(3, longest + 1));
-  return `${ticks}${lang}\n${text.trimEnd()}\n${ticks}`;
+  const ticks = "`".repeat(Math.max(3, longestRun(text) + 1));
+  return `${ticks}${lang}\n${defuseComments(text.trimEnd())}\n${ticks}`;
 }

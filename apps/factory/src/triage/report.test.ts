@@ -151,6 +151,37 @@ describe("renderComment", () => {
     expect(body).toContain("`triage: fix proposed`");
   });
 
+  it("shows the agent's output and test commands as written", () => {
+    const comment = renderComment({
+      runId: "triage-7-abc",
+      repo: "o/r",
+      headSha: "0123456789abcdef",
+      state: "fixProposed",
+      investigation: investigation({
+        reproduction: {
+          status: "reproduced",
+          steps: "",
+          evidence: "at resolve (@scope/x) fixes #3 <!-- fake -->",
+        },
+      }),
+      fix: { status: "pr-opened", number: 8, url: "https://github.com/o/r/pull/8" },
+      duplicateOf: null,
+      owners: null,
+    });
+    expect(comment).toContain("```text\nat resolve (@scope/x) fixes #3 <\u200b!-- fake -->\n```");
+    const body = renderPrBody({
+      runId: "r",
+      issue: 7,
+      repo: "o/r",
+      headSha: "0123456789abcdef",
+      investigation: investigation(),
+      fix: { ...fixReport, tests: ["cargo test resolve @x"] },
+      paths: [],
+      sensitive: [],
+    });
+    expect(body).toContain("- `cargo test resolve @x`");
+  });
+
   it("makes the agent's relative repository links absolute", () => {
     const body = renderComment({
       runId: "triage-12-x",
@@ -277,8 +308,8 @@ describe("pull request", () => {
       paths: [path],
       sensitive: [path],
     });
-    expect(body).toContain("- `a.ts @org/team - item`");
-    expect(body).toContain("run in CI or at deploy time: `a.ts @org/team - item`. Check");
+    expect(body).toContain("- `a.ts  @org/team - item`");
+    expect(body).toContain("run in CI or at deploy time: `a.ts  @org/team - item`. Check");
     expect(body.split("\n").some((line) => /^(?:@org|- item)/.test(line))).toBe(false);
   });
 
