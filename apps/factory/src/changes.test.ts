@@ -156,6 +156,38 @@ describe("change pipeline", () => {
     expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
   });
 
+  it("does not count a merge of the default branch that GitHub made", () => {
+    const bot = "factory[bot]";
+    const mine = {
+      sha: "a",
+      author: { login: bot },
+      committer: { login: "web-flow" },
+      commit: { verification: { verified: true } },
+    };
+    // "Update branch": the branch's tip and a commit on the default branch.
+    const update = {
+      ...mine,
+      sha: "m",
+      author: { login: "maintainer" },
+      parents: [{ sha: "a" }, { sha: "main" }],
+    };
+    expect(foreignCommits([mine, update], 2, bot)).toEqual([]);
+    // A merge of another branch, or one made outside GitHub, still counts.
+    expect(
+      foreignCommits(
+        [
+          mine,
+          { ...mine, sha: "x", author: { login: "someone" } },
+          { ...update, sha: "n", parents: [{ sha: "a" }, { sha: "x" }] },
+          { ...update, sha: "o", committer: { login: "maintainer" } },
+          { ...update, sha: "p", commit: { verification: { verified: false } } },
+        ],
+        5,
+        bot,
+      ),
+    ).toEqual(["x", "n", "o", "p"]);
+  });
+
   describe("branchState", () => {
     const repo = { owner: "o", repo: "r" };
     const options = { branch: "factory/triage-1", base: "main", botLogin: "factory[bot]" };

@@ -259,7 +259,16 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           botLogin,
         });
         if (foreign.length > 0) {
-          const url = `https://github.com/${ref.owner}/${ref.repo}/tree/${BUMP_DEPS_BRANCH}`;
+          // The pull request open from the branch, else the branch itself: a closed or merged
+          // one never holds the commits that block it.
+          const { data: open } = await github.rest.pulls.list({
+            ...ref,
+            state: "open",
+            head: `${ref.owner}:${BUMP_DEPS_BRANCH}`,
+          });
+          const url =
+            open[0]?.html_url ??
+            `https://github.com/${ref.owner}/${ref.repo}/tree/${BUMP_DEPS_BRANCH}`;
           log("run-end", { runId, status: "human-pr", url, commits: foreign }, "error");
           return { status: "human-pr" as const, url };
         }

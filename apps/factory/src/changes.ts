@@ -222,6 +222,7 @@ export interface ListedCommit {
   author: { login?: string } | null;
   committer: { login?: string } | null;
   commit: { verification?: { verified: boolean } | null };
+  parents?: readonly { sha: string }[];
 }
 
 /** The account GitHub names as the committer of the commits it creates and signs itself. */
@@ -241,17 +242,36 @@ export function isAppCommit(commit: ListedCommit, botLogin: string): boolean {
 }
 
 /**
+ * Whether `commit` is a merge GitHub made of the default branch into the branch, as the "Update
+ * branch" button does: committed and signed by GitHub, with every parent after the first on the
+ * default branch (not among `listed`, the commits it does not hold). It brings in only commits
+ * the default branch already has, so moving the branch to a commit built on that branch drops
+ * nothing of anyone's.
+ */
+function isBaseMerge(commit: ListedCommit, listed: ReadonlySet<string>): boolean {
+  const parents = commit.parents ?? [];
+  return (
+    parents.length >= 2 &&
+    parents.slice(1).every((parent) => !listed.has(parent.sha)) &&
+    commit.committer?.login === GITHUB_COMMITTER &&
+    commit.commit.verification?.verified === true
+  );
+}
+
+/**
  * The commits on a branch that the App did not make (`isAppCommit`), given the commits it holds
- * that the default branch does not (`listed`, of `total`). Commits GitHub did not list count as
- * foreign, so a branch too long to read is never overwritten.
+ * that the default branch does not (`listed`, of `total`). A merge of the default branch into it
+ * (`isBaseMerge`) does not count. Commits GitHub did not list count as foreign, so a branch too
+ * long to read is never overwritten.
  */
 export function foreignCommits(
   listed: readonly ListedCommit[],
   total: number,
   botLogin: string,
 ): string[] {
+  const shas = new Set(listed.map((commit) => commit.sha));
   const foreign = listed
-    .filter((commit) => !isAppCommit(commit, botLogin))
+    .filter((commit) => !isAppCommit(commit, botLogin) && !isBaseMerge(commit, shas))
     .map((commit) => commit.sha);
   if (total > listed.length) foreign.push(`${total - listed.length} commits not listed`);
   return foreign;
