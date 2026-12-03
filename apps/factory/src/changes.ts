@@ -246,13 +246,14 @@ export function foreignCommits(
 export interface BranchState {
   /** The commit the branch points at, or null if there is no such branch. */
   tip: string | null;
-  /** Its commits that are not on the base branch and that the App did not make. */
+  /** Its commits that are not on the base branch, that the App did not make, and that no merged
+   * pull request took. */
   foreign: string[];
 }
 
 /**
- * Reads `branch`: where it points, and its commits that are not on `base` and that the App
- * (`botLogin`) did not make. Check this before moving the branch (`moveBranch`, from `tip`).
+ * Reads `branch`: where it points, and its commits that are not on `base`, that the App
+ * (`botLogin`) did not make, and that no merged pull request from it took (`unmergedSince`). Check this before moving the branch (`moveBranch`, from `tip`).
  */
 export async function branchState(
   github: Octokit,
@@ -274,7 +275,9 @@ export async function branchState(
       basehead: `${options.base}...${tip}`,
       per_page: 100,
     });
-    return { tip, foreign: foreignCommits(data.commits, data.total_commits, options.botLogin) };
+    const foreign = foreignCommits(data.commits, data.total_commits, options.botLogin);
+    if (foreign.length === 0) return { tip, foreign };
+    return { tip, foreign: await unmergedSince(github, ref, { ...options, tip, foreign }) };
   } catch (error) {
     // The branch exists, so a 404 means it shares no history with `base`: nothing on it is
     // known to be the App's.
@@ -283,6 +286,61 @@ export async function branchState(
     }
     throw error;
   }
+}
+
+/**
+ * `foreign` without the commits a pull request from `branch` into `base` already merged.
+ * A squash or rebase merge leaves the branch's own commits off `base`, so a maintainer's
+ * commit on a merged fix branch would otherwise block the issue's next fix for good. Only
+ * the commits pushed after the latest merged head (`head.sha` when it merged) still count.
+ */
+async function unmergedSince(
+  github: Octokit,
+  ref: RepoRef,
+  options: { branch: string; base: string; tip: string; foreign: string[] },
+): Promise<string[]> {
+  const { data: closed } = await github.rest.pulls.list({
+    ...ref,
+    state: "closed",
+    head: `${ref.owner}:${options.branch}`,
+    base: options.base,
+    sort: "updated",
+    direction: "desc",
+    per_page: 100,
+  });
+  const merged = closed
+    .filter((pr) => pr.merged_at !== null)
+    .sort((a, b) => Date.parse(b.merged_at ?? "") - Date.parse(a.merged_at ?? ""))[0];
+  if (!merged) return options.foreign;
+  if (merged.head.sha === options.tip) return [];
+  try {
+    const { data } = await github.rest.repos.compareCommitsWithBasehead({
+      ...ref,
+      basehead: `${merged.head.sha}...${options.tip}`,
+      per_page: 100,
+    });
+    return withoutMerged(options.foreign, data.commits, data.total_commits);
+  } catch (error) {
+    // 404: the merged head is gone (garbage-collected after a force-push); nothing is known.
+    if (httpStatus(error) === 404) return options.foreign;
+    throw error;
+  }
+}
+
+/**
+ * The entries of `foreign` (from `branchState`) that are among `sinceMerge`, the commits the
+ * branch holds that a merged pull request's head did not (`total` in all). Entries that are not
+ * commits (the count of unlisted ones) stay. When GitHub did not list every commit since the
+ * merge, nothing is dropped.
+ */
+export function withoutMerged(
+  foreign: readonly string[],
+  sinceMerge: readonly { sha: string }[],
+  total: number,
+): string[] {
+  if (total > sinceMerge.length) return [...foreign];
+  const unmerged = new Set(sinceMerge.map((commit) => commit.sha));
+  return foreign.filter((entry) => !/^[0-9a-f]{40}$/.test(entry) || unmerged.has(entry));
 }
 
 /** Where `branch` points, or null if there is no such branch. */

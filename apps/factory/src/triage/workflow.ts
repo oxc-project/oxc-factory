@@ -372,13 +372,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       // a pull request is open for it.
       const { tip, foreign: others } = await branchState(github, repo, { branch, base, botLogin });
       if (others.length > 0) {
-        const { data: open } = await github.rest.pulls.list({
+        // The open pull request, else the latest closed one, else the branch itself.
+        const { data: pulls } = await github.rest.pulls.list({
           ...repo,
-          state: "open",
+          state: "all",
           head: `${repo.owner}:${branch}`,
         });
-        const url =
-          open[0]?.html_url ?? `https://github.com/${repo.owner}/${repo.repo}/tree/${branch}`;
+        const pr = pulls.find((pull) => pull.state === "open") ?? pulls[0];
+        const url = pr?.html_url ?? `https://github.com/${repo.owner}/${repo.repo}/tree/${branch}`;
         log("fix-branch-has-other-commits", { runId, branch, url, commits: others });
         return { status: "human-pr", url };
       }
