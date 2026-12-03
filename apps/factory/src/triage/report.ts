@@ -236,7 +236,7 @@ function renderOwners(owners: OwnerOutcome | null): string {
 /** The pull request title: the agent's conventional-commit title, or one from the issue. */
 export function prTitle(fix: FixReport, issueTitle: string, issue: number): string {
   const title = neutralizeTitle(fix.title.replaceAll(/\s+/g, " ").trim());
-  if (title) return title.slice(0, 200);
+  if (title) return truncate(title, 200);
   // An issue titled `fix: crash` would otherwise give `fix: fix: crash`.
   const subject = issueTitle
     .replaceAll(/\s+/g, " ")
@@ -244,7 +244,12 @@ export function prTitle(fix: FixReport, issueTitle: string, issue: number): stri
     .replace(/^(?:fix(?:\([^()]*\))?!?:\s*)+/i, "");
   if (!subject) return `fix: issue #${issue}`;
   // The literal `fix: ` stays the type; a leading reference in the subject is defused instead.
-  return `fix: ${neutralizeAfterKeyword(subject.slice(0, 150))} (#${issue})`;
+  return `fix: ${neutralizeAfterKeyword(truncate(subject, 150))} (#${issue})`;
+}
+
+/** The first `max` code points of `text`, so a cut never splits a surrogate pair. */
+function truncate(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join("");
 }
 
 export interface PrBodyInput {

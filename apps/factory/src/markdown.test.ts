@@ -167,15 +167,11 @@ describe("neutralizeTitle", () => {
       "fix(a/b)!: drop x",
       "fix(linter,parser): crash",
       "fix(c#): crash",
-      "fix: [linter] crash",
-      "fix: `no-foo` false positive",
-      "fix: Panic: x",
-      "fix: 1.2 regression",
-      "fix: can't parse",
-      'fix: "x" is undefined',
-      "fix: I/O error on Windows",
-      "fix(parser): src/foo.ts panics",
-      "fix(parser): Panic: on empty input",
+      "fix: no-foo false positive",
+      "fix: 2024 regression",
+      "fix: crash",
+      "fix(parser): panic on empty input",
+      "fix(Issues): crash",
     ]) {
       expect(neutralizeTitle(text)).toBe(text);
     }
@@ -210,6 +206,23 @@ describe("neutralizeTitle", () => {
       "fix: www.github.com/o/r/issues/7",
       "fix: (#7)",
       "fix:  #7",
+      "fix: o/r&#x23;7 crash",
+      "fix: o/r&num;7 crash",
+      "fix: GH&#x2D;7",
+      "fix: x&num;7",
+      "fix: github.com/o/r/Issues/7",
+      "fix: GITHUB.COM/O/R/PULL/7",
+      "fix(github.com/o/r/Issues/7): word",
+      "fix(GITHUB.COM/O/R/PULL/7): word",
+      "fix(gh-7): word",
+      "fix: word\r[1]: https://github.com/o/r/issues/7",
+      "fix: word\u2028[1]: https://github.com/o/r/issues/7",
+      "fix: [linter] crash",
+      "fix: `no-foo` false positive",
+      "fix: Panic: x",
+      "fix: 1.2 regression",
+      "fix: I/O error on Windows",
+      "fix(parser): src/foo.ts panics",
       "fix:",
       "fix: ",
       "Fixes: crash",
@@ -223,7 +236,7 @@ describe("neutralizeTitle", () => {
 });
 
 describe("neutralizeAfterKeyword", () => {
-  it("defuses a leading issue reference and nothing else", () => {
+  it("defuses anything but a plain first word", () => {
     for (const text of [
       "#9 crashes",
       "GH-9 crashes",
@@ -232,16 +245,16 @@ describe("neutralizeAfterKeyword", () => {
       "&num;9 crashes",
       "<a href=x>",
       "[x][1] crashes",
+      "o/r&#x23;9 crashes",
+      "GH&#x2D;9",
+      "github.com/o/r/Issues/9",
+      "word\r[1]: https://github.com/o/r/issues/9",
+      "[linter] crash",
+      "Panic: x",
     ]) {
       expect(neutralizeAfterKeyword(text)).toBe(`\u200b${text}`);
     }
-    for (const text of [
-      "[linter] crash",
-      "Panic: x",
-      "1.2 regression",
-      "crash in #9",
-      "C# crash",
-    ]) {
+    for (const text of ["crash in #9", "no-foo crashes", "crash"]) {
       expect(neutralizeAfterKeyword(text)).toBe(text);
     }
     expect(neutralizeAfterKeyword("fixes #3")).toBe("f\u200bixes #3");
