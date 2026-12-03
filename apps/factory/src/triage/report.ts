@@ -230,7 +230,13 @@ function renderOwners(owners: OwnerOutcome | null): string {
 export function prTitle(fix: FixReport, issueTitle: string, issue: number): string {
   const title = neutralize(fix.title.replaceAll(/\s+/g, " ").trim());
   if (title) return title.slice(0, 200);
-  return `fix: ${neutralize(issueTitle.replaceAll(/\s+/g, " ").trim()).slice(0, 150)} (#${issue})`;
+  // An issue titled `fix: crash` would otherwise give `fix: fix: crash`.
+  const subject = issueTitle
+    .replaceAll(/\s+/g, " ")
+    .trim()
+    .replace(/^fix(?:\([^()]*\))?!?: */i, "");
+  // Neutralized whole, so the literal `fix` stays only before a plain word (`fix: #9` closes #9).
+  return `${neutralize(`fix: ${subject.slice(0, 150)}`)} (#${issue})`;
 }
 
 export interface PrBodyInput {
