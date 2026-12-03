@@ -1,0 +1,18 @@
+{
+  "task": "f11b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "11057c1",
+  "branch": "factory-foundation/t11-unstable-gate",
+  "gate": "node_modules/.bin/vp run ready (pnpm 12.25.1, frozen lockfile) on the tree committed as 11057c1: pass; vp check clean on 64 files, 11 test files, 113 tests, all apps built.",
+  "findings": [
+    {"n": 1, "verdict": "fixed", "sha": "11057c1", "note": "checksReadiness: a clean/has_hooks commit with unreadable checks now waits (noChecks) until NO_CHECKS_GRACE_MINUTES merge checks saw no check, exactly like an empty check list; unstable+unreadable still refuses. Tested for clean and has_hooks. The gate is now no looser than b2fa8a5 for a commit whose CI has not registered: after the grace, CI that registered turns the state unstable, which refuses."},
+    {"n": 2, "verdict": "fixed", "sha": "11057c1", "note": "In merge-check-N, a rate-limited pulls.get or loadCheckGate (after GITHUB_RETRY's retries) returns a wait instead of throwing; a rate-limited pulls.get keeps the last state and check for the not-merged reason. isRateLimited now requires status 403 or 429 (429 test added)."},
+    {"n": 3, "verdict": "fixed", "sha": "11057c1", "note": "mergeReadiness takes noChecksBefore, the count of earlier merge checks that waited with noChecks (persisted in each step result, so replay-safe), instead of the loop index. Minutes spent blocked/unknown/rate-limited no longer use up the grace. NO_CHECKS_GRACE_MINUTES doc reworded."},
+    {"n": 4, "verdict": "fixed", "sha": "11057c1", "note": "loadCheckGate doc now says unreadable checks are handled by mergeReadiness() and that rate-limited 403/429 are thrown. AGENTS.md's review rule updated to match."},
+    {"n": 5, "verdict": "refuted", "note": "No deployed code ever persisted 'pending': it exists only at b2fa8a5, which is on no branch but factory-foundation/t11-unstable-gate (git branch -r --contains b2fa8a5) and was never on main. main's merge-check wait result carries only mergeableState (origin/main review/workflow.ts:315), which the new code reads unchanged (check undefined)."}
+  ],
+  "summary": "One fast-forward commit, 11057c1, on t11. Unreadable checks on a clean/has_hooks commit now get the no-checks grace (must-fix 1); the grace counts merge checks that saw no check rather than elapsed minutes (nit 3); a rate limit outlasting the step retries becomes a wait (nit 2); docs fixed (nit 4); nit 5 refuted (the legacy 'pending' field was never deployed). mergeDecision() untouched; no credentials leave steps.",
+  "gotchas": "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; decisions.md's fix (npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked in a separate worktree /home/user/f11b.",
+  "wip_branch": "wip/factory-foundation-f11b"
+}
