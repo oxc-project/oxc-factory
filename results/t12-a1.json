@@ -1,0 +1,20 @@
+{
+  "task": "t12",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "7079b3bd9a67593b82af80effee52c091e205629",
+  "branch": "factory-foundation/t12-closing-keywords",
+  "base": "factory-foundation/t11-unstable-gate @ b2fa8a5",
+  "gate": "vp run ready (repo node_modules/.bin/vp v1.8.0, pnpm 12.25.1 frozen install) on the final tree: pass, 11 test files, 110 tests, 6/6 tasks; lockfile untouched. The amend after it changed only one AGENTS.md sentence (pre-commit vp check passed).",
+  "summary": "neutralize() now defuses every whole-word close/fix/resolve keyword (any case, whatever follows), so r05's forms (<URL>, www URL, \\\\#7, \"#7\"), __Fixes__, fix#1, cross-repo and URL references can no longer close issues. Keywords inside longer words are left alone. Out-of-brief design choice: a leading conventional-commit `fix` header whose description starts with a plain word (fix(factory): keep ...) stays literal, because triage's prTitle() neutralizes the agent's PR title and the existing test expected it unchanged; fix: #7 / fix: o/r#7 / fix: GH-7 are still defused. AGENTS.md's neutralize rule updated. Files: apps/factory/src/markdown.ts, markdown.test.ts, AGENTS.md.",
+  "gotchas": [
+    "setup-repo failed as decisions.md says; npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile worked, lockfile clean.",
+    "Defusing every keyword broke triage/report.test.ts's prTitle test (fix(factory): ... got a ZWSP); hence the leading conventional fix exemption. r12 should judge whether that exemption is safe enough.",
+    "r05 nit 2 (neutralize rewrites inside code spans/fences, e.g. suggestions) is not addressed here and now affects more words (any fix/close/resolve in a suggestion)."
+  ],
+  "wip_branch": "wip/factory-foundation-t12",
+  "plan": {
+    "title": "Defuse every closing keyword in agent text",
+    "body": "Agent text could still close issues when a pull request merged. `neutralize()` defused a closing keyword only when one of a few reference forms followed it directly, so `Fixes <https://github.com/o/r/issues/7>`, `Fixes www.github.com/o/r/issues/7`, `Fixes \\\\#7` and `Fixes \"#7\"` passed through unchanged. This matters most for bump-deps, which merges without review.\n\n`neutralize()` now puts a zero-width space into every whole-word `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves` and `resolved`, in any case and whatever follows it. Words that only contain one (`prefix`, `fixture`, `enclosed`) are left alone, and readers see no difference.\n\nOne exception keeps titles intact: a conventional-commit `fix` type at the start of the text whose description begins with a plain word, such as `fix(factory): keep the last line`. It is the triage pull request's title and its squash commit's type, and no issue reference can follow the keyword there; `fix: #7`, `fix: o/r#7` and `fix: GH-7` are still defused.\n\nTests cover every form above plus cross-repository (`owner/repo#N`) and URL references; `vp run ready` passes."
+  }
+}
