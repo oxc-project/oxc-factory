@@ -48,23 +48,25 @@ const TOKEN_BEFORE_END = /[/?=#.]/;
  * Whether the closing keyword at `[start, end)` of `text` ends a URL's path segment, query value
  * or anchor, so it cannot close an issue (see `TOKEN_BEFORE_END`). After it may come:
  *
- * - the end of the text. Callers follow it with their own text, never a reference;
+ * - the end of the text, only if `ownTextAfter` (see `NeutralizeOptions.ownTextAfter`);
  * - `)`, which renders as itself, or ends a link destination that renders as no text;
  * - another query parameter, `&name=`, which no entity matches: an entity ends with `;`;
- * - `>`, then the end, a letter, a digit, one of `)` `.` `,` `;` `?` `'` `"` `/` `-`, or spaces
- *   and a `SAFE_DESCRIPTION`. Rendering drops an autolink's `>`, so `<https://x.com/a/fixes> #7`
- *   reads as `https://x.com/a/fixes #7`, and what follows the `>` must not be a reference.
+ * - `>`, then a letter, a digit, one of `)` `.` `,` `;` `?` `'` `"` `/` `-`, spaces and a
+ *   `SAFE_DESCRIPTION`, or the end of the text if `ownTextAfter`. Rendering drops an autolink's
+ *   `>`, so `<https://x.com/a/fixes> #7` reads as `https://x.com/a/fixes #7`, and what follows
+ *   the `>` must not be a reference.
  *
  * Never whitespace, `:`, an entity or markup right after the keyword.
  */
-function endsToken(text: string, start: number, end: number): boolean {
+function endsToken(text: string, start: number, end: number, ownTextAfter: boolean): boolean {
   if (!TOKEN_BEFORE_END.test(text[start - 1] ?? "")) return false;
   const after = text.slice(end);
-  if (after === "" || after.startsWith(")") || /^&[A-Za-z0-9_-]+=/.test(after)) return true;
+  if (after === "") return ownTextAfter;
+  if (after.startsWith(")") || /^&[A-Za-z0-9_-]+=/.test(after)) return true;
   if (!after.startsWith(">")) return false;
   const rest = after.slice(1);
   return (
-    rest === "" ||
+    (rest === "" && ownTextAfter) ||
     /^[A-Za-z0-9).,;?'"/-]/.test(rest) ||
     (/^[ \t]/.test(rest) && SAFE_DESCRIPTION.test(rest.trimStart()))
   );
@@ -113,6 +115,15 @@ export interface NeutralizeOptions {
    * line, such as a list marker or `**Blocking**:`.
    */
   startsLine?: boolean;
+  /**
+   * The caller puts its own text right after this text, on the same line, and that text cannot
+   * start an issue reference, as the `.` in `${neutralize(reason)}.`. A closing keyword that
+   * ends a URL at the very end of the text is then left alone (see `endsToken()`). Otherwise it
+   * is defused: whatever follows may be agent text, which rendering can put right after the
+   * keyword, as a table's next cell (`| 1.0/fixes | #7 |` renders as `1.0/fixes` and `#7` on
+   * two lines).
+   */
+  ownTextAfter?: boolean;
 }
 
 /**
@@ -137,7 +148,7 @@ export interface NeutralizeOptions {
  */
 export function neutralize(text: string, options: NeutralizeOptions = {}): string {
   const code = options.comment ? (fencedBlocks(text, options.startsLine ?? false) ?? []) : [];
-  const keywords = defuseKeywords(text, (offset) =>
+  const keywords = defuseKeywords(text, options.ownTextAfter ?? false, (offset) =>
     code.some(([start, end]) => start <= offset && offset < end),
   );
   return defuseComments(keywords.replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`));
@@ -148,11 +159,15 @@ export function neutralize(text: string, options: NeutralizeOptions = {}): strin
  * ASCII word or a URL (see `IN_TOKEN` and `endsToken()`), and one at an offset that `keep`
  * accepts.
  */
-function defuseKeywords(text: string, keep: (offset: number) => boolean = () => false): string {
+function defuseKeywords(
+  text: string,
+  ownTextAfter: boolean,
+  keep: (offset: number) => boolean = () => false,
+): string {
   return text.replaceAll(CLOSING_KEYWORD, (keyword, offset: number) =>
     ASCII_WORD_CHAR.test(text[offset - 1] ?? "") ||
     IN_TOKEN.test(text.slice(offset + keyword.length, offset + keyword.length + 2)) ||
-    endsToken(text, offset, offset + keyword.length) ||
+    endsToken(text, offset, offset + keyword.length, ownTextAfter) ||
     keep(offset)
       ? keyword
       : `${keyword[0]}${ZWSP}${keyword.slice(1)}`,
@@ -331,15 +346,16 @@ export function repoPath(path: string): string {
  * backtick fence is longer than any run in `text`, so `text` cannot close the span. Its line
  * breaks become spaces, so it cannot end the paragraph and start a block of its own. `<!--` is
  * defused. Closing keywords are defused as `neutralize()` defuses them (keywords in URLs and
- * paths stay), unless `{ comment: true }` says the span is posted in a comment or review, where
- * nothing closes: in a pull request body, a squash commit message can hold the span as plain
- * text, where `fixes #12` closes #12. Mentions are not defused: they do nothing in a span `text`
- * cannot close, nor in a commit message.
+ * paths stay, but not one that ends `text`: rendering drops the closing backticks, so whatever
+ * the caller puts next follows it), unless `{ comment: true }` says the span is posted in a
+ * comment or review, where nothing closes: in a pull request body, a squash commit message can
+ * hold the span as plain text, where `fixes #12` closes #12. Mentions are not defused: they do
+ * nothing in a span `text` cannot close, nor in a commit message.
  */
 export function inlineCode(text: string, options: NeutralizeOptions = {}): string {
   const line = text.replaceAll(/\r\n?|\n/g, " ");
   // No code span is empty, so empty text gets a space, which a span of spaces keeps.
-  const flat = defuseComments(options.comment ? line : defuseKeywords(line)) || " ";
+  const flat = defuseComments(options.comment ? line : defuseKeywords(line, false)) || " ";
   const ticks = "`".repeat(longestRun(flat) + 1);
   // GitHub strips one space from each end when both ends have one, and a backtick at an end
   // would join the fence, so pad with a space then.

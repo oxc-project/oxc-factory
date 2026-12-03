@@ -179,10 +179,8 @@ describe("neutralize", () => {
       "[dir](https://github.com/o/r/tree/main/src/fix)",
       "https://github.com/o/r/pulls?state=closed&x=1",
       "[x](README.md#fixes)",
-      "<https://x.com/a/fixes>",
       "See <https://x.com/a/fixes>, <https://x.com/a/fixes>. and <https://x.com/a/fixes> for more.",
       "(https://x.com/a/fix) #1",
-      "https://x.com/a/fix",
       "[a](?q=fix) [b](x.fix)",
     ]) {
       expect(neutralize(text), text).toBe(text);
@@ -191,7 +189,19 @@ describe("neutralize", () => {
     expect(agentMarkdown("[x](src/fix)", "o/r", "abc")).toBe(
       "[x](https://github.com/o/r/blob/abc/src/fix)",
     );
-    expect(inlineCode("crates/x/src/fix")).toBe("`crates/x/src/fix`");
+    expect(inlineCode("crates/x/src/fix/a.ts")).toBe("`crates/x/src/fix/a.ts`");
+  });
+
+  it("leaves a closing keyword that ends a URL at the end of the text alone only on request", () => {
+    for (const text of ["https://x.com/a/fix", "<https://x.com/a/fixes>", "1.0/fixes"]) {
+      expect(neutralize(text, { ownTextAfter: true }), text).toBe(text);
+      expect(neutralize(text, { comment: true, ownTextAfter: true }), text).toBe(text);
+      // Whatever comes next may be agent text, such as a table's next cell.
+      expect(neutralize(text), text).not.toMatch(/\bfix/);
+      expect(neutralize(text, { comment: true }), text).not.toMatch(/\bfix/);
+    }
+    // Rendering drops the closing backticks, so the caller's next text follows the keyword.
+    expect(inlineCode("crates/x/src/fix")).toBe("`crates/x/src/f\u200bix`");
   });
 
   it("defuses a closing keyword that ends a URL or that markup may follow", () => {
