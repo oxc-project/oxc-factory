@@ -75,9 +75,10 @@ export interface MergeInput {
    */
   links: ReadonlySet<string> | null;
   /**
-   * How many files `pulls.listFiles` listed (`listed`) and how many the pull request says it
-   * changes (`changed_files`). Only a triage fix needs it: its `paths` are checked against the
-   * policy, so they must be every path it changes.
+   * How many files GitHub listed (`listed`: the compare API's list when the review decides,
+   * `pulls.listFiles` at merge) and how many the pull request says it changes (`changed_files`).
+   * Only a triage fix needs it: its `paths` are checked against the policy, so they must be every
+   * path it changes.
    */
   fileCount: { listed: number; changed: number };
 }

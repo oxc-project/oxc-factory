@@ -71,6 +71,9 @@ export type ReviewResult =
       merge: MergeOutcome | { status: "not-eligible"; reason: string };
     };
 
+/** The files the reviewed commit changes, or why GitHub could not compare it (`error`). */
+type Compared = ReturnType<typeof comparedFiles> & { error: string | null };
+
 type Decided =
   | { status: "superseded"; reason: string }
   | { status: "decided"; verdict: Verdict; decision: MergeDecision };
@@ -214,10 +217,29 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       log("review", { runId, ...review });
     });
 
+    // Its own step, so a comparison GitHub cannot make (a huge diff that errors or times out)
+    // ends in "not merged" instead of failing the run before the review is posted.
+    let compared: Compared;
+    try {
+      compared = await step.do("compare", GITHUB_RETRY, async (): Promise<Compared> => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        const { data: comparison } = await github.rest.repos.compareCommits({
+          ...this.#repo,
+          // base...head: the changes since their merge base, as the pull request's diff shows them.
+          base: prepared.baseSha,
+          head: pr.headSha,
+          per_page: 1,
+        });
+        return { ...comparedFiles(comparison.files), error: null };
+      });
+    } catch (error) {
+      compared = { files: [], complete: false, error: describeError(error).message };
+    }
+
     // Its own step, so a retried post-review posts and acts on the decision recorded here.
     const decided = await step.do("merge-decision", GITHUB_RETRY, async (): Promise<Decided> => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      return this.#decide(github, pr, prepared.baseSha, review, runId);
+      return this.#decide(github, pr, prepared.baseSha, compared, review, runId);
     });
     if (decided.status === "superseded") {
       return { done: { status: "superseded", reason: decided.reason } };
@@ -235,36 +257,26 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
 
   /**
    * Decides whether to merge, from the paths the reviewed commit changes against the base
-   * commit the review read. A list GitHub may have cut short never merges.
+   * commit the review read. A list GitHub may have cut short, or could not make, never merges.
    */
   async #decide(
     github: Octokit,
     pr: PullRequestContext,
     baseSha: string,
+    compared: Compared,
     review: Review,
     runId: string,
   ): Promise<Decided> {
     const ref = this.#repo;
-    const superseded = (reason: string): Decided => {
-      log("run-end", { runId, status: "superseded", reason });
-      return { status: "superseded", reason };
-    };
-    const before = await this.#moved(github, pr.number, pr.headSha);
-    if (before) return superseded(before);
+    const { files, complete, error } = compared;
 
-    const { data: comparison } = await github.rest.repos.compareCommits({
-      ...ref,
-      // base...head: the changes since their merge base, as the pull request's diff shows them.
-      base: baseSha,
-      head: pr.headSha,
-      per_page: 1,
-    });
-    const { files, complete } = comparedFiles(comparison.files);
-
-    // Again after listing, so the draft and label state is no older than the list.
+    // After listing, so the head, draft and label state are no older than the list.
     const { data: current } = await github.rest.pulls.get({ ...ref, pull_number: pr.number });
-    const after = movedReason(current, pr.headSha);
-    if (after) return superseded(after);
+    const moved = movedReason(current, pr.headSha);
+    if (moved) {
+      log("run-end", { runId, status: "superseded", reason: moved });
+      return { status: "superseded", reason: moved };
+    }
 
     const verdict = effectiveVerdict(review);
     // A triage fix must also obey the repository's policy, read from the base commit like the
@@ -284,7 +296,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       links,
       fileCount: { listed: files.length, changed: current.changed_files },
     });
-    log("merge-decision", { runId, files: files.length, complete, decision });
+    log("merge-decision", { runId, files: files.length, complete, compareError: error, decision });
     return { status: "decided", verdict, decision };
   }
 
