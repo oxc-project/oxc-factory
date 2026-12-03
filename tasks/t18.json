@@ -1,0 +1,16 @@
+{
+  "id": "t18",
+  "title": "Stack B review fixes (t07 B1-B5): keyword defusal skips URLs and code",
+  "depends_on": [],
+  "files": [],
+  "brief": "Stack B's top fix layer. Create factory-foundation/t18-review-fixes-b from factory-foundation/t12-closing-keywords at a4610de with a normal push. Fix t07's B1 and B2 as the user decided: closing-keyword defusal skips URLs (including bare domains like fix.rs) and fenced code and ```suggestion blocks; @mentions are defused everywhere, code included.\nIt must fail closed against the fence bypasses found before (rf05, rf05b: indented and list-nested fences, a tilde fence on the first line or indented 1-3 spaces, unbalanced fences): if the fence structure is ambiguous anywhere in the text, defuse keywords everywhere, as today. Add every earlier bypass input (results/rf05-a1.json, rf05b-a1.json, rf05c-a1.json, rf12c-a1.json) as a regression test.\nB3: apply the same rule to inlineCode. Also fix B4 (compare retries 5xx) and B5 (the 'required checks' wording).\nRead decisions.md (including \"A a\"), results/t07-a1.json and REVIEW.md on wip/factory-foundation-t07 (00d80fa). For each finding report fixed (SHA), refuted (evidence) or won't-fix (reason). Gate as usual (vp run ready with the repo-local node_modules/.bin/vp; pnpm 12.25.1), with tests for each fix. After the first normal push, add commits by plain `git push` only: never rebase, never force-push, never touch another branch, never push to main. Check %an/%cn before every push. Report sha, branch, gate, and a \"plan\" (PR title and body draft for t08, per writing-commits-and-prs). Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false,
+  "branch": "factory-foundation/t18-review-fixes-b"
+}

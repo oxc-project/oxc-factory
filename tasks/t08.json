@@ -2,12 +2,22 @@
   "id": "t08",
   "title": "Open the PRs (needs the user's approval in this session)",
   "depends_on": [
-    "t07"
+    "f14",
+    "f14b",
+    "r14",
+    "r17",
+    "r18",
+    "rf14",
+    "rf14b",
+    "t07",
+    "t14",
+    "t17",
+    "t18"
   ],
   "files": [
     "PRs only; no code"
   ],
-  "brief": "Read decisions.md first: its rules (landing, stacks, gate, identity, gotchas) apply. Paths are under apps/factory/src/ unless they start with apps/ or a dot. Open one PR per task for both stacks, each labeled `review: skip`, each based on its stack parent's branch (or main for t01 and t02), with titles and bodies from the landed results' `plan` fields, revised per writing-commits-and-prs and the repository's conventions. Use the stacked-prs and gh-stack skills (REST build; GraphQL is blocked) or plain REST PR creation with base branches. First write status 'blocked' with the exact plan: every branch and SHA, every PR's base, title, full body and label. The user approves that exact plan in this session; relayed approvals do not work for opening PRs. After approval, open them, then overwrite your result file with status 'landed' and the PR URLs in 'summary'. Never merge.\nStack A's PR set includes t14 (factory-foundation/t14-repo-policy) as its top layer, based on t10's branch.",
+  "brief": "Read decisions.md first: its rules (landing, stacks, gate, identity, gotchas) apply. Paths are under apps/factory/src/ unless they start with apps/ or a dot. Open one PR per task for both stacks, each labeled `review: skip`, each based on its stack parent's branch (or main for t01 and t02), with titles and bodies from the landed results' `plan` fields, revised per writing-commits-and-prs and the repository's conventions. Use the stacked-prs and gh-stack skills (REST build; GraphQL is blocked) or plain REST PR creation with base branches. First write status 'blocked' with the exact plan: every branch and SHA, every PR's base, title, full body and label. The user approves that exact plan in this session; relayed approvals do not work for opening PRs. After approval, open them, then overwrite your result file with status 'landed' and the PR URLs in 'summary'. Never merge.\nStack A's PR set includes t14 (factory-foundation/t14-repo-policy) as its top layer, based on t10's branch.\nStack A ends t14 → t17 (factory-foundation/t17-review-fixes-a); Stack B ends t12 → t18 (factory-foundation/t18-review-fixes-b). t08 also waits for any f17/rf17/f18/rf18 fix rounds.",
   "model": null,
   "status": "todo",
   "session": null,

@@ -1,0 +1,17 @@
+{
+  "id": "r18",
+  "title": "Review t18's branch",
+  "depends_on": [
+    "t18"
+  ],
+  "files": [],
+  "brief": "Read-only review of task t18, branch factory-foundation/t18-review-fixes-b at the SHA in results/t18-a<n>.json (n = the task's attempts in tasks/t18.json), against its parent factory-foundation/t12-closing-keywords at a4610de. Do not push code and do not edit any branch except the board's results file.\n- Read decisions.md, tasks/t18.json (the brief and its done condition) and the project's AGENTS.md. Do not read the worker's result summary until you have formed your own view, so that you review the code, not the claim.\n- Review the diff factory-foundation/t12-closing-keywords at a4610de...factory-foundation/t18-review-fixes-b:\n  - Correctness bugs: use the code-review skill at high effort on that diff.\n  - Is the done condition actually met?\n  - Is every AGENTS.md security rule kept? In particular: credentials stay in steps, nothing is snapshotted after untrusted code, the merge gates are not loosened, and agent text reaches GitHub only through neutralize().\n  - Is any edit outside the task's files justified?\n  - Are there tests for the new pure logic?\n- Run the gate on the branch (vp run ready, with the repository's node_modules/.bin/vp; decisions.md has the pnpm gotcha) to confirm the worker's report.\n- Result: status 'landed' with sha = the reviewed SHA, gate = your gate run, and summary = the findings ranked, each marked must-fix or nit with file:line. Under decisions.md's standing rule, your findings get a fix task f18 automatically (capped as before); report must-fix findings plainly.\nAlso check: keyword defusal skips URLs and code only when the fence structure is unambiguous, every earlier fence bypass is a regression test that stays defused, @mentions are defused everywhere, and B3-B5 are fixed.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
