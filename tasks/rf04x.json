@@ -7,7 +7,7 @@
   "files": [],
   "brief": "Read-only review of fix task f04x: only its fix commits on factory-foundation/t04-triage-pipeline, from f04's head dc4513f to the head in results/f04x-a<n>.json (70318dd) (n = the task's attempts in tasks/f04x.json). Do not push code and do not edit any branch except the board's results file.\n- Read decisions.md (the \"Standing rule for review findings\" and \"One restack at the end\"), tasks/f04x.json, the review result(s) it answers, and the project's AGENTS.md. Form your own view before reading f04x's summary.\n- For each finding, is it fixed, or is the refutation or won't-fix sound? Use the code-review skill at high effort on the fix commits (f04's head (in results/f04-a2.json)..<head>). Are AGENTS.md's security rules kept, and do the fixes have tests?\n- Run the gate (vp run ready, with the repository's node_modules/.bin/vp; decisions.md has the pnpm gotcha) on the fixed head.\n- Result: status 'landed' with sha = the reviewed head, gate = your gate run, and summary = the findings ranked, each marked must-fix or nit with file:line. Your findings are not auto-fixed: the dispatcher sends them to the user.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydb15R21JbWDH7o9JBs",
   "attempts": 1,
   "wip_branch": null,
