@@ -1,0 +1,5 @@
+{
+  "bump_deps_forbidden": ["apps/factory/src/"],
+  "triage_forbidden": [],
+  "tests_and_build_configs_run_at_deploy": true
+}

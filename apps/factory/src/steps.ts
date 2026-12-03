@@ -22,6 +22,7 @@ import {
   type RepoRef,
 } from "./github.ts";
 import { describeError, log } from "./log.ts";
+import { NO_POLICY, POLICY_PATH, parsePolicy, type RepoPolicy } from "./policy.ts";
 import type { PrepareOptions, Prepared, SandboxAgent } from "./sandbox-agent.ts";
 
 /** Retries for steps that call the GitHub API. */
@@ -101,6 +102,36 @@ export async function readChanges(
     if (isUnsupportedModeError(error)) throw new NonRetryableError((error as Error).message);
     throw error;
   }
+}
+
+/**
+ * The repository's policy (`src/policy.ts`), from `POLICY_PATH` at `commit`, the default branch's
+ * commit the run is built on, through the GitHub API: never from the sandbox, which the agent and
+ * the repository's install scripts control. With no file, the floor alone applies (`NO_POLICY`).
+ * An invalid file fails the step without retries, so the run stops rather than going on with
+ * less protection than the repository asked for; a failure to read it is retried like any other
+ * GitHub call and never falls back to the floor.
+ */
+export async function readPolicy(
+  github: Octokit,
+  ref: RepoRef,
+  commit: string,
+  runId: string,
+): Promise<RepoPolicy> {
+  const text = await fileAt(github, ref, POLICY_PATH, commit);
+  if (text === null) {
+    log("policy-read", { runId, path: POLICY_PATH, commit, found: false, policy: NO_POLICY });
+    return NO_POLICY;
+  }
+  const parsed = parsePolicy(text);
+  if (!parsed.ok) {
+    log("policy-invalid", { runId, path: POLICY_PATH, commit, error: parsed.error }, "error");
+    throw new NonRetryableError(
+      `${POLICY_PATH} at ${commit} is invalid (${parsed.error}); fix it on the default branch.`,
+    );
+  }
+  log("policy-read", { runId, path: POLICY_PATH, commit, found: true, policy: parsed.policy });
+  return parsed.policy;
 }
 
 /**

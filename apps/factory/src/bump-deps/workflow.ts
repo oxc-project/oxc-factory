@@ -25,15 +25,23 @@ import {
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
 import { checkManifestChange, isManifestPath, patchedDependencyPaths } from "../manifests.ts";
+import type { RepoPolicy } from "../policy.ts";
 import {
+  bumpDepsForbidden,
   checkActionPinChange,
-  isBumpDepsForbiddenPath,
   isProtectedPath,
   isSamePath,
   type ActionPin,
 } from "../protected.ts";
-import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox, readChanges } from "../steps.ts";
-import { SKILL_PATH } from "./prompt.ts";
+import {
+  CLEANUP_STEP,
+  GITHUB_RETRY,
+  PREPARE_STEP,
+  prepareSandbox,
+  readChanges,
+  readPolicy,
+} from "../steps.ts";
+import { SKILL_PATH, policyRules } from "./prompt.ts";
 import { prTitle, renderPrBody, reportSchema } from "./report.ts";
 
 export interface BumpParams {
@@ -52,13 +60,13 @@ function rejectChange(runId: string, reason: string): never {
   throw new NonRetryableError(`No pull request was opened. ${reason}`);
 }
 
-/** Fails the run (without retries) if any change is under `isBumpDepsForbiddenPath`. */
-function assertPathsAllowed(files: FileChange[], runId: string): void {
-  const forbidden = policyViolations(files, isBumpDepsForbiddenPath);
+/** Fails the run (without retries) if any change is under `bumpDepsForbidden(policy)`. */
+function assertPathsAllowed(files: FileChange[], policy: RepoPolicy, runId: string): void {
+  const forbidden = policyViolations(files, bumpDepsForbidden(policy));
   if (forbidden.length > 0) {
     rejectChange(
       runId,
-      `bump-deps may not change ${forbidden.join(", ")} (see src/protected.ts); a human has to make this upgrade.`,
+      `bump-deps may not change ${forbidden.join(", ")} (see src/protected.ts and the repository's .agents/policy.json); a human has to make this upgrade.`,
     );
   }
 }
@@ -80,7 +88,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
 
   /**
    * Fails the run (without retries) unless the changes keep to bump-deps' policy:
-   * - nothing under `isBumpDepsForbiddenPath`, nor a patch file the root manifests'
+   * - nothing under `bumpDepsForbidden(policy)`, nor a patch file the root manifests'
    *   `patchedDependencies` name;
    * - in package.json, pnpm-workspace.yaml and pnpm-lock.yaml, only registry versions
    *   (`checkManifestChange`);
@@ -93,12 +101,13 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
    */
   async #assertChangesAllowed(
     files: FileChange[],
+    policy: RepoPolicy,
     github: Octokit,
     headSha: string,
     runId: string,
   ): Promise<void> {
     const reject = (reason: string): never => rejectChange(runId, reason);
-    assertPathsAllowed(files, runId);
+    assertPathsAllowed(files, policy, runId);
     const patches: string[] = [];
     for (const path of ["package.json", "pnpm-workspace.yaml"]) {
       patches.push(
@@ -171,6 +180,11 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         prepareSandbox(this.agent, appCredentials(this.env), repo, runId),
       );
 
+      // From GitHub at the cloned commit, before the agent runs; see readPolicy().
+      const policy = await step.do("read-policy", GITHUB_RETRY, async () =>
+        readPolicy(await this.#github(), this.#repo, headSha, runId),
+      );
+
       const skill = await step.do("read-skill", { timeout: "2 minutes" }, async () => {
         const content = await this.agent.readSkill(SKILL_PATH);
         log("skill", { runId, path: SKILL_PATH, content });
@@ -186,6 +200,8 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           "<skill>",
           skill.trim(),
           "</skill>",
+          "",
+          policyRules(policy),
           "",
           "Follow the skill: decide what to upgrade, upgrade it, make sure verification passes, then return the report.",
         ].join("\n"),
@@ -203,7 +219,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         });
         // Fail before the long verification if the changes break the policy.
         const files = await readChanges(this.agent, headSha);
-        await this.#assertChangesAllowed(files, await this.#github(), headSha, runId);
+        await this.#assertChangesAllowed(files, policy, await this.#github(), headSha, runId);
         const result = await this.agent.verify();
         log("verify", { runId, ok: result.ok }, result.ok ? "info" : "error");
         if (!result.ok)
@@ -220,7 +236,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         const { github, botLogin } = await this.#app();
         const ref = this.#repo;
         // Hard rule, independent of the prompt and the skill; see src/protected.ts.
-        await this.#assertChangesAllowed(files, github, headSha, runId);
+        await this.#assertChangesAllowed(files, policy, github, headSha, runId);
         // Built on the cloned commit, so main's newer commits are merged, never reverted.
         const commit = await commitChanges(github, ref, {
           base: headSha,
