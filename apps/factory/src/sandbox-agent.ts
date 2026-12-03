@@ -94,11 +94,11 @@ const FETCH_TIMEOUT_S = 900;
 /**
  * Environment for every git command that carries the clone token, and for the build's checks
  * of what the setup left (`#cleanGitDir()`), besides SANDBOX_ENV and nothing of the
- * repository's `env`. PATH holds only root-owned system directories, so neither `timeout` nor
- * git resolves to a file a setup or a lifecycle script wrote under `$VP_HOME/bin`. git reads no
- * global or system config, so nothing left in `$HOME` or `/etc` (an `http.proxy`, a
- * `core.hooksPath`) applies. The token itself never enters a sandbox the setup ran in
- * (`prepare()`), so these guard the commands that run before the setup or check after it.
+ * repository's `env`. PATH holds only system directories, so neither `timeout` nor git resolves
+ * to a file a setup or a lifecycle script wrote under `$VP_HOME/bin`. git reads no global or
+ * system config, so nothing left in `$HOME` or `/etc` (an `http.proxy`, a `core.hooksPath`)
+ * applies. A setup runs as root and can still change the system files themselves; that is the
+ * accepted trust model (AGENTS.md, README's "Repository environments").
  */
 const TOKEN_GIT_ENV: Record<string, string> = {
   PATH: "/usr/bin:/bin",
@@ -599,11 +599,11 @@ export abstract class SandboxAgent extends Think<Env> {
    *
    * `cloneToken` (a read-only token for private repositories) reaches only the `git clone` and
    * `git fetch` processes, through git's environment config: it is not in argv, `.git/config`
-   * or any file, so later commands, the agent, and snapshots cannot see it. It is used only in a
-   * sandbox no setup has run in: the tools snapshot, and an environment build before its setup.
-   * A restored or just-built environment ran its setup as root, which could have replaced git,
-   * libcurl or the CA store, so its fetches run without the token; only public repositories get
-   * environments (`prepareSandbox()`). The workflow revokes the token after this returns.
+   * or any file, so later commands, the agent, and snapshots cannot see it. Those processes run
+   * the system git with a fixed PATH, without hooks, global or system git config, or the
+   * repository's `env` (`TOKEN_GIT`, `TOKEN_GIT_ENV`). A restored environment's setup ran as
+   * root and could still have changed git or its TLS stack; that is accepted, since the token
+   * only reads this repository and the workflow revokes it after this returns.
    */
   async prepare(
     repo: string,
@@ -625,16 +625,12 @@ export abstract class SandboxAgent extends Think<Env> {
           GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${cloneToken}`)}`,
         }
       : {};
-    // Only for sandboxes no setup has run in.
-    const tokenGitEnv = { ...TOKEN_GIT_ENV, ...auth };
+    const gitEnv = { ...TOKEN_GIT_ENV, ...auth };
 
     const environment = request
-      ? await this.#startEnvironment(repo, request, tokenGitEnv, phases)
+      ? await this.#startEnvironment(repo, request, gitEnv, phases)
       : "none";
-    const setupRan = environment === "restored" || environment === "built";
-    // Every fetch from here on runs in this sandbox: never with the token after a setup.
-    const gitEnv = setupRan ? TOKEN_GIT_ENV : tokenGitEnv;
-    if (request && setupRan) {
+    if (request && (environment === "restored" || environment === "built")) {
       // The snapshot holds the default branch at `request.commit`; move it to the branch's head.
       await phases.time("fetch", () =>
         this.#moveToBranchHead(request.defaultBranch, options.history ?? false, gitEnv),
@@ -701,7 +697,7 @@ export abstract class SandboxAgent extends Think<Env> {
   async #startEnvironment(
     repo: string,
     request: EnvironmentRequest,
-    tokenGitEnv: Record<string, string>,
+    gitEnv: Record<string, string>,
     phases: Phases,
   ): Promise<"restored" | "built" | "skipped" | "failed"> {
     const runId = await this.#currentRunId();
@@ -730,15 +726,7 @@ export abstract class SandboxAgent extends Think<Env> {
     } else {
       const deadline = new Deadline(ENVIRONMENT_BUILD_MS);
       try {
-        snapshot = await this.#buildEnvironment(
-          repo,
-          request,
-          name,
-          key,
-          tokenGitEnv,
-          phases,
-          deadline,
-        );
+        snapshot = await this.#buildEnvironment(repo, request, name, key, gitEnv, phases, deadline);
       } catch (error) {
         await this.destroySandbox();
         await this.#setSandboxEnv({});
@@ -809,7 +797,7 @@ export abstract class SandboxAgent extends Think<Env> {
     request: EnvironmentRequest,
     name: string,
     key: string,
-    tokenGitEnv: Record<string, string>,
+    gitEnv: Record<string, string>,
     phases: Phases,
     deadline: Deadline,
   ): Promise<StoredSnapshot> {
@@ -831,7 +819,7 @@ export abstract class SandboxAgent extends Think<Env> {
         await this.#exec(
           [...TOKEN_GIT, "fetch", "--depth=1", "--no-tags", "origin", request.commit],
           {
-            env: tokenGitEnv,
+            env: gitEnv,
             withoutRepoEnv: true,
             timeoutSeconds: deadline.seconds(FETCH_TIMEOUT_S),
           },
