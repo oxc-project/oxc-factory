@@ -29,7 +29,7 @@ import {
   isProtectedPath,
   type ActionPin,
 } from "../protected.ts";
-import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
+import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox, readChanges } from "../steps.ts";
 import { SKILL_PATH } from "./prompt.ts";
 import { prTitle, renderPrBody, reportSchema } from "./report.ts";
 
@@ -77,7 +77,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
     }
     const pins: ActionPin[] = [];
     for (const file of files.filter((f) => isProtectedPath(f.path))) {
-      if (file.mode !== null && file.mode !== "100644") {
+      if (file.contentBase64 !== null && file.mode !== "100644") {
         reject(`${file.path}: becomes mode ${file.mode}, not a regular file`);
       }
       const before = await fileAt(github, this.#repo, file.path, headSha);
@@ -155,7 +155,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
 
       const pr = await step.do("pull-request", GITHUB_RETRY, async () => {
         // Read and commit in one step so file contents never land in persisted step output.
-        const files = await this.agent.changedFiles(headSha);
+        const files = await readChanges(this.agent, headSha);
         log("changed-files", { runId, files: describeChanges(files) });
         if (files.length === 0) return null;
         const github = await this.#github();

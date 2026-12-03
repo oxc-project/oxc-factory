@@ -18,7 +18,7 @@ import { describeError, log } from "../log.ts";
 import { inlineCode } from "../markdown.ts";
 import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
 import type { Trigger as ReviewTrigger } from "../review/webhook.ts";
-import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
+import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox, readChanges } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import type { IssueContext } from "./context.ts";
 import { loadIssue, setState } from "./issue.ts";
@@ -318,7 +318,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
 
     const outcome = await step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome> => {
       // Read and commit in one step so file contents never land in persisted step output.
-      const files = await this.agent.changedFiles();
+      const files = await readChanges(this.agent);
       const paths = files.map((file) => file.path);
       log("changed-files", {
         runId,

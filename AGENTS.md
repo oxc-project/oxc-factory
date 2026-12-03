@@ -22,7 +22,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - The sandbox bootstrap and snapshots.
     - The model tools: `run_command`, `write_file`, `fetch_url`.
   - `src/tools.ts`: the pure helpers behind the sandbox and the tools: workspace paths, the fetch allowlist, truncation, `git diff --raw` parsing.
-  - `src/steps.ts`: what the Workflows share: step retry settings, and `prepareSandbox()`, the prepare step, which creates and revokes the clone token.
+  - `src/steps.ts`: what the Workflows share: step retry settings, `prepareSandbox()`, the prepare step, which creates and revokes the clone token, and `readChanges()`, which fails a step without retries on a change the factory does not commit (a submodule).
   - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage and review agents. It queues runs: one active, at most one pending.
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
   - `src/sandbox-start.ts`: what `prepare()` starts the sandbox from, and when it saves a snapshot.
