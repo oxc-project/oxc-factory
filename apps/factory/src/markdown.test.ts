@@ -129,6 +129,9 @@ describe("neutralize", () => {
       "fix: o/r#7",
       "fix: https://github.com/o/r/issues/7",
       "fix(x): #7",
+      "fix(#7): word",
+      "fix(o/r#7): word",
+      "fix(a b): word",
       "Fixes: crash",
     ]) {
       expect(neutralize(text)).not.toMatch(/^fix/i);

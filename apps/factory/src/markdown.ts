@@ -23,10 +23,11 @@ const CLOSING_KEYWORD =
 
 /**
  * A conventional-commit `fix` header at the start of a title (`fix: crash`, `fix(scope)!: keep`)
- * whose description starts with a plain word. A reference cannot follow the keyword there, and
- * the header is a pull request title's and its squash commit's type, so it stays literal.
+ * whose scope is a plain name (`[\w./-]`, so no `#7`) and whose description starts with a plain
+ * word. A reference cannot follow the keyword there, and the header is a pull request title's
+ * and its squash commit's type, so it stays literal.
  */
-const CONVENTIONAL_FIX = /^fix(?:\([^()\s]*\))?!?: \p{L}+(?=\s|$)/u;
+const CONVENTIONAL_FIX = /^fix(?:\([\w./-]*\))?!?: \p{L}+(?=\s|$)/u;
 
 /**
  * Makes agent-written text safe to post:
