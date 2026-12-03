@@ -161,25 +161,45 @@ export function foreignCommits(
   return foreign;
 }
 
+/** A branch as the factory found it before force-updating it. */
+export interface BranchState {
+  /** The commit the branch points at, or null if there is no such branch. */
+  tip: string | null;
+  /** Its commits that are not on the base branch and that the App did not author. */
+  foreign: string[];
+}
+
 /**
- * The commits on `branch` that are not on `base` and that `botLogin` did not author, or none if
- * the branch does not exist. Check this before `forceBranch`, which would drop them.
+ * Reads `branch`: where it points, and its commits that are not on `base` and that `botLogin`
+ * did not author. Check this before `forceBranch`, which would drop them.
  */
-export async function othersCommits(
+export async function branchState(
   github: Octokit,
   ref: RepoRef,
   options: { branch: string; base: string; botLogin: string },
-): Promise<string[]> {
+): Promise<BranchState> {
+  let tip: string;
+  try {
+    const { data } = await github.rest.git.getRef({ ...ref, ref: `heads/${options.branch}` });
+    tip = data.object.sha;
+  } catch (error) {
+    // 404: no such branch.
+    if (httpStatus(error) === 404) return { tip: null, foreign: [] };
+    throw error;
+  }
   try {
     const { data } = await github.rest.repos.compareCommitsWithBasehead({
       ...ref,
-      basehead: `${options.base}...${options.branch}`,
+      basehead: `${options.base}...${tip}`,
       per_page: 100,
     });
-    return foreignCommits(data.commits, data.total_commits, options.botLogin);
+    return { tip, foreign: foreignCommits(data.commits, data.total_commits, options.botLogin) };
   } catch (error) {
-    // 404: no such branch.
-    if (httpStatus(error) === 404) return [];
+    // The branch exists, so a 404 means it shares no history with `base`: nothing on it is
+    // known to be the App's.
+    if (httpStatus(error) === 404) {
+      return { tip, foreign: [`${tip} (no history in common with ${options.base})`] };
+    }
     throw error;
   }
 }

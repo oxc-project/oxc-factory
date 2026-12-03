@@ -4,11 +4,11 @@ import { reviewAgent } from "../agents.ts";
 import { triageFixBranch } from "../branches.ts";
 import {
   alreadyOnBranch,
+  branchState,
   commitChanges,
   describeChanges,
   forceBranch,
   openOrUpdatePullRequest,
-  othersCommits,
 } from "../changes.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import {
@@ -343,7 +343,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const base = repository.default_branch;
       // The branch is force-updated below; never drop someone's commits on it, whether or not
       // a pull request is open for it.
-      const others = await othersCommits(github, repo, { branch, base, botLogin });
+      const { foreign: others } = await branchState(github, repo, { branch, base, botLogin });
       if (others.length > 0) {
         const { data: open } = await github.rest.pulls.list({
           ...repo,
