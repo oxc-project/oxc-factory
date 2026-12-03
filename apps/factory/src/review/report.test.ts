@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import policyText from "../../../../.agents/policy.json?raw";
 import { NO_POLICY, parsePolicy } from "../policy.ts";
-import { changedPaths, headControlledByAuthor, type PullRequestContext } from "./pr.ts";
+import { changedPaths } from "./merge.ts";
+import { headControlledByAuthor, type PullRequestContext } from "./pr.ts";
 import { escapeWrapperTags, renderFiles, renderPullRequest } from "./prompt.ts";
 import {
   diffLines,

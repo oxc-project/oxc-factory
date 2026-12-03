@@ -57,7 +57,8 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `agent.ts`: `ReviewAgent`, one per pull request.
     - `workflow.ts`: `ReviewWorkflow`, the run.
       - Steps: load-pr → reset-conversation → prepare (checks out the pull request's head) → read-skill (from the base commit, through the API) → review (`step.prompt`) → record-review → merge-decision → post-review → cleanup → if `mergeDecision()` allows, merge-check-N and merge-wait-N until the required checks pass → merge, or report-not-merged when it cannot → finish.
-    - `pr.ts`: loading the pull request, deciding who may have it merged (`Eligibility`), and the merge checks' pure logic (`stopReason()`, `mergeReadiness()`).
+    - `pr.ts`: loading the pull request and deciding who may have it merged (`Eligibility`).
+    - `merge.ts`: the merge gate's pure logic: the compared files, `stopReason()`, `mergeReadiness()`.
     - `report.ts`, `prompt.ts`: the output schema, `mergeDecision()`, review rendering, and the prompts.
   - `cloudflare.config.ts`: bindings, secrets, cron, containers.
 - `apps/website`, a TanStack Start app deployed as the `oxc-factory` Worker:
