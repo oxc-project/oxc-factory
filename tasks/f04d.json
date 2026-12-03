@@ -7,7 +7,7 @@
   ],
   "brief": "User-approved round (decisions.md: \"both recommended\"; the cap does not apply). Read decisions.md and results/rf04c-a1.json. On factory-foundation/t03-change-pipeline (now bd8c583), in openOrUpdatePullRequest, when the post-move check finds someone else's open PR on the head branch, restore the branch before refusing (human-pr):\n- update the ref back to the SHA read before the move, non-forced or verified against the SHA the App just wrote, so a concurrent push isn't clobbered;\n- if the branch didn't exist before, delete it only if it still points at the App's commit.\nLog the outcome. Fix the AGENTS.md wording that rf04c names. Add unit tests for the decision logic. Say in the result what the restack must reconcile in t04's triage/workflow.ts.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydbA5eoHDofpAtzche4",
   "attempts": 1,
   "wip_branch": null,
