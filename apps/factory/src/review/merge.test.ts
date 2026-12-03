@@ -14,7 +14,7 @@ import {
   type CheckResult,
   type MergeState,
 } from "./merge.ts";
-import { isRateLimited } from "./pr.ts";
+import { isRateLimited, isTransient } from "./pr.ts";
 
 const SHA = "8c79f1f232351812ea917f1f38fd8b9508dba0af";
 const REVIEWED = { headSha: SHA, baseRef: "main" };
@@ -146,6 +146,16 @@ describe("isRateLimited", () => {
     status: 403,
     message,
     response: { headers },
+  });
+
+  it("counts server errors and rate limits as transient, not missing permissions", () => {
+    expect(isTransient({ ...error({}), status: 502 })).toBe(true);
+    expect(isTransient({ ...error({}), status: 500 })).toBe(true);
+    expect(isTransient(error({ "retry-after": "60" }))).toBe(true);
+    expect(isTransient(error({}))).toBe(false);
+    expect(isTransient({ ...error({}), status: 404 })).toBe(false);
+    expect(isTransient({ ...error({}), status: 422 })).toBe(false);
+    expect(isTransient(new Error("no status"))).toBe(false);
   });
 
   it("tells GitHub's rate limits from a missing permission", () => {

@@ -219,6 +219,12 @@ async function latestStatuses(github: Octokit, ref: RepoRef, sha: string) {
   }
 }
 
+/** Whether a GitHub error may pass on a retry: a server error (5xx) or a rate limit. */
+export function isTransient(error: unknown): boolean {
+  const code = httpStatus(error);
+  return (code !== undefined && code >= 500) || isRateLimited(error);
+}
+
 /**
  * Whether a 403 or 429 is GitHub's rate limit, primary or secondary, rather than a missing
  * permission. A rate-limited read is waited out, not taken as unreadable.
