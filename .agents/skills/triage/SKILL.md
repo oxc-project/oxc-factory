@@ -1,11 +1,11 @@
 ---
 name: triage
-description: Triage an issue in oxc-factory. Use when reproducing a reported bug, finding its cause, choosing labels, and fixing it with a regression test.
+description: Triage an issue in oxc-factory. Use when reproducing a reported bug, finding its cause, choosing labels, fixing it with a regression test, or evaluating a feature request.
 ---
 
 # Triaging issues in oxc-factory
 
-oxc-factory is a Vite+ monorepo of Cloudflare Workers (pnpm workspace under `apps/*` and `packages/*`). Read `AGENTS.md` first: it has the code map and the rules. The agents live in `apps/factory` and the website in `apps/website`.
+oxc-factory is a Vite+ monorepo of Cloudflare Workers (pnpm workspace under `apps/*`). Read `AGENTS.md` first: it has the code map and the rules. The agents live in `apps/factory` and the website in `apps/website`.
 
 ## Kinds
 
@@ -36,6 +36,26 @@ Put the exact commands you ran in `reproduction.steps`. Put the lines of output 
 ## Root cause
 
 Point at `path:line` in the clone. If the behavior used to work, find the commit that changed it with `git log -p -- <path>` or `git blame`, and name it.
+
+## Feature requests
+
+Recommend `accept`, `decline` or `discuss` in `feature.recommendation`, with your reasons in `feature.rationale`. The factory assigns the issue to the code owners of the files in `feature.paths`; they decide.
+
+- **accept** a request that:
+  - fits what the factory is for: agents that do an open source project's routine maintenance without a human in the loop, on Cloudflare (see `README.md`);
+  - works for any repository. What an agent does on one repository belongs in that repository's skill, not in the factory;
+  - keeps the rules in `AGENTS.md`: agents hold no credentials, the Workflow does every write, issue and pull request text stays untrusted, and only `mergeDecision()` merges;
+  - is clear enough to build as described.
+- **decline** a request that:
+  - loosens those rules, for example by giving an agent credentials or direct GitHub writes, merging agent changes under `.github/`, `.agents/` or `.vite-hooks/`, or merging outside contributors' pull requests;
+  - is one organization's custom setup;
+  - is already possible, or duplicates an agent. Say how.
+- **discuss** a request that fits but needs a maintainer's decision first: a new agent or trigger, a change to what merges without a human, a new Cloudflare product or cost, or a trade-off between the rules.
+- If the request is too vague to judge, such as a title with no body, use `needs-info` and ask what it should do, for whom, and why. Do not invent the design.
+
+Use `high` confidence when the criteria decide it plainly, and `low` when it depends on intent the issue does not state.
+
+In `feature.paths`, list the files the change would add or modify, most central first. Find them in the code; do not guess. A new agent, for example, touches `apps/factory/src/<agent>/`, `apps/factory/src/index.ts`, `apps/factory/cloudflare.config.ts` and `apps/website/src/agents.ts`.
 
 ## Labels
 

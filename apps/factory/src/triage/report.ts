@@ -24,7 +24,9 @@ export const investigationSchema = z.object({
     .describe("Markdown: the cause in the code, with file:line references, or empty if unknown"),
   confidence: z
     .enum(["high", "medium", "low"])
-    .describe("How sure you are of the reproduction and the root cause"),
+    .describe(
+      "How sure you are of your conclusion: the reproduction and the root cause of a bug, or the recommendation for a feature request",
+    ),
   duplicateOf: z.number().int().describe("The number of the open issue this duplicates, or 0"),
   questions: z
     .array(z.string())
@@ -32,6 +34,21 @@ export const investigationSchema = z.object({
   labels: z
     .array(z.string())
     .describe("Labels from the repository's list that fit this issue, per the skill"),
+  feature: z.object({
+    recommendation: z
+      .enum(["accept", "decline", "discuss", "none"])
+      .describe(
+        "For a feature request, judged by the skill's criteria. accept: it fits the project and could be built as described. decline: it does not fit. discuss: it may fit, but needs a maintainer's decision first. none: the issue is not a feature request",
+      ),
+    rationale: z
+      .string()
+      .describe("Markdown: why, against the skill's criteria, or empty if not a feature request"),
+    paths: z
+      .array(z.string())
+      .describe(
+        "Files the feature would add or change, relative to the repository root, most central first. The factory assigns the issue to their code owners. Empty if not a feature request",
+      ),
+  }),
 });
 
 export type Investigation = z.infer<typeof investigationSchema>;
@@ -56,6 +73,13 @@ export type FixOutcome =
   | { status: "discarded"; reason: string }
   | { status: "human-pr"; url: string }
   | { status: "pr-opened"; number: number; url: string };
+
+/** Who decides a feature request, as the comment reports it. */
+export type OwnerOutcome =
+  | { status: "assigned"; owners: string[] }
+  /** Someone assigned the issue already; the factory leaves assignees alone then. */
+  | { status: "already-assigned" }
+  | { status: "no-owner" };
 
 /** Whether the investigation is solid enough to try a fix. */
 export function shouldFix(investigation: Investigation): boolean {
@@ -93,6 +117,9 @@ const HEADLINES: Record<TriageState, string> = {
   confirmed: "bug confirmed",
   fixProposed: "bug confirmed, fix proposed",
   notReproduced: "could not reproduce",
+  accept: "feature request, recommended",
+  decline: "feature request, not recommended",
+  discuss: "feature request, needs a decision",
   done: "triaged",
   failed: "failed",
 };
@@ -107,6 +134,8 @@ export interface CommentInput {
   fix: FixOutcome;
   /** `duplicateOf`, if it is another open issue the workflow loaded; otherwise null. */
   duplicateOf: number | null;
+  /** Who decides it, for a feature request; otherwise null. */
+  owners: OwnerOutcome | null;
 }
 
 export function renderComment(input: CommentInput): string {
@@ -115,8 +144,11 @@ export function renderComment(input: CommentInput): string {
   const agentText = (text: string) => absolutize(neutralize(text), input.repo, input.headSha);
   const lines: string[] = [commentMarker(input.runId)];
   lines.push(`### Triage: ${HEADLINES[input.state]}`, "", agentText(inv.summary.trim()), "");
+  const finding = isFeature(inv)
+    ? `**Recommendation:** ${inv.feature.recommendation}`
+    : `**Reproduction:** ${inv.reproduction.status}`;
   lines.push(
-    `**Kind:** ${KIND_NAMES[inv.kind]} · **Reproduction:** ${inv.reproduction.status} · **Confidence:** ${inv.confidence} · **Label:** \`${STATE_LABELS[input.state].name}\``,
+    `**Kind:** ${KIND_NAMES[inv.kind]} · ${finding} · **Confidence:** ${inv.confidence} · **Label:** \`${STATE_LABELS[input.state].name}\``,
   );
 
   if (inv.reproduction.steps.trim()) {
@@ -139,27 +171,12 @@ export function renderComment(input: CommentInput): string {
     lines.push("", "#### Possible duplicate", "", `This may duplicate #${input.duplicateOf}.`);
   }
 
-  lines.push("", "#### Fix", "");
-  switch (fix.status) {
-    case "pr-opened":
-      lines.push(
-        `I opened #${fix.number} with a fix and a regression test. The factory's review agent reviews it, and merges it if it approves and the fix touches no file that runs in CI or at deploy time; otherwise a maintainer does.`,
-      );
-      break;
-    case "human-pr":
-      lines.push(
-        `A fix branch already has commits from someone else (${fix.url}), so I left it alone.`,
-      );
-      break;
-    case "discarded":
-      lines.push(`I wrote a fix but discarded it: ${agentText(fix.reason)}`);
-      break;
-    case "not-fixed":
-      lines.push(`I tried to fix it but could not: ${agentText(fix.reason)}`);
-      break;
-    case "not-attempted":
-      lines.push(`I did not try a fix: ${fix.reason}.`);
-      break;
+  if (isFeature(inv)) {
+    lines.push("", "#### Recommendation", "");
+    lines.push(agentText(inv.feature.rationale.trim()) || "_No reasons given._");
+    lines.push("", "#### Owner", "", renderOwners(input.owners));
+  } else {
+    lines.push("", "#### Fix", "", renderFix(fix, agentText));
   }
 
   if (inv.reproduction.status === "needs-info" && inv.questions.length > 0) {
@@ -174,6 +191,40 @@ export function renderComment(input: CommentInput): string {
     `<sub>Automated triage by the oxc-factory **triage** agent at ${input.headSha.slice(0, 7)}, run \`${input.runId}\`. It is a language model and can be wrong. Maintainers can rerun it by commenting \`/triage\`.</sub>`,
   );
   return lines.join("\n");
+}
+
+/** Whether the comment reports a feature recommendation instead of a fix. */
+function isFeature(investigation: Investigation): boolean {
+  return investigation.kind === "feature";
+}
+
+function renderFix(fix: FixOutcome, agentText: (text: string) => string): string {
+  switch (fix.status) {
+    case "pr-opened":
+      return `I opened #${fix.number} with a fix and a regression test. The factory's review agent reviews it, and merges it if it approves and the fix touches no file that runs in CI or at deploy time; otherwise a maintainer does.`;
+    case "human-pr":
+      return `A fix branch already has commits from someone else (${fix.url}), so I left it alone.`;
+    case "discarded":
+      return `I wrote a fix but discarded it: ${agentText(fix.reason)}`;
+    case "not-fixed":
+      return `I tried to fix it but could not: ${agentText(fix.reason)}`;
+    case "not-attempted":
+      return `I did not try a fix: ${fix.reason}.`;
+  }
+}
+
+/** Owners are logins from CODEOWNERS, not agent text, and are left unlinked: assigning notifies them. */
+function renderOwners(owners: OwnerOutcome | null): string {
+  switch (owners?.status) {
+    case "assigned": {
+      const plural = owners.owners.length > 1;
+      return `I assigned it to ${owners.owners.map(inlineCode).join(", ")}, the code owner${plural ? "s" : ""} of what it would change, to decide whether to take it. This recommendation is not a decision.`;
+    }
+    case "already-assigned":
+      return "It already has an assignee, so I left its assignees alone. This recommendation is not a decision.";
+    default:
+      return "No code owner who can push owns what it would change (see `CODEOWNERS`), so a maintainer decides.";
+  }
 }
 
 /** The pull request title: the agent's conventional-commit title, or one from the issue. */

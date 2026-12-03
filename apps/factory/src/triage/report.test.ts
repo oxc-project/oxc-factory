@@ -21,8 +21,28 @@ function investigation(overrides: Partial<Investigation> = {}): Investigation {
     duplicateOf: 0,
     questions: [],
     labels: ["bug"],
+    feature: { recommendation: "none", rationale: "", paths: [] },
     ...overrides,
   };
+}
+
+function featureRequest(
+  recommendation: Investigation["feature"]["recommendation"],
+  overrides: Partial<Investigation> = {},
+): Investigation {
+  return investigation({
+    kind: "feature",
+    summary: "Asks for a self-improvement agent.",
+    reproduction: { status: "not-applicable", steps: "", evidence: "" },
+    rootCause: "",
+    labels: ["enhancement"],
+    feature: {
+      recommendation,
+      rationale: "It fits the mission; cc @someone <!-- x -->",
+      paths: ["apps/factory/src/improve/workflow.ts"],
+    },
+    ...overrides,
+  });
 }
 
 const fixReport: FixReport = {
@@ -42,7 +62,7 @@ describe("finalState", () => {
     expect(finalState(status("needs-info"), false)).toBe("needsInfo");
     expect(finalState(status("not-reproduced"), false)).toBe("notReproduced");
     expect(finalState(status("not-applicable"), false)).toBe("done");
-    expect(finalState(investigation({ kind: "feature" }), false)).toBe("done");
+    expect(finalState(investigation({ kind: "docs" }), false)).toBe("done");
     expect(
       finalState(
         investigation({
@@ -52,6 +72,27 @@ describe("finalState", () => {
         false,
       ),
     ).toBe("needsInfo");
+  });
+});
+
+describe("finalState for feature requests", () => {
+  it("is the recommendation, or discuss without one", () => {
+    expect(finalState(featureRequest("accept"), false)).toBe("accept");
+    expect(finalState(featureRequest("decline"), false)).toBe("decline");
+    expect(finalState(featureRequest("discuss"), false)).toBe("discuss");
+    expect(finalState(featureRequest("none"), false)).toBe("discuss");
+  });
+
+  it("asks the reporter first when the request is too vague", () => {
+    const vague = featureRequest("discuss", {
+      reproduction: { status: "needs-info", steps: "", evidence: "" },
+      questions: ["What should it improve?"],
+    });
+    expect(finalState(vague, false)).toBe("needsInfo");
+  });
+
+  it("never leads to a fix", () => {
+    expect(shouldFix(featureRequest("accept"))).toBe(false);
   });
 });
 
@@ -101,6 +142,7 @@ describe("renderComment", () => {
       investigation: investigation({ summary: "Ping @maintainer <!-- fake -->" }),
       fix: { status: "pr-opened", number: 8, url: "https://github.com/o/r/pull/8" },
       duplicateOf: null,
+      owners: null,
     });
     expect(body.startsWith(commentMarker("triage-7-abc"))).toBe(true);
     expect(body.split("<!--")).toHaveLength(2);
@@ -121,6 +163,7 @@ describe("renderComment", () => {
       }),
       fix: { status: "not-attempted", reason: "this run only investigates" },
       duplicateOf: null,
+      owners: null,
     });
     expect(body).toContain(
       "[Run an agent workflow](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/.github/workflows/run.yml)",
@@ -140,9 +183,46 @@ describe("renderComment", () => {
       }),
       fix: { status: "not-attempted", reason: "the bug was not reproduced" },
       duplicateOf: 3,
+      owners: null,
     });
     expect(body).toContain("- Which version?");
     expect(body).toContain("#3");
+  });
+});
+
+describe("renderComment for feature requests", () => {
+  const render = (owners: Parameters<typeof renderComment>[0]["owners"]) =>
+    renderComment({
+      runId: "triage-23-x",
+      repo: "o/r",
+      headSha: "0123456789abcdef",
+      state: "accept",
+      investigation: featureRequest("accept"),
+      fix: { status: "not-attempted", reason: "this looks like a feature request" },
+      duplicateOf: null,
+      owners,
+    });
+
+  it("gives the recommendation and its reasons instead of a fix", () => {
+    const body = render({ status: "assigned", owners: ["Boshen"] });
+    expect(body).toContain("### Triage: feature request, recommended");
+    expect(body).toContain("**Recommendation:** accept");
+    expect(body).toContain("`triage: accept`");
+    expect(body).toContain("It fits the mission");
+    expect(body).not.toContain("#### Fix");
+    expect(body).not.toContain("**Reproduction:**");
+  });
+
+  it("names the assigned owners without mentioning them, and neutralizes the agent", () => {
+    const body = render({ status: "assigned", owners: ["Boshen", "alice"] });
+    expect(body).toContain("I assigned it to `Boshen`, `alice`, the code owners");
+    expect(body).not.toMatch(/@[A-Za-z0-9]/);
+    expect(body.split("<!--")).toHaveLength(2);
+  });
+
+  it("says when it assigned no one", () => {
+    expect(render({ status: "already-assigned" })).toContain("already has an assignee");
+    expect(render({ status: "no-owner" })).toContain("so a maintainer decides");
   });
 });
 

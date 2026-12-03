@@ -2,9 +2,12 @@ import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflo
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { reviewAgent } from "../agents.ts";
 import { triageFixBranch } from "../branches.ts";
+import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import {
   appCredentials,
   connectApp,
+  fileAt,
+  hasWriteAccess,
   parseRepo,
   toPluginFiles,
   upsertMarkedComment,
@@ -38,6 +41,7 @@ import {
   type FixOutcome,
   type FixReport,
   type Investigation,
+  type OwnerOutcome,
 } from "./report.ts";
 import type { Trigger } from "./webhook.ts";
 
@@ -50,10 +54,18 @@ export type TriageResult =
       reproduction: Investigation["reproduction"]["status"];
       fix: FixOutcome["status"];
       pr: string | null;
+      /** Who the run assigned the issue to, for a feature request. */
+      owners: string[];
       comment: string;
     };
 
 type VerifyResult = { ok: true } | { ok: false; outcome: FixOutcome };
+
+/** Most code owners a feature request is assigned to. */
+const MAX_ASSIGNEES = 3;
+/** Most of the agent's paths, and of their owners, that are looked at. */
+const MAX_FEATURE_PATHS = 50;
+const MAX_OWNER_CHECKS = 10;
 
 /**
  * The outcome for a fix that changes paths no triage fix may change (see src/protected.ts), or
@@ -169,9 +181,23 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         ? investigation.duplicateOf
         : null;
 
+    const owners =
+      investigation.kind === "feature"
+        ? await this.#assignOwners(issue.number, investigation.feature.paths, headSha, runId, step)
+        : null;
+
     const comment = await step.do("comment", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const body = renderComment({ runId, repo, headSha, state, investigation, fix, duplicateOf });
+      const body = renderComment({
+        runId,
+        repo,
+        headSha,
+        state,
+        investigation,
+        fix,
+        duplicateOf,
+        owners,
+      });
       const url = await upsertMarkedComment(
         github,
         this.#repo,
@@ -209,8 +235,61 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       reproduction: investigation.reproduction.status,
       fix: fix.status,
       pr: fix.status === "pr-opened" ? fix.url : null,
+      owners: owners?.status === "assigned" ? owners.owners : [],
       comment,
     };
+  }
+
+  /**
+   * Assigns a feature request to its code owners, who decide whether to take it: the users the
+   * CODEOWNERS file names, at the commit the agent read, for the files the agent says the
+   * feature would change, and only those who can push. The agent names files, never people.
+   * An issue that already has an assignee is left alone.
+   */
+  async #assignOwners(
+    issue: number,
+    paths: readonly string[],
+    headSha: string,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<OwnerOutcome> {
+    const owners = await step.do("find-owners", GITHUB_RETRY, async (): Promise<OwnerOutcome> => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const { data } = await github.rest.issues.get({ ...this.#repo, issue_number: issue });
+      if ((data.assignees ?? []).length > 0) {
+        log("owners", { runId, skipped: "the issue already has an assignee" });
+        return { status: "already-assigned" };
+      }
+      let codeowners: string | null = null;
+      let rules: OwnerRule[] = [];
+      for (const path of CODEOWNERS_PATHS) {
+        const text = await fileAt(github, this.#repo, path, headSha);
+        if (text === null) continue;
+        codeowners = path;
+        rules = parseCodeowners(text);
+        break;
+      }
+      const candidates = changeOwners(rules, paths.slice(0, MAX_FEATURE_PATHS));
+      const owners: string[] = [];
+      for (const login of candidates.slice(0, MAX_OWNER_CHECKS)) {
+        if (owners.length === MAX_ASSIGNEES) break;
+        if (await hasWriteAccess(github, this.#repo, login)) owners.push(login);
+      }
+      log("owners", { runId, codeowners, paths, candidates, owners });
+      return owners.length > 0 ? { status: "assigned", owners } : { status: "no-owner" };
+    });
+    if (owners.status === "assigned") {
+      await step.do("assign", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        await github.rest.issues.addAssignees({
+          ...this.#repo,
+          issue_number: issue,
+          assignees: owners.owners,
+        });
+        log("assigned", { runId, owners: owners.owners });
+      });
+    }
+    return owners;
   }
 
   /** Has the agent fix the bug, checks the fix independently, and opens the pull request. */

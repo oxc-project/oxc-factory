@@ -31,6 +31,21 @@ export const STATE_LABELS = {
     color: "c5def5",
     description: "The factory could not reproduce this",
   },
+  accept: {
+    name: "triage: accept",
+    color: "c2e0c6",
+    description: "The factory recommends this feature; its code owner decides",
+  },
+  decline: {
+    name: "triage: decline",
+    color: "f9d0c4",
+    description: "The factory recommends against this feature; its code owner decides",
+  },
+  discuss: {
+    name: "triage: discuss",
+    color: "bfdadc",
+    description: "This feature needs a maintainer's decision; its code owner decides",
+  },
   done: {
     name: "triage: done",
     color: "ededed",
@@ -69,10 +84,21 @@ export function staleStateLabels(current: readonly string[], state: TriageState)
   );
 }
 
+/** A feature request's state, by recommendation. One without a recommendation is discussed. */
+const FEATURE_STATES = {
+  accept: "accept",
+  decline: "decline",
+  discuss: "discuss",
+  none: "discuss",
+} as const satisfies Record<Investigation["feature"]["recommendation"], TriageState>;
+
 /** The state an investigation ends in. Decided here, not by the agent. */
 export function finalState(investigation: Investigation, prOpened: boolean): TriageState {
   if (prOpened) return "fixProposed";
   if (investigation.reproduction.status === "needs-info") return "needsInfo";
+  if (investigation.kind === "feature") {
+    return FEATURE_STATES[investigation.feature.recommendation];
+  }
   if (investigation.kind !== "bug") return "done";
   switch (investigation.reproduction.status) {
     case "reproduced":

@@ -50,12 +50,13 @@ Triages a repository's issues. When an issue is opened or reopened, it:
 1. Re-reads the issue and its comments. It stops if the issue is closed or labeled `triage: skip`, and otherwise labels it `triage: in progress`.
 2. Starts a Linux sandbox and clones the repository with its history, the same way bump-deps does.
 3. Reads the repository's skill, [`.agents/skills/triage/SKILL.md`](.agents/skills/triage/SKILL.md). The skill says what can be reproduced and how, which labels mean what, and when to fix; a run fails if the repository has none.
-4. Runs the agent on the issue. The agent decides the issue's kind, tries to reproduce it in the sandbox, and finds the root cause.
+4. Runs the agent on the issue. The agent decides the issue's kind, tries to reproduce it in the sandbox, and finds the root cause. For a feature request, it instead evaluates the request against the skill, and recommends accepting, declining or discussing it.
 5. For a reproduced bug with a confident root cause, it resets the sandbox and asks the agent to fix the bug with a regression test.
    - Then it runs `vp run ready` itself. A fix that fails, or that touches `.github/`, `.agents/` or `.vite-hooks/`, is discarded.
    - Otherwise it opens or updates a pull request from `factory/triage-<number>`, which says `Fixes #<number>`, and hands it to the [review](#review) agent.
-6. Posts one comment with what it found: the reproduction, its output, the root cause, a possible duplicate, the fix, and any questions for the reporter.
-7. Sets one state label: `triage: fix proposed`, `triage: confirmed`, `triage: needs info`, `triage: not reproduced`, or `triage: done`, or `triage: failed` if the run fails. It also adds the skill's classification labels, but only labels the repository already has.
+6. For a feature request, assigns the issue to the code owners of the files the feature would change, from the repository's `CODEOWNERS` on the default branch, if they can push. They decide; the recommendation is advice. An issue that already has an assignee is left alone.
+7. Posts one comment with what it found: the reproduction, its output, the root cause, a possible duplicate, the fix or the recommendation and its owners, and any questions for the reporter.
+8. Sets one state label: `triage: fix proposed`, `triage: confirmed`, `triage: needs info`, `triage: not reproduced`, `triage: accept`, `triage: decline`, `triage: discuss`, or `triage: done`, or `triage: failed` if the run fails. It also adds the skill's classification labels, but only labels the repository already has.
 
 A run starts again on these comments:
 
@@ -70,13 +71,15 @@ The agent reads the issue as untrusted text. It holds no credentials, and everyt
 
 - mentions in its text never notify anyone;
 - labels it suggests are applied only if they exist;
+- it never picks whom to assign: it names files, and the owners come from `CODEOWNERS`;
 - its fix is a pull request, which the review agent merges only under [its rules](#review).
 
 ### Using it on a repository
 
 1. Commit a skill at `.agents/skills/triage/SKILL.md`, in the same format as bump-deps' skill. [This repository's skill](.agents/skills/triage/SKILL.md) is an example.
-2. Set `TRIAGE_REPO` in `apps/factory/cloudflare.config.ts`.
-3. Add the [Factory relay workflow](.github/workflows/relay.yml) to that repository, with its secrets and `FACTORY_URL` variable, so its issue events reach the factory (see [Deploy](#deploy)).
+2. Commit a [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) file, in `.github/`, the root or `docs/`, so feature requests reach their owners. Only users in it are assigned, not teams. [This repository's](.github/CODEOWNERS) is an example.
+3. Set `TRIAGE_REPO` in `apps/factory/cloudflare.config.ts`.
+4. Add the [Factory relay workflow](.github/workflows/relay.yml) to that repository, with its secrets and `FACTORY_URL` variable, so its issue events reach the factory (see [Deploy](#deploy)).
 
 ## review
 

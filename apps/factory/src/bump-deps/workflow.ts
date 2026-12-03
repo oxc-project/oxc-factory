@@ -6,6 +6,7 @@ import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import {
   appCredentials,
   connectApp,
+  decodeBase64Utf8,
   parseRepo,
   resolveTagCommit,
   toPluginFiles,
@@ -14,12 +15,7 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import {
-  checkActionPinChange,
-  decodeBase64Utf8,
-  isProtectedPath,
-  type ActionPin,
-} from "../protected.ts";
+import { checkActionPinChange, isProtectedPath, type ActionPin } from "../protected.ts";
 import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
 import { SKILL_PATH } from "./prompt.ts";
 import { prTitle, renderPrBody, reportSchema } from "./report.ts";

@@ -27,6 +27,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
   - `src/github.ts`: the GitHub App client and shared GitHub helpers.
   - `src/branches.ts`: the branches bump-deps and triage push to, by which the review agent tells the factory's own pull requests apart.
+  - `src/codeowners.ts`: CODEOWNERS parsing and matching, for assigning feature requests.
   - `src/webhook.ts`: webhook signature verification, delivery ids, labels and bots, shared by the agents' `route()`s.
   - `src/markdown.ts`: `neutralize()`, `absolutize()`, `fence()` and `inlineCode()`, which make agent text safe to post and its repository links absolute.
   - `src/protected.ts`: the paths the factory refuses to commit or merge.
@@ -41,7 +42,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `webhook.ts`: `route()`, which decides what starts a run.
     - `agent.ts`: `TriageAgent`, one per issue.
     - `workflow.ts`: `TriageWorkflow`, the run.
-      - Steps: load-issue → reset-conversation → prepare → read-skill → investigate (`step.prompt`) → record-investigation → for confirmed bugs, reset-workspace → fix (`step.prompt`) → verify → pull-request → request-review → comment → labels → cleanup, or mark-failed → cleanup.
+      - Steps: load-issue → reset-conversation → prepare → read-skill → investigate (`step.prompt`) → record-investigation → for confirmed bugs, reset-workspace → fix (`step.prompt`) → verify → pull-request → request-review; for feature requests, find-owners → assign → then comment → labels → cleanup, or mark-failed → cleanup.
     - `issue.ts`: loading the issue and setting its state label.
     - `labels.ts`, `report.ts`, `context.ts`, `prompt.ts`: state labels, output schemas and rendering, the issue as the prompt shows it, and the system prompt.
   - `src/review/`, the pull-request review agent:
@@ -87,6 +88,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - A triage fix never touches `.github/`, `.agents/` or `.vite-hooks/` (`TRIAGE_FORBIDDEN_PREFIXES` in `src/protected.ts`, checked in verify and again in pull-request). Workflows pushed to a branch run with the repository's secrets before review.
 - Agent text reaches GitHub only through `neutralize()` in `src/markdown.ts`, so it cannot mention people or forge the factory's comment markers. This holds for every agent.
 - The factory decides the state label (`finalState`). Classification labels are applied only if the repository already has them, and never `triage:` ones.
+- A feature request is assigned only to users that CODEOWNERS names, at the commit the agent read, for the files the agent lists, who pass `hasWriteAccess` live (find-owners). The agent names files, never people: never take an assignee from agent or issue text.
 - Who may rerun triage is checked in `load-issue` against live data (`hasWriteAccess`), not from the webhook payload: webhooks report private organization members as contributors.
 - `step.reportComplete` comes after the cleanup step, so the issue's next queued run never meets this run's sandbox.
 - The relay workflow runs with secrets on events anyone can cause, `pull_request_target` from forks included. It never checks out code and never puts event text into a command: the payload reaches curl as a file, and secrets stay off command lines. Its `if` may only skip events both `route()`s always ignore; they decide.

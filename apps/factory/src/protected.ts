@@ -99,8 +99,3 @@ export function checkActionPinChange(
   if (pins.length === 0) return fail("changes no action version (mode or encoding change?)");
   return { ok: true, pins };
 }
-
-/** Decodes base64 (as the sandbox sends file contents) to UTF-8 text. */
-export function decodeBase64Utf8(base64: string): string {
-  return new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
-}

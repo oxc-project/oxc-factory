@@ -107,6 +107,11 @@ export interface FileChange {
   contentBase64: string | null;
 }
 
+/** Decodes base64, as the sandbox and the contents API send files, to UTF-8 text. */
+export function decodeBase64Utf8(base64: string): string {
+  return new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+}
+
 /** Converts sandbox changes to the plugin's `files` map. */
 export function toPluginFiles(files: FileChange[]) {
   return Object.fromEntries(
@@ -122,6 +127,23 @@ export function toPluginFiles(files: FileChange[]) {
 /** The HTTP status of an Octokit request error, if it has one. */
 export function httpStatus(error: unknown): number | undefined {
   return (error as { status?: number }).status;
+}
+
+/** A file's text at commit `sha`, or null if there is no such file there. */
+export async function fileAt(
+  github: Octokit,
+  ref: RepoRef,
+  path: string,
+  sha: string,
+): Promise<string | null> {
+  try {
+    const { data } = await github.rest.repos.getContent({ ...ref, path, ref: sha });
+    if (Array.isArray(data) || data.type !== "file") return null;
+    return decodeBase64Utf8(data.content);
+  } catch (error) {
+    if (httpStatus(error) === 404) return null;
+    throw error;
+  }
 }
 
 /** Whether `login` may push to `ref`: write, maintain or admin. */

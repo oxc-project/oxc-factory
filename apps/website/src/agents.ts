@@ -26,7 +26,7 @@ export const AGENTS: readonly Agent[] = [
     id: "triage",
     name: "triage",
     description:
-      "Triages each new issue: follows the repository's triage skill to reproduce it and find the cause, comments and labels, and opens a fix pull request for confirmed bugs, which the review agent reviews.",
+      "Triages each new issue: follows the repository's triage skill to reproduce it and find the cause, comments and labels, and opens a fix pull request for confirmed bugs, which the review agent reviews. Feature requests get a recommendation and are assigned to their code owners.",
     workflow: "triage",
   },
   {
