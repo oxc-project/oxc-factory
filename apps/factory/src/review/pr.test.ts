@@ -61,21 +61,21 @@ describe("mergeReadiness", () => {
   const passed = (name: string): CheckResult => ({ name, completed: true, passed: true });
   const pending = (name: string): CheckResult => ({ name, completed: false, passed: false });
   const failed = (name: string): CheckResult => ({ name, completed: true, passed: false });
-  const late = NO_CHECKS_GRACE_MINUTES + 1;
+  const late = NO_CHECKS_GRACE_MINUTES;
 
   it("merges once the required checks pass, whatever other checks say", () => {
     for (const s of ["clean", "unstable", "has_hooks"]) {
-      expect(mergeReadiness(s, required, 1)).toEqual({ state: "ready" });
+      expect(mergeReadiness(s, required, 0)).toEqual({ state: "ready" });
     }
   });
 
   it("without required checks, waits for every check on the commit", () => {
     for (const s of ["clean", "unstable", "has_hooks"]) {
-      expect(mergeReadiness(s, none(passed("ci"), pending("lint")), 1)).toEqual({
+      expect(mergeReadiness(s, none(passed("ci"), pending("lint")), 0)).toEqual({
         state: "wait",
         check: { name: "lint", failed: false },
       });
-      expect(mergeReadiness(s, none(passed("ci"), passed("lint")), 1)).toEqual({ state: "ready" });
+      expect(mergeReadiness(s, none(passed("ci"), passed("lint")), 0)).toEqual({ state: "ready" });
     }
   });
 
@@ -86,36 +86,40 @@ describe("mergeReadiness", () => {
     });
   });
 
-  it("waits a few minutes for a first check before taking none as passed", () => {
+  it("waits a few merge checks for a first check before taking none as passed", () => {
     for (const s of ["clean", "has_hooks"]) {
-      for (let minute = 1; minute <= NO_CHECKS_GRACE_MINUTES; minute++) {
-        expect(mergeReadiness(s, none(), minute)).toEqual({ state: "wait" });
+      for (let before = 0; before < NO_CHECKS_GRACE_MINUTES; before++) {
+        expect(mergeReadiness(s, none(), before)).toEqual({ state: "wait", noChecks: true });
       }
       expect(mergeReadiness(s, none(), late)).toEqual({ state: "ready" });
     }
     expect(mergeReadiness("unstable", none(), late)).toEqual({ state: "wait" });
   });
 
-  it("refuses unstable when it cannot read the checks, but trusts clean", () => {
-    expect(mergeReadiness("unstable", unreadable, 1)).toMatchObject({ state: "refused" });
-    expect(mergeReadiness("clean", unreadable, 1)).toEqual({ state: "ready" });
-    expect(mergeReadiness("has_hooks", unreadable, 1)).toEqual({ state: "ready" });
+  it("refuses unstable when it cannot read the checks, and trusts clean after the grace", () => {
+    expect(mergeReadiness("unstable", unreadable, 0)).toMatchObject({ state: "refused" });
+    for (const s of ["clean", "has_hooks"]) {
+      for (let before = 0; before < NO_CHECKS_GRACE_MINUTES; before++) {
+        expect(mergeReadiness(s, unreadable, before)).toEqual({ state: "wait", noChecks: true });
+      }
+      expect(mergeReadiness(s, unreadable, late)).toEqual({ state: "ready" });
+    }
   });
 
   it("waits while GitHub blocks the merge or is still computing", () => {
     for (const s of ["blocked", "unknown", "draft"]) {
       expect(needsCheckGate(s)).toBe(false);
-      expect(mergeReadiness(s, undefined, 1)).toEqual({ state: "wait" });
+      expect(mergeReadiness(s, undefined, 0)).toEqual({ state: "wait" });
     }
   });
 
   it("refuses what waiting cannot fix", () => {
     expect(needsCheckGate("dirty")).toBe(false);
-    expect(mergeReadiness("dirty", undefined, 1)).toEqual({
+    expect(mergeReadiness("dirty", undefined, 0)).toEqual({
       state: "refused",
       reason: "it has merge conflicts",
     });
-    expect(mergeReadiness("behind", undefined, 1)).toMatchObject({ state: "refused" });
+    expect(mergeReadiness("behind", undefined, 0)).toMatchObject({ state: "refused" });
   });
 
   it("reads the checks only for the states that can merge", () => {
@@ -135,6 +139,8 @@ describe("isRateLimited", () => {
     expect(isRateLimited(error({ "retry-after": "60" }))).toBe(true);
     expect(isRateLimited(error({}, "You have exceeded a secondary rate limit"))).toBe(true);
     expect(isRateLimited(error({ "x-ratelimit-remaining": "4999" }))).toBe(false);
+    expect(isRateLimited({ ...error({ "retry-after": "60" }), status: 429 })).toBe(true);
+    expect(isRateLimited({ ...error({ "retry-after": "60" }), status: 500 })).toBe(false);
     expect(isRateLimited(new Error("Resource not accessible by integration"))).toBe(false);
   });
 });

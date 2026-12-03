@@ -18,6 +18,7 @@ import type { ReviewAgent } from "./agent.ts";
 import {
   changedPaths,
   comparedFiles,
+  isRateLimited,
   loadCheckGate,
   loadPullRequest,
   mergeReadiness,
@@ -373,10 +374,19 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     let outcome: MergeOutcome | null = null;
     let lastState: string | null = null;
     let lastCheck: WaitedCheck | undefined;
+    let noChecks = 0;
     for (let minute = 1; minute <= MERGE_WAIT_MINUTES && !outcome; minute++) {
       const check = await step.do(`merge-check-${minute}`, GITHUB_RETRY, async () => {
         const { github } = await connectApp(this.#creds, ref);
-        const { data: current } = await github.rest.pulls.get({ ...ref, pull_number: pr.number });
+        // A rate limit that outlasts the step's retries is waited out like any other wait.
+        const rateLimited = (error: unknown) => {
+          if (isRateLimited(error)) return undefined;
+          throw error;
+        };
+        const current = await github.rest.pulls
+          .get({ ...ref, pull_number: pr.number })
+          .then(({ data }) => data, rateLimited);
+        if (!current) return { state: "wait" as const, mergeableState: null };
         if (current.merged) {
           return { state: "done" as const, outcome: mergedOutcome(current.merge_commit_sha) };
         }
@@ -389,22 +399,27 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         // `unstable` means the required checks passed only if the base branch has some;
         // without them, the merge waits for every check on the reviewed commit.
         const gate = needsCheckGate(current.mergeable_state)
-          ? await loadCheckGate(github, ref, current.base.ref, pr.headSha)
+          ? await loadCheckGate(github, ref, current.base.ref, pr.headSha).catch(rateLimited)
           : undefined;
-        const readiness = mergeReadiness(current.mergeable_state, gate, minute);
+        const readiness = mergeReadiness(current.mergeable_state, gate, noChecks);
         if (readiness.state === "refused") return end("not-merged", readiness.reason);
         if (readiness.state === "ready") return { state: "ready" as const };
         return {
           state: "wait" as const,
           mergeableState: current.mergeable_state,
           check: readiness.check,
+          noChecks: readiness.noChecks,
         };
       });
       if (check.state === "done") outcome = check.outcome;
       else if (check.state === "ready") outcome = await this.#squash(pr, runId, step);
       else {
-        lastState = check.mergeableState;
-        lastCheck = check.check;
+        // A rate-limited read leaves the last state and check as they were.
+        if (check.mergeableState !== null) {
+          lastState = check.mergeableState;
+          lastCheck = check.check;
+        }
+        if (check.noChecks) noChecks++;
         if (minute < MERGE_WAIT_MINUTES) await step.sleep(`merge-wait-${minute}`, "1 minute");
       }
     }
