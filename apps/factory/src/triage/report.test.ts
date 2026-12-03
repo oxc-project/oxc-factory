@@ -263,6 +263,11 @@ describe("pull request", () => {
     expect(prTitle({ ...fixReport, title: " " }, "Crash  on\nempty input", 7)).toBe(
       "fix: Crash on empty input (#7)",
     );
+    expect(prTitle({ ...fixReport, title: "" }, "fix: crash", 7)).toBe("fix: crash (#7)");
+    expect(prTitle({ ...fixReport, title: "" }, "Fix(x): crash", 7)).toBe("fix: crash (#7)");
+    for (const issueTitle of ["#9 crashes", "fix: #9", "GH-9 crashes"]) {
+      expect(prTitle({ ...fixReport, title: "" }, issueTitle, 7)).toMatch(/^f\u200bix: /);
+    }
   });
 
   it("links the issue and warns about sensitive files", () => {
