@@ -115,8 +115,15 @@ function forbiddenChange(
   };
 }
 
-const NOT_A_FILE =
-  "not a file or a symbolic link (a submodule, say), which the factory does not commit.";
+const NOT_COMMITTED = "(a submodule, say), which the factory does not commit.";
+
+/** `paths`, and that they are not files: what the factory does not commit. */
+function notFiles(paths: readonly string[]): string {
+  const list = paths.map(inlineCode).join(", ");
+  return paths.length === 1
+    ? `${list}, which is not a file or a symbolic link ${NOT_COMMITTED}`
+    : `${list}, which are not files or symbolic links ${NOT_COMMITTED}`;
+}
 
 /** The outcome for a fix that changed `paths`, which are not files (`unsupportedPaths()`). */
 function unsupportedChange(paths: readonly string[], runId: string): FixOutcome | null {
@@ -124,7 +131,7 @@ function unsupportedChange(paths: readonly string[], runId: string): FixOutcome 
   log("unsupported-change-rejected", { runId, paths }, "error");
   return {
     status: "discarded",
-    reason: `it changed ${paths.map(inlineCode).join(", ")}, which is ${NOT_A_FILE}`,
+    reason: `it changed ${notFiles(paths)}`,
   };
 }
 
@@ -425,7 +432,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         // Verification itself can add a submodule after verify's check.
         if (!isUnsupportedModeError(error)) throw error;
         log("unsupported-change-rejected", { runId, error: (error as Error).message }, "error");
-        return { status: "discarded", reason: `it changed something ${NOT_A_FILE}` };
+        return {
+          status: "discarded",
+          reason: `it changed something that is not a file or a symbolic link ${NOT_COMMITTED}`,
+        };
       }
       const paths = files.map((file) => file.path);
       log("changed-files", { runId, files: describeChanges(files) });
