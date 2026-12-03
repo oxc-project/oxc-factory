@@ -47,6 +47,7 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
   (2) rf12d's suggested widening, "yes": the title rule also allows an inner apostrophe and one trailing `,` `.` `;` or `:` before whitespace or the end. This is f12e.
   Both are user-approved rounds with reviews rf04e and rf12e; must-fix findings from those reviews go to the user.
 - #24 design (2026-12-03, relayed): the user asked, "Start a session to explore and draft". This is t13: a design proposal for a self-improving agent (issue #24) in docs/design/self-improve.md, on wip/factory-foundation-t13 only. It is independent of the restack, t07 and t08. It posts nothing to #24 and opens no PR.
+- Per-repository protected paths (2026-12-03, relayed): the user picked "A": "a new top layer on Stack A, after t10, before the restack. It moves the repository-specific rules into the new `.agents/` policy file and makes the bump-deps prompt generic again. With its review, it adds about 30–45 minutes." Reason: the bump-deps bar and FACTORY_SOURCE_PREFIX hard-code oxc-factory's layout and apply to every target repository. The report session amended the timing: the restack is not paused; t14 starts from wip/factory-foundation-restack-t10 once the restack has pushed every wip branch and is blocked on its plan. This is t14 with review r14 under the standing fix rule (f14/rf14, capped as before; must-fix findings after the cap go to the user). t07 also depends on t14, r14 and any f14/rf14; t08's Stack A includes t14 as its top.
 
 ## Standing rule for review findings
 

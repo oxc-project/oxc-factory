@@ -1,0 +1,27 @@
+{
+  "id": "t14",
+  "title": "Per-repo protected paths: .agents/ policy file; floor stays in code",
+  "depends_on": [
+    "restack"
+  ],
+  "ready_when": "restack is blocked on its force-push plan with every wip/factory-foundation-restack-* branch pushed (or landed)",
+  "files": [
+    "apps/factory/src/protected.ts and its test",
+    "a new pure policy module and its test",
+    "apps/factory/src/bump-deps/workflow.ts and triage/workflow.ts (only where they call the path checks)",
+    "apps/factory/src/bump-deps/prompt.ts",
+    ".agents/policy.json (new)",
+    "README.md",
+    "AGENTS.md"
+  ],
+  "brief": "Read decisions.md (including the t03 bar decisions and the \"A\" for t14) and the restacked protected.ts. Start factory-foundation/t14-repo-policy from wip/factory-foundation-restack-t10's tip (the SHA in results/restack-a<n>.json) with a normal push.\nProblem: FACTORY_SOURCE_PREFIX ('apps/factory/src/'), and the bump-deps bar on tests, build configs, wrangler, patches and pnpm install hooks, apply to every target repository. On oxc or rolldown, a Vite or Vitest upgrade needing a config or test tweak now fails. bump-deps/prompt.ts names oxc-factory paths, against AGENTS.md's rule that prompt.ts holds only rules for every repository. Done when:\n(a) A repository declares extra protected paths in `.agents/policy.json`, read via the GitHub API from the default-branch commit the run uses, like readSkill and t09's readEnvironment, never from the workspace or a PR. It is validated with a schema in a pure module, and capped in size. Its contents: separate lists for bump-deps-forbidden and triage-forbidden paths (prefixes or globs), plus a flag for 'tests and build configs run at deploy' that turns on today's RUNS_AT_BUILD and BUILD_CONFIG bar for that repository.\n(b) The floor stays in code for every repository and can only be added to, never removed: .github/ with the pin rule, .agents/ and .vite-hooks/, the pnpm specifier, workspace and patchedDependencies refusals from f03d (those are about what gets bundled, not about layout), and isSensitivePath.\n(c) This repository's .agents/policy.json declares apps/factory/src/ and the deploy-time flag, so oxc-factory's protection is exactly what the restacked t03 enforces. Add a test that proves the effective policy for this repo equals the old hard-coded one.\n(d) With no file, other repositories get the floor only.\n(e) bump-deps/prompt.ts is generic: no oxc-factory paths. The repo-specific guidance belongs in the repo's skill, as AGENTS.md says.\n(f) A missing or invalid policy file on a repository that had one fails closed and logs it. Decide and document what 'had one' means, or simply fail closed on invalid.\nREADME and AGENTS.md describe the file and the floor.\nOnly add commits to factory-foundation/t14-repo-policy and push it by plain `git push` (after its first normal push). Never rebase, never force-push, never touch another branch. Run the gate. Check %an/%cn before pushing, and report the new head as \"sha\" with branch and a \"plan\" (PR title and body draft per writing-commits-and-prs) for t08. Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false,
+  "branch": "factory-foundation/t14-repo-policy"
+}
