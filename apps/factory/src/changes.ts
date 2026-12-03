@@ -138,16 +138,34 @@ export async function alreadyOnBranch(
   }
 }
 
-/** A commit as GitHub lists it: its author's account, null when no account matches. */
+/** A commit as GitHub lists it: its author's and committer's accounts, null when none match. */
 export interface ListedCommit {
   sha: string;
   author: { login?: string } | null;
+  committer: { login?: string } | null;
+  commit: { verification?: { verified: boolean } | null };
+}
+
+/** The account GitHub names as the committer of the commits it creates and signs itself. */
+export const GITHUB_COMMITTER = "web-flow";
+
+/**
+ * Whether the App made `commit` through the API: authored by `botLogin`, committed and signed
+ * by GitHub. Authorship alone is not enough, because anyone can amend or rebase a commit and
+ * keep its author; the committer then becomes them, and the signature is theirs or none.
+ */
+export function isAppCommit(commit: ListedCommit, botLogin: string): boolean {
+  return (
+    commit.author?.login === botLogin &&
+    commit.committer?.login === GITHUB_COMMITTER &&
+    commit.commit.verification?.verified === true
+  );
 }
 
 /**
- * The commits on a branch that `botLogin` did not author, given the commits it holds that the
- * default branch does not (`listed`, of `total`). Commits GitHub did not list count as foreign,
- * so a branch too long to read is never overwritten.
+ * The commits on a branch that the App did not make (`isAppCommit`), given the commits it holds
+ * that the default branch does not (`listed`, of `total`). Commits GitHub did not list count as
+ * foreign, so a branch too long to read is never overwritten.
  */
 export function foreignCommits(
   listed: readonly ListedCommit[],
@@ -155,7 +173,7 @@ export function foreignCommits(
   botLogin: string,
 ): string[] {
   const foreign = listed
-    .filter((commit) => commit.author?.login !== botLogin)
+    .filter((commit) => !isAppCommit(commit, botLogin))
     .map((commit) => commit.sha);
   if (total > listed.length) foreign.push(`${total - listed.length} commits not listed`);
   return foreign;
@@ -165,13 +183,13 @@ export function foreignCommits(
 export interface BranchState {
   /** The commit the branch points at, or null if there is no such branch. */
   tip: string | null;
-  /** Its commits that are not on the base branch and that the App did not author. */
+  /** Its commits that are not on the base branch and that the App did not make. */
   foreign: string[];
 }
 
 /**
- * Reads `branch`: where it points, and its commits that are not on `base` and that `botLogin`
- * did not author. Check this before `forceBranch`, which would drop them.
+ * Reads `branch`: where it points, and its commits that are not on `base` and that the App
+ * (`botLogin`) did not make. Check this before `forceBranch`, which would drop them.
  */
 export async function branchState(
   github: Octokit,
