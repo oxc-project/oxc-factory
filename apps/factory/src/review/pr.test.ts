@@ -5,7 +5,10 @@ import {
   checkRunResult,
   commitStatusResults,
   hasRequiredChecks,
+  isRateLimited,
   mergeReadiness,
+  needsCheckGate,
+  NO_CHECKS_GRACE_MINUTES,
   stopReason,
   waitedReason,
   type CheckResult,
@@ -54,50 +57,85 @@ describe("stopReason", () => {
 describe("mergeReadiness", () => {
   const required = { required: true } as const;
   const none = (...checks: CheckResult[]) => ({ required: false, checks }) as const;
+  const unreadable = { required: false, checks: null } as const;
   const passed = (name: string): CheckResult => ({ name, completed: true, passed: true });
   const pending = (name: string): CheckResult => ({ name, completed: false, passed: false });
   const failed = (name: string): CheckResult => ({ name, completed: true, passed: false });
+  const late = NO_CHECKS_GRACE_MINUTES + 1;
 
   it("merges once the required checks pass, whatever other checks say", () => {
     for (const s of ["clean", "unstable", "has_hooks"]) {
-      expect(mergeReadiness(s, required)).toEqual({ state: "ready" });
+      expect(mergeReadiness(s, required, 1)).toEqual({ state: "ready" });
     }
   });
 
   it("without required checks, waits for every check on the commit", () => {
     for (const s of ["clean", "unstable", "has_hooks"]) {
-      expect(mergeReadiness(s, none(passed("ci"), pending("lint")))).toEqual({
+      expect(mergeReadiness(s, none(passed("ci"), pending("lint")), 1)).toEqual({
         state: "wait",
-        pending: "lint",
+        check: { name: "lint", failed: false },
       });
-      expect(mergeReadiness(s, none(passed("ci"), passed("lint")))).toEqual({ state: "ready" });
-      expect(mergeReadiness(s, none())).toEqual({ state: "ready" });
+      expect(mergeReadiness(s, none(passed("ci"), passed("lint")), 1)).toEqual({ state: "ready" });
     }
   });
 
-  it("without required checks, refuses a failed check, or checks it cannot read", () => {
-    expect(mergeReadiness("unstable", none(pending("ci"), failed("lint`\n@x")))).toEqual({
-      state: "refused",
-      reason: "the check `lint @x` failed",
+  it("without required checks, waits out a failed check in case it is re-run", () => {
+    expect(mergeReadiness("unstable", none(pending("ci"), failed("lint")), late)).toEqual({
+      state: "wait",
+      check: { name: "lint", failed: true },
     });
-    expect(mergeReadiness("unstable", { required: false, checks: null })).toMatchObject({
-      state: "refused",
-    });
+  });
+
+  it("waits a few minutes for a first check before taking none as passed", () => {
+    for (const s of ["clean", "has_hooks"]) {
+      for (let minute = 1; minute <= NO_CHECKS_GRACE_MINUTES; minute++) {
+        expect(mergeReadiness(s, none(), minute)).toEqual({ state: "wait" });
+      }
+      expect(mergeReadiness(s, none(), late)).toEqual({ state: "ready" });
+    }
+    expect(mergeReadiness("unstable", none(), late)).toEqual({ state: "wait" });
+  });
+
+  it("refuses unstable when it cannot read the checks, but trusts clean", () => {
+    expect(mergeReadiness("unstable", unreadable, 1)).toMatchObject({ state: "refused" });
+    expect(mergeReadiness("clean", unreadable, 1)).toEqual({ state: "ready" });
+    expect(mergeReadiness("has_hooks", unreadable, 1)).toEqual({ state: "ready" });
   });
 
   it("waits while GitHub blocks the merge or is still computing", () => {
     for (const s of ["blocked", "unknown", "draft"]) {
-      expect(mergeReadiness(s, required)).toEqual({ state: "wait" });
-      expect(mergeReadiness(s, none(failed("ci")))).toEqual({ state: "wait" });
+      expect(needsCheckGate(s)).toBe(false);
+      expect(mergeReadiness(s, undefined, 1)).toEqual({ state: "wait" });
     }
   });
 
   it("refuses what waiting cannot fix", () => {
-    expect(mergeReadiness("dirty", required)).toEqual({
+    expect(needsCheckGate("dirty")).toBe(false);
+    expect(mergeReadiness("dirty", undefined, 1)).toEqual({
       state: "refused",
       reason: "it has merge conflicts",
     });
-    expect(mergeReadiness("behind", none())).toMatchObject({ state: "refused" });
+    expect(mergeReadiness("behind", undefined, 1)).toMatchObject({ state: "refused" });
+  });
+
+  it("reads the checks only for the states that can merge", () => {
+    for (const s of ["clean", "unstable", "has_hooks"]) expect(needsCheckGate(s)).toBe(true);
+  });
+});
+
+describe("isRateLimited", () => {
+  const error = (headers: Record<string, string>, message = "Forbidden") => ({
+    status: 403,
+    message,
+    response: { headers },
+  });
+
+  it("tells GitHub's rate limits from a missing permission", () => {
+    expect(isRateLimited(error({ "x-ratelimit-remaining": "0" }))).toBe(true);
+    expect(isRateLimited(error({ "retry-after": "60" }))).toBe(true);
+    expect(isRateLimited(error({}, "You have exceeded a secondary rate limit"))).toBe(true);
+    expect(isRateLimited(error({ "x-ratelimit-remaining": "4999" }))).toBe(false);
+    expect(isRateLimited(new Error("Resource not accessible by integration"))).toBe(false);
   });
 });
 
@@ -164,6 +202,11 @@ describe("waitedReason", () => {
     expect(waitedReason("blocked", 30)).toMatch(/blocked the merge after 30 minutes/);
     expect(waitedReason(null, 30)).toMatch(/had not worked out/);
     expect(waitedReason("weird", 30)).toContain("`weird`");
-    expect(waitedReason("unstable", 30, "ci")).toMatch(/check `ci` had not completed after 30/);
+    expect(waitedReason("unstable", 30, { name: "ci", failed: false })).toMatch(
+      /check `ci` had not completed after 30/,
+    );
+    expect(waitedReason("unstable", 30, { name: "lint`\n@x", failed: true })).toMatch(
+      /check `lint @x` failed and had not passed on a re-run after 30/,
+    );
   });
 });

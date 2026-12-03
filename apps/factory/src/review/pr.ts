@@ -228,9 +228,21 @@ export function stopReason(current: MergeState, reviewedSha: string): string | n
 
 export type Readiness =
   | { state: "ready" }
-  /** `pending` names a check the merge waits for, on a base branch that requires none. */
-  | { state: "wait"; pending?: string }
+  /** `check` is the check the merge waits for, on a base branch that requires none. */
+  | { state: "wait"; check?: WaitedCheck }
   | { state: "refused"; reason: string };
+
+/** A check that has not passed yet: still running, or failed and waiting for a re-run. */
+export interface WaitedCheck {
+  name: string;
+  failed: boolean;
+}
+
+/**
+ * How many merge checks see no check on the commit before a base branch that requires none
+ * takes that as all passed, so CI that registers its first check late is still waited for.
+ */
+export const NO_CHECKS_GRACE_MINUTES = 3;
 
 /** One check run or commit status on the reviewed commit. */
 export interface CheckResult {
@@ -264,7 +276,7 @@ export function checkRunResult(run: {
 
 /**
  * The commit statuses as the statuses API lists them, newest first: the latest status of each
- * context.
+ * context. The combined status already holds only those.
  */
 export function commitStatusResults(
   statuses: readonly { context: string; state: string }[],
@@ -326,7 +338,7 @@ export async function loadCheckGate(
 ): Promise<CheckGate> {
   const denied = (error: unknown) => {
     const code = httpStatus(error);
-    if (code === 403 || code === 404) return null;
+    if (code === 404 || (code === 403 && !isRateLimited(error))) return null;
     throw error;
   };
   const branch = await github.rest.repos
@@ -345,14 +357,52 @@ export async function loadCheckGate(
       per_page: 100,
     })
     .catch(denied);
-  const statuses = await github
-    .paginate(github.rest.repos.listCommitStatusesForRef, { ...ref, ref: headSha, per_page: 100 })
-    .catch(denied);
+  const statuses = await latestStatuses(github, ref, headSha).catch(denied);
   if (!runs || !statuses) return { required: false, checks: null };
   return {
     required: false,
     checks: [...runs.map(checkRunResult), ...commitStatusResults(statuses)],
   };
+}
+
+/**
+ * The latest status of each context on `sha`, from the combined status, which Octokit's
+ * paginate() cannot page.
+ */
+async function latestStatuses(github: Octokit, ref: RepoRef, sha: string) {
+  const statuses: { context: string; state: string }[] = [];
+  for (let page = 1; ; page++) {
+    const { data } = await github.rest.repos.getCombinedStatusForRef({
+      ...ref,
+      ref: sha,
+      per_page: 100,
+      page,
+    });
+    statuses.push(...data.statuses);
+    if (data.statuses.length < 100 || statuses.length >= data.total_count) return statuses;
+  }
+}
+
+/**
+ * Whether a 403 is GitHub's rate limit, primary or secondary, rather than a missing
+ * permission. A rate-limited read is retried, not taken as unreadable.
+ */
+export function isRateLimited(error: unknown): boolean {
+  const { response, message } = error as {
+    response?: { headers?: Record<string, string | number | undefined> };
+    message?: string;
+  };
+  const headers = response?.headers ?? {};
+  return (
+    String(headers["x-ratelimit-remaining"]) === "0" ||
+    headers["retry-after"] !== undefined ||
+    /rate limit/i.test(message ?? "")
+  );
+}
+
+/** Whether `mergeableState` lets the merge go ahead once the checks allow it. */
+export function needsCheckGate(mergeableState: string): boolean {
+  return ["clean", "unstable", "has_hooks"].includes(mergeableState);
 }
 
 /**
@@ -362,19 +412,30 @@ export async function loadCheckGate(
  * - clean: mergeable, every check passed;
  * - unstable: mergeable, and a check that is not required failed or is pending. Ready only
  *   when the base branch requires checks, which then passed; without required checks, the
- *   merge waits until every check on the commit has passed, and a failed one refuses it;
+ *   merge waits until every check on the commit has passed, and waits out a failed one in
+ *   case it is re-run;
  * - has_hooks: mergeable, with pre-receive hooks;
  * - dirty: merge conflicts, which waiting does not fix;
  * - behind: the branch rules require the branch to be up to date, and updating it is a push;
  * - blocked (a required check or another branch rule is unmet), unknown (still computing):
  *   wait.
+ *
+ * `gate` is read only for the states `needsCheckGate()` names. `minute` counts the merge
+ * checks so far, from 1.
  */
-export function mergeReadiness(mergeableState: string, gate: CheckGate): Readiness {
+export function mergeReadiness(
+  mergeableState: string,
+  gate: CheckGate | undefined,
+  minute: number,
+): Readiness {
   switch (mergeableState) {
     case "clean":
     case "unstable":
     case "has_hooks":
-      return gate.required ? { state: "ready" } : checksReadiness(gate.checks);
+      if (!gate) return { state: "wait" };
+      return gate.required
+        ? { state: "ready" }
+        : checksReadiness(mergeableState, gate.checks, minute);
     case "dirty":
       return { state: "refused", reason: "it has merge conflicts" };
     case "behind":
@@ -387,19 +448,33 @@ export function mergeReadiness(mergeableState: string, gate: CheckGate): Readine
   }
 }
 
-/** Whether every check passed, for a base branch that requires none. */
-function checksReadiness(checks: readonly CheckResult[] | null): Readiness {
+/**
+ * Whether every check passed, for a base branch that requires none. A `clean` commit whose
+ * checks the App cannot read still merges, since GitHub reports all of them passed.
+ */
+function checksReadiness(
+  mergeableState: string,
+  checks: readonly CheckResult[] | null,
+  minute: number,
+): Readiness {
   if (!checks) {
-    return {
-      state: "refused",
-      reason:
-        "the base branch requires no status checks, and the factory cannot read the commit's checks to wait for them",
-    };
+    return mergeableState === "unstable"
+      ? {
+          state: "refused",
+          reason:
+            "the base branch requires no status checks, and the factory cannot read the commit's checks to wait for them",
+        }
+      : { state: "ready" };
   }
   const failed = checks.find((check) => check.completed && !check.passed);
-  if (failed) return { state: "refused", reason: `the check ${inlineCode(failed.name)} failed` };
+  if (failed) return { state: "wait", check: { name: failed.name, failed: true } };
   const pending = checks.find((check) => !check.completed);
-  return pending ? { state: "wait", pending: pending.name } : { state: "ready" };
+  if (pending) return { state: "wait", check: { name: pending.name, failed: false } };
+  if (checks.length > 0) return { state: "ready" };
+  // No check yet: CI may not have registered one. `unstable` says something has not passed.
+  return mergeableState !== "unstable" && minute > NO_CHECKS_GRACE_MINUTES
+    ? { state: "ready" }
+    : { state: "wait" };
 }
 
 /**
@@ -409,10 +484,13 @@ function checksReadiness(checks: readonly CheckResult[] | null): Readiness {
 export function waitedReason(
   mergeableState: string | null,
   minutes: number,
-  pending?: string,
+  check?: WaitedCheck,
 ): string {
-  if (pending !== undefined) {
-    return `the check ${inlineCode(pending)} had not completed after ${minutes} minutes, and the base branch requires no status checks`;
+  if (check?.failed) {
+    return `the check ${inlineCode(check.name)} failed and had not passed on a re-run after ${minutes} minutes, and the base branch requires no status checks`;
+  }
+  if (check) {
+    return `the check ${inlineCode(check.name)} had not completed after ${minutes} minutes, and the base branch requires no status checks`;
   }
   switch (mergeableState) {
     case "blocked":
