@@ -8,7 +8,7 @@
   "brief": "User-approved round (decisions.md: \"all as recommended\"; the cap does not apply). Read decisions.md and results/rf12b-a1.json. On factory-foundation/t12-closing-keywords (now fa5c459):\n- Move the conventional-fix exemption into a helper used only by prTitle() for factory-built titles. neutralize() itself defuses every closing keyword everywhere, PR bodies included.\n- Use an allow-list of characters after the colon in the title helper.\n- Add tests for rf12b's cases (`fix: &num;7`, `fix: [x][1]` plus a reference link, a body starting with `fix:`) and for the real titles in rf12/rf12b (`fix(linter,parser):`, `fix(@oxc-project/types):`, a fallback triage title).\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydYGXG6P1sWJPz716De",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
