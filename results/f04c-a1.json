@@ -1,0 +1,22 @@
+{
+  "task": "f04c",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "bd8c583",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "base": "2278741 (f03d's head); fast-forward push, no rebase or force-push",
+  "gate": "pass: node_modules/.bin/vp run ready (vp v1.8.0) at bd8c583's tree, 6/6 tasks successful, 13 test files / 123 tests passed, vp check 0 warnings/errors; baseline at 2278741 also passed. Author/committer Dunqing/Dunqing checked before push.",
+  "summary": [
+    "rf04b MUST-FIX 1: fixed (bd8c583). apps/factory/src/changes.ts: new pure choosePullRequest(open, botLogin) -> theirs | ours | none; any open PR from the head whose user.login is not the App (null user included) is 'theirs', even beside the App's own. openOrUpdatePullRequest now takes botLogin and moveHead (the branch move as a callback), lists open PRs and returns {status: 'human-pr', url} for 'theirs' BEFORE calling moveHead; after the move it lists again and returns human-pr rather than retitle if one appeared meanwhile; otherwise it updates the App's PR by number (never open[0]) or creates one. Returns {status: 'opened'|'updated', number, node_id, html_url} | {status: 'human-pr', url}. Residual: REST has no CAS across list and ref move, so a PR opened in that window can see the move, never a retitle; documented in the doc comment.",
+    "bump-deps (apps/factory/src/bump-deps/workflow.ts): forceBranch now runs as moveHead inside openOrUpdatePullRequest; new BumpResult {status: 'human-pr', url}, logged as run-end human-pr; close-stale-pr now closes only the App's own PRs (it previously closed a person's PR from factory/bump-deps too).",
+    "Unit tests in changes.test.ts for choosePullRequest: own PR, none, someone else's, someone else's beside the App's in both orders, deleted account, login prefix/case mismatch.",
+    "AGENTS.md (bump-deps rules) and README.md (bump-deps steps 4-5) updated for the new behavior.",
+    "rf04b NIT 2 (triage/report.ts human-pr wording), NIT 3 (triage close-stale-pr race) and NIT 4 (withoutMerged partial mode): not in this task's brief, which is the user-approved must-fix only; their code (triage/workflow.ts, triage/report.ts, withoutMerged) lives on t04's branch, which this task may not touch. Left for the user/report session. 'Noting only' item skipped."
+  ],
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's pnpm 12.25.1 fix worked, lockfile unchanged.",
+    "RESTACK must reconcile t04's apps/factory/src/triage/workflow.ts pull-request step (~lines 368-425 at t04's head): (1) openOrUpdatePullRequest's signature changed: it now requires botLogin and moveHead, and returns a union. Pass moveHead: () => moveBranch(github, {repositoryId: repository.node_id, branch, from: tip, to: commit.sha}) instead of calling moveBranch before it, and map {status: 'human-pr', url} to triage's human-pr outcome; on 'opened'/'updated' use number/html_url as before. (2) t04's own pre-check (open.find(pull => pull.user?.login !== botLogin) before branchState) can stay as an early exit, but the authoritative check is now inside openOrUpdatePullRequest. (3) t04's close-stale-pr already filters to App PRs, matching bump-deps now. (4) changes.ts itself: t04 edited changes.ts (branchState, moveBranch, withoutMerged, etc.); expect a conflict around openOrUpdatePullRequest's doc comment and body — keep this version of openOrUpdatePullRequest plus choosePullRequest/PullRequestOutcome, and t04's other additions. changes.test.ts likewise: keep both test blocks and both import lists. (5) AGENTS.md/README.md: keep both sides; t04 adds triage wording about a person's PR.",
+    "The pre-commit hook (vp check --fix) made no changes."
+  ],
+  "wip_branch": "wip/factory-foundation-f04c (bd8c583, same as the landed head; delete after the run)"
+}
