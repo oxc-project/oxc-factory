@@ -524,8 +524,9 @@ export abstract class SandboxAgent extends Think<Env> {
   async resetWorkspace(sha: string): Promise<void> {
     if (!FULL_SHA.test(sha)) throw new Error(`Invalid commit ${sha}`);
     this.#assertOk("git reset", await this.#exec(["git", "reset", "--hard", "--quiet"]));
-    // Ends a bisect the agent left running; fails harmlessly when there is none.
-    await this.#exec(["git", "bisect", "reset", "--quiet"]);
+    // Ends a bisect the agent left running (a no-op when there is none). `HEAD` keeps it from
+    // checking out the commit the bisect started from; the checkout below moves HEAD anyway.
+    this.#assertOk("git bisect reset", await this.#exec(["git", "bisect", "reset", "HEAD"]));
     this.#assertOk(
       "git checkout",
       await this.#exec(["git", "checkout", "--quiet", "--force", "--detach", sha]),
