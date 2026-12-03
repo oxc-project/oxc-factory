@@ -568,8 +568,8 @@ export abstract class SandboxAgent extends Think<Env> {
     const files: FileChange[] = [];
     for (const entry of await this.changedPaths(base)) {
       const mode = fileMode(entry);
-      if (mode === null || entry.blob === null) {
-        files.push({ path: entry.path, contentBase64: null, mode: null });
+      if (entry.newMode === null || entry.blob === null) {
+        files.push({ path: entry.path, contentBase64: null, mode });
         continue;
       }
       const content = await this.#exec(

@@ -107,8 +107,8 @@ export interface FileChange {
   path: string;
   /** Base64 file content (a symbolic link's target), or null when the file was deleted. */
   contentBase64: string | null;
-  /** The file's Git mode, or null when the file was deleted. */
-  mode: FileMode | null;
+  /** The file's Git mode; for a deleted file, the mode it had. */
+  mode: FileMode;
 }
 
 /** Decodes base64, as the sandbox and the contents API send files, to UTF-8 text. */

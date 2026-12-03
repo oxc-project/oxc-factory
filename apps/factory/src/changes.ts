@@ -18,15 +18,33 @@ import type { FileMode, RawDiffEntry } from "./tools.ts";
 
 const FILE_MODES: ReadonlySet<string> = new Set(["100644", "100755", "120000"]);
 
-/** The mode of a changed path, or an error for what the factory does not commit (submodules). */
-export function fileMode(entry: RawDiffEntry): FileMode | null {
-  if (entry.newMode === null) return null;
-  if (!FILE_MODES.has(entry.newMode)) {
-    throw new Error(
-      `${entry.path} has mode ${entry.newMode}; the factory commits only files and symbolic links.`,
-    );
+/**
+ * Starts the error for a path the factory does not commit. Errors cross RPC from the sandbox's
+ * Durable Object as plain `Error`s, so a Workflow tells this one from a transient failure by
+ * its message (`isUnsupportedModeError`) and fails without retrying.
+ */
+const UNSUPPORTED_MODE = "Unsupported change:";
+
+/**
+ * The mode of a changed path: its new mode, or for a deleted path the mode it had. Throws for
+ * what the factory does not commit: submodules (gitlinks), added, changed or deleted.
+ */
+export function fileMode(entry: RawDiffEntry): FileMode {
+  for (const mode of [entry.oldMode, entry.newMode]) {
+    if (mode !== null && !FILE_MODES.has(mode)) {
+      throw new Error(
+        `${UNSUPPORTED_MODE} ${entry.path} has mode ${mode}; the factory commits only files and symbolic links.`,
+      );
+    }
   }
-  return entry.newMode as FileMode;
+  const mode = entry.newMode ?? entry.oldMode;
+  if (mode === null) throw new Error(`${UNSUPPORTED_MODE} ${entry.path} has no mode.`);
+  return mode as FileMode;
+}
+
+/** Whether `error` is `fileMode`'s refusal, which no retry changes. */
+export function isUnsupportedModeError(error: unknown): boolean {
+  return error instanceof Error && error.message.includes(UNSUPPORTED_MODE);
 }
 
 /** The paths in `files` that `forbidden` rejects, with `D ` before deleted ones. */
@@ -62,10 +80,10 @@ export function treeEntries(
 ): TreeEntry[] {
   return files.map((file) => {
     if (file.contentBase64 === null) {
-      return { path: file.path, mode: "100644", type: "blob", sha: null };
+      return { path: file.path, mode: file.mode, type: "blob", sha: null };
     }
     const sha = blobs.get(file.path);
-    if (!sha || !file.mode) throw new Error(`No blob for ${file.path}`);
+    if (!sha) throw new Error(`No blob for ${file.path}`);
     return { path: file.path, mode: file.mode, type: "blob", sha };
   });
 }
@@ -146,15 +164,21 @@ export async function forceBranch(
   sha: string,
 ): Promise<void> {
   try {
-    await github.rest.git.updateRef({ ...ref, ref: `heads/${branch}`, sha, force: true });
+    await github.rest.git.getRef({ ...ref, ref: `heads/${branch}` });
   } catch (error) {
-    // 422: no such branch yet.
-    if (httpStatus(error) !== 422 && httpStatus(error) !== 404) throw error;
+    if (httpStatus(error) !== 404) throw error;
     await github.rest.git.createRef({ ...ref, ref: `refs/heads/${branch}`, sha });
+    return;
   }
+  // Any error here is real (a protected branch, say), not a missing branch.
+  await github.rest.git.updateRef({ ...ref, ref: `heads/${branch}`, sha, force: true });
 }
 
-/** Opens a pull request from `head` into `base`, or updates the title and body of the open one. */
+/**
+ * Opens a pull request from `head` into `base`, or updates the open one from `head`: its title,
+ * its body, and its base, in case someone retargeted it. Looking it up by `base` would miss a
+ * retargeted one, and creating a second pull request from the same head fails.
+ */
 export async function openOrUpdatePullRequest(
   github: Octokit,
   ref: RepoRef,
@@ -164,7 +188,6 @@ export async function openOrUpdatePullRequest(
     ...ref,
     state: "open",
     head: `${ref.owner}:${options.head}`,
-    base: options.base,
   });
   const existing = open[0];
   const { data } = existing
@@ -173,6 +196,7 @@ export async function openOrUpdatePullRequest(
         pull_number: existing.number,
         title: options.title,
         body: options.body,
+        base: options.base,
       })
     : await github.rest.pulls.create({ ...ref, ...options });
   return { number: data.number, node_id: data.node_id, html_url: data.html_url };
