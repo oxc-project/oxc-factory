@@ -8,6 +8,11 @@ import { SandboxAgent } from "./sandbox-agent.ts";
 const PENDING_KEY = "pendingTrigger";
 /** How many times starting the pending trigger has failed. */
 const FAILURES_KEY = "pendingStartFailures";
+/**
+ * How many times the pending trigger has waited on a run whose status could not be read.
+ * Counted apart from `FAILURES_KEY`, because no start was tried.
+ */
+const STATUS_RETRIES_KEY = "pendingStatusRetries";
 /** The arrival order of the pending trigger, kept only when it is trusted. */
 const PENDING_ORDER_KEY = "pendingOrder";
 /** The last arrival order handed out; see `QueueState.pendingNewer`. */
@@ -22,6 +27,12 @@ const ACTIVE = new Set<string>(ACTIVE_STATUSES);
 
 /** `dropped`: the trigger was not queued, because it may not take or displace the pending slot. */
 export type Disposition = "started" | "queued" | "duplicate" | "dropped";
+
+/**
+ * The trigger's run already exists, but its status could not be read: it may be running, or it
+ * may have finished. It is kept in view (`UNTRACKED_KEY`) so nothing starts beside it.
+ */
+class RunStateUnknown extends Error {}
 
 /**
  * A sandbox agent whose runs queue: one active and at most one pending, so runs never overlap
@@ -58,7 +69,17 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     if (first.disposition) return { disposition: first.disposition, id };
     // A command would take or displace the pending slot. The check calls GitHub, so it runs
     // outside blockConcurrencyWhile, and the queue is read again after it.
-    const canPush = authority.kind === "writer" && (await this.#canPush(authority.login, id));
+    let canPush = false;
+    if (authority.kind === "writer") {
+      try {
+        canPush = await this.#canPush(authority.login, id);
+      } catch (error) {
+        // A pending run stuck after a failed start would have started before this command's
+        // check; it still starts while GitHub's permission API fails.
+        await this.#startPending();
+        throw error;
+      }
+    }
     const second = await this.ctx.blockConcurrencyWhile(() =>
       this.#enqueue(trigger, id, authority.kind, first.order, canPush),
     );
@@ -73,14 +94,18 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     order: number,
     canPush?: boolean,
   ): Promise<Disposition | null> {
-    const active = (await this.#activeRun())?.id ?? null;
+    const activeRun = await this.#activeRun();
+    const active = activeRun?.id ?? null;
     const pending = await this.ctx.storage.get<T>(PENDING_KEY);
     const pendingId = pending ? this.runId(pending) : null;
     const pendingOrder = await this.ctx.storage.get<number>(PENDING_ORDER_KEY);
     const pendingNewer = pendingOrder !== undefined && pendingOrder > order;
     const decision = decide({ active, pending: pendingId, pendingNewer }, id, authority, canPush);
-    // Its arrival order, kept with it while it is pending, if it is trusted.
-    const rank = authority === "event" || canPush === true ? order : undefined;
+    // Its arrival order, kept with it while it is pending, unless it is known to be untrusted.
+    // A command that starts on an idle queue was never checked, so it keeps its order too: an
+    // older command whose check ends later must not replace it.
+    const rank =
+      authority === "event" || (authority === "writer" && canPush !== false) ? order : undefined;
     switch (decision.action) {
       case "duplicate":
         return "duplicate";
@@ -93,13 +118,29 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
           queued: id,
           replaced: decision.replaces ?? undefined,
         });
+        // A confirmed run starts the pending one when it reports. This one's status could not be
+        // read, so it may have ended without reporting: look again later.
+        if (activeRun && !activeRun.confirmed) await this.#retryStatusLater(activeRun.id);
         return "queued";
       case "keep-pending":
         log(`${this.agentName}-dropped`, { runId: active, dropped: id, pending: pendingId });
         return "dropped";
       case "start": {
-        const disposition = await this.#startOrKeep(trigger, rank);
-        if (!decision.dropPending || !pending || disposition === "queued") return disposition;
+        if (!decision.dropPending || !pending) return this.#startOrKeep(trigger, rank);
+        let disposition: Disposition;
+        try {
+          disposition = await this.#start(trigger);
+        } catch (error) {
+          if (!(error instanceof RunStateUnknown)) {
+            await this.#setPending(trigger, rank);
+            await this.#startFailed(id, error);
+            return "queued";
+          }
+          // This trigger's run exists and may have finished (a redelivery), so it must not
+          // replace the pending trigger. That one starts once the run is seen to have ended.
+          await this.#retryStatusLater(id);
+          return "duplicate";
+        }
         if (disposition === "started") {
           await this.#clearPending();
           log(`${this.agentName}-pending-replaced`, { runId: id, replaced: pendingId });
@@ -111,7 +152,7 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
       }
       case "start-pending": {
         const started = pending ? await this.#startPendingNow(pending) : "duplicate";
-        if (started === false) {
+        if (started === false || !decision.queueAfter) {
           log(`${this.agentName}-dropped`, { dropped: id, pending: pendingId });
           return "dropped";
         }
@@ -141,10 +182,13 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   }
 
   /**
-   * Scheduled after a pending trigger fails to start; tries again if nothing is running. The
-   * payload only makes each try's timer distinct (see `#startFailed`).
+   * Scheduled after a pending trigger fails to start, or while it waits on a run whose status
+   * could not be read; tries again if nothing is running. The payload only makes each try's
+   * timer distinct (see `#scheduleRetry`).
    */
-  async retryPendingStart(_attempt?: { failures: number }): Promise<void> {
+  async retryPendingStart(
+    _attempt?: { failures: number } | { statusRetries: number },
+  ): Promise<void> {
     await this.#startPending();
   }
 
@@ -164,11 +208,8 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
           await this.#startPendingNow(pending);
         } else if (!active.confirmed) {
           // A confirmed run starts the pending one when it reports. This one's status could not
-          // be read, so it may have ended without reporting: try again later.
-          await this.#startFailed(
-            this.runId(pending),
-            new Error(`The status of run ${active.id} could not be read`),
-          );
+          // be read, so it may have ended without reporting: look again later.
+          await this.#retryStatusLater(active.id);
         }
       } catch (error) {
         log(
@@ -194,7 +235,8 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
       return await this.#start(trigger);
     } catch (error) {
       await this.#setPending(trigger, rank);
-      await this.#startFailed(this.runId(trigger), error);
+      if (error instanceof RunStateUnknown) await this.#retryStatusLater(this.runId(trigger));
+      else await this.#startFailed(this.runId(trigger), error);
       return "queued";
     }
   }
@@ -208,7 +250,8 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     try {
       disposition = await this.#start(pending);
     } catch (error) {
-      await this.#startFailed(this.runId(pending), error);
+      if (error instanceof RunStateUnknown) await this.#retryStatusLater(this.runId(pending));
+      else await this.#startFailed(this.runId(pending), error);
       return false;
     }
     await this.#clearPending();
@@ -222,10 +265,16 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     } catch (error) {
       if (!(error instanceof Error && /already exists/i.test(error.message))) throw error;
       // A redelivered webhook, or a run that already finished: GitHub ids are per delivery.
-      if ((await this.#runState(id)) === "finished") return "duplicate";
-      // An earlier try created it but lost the response, so the SDK does not track it. It is
-      // running: keep it in view so nothing starts beside it.
+      const state = await this.#runState(id);
+      if (state === "finished") return "duplicate";
+      // Either an earlier try created it but lost the response, so the SDK does not track it,
+      // or its status could not be read. Keep it in view so nothing starts beside it.
       await this.ctx.storage.put(UNTRACKED_KEY, id);
+      if (state === "unknown") {
+        // It may have finished: it is not adopted as started, so the caller keeps the pending
+        // trigger, which starts once the run is seen to have ended.
+        throw new RunStateUnknown(`Run ${id} exists, but its status could not be read`);
+      }
       log(`${this.agentName}-adopted`, { runId: id, ...this.describeTrigger(trigger) }, "warn");
       return "started";
     }
@@ -236,15 +285,21 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   /** `rank`: its arrival order if it is trusted, so an older trusted trigger can't replace it. */
   async #setPending(trigger: T, rank: number | undefined): Promise<void> {
     await this.ctx.storage.put(PENDING_KEY, trigger);
-    if (rank === undefined) await this.ctx.storage.delete([FAILURES_KEY, PENDING_ORDER_KEY]);
-    else {
+    if (rank === undefined) {
+      await this.ctx.storage.delete([FAILURES_KEY, STATUS_RETRIES_KEY, PENDING_ORDER_KEY]);
+    } else {
       await this.ctx.storage.put(PENDING_ORDER_KEY, rank);
-      await this.ctx.storage.delete(FAILURES_KEY);
+      await this.ctx.storage.delete([FAILURES_KEY, STATUS_RETRIES_KEY]);
     }
   }
 
   async #clearPending(): Promise<void> {
-    await this.ctx.storage.delete([PENDING_KEY, FAILURES_KEY, PENDING_ORDER_KEY]);
+    await this.ctx.storage.delete([
+      PENDING_KEY,
+      FAILURES_KEY,
+      STATUS_RETRIES_KEY,
+      PENDING_ORDER_KEY,
+    ]);
   }
 
   /** Counts a failed start of the pending trigger `id`, and schedules the next try. */
@@ -252,17 +307,47 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     const failures = ((await this.ctx.storage.get<number>(FAILURES_KEY)) ?? 0) + 1;
     await this.ctx.storage.put(FAILURES_KEY, failures);
     const delay = retryDelay(failures);
-    // Deduplicated per try, so one try never sets two timers. The payload must differ per try:
-    // a retry that fails again schedules the next one from inside its own job, which an
-    // identical payload would dedupe onto and then delete when the job ends.
-    if (delay !== null) {
-      await this.schedule(delay, "retryPendingStart", { failures }, { idempotent: true });
-    }
     log(
       `${this.agentName}-start-failed`,
       { queued: id, failures, retryIn: delay ?? undefined, ...describeError(error) },
       "error",
     );
+    await this.#scheduleRetry(delay, { failures });
+  }
+
+  /**
+   * Schedules another look at the pending trigger, which waits on run `id` whose status could
+   * not be read. No start was tried, so it does not count as a failed start.
+   */
+  async #retryStatusLater(id: string): Promise<void> {
+    const statusRetries = ((await this.ctx.storage.get<number>(STATUS_RETRIES_KEY)) ?? 0) + 1;
+    await this.ctx.storage.put(STATUS_RETRIES_KEY, statusRetries);
+    const delay = retryDelay(statusRetries);
+    log(
+      `${this.agentName}-status-unknown`,
+      { runId: id, statusRetries, retryIn: delay ?? undefined },
+      "warn",
+    );
+    await this.#scheduleRetry(delay, { statusRetries });
+  }
+
+  /**
+   * Schedules `retryPendingStart` in `delay` seconds, unless `delay` is null. Never throws: a
+   * failed schedule is logged, and the next completion or trigger tries again. Deduplicated per
+   * try, so one try never sets two timers. The payload must differ per try: a retry that fails
+   * again schedules the next one from inside its own job, which an identical payload would
+   * dedupe onto and then delete when the job ends.
+   */
+  async #scheduleRetry(
+    delay: number | null,
+    attempt: { failures: number } | { statusRetries: number },
+  ): Promise<void> {
+    if (delay === null) return;
+    try {
+      await this.schedule(delay, "retryPendingStart", attempt, { idempotent: true });
+    } catch (error) {
+      log(`${this.agentName}-schedule-failed`, { ...attempt, ...describeError(error) }, "error");
+    }
   }
 
   /**
@@ -301,7 +386,8 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
    * The running run, if any, other than `except`; `confirmed` is false when its status could
    * not be read and it is only assumed to run. The Agents SDK marks a run done when it
    * reports; terminated runs never report, so each candidate is checked with the Workflows API
-   * too. A run the SDK lost track of (`UNTRACKED_KEY`) is a candidate as well.
+   * too. A run the SDK lost track of (`UNTRACKED_KEY`) is a candidate as well. A confirmed run
+   * is preferred to one whose status could not be read.
    */
   async #activeRun(except?: string): Promise<{ id: string; confirmed: boolean } | null> {
     const { workflows } = this.getWorkflows({
@@ -313,13 +399,15 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     const untracked = await this.ctx.storage.get<string>(UNTRACKED_KEY);
     if (untracked === except) await this.ctx.storage.delete(UNTRACKED_KEY);
     else if (untracked && !ids.includes(untracked)) ids.push(untracked);
+    let unconfirmed: string | null = null;
     for (const id of ids) {
       if (id === except) continue;
       const state = await this.#runState(id);
-      if (state !== "finished") return { id, confirmed: state === "active" };
-      if (id === untracked) await this.ctx.storage.delete(UNTRACKED_KEY);
+      if (state === "active") return { id, confirmed: true };
+      if (state === "unknown") unconfirmed ??= id;
+      else if (id === untracked) await this.ctx.storage.delete(UNTRACKED_KEY);
     }
-    return null;
+    return unconfirmed === null ? null : { id: unconfirmed, confirmed: false };
   }
 
   /** `unknown` when the status could not be read and the run might be live. */

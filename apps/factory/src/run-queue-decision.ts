@@ -36,8 +36,11 @@ export type QueueDecision =
   | { action: "check" }
   /** Start the trigger; once it has started, drop the pending one if `dropPending`. */
   | { action: "start"; dropPending: boolean }
-  /** Start the pending trigger, whose start failed before, then queue this one in its place. */
-  | { action: "start-pending" }
+  /**
+   * Start the pending trigger, whose start failed before. Then, if `queueAfter`, queue this one
+   * in its place (or start it, if the pending run already existed); otherwise drop it.
+   */
+  | { action: "start-pending"; queueAfter: boolean }
   /** Queue the trigger behind the active run, replacing the pending one if there is one. */
   | { action: "queue"; replaces: string | null }
   /** Drop the trigger: it may not take the pending slot, or displace the trigger in it. */
@@ -56,7 +59,9 @@ export type QueueDecision =
  *
  * With nothing active or pending, any trigger starts: its run checks it, and it holds no slot
  * another trigger needs. A pending trigger with nothing active is one whose start failed; it
- * starts before any untrusted trigger does.
+ * starts before any untrusted trigger does. Once it has started, only an `unverified` trigger
+ * takes the slot it left: a command whose author cannot push is dropped as above, and an older
+ * trusted trigger would only rerun what the newer pending one already covers.
  *
  * @param canPush The live check's answer for a `writer` trigger, once `check` asked for it.
  */
@@ -80,7 +85,9 @@ export function decide(
   if (state.active) {
     return displaces ? { action: "queue", replaces: state.pending } : { action: "keep-pending" };
   }
-  return displaces ? { action: "start", dropPending: true } : { action: "start-pending" };
+  return displaces
+    ? { action: "start", dropPending: true }
+    : { action: "start-pending", queueAfter: authority === "unverified" };
 }
 
 /** Seconds until the next try at starting a pending run whose start failed `failures` times. */
