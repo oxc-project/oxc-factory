@@ -1,0 +1,93 @@
+{
+ "task": "restack",
+ "attempt": 1,
+ "status": "blocked",
+ "blocked_on": "The user's approval, in this session (session_018ogydavqfPFZt4Ldd9XHFr's restack worker), of the exact force-push plan below.",
+ "base": {
+  "main": "a9013cdd9ffa (unchanged since the run started), so t01 (390b104) and t02 (79cc9b0) need no rebase and are not pushed."
+ },
+ "force_push_plan": [
+  "git push --force-with-lease=factory-foundation/t03-change-pipeline:f03a908c4a6995f6ba644ea8a874a952e4b7dd68 origin e21a3a506ee0d123dbc3d7b92cbb04c063f5f08b:refs/heads/factory-foundation/t03-change-pipeline",
+  "git push --force-with-lease=factory-foundation/t04-triage-pipeline:0586d6cf56ae02e7aea0368a0f0c43d4a2fde104 origin 7b35ce7e07361ba88eb8862b42a31894a8aab45b:refs/heads/factory-foundation/t04-triage-pipeline",
+  "git push --force-with-lease=factory-foundation/t06-run-base:540fba4330d470e2231a1c302f7c31ad8f542930 origin 95fc06498e94e0cc0d37144d97c246625638b456:refs/heads/factory-foundation/t06-run-base",
+  "git push --force-with-lease=factory-foundation/t09-repo-environments:2a2326b7375ec7720406d4fdd8abc02e5958c78a origin ecd55a5b409f337ae550472bbe4903dda0c15272:refs/heads/factory-foundation/t09-repo-environments",
+  "git push --force-with-lease=factory-foundation/t10-exclusive-prepare:22dfe0baf2e8cd3188e0f19d37f6bbb21269de95 origin 5a42b7be478b13d2cd56734e3931d0154003ccc6:refs/heads/factory-foundation/t10-exclusive-prepare",
+  "git push --force-with-lease=factory-foundation/t05-safe-text:2ef2ef7b460250c3d29d566b63a30b9403b72ce6 origin b92bcdcfb3c045561c35e0245c0b1a39331ce0d1:refs/heads/factory-foundation/t05-safe-text",
+  "git push --force-with-lease=factory-foundation/t11-unstable-gate:0f71587a98f68046509e1c8a8435a47e76b32522 origin c1d426b4ce24f0941e051f1d2b8636b66e4e2baa:refs/heads/factory-foundation/t11-unstable-gate",
+  "git push --force-with-lease=factory-foundation/t12-closing-keywords:32fb4aefea3b628402a95254b716851c9a21ccbc origin a4610de71c67eb75fc61efbd3c3cb8ce3ce87a41:refs/heads/factory-foundation/t12-closing-keywords"
+ ],
+ "new_heads": {
+  "t03-change-pipeline": "e21a3a506ee0d123dbc3d7b92cbb04c063f5f08b",
+  "t04-triage-pipeline": "7b35ce7e07361ba88eb8862b42a31894a8aab45b",
+  "t06-run-base": "95fc06498e94e0cc0d37144d97c246625638b456",
+  "t09-repo-environments": "ecd55a5b409f337ae550472bbe4903dda0c15272",
+  "t10-exclusive-prepare": "5a42b7be478b13d2cd56734e3931d0154003ccc6",
+  "t05-safe-text": "b92bcdcfb3c045561c35e0245c0b1a39331ce0d1",
+  "t11-unstable-gate": "c1d426b4ce24f0941e051f1d2b8636b66e4e2baa",
+  "t12-closing-keywords": "a4610de71c67eb75fc61efbd3c3cb8ce3ce87a41"
+ },
+ "wip_branches": [
+  "wip/factory-foundation-restack-t03",
+  "wip/factory-foundation-restack-t04",
+  "wip/factory-foundation-restack-t06",
+  "wip/factory-foundation-restack-t09",
+  "wip/factory-foundation-restack-t10",
+  "wip/factory-foundation-restack-t05",
+  "wip/factory-foundation-restack-t11",
+  "wip/factory-foundation-restack-t12"
+ ],
+ "gate": {
+  "command": "node_modules/.bin/vp run ready (Vite+ 1.8.0), pnpm 12.25.1",
+  "t01 390b104": "pass",
+  "t02 79cc9b0": "pass",
+  "t03 e21a3a5": "pass",
+  "t04 7b35ce7": "pass (152 tests)",
+  "t06 95fc064": "pass (165 tests)",
+  "t09 ecd55a5": "pass (182 tests)",
+  "t10 5a42b7b": "pass (191 tests)",
+  "t05 b92bcdc": "pass",
+  "t11 c1d426b": "pass",
+  "t12 a4610de": "pass (129 tests)",
+  "warnings": "Stack A from t04 up: one lint warning, the unused `merged` in changes.test.ts:156 (no-unused-vars). It is on t04's original head 0586d6c too, so not from the restack."
+ },
+ "identity": "All 62 commits on origin/main..t10 and origin/main..t12: author and committer Dunqing <dengqing0821@gmail.com>.",
+ "range_diff": {
+  "t03": "9/9 '=' onto t01 390b104: clean, no conflicts.",
+  "t04": "10 commits onto t03 e21a3a5: 3 '=', 7 '!' (conflict resolutions below), plus 1 new commit 7b35ce7.",
+  "t06": "3 commits onto t04 7b35ce7: 1 '=', 2 '!' (AGENTS.md code-map lines and context).",
+  "t09": "4 commits onto t06 95fc064: all '!' (t01's fixes merged into t09's new prepare() flow; see conflicts).",
+  "t10": "3 commits onto t09 ecd55a5: all '!' (attempt threading ported onto t09's fixed flow; see conflicts).",
+  "t05": "4 commits onto t02 79cc9b0: 2 '=', 2 '!' (context only: report.ts now also imports retargetedReason from t02's merge.ts). No conflicts.",
+  "t11": "5 commits onto t05 b92bcdc: all '!' (t02 moved the merge helpers from review/pr.ts to review/merge.ts; t11's changes ported there).",
+  "t12": "8 commits onto t11 c1d426b: 4 '=', 4 '!' (markdown.ts onto t05's neutralize(); unused import dropped)."
+ },
+ "conflicts_resolved": [
+  "t04 package.json/pnpm-workspace.yaml/pnpm-lock.yaml: kept t03's yaml dependency and t04's removal of octokit-plugin-create-pull-request; lockfile taken from t03 and regenerated with pnpm install (the same 26 lines t04 removed).",
+  "t04 changes.ts: kept t03's HeadMove/NO_REF/refUpdate/moveBranch/branchTip/forceBranch({repositoryId,branch,sha})/restore*/choosePullRequest/openOrUpdatePullRequest whole; added t04's ListedCommit/isAppCommit/foreignCommits/BranchState/branchState/unmergedSince/withoutMerged; dropped t04's own forceBranch(github, ref, branch, sha), moveBranch and NO_REF copies (f04e). changes.test.ts: both import lists and both test blocks.",
+  "t04 triage/workflow.ts: readChanges(this.agent, headSha) (t03's NonRetryable wrapper with t04's base).",
+  "t04 new commit 7b35ce7 'Open triage fix PRs through the shared branch move and restore' (f04c/f04d/f04e): triage's pull-request step now calls t03's openOrUpdatePullRequest with botLogin, moveHead (moveBranch CAS from branchState's tip to commit.sha, no write when already there) and restoreHead (restoreBranch, logged as branch-restore); human-pr maps to triage's human-pr and logs fix-branch-has-other-pr with restore. t04's own pre-check for a person's open PR stays as an early exit. AGENTS.md's triage rule and the restore-log sentence updated.",
+  "t06 AGENTS.md: kept t03's steps.ts line (readChanges) and t06's run-queue lines.",
+  "t09 snapshots.ts doc: t09's two snapshot kinds plus t01's 'before anything else ran in it'. steps.ts: both import sets, both readChanges and readEnvironment/blobShas. AGENTS.md: t06's run-queue-decision wording plus t09's snapshots/environment lines.",
+  "t09 sandbox-agent.ts: took t09's #startSandbox(source, kind)/#startTools/prepare structure and carried t01's fixes into it: the bounded monitor() wait after destroy (DESTROY_WAIT_MS), previousRunId in sandbox-discarded (now a #previousRunId field set in prepare(), since t09 starts sandboxes from several helpers), and the tools snapshot's deleteIf moved after the image bootstrap succeeds, with t01's comment. Later t09 commits: bootstrapTimeout() kept next to the moved deleteIf.",
+  "t10 sandbox-agent.ts (bd9ace0): ported t10's attempt threading onto t09's fixed flow: #startTools(phases, attempt, deadline?), #bootstrap(attempt, timeoutSeconds), #saveSnapshot(name, fields, attempt, timeoutMs), #buildEnvironment(..., {attempt, deadline}), #cleanGitDir(attempt), attempt on every TOKEN_GIT clone/fetch and the setup; #exec builds env (withoutRepoEnv kept) before its generation checks; failure paths assertCurrent then #destroy(attempt) instead of destroySandbox(), keeping t09's recordFailure/#setSandboxEnv({}) logging; prepare() claims the generation first, then sets #previousRunId. Also added: #setSandboxEnv(env, attempt) asserts the generation, so a stale attempt cannot overwrite a newer attempt's stored env (a hazard that exists only once t09's fixes and t10 combine).",
+  "t10 271facb/5a42b7b: the previous sandbox's destroy goes through #destroyContainer under withTimeout(DESTROY_TIMEOUT_MS), followed by t01's bounded monitor() wait for `running` to clear; Deadline/BuildTimedOut kept, local withTimeout dropped for tools.ts's. PREPARE_STEP is 50 minutes, ENVIRONMENT_BUILD_MS stays 8 minutes. The only raw container.destroy() left is inside #destroyContainer; every #destroy call passes an attempt.",
+  "t11 (all 5 commits): t02 moved stopReason/mergeReadiness/waitedReason etc. from review/pr.ts to review/merge.ts and changed stopReason (retarget, MergeStop) and MergeState (baseRef). Each t11 commit's pure helpers (Readiness, WaitedCheck, NO_CHECKS_GRACE_*, CheckResult, CheckGate, checkRunResult, commitStatusResults, hasRequiredChecks, needsCheckGate, mergeReadiness, checksReadiness, UNREADABLE_CHECKS_REASON, waitedReason) went to merge.ts verbatim; the GitHub reads (loadCheckGate, latestStatuses, isRateLimited) stay in pr.ts. Checked every line of t11's final tail landed. workflow.ts: t02's stopReason(…, pr)/end(stop.status, stop.reason) plus t11's loadCheckGate gate; imports split between merge.ts and pr.ts. merge.test.ts (t02's rename of pr.test.ts) imports isRateLimited from pr.ts. README step 5 and AGENTS.md code map keep both t02's retarget wording and t11's checks wording.",
+  "t11 test expectations (eac7d77, b1f524e): t05 made inlineCode() use a longer fence when the text holds a backtick, so a check named \"lint`\\n@x\" now renders as ``lint` @x``; t11's two expectations of `lint @x` were updated to t05's output.",
+  "t12 markdown.ts (5025dcf, f44dedd, 81cf206): t12's header, CLOSING_KEYWORD, SAFE_DESCRIPTION, CONVENTIONAL_FIX, neutralizeTitle/neutralizeAfterKeyword and neutralize()'s keyword callback, inside t05's single-expression neutralize() wrapped in defuseComments(), with t05's paragraph on defusing code. No codeRanges/neutralizeProse resurrected; the final file equals a fresh port of t12's 32fb4ae. markdown.test.ts: both import lists.",
+  "t12 triage/report.ts (f44dedd, 81cf206): dropped the `neutralize` import, unused once t05 removed report.ts's direct neutralize() calls (lint warning otherwise)."
+ ],
+ "notes_for_t07": [
+  "rf01 #3: SandboxAgent.readSkill(path, at?) still has its `at` parameter and t01's corrected doc; review reads the skill via readSkillAt()/fileAt(). Nothing on either side was dropped.",
+  "t04's new commit 7b35ce7 is new code (not in any reviewed layer) and is the main thing t07 should review in Stack A, with bd9ace0's #setSandboxEnv generation check.",
+  "Intermediate commits in Stack B and t06-t10 were rebased with the pre-commit hook off; each layer's tip passes vp check (format, lint, types). Intermediate t04 commits may not type-check on their own (the triage call sites are adapted in 7b35ce7)."
+ ],
+ "gotchas": [
+  "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile fixed it.",
+  "validate-stack.py needs the root parent as a local branch: create one (rs/main at origin/main) rather than passing origin/main.",
+  "t11's rebase is a file split, not a text conflict: git's rename detection carried the test changes into merge.test.ts, but pr.ts hunks had to be moved by hand per commit.",
+  "updateRefs-based branch moves remain untested against the live GitHub API (GraphQL is blocked here), now on triage's path too."
+ ],
+ "sha": "5a42b7be478b13d2cd56734e3931d0154003ccc6 (A top), a4610de71c67eb75fc61efbd3c3cb8ce3ce87a41 (B top)",
+ "branch": "wip/factory-foundation-restack-<id>",
+ "summary": "Rebased Stack A (t03,t04,t06,t09,t10) and Stack B (t05,t11,t12) onto their fixed parents; t01/t02 unchanged (main did not move). Every layer passes vp run ready; all commits Dunqing/Dunqing. Pushed to wip/factory-foundation-restack-<id>; waiting for the user to approve the 8 force-pushes in this session."
+}
