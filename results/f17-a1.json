@@ -1,0 +1,29 @@
+{
+  "task": "f17",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "85829f9049f8a90f806b5257ee67520907e0beac",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "base": "0237ae3 (fast-forward: 4 commits, all Dunqing/Dunqing, %an/%cn checked before push; no rebase, no force-push)",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (Vite+ 1.8.0, pnpm 12.25.1, pnpm install --frozen-lockfile)",
+    "result": "pass at 85829f9: 17 test files, 223 tests (baseline 0237ae3: 217), build 6/6; 1 known lint warning, unused 'merged' in apps/factory/src/changes.test.ts (t04, pre-existing)"
+  },
+  "summary": {
+    "1": "fixed 20b3d00: isRegistryChange compares the package each side installs: the alias target, or else the entry's own package (an override selector's last package, version stripped). So dropping or retargeting an alias is refused, and a new entry may only install its own name. The message is now 'which installs a different package than before'. Tests in manifests.test.ts.",
+    "2": "fixed 20b3d00: checkLockfileChange also parses every YAML document of the lockfile (pnpm 12 writes two). For each importer entry that was added or changed, the package resolved from `version` (`name@1.2.3(...)`, or the key for a plain version) must equal the package its specifier names: the npm: alias target, the alias target of the lockfile `catalogs` entry for catalog:, an override that aliases the name, or else the key. That package must also be the one the entry named before, or the key for a new entry. Refused (fail closed): a lockfile that does not parse, a missing catalog entry, and a version it cannot read. Checked against the repo's real pnpm-lock.yaml: unchanged and an aliased vite version bump pass, and `evil@` on the vite importer is refused. Not tested whether pnpm's frozen install would itself accept such a lockfile; the check no longer relies on that.",
+    "3": "fixed 37472cd: foreignCommits ignores a merge that GitHub committed and signed (web-flow, verified) whose parents after the first are all on the default branch (absent from the compare list); that is the 'Update branch' button. Shared by bump-deps and triage branches. Other merges, unsigned ones and ones committed outside GitHub still count. A branch holding a real foreign commit still ends as human-pr, by design (A7). Tests in changes.test.ts.",
+    "4": "fixed fdf999d: post-review reads each changed path's mode from git.getTree(recursive) at the head and at prepared.baseSha. MergeInput gains links: Set|null; only paths that are or were symlinks or other non-files get link:true, and null (a tree truncated) still counts every path as a link. New policyRefusal() gives separate reasons: 'which the repository's policy forbids a triage fix' for a direct match, 'a symbolic link or other non-file, which can stand in for a path ...' for a link-only match, and 'each of which may be a symbolic link (the factory could not read their modes)' when modes are unknown. Tests in review/report.test.ts. Cost: 2 tree reads per triage-fix review, 2 more at merge.",
+    "5": "fixed fdf999d: before pulls.merge, the merge step (triage fixes only) reads the base branch's current tip, re-lists the files, re-reads .agents/policy.json and the modes at that tip, and returns not-merged (posted by report-not-merged, logged as merge-policy-refused) if policyRefusal refuses. No unit test: workflow code with no unit seam; policyRefusal itself is tested.",
+    "6": "fixed 37472cd: bump-deps' foreign-commit human-pr now links the PR open from factory/bump-deps (pulls.list state=open), else the branch tree, as triage does.",
+    "7": "fixed 85829f9: notFiles() uses 'which is not a file or a symbolic link' for one path and 'which are not files or symbolic links' for several.",
+    "8": "fixed 20b3d00 (by the fix for 1): 'zod': 'npm:zod@4' is accepted (test added).",
+    "9": "skipped: marked noting only."
+  },
+  "gotchas": [
+    "Conflicts with Stack B when the stacks combine: review/report.ts has a new MergeInput.links and an exported policyRefusal(), and the policy branch of mergeDecision moved into it, so move policyRefusal along with mergeDecision to review/merge.ts. review/workflow.ts #post now computes paths/links, and adds #policyAtMerge plus a check in #squash before pulls.merge; Stack B's compare-based file list should feed both. README's 'Repository policy' paragraph and AGENTS.md's review merge list changed again.",
+    "setup-repo still fails (pnpm 10 vs the pnpm 12 lockfile). git checkout pnpm-lock.yaml, then npm i -g pnpm@12.25.1, then pnpm install --frozen-lockfile works.",
+    "The getTree recursive path is untested against a large live repository; a truncated tree falls back to counting every path as a link (fail closed)."
+  ],
+  "wip_branch": "wip/factory-foundation-f17"
+}
