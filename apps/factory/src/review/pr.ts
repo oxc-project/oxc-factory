@@ -4,10 +4,17 @@
  * patches, which the post-review step reads again itself.
  */
 import { BUMP_DEPS_BRANCH, isTriageFixBranch } from "../branches.ts";
-import { hasWriteAccess, type Octokit, type RepoRef } from "../github.ts";
+import { hasWriteAccess, httpStatus, type Octokit, type RepoRef } from "../github.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
-import { type ChangedFile, toChangedFile } from "./merge.ts";
+import {
+  type ChangedFile,
+  type CheckGate,
+  checkRunResult,
+  commitStatusResults,
+  hasRequiredChecks,
+  toChangedFile,
+} from "./merge.ts";
 import type { Eligibility } from "./report.ts";
 import { SKIP_LABEL, type Trigger } from "./webhook.ts";
 
@@ -150,5 +157,47 @@ async function eligibility(
   return {
     eligible: false,
     reason: `its author cannot push to the repository, so a maintainer merges it`,
+  };
+}
+
+/**
+ * Reads the base branch's required checks and, when it has none, the checks on `headSha`,
+ * live. A 403 or 404 for the branch rules reads as no required checks; for the checks
+ * themselves, as checks the App cannot read, which never merge.
+ */
+export async function loadCheckGate(
+  github: Octokit,
+  ref: RepoRef,
+  baseRef: string,
+  headSha: string,
+): Promise<CheckGate> {
+  const denied = (error: unknown) => {
+    const code = httpStatus(error);
+    if (code === 403 || code === 404) return null;
+    throw error;
+  };
+  const branch = await github.rest.repos
+    .getBranch({ ...ref, branch: baseRef })
+    .then(({ data }) => data, denied);
+  const rules = await github
+    .paginate(github.rest.repos.getBranchRules, { ...ref, branch: baseRef, per_page: 100 })
+    .catch(denied);
+  if (hasRequiredChecks(branch?.protection, rules ?? [])) return { required: true };
+
+  const runs = await github
+    .paginate(github.rest.checks.listForRef, {
+      ...ref,
+      ref: headSha,
+      filter: "latest",
+      per_page: 100,
+    })
+    .catch(denied);
+  const statuses = await github
+    .paginate(github.rest.repos.listCommitStatusesForRef, { ...ref, ref: headSha, per_page: 100 })
+    .catch(denied);
+  if (!runs || !statuses) return { required: false, checks: null };
+  return {
+    required: false,
+    checks: [...runs.map(checkRunResult), ...commitStatusResults(statuses)],
   };
 }
