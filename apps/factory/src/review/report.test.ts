@@ -39,6 +39,7 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     draft: false,
     complete: true,
     skipped: false,
+    retargetedTo: null,
     ...overrides,
   };
 }
@@ -65,6 +66,13 @@ describe("mergeDecision", () => {
         reason: "GitHub did not list all of its changed files",
       });
     }
+  });
+
+  it("never merges a pull request retargeted after the review read its base", () => {
+    expect(mergeDecision(input({ retargetedTo: "next" }))).toEqual({
+      merge: false,
+      reason: "its base branch changed to `next` after the review read the old one",
+    });
   });
 
   it("merges an approved triage fix that touches only code", () => {

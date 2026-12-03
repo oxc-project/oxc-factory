@@ -49,7 +49,10 @@ export type MergeOutcome =
   | { status: "merged"; sha: string }
   /** Something stopped the merge; the run says why on the pull request. */
   | { status: "not-merged"; reason: string }
-  /** Someone pushed, closed it, made it a draft or labeled it `review: skip`: no comment. */
+  /**
+   * Someone pushed (which starts its own run), closed it, made it a draft or labeled it
+   * `review: skip`: no comment. A retarget starts no run, so it ends as `not-merged`.
+   */
   | { status: "stopped"; reason: string };
 
 export type ReviewResult =
@@ -255,7 +258,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const ref = this.#repo;
     const { files, complete, error } = compared;
 
-    // After listing, so the head, draft and label state are no older than the list.
+    // After listing, so the head, base, draft and label state are no older than the list.
     const { data: current } = await github.rest.pulls.get({ ...ref, pull_number: pr.number });
     const moved = movedReason(current, pr.headSha);
     if (moved) {
@@ -271,6 +274,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       complete,
       draft: current.draft ?? false,
       skipped: hasLabel(labelNames(current.labels), SKIP_LABEL),
+      // No run starts for a retarget, so the decision posted with this review says it.
+      retargetedTo: current.base.ref === pr.baseRef ? null : current.base.ref,
     });
     log("merge-decision", { runId, files: files.length, complete, compareError: error, decision });
     return { status: "decided", verdict, decision };
@@ -386,7 +391,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           outcome: { status, reason } satisfies MergeOutcome,
         });
         const stop = stopReason(mergeState(current), pr);
-        if (stop) return end("stopped", stop);
+        if (stop) return end(stop.status, stop.reason);
         // Only the required checks count: a failing optional check leaves it `unstable`.
         const readiness = mergeReadiness(current.mergeable_state);
         if (readiness.state === "refused") return end("not-merged", readiness.reason);
@@ -429,8 +434,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       // Anything may have changed since the last check; `sha` below only covers a push.
       const stop = stopReason(mergeState(current), pr);
       if (stop) {
-        log("merge-stopped", { runId, reason: stop });
-        return { status: "stopped", reason: stop };
+        log("merge-stopped", { runId, ...stop });
+        return stop;
       }
       try {
         // `sha` makes GitHub refuse if the head is no longer the commit that was reviewed.

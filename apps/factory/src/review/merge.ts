@@ -3,6 +3,7 @@
  * what GitHub's mergeable state means. No I/O, so they are unit-tested; the review workflow
  * calls them with what it reads from GitHub.
  */
+import { inlineCode } from "../markdown.ts";
 import { hasLabel } from "../webhook.ts";
 import { SKIP_LABEL } from "./webhook.ts";
 
@@ -69,21 +70,36 @@ export interface MergeState {
 }
 
 /**
+ * How a merge check ends before merging: `stopped` when another run or a person takes over
+ * (a push starts its own run; a close, a draft or `review: skip` is a person's choice), and
+ * `not-merged` when nothing else will act, so the run says why on the pull request.
+ */
+export type MergeStop = { status: "stopped" | "not-merged"; reason: string };
+
+/**
  * Why the run must not merge the reviewed commit any more, or null: someone closed the pull
- * request, pushed to it (the push's own run reviews the new head), retargeted it to another
- * base branch (the review read the old one's skill and diff), made it a draft, or labeled it
- * `review: skip`.
+ * request, pushed to it (the push's own run reviews the new head), made it a draft, labeled
+ * it `review: skip`, or retargeted it to another base branch. The review read the old base's
+ * skill and diff, and no run starts for a retarget, so that one ends as `not-merged`.
  */
 export function stopReason(
   current: MergeState,
   reviewed: { headSha: string; baseRef: string },
-): string | null {
-  if (!current.open) return "it was closed";
-  if (current.headSha !== reviewed.headSha) return "someone pushed to it";
-  if (current.baseRef !== reviewed.baseRef) return `its base branch changed to ${current.baseRef}`;
-  if (current.draft) return "it became a draft";
-  if (hasLabel(current.labels, SKIP_LABEL)) return `it was labeled ${SKIP_LABEL}`;
+): MergeStop | null {
+  const stopped = (reason: string): MergeStop => ({ status: "stopped", reason });
+  if (!current.open) return stopped("it was closed");
+  if (current.headSha !== reviewed.headSha) return stopped("someone pushed to it");
+  if (current.baseRef !== reviewed.baseRef) {
+    return { status: "not-merged", reason: retargetedReason(current.baseRef) };
+  }
+  if (current.draft) return stopped("it became a draft");
+  if (hasLabel(current.labels, SKIP_LABEL)) return stopped(`it was labeled ${SKIP_LABEL}`);
   return null;
+}
+
+/** Why a pull request retargeted to `baseRef` after the review read its base is not merged. */
+export function retargetedReason(baseRef: string): string {
+  return `its base branch changed to ${inlineCode(baseRef)} after the review read the old one`;
 }
 
 export type Readiness =
