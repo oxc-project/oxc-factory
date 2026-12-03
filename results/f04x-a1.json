@@ -1,0 +1,25 @@
+{
+  "task": "f04x",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "70318dd",
+  "branch": "factory-foundation/t04-triage-pipeline",
+  "pushed": "dc4513f..70318dd, fast-forward (plain git push); one commit, Dunqing/Dunqing (%an/%cn). No rebase, no force-push, no other layer touched.",
+  "gate": "pass: node_modules/.bin/vp run ready at 70318dd (pnpm 12.25.1, pnpm install --frozen-lockfile, lockfile unchanged); 6/6 tasks, 12 test files / 102 tests passed (98 before + 4), vp check clean, tree clean afterwards.",
+  "findings": {
+    "r04 #6 squash-merged triage branch blocks triage forever": {
+      "outcome": "fixed",
+      "sha": "70318dd",
+      "note": "branchState (on f04's code) now, when the branch has foreign commits, lists closed PRs from the branch into base, takes the latest merged one, and keeps only the foreign commits in `${mergedHead}...${tip}` (pushed after the merge); tip == merged head gives []. Kept conservative: if GitHub does not list every commit since the merge, or the merged head is gone (404), nothing is dropped; the 'N commits not listed' and 'no history in common' entries always stay. The human-pr link now prefers the open PR, then the latest closed PR, then /tree/. AGENTS.md's triage rule says so. Unit tests: withoutMerged (pure) and branchState with a stubbed merged PR (tip at merged head, a commit after it, no merged PR)."
+    }
+  },
+  "summary": [
+    "One commit on t04 (70318dd) fixes r04 #6: commits a merged PR from factory/triage-<n> took no longer count as someone else's, so a kept, squash-merged fix branch no longer blocks the issue's next triage fix.",
+    "close-stale-pr also uses branchState, so it now may close an open PR on a branch whose only foreign commits were merged by an earlier PR from the same branch; that is the intended reading (nothing unmerged on it)."
+  ],
+  "gotchas": [
+    "Unverified against the API: that pulls.list with head and state=closed returns head.sha as the head at merge time for a kept branch (documented behavior). Not reproduced against GitHub.",
+    "decisions.md's pnpm 12.25.1 fix was needed again; setup-repo's failure at session start was the same ERR_PNPM_BROKEN_LOCKFILE."
+  ],
+  "wip_branch": "wip/factory-foundation-f04x"
+}
