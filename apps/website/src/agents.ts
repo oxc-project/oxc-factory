@@ -33,7 +33,7 @@ export const AGENTS: readonly Agent[] = [
     id: "review",
     name: "review",
     description:
-      "Reviews each pull request against the repository's review skill and posts the review. It merges what it approves when a maintainer or the triage agent wrote it, the required checks pass, and it changes nothing under .github/, .agents/ or .vite-hooks/.",
+      "Reviews each pull request against the repository's review skill and posts the review. It merges what it approves when a maintainer or the triage agent wrote it, its checks pass (the ones the base branch requires, or every check if it requires none), and it changes nothing under .github/, .agents/ or .vite-hooks/.",
     workflow: "review",
   },
 ];
