@@ -21,6 +21,8 @@ import {
   chooseEnvironmentStart,
   environmentKey,
   environmentSnapshotName,
+  recordBuildFailure,
+  unexpectedGitConfig,
   type EnvironmentRequest,
 } from "./environment.ts";
 
@@ -76,8 +78,33 @@ const BOOTSTRAP_SCRIPT = [
   "vp node --version",
 ].join("\n");
 
-/** Time limit for the repository's setup script, in seconds. */
-const SETUP_TIMEOUT_S = 900;
+/**
+ * Time limit for building a repository's environment, from starting the tools to saving the
+ * snapshot, the setup included. It is well under the prepare step's timeout (`PREPARE_STEP`), so
+ * a build that runs out still leaves the step time to fall back to a fresh clone and install,
+ * and to record the failure.
+ */
+const ENVIRONMENT_BUILD_MS = 8 * 60 * 1000;
+/** What the build keeps of its budget for the snapshot when it starts the setup. */
+const SNAPSHOT_RESERVE_MS = 2 * 60 * 1000;
+/** Default time limit for the bootstrap, in seconds. */
+const BOOTSTRAP_TIMEOUT_S = 600;
+/** Time limit for a clone or fetch, in seconds. */
+const FETCH_TIMEOUT_S = 900;
+/**
+ * Environment for every git command that carries the clone token, besides SANDBOX_ENV and
+ * nothing of the repository's `env`: git reads no global or system config, so nothing a setup
+ * left in `$HOME` or `/etc` (an `http.proxy`, `http.sslVerify`, a `core.hooksPath`) applies.
+ * Those commands also pass `-c core.hooksPath=/dev/null` (`TOKEN_GIT`), and a build removes any
+ * local config the setup wrote (`#cleanGitDir()`).
+ */
+const TOKEN_GIT_ENV: Record<string, string> = {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_TERMINAL_PROMPT: "0",
+};
+/** The start of every git command that carries the clone token: hooks disabled. */
+const TOKEN_GIT = ["git", "-c", "core.hooksPath=/dev/null"];
 /**
  * Time limit for taking a Container snapshot. Cloudflare documents no time limit, only a
  * 20 GB size cap (over it the call fails) and a 30-day retention that each restore refreshes,
@@ -85,6 +112,39 @@ const SETUP_TIMEOUT_S = 900;
  * so it cannot use up the prepare step; the run goes on without it.
  */
 const SNAPSHOT_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** The environment build ran out of its time budget. */
+class BuildTimedOut extends Error {}
+
+/** A time budget, which the environment build spends across its phases. */
+class Deadline {
+  readonly #end: number;
+
+  constructor(ms: number) {
+    this.#end = Date.now() + ms;
+  }
+
+  /** Milliseconds left; throws once none are. */
+  remainingMs(): number {
+    const left = this.#end - Date.now();
+    if (left <= 0) throw new BuildTimedOut("The environment build ran out of time.");
+    return left;
+  }
+
+  /**
+   * Whole seconds left, at most `cap` and less `reserveMs` kept for later phases, for a
+   * command's time limit; throws once none are.
+   */
+  seconds(cap: number, reserveMs = 0): number {
+    const left = this.remainingMs() - reserveMs;
+    if (left < 1000) throw new BuildTimedOut("The environment build ran out of time.");
+    return Math.min(cap, Math.floor(left / 1000));
+  }
+
+  get expired(): boolean {
+    return Date.now() >= this.#end;
+  }
+}
 
 /** Rejects if `promise` does not settle within `ms`. It is not cancelled. */
 async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -112,9 +172,6 @@ class Phases {
     }
   }
 }
-
-/** The setup script exited non-zero: worth remembering, unlike a network failure. */
-class SetupFailed extends Error {}
 
 /** Bump to invalidate stored snapshots when what goes into them changes outside the hash. */
 const SNAPSHOT_VERSION = 2;
@@ -318,13 +375,14 @@ export abstract class SandboxAgent extends Think<Env> {
    * `chooseSandboxSource()` allows, otherwise from the image, saving a new tools snapshot right
    * after the bootstrap. Returns when the tools it has were installed.
    */
-  async #startTools(phases: Phases): Promise<{ toolsCreatedAt: number }> {
+  async #startTools(phases: Phases, deadline?: Deadline): Promise<{ toolsCreatedAt: number }> {
     const registry = snapshotRegistry(this.env);
     const key = await snapshotKey();
+    const bootstrapTimeout = () => deadline?.seconds(BOOTSTRAP_TIMEOUT_S) ?? BOOTSTRAP_TIMEOUT_S;
     let source = chooseSandboxSource(await registry.get(this.snapshotName), key, Date.now());
     await phases.time("start", () => this.#startSandbox(source, "tools"));
     try {
-      await phases.time("bootstrap", () => this.#bootstrap());
+      await phases.time("bootstrap", () => this.#bootstrap(bootstrapTimeout()));
     } catch (error) {
       if (source.from !== "snapshot") throw error;
       const restored = source.snapshot;
@@ -336,7 +394,7 @@ export abstract class SandboxAgent extends Think<Env> {
       );
       source = { from: "image" };
       await phases.time("start", () => this.#startSandbox(source, "tools"));
-      await phases.time("bootstrap", () => this.#bootstrap());
+      await phases.time("bootstrap", () => this.#bootstrap(bootstrapTimeout()));
       // Only now blame the snapshot: had the image failed too, the error was not the
       // snapshot's (a network error, say), and the class-wide snapshot stays. A transient
       // restore error that cleared before the image attempt still drops a good snapshot; we
@@ -349,7 +407,13 @@ export abstract class SandboxAgent extends Think<Env> {
     // Snapshot the tools only, before any repository files exist, so restores start clean.
     if (shouldSaveSnapshot(source)) {
       await phases
-        .time("toolsSnapshot", () => this.#saveSnapshot(this.snapshotName, { key }))
+        .time("toolsSnapshot", () =>
+          this.#saveSnapshot(
+            this.snapshotName,
+            { key },
+            Math.min(SNAPSHOT_TIMEOUT_MS, deadline?.remainingMs() ?? SNAPSHOT_TIMEOUT_MS),
+          ),
+        )
         .catch(async (error: unknown) => {
           // A missing cache only makes the next run slower; do not fail this one.
           log(
@@ -381,17 +445,18 @@ export abstract class SandboxAgent extends Think<Env> {
    * Snapshots the sandbox for later runs to restore, and stores it under `name`. Call it only on
    * a sandbox that `prepare()` just started, before any untrusted code ran in it: right after the
    * bootstrap of an image start (`shouldSaveSnapshot()`), or right after the repository's setup
-   * ran on the default branch. Bounded by `SNAPSHOT_TIMEOUT_MS`, so a slow snapshot fails here
-   * instead of using up the prepare step.
+   * ran on the default branch. Bounded by `timeoutMs`, so a slow snapshot fails here instead of
+   * using up the prepare step.
    */
   async #saveSnapshot(
     name: string,
     fields: Pick<StoredSnapshot, "key" | "toolsCreatedAt">,
+    timeoutMs = SNAPSHOT_TIMEOUT_MS,
   ): Promise<StoredSnapshot> {
     const started = Date.now();
     const snapshot = await withTimeout(
       this.#runningContainer().snapshotContainer({ name }),
-      SNAPSHOT_TIMEOUT_MS,
+      timeoutMs,
       "Container snapshot",
     );
     const stored: StoredSnapshot = {
@@ -423,12 +488,24 @@ export abstract class SandboxAgent extends Think<Env> {
     return this.#sandboxEnv;
   }
 
+  /**
+   * Sets the `env` every later command gets: the repository environment's from its setup on,
+   * and none for the bootstrap, the tools snapshot, or a run whose environment was skipped or
+   * failed.
+   */
+  async #setSandboxEnv(env: Record<string, string>): Promise<void> {
+    this.#sandboxEnv = env;
+    await this.ctx.storage.put("sandboxEnv", env);
+  }
+
   async #exec(
     argv: string[],
     options: {
       cwd?: string;
       /** Extra environment for this command only. Never logged. */
       env?: Record<string, string>;
+      /** Leave out the repository environment's `env`, as for commands carrying the token. */
+      withoutRepoEnv?: boolean;
       stdin?: string;
       timeoutSeconds?: number;
       /** Who ran the command, for the log: a factory step or one of the agent's tools. */
@@ -446,7 +523,11 @@ export abstract class SandboxAgent extends Think<Env> {
     const process = await container.exec(["timeout", "--kill-after=5", timeout, ...argv], {
       cwd,
       // The repository's `env` is validated to never name a SANDBOX_ENV variable or GIT_*.
-      env: { ...(await this.#currentSandboxEnv()), ...SANDBOX_ENV, ...options.env },
+      env: {
+        ...(options.withoutRepoEnv ? {} : await this.#currentSandboxEnv()),
+        ...SANDBOX_ENV,
+        ...options.env,
+      },
       stdin: options.stdin === undefined ? undefined : new Blob([options.stdin]).stream(),
     });
     const output = await process.output();
@@ -497,10 +578,10 @@ export abstract class SandboxAgent extends Think<Env> {
     }
   }
 
-  async #bootstrap(): Promise<void> {
+  async #bootstrap(timeoutSeconds = BOOTSTRAP_TIMEOUT_S): Promise<void> {
     this.#assertOk(
       "bootstrap",
-      await this.#exec(["sh", "-c", BOOTSTRAP_SCRIPT], { cwd: "/", timeoutSeconds: 600 }),
+      await this.#exec(["sh", "-c", BOOTSTRAP_SCRIPT], { cwd: "/", timeoutSeconds }),
     );
   }
 
@@ -515,8 +596,10 @@ export abstract class SandboxAgent extends Think<Env> {
    *
    * `cloneToken` (a read-only token for private repositories) reaches only the `git clone` and
    * `git fetch` processes, through git's environment config: it is not in argv, `.git/config`
-   * or any file, so later commands, the agent, and snapshots cannot see it. The workflow revokes
-   * it after this returns.
+   * or any file, so later commands, the agent, and snapshots cannot see it. Those processes run
+   * without hooks, global or system git config, or the repository's `env` (`TOKEN_GIT_ENV`), so
+   * nothing a restored setup left behind runs with it. The workflow revokes it after this
+   * returns.
    */
   async prepare(
     repo: string,
@@ -528,8 +611,8 @@ export abstract class SandboxAgent extends Think<Env> {
     this.#runId = runId;
     await this.ctx.storage.put("runId", runId);
     const request = options.environment;
-    this.#sandboxEnv = request?.environment.env ?? {};
-    await this.ctx.storage.put("sandboxEnv", this.#sandboxEnv);
+    // The repository's env applies from its setup on (`#startEnvironment()`), never earlier.
+    await this.#setSandboxEnv({});
     const phases = new Phases();
     const auth: Record<string, string> = cloneToken
       ? {
@@ -538,7 +621,7 @@ export abstract class SandboxAgent extends Think<Env> {
           GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${cloneToken}`)}`,
         }
       : {};
-    const gitEnv = { GIT_TERMINAL_PROMPT: "0", ...auth };
+    const gitEnv = { ...TOKEN_GIT_ENV, ...auth };
 
     const environment = request
       ? await this.#startEnvironment(repo, request, gitEnv, phases)
@@ -554,14 +637,14 @@ export abstract class SandboxAgent extends Think<Env> {
       const clone = await phases.time("clone", () =>
         this.#exec(
           [
-            "git",
+            ...TOKEN_GIT,
             "clone",
             ...(options.history ? ["--single-branch"] : ["--depth=1"]),
             "--",
             `https://github.com/${repo}.git`,
             WORKSPACE,
           ],
-          { cwd: "/", env: gitEnv, timeoutSeconds: 900 },
+          { cwd: "/", env: gitEnv, withoutRepoEnv: true, timeoutSeconds: FETCH_TIMEOUT_S },
         ),
       );
       this.#assertOk("git clone", clone);
@@ -577,10 +660,10 @@ export abstract class SandboxAgent extends Think<Env> {
       // GitHub keeps every pull request's head under refs/pull/, forks included.
       const ref = `refs/remotes/origin/pull/${number}`;
       const fetch = await phases.time("fetch", () =>
-        this.#exec(["git", "fetch", "--no-tags", "origin", `+refs/pull/${number}/head:${ref}`], {
-          env: gitEnv,
-          timeoutSeconds: 900,
-        }),
+        this.#exec(
+          [...TOKEN_GIT, "fetch", "--no-tags", "origin", `+refs/pull/${number}/head:${ref}`],
+          { env: gitEnv, withoutRepoEnv: true, timeoutSeconds: FETCH_TIMEOUT_S },
+        ),
       );
       this.#assertOk("git fetch", fetch);
       const fetched = await this.#revParse(ref);
@@ -602,8 +685,10 @@ export abstract class SandboxAgent extends Think<Env> {
 
   /**
    * Starts the sandbox from the repository's environment snapshot, building the snapshot first
-   * when `chooseEnvironmentStart()` says so. Returns how it went; on anything but "restored" or
-   * "built", no sandbox is left running and the caller starts from the tools snapshot.
+   * when `chooseEnvironmentStart()` says so, and applies the environment's `env`. Returns how it
+   * went; on anything but "restored" or "built", no sandbox is left running, `env` is not
+   * applied, and the caller starts from the tools snapshot. A failed build, or a fresh snapshot
+   * that does not restore, is recorded by key, so runs skip it for a while (`buildRetryMs()`).
    */
   async #startEnvironment(
     repo: string,
@@ -615,28 +700,39 @@ export abstract class SandboxAgent extends Think<Env> {
     const registry = snapshotRegistry(this.env);
     const name = environmentSnapshotName(this.snapshotName, repo);
     const key = await environmentKey(await snapshotKey(), repo, request);
-    const start = chooseEnvironmentStart(
-      await registry.get(name),
-      await registry.getSetupFailure(name),
-      key,
-      Date.now(),
-    );
+    const failure = await registry.getBuildFailure(name);
+    const start = chooseEnvironmentStart(await registry.get(name), failure, key, Date.now());
     if (start.action === "skip") {
       log("environment-skipped", { runId, name, key, reason: start.reason }, "warn");
       return "skipped";
     }
+    const recordFailure = async () => {
+      const recorded = recordBuildFailure(failure, key, Date.now());
+      await registry.putBuildFailure(name, recorded);
+      return recorded.count;
+    };
     let snapshot: StoredSnapshot;
     if (start.action === "restore") {
       snapshot = start.snapshot;
     } else {
+      const deadline = new Deadline(ENVIRONMENT_BUILD_MS);
       try {
-        snapshot = await this.#buildEnvironment(repo, request, name, key, gitEnv, phases);
+        snapshot = await this.#buildEnvironment(repo, request, name, key, gitEnv, phases, deadline);
       } catch (error) {
-        log("environment-setup-failed", { runId, name, key, error: String(error) }, "warn");
-        if (error instanceof SetupFailed) {
-          await registry.putSetupFailure(name, { key, at: Date.now() });
-        }
         await this.destroySandbox();
+        await this.#setSandboxEnv({});
+        log(
+          "environment-build-failed",
+          {
+            runId,
+            name,
+            key,
+            timedOut: error instanceof BuildTimedOut || deadline.expired,
+            failures: await recordFailure(),
+            error: String(error),
+          },
+          "warn",
+        );
         return "failed";
       }
     }
@@ -650,25 +746,36 @@ export abstract class SandboxAgent extends Think<Env> {
         throw new Error(`The environment snapshot is at ${head}, not ${request.commit}.`);
       }
     } catch (error) {
-      log(
-        "environment-restore-failed",
-        { runId, name, snapshotId: snapshot.id, error: String(error) },
-        "warn",
-      );
       await registry.deleteIf(name, snapshot.id);
       await this.destroySandbox();
+      log(
+        "environment-restore-failed",
+        {
+          runId,
+          name,
+          snapshotId: snapshot.id,
+          // A snapshot this run just built that does not restore would be rebuilt by every run.
+          failures: start.action === "build" ? await recordFailure() : undefined,
+          error: String(error),
+        },
+        "warn",
+      );
       return "failed";
     }
+    await this.#setSandboxEnv(request.environment.env ?? {});
     log("environment", { runId, name, key, action: start.action, snapshotId: snapshot.id });
     return start.action === "build" ? "built" : "restored";
   }
 
   /**
-   * Builds and stores the repository's environment snapshot: a fresh sandbox with the tools,
-   * the default branch's `request.commit` fetched with the clone token, then the setup script,
-   * run without it. Nothing untrusted has run by then: the commit, the file and the setup all
-   * come from the default branch. The sandbox is destroyed afterwards, so no process the setup
-   * left running survives into the run, which restores the snapshot like any later run.
+   * Builds and stores the repository's environment snapshot within `deadline`: a fresh sandbox
+   * with the tools, the default branch's `request.commit` fetched with the clone token, then the
+   * setup script, run without it and with the environment's `env`. Nothing untrusted has run by
+   * then: the commit, the file and the setup all come from the default branch. Before the
+   * snapshot, `#cleanGitDir()` removes the git config and hooks the setup left, which later runs'
+   * token-carrying git would otherwise read. The sandbox is destroyed afterwards, so no process
+   * the setup left running survives into the run, which restores the snapshot like any later
+   * run.
    */
   async #buildEnvironment(
     repo: string,
@@ -677,9 +784,11 @@ export abstract class SandboxAgent extends Think<Env> {
     key: string,
     gitEnv: Record<string, string>,
     phases: Phases,
+    deadline: Deadline,
   ): Promise<StoredSnapshot> {
     if (!FULL_SHA.test(request.commit)) throw new Error(`Invalid commit ${request.commit}`);
-    const { toolsCreatedAt } = await this.#startTools(phases);
+    // The tools are bootstrapped and snapshotted without the repository's env.
+    const { toolsCreatedAt } = await this.#startTools(phases, deadline);
     await phases.time("clone", async () => {
       this.#assertOk("clean workspace", await this.#exec(["rm", "-rf", WORKSPACE], { cwd: "/" }));
       this.#assertOk(
@@ -692,47 +801,88 @@ export abstract class SandboxAgent extends Think<Env> {
       );
       this.#assertOk(
         "git fetch",
-        await this.#exec(["git", "fetch", "--depth=1", "--no-tags", "origin", request.commit], {
-          env: gitEnv,
-          timeoutSeconds: 900,
-        }),
+        await this.#exec(
+          [...TOKEN_GIT, "fetch", "--depth=1", "--no-tags", "origin", request.commit],
+          {
+            env: gitEnv,
+            withoutRepoEnv: true,
+            timeoutSeconds: deadline.seconds(FETCH_TIMEOUT_S),
+          },
+        ),
       );
       this.#assertOk(
         "git checkout",
         await this.#exec(["git", "checkout", "--quiet", "--detach", request.commit]),
       );
     });
+    await this.#setSandboxEnv(request.environment.env ?? {});
     const setup = await phases.time("setup", () =>
       this.#exec(["bash", "-e", "-c", request.environment.setup], {
-        timeoutSeconds: SETUP_TIMEOUT_S,
+        // Leave the snapshot time to run.
+        timeoutSeconds: deadline.seconds(Number.MAX_SAFE_INTEGER, SNAPSHOT_RESERVE_MS),
         source: "environment-setup",
       }),
     );
     if (setup.exitCode !== 0) {
-      throw new SetupFailed(
-        `setup failed with exit code ${setup.exitCode}\n${truncateTail(setup.stdout + setup.stderr, 4000)}`,
+      // `timeout` exits 124 when it stopped the command, 137 when it had to kill it.
+      const timedOut = setup.exitCode === 124 || setup.exitCode === 137;
+      throw new (timedOut ? BuildTimedOut : Error)(
+        `setup ${timedOut ? "ran out of time" : `failed with exit code ${setup.exitCode}`}\n${truncateTail(setup.stdout + setup.stderr, 4000)}`,
       );
     }
-    // The token only ever reached git through its environment; refuse a snapshot if any git
-    // config names an auth header anyway.
-    const header = await this.#exec([
-      "git",
-      "config",
-      "--get-regexp",
-      String.raw`^http\..*extraheader$`,
-    ]);
-    if (header.exitCode === 0) throw new Error("git config holds an auth header; not snapshotting");
+    await this.#cleanGitDir();
     const stored = await phases.time("envSnapshot", () =>
-      this.#saveSnapshot(name, { key, toolsCreatedAt }),
+      this.#saveSnapshot(
+        name,
+        { key, toolsCreatedAt },
+        Math.min(SNAPSHOT_TIMEOUT_MS, deadline.remainingMs()),
+      ),
     );
     await this.destroySandbox();
     return stored;
   }
 
   /**
+   * Puts the workspace's `.git` back to what the build wrote before it is snapshotted: removes
+   * every local config key the setup added (`unexpectedGitConfig()`, such as a `core.hooksPath`
+   * from a `prepare` script or an `http.proxy`) and every hook. Throws, so nothing is
+   * snapshotted, if `.git` is not a plain directory or the config still holds other keys.
+   */
+  async #cleanGitDir(): Promise<void> {
+    this.#assertOk(
+      "check .git",
+      await this.#exec(["sh", "-c", "test -d .git && ! test -L .git && ! test -L .git/config"]),
+    );
+    const listConfig = async () => {
+      const names = await this.#exec(["git", "config", "--local", "--name-only", "--list"]);
+      this.#assertOk("git config", names);
+      return unexpectedGitConfig(names.stdout);
+    };
+    const removed = await listConfig();
+    for (const key of removed) {
+      // Exit 5: the key went with an earlier one's section.
+      const unset = await this.#exec(["git", "config", "--local", "--unset-all", key]);
+      if (unset.exitCode !== 0 && unset.exitCode !== 5) this.#assertOk("git config", unset);
+    }
+    const left = await listConfig();
+    if (left.length > 0) {
+      throw new Error(`git config still holds ${left.join(", ")}; not snapshotting`);
+    }
+    this.#assertOk(
+      "remove hooks",
+      await this.#exec(["sh", "-c", "rm -rf .git/hooks && mkdir .git/hooks"]),
+    );
+    if (removed.length > 0) {
+      log("environment-git-config-removed", { runId: await this.#currentRunId(), keys: removed });
+    }
+  }
+
+  /**
    * Moves a restored workspace to `branch`'s head, as a fresh clone would have it: on the
    * branch, with its full history when `history` is set. Untracked files the setup left are
-   * removed, ignored ones (installed dependencies, caches) kept.
+   * removed. Ignored ones are kept, as a CI cache would keep them: installed dependencies and
+   * build caches, but also outputs the setup built from the snapshot's older commit, which
+   * `vp install` and `vp run ready` build again only if the repository's scripts do.
    */
   async #moveToBranchHead(
     branch: string,
@@ -750,8 +900,8 @@ export abstract class SandboxAgent extends Think<Env> {
     this.#assertOk(
       "git fetch",
       await this.#exec(
-        ["git", "fetch", ...depth, "--no-tags", "origin", `+refs/heads/${branch}:${remote}`],
-        { env: gitEnv, timeoutSeconds: 900 },
+        [...TOKEN_GIT, "fetch", ...depth, "--no-tags", "origin", `+refs/heads/${branch}:${remote}`],
+        { env: gitEnv, withoutRepoEnv: true, timeoutSeconds: FETCH_TIMEOUT_S },
       ),
     );
     this.#assertOk(

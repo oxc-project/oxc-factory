@@ -129,11 +129,12 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - `prepare()` saves a Container snapshot only of a sandbox it started from the image, right after the bootstrap and before cloning, so the snapshot holds tools only and nothing else ever ran in it (`shouldSaveSnapshot()`). A snapshot over a week old is not restored; that run starts from the image and saves a new one. Its key hashes the image and `BOOTSTRAP_SCRIPT`. It is stored in `SnapshotRegistry` under the agent's `snapshotName`, so every Durable Object of that class (every issue, for triage) restores the same one.
   - Bump `SNAPSHOT_VERSION` to retire a snapshot for any other reason.
 - A repository's environment (`.agents/environment.json`, see README's "Repository environments") is read in the prepare step through the GitHub API from the default branch's head, never from the workspace or a pull request.
-  - `prepare()` builds its snapshot only in a sandbox it just started: bootstrap, fetch of that commit, the setup, then the snapshot, before any pull request, agent turn or fix runs. It destroys that sandbox and restores the snapshot, so nothing the setup left running survives into the run.
-  - The clone token reaches only `git` through `GIT_CONFIG_*`, never the setup; the build refuses to snapshot if git config holds an auth header.
+  - `prepare()` builds its snapshot only in a sandbox it just started: bootstrap, fetch of that commit, the setup, then the snapshot, before any pull request, agent turn or fix runs. It destroys that sandbox and restores the snapshot, so nothing the setup left running survives into the run. The whole build runs within `ENVIRONMENT_BUILD_MS`, well under the prepare step's timeout, so a slow build still falls back in the same step.
+  - The tools are bootstrapped and snapshotted without the repository's `env`; `env` applies from the setup on, and only when the environment is used.
+  - The clone token reaches only `git` through `GIT_CONFIG_*`, never the setup. Since later runs' token-carrying git runs in a workspace the setup touched, those commands run without hooks, global or system git config, or the repository's `env` (`TOKEN_GIT`, `TOKEN_GIT_ENV`), and the build removes the local git config and hooks the setup added before snapshotting (`#cleanGitDir()`). Keep all three.
   - `env` is non-secret, and `parseEnvironment()` refuses factory-set, `GIT_*`, `LD_*` and credential-like names. Do not loosen it.
   - The key hashes the tools snapshot's key, the repository, the setup, `env` and the cache key files' blob SHAs. The snapshot keeps the week's age limit, counted from its tools (`toolsCreatedAt`).
-  - Any failure falls back to the tools snapshot and a fresh clone, logged. A failed setup is not retried for a day with the same key.
+  - Any failure falls back to the tools snapshot and a fresh clone, logged, reading the file included. Every failed build is recorded by key: it is retried after an hour, then after a day once it failed twice (`buildRetryMs()`).
 - Only `prepare()` starts the sandbox. Later steps must fail if it is gone, never start an empty one.
 
 ### Website

@@ -6,15 +6,16 @@ import { NonRetryableError } from "cloudflare:workflows";
 import { isUnsupportedModeError } from "./changes.ts";
 import {
   ENVIRONMENT_PATH,
+  blobShasInTree,
   cacheKeyFiles,
   parseEnvironment,
   type EnvironmentRequest,
+  type TreeEntries,
 } from "./environment.ts";
 import {
   Octokit,
   createReadToken,
   fileAt,
-  httpStatus,
   parseRepo,
   type AppCredentials,
   type FileChange,
@@ -56,7 +57,13 @@ export async function prepareSandbox(
   const read = await createReadToken(creds, parseRepo(repo));
   log("github-app", { runId, app: read.appSlug });
   try {
-    const environment = await readEnvironment(new Octokit({ auth: read.token }), repo, runId);
+    // Any failure to read the environment falls back to a run without one.
+    const environment = await readEnvironment(new Octokit({ auth: read.token }), repo, runId).catch(
+      (error: unknown) => {
+        log("environment-read-failed", { runId, ...describeError(error) }, "warn");
+        return null;
+      },
+    );
     const prepared = await agent.prepare(repo, runId, read.token, {
       ...options,
       ...(environment ? { environment } : {}),
@@ -117,37 +124,22 @@ async function readEnvironment(
   return { environment: parsed.environment, defaultBranch, commit, cacheFiles };
 }
 
-/**
- * Each path's blob SHA at `commit`, or null where there is none, from one directory listing per
- * parent directory, so large lockfiles are never downloaded.
- */
+/** Each path's blob SHA at `commit`, or null where there is none, without downloading files. */
 async function blobShas(
   github: Octokit,
   ref: RepoRef,
   commit: string,
   paths: string[],
 ): Promise<Record<string, string | null>> {
-  const byDirectory = new Map<string, string[]>();
-  for (const path of paths) {
-    const slash = path.lastIndexOf("/");
-    const directory = slash === -1 ? "" : path.slice(0, slash);
-    byDirectory.set(directory, [...(byDirectory.get(directory) ?? []), path]);
-  }
-  const shas: Record<string, string | null> = {};
-  for (const [directory, files] of byDirectory) {
-    let entries: Map<string, string>;
-    try {
-      const { data } = await github.rest.repos.getContent({ ...ref, path: directory, ref: commit });
-      entries = new Map(
-        (Array.isArray(data) ? data : [])
-          .filter((entry) => entry.type === "file" || entry.type === "symlink")
-          .map((entry) => [entry.path, entry.sha]),
-      );
-    } catch (error) {
-      if (httpStatus(error) !== 404) throw error;
-      entries = new Map();
+  return blobShasInTree(commit, paths, async (sha) => {
+    const { data } = await github.rest.git.getTree({ ...ref, tree_sha: sha });
+    if (data.truncated) throw new Error(`The tree ${sha} is too large to list.`);
+    const entries: TreeEntries = new Map();
+    for (const entry of data.tree) {
+      if (entry.path && entry.type && entry.sha) {
+        entries.set(entry.path, { type: entry.type, sha: entry.sha });
+      }
     }
-    for (const file of files) shas[file] = entries.get(file) ?? null;
-  }
-  return shas;
+    return entries;
+  });
 }

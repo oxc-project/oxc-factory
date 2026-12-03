@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  BUILD_RETRY_MS,
+  BUILD_RETRY_REPEATED_MS,
   MAX_ENVIRONMENT_BYTES,
-  SETUP_RETRY_MS,
+  blobShasInTree,
   cacheKeyFiles,
   chooseEnvironmentStart,
   environmentKey,
   parseEnvironment,
+  recordBuildFailure,
+  unexpectedGitConfig,
+  type TreeEntries,
 } from "./environment.ts";
 import { SNAPSHOT_MAX_AGE_MS } from "./sandbox-start.ts";
 import type { StoredSnapshot } from "./snapshots.ts";
@@ -42,8 +47,24 @@ describe("parseEnvironment", () => {
     for (const name of ["PATH", "ci", "BASH_ENV", "GIT_CONFIG_COUNT", "LD_PRELOAD"]) {
       expect(errorOf({ setup: "x", env: { [name]: "1" } })).toMatch(/factory|reserved/);
     }
-    for (const name of ["GITHUB_TOKEN", "NPM_AUTH", "API_KEY", "DB_PASSWORD"]) {
+    for (const name of [
+      "GITHUB_TOKEN",
+      "NPM_AUTH",
+      "API_KEY",
+      "DB_PASSWORD",
+      "npm_config__auth",
+      "authToken",
+      "SENTRY_APIKEY",
+      "AWS_SECRET_ACCESS_KEY_ID",
+    ]) {
       expect(errorOf({ setup: "x", env: { [name]: "1" } })).toMatch(/secret/);
+    }
+  });
+
+  it("accepts names that only contain a secret-like word inside another", () => {
+    for (const name of ["AUTHOR_NAME", "KEYBOARD_LAYOUT", "CACHE_KEY_PREFIX", "MONKEY"]) {
+      const env = { [name]: "1" };
+      expect(parseEnvironment(JSON.stringify({ setup: "x", env })).ok).toBe(true);
     }
     expect(errorOf({ setup: "x", env: { "A-B": "1" } })).toMatch(/variable name/);
   });
@@ -121,12 +142,90 @@ describe("chooseEnvironmentStart", () => {
     expect(chooseEnvironmentStart(old, null, "k", NOW)).toEqual({ action: "build" });
   });
 
-  it("skips a setup that failed recently with the same key", () => {
-    expect(chooseEnvironmentStart(null, { key: "k", at: NOW - 1000 }, "k", NOW).action).toBe(
-      "skip",
-    );
-    expect(chooseEnvironmentStart(null, { key: "other", at: NOW }, "k", NOW).action).toBe("build");
-    const stale = { key: "k", at: NOW - SETUP_RETRY_MS };
+  it("skips a build that failed recently with the same key", () => {
+    const once = { key: "k", at: NOW - 1000, count: 1 };
+    expect(chooseEnvironmentStart(null, once, "k", NOW).action).toBe("skip");
+    expect(chooseEnvironmentStart(null, { ...once, key: "other" }, "k", NOW).action).toBe("build");
+    const stale = { ...once, at: NOW - BUILD_RETRY_MS };
     expect(chooseEnvironmentStart(null, stale, "k", NOW).action).toBe("build");
+  });
+
+  it("waits a day after the same build failed twice", () => {
+    const twice = { key: "k", at: NOW - BUILD_RETRY_MS, count: 2 };
+    expect(chooseEnvironmentStart(null, twice, "k", NOW).action).toBe("skip");
+    const stale = { ...twice, at: NOW - BUILD_RETRY_REPEATED_MS };
+    expect(chooseEnvironmentStart(null, stale, "k", NOW).action).toBe("build");
+  });
+});
+
+describe("recordBuildFailure", () => {
+  it("counts consecutive failures of one key and restarts for another", () => {
+    const first = recordBuildFailure(null, "k", 1);
+    expect(first).toEqual({ key: "k", at: 1, count: 1 });
+    expect(recordBuildFailure(first, "k", 2)).toEqual({ key: "k", at: 2, count: 2 });
+    expect(recordBuildFailure(first, "k2", 3)).toEqual({ key: "k2", at: 3, count: 1 });
+  });
+});
+
+describe("blobShasInTree", () => {
+  const trees: Record<string, TreeEntries> = {
+    commit: new Map([
+      ["pnpm-lock.yaml", { type: "blob", sha: "lock" }],
+      ["apps", { type: "tree", sha: "apps" }],
+      ["vendor", { type: "commit", sha: "sub" }],
+    ]),
+    apps: new Map([
+      ["web", { type: "tree", sha: "web" }],
+      ["package.json", { type: "tree", sha: "notafile" }],
+    ]),
+    web: new Map([["package.json", { type: "blob", sha: "webpkg" }]]),
+  };
+
+  it("walks one listing per directory and reports missing paths as null", async () => {
+    const listed: string[] = [];
+    const listTree = async (sha: string) => {
+      listed.push(sha);
+      const tree = trees[sha];
+      if (!tree) throw new Error(`no tree ${sha}`);
+      return tree;
+    };
+    const paths = [
+      "pnpm-lock.yaml",
+      "yarn.lock",
+      "apps/web/package.json",
+      "apps/web/x.json",
+      "apps/package.json",
+      "vendor/Cargo.lock",
+      "missing/dir/file",
+    ];
+    expect(await blobShasInTree("commit", paths, listTree)).toEqual({
+      "pnpm-lock.yaml": "lock",
+      "yarn.lock": null,
+      "apps/web/package.json": "webpkg",
+      "apps/web/x.json": null,
+      "apps/package.json": null,
+      "vendor/Cargo.lock": null,
+      "missing/dir/file": null,
+    });
+    expect(listed.sort()).toEqual(["apps", "commit", "web"]);
+  });
+});
+
+describe("unexpectedGitConfig", () => {
+  it("lists every key but the ones the build writes, once each", () => {
+    const names = [
+      "core.repositoryformatversion",
+      "core.filemode",
+      "core.bare",
+      "core.logallrefupdates",
+      "remote.origin.url",
+      "remote.origin.fetch",
+      "core.hooksPath",
+      "http.proxy",
+      "include.path",
+      "include.path",
+      "",
+    ].join("\n");
+    expect(unexpectedGitConfig(names)).toEqual(["core.hooksPath", "http.proxy", "include.path"]);
   });
 });

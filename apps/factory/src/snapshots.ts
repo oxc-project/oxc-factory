@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { SetupFailure } from "./environment.ts";
+import type { BuildFailure } from "./environment.ts";
 
 /**
  * A Container snapshot that later runs restore to skip setup. Either a tools snapshot, of a
@@ -38,13 +38,13 @@ export class SnapshotRegistry extends DurableObject<Env> {
     if (stored?.id === id) await this.ctx.storage.delete(name);
   }
 
-  /** The last failed setup of environment `name`, if any. */
-  async getSetupFailure(name: string): Promise<SetupFailure | null> {
-    return (await this.ctx.storage.get<SetupFailure>(`${name}:setup-failed`)) ?? null;
+  /** The last failed build of environment `name`, if any. */
+  async getBuildFailure(name: string): Promise<BuildFailure | null> {
+    return (await this.ctx.storage.get<BuildFailure>(`${name}:build-failed`)) ?? null;
   }
 
-  async putSetupFailure(name: string, failure: SetupFailure): Promise<void> {
-    await this.ctx.storage.put(`${name}:setup-failed`, failure);
+  async putBuildFailure(name: string, failure: BuildFailure): Promise<void> {
+    await this.ctx.storage.put(`${name}:build-failed`, failure);
   }
 }
 
