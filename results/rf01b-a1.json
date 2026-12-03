@@ -1,0 +1,13 @@
+{
+  "task": "rf01b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "390b1043c5459957f823d6265cbf8c508b6ca318",
+  "reviewed": "f01b's fix commits e958b60..390b104 (48a0d31, 390b104) on factory-foundation/t01-fresh-sandbox",
+  "gate": "vp run ready (node_modules/.bin/vp v1.8.0, pnpm 12.25.1 --frozen-lockfile) on 390b104: pass (exit 0); 82 files formatted, no lint/type errors in 64 files, 10 test files, 87 tests; worktree clean afterwards",
+  "summary": "No must-fix findings. Both rf01 findings f01b answered are handled: rf01#1 fixed (48a0d31: monitor() raced against scheduler.wait(5s) before the 'still running' throw; `scheduler` type-checks with the generated Worker types, gate passes), rf01#2 accepted in the code comment with a sound reason (390b104: a transient restore error is indistinguishable from a broken snapshot; the image start that follows saves a replacement, since shouldSaveSnapshot is true for image sources). rf01#3 (restack/t07), #4 and #5 (noting only) were correctly skipped. Security rules kept: no credential, clone-token, merge-gate, neutralize() or protected-path change; only prepare() starts the sandbox. No tests added; both changes are inside the SandboxAgent Durable Object, which the pure-module unit tests don't cover, so that's acceptable. Findings, ranked:\n1. nit apps/factory/src/sandbox-agent.ts:242 (and :425): 5 s is a guess at how long a destroyed Container takes to exit. If teardown routinely takes longer, prepare now throws where it used to wait. That matters most on the snapshot-fallback path: destroySandbox() doesn't wait (rf01#4), so #startSandbox({ignoreSnapshot}) hits the bounded wait, and if it throws, deleteIf never runs, so the broken snapshot stays and every retry and later run repeats the failure. Unverified: whether destroy() returns only after exit isn't known here. Cheap hardening: wait for exit inside destroySandbox() too, or use a 30 s bound.\n2. nit apps/factory/src/sandbox-agent.ts:433: the new comment says 'The image start below saves a replacement', but the image start is above it; only the shouldSaveSnapshot() save is below. Reword to 'The save below snapshots this image start as a replacement'.\nRefuted during review: the concern that the first use of the Workers global `scheduler` might not type-check; vp check passes on 390b104.",
+  "gotchas": [
+    "setup-repo failed at session start (ERR_PNPM_BROKEN_LOCKFILE); npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile in a detached worktree, then node_modules/.bin/vp, worked with the lockfile unchanged.",
+    "vp run ready prints the built bundles with sourcemaps (~11 MB of output); redirect it to a file and grep for the pass lines."
+  ]
+}
