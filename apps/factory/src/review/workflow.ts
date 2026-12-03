@@ -1,3 +1,4 @@
+import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import {
@@ -583,28 +584,48 @@ function movedReason(current: { state: string; head: { sha: string } }, headSha:
 }
 
 /**
- * The review skill at commit `sha`, through the contents API. Fails, naming the cause, when it
- * is missing, is not a regular file (the API resolves a symlink only to a file in the
- * repository), or is over the API's 1 MB inline limit, which returns no content.
+ * The review skill at commit `sha`, through the contents API. Fails without retrying, naming
+ * the cause, when it is missing, is not a regular file (the API resolves a symlink only to a
+ * file in the repository), is over the API's 1 MB inline limit, or is empty.
  */
 async function readSkillAt(github: Octokit, ref: RepoRef, sha: string): Promise<string> {
+  const tooLarge = `${SKILL_PATH} is over 1 MB, too large for the GitHub contents API.`;
   let data;
   try {
     ({ data } = await github.rest.repos.getContent({ ...ref, path: SKILL_PATH, ref: sha }));
   } catch (error) {
-    if (httpStatus(error) !== 404) throw error;
-    throw new Error(
-      `${SKILL_PATH} not found in the repository. Commit a skill there that tells the agent what to do.`,
-    );
+    if (httpStatus(error) === 404) {
+      throw new NonRetryableError(
+        `${SKILL_PATH} not found in the repository. Commit a skill there that tells the agent what to do.`,
+      );
+    }
+    // Over 1 MB, the default media type may answer 403 with the error code `too_large`.
+    if (httpStatus(error) === 403 && responseText(error).includes("too_large")) {
+      throw new NonRetryableError(tooLarge);
+    }
+    throw error;
   }
   if (Array.isArray(data) || data.type !== "file") {
     const kind = Array.isArray(data) ? "a directory" : `a ${data.type}`;
-    throw new Error(`${SKILL_PATH} is ${kind}, not a file. Commit the skill as a regular file.`);
+    throw new NonRetryableError(
+      `${SKILL_PATH} is ${kind}, not a file. Commit the skill as a regular file.`,
+    );
   }
-  if (data.encoding !== "base64") {
-    throw new Error(`${SKILL_PATH} is over 1 MB, too large for the GitHub contents API.`);
+  if (data.encoding !== "base64") throw new NonRetryableError(tooLarge);
+  const content = decodeBase64Utf8(data.content);
+  if (content.trim() === "") {
+    throw new NonRetryableError(
+      `${SKILL_PATH} is empty. Commit a skill there that tells the agent what to do.`,
+    );
   }
-  return decodeBase64Utf8(data.content);
+  return content;
+}
+
+/** The body of a failed request's response, as text, or "" when it has none. */
+function responseText(error: unknown): string {
+  const data = (error as { response?: { data?: unknown } }).response?.data;
+  if (data === undefined) return "";
+  return typeof data === "string" ? data : JSON.stringify(data);
 }
 
 /** Logs the end of a run that is failing, inside a step so a replay does not repeat it. */
