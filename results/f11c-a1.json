@@ -1,0 +1,23 @@
+{
+  "task": "f11c",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "0f71587",
+  "branch": "factory-foundation/t11-unstable-gate",
+  "commits": [
+    "f88295f Refuse to merge when the App cannot read the checks",
+    "0f71587 Keep the merge wait's last state through rate limits"
+  ],
+  "gate": "node_modules/.bin/vp run ready (pnpm 12.25.1, frozen lockfile) on 0f71587 in worktree /home/user/f11c: pass; format and lint/types clean, 11 test files, 113 tests, all apps built. Pushed by fast-forward 11057c1..0f71587; %an/%cn Dunqing on both commits.",
+  "verdicts": [
+    {"n": 1, "verdict": "fixed (f88295f)", "note": "checksReadiness() refuses whenever the checks are unreadable (null from a 403/404), for clean, has_hooks and unstable, before any grace, with UNREADABLE_CHECKS_REASON naming the Checks and Commit statuses read access. Tests cover all three states at 0, the grace and past it. README review section says auto-merge needs that access on a base branch without required checks; AGENTS.md updated. Required-checks bases still don't read checks (GitHub gates them), as at b2fa8a5."},
+    {"n": 2, "verdict": "fixed (0f71587)", "note": "Wording fix chosen: comment, isRateLimited doc and AGENTS.md now say a rate-limited read is not retried and that merge check waits."},
+    {"n": 3, "verdict": "fixed (0f71587)", "note": "A rate-limited loadCheckGate now returns mergeableState null, so lastState and lastCheck are kept."},
+    {"n": 4, "verdict": "fixed (0f71587)", "note": "Rate-limited reads log merge-rate-limited (inside the step); waitedReason(null) now says the rate limit blocked every read, and 'unknown' keeps the mergeability wording. Tested."},
+    {"n": 5, "verdict": "fixed (0f71587)", "note": "Any HTTP 429 is a rate limit. Tested."},
+    {"n": 6, "verdict": "fixed (0f71587)", "note": "Renamed NO_CHECKS_GRACE_MINUTES to NO_CHECKS_GRACE_CHECKS in code, tests and AGENTS.md; README's 'a few minutes' stays true since merge checks are a minute apart."}
+  ],
+  "summary": "Restored b2fa8a5's fail-closed rule per the user's 'Refuse unreadable checks': if the App cannot read the head commit's check runs or statuses, the factory never merges, in any mergeable state, and the not-merged comment names the missing Checks / Commit statuses read permission. mergeDecision() untouched; the gate is now no looser than b2fa8a5 on any path. rf11b nits 2-6 fixed in a second commit. Skipped: the 'noting only' item and the pre-existing rate-limit handling in #squash/connectApp/report-not-merged (pre-existing, outside this layer's diff and brief).",
+  "gotchas": "setup-repo fails (broken lockfile); decisions.md's pnpm 12.25.1 fix worked in worktree /home/user/f11c. The pre-commit hook's vp check --fix does not reflow long comment lines; wrap them by hand.",
+  "wip_branch": "wip/factory-foundation-f11c"
+}
