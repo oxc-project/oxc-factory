@@ -1,34 +1,16 @@
-import { getAgentByName } from "agents";
-import type { BumpAgent } from "./bump-deps/agent.ts";
+import { bumpAgent, reviewAgent, triageAgent } from "./agents.ts";
 import { log } from "./log.ts";
-import type { TriageAgent } from "./triage/agent.ts";
-import {
-  isValidDeliveryId,
-  route,
-  verifySignature,
-  type Trigger,
-  type WebhookPayload,
-} from "./triage/webhook.ts";
+import { isPullRequestEvent, route as routeReview } from "./review/webhook.ts";
+import { route as routeTriage, type Trigger } from "./triage/webhook.ts";
+import { isValidDeliveryId, verifySignature, type WebhookPayload } from "./webhook.ts";
 
 export { BumpAgent } from "./bump-deps/agent.ts";
 export { BumpDepsWorkflow } from "./bump-deps/workflow.ts";
+export { ReviewAgent } from "./review/agent.ts";
+export { ReviewWorkflow } from "./review/workflow.ts";
 export { SnapshotRegistry } from "./snapshots.ts";
 export { TriageAgent } from "./triage/agent.ts";
 export { TriageWorkflow } from "./triage/workflow.ts";
-
-// The bindings refer to this Worker by name, so their generated types are untyped.
-
-/** One bump-deps agent (and sandbox) per target repository. */
-function bumpAgent(env: Env) {
-  const namespace = env.BUMP_AGENT as DurableObjectNamespace<BumpAgent>;
-  return getAgentByName<Env, BumpAgent>(namespace, env.TARGET_REPO);
-}
-
-/** One triage agent (conversation, sandbox, and run queue) per issue. */
-function triageAgent(env: Env, issue: number) {
-  const namespace = env.TRIAGE_AGENT as DurableObjectNamespace<TriageAgent>;
-  return getAgentByName<Env, TriageAgent>(namespace, `${env.TRIAGE_REPO}#${issue}`);
-}
 
 /** Compares in constant time; hashing first makes the lengths equal. */
 async function tokenMatches(given: string, expected: string): Promise<boolean> {
@@ -72,8 +54,9 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
 }
 
 /**
- * `POST /webhook`: the GitHub App's webhook. Verifies the signature, routes the delivery, and
- * hands triggers to the issue's agent, which starts or queues the run. Never runs work inline.
+ * `POST /webhook`: GitHub events, from the relay workflow. Verifies the signature, routes the
+ * delivery to triage (issues) or review (pull requests), and hands the trigger to that issue's
+ * or pull request's agent, which starts or queues the run. Never runs work inline.
  */
 async function webhook(request: Request, env: Env): Promise<Response> {
   const body = new Uint8Array(await request.arrayBuffer());
@@ -104,19 +87,34 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     return new Response("Invalid JSON", { status: 400 });
   }
 
-  const routed = route(event, payload, env.TRIAGE_REPO, deliveryId);
+  const agent = isPullRequestEvent(event, payload) ? "review" : "triage";
+  const routed =
+    agent === "review"
+      ? routeReview(event, payload, env.REVIEW_REPO, deliveryId)
+      : routeTriage(event, payload, env.TRIAGE_REPO, deliveryId);
   if ("ignore" in routed) {
-    log("webhook-ignored", { event, action: payload.action, deliveryId, reason: routed.ignore });
+    log("webhook-ignored", {
+      event,
+      action: payload.action,
+      deliveryId,
+      agent,
+      reason: routed.ignore,
+    });
     return Response.json({ disposition: "ignored", reason: routed.ignore }, { status: 202 });
   }
-  const result = await (await triageAgent(env, routed.trigger.issue)).enqueue(routed.trigger);
-  log("webhook-routed", { event, action: payload.action, trigger: routed.trigger, ...result });
+  const trigger = routed.trigger;
+  const result =
+    "pr" in trigger
+      ? await (await reviewAgent(env, trigger.pr)).enqueue(trigger)
+      : await (await triageAgent(env, trigger.issue)).enqueue(trigger);
+  log("webhook-routed", { event, action: payload.action, agent, trigger, ...result });
   return Response.json(result, { status: 202 });
 }
 
 export default {
   /**
-   * - `POST /webhook`: issue events from the Triage relay (signed with FACTORY_WEBHOOK_SECRET).
+   * - `POST /webhook`: issue and pull request events from the Factory relay (signed with
+   *   FACTORY_WEBHOOK_SECRET).
    * - `POST /run`, `POST /triage`: manual runs, with `Authorization: Bearer <FACTORY_RUN_TOKEN>`.
    *
    * Nothing else is served.

@@ -1,0 +1,233 @@
+import { z } from "zod";
+import { neutralize } from "../markdown.ts";
+import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
+
+/** What the agent returns after reviewing. Every field is required; see the sentinels. */
+export const reviewSchema = z.object({
+  verdict: z
+    .enum(["approve", "request-changes", "comment"])
+    .describe(
+      "approve: you read the whole change and would merge it as is. request-changes: something must change before it merges. comment: you cannot judge it, or have only questions",
+    ),
+  summary: z
+    .string()
+    .describe("Markdown: what the pull request does and your assessment, in a few sentences"),
+  findings: z
+    .array(
+      z.object({
+        path: z.string().describe("File path relative to the repository root"),
+        line: z
+          .number()
+          .int()
+          .describe("Line in the pull request's version of the file, or 0 for the whole file"),
+        severity: z
+          .enum(["blocking", "suggestion", "question"])
+          .describe("blocking: must change before merging"),
+        body: z.string().describe("Markdown: the problem and what to do about it"),
+      }),
+    )
+    .describe("Your findings, most important first. Empty if there are none"),
+  checks: z
+    .array(z.string())
+    .describe("The commands you ran to check the change, such as tests. Empty if none"),
+});
+
+export type Review = z.infer<typeof reviewSchema>;
+export type Finding = Review["findings"][number];
+export type Verdict = Review["verdict"];
+
+/** The verdict the factory acts on: an approval with a blocking finding is not one. */
+export function effectiveVerdict(review: Review): Verdict {
+  if (review.verdict === "approve" && review.findings.some((f) => f.severity === "blocking")) {
+    return "request-changes";
+  }
+  return review.verdict;
+}
+
+/** The parts of the pull request that the merge decision reads. */
+export interface MergeInput {
+  verdict: Verdict;
+  /** Why the pull request may or may not be merged by the factory; see `eligibility()`. */
+  eligibility: Eligibility;
+  /** Every path the pull request changes, renames' old paths included. */
+  paths: readonly string[];
+  draft: boolean;
+  skipped: boolean;
+}
+
+export type Eligibility =
+  | { eligible: true; as: "maintainer" | "triage-fix" }
+  | { eligible: false; reason: string };
+
+export type MergeDecision = { merge: true } | { merge: false; reason: string };
+
+function listPaths(paths: readonly string[]): string {
+  const shown = paths.slice(0, 5).map((path) => `\`${path.replaceAll("`", "")}\``);
+  return paths.length > 5 ? `${shown.join(", ")} and ${paths.length - 5} more` : shown.join(", ");
+}
+
+/**
+ * Whether the factory merges the pull request it just reviewed. Decided here, not by the
+ * agent: the agent only gives the verdict. Hard rules, whatever the skill or the verdict say:
+ *
+ * - only an approval merges;
+ * - only a maintainer's pull request (its author can push) or the factory's own triage fix;
+ * - never a change to `.github/`, `.agents/` or `.vite-hooks/`: workflows run with deploy
+ *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines;
+ * - a triage fix, written from an untrusted issue, also never changes a file that runs in CI
+ *   or at deploy time (`isSensitivePath`).
+ */
+export function mergeDecision(input: MergeInput): MergeDecision {
+  if (input.verdict !== "approve") return { merge: false, reason: "the review did not approve" };
+  if (!input.eligibility.eligible) return { merge: false, reason: input.eligibility.reason };
+  if (input.draft) return { merge: false, reason: "it is a draft" };
+  if (input.skipped) return { merge: false, reason: "it is labeled `review: skip`" };
+  const forbidden = input.paths.filter(isTriageForbiddenPath);
+  if (forbidden.length > 0) {
+    return {
+      merge: false,
+      reason: `it changes ${listPaths(forbidden)}, which only a maintainer merges`,
+    };
+  }
+  if (input.eligibility.as === "triage-fix") {
+    const sensitive = input.paths.filter(isSensitivePath);
+    if (sensitive.length > 0) {
+      return {
+        merge: false,
+        reason: `this triage fix changes ${listPaths(sensitive)}, which run in CI or at deploy time`,
+      };
+    }
+  }
+  return { merge: true };
+}
+
+/** The GitHub review event for a verdict. GitHub lets no one approve their own pull request. */
+export function reviewEvent(
+  verdict: Verdict,
+  ownPullRequest: boolean,
+): "APPROVE" | "REQUEST_CHANGES" | "COMMENT" {
+  if (ownPullRequest || verdict === "comment") return "COMMENT";
+  return verdict === "approve" ? "APPROVE" : "REQUEST_CHANGES";
+}
+
+/**
+ * The lines of the new file that a unified diff (`patch` from the list-files API) shows, which
+ * are the only lines GitHub accepts review comments on (`side: RIGHT`).
+ */
+export function diffLines(patch: string): Set<number> {
+  const lines = new Set<number>();
+  let line = 0;
+  let inHunk = false;
+  for (const text of patch.split("\n")) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+    if (hunk) {
+      line = Number(hunk[1]);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) continue;
+    // "-" lines are only in the old file; "\" is "No newline at end of file".
+    if (text.startsWith("+") || text.startsWith(" ")) {
+      lines.add(line);
+      line++;
+    }
+  }
+  return lines;
+}
+
+export interface InlineComment {
+  path: string;
+  line: number;
+  side: "RIGHT";
+  body: string;
+}
+
+const SEVERITY: Record<Finding["severity"], string> = {
+  blocking: "**Blocking**",
+  suggestion: "**Suggestion**",
+  question: "**Question**",
+};
+
+/** Splits findings into inline comments (on lines the diff shows) and the rest. */
+export function placeFindings(
+  findings: readonly Finding[],
+  commentable: ReadonlyMap<string, ReadonlySet<number>>,
+): { inline: InlineComment[]; general: Finding[] } {
+  const inline: InlineComment[] = [];
+  const general: Finding[] = [];
+  for (const finding of findings) {
+    const path = finding.path.replace(/^(?:\.\/)+/, "");
+    if (finding.line > 0 && commentable.get(path)?.has(finding.line)) {
+      inline.push({
+        path,
+        line: finding.line,
+        side: "RIGHT",
+        body: `${SEVERITY[finding.severity]}: ${neutralize(finding.body.trim())}`,
+      });
+    } else {
+      general.push(finding);
+    }
+  }
+  return { inline, general };
+}
+
+/** Identifies a run's review, so a retried step finds it instead of posting a second one. */
+export function reviewMarker(runId: string): string {
+  return `<!-- oxc-factory:review run=${runId} -->`;
+}
+
+const HEADLINES: Record<Verdict, string> = {
+  approve: "approved",
+  "request-changes": "changes requested",
+  comment: "comments",
+};
+
+export interface ReviewBodyInput {
+  runId: string;
+  /** `owner/repo`, for absolute links: relative ones resolve against the page and 404. */
+  repo: string;
+  headSha: string;
+  verdict: Verdict;
+  review: Review;
+  /** Findings that are not inline comments. */
+  general: readonly Finding[];
+  decision: MergeDecision;
+}
+
+function link(repo: string, sha: string, finding: Finding): string {
+  const path = finding.path.replace(/^(?:\.\/)+/, "").replaceAll("`", "");
+  const label = finding.line > 0 ? `${path}:${finding.line}` : path;
+  const url = `https://github.com/${repo}/blob/${sha}/${encodeURI(path)}${finding.line > 0 ? `#L${finding.line}` : ""}`;
+  return `[\`${label}\`](${url})`;
+}
+
+export function renderReviewBody(input: ReviewBodyInput): string {
+  const { review } = input;
+  const lines: string[] = [reviewMarker(input.runId)];
+  lines.push(`### Review: ${HEADLINES[input.verdict]}`, "", neutralize(review.summary.trim()), "");
+  lines.push(
+    input.decision.merge
+      ? "**Merge:** I'll merge this once the required checks pass, if no one pushes to it first."
+      : `**Merge:** I won't merge this: ${input.decision.reason}.`,
+  );
+  if (input.general.length > 0) {
+    lines.push("", "#### Findings", "");
+    for (const finding of input.general) {
+      lines.push(
+        `- ${SEVERITY[finding.severity]} ${link(input.repo, input.headSha, finding)}: ${neutralize(finding.body.trim())}`,
+      );
+    }
+  }
+  if (review.checks.length > 0) {
+    lines.push("", "#### Checks I ran", "");
+    for (const check of review.checks) {
+      lines.push(`- \`${neutralize(check.replaceAll(/\s+/g, " ").trim()).replaceAll("`", "'")}\``);
+    }
+  }
+  lines.push(
+    "",
+    "---",
+    `<sub>Automated review by the oxc-factory **review** agent at ${input.headSha.slice(0, 7)}, run \`${input.runId}\`. It is a language model and can be wrong. Maintainers can rerun it by commenting \`/review\`.</sub>`,
+  );
+  return lines.join("\n");
+}

@@ -90,7 +90,23 @@ export interface PrepareOptions {
    * Git cannot fetch missing objects later: the clone token is revoked once `prepare()` returns.
    */
   history?: boolean;
+  /**
+   * Check out this pull request's head instead of the default branch. `sha` is the head the
+   * workflow read from GitHub; `prepare()` fails if the fetched head differs, so the sandbox
+   * never holds commits the workflow did not see.
+   */
+  pullRequest?: { number: number; sha: string };
 }
+
+/** What `prepare()` checked out. */
+export interface Prepared {
+  /** The commit in the workspace: the default branch's head, or the pull request's. */
+  headSha: string;
+  /** The default branch's head when it was cloned. */
+  baseSha: string;
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
 
 /**
  * A Think agent whose Durable Object owns a Container sandbox. The sandbox holds a clone of the
@@ -356,7 +372,7 @@ export abstract class SandboxAgent extends Think<Env> {
     runId: string,
     cloneToken?: string,
     options: PrepareOptions = {},
-  ): Promise<{ headSha: string }> {
+  ): Promise<Prepared> {
     this.#runId = runId;
     await this.ctx.storage.put("runId", runId);
     let restored = await this.#startSandbox();
@@ -404,15 +420,46 @@ export abstract class SandboxAgent extends Think<Env> {
     this.#assertOk("git clone", clone);
     // Automatic repacking can stall a single `git blame` for many minutes.
     this.#assertOk("git config", await this.#exec(["git", "config", "gc.auto", "0"]));
+    const baseSha = await this.#revParse("HEAD");
+    if (options.pullRequest) {
+      const { number, sha } = options.pullRequest;
+      if (!Number.isInteger(number) || number < 1 || !FULL_SHA.test(sha)) {
+        throw new Error(`Invalid pull request ${number} at ${sha}`);
+      }
+      // GitHub keeps every pull request's head under refs/pull/, forks included.
+      const ref = `refs/remotes/origin/pull/${number}`;
+      const fetch = await this.#exec(
+        ["git", "fetch", "--no-tags", "origin", `+refs/pull/${number}/head:${ref}`],
+        { env: { GIT_TERMINAL_PROMPT: "0", ...auth }, timeoutSeconds: 900 },
+      );
+      this.#assertOk("git fetch", fetch);
+      const fetched = await this.#revParse(ref);
+      if (fetched !== sha) {
+        throw new Error(`Pull request #${number} is now at ${fetched}, not ${sha}.`);
+      }
+      this.#assertOk(
+        "git checkout",
+        await this.#exec(["git", "checkout", "--quiet", "--detach", sha]),
+      );
+    }
     this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
-    const head = await this.#exec(["git", "rev-parse", "HEAD"]);
-    this.#assertOk("git rev-parse", head);
-    return { headSha: head.stdout.trim() };
+    return { headSha: await this.#revParse("HEAD"), baseSha };
   }
 
-  /** A skill the repository commits, by path. Throws if the repository does not have it. */
-  async readSkill(path: string): Promise<string> {
-    const result = await this.#exec(["cat", "--", path], { quietStdout: true });
+  async #revParse(rev: string): Promise<string> {
+    const result = await this.#exec(["git", "rev-parse", "--verify", `${rev}^{commit}`]);
+    this.#assertOk("git rev-parse", result);
+    return result.stdout.trim();
+  }
+
+  /**
+   * A skill the repository commits, by path: from the workspace, or from commit `at` (so a
+   * pull request under review cannot rewrite its reviewer's skill). Throws if it is missing.
+   */
+  async readSkill(path: string, at?: string): Promise<string> {
+    if (at !== undefined && !FULL_SHA.test(at)) throw new Error(`Invalid commit ${at}`);
+    const argv = at === undefined ? ["cat", "--", path] : ["git", "show", `${at}:${path}`];
+    const result = await this.#exec(argv, { quietStdout: true });
     if (result.exitCode !== 0) {
       throw new Error(
         `${path} not found in the repository. Commit a skill there that tells the agent what to do.`,

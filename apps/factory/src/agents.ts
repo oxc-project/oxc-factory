@@ -1,0 +1,26 @@
+/**
+ * The agents' Durable Objects, by what each one is for. The bindings refer to this Worker by
+ * name, so their generated types are untyped.
+ */
+import { getAgentByName } from "agents";
+import type { BumpAgent } from "./bump-deps/agent.ts";
+import type { ReviewAgent } from "./review/agent.ts";
+import type { TriageAgent } from "./triage/agent.ts";
+
+/** One bump-deps agent (and sandbox) per target repository. */
+export function bumpAgent(env: Env) {
+  const namespace = env.BUMP_AGENT as DurableObjectNamespace<BumpAgent>;
+  return getAgentByName<Env, BumpAgent>(namespace, env.TARGET_REPO);
+}
+
+/** One triage agent (conversation, sandbox, and run queue) per issue. */
+export function triageAgent(env: Env, issue: number) {
+  const namespace = env.TRIAGE_AGENT as DurableObjectNamespace<TriageAgent>;
+  return getAgentByName<Env, TriageAgent>(namespace, `${env.TRIAGE_REPO}#${issue}`);
+}
+
+/** One review agent (conversation, sandbox, and run queue) per pull request. */
+export function reviewAgent(env: Env, pr: number) {
+  const namespace = env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>;
+  return getAgentByName<Env, ReviewAgent>(namespace, `${env.REVIEW_REPO}#${pr}`);
+}

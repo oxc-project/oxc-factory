@@ -1,44 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import { isTriageForbiddenPath, isSensitivePath } from "../protected.ts";
-import { route, triageRunId, verifySignature, type WebhookPayload } from "./webhook.ts";
+import type { WebhookPayload } from "../webhook.ts";
+import { route, triageRunId } from "./webhook.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const DELIVERY = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
-
-async function sign(secret: string, body: Uint8Array<ArrayBuffer>): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, body));
-  return `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-}
-
-/** A request body as the Worker reads it (`new Uint8Array(await request.arrayBuffer())`). */
-function bytes(text: string): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(new TextEncoder().encode(text));
-}
-
-describe("verifySignature", () => {
-  const body = bytes('{"action":"opened"}');
-
-  it("accepts GitHub's signature of the raw body", async () => {
-    expect(await verifySignature("secret", body, await sign("secret", body))).toBe(true);
-  });
-
-  it("rejects another secret, another body, and malformed headers", async () => {
-    const other = bytes('{"action":"closed"}');
-    expect(await verifySignature("secret", body, await sign("wrong", body))).toBe(false);
-    expect(await verifySignature("secret", other, await sign("secret", body))).toBe(false);
-    expect(await verifySignature("secret", body, null)).toBe(false);
-    expect(await verifySignature("secret", body, "sha1=abc")).toBe(false);
-    expect(await verifySignature("secret", body, "sha256=zz")).toBe(false);
-    expect(await verifySignature("", body, `sha256=${"0".repeat(64)}`)).toBe(false);
-  });
-});
 
 function issuePayload(overrides: Partial<WebhookPayload> = {}): WebhookPayload {
   return {

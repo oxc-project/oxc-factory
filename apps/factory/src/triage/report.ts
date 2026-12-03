@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fence, neutralize } from "../markdown.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -86,21 +87,6 @@ export function commentMarker(runId: string): string {
   return `<!-- oxc-factory:triage run=${runId} -->`;
 }
 
-/**
- * Makes agent-written text safe to post: `@name` does not notify anyone, and `<!--` cannot
- * open an HTML comment (which could forge the factory's markers or hide text).
- */
-export function neutralize(text: string): string {
-  return text.replaceAll(/@(?=[A-Za-z0-9])/g, "@​").replaceAll("<!--", "<​!--");
-}
-
-/** A code block around `text` that `text` cannot close, whatever backticks it contains. */
-export function fence(text: string, lang = ""): string {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
-  const ticks = "`".repeat(Math.max(3, longest + 1));
-  return `${ticks}${lang}\n${text.trimEnd()}\n${ticks}`;
-}
-
 const HEADLINES: Record<TriageState, string> = {
   inProgress: "in progress",
   needsInfo: "more information needed",
@@ -153,7 +139,7 @@ export function renderComment(input: CommentInput): string {
   switch (fix.status) {
     case "pr-opened":
       lines.push(
-        `I opened #${fix.number} with a fix and a regression test. It does not merge on its own; a maintainer needs to review it.`,
+        `I opened #${fix.number} with a fix and a regression test. The factory's review agent reviews it, and merges it if it approves and the fix touches no file that runs in CI or at deploy time; otherwise a maintainer does.`,
       );
       break;
     case "human-pr":
@@ -208,7 +194,7 @@ export function renderPrBody(input: PrBodyInput): string {
   const lines: string[] = [
     `Fixes #${input.issue}.`,
     "",
-    "Automated fix by the oxc-factory **triage** agent, written from the issue's report. Review it as you would a contribution from a stranger: it is not merged automatically.",
+    "Automated fix by the oxc-factory **triage** agent, written from the issue's report. The factory's **review** agent reviews it and merges it if it approves, the required checks pass, and it changes no file that runs in CI or at deploy time. Review it as you would a contribution from a stranger.",
     "",
     "### Changes",
     "",
