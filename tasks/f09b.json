@@ -14,6 +14,6 @@
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
-  "blocked_by": null,
+  "blocked_by": "scope question to the user: (A) revert the credential-free fetch and document the trust model, or (B) keep it and add the docs",
   "archived": false
 }
