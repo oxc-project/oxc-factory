@@ -209,7 +209,7 @@ export function mergeMarker(runId: string): string {
 
 /** The comment when a run promised to merge and then did not. */
 export function renderNotMergedComment(runId: string, headSha: string, reason: string): string {
-  return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason)}. Comment \`/review\` to try again.`;
+  return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason, { ownTextAfter: true })}. Comment \`/review\` to try again.`;
 }
 
 const HEADLINES: Record<Verdict, string> = {
@@ -247,7 +247,7 @@ export function renderReviewBody(input: ReviewBodyInput): string {
   lines.push(
     input.decision.merge
       ? "**Merge:** I'll merge this once its checks pass (the ones the base branch requires, or every check if it requires none), if no one pushes to it first."
-      : `**Merge:** I won't merge this: ${neutralize(input.decision.reason)}.`,
+      : `**Merge:** I won't merge this: ${neutralize(input.decision.reason, { ownTextAfter: true })}.`,
   );
   if (input.general.length > 0) {
     lines.push("", "#### Findings", "");
