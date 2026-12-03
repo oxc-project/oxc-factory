@@ -1,0 +1,55 @@
+{
+  "task": "f04",
+  "attempt": 2,
+  "status": "landed",
+  "sha": "dc4513fec3a494a55e75fcc421c158fa092c1d12",
+  "branch": "factory-foundation/t04-triage-pipeline",
+  "pushed": "61363bd..dc4513f, fast-forward (plain git push); no rebase, no force-push, no other layer touched. All six commits Dunqing/Dunqing (%an/%cn).",
+  "gate": "vp run ready with node_modules/.bin/vp (v1.8.0) after pnpm@12.25.1 install --frozen-lockfile, on dc4513f: pass. 6/6 tasks, 12 test files / 98 tests passed (96 before + 2 branchState tests), vp check clean, tree clean afterwards.",
+  "findings": {
+    "r04 #1 (sandbox-agent.ts bisect reset --quiet)": {
+      "outcome": "fixed",
+      "sha": "3d0048e",
+      "note": "Runs `git bisect reset HEAD` and asserts exit 0. Reproduced on git 2.43: exit 0 with and without a running bisect, no BISECT_* files left, HEAD unchanged (`HEAD` avoids checking out the bisect's starting commit, which could fail; the detached checkout of headSha follows)."
+    },
+    "r04 #2 (changes.ts othersCommits 404)": {
+      "outcome": "fixed",
+      "sha": "b92008b",
+      "note": "othersCommits is replaced by branchState: getRef first (404 → {tip: null, foreign: []}), then compare `${base}...${tip}`; a 404 on an existing branch returns the tip as foreign ('no history in common'). Unit tests cover both cases with a stub Octokit."
+    },
+    "r04 #3 nit (no HEAD check after the fix turn)": {
+      "outcome": "fixed",
+      "sha": "2fde4a0",
+      "note": "SandboxAgent.headDescendsFrom(sha) (`git merge-base --is-ancestor`); #verify and the pull-request step discard the fix unless HEAD is headSha or a descendant. The fix prompt now says so instead of 'whatever HEAD points at'."
+    },
+    "r04 #5 nit (stale triage PR stays open)": {
+      "outcome": "fixed",
+      "sha": "dc4513f",
+      "note": "The no-change discards (verify's empty diff, pull-request's empty files, commit null, already on the default branch) become an internal 'up-to-date' outcome, reported as discarded; a close-stale-pr step comments and closes the open factory/triage-<n> PR unless the branch is gone or holds foreign commits. It never fails the triage (.catch, like request-review). README and AGENTS.md updated."
+    },
+    "r04 pre-existing (App commit by author login only)": {
+      "outcome": "fixed (changes.ts); review/pr.ts:174 not touched",
+      "sha": "d93fa85",
+      "note": "isAppCommit requires author login == botLogin, committer login == web-flow, and commit.verification.verified. Checked on real App commits (PR #22 by oxc-captain[bot], PR #9 by oxc-guard[bot]): author = the bot, committer = web-flow, verified, reason valid. The same author-only check in review/pr.ts:174 (headOnlyAppCommits / eligibility) is Stack B's file, so per decisions.md it is reported, not changed here: it should get the same rule in Stack B (t02's layer). Unit tests cover amended (other committer) and unsigned commits."
+    },
+    "r04 pre-existing (push race between othersCommits and forceBranch)": {
+      "outcome": "fixed",
+      "sha": "e442a92",
+      "note": "Triage now moves the branch with moveBranch: GraphQL updateRefs with beforeOid = the tip branchState read (40 zeros when it did not exist), force true for the non-fast-forward. A push in between fails the step; the retry's branchState sees it and returns human-pr. bump-deps keeps forceBranch (t03's code, not in r04's findings)."
+    },
+    "r04 #4, #6": { "outcome": "not in this task", "note": "t03's code, assigned to f03." },
+    "r04 #7": { "outcome": "skipped", "note": "Marked noting only." }
+  },
+  "summary": [
+    "Six commits on t04 (3d0048e, b92008b, d93fa85, e442a92, 2fde4a0, dc4513f) fix r04's must-fix #1 and #2, nits #3 and #5, and both pre-existing items; head dc4513f, gate passes.",
+    "AGENTS.md's triage rule now names branchState, isAppCommit and moveBranch, and the code map lists close-stale-pr; README's triage step 4 mentions the moved-HEAD discard and the stale-PR close.",
+    "For Stack B: review/pr.ts:174 still recognizes the App's commits by author login only; the fix is to reuse the isAppCommit rule (author bot, committer web-flow, verified). Not changed here because the stacks share no files.",
+    "t06 and t09 are now based on the old t04 tip 61363bd; the restack task rebases them. Expect conflicts in AGENTS.md and README.md (keep both sides) and in triage/workflow.ts if t06 edits the fix path."
+  ],
+  "gotchas": [
+    "The gate's first step generates Worker types; before it has run once, the pre-commit hook (vp check --fix) fails with 'Cannot find name Env'. Run node_modules/.bin/vp run ready once before the first commit.",
+    "updateRefs and the web-flow/verified shape of App commits are checked against GitHub's docs and real commits, but moveBranch itself has not run against the API (GraphQL is blocked in these sessions); the first triage fix after deploy exercises it. bump-deps already uses github.graphql with the same App token.",
+    "decisions.md's pnpm 12.25.1 fix was needed again; the lockfile stayed clean."
+  ],
+  "wip_branch": "wip/factory-foundation-f04"
+}
