@@ -233,7 +233,10 @@ describe("pull request", () => {
       ["fix(linter,parser): crash", "fix(linter,parser): crash"],
       ["fix(@oxc-project/types): wrong", "fix(@\u200boxc-project/types): wrong"],
       ["fix(parser): panic on empty input", "fix(parser): panic on empty input"],
-      ["fix(parser): Panic: on empty input", "f\u200bix(parser): Panic: on empty input"],
+      ["fix(parser): Panic: on empty input", "fix(parser): Panic: on empty input"],
+      ["fix(parser): don't panic", "fix(parser): don't panic"],
+      ["fix: crash.", "fix: crash."],
+      ["fix: [linter] crash", "f\u200bix: [linter] crash"],
       ["fix: o/r&#x23;7 crash", "f\u200bix: o/r&#x23;7 crash"],
     ]) {
       expect(prTitle({ ...fixReport, title }, "x", 7)).toBe(expected);
@@ -244,7 +247,13 @@ describe("pull request", () => {
     expect(prTitle({ ...fixReport, title: "" }, "fix: crash", 7)).toBe("fix: crash (#7)");
     expect(prTitle({ ...fixReport, title: "" }, "Fix(x): crash", 7)).toBe("fix: crash (#7)");
     const fallback = (issueTitle: string) => prTitle({ ...fixReport, title: "" }, issueTitle, 7);
-    for (const issueTitle of ["no-foo false positive", "crash in #9", "Crash on C# input"]) {
+    for (const issueTitle of [
+      "no-foo false positive",
+      "crash in #9",
+      "Crash on C# input",
+      "can't parse",
+      "Panic: x",
+    ]) {
       expect(fallback(issueTitle)).toBe(`fix: ${issueTitle} (#7)`);
     }
     for (const [issueTitle, subject] of [
@@ -257,7 +266,7 @@ describe("pull request", () => {
       ["o/r&#x23;9 crashes", "o/r&#x23;9 crashes"],
       ["github.com/o/r/Issues/9", "github.com/o/r/Issues/9"],
       ["[linter] crash", "[linter] crash"],
-      ["Panic: x", "Panic: x"],
+      ["C# crash", "C# crash"],
     ]) {
       expect(fallback(issueTitle)).toBe(`fix: \u200b${subject} (#7)`);
     }

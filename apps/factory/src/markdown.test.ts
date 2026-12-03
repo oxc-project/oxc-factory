@@ -172,6 +172,13 @@ describe("neutralizeTitle", () => {
       "fix: crash",
       "fix(parser): panic on empty input",
       "fix(Issues): crash",
+      "fix(parser): don't panic",
+      "fix: can't parse",
+      "fix: crash.",
+      "fix: crash, again",
+      "fix: crash; again",
+      "fix(parser): Panic: on empty input",
+      "fix: don't.",
     ]) {
       expect(neutralizeTitle(text)).toBe(text);
     }
@@ -219,7 +226,17 @@ describe("neutralizeTitle", () => {
       "fix: word\u2028[1]: https://github.com/o/r/issues/7",
       "fix: [linter] crash",
       "fix: `no-foo` false positive",
-      "fix: Panic: x",
+      'fix: "x" is undefined',
+      "fix: GH-7.",
+      "fix: crash.#7",
+      "fix: crash:#7",
+      "fix: x'#7",
+      "fix: crash..",
+      "fix: 'x",
+      "fix: x'",
+      "fix: x''y",
+      "fix: a:b",
+      "fix: crash.\r[1]: https://github.com/o/r/issues/7",
       "fix: 1.2 regression",
       "fix: I/O error on Windows",
       "fix(parser): src/foo.ts panics",
@@ -250,11 +267,21 @@ describe("neutralizeAfterKeyword", () => {
       "github.com/o/r/Issues/9",
       "word\r[1]: https://github.com/o/r/issues/9",
       "[linter] crash",
-      "Panic: x",
+      "C# crash",
+      "GH-9.",
+      "crash.#9",
+      "x'#9",
     ]) {
       expect(neutralizeAfterKeyword(text)).toBe(`\u200b${text}`);
     }
-    for (const text of ["crash in #9", "no-foo crashes", "crash"]) {
+    for (const text of [
+      "crash in #9",
+      "no-foo crashes",
+      "crash",
+      "can't parse",
+      "Panic: x",
+      "crash.",
+    ]) {
       expect(neutralizeAfterKeyword(text)).toBe(text);
     }
     expect(neutralizeAfterKeyword("fixes #3")).toBe("f\u200bixes #3");
