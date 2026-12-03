@@ -90,28 +90,60 @@ describe("neutralize", () => {
     expect(neutralize("email a@b.c")).not.toMatch(/@[A-Za-z0-9]/);
   });
 
-  // GitHub's own pattern, loosened: a keyword, an optional colon, and an issue reference.
-  const closes =
-    /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\W*\s+\W*(?:#|gh-|[\w.-]+\/[\w.-]+#|https?:)/i;
-
-  it("defuses closing keywords before issue references", () => {
+  it("defuses every closing keyword, whatever follows it", () => {
     for (const text of [
       "Closes #12",
       "This fixes #3 too.",
       "fixed: #4",
       "RESOLVES oxc-project/oxc#5",
+      "Resolve oxc-project/oxc#5 and #6",
       "resolved GH-6",
       "close https://github.com/o/r/issues/7",
+      "Fixes <https://github.com/o/r/issues/7>",
+      "Fixes www.github.com/o/r/issues/7",
+      "Fixes \\#7",
+      'Fixes "#7"',
       "Fixes [#8](https://github.com/o/r/issues/8)",
       "**Fixes** #9",
+      "__Fixes__ #9",
+      "fix#1",
+      "It fixes the crash.",
+      "Closed the file handle.",
+      "auto-fix: x",
     ]) {
-      expect(text).toMatch(closes);
-      expect(neutralize(text)).not.toMatch(closes);
+      const safe = neutralize(text);
+      expect(safe).not.toMatch(/close|fix|resolve/i);
+      expect(safe.replaceAll("\u200b", "")).toBe(text);
     }
   });
 
-  it("leaves closing keywords alone in prose", () => {
-    for (const text of ["It fixes the crash.", "Closes the file handle.", "prefix #1", "fix#1"]) {
+  it("leaves a title's conventional-commit fix type alone", () => {
+    for (const text of ["fix: typo", "fix(factory): keep the last line", "fix(a/b)!: drop x"]) {
+      expect(neutralize(text)).toBe(text);
+    }
+    for (const text of [
+      "fix: #7",
+      "fix: GH-7",
+      "fix: o/r#7",
+      "fix: https://github.com/o/r/issues/7",
+      "fix(x): #7",
+      "Fixes: crash",
+    ]) {
+      expect(neutralize(text)).not.toMatch(/^fix/i);
+    }
+    expect(neutralize("fix: a and fixes #7")).toMatch(/^fix: a and f\u200bixes #7$/);
+    expect(neutralize("x fix: typo")).toBe("x f\u200bix: typo");
+  });
+
+  it("leaves longer words that contain a closing keyword alone", () => {
+    for (const text of [
+      "prefix #1",
+      "a fixture",
+      "enclosed #2",
+      "the closet",
+      "a resolver",
+      "Fixups",
+    ]) {
       expect(neutralize(text)).toBe(text);
     }
   });
