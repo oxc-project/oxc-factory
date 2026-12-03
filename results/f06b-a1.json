@@ -1,0 +1,72 @@
+{
+  "task": "f06b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "540fba4",
+  "branch": "factory-foundation/t06-run-base",
+  "gate": "pass: node_modules/.bin/vp run ready on the tree committed as 540fba4 (pnpm 12.25.1, frozen lockfile): 6/6 tasks, 13 test files / 109 tests passed, exit 0; the pre-commit vp check --fix changed nothing.",
+  "findings": [
+    {
+      "id": 1,
+      "severity": "must-fix",
+      "outcome": "fixed",
+      "sha": "540fba4",
+      "note": "decide() returns start-pending with queueAfter, true only for an unverified trigger. A writer whose check says no (and an older trusted trigger, see #6) is dropped once the stuck pending run has started, also when that run was a duplicate. Tests: decide(stuck, id, 'writer', false) and the outsider-then-reply sequence."
+    },
+    {
+      "id": 2,
+      "severity": "must-fix",
+      "outcome": "fixed",
+      "sha": "540fba4",
+      "note": "#start adopts only on 'active'. On 'unknown' it records the run as untracked (so nothing starts beside it) and throws RunStateUnknown. In start/dropPending the maintainer's pending trigger is kept, no pending-replaced is logged, and a status retry is scheduled; the trigger reports 'duplicate'. Elsewhere the trigger or pending stays queued and is retried."
+    },
+    {
+      "id": 3,
+      "severity": "nit",
+      "outcome": "fixed",
+      "sha": "540fba4",
+      "note": "When #canPush throws, enqueue runs #startPending() (starts a stuck pending run if nothing is active) before rethrowing."
+    },
+    {
+      "id": 4,
+      "severity": "nit",
+      "outcome": "fixed",
+      "sha": "540fba4",
+      "note": "rank now keeps the arrival order for an event and for any writer not known to be untrusted, so an unchecked command that starts on an idle queue and fails keeps its order. Unverified triggers still get none."
+    },
+    {
+      "id": 5,
+      "severity": "nit",
+      "outcome": "fixed",
+      "sha": "540fba4",
+      "note": "#activeRun returns a confirmed run before an unknown one. Waiting on an unreadable run uses #retryStatusLater with its own counter (pendingStatusRetries, same backoff and cap), so it spends no start-failure slot and logs status-unknown at warn instead of start-failed."
+    },
+    {
+      "id": 6,
+      "severity": "nit",
+      "outcome": "fixed",
+      "sha": "540fba4",
+      "note": "trusted && pendingNewer on an idle queue: start-pending with queueAfter false, so the older trigger is dropped after the newer one starts. Tested."
+    },
+    {
+      "id": 7,
+      "severity": "nit",
+      "outcome": "fixed",
+      "sha": "540fba4",
+      "note": "schedule() now goes through #scheduleRetry, which logs and swallows its failure, so #startFailed no longer throws after incrementing the counter and the outer catch cannot count it twice."
+    },
+    {
+      "id": 8,
+      "severity": "pre-existing",
+      "outcome": "fixed",
+      "sha": "540fba4",
+      "note": "The queue case of #enqueue schedules a status retry when the active run is unconfirmed."
+    }
+  ],
+  "summary": "One commit, 540fba4, on factory-foundation/t06-run-base (fast-forward from 5a1c4bf), fixing all eight rf06 findings in run-queue-decision.ts (+tests) and run-queue.ts. The narrowed credentials exception (metadata:read token, revoked in finally) is untouched. README and AGENTS.md wording still matches the behavior, so neither changed. The Durable Object paths (#2-#5, #7, #8) have no unit tests, as before (AGENTS.md: pure modules only); they were checked by reading the paths and by the type check.",
+  "gotchas": [
+    "setup-repo fails with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile works.",
+    "A RunStateUnknown run is stored under UNTRACKED_KEY: until its status reads, #activeRun reports it as an unconfirmed active run, so new triggers queue behind it rather than starting beside it."
+  ],
+  "wip_branch": "wip/factory-foundation-f06b"
+}
