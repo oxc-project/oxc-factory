@@ -189,7 +189,7 @@ export interface BranchState {
 
 /**
  * Reads `branch`: where it points, and its commits that are not on `base` and that the App
- * (`botLogin`) did not make. Check this before `forceBranch`, which would drop them.
+ * (`botLogin`) did not make. Check this before moving the branch (`moveBranch`, from `tip`).
  */
 export async function branchState(
   github: Octokit,
@@ -236,6 +236,39 @@ export async function forceBranch(
     if (httpStatus(error) !== 422 && httpStatus(error) !== 404) throw error;
     await github.rest.git.createRef({ ...ref, ref: `refs/heads/${branch}`, sha });
   }
+}
+
+/** The object id that, as a ref's old value, says the ref does not exist yet. */
+const NO_REF = "0".repeat(40);
+
+/**
+ * Points `branch` at `to`, but only if it still points at `from` (null: only if it does not
+ * exist), so a push made since `from` was read is never dropped. Throws when the branch moved;
+ * read it again (`branchState`) before retrying. `repositoryId` is the repository's node id.
+ */
+export async function moveBranch(
+  github: Octokit,
+  options: { repositoryId: string; branch: string; from: string | null; to: string },
+): Promise<void> {
+  // REST cannot compare and swap a ref; GraphQL's updateRefs can, atomically.
+  await github.graphql(
+    `mutation ($repositoryId: ID!, $refUpdates: [RefUpdate!]!) {
+      updateRefs(input: { repositoryId: $repositoryId, refUpdates: $refUpdates }) {
+        clientMutationId
+      }
+    }`,
+    {
+      repositoryId: options.repositoryId,
+      refUpdates: [
+        {
+          name: `refs/heads/${options.branch}`,
+          beforeOid: options.from ?? NO_REF,
+          afterOid: options.to,
+          force: true,
+        },
+      ],
+    },
+  );
 }
 
 /** Opens a pull request from `head` into `base`, or updates the title and body of the open one. */
