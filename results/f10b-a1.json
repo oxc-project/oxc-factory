@@ -1,0 +1,20 @@
+{
+  "task": "f10b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "22dfe0b",
+  "branch": "factory-foundation/t10-exclusive-prepare",
+  "gate": "vp run ready (node_modules/.bin/vp, pnpm 12.25.1 --frozen-lockfile, lockfile unchanged) on 22dfe0b: pass, exit 0, 6/6 tasks, 15 test files, 126 tests (4 new), both apps build, no lint warnings",
+  "findings": {
+    "rf10 #1 (unbounded #destroysSettled wait)": "fixed 22dfe0b: #startSandbox now waits at most DESTROY_TIMEOUT_MS (5 min) for destroys in flight (DestroyTracker.settled via withTimeout) and fails the start when exceeded. The same bound now also covers the start's own destroy of a previous sandbox, which had the same unbounded await.",
+    "rf10 #2 (destroy tracking untested)": "fixed 22dfe0b: the tracking moved to a pure DestroyTracker in sandbox-generation.ts, with tests for no destroys, a destroy added while waiting, a failed destroy counting as settled, and the timeout. withTimeout moved to tools.ts so both modules share it.",
+    "rf10 #3 (docs say only prepare claims generations)": "fixed 22dfe0b: sandbox-generation.ts's header and assertCurrent comment, and AGENTS.md's code map and Sandbox rule, now say the cleanup step (destroySandbox) claims a generation too; AGENTS.md also documents the destroy wait bound."
+  },
+  "summary": "All three rf10 findings fixed in one fast-forward commit, 22dfe0b, on t10's branch (ab98461..22dfe0b). A destroy that never settles now fails a sandbox start after 5 minutes instead of holding every later start in the Durable Object until the step times out. No rebases or force-pushes; no other layer touched.",
+  "gotchas": [
+    "setup-repo failed as decisions.md says; npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile in a worktree worked, lockfile unchanged.",
+    "Don't touch the working tree (e.g. git stash) while vp run ready runs in the background: the first gate run read stashed-away files and failed spuriously.",
+    "For the restack: t10's destroy tracking is now DestroyTracker in sandbox-generation.ts and withTimeout lives in tools.ts; a layer above that adds destroys should still go through #destroyContainer."
+  ],
+  "wip_branch": "wip/factory-foundation-f10b"
+}
