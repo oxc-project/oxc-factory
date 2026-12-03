@@ -1,0 +1,70 @@
+{
+  "task": "f09",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+  "branch": "factory-foundation/t09-repo-environments",
+  "gate": "vp run ready (repo-local node_modules/.bin/vp v1.8.0, pnpm 12.25.1 frozen install) on the tree committed as 42e80f6: passed, 6/6 tasks successful, 122 tests",
+  "findings": {
+    "1": {
+      "outcome": "fixed",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "Every token-carrying git command (clone, build fetch, #moveToBranchHead fetch, PR fetch) runs as `git -c core.hooksPath=/dev/null` with GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1 and without the repository's env (no HTTPS_PROXY/SSL_CERT_FILE from env.json). Before the environment snapshot, #cleanGitDir() checks .git and .git/config are not symlinks, unsets every local config key outside the init/remote set (unexpectedGitConfig(), tested), refuses the snapshot if any remain, and recreates .git/hooks empty. Fresh-.git fetch was not used: fetching the PR head into an empty repo would download its full history."
+    },
+    "2": {
+      "outcome": "fixed",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "prepare() starts with env {}; #startTools (bootstrap + tools snapshot) runs without it; the build applies env only right before the setup."
+    },
+    "3": {
+      "outcome": "fixed",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "ENVIRONMENT_BUILD_MS = 8 min bounds the whole build via a Deadline: bootstrap, fetch, setup (keeps 2 min for the snapshot) and both snapshots get the remaining time as their limit. A timed-out build is recorded like any other failure and logged environment-build-failed with timedOut: true. PREPARE_STEP untouched."
+    },
+    "4": {
+      "outcome": "fixed",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "Any build failure, and a just-built snapshot that does not restore, is recorded by key as {key, at, count} (registry key <name>:build-failed). Retry after BUILD_RETRY_MS (1 h), or BUILD_RETRY_REPEATED_MS (24 h) once the same key failed twice in a row."
+    },
+    "5": {
+      "outcome": "fixed",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "Same mechanism as #4: a single non-zero setup exit (e.g. npm 503) waits 1 h, not 24 h; only a repeat waits a day. SetupFailed removed."
+    },
+    "6": {
+      "outcome": "fixed",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "prepareSandbox catches any readEnvironment error, logs environment-read-failed, and goes on without an environment. Token creation errors still fail the step as before."
+    },
+    "7": {
+      "outcome": "fixed",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "env is set only after a successful restore/build; a skipped or failed environment resets it to {} (code fix, README now says env is dropped too)."
+    },
+    "8": {
+      "outcome": "fixed (documented)",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "Kept git clean -ffd: cleaning ignored files would throw away exactly what environments cache (Rust target/, .venv, etc.). README and the #moveToBranchHead comment now say ignored files survive like a CI cache, stale outputs included, and that a setup should install, not build."
+    },
+    "9": {
+      "outcome": "fixed",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "blobShas uses the Trees API (non-recursive, one listing per directory, commit SHA as root tree-ish, verified with gh api); a truncated tree throws and falls back via #6. Walk logic is the pure blobShasInTree(), tested with a fake tree lister."
+    },
+    "10": {
+      "outcome": "fixed",
+      "sha": "42e80f63ef90259eb706204a0a7ec609e3e4143d",
+      "how": "Names are split on _ and camelCase; TOKEN/SECRET/PASSWORD/PASSWD/CREDENTIAL(S)/AUTH/OAUTH/AUTHTOKEN refuse anywhere, KEY/KEYS/APIKEY only as the last word. AUTHOR_NAME, KEYBOARD_LAYOUT, CACHE_KEY_PREFIX pass; npm_config__auth, authToken, API_KEY refuse (tests)."
+    }
+  },
+  "summary": "All ten r09 findings fixed in one commit on t09 (42e80f6, fast-forward from 7df5cdc). Token git is hardened and the snapshot's .git config/hooks are reset; the tools snapshot never sees repo env; the build has its own 8-minute budget inside the prepare step; every build failure is recorded with 1 h then 24 h backoff; environment read errors fall back; cache key blobs come from the Trees API; secret-name matching uses whole words. README and AGENTS.md updated.",
+  "gotchas": [
+    "For t10 (#3): PREPARE_STEP's 20 min was not changed. The environment build is capped by ENVIRONMENT_BUILD_MS (8 min) in sandbox-agent.ts; after it the step still needs restore + fetch + vp install, or on failure the fallback start + clone + install. If t10 changes PREPARE_STEP's timeout, keep ENVIRONMENT_BUILD_MS at roughly 40% of it or below; the README says 'within 8 minutes'. A step timeout itself (not the build budget) still records nothing.",
+    "For the restack: t10 touches sandbox-agent.ts (#exec/destroySandbox start generation). 42e80f6 changes #exec's env (withoutRepoEnv option), #startTools/#bootstrap signatures, #startEnvironment/#buildEnvironment and adds #cleanGitDir/#setSandboxEnv, so expect conflicts there; keep both sides.",
+    "Residual not covered by #1 (design question, not fixed): the setup runs as root, so it can still replace the git binary, libcurl or the CA store in the snapshot, which later token-carrying git would use. Closing that needs an unprivileged setup or no token in restored runs.",
+    "A successful build does not clear the failure record; a later failure of the same key continues its count (goes to 24 h sooner). Minor.",
+    "The setup's effective limit dropped from 15 min to about 8 min minus bootstrap and fetch minus a 2-minute snapshot reserve.",
+    "setup-repo failed as in decisions.md; npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile fixed it."
+  ],
+  "wip_branch": null
+}
