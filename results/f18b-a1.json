@@ -1,0 +1,20 @@
+{
+  "task": "f18b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "45a6155566c7190e7fb275c8da765de6d7c1e844",
+  "branch": "factory-foundation/t18-review-fixes-b",
+  "commits": {
+    "afa46d3": "rf18 #1",
+    "a64bd8d": "rf18 #2",
+    "45a6155": "rf18 #3"
+  },
+  "gate": "pass: node_modules/.bin/vp run ready (pnpm 12.25.1, frozen lockfile) at 45a6155: check clean, 11 files / 140 tests passed, 6/6 tasks successful; tree clean afterwards",
+  "identity": "bae5374..45a6155: all Dunqing/Dunqing; pushed by fast-forward",
+  "summary": "1 (must-fix) fixed in afa46d3: endsToken() keeps a keyword at the very end of the text (bare, or before a final '>') only with the new opt-in NeutralizeOptions.ownTextAfter; without it the keyword is defused (fail closed). Only the review's two merge-reason sites pass it (both followed by a literal '.'). bump-deps' proseCell does not, so from='1.0/fixes', to='#7' renders '| 1.0/f\\u200bixes | #7 |' (new test in bump-deps/report.test.ts). inlineCode() without { comment: true } also defuses an end-of-span keyword now, since rendering drops the closing backticks (inlineCode('crates/x/src/fix') gets a ZWSP; cosmetic, PR bodies only). New markdown test covers the end-of-text cases with and without the option; AGENTS.md's markdown rule mentions the option. 2 fixed in a64bd8d: rateLimitWaitMs() floors every wait at 1 s (MIN_RATE_LIMIT_WAIT_MS), so retry-after: 0 or a past reset adds 1 s per attempt to the 3-minute budget instead of spinning; tests updated. 3 fixed in 45a6155: rewrapped markdown.ts fencedBlocks() doc and ReviewWorkflow's doc to 100 columns (other >100 lines in the tree are strings/code, not touched).",
+  "gotchas": [
+    "setup-repo failed again (ERR_PNPM_BROKEN_LOCKFILE); decisions.md's fix (npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked.",
+    "GitHub rendering of the table case is still unverified on github.com (POST /markdown unreachable); the fix does not depend on it, as it fails closed."
+  ],
+  "wip_branch": "wip/factory-foundation-f18b"
+}
