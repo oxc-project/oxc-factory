@@ -1,0 +1,22 @@
+{
+  "id": "t10",
+  "title": "prepare() exclusive per Durable Object: stale attempts abort",
+  "depends_on": [
+    "t09"
+  ],
+  "files": [
+    "apps/factory/src/sandbox-agent.ts (#startSandbox, #exec, destroySandbox, prepare)",
+    "apps/factory/src/steps.ts (PREPARE_STEP)",
+    "a pure helper and its test, if useful",
+    "AGENTS.md (Sandbox section)"
+  ],
+  "brief": "Read decisions.md first, then results/r01-a1.json for the finding. Stack A, top layer: branch factory-foundation/t10-exclusive-prepare from t09's branch (factory-foundation/t09-repo-environments). Problem: PREPARE_STEP times out at 20 min (steps.ts:18), but bootstrap, clone and install can take about 55. A Workflows retry then runs prepare() while the timed-out attempt is still running, and both can send commands to one container (sandbox-agent.ts:227 at t01). Done when:\n- each sandbox start gets a generation, stored in Durable Object storage, and every #exec and destroySandbox from a stale generation fails without touching the container;\n- a stale attempt can never run a command (clone included) in a container that a newer attempt started;\n- the prepare step's timeout covers a realistic worst case, with the reason in a comment.\nKeep t01's and t09's rules (fresh container, snapshot only before untrusted code, only prepare() starts the sandbox). Unit-test the pure part. Skills: writing-commits-and-prs, cloudflare:durable-objects, cloudflare:workflows if useful.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
