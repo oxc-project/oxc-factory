@@ -19,6 +19,7 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
 - Per-repo sandbox environments (added 2026-12-03, relayed by the report session): the user asked for them "Claude code cloud env style, different repos can have different env", and picked:
   - "In the target repo (Recommended)": a file in the repository, read from the default branch only, like the skills, so a PR cannot change its own environment;
   - "New task after t01 (Recommended)": task t09, stacked on Stack A (on top of t06), in t08's PR set.
+- t01's out-of-brief changes (2026-12-03, relayed by the report session): "yes, keep both". This keeps (1) the snapshot expiry: snapshots older than a week are no longer restored, so the weekly retake starts from the image; and (2) the new apps/factory/src/sandbox-start.ts with its tests, plus the edit to README's snapshot paragraph.
 
 ## Rules for every task, set by the setup session from the decisions above
 
