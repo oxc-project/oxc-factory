@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
 import { escapeWrapperTags, renderIssue, type IssueContext } from "./context.ts";
-import { absolutize, fence, neutralize } from "../markdown.ts";
 import { finalState, selectClassificationLabels, staleStateLabels } from "./labels.ts";
 import {
   commentMarker,
@@ -89,45 +88,6 @@ describe("labels", () => {
         "confirmed",
       ),
     ).toEqual(["triage: in progress"]);
-  });
-});
-
-describe("neutralize", () => {
-  it("defuses mentions and HTML comments", () => {
-    const text = neutralize("cc @octocat and @oxc-project/core <!-- oxc-factory:triage -->");
-    expect(text).not.toMatch(/@[A-Za-z0-9]/);
-    expect(text).not.toContain("<!--");
-    expect(neutralize("email a@b.c")).not.toMatch(/@[A-Za-z0-9]/);
-  });
-});
-
-describe("fence", () => {
-  it("cannot be closed by the fenced text", () => {
-    const fenced = fence("```\ninjected\n````", "text");
-    expect(fenced.startsWith("`````text\n")).toBe(true);
-    expect(fenced.endsWith("\n`````")).toBe(true);
-  });
-});
-
-describe("absolutize", () => {
-  it("rewrites relative repository paths to the commit's blob URL", () => {
-    expect(
-      absolutize(
-        "[Run an agent workflow](.github/workflows/run.yml), [route()](./apps/factory/src/triage/webhook.ts) and [labels](/labels.ts)",
-        "oxc-project/oxc-factory",
-        "0123456789abcdef",
-      ),
-    ).toBe(
-      "[Run an agent workflow](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/.github/workflows/run.yml), " +
-        "[route()](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/apps/factory/src/triage/webhook.ts) " +
-        "and [labels](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/labels.ts)",
-    );
-  });
-
-  it("leaves absolute URLs, anchors and other schemes alone", () => {
-    const text =
-      "[run.yml](https://github.com/o/r/blob/0123/.github/workflows/run.yml), [steps](#reproduction), [mail](mailto:a@b.c), [mirror](//example.com/x)";
-    expect(absolutize(text, "o/r", "0123")).toBe(text);
   });
 });
 

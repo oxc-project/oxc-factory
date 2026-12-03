@@ -34,11 +34,6 @@ export interface IssueContext {
   openIssues: { number: number; title: string }[];
 }
 
-export function truncate(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max)}\n[... ${text.length - max} more characters truncated ...]`;
-}
-
 /**
  * Keeps untrusted text from closing the tags it is wrapped in, so it cannot pass itself off
  * as the factory's own prompt.

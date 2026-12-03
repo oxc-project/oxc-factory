@@ -2,6 +2,7 @@
  * Which webhook deliveries start a review run. Pure, so it is unit-tested; `src/index.ts`
  * verifies the signature and hands the trigger to the pull request's agent.
  */
+import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
 
 /**
@@ -27,9 +28,6 @@ export const REVIEW_COMMAND = "/review";
 
 /** Set by maintainers to keep the factory off a pull request. The factory never adds it. */
 export const SKIP_LABEL = "review: skip";
-
-/** bump-deps' branch. Its pull request merges on its own once `ci` passes. */
-export const BUMP_DEPS_BRANCH = "factory/bump-deps";
 
 /** The Workflow instance id for a trigger: `[A-Za-z0-9_-]`, at most 100 characters. */
 export function reviewRunId(trigger: Pick<Trigger, "pr" | "deliveryId">): string {

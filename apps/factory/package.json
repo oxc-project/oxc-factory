@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "catalog:",
+    "@types/node": "catalog:",
     "cf": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

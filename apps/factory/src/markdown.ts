@@ -76,6 +76,11 @@ function absolute(target: string, repo: string, sha: string): string {
   return `https://github.com/${repo}/blob/${sha}/${encodeURI(target.replace(/^(?:\.?\/)+/, ""))}`;
 }
 
+/** Inline code around `text`, which loses its backticks so it cannot close the span. */
+export function inlineCode(text: string): string {
+  return `\`${text.replaceAll("`", "")}\``;
+}
+
 /** A code block around `text` that `text` cannot close, whatever backticks it contains. */
 export function fence(text: string, lang = ""): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));

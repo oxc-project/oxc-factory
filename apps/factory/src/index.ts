@@ -36,7 +36,7 @@ async function runBumpDeps(env: Env): Promise<Response> {
   // Distinct from the cron's `bump-<date>`, so a manual run never collides with it.
   const id = `bump-manual-${now.getTime()}`;
   await (await bumpAgent(env)).startRun(date, id);
-  console.log(`bump-deps manual run ${id} started for ${env.TARGET_REPO}`);
+  log("bump-deps-started", { runId: id, repo: env.TARGET_REPO, trigger: "manual" });
   return Response.json({ id }, { status: 202 });
 }
 
@@ -135,6 +135,6 @@ export default {
   async scheduled(controller, env) {
     const date = new Date(controller.scheduledTime).toISOString().slice(0, 10);
     const id = await (await bumpAgent(env)).startRun(date);
-    console.log(`bump-deps run ${id} started for ${env.TARGET_REPO}`);
+    log("bump-deps-started", { runId: id, repo: env.TARGET_REPO, trigger: "cron" });
   },
 } satisfies ExportedHandler<Env>;

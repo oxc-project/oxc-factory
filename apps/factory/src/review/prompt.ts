@@ -1,5 +1,4 @@
-import type { PullRequestContext } from "./pr.ts";
-import { MAX_LISTED_FILES } from "./pr.ts";
+import { MAX_LISTED_FILES, type PullRequestContext } from "./pr.ts";
 
 /**
  * The skill the target repository commits to tell the agent how to review its pull requests,

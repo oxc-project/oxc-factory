@@ -9,23 +9,17 @@ import {
   type Octokit,
   type RepoRef,
 } from "../github.ts";
-import { isBot, labelNames } from "../webhook.ts";
-import type { Trigger } from "./webhook.ts";
-import {
-  MAX_BODY_CHARS,
-  MAX_COMMENTS,
-  MAX_COMMENT_CHARS,
-  truncate,
-  type IssueContext,
-} from "./context.ts";
+import { truncateHead } from "../tools.ts";
+import { hasLabel, isBot, labelNames } from "../webhook.ts";
+import { MAX_BODY_CHARS, MAX_COMMENTS, MAX_COMMENT_CHARS, type IssueContext } from "./context.ts";
 import {
   SKIP_LABEL,
   STATE_LABELS,
-  hasLabel,
   isTriageLabel,
   staleStateLabels,
   type TriageState,
 } from "./labels.ts";
+import type { Trigger } from "./webhook.ts";
 
 /** How many other open issues the agent sees, for spotting duplicates. */
 const OPEN_ISSUES = 100;
@@ -87,13 +81,13 @@ export async function loadIssue(
       association: issue.author_association ?? "NONE",
       createdAt: issue.created_at,
       labels,
-      body: truncate(issue.body ?? "", MAX_BODY_CHARS),
+      body: truncateHead(issue.body ?? "", MAX_BODY_CHARS),
       comments: recent.map((comment) => ({
         author: comment.user?.login ?? "ghost",
         association: comment.author_association,
         bot: isBot(comment.user ?? undefined),
         createdAt: comment.created_at,
-        body: truncate(comment.body ?? "", MAX_COMMENT_CHARS),
+        body: truncateHead(comment.body ?? "", MAX_COMMENT_CHARS),
       })),
       omittedComments: comments.length - recent.length,
       repoLabels: repoLabels

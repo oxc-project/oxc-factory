@@ -10,16 +10,15 @@ export const Octokit = OctokitCore.plugin(createPullRequest).defaults({
 });
 export type Octokit = InstanceType<typeof Octokit>;
 
-/** Retries for workflow steps that call the GitHub API. */
-export const GITHUB_RETRY = {
-  retries: { limit: 5, delay: "10 seconds", backoff: "exponential" },
-  timeout: "5 minutes",
-} as const;
-
 export interface AppCredentials {
   appId: string;
   /** PKCS#8 PEM ("-----BEGIN PRIVATE KEY-----"); WebCrypto cannot read GitHub's PKCS#1 keys. */
   privateKey: string;
+}
+
+/** The App's credentials, from the Worker secrets. Read them inside the step that uses them. */
+export function appCredentials(env: Env): AppCredentials {
+  return { appId: env.FACTORY_APP_ID, privateKey: env.FACTORY_APP_PRIVATE_KEY };
 }
 
 // A type alias (not an interface) so it satisfies Octokit's index-signature parameter types.
@@ -34,11 +33,6 @@ export function parseRepo(fullName: string): RepoRef {
     throw new Error(`Invalid repository "${fullName}", expected "owner/repo"`);
   }
   return { owner, repo };
-}
-
-/** Returns Octokit authenticated as the App's installation on `ref`. */
-export async function connect(creds: AppCredentials, ref: RepoRef): Promise<Octokit> {
-  return (await connectApp(creds, ref)).github;
 }
 
 /**
@@ -102,7 +96,7 @@ export async function resolveTagCommit(
     }
     return object.type === "commit" ? object.sha : null;
   } catch (error) {
-    if ((error as { status?: number }).status === 404) return null;
+    if (httpStatus(error) === 404) return null;
     throw error;
   }
 }

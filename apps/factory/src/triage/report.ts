@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { absolutize, fence, neutralize } from "../markdown.ts";
+import { absolutize, fence, inlineCode, neutralize } from "../markdown.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -214,14 +214,14 @@ export function renderPrBody(input: PrBodyInput): string {
   }
   lines.push("", "### Tests", "");
   if (input.fix.tests.length === 0) lines.push("_None reported._");
-  for (const test of input.fix.tests) lines.push(`- \`${neutralize(test).replaceAll("`", "")}\``);
+  for (const test of input.fix.tests) lines.push(`- ${inlineCode(neutralize(test))}`);
   lines.push("", "### Files", "");
-  for (const path of input.paths) lines.push(`- \`${path.replaceAll("`", "")}\``);
+  for (const path of input.paths) lines.push(`- ${inlineCode(path)}`);
   if (input.sensitive.length > 0) {
     lines.push(
       "",
       `> [!WARNING]`,
-      `> This fix changes files that run in CI or at deploy time: ${input.sensitive.map((path) => `\`${path.replaceAll("`", "")}\``).join(", ")}. Check them closely.`,
+      `> This fix changes files that run in CI or at deploy time: ${input.sensitive.map(inlineCode).join(", ")}. Check them closely.`,
     );
   }
   lines.push(

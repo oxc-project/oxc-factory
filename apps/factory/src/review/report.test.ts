@@ -6,6 +6,7 @@ import {
   effectiveVerdict,
   mergeDecision,
   placeFindings,
+  renderNotMergedComment,
   renderReviewBody,
   reviewEvent,
   type Eligibility,
@@ -210,6 +211,16 @@ describe("renderReviewBody", () => {
     expect(body).toContain("I won't merge this: the review did not approve.");
     expect(body).toContain("- `vp 'run' ready`");
     expect(body.startsWith("<!-- oxc-factory:review run=review-15-actions-1 -->")).toBe(true);
+  });
+});
+
+describe("renderNotMergedComment", () => {
+  it("carries the run's merge marker and neutralizes the reason", () => {
+    const comment = renderNotMergedComment("review-15-actions-1", SHA, "blocked by @alice");
+    expect(comment.startsWith("<!-- oxc-factory:review-merge run=review-15-actions-1 -->\n")).toBe(
+      true,
+    );
+    expect(comment).toContain(`at ${SHA.slice(0, 7)} but did not merge it: blocked by @​alice.`);
   });
 });
 

@@ -58,8 +58,6 @@ export function isTriageLabel(name: string): boolean {
   return name.trim().toLowerCase().startsWith(TRIAGE_PREFIX);
 }
 
-export { hasLabel } from "../webhook.ts";
-
 /** The state labels to remove so that only `state` remains. `triage: skip` is kept. */
 export function staleStateLabels(current: readonly string[], state: TriageState): string[] {
   const keep = STATE_LABELS[state].name.toLowerCase();

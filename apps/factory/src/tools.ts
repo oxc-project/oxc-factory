@@ -1,4 +1,4 @@
-// Pure helpers for the agent's tools, kept separate so they are unit-testable.
+// Pure helpers for the sandbox and the agent's tools, kept separate so they are unit-testable.
 
 export const WORKSPACE = "/workspace";
 export const MAX_OUTPUT_CHARS = 10_000;

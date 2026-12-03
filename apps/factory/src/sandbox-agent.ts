@@ -165,8 +165,7 @@ export abstract class SandboxAgent extends Think<Env> {
             .optional()
             .describe(`Time limit, default ${COMMAND_TIMEOUT_S}`),
         }),
-        execute: ({ command, timeoutSeconds }) =>
-          this.runCommand(command, timeoutSeconds, "run_command"),
+        execute: ({ command, timeoutSeconds }) => this.#runCommand(command, timeoutSeconds),
       }),
       write_file: tool({
         description: "Create or replace a file inside /workspace with the given content.",
@@ -303,10 +302,11 @@ export abstract class SandboxAgent extends Think<Env> {
     const started = Date.now();
     const container = this.#runningContainer();
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+    const cwd = options.cwd ?? WORKSPACE;
     const timeout = String(options.timeoutSeconds ?? COMMAND_TIMEOUT_S);
     // `timeout` stops the command and every process it started.
     const process = await container.exec(["timeout", "--kill-after=5", timeout, ...argv], {
-      cwd: options.cwd ?? WORKSPACE,
+      cwd,
       env: { ...SANDBOX_ENV, ...options.env },
       stdin: options.stdin === undefined ? undefined : new Blob([options.stdin]).stream(),
     });
@@ -323,7 +323,7 @@ export abstract class SandboxAgent extends Think<Env> {
         runId: await this.#currentRunId(),
         source: options.source ?? "factory",
         argv,
-        cwd: options.cwd ?? WORKSPACE,
+        cwd,
         exitCode: result.exitCode,
         durationMs: Date.now() - started,
         stdinChars: options.stdin?.length,
@@ -337,12 +337,12 @@ export abstract class SandboxAgent extends Think<Env> {
     return result;
   }
 
-  async runCommand(
-    command: string,
-    timeoutSeconds?: number,
-    source = "factory",
-  ): Promise<CommandResult> {
-    const result = await this.#exec(["bash", "-lc", command], { timeoutSeconds, source });
+  /** The agent's `run_command`: a login shell, and output cut to what fits in a turn. */
+  async #runCommand(command: string, timeoutSeconds?: number): Promise<CommandResult> {
+    const result = await this.#exec(["bash", "-lc", command], {
+      timeoutSeconds,
+      source: "run_command",
+    });
     return {
       exitCode: result.exitCode,
       stdout: truncateTail(result.stdout, MAX_OUTPUT_CHARS),

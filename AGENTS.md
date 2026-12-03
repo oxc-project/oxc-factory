@@ -21,11 +21,14 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/sandbox-agent.ts`: `SandboxAgent`, the Think agent base class whose Durable Object owns a sandbox Container.
     - The sandbox bootstrap and snapshots.
     - The model tools: `run_command`, `write_file`, `fetch_url`.
+  - `src/tools.ts`: the pure helpers behind the sandbox and the tools: workspace paths, the fetch allowlist, truncation, `git status` parsing.
+  - `src/steps.ts`: what the Workflows share: step retry settings, and `prepareSandbox()`, the prepare step, which creates and revokes the clone token.
   - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage and review agents. It queues runs: one active, at most one pending.
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
   - `src/github.ts`: the GitHub App client and shared GitHub helpers.
+  - `src/branches.ts`: the branches bump-deps and triage push to, by which the review agent tells the factory's own pull requests apart.
   - `src/webhook.ts`: webhook signature verification, delivery ids, labels and bots, shared by the agents' `route()`s.
-  - `src/markdown.ts`: `neutralize()`, `absolutize()` and `fence()`, which make agent text safe to post and its repository links absolute.
+  - `src/markdown.ts`: `neutralize()`, `absolutize()`, `fence()` and `inlineCode()`, which make agent text safe to post and its repository links absolute.
   - `src/protected.ts`: the paths the factory refuses to commit or merge.
   - `src/log.ts`: structured logs.
   - `src/bump-deps/`, the dependency-upgrade agent:
@@ -45,7 +48,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `webhook.ts`: `route()`, which decides what starts a run.
     - `agent.ts`: `ReviewAgent`, one per pull request.
     - `workflow.ts`: `ReviewWorkflow`, the run.
-      - Steps: load-pr → reset-conversation → prepare (checks out the pull request's head) → read-skill (from the base commit) → review (`step.prompt`) → record-review → post-review → cleanup → if `mergeDecision()` allows, merge-check-N and merge-wait-N until the checks pass → merge → finish.
+      - Steps: load-pr → reset-conversation → prepare (checks out the pull request's head) → read-skill (from the base commit) → review (`step.prompt`) → record-review → post-review → cleanup → if `mergeDecision()` allows, merge-check-N and merge-wait-N until the checks pass → merge, or report-not-merged when it cannot → finish.
     - `pr.ts`: loading the pull request and deciding who may have it merged (`Eligibility`).
     - `report.ts`, `prompt.ts`: the output schema, `mergeDecision()`, review rendering, and the prompts.
   - `cloudflare.config.ts`: bindings, secrets, cron, containers.
@@ -62,7 +65,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 ### Security
 
 - Credentials stay in Workflow steps. Never pass a token to the sandbox or to the agent's tools, and never return one from a step, because step results are persisted.
-- The clone token is the only exception. It is contents:read only, it is created and revoked inside the prepare step, and it reaches git only through `GIT_CONFIG_*` env vars.
+- The clone token is the only exception. It is contents:read only, it is created and revoked inside the prepare step (`prepareSandbox()` in `src/steps.ts`), and it reaches git only through `GIT_CONFIG_*` env vars.
 
 ### Workflows
 

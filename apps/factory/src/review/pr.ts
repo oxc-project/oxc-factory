@@ -3,17 +3,16 @@
  * step connected itself. What is loaded is persisted as step output: truncated, and without
  * patches, which the post-review step reads again itself.
  */
+import { BUMP_DEPS_BRANCH, isTriageFixBranch } from "../branches.ts";
 import { hasWriteAccess, type Octokit, type RepoRef } from "../github.ts";
+import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { Eligibility } from "./report.ts";
-import { BUMP_DEPS_BRANCH, SKIP_LABEL, type Trigger } from "./webhook.ts";
+import { SKIP_LABEL, type Trigger } from "./webhook.ts";
 
 const MAX_BODY_CHARS = 20_000;
 /** Most files the prompt lists; the merge decision always sees every path. */
 export const MAX_LISTED_FILES = 300;
-
-/** The triage agent's fix branches; see `fixBranch()` in `src/triage/workflow.ts`. */
-const TRIAGE_FIX_BRANCH = /^factory\/triage-\d+$/;
 
 export interface ChangedFile {
   path: string;
@@ -43,9 +42,21 @@ export interface PullRequestContext {
   eligibility: Eligibility;
 }
 
-function truncate(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max)}\n[... ${text.length - max} more characters truncated ...]`;
+/** A file from the list-files API, without its patch. */
+export function toChangedFile(file: {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  previous_filename?: string;
+}): ChangedFile {
+  return {
+    path: file.filename,
+    status: file.status,
+    additions: file.additions,
+    deletions: file.deletions,
+    ...(file.previous_filename ? { previousPath: file.previous_filename } : {}),
+  };
 }
 
 /** Every path a pull request touches, renames' old paths included. */
@@ -96,7 +107,7 @@ export async function loadPullRequest(
       number: pr.number,
       url: pr.html_url,
       title: pr.title,
-      body: truncate(pr.body ?? "", MAX_BODY_CHARS),
+      body: truncateHead(pr.body ?? "", MAX_BODY_CHARS),
       author,
       association: pr.author_association,
       ownPullRequest,
@@ -104,13 +115,7 @@ export async function loadPullRequest(
       headRef: pr.head.ref,
       baseRef: pr.base.ref,
       labels,
-      files: files.map((file) => ({
-        path: file.filename,
-        status: file.status,
-        additions: file.additions,
-        deletions: file.deletions,
-        ...(file.previous_filename ? { previousPath: file.previous_filename } : {}),
-      })),
+      files: files.map(toChangedFile),
       eligibility: await eligibility(github, ref, {
         number: pr.number,
         author,
@@ -158,7 +163,7 @@ async function eligibility(
   },
 ): Promise<Eligibility> {
   if (pr.author === pr.botLogin) {
-    if (!pr.sameRepo || !TRIAGE_FIX_BRANCH.test(pr.headRef)) {
+    if (!pr.sameRepo || !isTriageFixBranch(pr.headRef)) {
       return { eligible: false, reason: "the factory opened it, but not as a triage fix" };
     }
     const commits = await github.paginate(github.rest.pulls.listCommits, {

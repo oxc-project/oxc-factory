@@ -2,10 +2,10 @@ import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import type { BumpAgent } from "./agent.ts";
+import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import {
-  GITHUB_RETRY,
-  connect,
-  createReadToken,
+  appCredentials,
+  connectApp,
   parseRepo,
   resolveTagCommit,
   toPluginFiles,
@@ -14,16 +14,15 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import { SKILL_PATH } from "./prompt.ts";
-import { prTitle, renderPrBody, reportSchema } from "./report.ts";
 import {
   checkActionPinChange,
   decodeBase64Utf8,
   isProtectedPath,
   type ActionPin,
 } from "../protected.ts";
-
-export const BRANCH = "factory/bump-deps";
+import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
+import { SKILL_PATH } from "./prompt.ts";
+import { prTitle, renderPrBody, reportSchema } from "./report.ts";
 
 export interface BumpParams {
   /** UTC date of the scheduled run, `YYYY-MM-DD`. */
@@ -41,9 +40,8 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
   }
 
   /** Connects inside the step that uses it, so tokens are never returned from a step. */
-  #github(): Promise<Octokit> {
-    const { FACTORY_APP_ID: appId, FACTORY_APP_PRIVATE_KEY: privateKey } = this.env;
-    return connect({ appId, privateKey }, this.#repo);
+  async #github(): Promise<Octokit> {
+    return (await connectApp(appCredentials(this.env), this.#repo)).github;
   }
 
   /**
@@ -93,27 +91,10 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
     const repo = this.env.TARGET_REPO;
     const runId = event.instanceId;
     try {
-      const { headSha } = await step.do(
-        "prepare",
-        { retries: { limit: 2, delay: "1 minute", backoff: "constant" }, timeout: "20 minutes" },
-        // The read-only clone token is created and revoked inside this step and never returned,
-        // so it is not stored in workflow state and is dead before the agent runs.
-        async () => {
-          log("run-start", { runId, repo, params: event.payload });
-          const { FACTORY_APP_ID: appId, FACTORY_APP_PRIVATE_KEY: privateKey } = this.env;
-          const read = await createReadToken({ appId, privateKey }, this.#repo);
-          log("github-app", { runId, app: read.appSlug });
-          try {
-            const prepared = await this.agent.prepare(repo, runId, read.token);
-            log("prepared", { runId, headSha: prepared.headSha });
-            return prepared;
-          } finally {
-            await read.revoke().catch((error: unknown) => {
-              log("clone-token-revoke-failed", { runId, ...describeError(error) }, "warn");
-            });
-          }
-        },
-      );
+      const { headSha } = await step.do("prepare", PREPARE_STEP, async () => {
+        log("run-start", { runId, repo, params: event.payload });
+        return prepareSandbox(this.agent, appCredentials(this.env), repo, runId);
+      });
 
       const skill = await step.do("read-skill", { timeout: "2 minutes" }, async () => {
         const content = await this.agent.readSkill(SKILL_PATH);
@@ -164,10 +145,10 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         const github = await this.#github();
         // Hard rule, independent of the prompt and the skill; see src/protected.ts.
         await this.#assertProtectedChangesAllowed(files, github, runId);
-        // Commits on the default branch head, force-updates BRANCH, and opens or updates the PR.
+        // Commits on the default branch head, force-updates the branch, and opens or updates the PR.
         const response = await github.createPullRequest({
           ...this.#repo,
-          head: BRANCH,
+          head: BUMP_DEPS_BRANCH,
           title: prTitle(report),
           body: renderPrBody(report, runId),
           update: true,
@@ -184,20 +165,20 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
       if (!pr) {
         await step.do("close-stale-pr", GITHUB_RETRY, async () => {
           const github = await this.#github();
-          const repo = this.#repo;
+          const ref = this.#repo;
           const { data: open } = await github.rest.pulls.list({
-            ...repo,
+            ...ref,
             state: "open",
-            head: `${repo.owner}:${BRANCH}`,
+            head: `${ref.owner}:${BUMP_DEPS_BRANCH}`,
           });
-          for (const pr of open) {
+          for (const stale of open) {
             await github.rest.issues.createComment({
-              ...repo,
-              issue_number: pr.number,
+              ...ref,
+              issue_number: stale.number,
               body: "Everything is up to date; closing.",
             });
-            await github.rest.pulls.update({ ...repo, pull_number: pr.number, state: "closed" });
-            log("stale-pr-closed", { runId, pr: pr.html_url });
+            await github.rest.pulls.update({ ...ref, pull_number: stale.number, state: "closed" });
+            log("stale-pr-closed", { runId, pr: stale.html_url });
           }
           log("run-end", { runId, status: "no-changes" });
         });
@@ -224,11 +205,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
       log("run-end", { runId, status: "error", ...describeError(error) }, "error");
       throw error;
     } finally {
-      await step.do(
-        "cleanup",
-        { retries: { limit: 3, delay: "10 seconds", backoff: "constant" } },
-        () => this.agent.destroySandbox(),
-      );
+      await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
     }
   }
 }

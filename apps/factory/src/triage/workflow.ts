@@ -1,19 +1,21 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
+import { reviewAgent } from "../agents.ts";
+import { triageFixBranch } from "../branches.ts";
 import {
-  GITHUB_RETRY,
+  appCredentials,
   connectApp,
-  createReadToken,
   parseRepo,
   toPluginFiles,
   upsertMarkedComment,
   type AppCredentials,
   type RepoRef,
 } from "../github.ts";
-import { reviewAgent } from "../agents.ts";
 import { describeError, log } from "../log.ts";
+import { inlineCode } from "../markdown.ts";
 import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
 import type { Trigger as ReviewTrigger } from "../review/webhook.ts";
+import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import type { IssueContext } from "./context.ts";
 import { loadIssue, setState } from "./issue.ts";
@@ -53,13 +55,18 @@ export type TriageResult =
 
 type VerifyResult = { ok: true } | { ok: false; outcome: FixOutcome };
 
-/** The branch a fix for issue `n` is pushed to. */
-export function fixBranch(issue: number): string {
-  return `factory/triage-${issue}`;
-}
-
-function listPaths(paths: readonly string[]): string {
-  return paths.map((path) => `\`${path.replaceAll("`", "")}\``).join(", ");
+/**
+ * The outcome for a fix that changes paths no triage fix may change (see src/protected.ts), or
+ * null if it changes none. A hard rule, independent of the prompt and the skill.
+ */
+function forbiddenChange(paths: readonly string[], runId: string): FixOutcome | null {
+  const forbidden = paths.filter(isTriageForbiddenPath);
+  if (forbidden.length === 0) return null;
+  log("protected-change-rejected", { runId, paths: forbidden }, "error");
+  return {
+    status: "discarded",
+    reason: `it changed ${forbidden.map(inlineCode).join(", ")}, which a triage fix may not touch.`,
+  };
 }
 
 /**
@@ -73,7 +80,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   }
 
   get #creds(): AppCredentials {
-    return { appId: this.env.FACTORY_APP_ID, privateKey: this.env.FACTORY_APP_PRIVATE_KEY };
+    return appCredentials(this.env);
   }
 
   override async run(
@@ -98,11 +105,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       }
       throw error;
     } finally {
-      await step.do(
-        "cleanup",
-        { retries: { limit: 3, delay: "10 seconds", backoff: "constant" } },
-        () => this.agent.destroySandbox(),
-      );
+      await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
     }
     // After cleanup, so the next queued run on this issue never meets this run's sandbox.
     await step.reportComplete(result);
@@ -136,24 +139,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // so a replay never clears a prompt this run already submitted.
     await step.do("reset-conversation", () => this.agent.resetConversation());
 
-    const { headSha } = await step.do(
-      "prepare",
-      { retries: { limit: 2, delay: "1 minute", backoff: "constant" }, timeout: "20 minutes" },
-      // The read-only clone token is created and revoked inside this step and never returned,
-      // so it is not stored in workflow state and is dead before the agent runs.
-      async () => {
-        const read = await createReadToken(this.#creds, this.#repo);
-        log("github-app", { runId, app: read.appSlug });
-        try {
-          const prepared = await this.agent.prepare(repo, runId, read.token, { history: true });
-          log("prepared", { runId, headSha: prepared.headSha });
-          return prepared;
-        } finally {
-          await read.revoke().catch((error: unknown) => {
-            log("clone-token-revoke-failed", { runId, ...describeError(error) }, "warn");
-          });
-        }
-      },
+    const { headSha } = await step.do("prepare", PREPARE_STEP, () =>
+      prepareSandbox(this.agent, this.#creds, repo, runId, { history: true }),
     );
 
     const skill = await step.do("read-skill", { timeout: "2 minutes" }, async () => {
@@ -258,21 +245,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         runId,
         files: files.map((f) => (f.contentBase64 === null ? `D ${f.path}` : f.path)),
       });
-      // Hard rule, independent of the prompt and the skill; checked again here because
-      // verification itself can change files. See src/protected.ts.
-      const forbidden = paths.filter(isTriageForbiddenPath);
-      if (forbidden.length > 0) {
-        log("protected-change-rejected", { runId, paths: forbidden }, "error");
-        return {
-          status: "discarded",
-          reason: `it changed ${listPaths(forbidden)}, which a triage fix may not touch.`,
-        };
-      }
+      // Checked again here because verification itself can change files.
+      const forbidden = forbiddenChange(paths, runId);
+      if (forbidden) return forbidden;
       if (files.length === 0) return { status: "discarded", reason: "it changed no files." };
 
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const repo = this.#repo;
-      const branch = fixBranch(issue.number);
+      const branch = triageFixBranch(issue.number);
       // `update: true` force-pushes the branch; never overwrite someone's commits on it.
       const { data: open } = await github.rest.pulls.list({
         ...repo,
@@ -357,17 +337,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     if (paths.length === 0) {
       return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
     }
-    const forbidden = paths.filter(isTriageForbiddenPath);
-    if (forbidden.length > 0) {
-      log("protected-change-rejected", { runId, paths: forbidden }, "error");
-      return {
-        ok: false,
-        outcome: {
-          status: "discarded",
-          reason: `it changed ${listPaths(forbidden)}, which a triage fix may not touch.`,
-        },
-      };
-    }
+    const forbidden = forbiddenChange(paths, runId);
+    if (forbidden) return { ok: false, outcome: forbidden };
     const result = await this.agent.verify();
     log(
       "verify",

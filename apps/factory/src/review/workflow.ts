@@ -1,9 +1,8 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import {
-  GITHUB_RETRY,
+  appCredentials,
   connectApp,
-  createReadToken,
   httpStatus,
   parseRepo,
   upsertMarkedComment,
@@ -12,16 +11,18 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import { neutralize } from "../markdown.ts";
+import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { ReviewAgent } from "./agent.ts";
-import { changedPaths, loadPullRequest, type PullRequestContext } from "./pr.ts";
+import { changedPaths, loadPullRequest, toChangedFile, type PullRequestContext } from "./pr.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
   diffLines,
   effectiveVerdict,
   mergeDecision,
+  mergeMarker,
   placeFindings,
+  renderNotMergedComment,
   renderReviewBody,
   reviewEvent,
   reviewMarker,
@@ -61,11 +62,6 @@ type Reviewed =
   | { done: ReviewResult }
   | { pr: PullRequestContext; posted: Extract<Posted, { status: "posted" }> };
 
-/** The workflow's comment when it promised to merge and then did not. */
-function mergeMarker(runId: string): string {
-  return `<!-- oxc-factory:review-merge run=${runId} -->`;
-}
-
 /**
  * One review run on one pull request: review the checked-out head in the sandbox, post the
  * review, and merge when `mergeDecision()` allows it and the required checks pass. The agent
@@ -77,7 +73,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   get #creds(): AppCredentials {
-    return { appId: this.env.FACTORY_APP_ID, privateKey: this.env.FACTORY_APP_PRIVATE_KEY };
+    return appCredentials(this.env);
   }
 
   override async run(
@@ -94,11 +90,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       log("run-end", { runId, status: "error", ...describeError(error) }, "error");
       throw error;
     } finally {
-      await step.do(
-        "cleanup",
-        { retries: { limit: 3, delay: "10 seconds", backoff: "constant" } },
-        () => this.agent.destroySandbox(),
-      );
+      await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
     }
     // After cleanup, so no sandbox waits on the checks, and the next queued run on this pull
     // request never meets this run's sandbox.
@@ -159,35 +151,22 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     // Each run reviews afresh. A step, so a replay never clears a prompt already submitted.
     await step.do("reset-conversation", () => this.agent.resetConversation());
 
-    const prepared = await step.do(
-      "prepare",
-      { retries: { limit: 2, delay: "1 minute", backoff: "constant" }, timeout: "20 minutes" },
-      // The read-only clone token is created and revoked inside this step and never returned,
-      // so it is not stored in workflow state and is dead before the agent runs.
-      async () => {
-        const read = await createReadToken(this.#creds, this.#repo);
-        log("github-app", { runId, app: read.appSlug });
-        try {
-          const prepared = await this.agent.prepare(repo, runId, read.token, {
-            history: true,
-            pullRequest: { number: pr.number, sha: pr.headSha },
-          });
-          log("prepared", { runId, ...prepared });
-          return { moved: false as const, ...prepared };
-        } catch (error) {
-          // Someone pushed since load-pr; the push's own run reviews the new head.
-          if (error instanceof Error && /is now at/.test(error.message)) {
-            log("run-end", { runId, status: "superseded", reason: error.message });
-            return { moved: true as const, reason: error.message };
-          }
-          throw error;
-        } finally {
-          await read.revoke().catch((error: unknown) => {
-            log("clone-token-revoke-failed", { runId, ...describeError(error) }, "warn");
-          });
+    const prepared = await step.do("prepare", PREPARE_STEP, async () => {
+      try {
+        const prepared = await prepareSandbox(this.agent, this.#creds, repo, runId, {
+          history: true,
+          pullRequest: { number: pr.number, sha: pr.headSha },
+        });
+        return { moved: false as const, ...prepared };
+      } catch (error) {
+        // Someone pushed since load-pr; the push's own run reviews the new head.
+        if (error instanceof Error && /is now at/.test(error.message)) {
+          log("run-end", { runId, status: "superseded", reason: error.message });
+          return { moved: true as const, reason: error.message };
         }
-      },
-    );
+        throw error;
+      }
+    });
     if (prepared.moved) return { done: { status: "superseded", reason: prepared.reason } };
 
     // From the base commit: the pull request must not be able to rewrite its reviewer's skill.
@@ -242,15 +221,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const decision = mergeDecision({
       verdict,
       eligibility: pr.eligibility,
-      paths: changedPaths(
-        files.map((file) => ({
-          path: file.filename,
-          status: file.status,
-          additions: file.additions,
-          deletions: file.deletions,
-          ...(file.previous_filename ? { previousPath: file.previous_filename } : {}),
-        })),
-      ),
+      paths: changedPaths(files.map(toChangedFile)),
       draft: current.draft ?? false,
       skipped: hasLabel(labelNames(current.labels), SKIP_LABEL),
     });
@@ -362,7 +333,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           pr.number,
           botLogin,
           mergeMarker(runId),
-          `${mergeMarker(runId)}\nI approved this at ${pr.headSha.slice(0, 7)} but did not merge it: ${neutralize(reason)}. Comment \`/review\` to try again.`,
+          renderNotMergedComment(runId, pr.headSha, reason),
         );
         log("merge-skipped", { runId, reason, comment: url });
       });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { absolutize, neutralize } from "../markdown.ts";
+import { absolutize, inlineCode, neutralize } from "../markdown.ts";
 import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
 
 /** What the agent returns after reviewing. Every field is required; see the sentinels. */
@@ -62,7 +62,7 @@ export type Eligibility =
 export type MergeDecision = { merge: true } | { merge: false; reason: string };
 
 function listPaths(paths: readonly string[]): string {
-  const shown = paths.slice(0, 5).map((path) => `\`${path.replaceAll("`", "")}\``);
+  const shown = paths.slice(0, 5).map(inlineCode);
   return paths.length > 5 ? `${shown.join(", ")} and ${paths.length - 5} more` : shown.join(", ");
 }
 
@@ -178,6 +178,16 @@ export function placeFindings(
 /** Identifies a run's review, so a retried step finds it instead of posting a second one. */
 export function reviewMarker(runId: string): string {
   return `<!-- oxc-factory:review run=${runId} -->`;
+}
+
+/** Identifies a run's comment that it approved but did not merge. */
+export function mergeMarker(runId: string): string {
+  return `<!-- oxc-factory:review-merge run=${runId} -->`;
+}
+
+/** The comment when a run promised to merge and then did not. */
+export function renderNotMergedComment(runId: string, headSha: string, reason: string): string {
+  return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason)}. Comment \`/review\` to try again.`;
 }
 
 const HEADLINES: Record<Verdict, string> = {
