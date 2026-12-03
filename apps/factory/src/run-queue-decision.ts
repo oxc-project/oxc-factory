@@ -22,12 +22,17 @@ export interface QueueState {
   active: string | null;
   /** The queued trigger's run id. */
   pending: string | null;
+  /**
+   * Whether the pending trigger is a trusted one that arrived after this one, while this
+   * one's live check ran. The newest trusted trigger wins, whichever check ends first.
+   */
+  pendingNewer?: boolean;
 }
 
 export type QueueDecision =
   /** The trigger is the active or the pending run already. */
   | { action: "duplicate" }
-  /** A pending trigger is at stake: check live that the trigger's author can push, then decide again. */
+  /** The pending slot is at stake: check live that the trigger's author can push, then decide again. */
   | { action: "check" }
   /** Start the trigger; once it has started, drop the pending one if `dropPending`. */
   | { action: "start"; dropPending: boolean }
@@ -35,23 +40,25 @@ export type QueueDecision =
   | { action: "start-pending" }
   /** Queue the trigger behind the active run, replacing the pending one if there is one. */
   | { action: "queue"; replaces: string | null }
-  /** Drop the trigger: it may not displace the pending one. */
+  /** Drop the trigger: it may not take the pending slot, or displace the trigger in it. */
   | { action: "keep-pending" };
 
 /**
  * Decides what a new trigger does to the queue: one active run and at most one pending.
  *
  * The newest trigger waits its turn, replacing the pending one, but only when it is trusted:
- * an `event`, or a `writer` command whose author `canPush` (checked live). Anything else takes
- * the pending slot only while it is empty, so an outsider's command never displaces a
- * maintainer's. Every run loads the issue or pull request as it is then, so the run that
+ * an `event`, or a `writer` command whose author `canPush` (checked live). An `unverified`
+ * trigger takes the pending slot only while it is empty, so it never displaces a maintainer's.
+ * A `writer` command whose author cannot push is dropped even from an empty slot: its run
+ * would be rejected, and while it waited it would keep out an `unverified` trigger that
+ * deserves a run. Every run loads the issue or pull request as it is then, so the run that
  * stays pending still sees what the dropped trigger was about.
  *
- * A pending trigger with nothing active is one whose start failed; it starts before any
- * untrusted trigger does.
+ * With nothing active or pending, any trigger starts: its run checks it, and it holds no slot
+ * another trigger needs. A pending trigger with nothing active is one whose start failed; it
+ * starts before any untrusted trigger does.
  *
  * @param canPush The live check's answer for a `writer` trigger, once `check` asked for it.
- *   A failed check is `false`.
  */
 export function decide(
   state: QueueState,
@@ -60,17 +67,20 @@ export function decide(
   canPush?: boolean,
 ): QueueDecision {
   if (id === state.active || id === state.pending) return { action: "duplicate" };
-  if (state.pending === null) {
-    return state.active
-      ? { action: "queue", replaces: null }
-      : { action: "start", dropPending: false };
-  }
+  if (state.pending === null && state.active === null)
+    return { action: "start", dropPending: false };
   if (authority === "writer" && canPush === undefined) return { action: "check" };
   const trusted = authority === "event" || (authority === "writer" && canPush === true);
-  if (state.active) {
-    return trusted ? { action: "queue", replaces: state.pending } : { action: "keep-pending" };
+  if (state.pending === null) {
+    return trusted || authority === "unverified"
+      ? { action: "queue", replaces: null }
+      : { action: "keep-pending" };
   }
-  return trusted ? { action: "start", dropPending: true } : { action: "start-pending" };
+  const displaces = trusted && !state.pendingNewer;
+  if (state.active) {
+    return displaces ? { action: "queue", replaces: state.pending } : { action: "keep-pending" };
+  }
+  return displaces ? { action: "start", dropPending: true } : { action: "start-pending" };
 }
 
 /** Seconds until the next try at starting a pending run whose start failed `failures` times. */

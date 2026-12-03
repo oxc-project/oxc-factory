@@ -63,13 +63,28 @@ export interface ReadToken {
  * A short-lived token that can only read `ref`'s contents, for cloning a private repository
  * into the sandbox. Revoke it as soon as the clone is done.
  */
-export async function createReadToken(creds: AppCredentials, ref: RepoRef): Promise<ReadToken> {
+export function createReadToken(creds: AppCredentials, ref: RepoRef): Promise<ReadToken> {
+  return createScopedToken(creds, ref, { contents: "read" });
+}
+
+/** Read-only permissions a scoped token may ask for. */
+export type ReadPermissions = { contents?: "read"; metadata?: "read" };
+
+/**
+ * A short-lived installation token for `ref` alone, with only `permissions`, all read-only.
+ * Revoke it as soon as its one use is done.
+ */
+export async function createScopedToken(
+  creds: AppCredentials,
+  ref: RepoRef,
+  permissions: ReadPermissions,
+): Promise<ReadToken> {
   const app = new App({ appId: creds.appId, privateKey: creds.privateKey });
   const { data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref);
   const { data } = await app.octokit.rest.apps.createInstallationAccessToken({
     installation_id: installation.id,
     repositories: [ref.repo],
-    permissions: { contents: "read" },
+    permissions,
   });
   return {
     token: data.token,
