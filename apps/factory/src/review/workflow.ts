@@ -26,10 +26,12 @@ import {
   changedPaths,
   comparedFiles,
   mergeReadiness,
+  needsCheckGate,
   stopReason,
   toChangedFile,
   waitedReason,
   type MergeState,
+  type WaitedCheck,
 } from "./merge.ts";
 import { loadCheckGate, loadPullRequest, type PullRequestContext } from "./pr.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
@@ -401,7 +403,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const ref = this.#repo;
     let outcome: MergeOutcome | null = null;
     let lastState: string | null = null;
-    let lastPending: string | undefined;
+    let lastCheck: WaitedCheck | undefined;
     for (let minute = 1; minute <= MERGE_WAIT_MINUTES && !outcome; minute++) {
       const check = await step.do(`merge-check-${minute}`, GITHUB_RETRY, async () => {
         const { github } = await connectApp(this.#creds, ref);
@@ -417,27 +419,29 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         if (stop) return end(stop.status, stop.reason);
         // `unstable` means the required checks passed only if the base branch has some;
         // without them, the merge waits for every check on the reviewed commit.
-        const gate = await loadCheckGate(github, ref, current.base.ref, pr.headSha);
-        const readiness = mergeReadiness(current.mergeable_state, gate);
+        const gate = needsCheckGate(current.mergeable_state)
+          ? await loadCheckGate(github, ref, current.base.ref, pr.headSha)
+          : undefined;
+        const readiness = mergeReadiness(current.mergeable_state, gate, minute);
         if (readiness.state === "refused") return end("not-merged", readiness.reason);
         if (readiness.state === "ready") return { state: "ready" as const };
         return {
           state: "wait" as const,
           mergeableState: current.mergeable_state,
-          pending: readiness.pending,
+          check: readiness.check,
         };
       });
       if (check.state === "done") outcome = check.outcome;
       else if (check.state === "ready") outcome = await this.#squash(pr, runId, step);
       else {
         lastState = check.mergeableState;
-        lastPending = check.pending;
+        lastCheck = check.check;
         if (minute < MERGE_WAIT_MINUTES) await step.sleep(`merge-wait-${minute}`, "1 minute");
       }
     }
     outcome ??= {
       status: "not-merged",
-      reason: waitedReason(lastState, MERGE_WAIT_MINUTES, lastPending),
+      reason: waitedReason(lastState, MERGE_WAIT_MINUTES, lastCheck),
     };
 
     if (outcome.status === "not-merged") {
