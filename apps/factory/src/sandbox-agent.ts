@@ -426,7 +426,11 @@ export abstract class SandboxAgent extends Think<Env> {
       source = await this.#startSandbox({ ignoreSnapshot: true });
       await this.#bootstrap();
       // Only now blame the snapshot: had the image failed too, the error was not the
-      // snapshot's (a network error, say), and the class-wide snapshot stays.
+      // snapshot's (a network error, say), and the class-wide snapshot stays. A transient
+      // restore error that cleared before the image attempt still drops a good snapshot; we
+      // accept that, since nothing tells it apart from a broken snapshot, and keeping a broken
+      // one would cost every run a failed restore. The image start below saves a replacement,
+      // so only a failed save leaves the next run without one, and that run is just slower.
       await snapshotRegistry(this.env).deleteIf(this.snapshotName, restored.id);
     }
     // Snapshot the tools only, before any repository files exist, so restores start clean.
