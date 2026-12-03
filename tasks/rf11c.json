@@ -7,7 +7,7 @@
   "files": [],
   "brief": "Read-only review of fix task f11c: only its fix commits on factory-foundation/t11-unstable-gate, from 11057c1 to the head in results/f11c-a<n>.json (0f71587) (n = the task's attempts in tasks/f11c.json). Do not push code and do not edit any branch except the board's results file.\n- Read decisions.md (the \"Standing rule for review findings\" and \"One restack at the end\"), tasks/f11c.json, the review result(s) it answers, and the project's AGENTS.md. Form your own view before reading f11c's summary.\n- For each finding, is it fixed, or is the refutation or won't-fix sound? Use the code-review skill at high effort on the fix commits (11057c1..<head>). Are AGENTS.md's security rules kept, and do the fixes have tests?\n- Run the gate (vp run ready, with the repository's node_modules/.bin/vp; decisions.md has the pnpm gotcha) on the fixed head.\n- Result: status 'landed' with sha = the reviewed head, gate = your gate run, and summary = the findings ranked, each marked must-fix or nit with file:line. Your findings are not auto-fixed: the dispatcher sends them to the user.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydaRSr5fgk8oJjZfah6",
   "attempts": 1,
   "wip_branch": null,
