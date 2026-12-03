@@ -7,7 +7,7 @@ import {
   branchState,
   commitChanges,
   describeChanges,
-  forceBranch,
+  moveBranch,
   openOrUpdatePullRequest,
 } from "../changes.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
@@ -343,7 +343,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const base = repository.default_branch;
       // The branch is force-updated below; never drop someone's commits on it, whether or not
       // a pull request is open for it.
-      const { foreign: others } = await branchState(github, repo, { branch, base, botLogin });
+      const { tip, foreign: others } = await branchState(github, repo, { branch, base, botLogin });
       if (others.length > 0) {
         const { data: open } = await github.rest.pulls.list({
           ...repo,
@@ -368,7 +368,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         log("already-on-default-branch", { runId, branch: base });
         return { status: "discarded", reason: `${inlineCode(base)} already has the same change.` };
       }
-      await forceBranch(github, repo, branch, commit.sha);
+      // Only from the commit read above: a push since then fails the step, and its retry
+      // finds that push.
+      await moveBranch(github, {
+        repositoryId: repository.node_id,
+        branch,
+        from: tip,
+        to: commit.sha,
+      });
       const { number, html_url } = await openOrUpdatePullRequest(github, repo, {
         head: branch,
         base,

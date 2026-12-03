@@ -252,7 +252,7 @@ export interface BranchState {
 
 /**
  * Reads `branch`: where it points, and its commits that are not on `base` and that the App
- * (`botLogin`) did not make. Check this before `forceBranch`, which would drop them.
+ * (`botLogin`) did not make. Check this before moving the branch (`moveBranch`, from `tip`).
  */
 export async function branchState(
   github: Octokit,
