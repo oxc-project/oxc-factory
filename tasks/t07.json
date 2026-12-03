@@ -4,7 +4,9 @@
   "depends_on": [
     "restack",
     "t14",
-    "r14"
+    "r14",
+    "f14",
+    "rf14"
   ],
   "files": [],
   "brief": "Read decisions.md first: its rules (landing, stacks, gate, identity, gotchas) apply. Paths are under apps/factory/src/ unless they start with apps/ or a dot. Read-only review; change no code. Review stack A (t01→t03→t04→t06) and stack B (t02→t05) against origin/main with fresh eyes: for each row of 'Findings this run closes' in decisions.md, say closed / not closed / partly, with file:line evidence; check AGENTS.md's Rules still hold and no gate was loosened; look for new correctness bugs in the diffs. Use the code-review skill at high effort on each stack. Write result status 'landed' with the review in 'summary' (short) and the full report pushed to wip/factory-foundation-t07 as REVIEW.md; set 'finding' to 'negative' if any finding is not closed or a must-fix bug exists, so the user decides on follow-up tasks.\nCross-stack follow-ups that only the combined code can take (add them to your findings, which get fix tasks after the restack): rf01 #3 (SandboxAgent.readSkill's `at` parameter has no caller once review reads the skill via fileAt()/readSkillAt(); its doc and AGENTS.md must agree); r05 #8 / f05 (bump-deps' renderPrBody has no repo or commit: pass the repo and the PR's head SHA and use agentMarkdown() for codeChanges).\nAlso review t14 (factory-foundation/t14-repo-policy, the new top of Stack A on the restacked t10) and any f14 fix commits; t07 waits for any f14/rf14 too.",
