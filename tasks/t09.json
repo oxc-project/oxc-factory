@@ -1,0 +1,26 @@
+{
+  "id": "t09",
+  "title": "Per-repo sandbox environments: setup script from the repo, snapshot per repo",
+  "depends_on": [
+    "t06"
+  ],
+  "files": [
+    "apps/factory/src/sandbox-agent.ts (prepare, #startSandbox, #saveSnapshot, snapshot key)",
+    "apps/factory/src/snapshots.ts",
+    "apps/factory/src/environment.ts (new) and its test",
+    "apps/factory/src/steps.ts (prepareSandbox only)",
+    "each agent's workflow.ts, only where it calls prepare",
+    ".agents/environment.json (new, for this repo)",
+    "README.md (a new section on repository environments, and Configuration if it changes)",
+    "AGENTS.md (Sandbox section, code map)"
+  ],
+  "brief": "Read decisions.md first. Goal: let each target repository define its sandbox environment, like a Claude Code cloud environment, so later runs skip most setup. Today every run restores a tools-only snapshot, then does a fresh clone and a full `vp install`.\n- Design (the user chose an in-repo definition):\n  - The repository defines `.agents/environment.json` with a `setup` bash script and optional non-secret `env`. Validate it with a schema in a pure environment.ts, and cap its size.\n  - Read it from the default branch's commit through the GitHub API, like readSkill: never from the workspace or a PR head, so a PR cannot change its own environment.\n  - With no file, behavior is unchanged.\n- Per-repo snapshot:\n  - In a container that this prepare() started fresh, per t01's rules, clone the default-branch commit, run `setup`, then snapshot.\n  - The key hashes: the tools snapshot key, the repo, the setup script and env, and the hash of the files the setup's cache depends on (at least the lockfile; let the file declare `cache_key_files`).\n  - Store it in SnapshotRegistry under a per-repo name, and keep t01's age limit.\n  - A later run restores it, then fetches and checks out the commit it needs (for review, the PR head), then runs its usual install, which is now incremental.\n- Security: keep every AGENTS.md rule.\n  - Never snapshot a container after any untrusted code ran in it: a PR checkout, a PR's install scripts, the agent's turn, or a triage fix.\n  - The clone token must not be in the snapshot: no file, no .git/config, no process left running.\n  - `env` is non-secret and never holds tokens.\n  - On a setup failure, fall back to the tools snapshot plus a fresh clone, and log it.\n- Add `.agents/environment.json` for this repository, using its install. Watch the pnpm 12 lockfile gotcha in decisions.md.\n- Check Cloudflare's Container snapshot size and time limits in the docs and handle them.\n- Log prepare's phase durations (restore, setup, fetch, install), so the saving can be measured after deploy; this run cannot deploy. Report the key design choices in your result.\n- Skills: writing-commits-and-prs, cloudflare:sandbox-sdk / cloudflare:durable-objects if useful.\nStack A, top layer: branch factory-foundation/t09-repo-environments from t06's branch.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

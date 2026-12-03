@@ -16,13 +16,17 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
 - bump-deps scope: "Bar it in code (Recommended)", described as: "Enforce the README's promise: same forbidden paths as triage plus the factory's own safety files; a bump that needs them fails and waits for a human."
 - Scope: "Security + foundation (Recommended)", described as: "Fresh sandbox per run, change pipeline (bump-deps then triage), review merge gate, one publish path, run base and queue. About 7 tasks."
 
+- Per-repo sandbox environments (added 2026-12-03, relayed by the report session): the user asked for them "Claude code cloud env style, different repos can have different env", and picked:
+  - "In the target repo (Recommended)": a file in the repository, read from the default branch only, like the skills, so a PR cannot change its own environment;
+  - "New task after t01 (Recommended)": task t09, stacked on Stack A (on top of t06), in t08's PR set.
+
 ## Rules for every task, set by the setup session from the decisions above
 
 - **Never push to main.** main is Boshen's, and every push to it deploys production with secrets.
 - **What "landed" means in this run.** A task lands when its PR branch `factory-foundation/<id>-<slug>` is pushed with the gate passing. The branch must be rebased onto its stack parent's latest branch, or onto origin/main for a stack's first layer. Workers do not open PRs. The result's `plan` field holds the PR's title and body, written per `writing-commits-and-prs`.
 - **Opening PRs.** Only t08 opens PRs. It needs the user's approval of its exact plan, given in t08's own session, because relayed approvals do not work for opening PRs.
 - **Stacks.** There are two linear stacks; each layer's branch is based on the one before it:
-  - Stack A, sandbox and changes: t01 → t03 → t04 → t06.
+  - Stack A, sandbox and changes: t01 → t03 → t04 → t06 → t09.
   - Stack B, review and publishing: t02 → t05.
   - The two stacks share no files. If one would have to touch the other's files, report it in your result instead.
 - **Gate.** Run `vp run ready` with the repository's own Vite+ (`node_modules/.bin/vp`, v1.8.0); the global `vp` is a different version and fails. Add unit tests next to new pure logic, as AGENTS.md describes. CI (`ci`) only runs on PRs and main, so it is first seen at t08.
