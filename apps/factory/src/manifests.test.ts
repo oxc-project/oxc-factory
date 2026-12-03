@@ -263,6 +263,7 @@ snapshots:
   zod@4.6.7:
     dependencies:
       file: 1.0.0
+      old-cjs: old@1.0.0
 `;
 
 const lockChange = (after: string) => checkLockfileChange("pnpm-lock.yaml", LOCKFILE, after);
@@ -350,6 +351,66 @@ describe("pnpm-lock.yaml", () => {
     expect(lockChange(`${LOCKFILE}importers: {}\n`)).toEqual([
       "pnpm-lock.yaml does not parse as YAML",
     ]);
+  });
+
+  it("refuses a transitive dependency resolved to another package", () => {
+    // rf17's reproduction: pnpm would install evil as zod's `file`, which no manifest shows.
+    const swapped = LOCKFILE.replace("      file: 1.0.0\n", "      file: evil@1.0.0\n");
+    expect(lockChange(swapped)).toEqual([
+      'pnpm-lock.yaml: snapshots.zod@4.6.7.dependencies.file resolves "evil@1.0.0", a different package than file',
+    ]);
+    // Through a peer suffix that picks a new snapshot, and in optionalDependencies.
+    expect(
+      lockChange(
+        LOCKFILE.replace(
+          "version: 4.6.7\n\npackages",
+          "version: 4.6.7(old@1.0.0)\n\npackages",
+        ).replace(
+          "snapshots:\n",
+          "snapshots:\n\n  zod@4.6.7(old@1.0.0):\n    optionalDependencies:\n      file: '@evil/x@1.0.0'\n",
+        ),
+      ),
+    ).toHaveLength(1);
+    // A value it cannot read, or an entry that is not a mapping.
+    expect(
+      lockChange(LOCKFILE.replace("      file: 1.0.0\n", "      file: [1.0.0]\n")),
+    ).toHaveLength(1);
+    expect(
+      lockChange(
+        LOCKFILE.replace("    dependencies:\n      file: 1.0.0\n", "    dependencies: file\n"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("allows an alias the lockfile already had, and new plain versions", () => {
+    expect(
+      lockChange(
+        LOCKFILE.replaceAll("4.6.7", "4.7.0")
+          .replace("old-cjs: old@1.0.0", "old-cjs: old@1.1.0")
+          .replace("      file: 1.0.0\n", "      file: 1.0.0\n      added: 2.0.0(old@1.0.0)\n"),
+      ),
+    ).toEqual([]);
+    expect(lockChange(LOCKFILE.replace("old-cjs: old@1.0.0", "old-cjs: evil@1.0.0"))).toHaveLength(
+      1,
+    );
+  });
+
+  it("refuses a package entry that does not resolve by integrity alone", () => {
+    for (const resolution of [
+      "{integrity: sha512-aaa==, tarball: x}",
+      "{integrity: [sha512-aaa==]}",
+      "{}",
+      // A YAML escape the line check cannot see.
+      '{"tarball": "\\u0068ttps://registry.npmjs.org/evil/-/evil-1.0.0.tgz"}',
+    ]) {
+      expect(
+        lockChange(LOCKFILE.replace("{integrity: sha512-aaa==}", resolution)),
+        resolution,
+      ).toContainEqual(expect.stringContaining("packages.zod@4.6.7 resolves"));
+    }
+    expect(
+      lockChange(LOCKFILE.replace("packages:\n", "packages:\n\n  new@1.0.0: {}\n")),
+    ).toHaveLength(1);
   });
 
   it("refuses new and deleted lockfiles", () => {

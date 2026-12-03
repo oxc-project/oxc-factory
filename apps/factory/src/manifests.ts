@@ -318,11 +318,15 @@ function parseLockfile(text: string): JsonObject[] | null {
   return parsed.every(isObject) ? parsed : null;
 }
 
-/** The package an importer's lockfile `version` resolved: `name@1.2.3(...)`, or the entry's. */
-function resolvedPackage(key: string, version: Json | undefined): string | null {
+/**
+ * The package a lockfile dependency `version` resolves for the dependency `name`: `name` itself
+ * for a plain version (`1.2.3(...)`), or the package an alias names (`other@1.2.3(...)`, with a
+ * leading `/` in older lockfiles). Null for anything else, such as `link:`.
+ */
+function resolvedPackage(name: string, version: Json | undefined): string | null {
   if (typeof version !== "string") return null;
-  if (/^\d/.test(version)) return key.toLowerCase();
-  const match = /^(@[^@/()]+\/[^@/()]+|[^@/()]+)@\d/.exec(version);
+  if (/^\d/.test(version)) return name.toLowerCase();
+  const match = /^\/?(@[^@/()]+\/[^@/()]+|[^@/()]+)@\d/.exec(version);
   return match ? match[1]!.toLowerCase() : null;
 }
 
@@ -399,6 +403,119 @@ function checkImporterPackages(path: string, before: string, after: string): str
       problems.push(`${where} resolves ${show(entry.version)}, and which package is unclear`);
     } else if (resolved !== expected || expected !== (old ? old[0] : key.toLowerCase())) {
       problems.push(`${where} resolves ${show(entry.version)}, a different package than before`);
+    }
+  }
+  const oldDocs = parseLockfile(before) ?? [];
+  problems.push(...checkDependencyAliases(path, oldDocs, newDocs));
+  problems.push(...checkResolutions(path, oldDocs, newDocs));
+  return problems;
+}
+
+/** The fields of a lockfile package or snapshot entry that name the packages it depends on. */
+const PACKAGE_DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies"];
+
+/**
+ * The dependencies of every `snapshots:` entry (and of every `packages:` entry, where older
+ * lockfiles keep them): `[where, name, version]`, or `[where, null, value]` for a section, entry
+ * or field that is not a mapping.
+ */
+function* packageDependencies(docs: JsonObject[]): Generator<[string, string | null, Json]> {
+  for (const doc of docs) {
+    for (const section of ["packages", "snapshots"]) {
+      const entries = doc[section];
+      if (entries === undefined || entries === null) continue;
+      if (!isObject(entries)) {
+        yield [section, null, entries];
+        continue;
+      }
+      for (const [key, entry] of Object.entries(entries)) {
+        // `{}` and an empty entry are both written for a package with no dependencies.
+        if (entry === null) continue;
+        if (!isObject(entry)) {
+          yield [`${section}.${key}`, null, entry];
+          continue;
+        }
+        for (const field of PACKAGE_DEPENDENCY_FIELDS) {
+          const deps = entry[field];
+          if (deps === undefined) continue;
+          if (!isObject(deps)) {
+            yield [`${section}.${key}.${field}`, null, deps];
+            continue;
+          }
+          for (const [name, version] of Object.entries(deps)) {
+            yield [`${section}.${key}.${field}.${name}`, name, version];
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * pnpm-lock.yaml: a dependency of an installed package resolves to the package it names, unless
+ * the lockfile aliased that name to that package before (`string-width-cjs: string-width@4.2.3`,
+ * say). Otherwise a lockfile-only edit could swap a transitive dependency (`is-number:
+ * is-even@1.0.0`) where no manifest shows it, directly or through a changed peer suffix that picks
+ * another snapshot. An entry the check cannot read is refused unless it was already there.
+ */
+function checkDependencyAliases(path: string, oldDocs: JsonObject[], newDocs: JsonObject[]) {
+  const oldValues = new Set<string>();
+  for (const [, name, version] of packageDependencies(oldDocs)) {
+    if (name === null) continue;
+    oldValues.add(JSON.stringify([name, version]));
+    const target = resolvedPackage(name, version);
+    if (target !== null) oldValues.add(JSON.stringify([name, target]));
+  }
+  const problems: string[] = [];
+  for (const [where, name, version] of packageDependencies(newDocs)) {
+    if (name === null) {
+      problems.push(`${path}: ${where} is not a mapping`);
+      continue;
+    }
+    if (oldValues.has(JSON.stringify([name, version]))) continue;
+    const target = resolvedPackage(name, version);
+    if (target === null) {
+      problems.push(`${path}: ${where} resolves ${show(version)}, and which package is unclear`);
+    } else if (target !== name.toLowerCase() && !oldValues.has(JSON.stringify([name, target]))) {
+      problems.push(
+        `${path}: ${where} resolves ${show(version)}, a different package than ${name}`,
+      );
+    }
+  }
+  return problems;
+}
+
+/**
+ * pnpm-lock.yaml: every package entry the bump adds, or whose resolution it changes, resolves
+ * from the registry by its integrity alone, with no tarball, git or directory. This does not rely
+ * on pnpm refusing a tarball URL that does not match the registry's.
+ */
+function checkResolutions(path: string, oldDocs: JsonObject[], newDocs: JsonObject[]) {
+  const problems: string[] = [];
+  for (const [index, doc] of newDocs.entries()) {
+    const entries = doc.packages;
+    if (entries === undefined || entries === null) continue;
+    if (!isObject(entries)) {
+      problems.push(`${path}: packages is not a mapping`);
+      continue;
+    }
+    const oldDoc = oldDocs[index];
+    const oldEntries = oldDoc && isObject(oldDoc.packages) ? oldDoc.packages : {};
+    for (const [key, entry] of Object.entries(entries)) {
+      const resolution = isObject(entry) ? entry.resolution : entry;
+      const oldEntry = oldEntries[key];
+      if (isObject(oldEntry) && deepEqual(oldEntry.resolution, resolution)) continue;
+      const keys = isObject(resolution) ? Object.keys(resolution) : [];
+      if (
+        !isObject(resolution) ||
+        keys.length !== 1 ||
+        keys[0] !== "integrity" ||
+        typeof resolution.integrity !== "string"
+      ) {
+        problems.push(
+          `${path}: packages.${key} resolves ${show(JSON.stringify(resolution ?? null))}, which is not a registry integrity`,
+        );
+      }
     }
   }
   return problems;
