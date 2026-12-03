@@ -95,7 +95,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 ### Repository
 
 - README.md's Configuration section lists every Actions secret and variable, Worker secret and binding, and what each becomes. When you add, rename or repurpose one, update that section, the binding's comment in `cloudflare.config.ts`, and the workflows that pass it, in the same change.
-- The `CLOUDFLARE_ACCOUNT_ID` Actions secret is the AI Gateway's account, not the account the Workers run in. Never hand it to `cf`: the deploy goes to whichever account `CLOUDFLARE_API_TOKEN` reaches.
+- Each value has one name, the same as an Actions secret and as a Worker secret, with a prefix for its owner: `AI_GATEWAY_*` (the AI Gateway), `CLOUDFLARE_*` (the account the Workers run in), `CF_ACCESS_*` (Cloudflare Access), `FACTORY_*` (the factory). Name a new value the same way, and never rename it on the way from Actions to the Worker.
 - Pin GitHub Actions to full commit SHAs with a `# vX.Y.Z` comment. The organization rejects tag pins.
 - Shared dependency versions live in the `catalog:` of `pnpm-workspace.yaml`. Packages refer to them as `"catalog:"`.
 - Keep `README.md` about the project. Do not document one organization's custom setup there.

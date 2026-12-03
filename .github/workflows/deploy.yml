@@ -41,41 +41,34 @@ jobs:
       - name: Deploy factory
         working-directory: apps/factory
         env:
-          # Deploys to the account this token belongs to. CLOUDFLARE_ACCOUNT_ID is deliberately
-          # not set here: that secret is the AI Gateway's account, which can be a different one.
+          # Deploys to the account this token belongs to; no account ID is set.
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          # The AI Gateway's own account and key, uploaded as Worker secrets. They take their
-          # Worker names right away, so `cf` never sees CLOUDFLARE_ACCOUNT_ID. Every other value
-          # keeps its Actions name until the upload below; README.md's Configuration section
-          # lists them all.
-          AI_GATEWAY_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          AI_GATEWAY_API_TOKEN: ${{ secrets.CLOUDFLARE_API_KEY }}
-          # The oxc-captain GitHub App (org secrets), which clones, commits, comments, and opens
-          # the PRs.
-          CAPTAIN_ID: ${{ secrets.CAPTAIN_ID }}
-          CAPTAIN_KEY: ${{ secrets.CAPTAIN_KEY }}
-          # Verifies deliveries to `POST /webhook`; the Triage relay signs them with the same secret.
-          CAPTAIN_WEBHOOK_SECRET: ${{ secrets.CAPTAIN_WEBHOOK_SECRET }}
-          # Authorizes `POST /run` and `POST /triage` (the Run workflow).
-          RUN_TOKEN: ${{ secrets.RUN_TOKEN }}
+          # Uploaded as Worker secrets under these same names. README.md's Configuration section
+          # says what each one is.
+          AI_GATEWAY_ACCOUNT_ID: ${{ secrets.AI_GATEWAY_ACCOUNT_ID }}
+          AI_GATEWAY_API_TOKEN: ${{ secrets.AI_GATEWAY_API_TOKEN }}
+          FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
+          FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          FACTORY_WEBHOOK_SECRET: ${{ secrets.FACTORY_WEBHOOK_SECRET }}
+          FACTORY_RUN_TOKEN: ${{ secrets.FACTORY_RUN_TOKEN }}
         run: |
           set -euo pipefail
-          for name in CLOUDFLARE_API_TOKEN AI_GATEWAY_ACCOUNT_ID AI_GATEWAY_API_TOKEN CAPTAIN_ID CAPTAIN_KEY CAPTAIN_WEBHOOK_SECRET RUN_TOKEN; do
+          for name in CLOUDFLARE_API_TOKEN AI_GATEWAY_ACCOUNT_ID AI_GATEWAY_API_TOKEN FACTORY_APP_ID FACTORY_APP_PRIVATE_KEY FACTORY_WEBHOOK_SECRET FACTORY_RUN_TOKEN; do
             if [ -z "${!name}" ]; then echo "::error::Missing secret for $name"; exit 1; fi
           done
           secrets="$RUNNER_TEMP/worker-secrets.json"
           trap 'rm -f "$secrets"' EXIT
           umask 077
           # GitHub hands out PKCS#1 keys; WebCrypto in the Worker needs PKCS#8.
-          GITHUB_APP_PRIVATE_KEY="$(printf '%s\n' "$CAPTAIN_KEY" | openssl pkey)"
-          export GITHUB_APP_PRIVATE_KEY
+          FACTORY_APP_PRIVATE_KEY="$(printf '%s\n' "$FACTORY_APP_PRIVATE_KEY" | openssl pkey)"
+          export FACTORY_APP_PRIVATE_KEY
           jq -n '{
             AI_GATEWAY_ACCOUNT_ID: env.AI_GATEWAY_ACCOUNT_ID,
             AI_GATEWAY_API_TOKEN: env.AI_GATEWAY_API_TOKEN,
-            GITHUB_APP_ID: env.CAPTAIN_ID,
-            GITHUB_APP_PRIVATE_KEY: env.GITHUB_APP_PRIVATE_KEY,
-            GITHUB_WEBHOOK_SECRET: env.CAPTAIN_WEBHOOK_SECRET,
-            RUN_TOKEN: env.RUN_TOKEN
+            FACTORY_APP_ID: env.FACTORY_APP_ID,
+            FACTORY_APP_PRIVATE_KEY: env.FACTORY_APP_PRIVATE_KEY,
+            FACTORY_WEBHOOK_SECRET: env.FACTORY_WEBHOOK_SECRET,
+            FACTORY_RUN_TOKEN: env.FACTORY_RUN_TOKEN
           }' > "$secrets"
           vpx cf deploy --prebuilt --secrets-file "$secrets" --message "$GITHUB_SHA"
       - name: Deploy website

@@ -71,7 +71,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   }
 
   get #creds(): AppCredentials {
-    return { appId: this.env.GITHUB_APP_ID, privateKey: this.env.GITHUB_APP_PRIVATE_KEY };
+    return { appId: this.env.FACTORY_APP_ID, privateKey: this.env.FACTORY_APP_PRIVATE_KEY };
   }
 
   override async run(
