@@ -42,7 +42,9 @@ async function tokenMatches(given: string, expected: string): Promise<boolean> {
 async function authorized(request: Request, env: Env): Promise<boolean> {
   const auth = request.headers.get("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
-  return Boolean(env.RUN_TOKEN && token && (await tokenMatches(token, env.RUN_TOKEN)));
+  return Boolean(
+    env.FACTORY_RUN_TOKEN && token && (await tokenMatches(token, env.FACTORY_RUN_TOKEN)),
+  );
 }
 
 /** `POST /run`: a bump-deps run now. */
@@ -75,12 +77,12 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
  */
 async function webhook(request: Request, env: Env): Promise<Response> {
   const body = new Uint8Array(await request.arrayBuffer());
-  if (!env.GITHUB_WEBHOOK_SECRET) {
-    log("webhook-misconfigured", { reason: "GITHUB_WEBHOOK_SECRET is not set" }, "error");
+  if (!env.FACTORY_WEBHOOK_SECRET) {
+    log("webhook-misconfigured", { reason: "FACTORY_WEBHOOK_SECRET is not set" }, "error");
     return new Response("Webhook secret not configured", { status: 500 });
   }
   const valid = await verifySignature(
-    env.GITHUB_WEBHOOK_SECRET,
+    env.FACTORY_WEBHOOK_SECRET,
     body,
     request.headers.get("x-hub-signature-256"),
   );
@@ -114,8 +116,8 @@ async function webhook(request: Request, env: Env): Promise<Response> {
 
 export default {
   /**
-   * - `POST /webhook`: GitHub App webhook (signed with GITHUB_WEBHOOK_SECRET).
-   * - `POST /run`, `POST /triage`: manual runs, with `Authorization: Bearer <RUN_TOKEN>`.
+   * - `POST /webhook`: issue events from the Triage relay (signed with FACTORY_WEBHOOK_SECRET).
+   * - `POST /run`, `POST /triage`: manual runs, with `Authorization: Bearer <FACTORY_RUN_TOKEN>`.
    *
    * Nothing else is served.
    */

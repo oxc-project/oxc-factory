@@ -31,7 +31,7 @@ jobs:
         env:
           # The deployed factory Worker's URL, e.g. https://factory.<subdomain>.workers.dev
           FACTORY_URL: ${{ vars.FACTORY_URL }}
-          WEBHOOK_SECRET: ${{ secrets.CAPTAIN_WEBHOOK_SECRET }}
+          FACTORY_WEBHOOK_SECRET: ${{ secrets.FACTORY_WEBHOOK_SECRET }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           EVENT: ${{ github.event_name }}
@@ -39,8 +39,8 @@ jobs:
           DELIVERY: actions-${{ github.run_id }}
         run: |
           set -euo pipefail
-          if [ -z "$FACTORY_URL" ] || [ -z "$WEBHOOK_SECRET" ]; then
-            echo "::error::Set the FACTORY_URL variable and the CAPTAIN_WEBHOOK_SECRET secret"; exit 1
+          if [ -z "$FACTORY_URL" ] || [ -z "$FACTORY_WEBHOOK_SECRET" ]; then
+            echo "::error::Set the FACTORY_URL variable and the FACTORY_WEBHOOK_SECRET secret"; exit 1
           fi
           # Secrets stay off command lines: node reads the key from the environment, and curl
           # reads the headers from a private file.
@@ -48,7 +48,7 @@ jobs:
             const { createHmac } = require("node:crypto");
             const { readFileSync } = require("node:fs");
             const body = readFileSync(process.env.GITHUB_EVENT_PATH);
-            process.stdout.write(createHmac("sha256", process.env.WEBHOOK_SECRET).update(body).digest("hex"));
+            process.stdout.write(createHmac("sha256", process.env.FACTORY_WEBHOOK_SECRET).update(body).digest("hex"));
           ')
           umask 077
           headers="$RUNNER_TEMP/factory-headers"

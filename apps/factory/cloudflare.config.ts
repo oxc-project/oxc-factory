@@ -66,18 +66,20 @@ export default defineConfig({
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
       /** The repository whose issues triage handles; webhooks from other repositories are ignored. */
       TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
-      /** Cloudflare account that owns the AI Gateway; may differ from the deploy account. */
+      // Secrets carry the same name as the GitHub Actions secrets they come from; see the
+      // Configuration section of README.md.
+      /** Cloudflare account that owns the AI Gateway; not necessarily the one this Worker runs in. */
       AI_GATEWAY_ACCOUNT_ID: bindings.secret(),
       /** API token for the gateway account, with Workers AI Read. */
       AI_GATEWAY_API_TOKEN: bindings.secret(),
       /** The GitHub App installed on TARGET_REPO and TRIAGE_REPO. */
-      GITHUB_APP_ID: bindings.secret(),
-      /** PKCS#8 PEM; convert GitHub's key with `openssl pkcs8 -topk8 -nocrypt -in key.pem`. */
-      GITHUB_APP_PRIVATE_KEY: bindings.secret(),
-      /** The GitHub App's webhook secret, which signs every delivery to `POST /webhook`. */
-      GITHUB_WEBHOOK_SECRET: bindings.secret(),
+      FACTORY_APP_ID: bindings.secret(),
+      /** The App's key as PKCS#8 PEM; the Deploy workflow converts GitHub's PKCS#1 `.pem`. */
+      FACTORY_APP_PRIVATE_KEY: bindings.secret(),
+      /** Verifies every delivery to `POST /webhook`, which the Triage relay workflow signs with it. */
+      FACTORY_WEBHOOK_SECRET: bindings.secret(),
       /** Bearer token for `POST /run` and `POST /triage`, which start runs by hand. */
-      RUN_TOKEN: bindings.secret(),
+      FACTORY_RUN_TOKEN: bindings.secret(),
     },
   },
   containers: [bumpSandbox, triageSandbox],

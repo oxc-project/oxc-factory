@@ -42,7 +42,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
 
   /** Connects inside the step that uses it, so tokens are never returned from a step. */
   #github(): Promise<Octokit> {
-    const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey } = this.env;
+    const { FACTORY_APP_ID: appId, FACTORY_APP_PRIVATE_KEY: privateKey } = this.env;
     return connect({ appId, privateKey }, this.#repo);
   }
 
@@ -100,7 +100,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         // so it is not stored in workflow state and is dead before the agent runs.
         async () => {
           log("run-start", { runId, repo, params: event.payload });
-          const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey } = this.env;
+          const { FACTORY_APP_ID: appId, FACTORY_APP_PRIVATE_KEY: privateKey } = this.env;
           const read = await createReadToken({ appId, privateKey }, this.#repo);
           log("github-app", { runId, app: read.appSlug });
           try {

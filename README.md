@@ -78,16 +78,59 @@ The agent reads the issue as untrusted text. It holds no credentials, and everyt
 2. Set `TRIAGE_REPO` in `apps/factory/cloudflare.config.ts`.
 3. Add the [Triage relay workflow](.github/workflows/triage-relay.yml) to that repository, with its secrets and `FACTORY_URL` variable, so its issue events reach the factory (see [Deploy](#deploy)).
 
-## Credentials
+## Configuration
 
-The factory Worker has these secrets, all uploaded by the Deploy workflow:
+Each value has one name, used both for the GitHub Actions secret and for the Worker secret. The one exception is the GitHub App's ID and key: they come from the `CAPTAIN_ID` and `CAPTAIN_KEY` secrets, which other repositories share, and the Deploy workflow uploads them as `FACTORY_APP_ID` and `FACTORY_APP_PRIVATE_KEY`. The prefix says what a value belongs to:
 
-| Worker secret                                   | Purpose                                                                                                                                                                        |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `AI_GATEWAY_ACCOUNT_ID`, `AI_GATEWAY_API_TOKEN` | The account that owns the AI Gateway (its `default` gateway) and a token with **Workers AI Read** on it. It may be a different account from the one the Worker is deployed to. |
-| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`       | The GitHub App that clones, commits, comments, labels, and opens PRs. The key is PKCS#8; the Deploy workflow converts GitHub's key.                                            |
-| `GITHUB_WEBHOOK_SECRET`                         | Signs the issue events sent to `POST /webhook` by the Triage relay workflow (or by the GitHub App's webhook). Deliveries without a valid signature are rejected.               |
-| `RUN_TOKEN`                                     | Bearer token for `POST /run` and `POST /triage`, which start runs by hand.                                                                                                     |
+- `AI_GATEWAY_*`: the AI Gateway, which serves the model calls;
+- `CLOUDFLARE_*`: the Cloudflare account the Workers run in;
+- `CF_ACCESS_*`: Cloudflare Access in front of that account, if any;
+- `FACTORY_*`: the factory itself.
+
+Set the Actions secrets on the repository or the organization. A repository secret overrides an organization secret of the same name. The Deploy workflow uploads the Worker secrets with every version, so code and secrets change together. CI needs no secrets.
+
+### Cloudflare accounts
+
+- **The Workers account** runs both Workers. No setting names it:
+  - the deploy goes to whichever account `CLOUDFLARE_API_TOKEN` reaches;
+  - the website reads from the one account `CLOUDFLARE_READ_TOKEN` reaches.
+
+  Both tokens must belong to this account.
+
+- **The AI Gateway account** serves the model calls and nothing else, through `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN`. It can be the Workers account, or a separate one, such as an organization-wide gateway.
+
+### Secrets and variables
+
+| Name                                             | Kind     | Value                                                                                                                                                                                  | Used by                                                                                                                                   |
+| ------------------------------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `AI_GATEWAY_ACCOUNT_ID`                          | secret   | The AI Gateway account's ID                                                                                                                                                            | The factory Worker (`src/sandbox-agent.ts`), for every model call, through the account's `default` gateway                                |
+| `AI_GATEWAY_API_TOKEN`                           | secret   | API token for the AI Gateway account, with **Workers AI: Read**                                                                                                                        | The factory Worker, for the same calls                                                                                                    |
+| `CLOUDFLARE_API_TOKEN`                           | secret   | API token for the Workers account, with **Workers Scripts: Edit**, **Containers: Edit** and **Account Settings: Read**                                                                 | Deploy, which deploys both Workers with it. Not a Worker secret.                                                                          |
+| `CLOUDFLARE_READ_TOKEN`                          | secret   | API token for the Workers account and no other, with **Workers Scripts: Read** (which covers the Workflows API) and **Workers Observability: Read**                                    | The website Worker (`src/server/cloudflare.ts`), which finds its account through it                                                       |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | secret   | Only if the Workers account puts Cloudflare Access in front of `workers.dev`: an Access service token (step 4 of [Deploy](#deploy)). Service tokens expire, after one year by default. | Triage relay and Run, which send them as the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. Not Worker secrets.             |
+| `CAPTAIN_ID`                                     | secret   | The GitHub App's ID. The factory Worker gets it as `FACTORY_APP_ID`.                                                                                                                   | The factory Worker, in the Workflow steps that clone, commit, comment, label, and open PRs                                                |
+| `CAPTAIN_KEY`                                    | secret   | The GitHub App's private key: the `.pem` GitHub downloads, as is. The factory Worker gets it as `FACTORY_APP_PRIVATE_KEY`, converted to PKCS#8 by the Deploy workflow.                 | The factory Worker, in the same steps                                                                                                     |
+| `FACTORY_WEBHOOK_SECRET`                         | secret   | A random string                                                                                                                                                                        | Triage relay, which signs each delivery with it; the factory Worker's `POST /webhook`, which rejects deliveries without a valid signature |
+| `FACTORY_RUN_TOKEN`                              | secret   | A random string                                                                                                                                                                        | Run, which sends it as a bearer token; the factory Worker's `POST /run` and `POST /triage`                                                |
+| `FACTORY_URL`                                    | variable | The factory Worker's URL, `https://factory.<subdomain>.workers.dev`                                                                                                                    | Triage relay, Run                                                                                                                         |
+
+### Worker bindings
+
+Besides the secrets above, `apps/factory/cloudflare.config.ts` sets:
+
+| Name                               | Value                                                                                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TARGET_REPO`                      | The repository bump-deps keeps up to date                                                                                                    |
+| `TRIAGE_REPO`                      | The repository whose issues triage handles; deliveries from other repositories are ignored                                                   |
+| `BUMP_AGENT`, `TRIAGE_AGENT`       | The agents' Durable Objects. The Agents SDK finds a Workflow's agent by binding name, so each binding is its class name in upper snake case. |
+| `SNAPSHOT_REGISTRY`                | The Durable Object that holds each agent class's sandbox snapshot                                                                            |
+| `BUMP_WORKFLOW`, `TRIAGE_WORKFLOW` | The `bump-deps` and `triage` Workflows                                                                                                       |
+
+The website Worker has only `CLOUDFLARE_READ_TOKEN`.
+
+### Your shell
+
+`vpx cf …` and `vpx apps/factory/scripts/logs.ts` use your `cf` login (`vpx cf auth login`). Set `CLOUDFLARE_ACCOUNT_ID` to the Workers account only if your login reaches more than one account.
 
 ## Website
 
@@ -111,7 +154,7 @@ website Worker ─► Cloudflare API (read-only) ─► Workflows, Workers Logs
 
 | Primitive                                                                                                                   | Used for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Workers](https://developers.cloudflare.com/workers/)                                                                       | Two Workers. `factory` has a cron trigger (`0 2 * * 1`) for bump-deps and serves `POST /webhook` (issue events, signed with `GITHUB_WEBHOOK_SECRET`) and `POST /run` and `POST /triage`, guarded by `RUN_TOKEN`. `oxc-factory` serves the website.                                                                                                                                                                                                                                                                                         |
+| [Workers](https://developers.cloudflare.com/workers/)                                                                       | Two Workers. `factory` has a cron trigger (`0 2 * * 1`) for bump-deps and serves `POST /webhook` (issue events, signed with `FACTORY_WEBHOOK_SECRET`) and `POST /run` and `POST /triage`, guarded by `FACTORY_RUN_TOKEN`. `oxc-factory` serves the website.                                                                                                                                                                                                                                                                                |
 | [Durable Objects](https://developers.cloudflare.com/durable-objects/)                                                       | SQLite-backed. `BumpAgent`, one per target repository (named after `TARGET_REPO`), and `TriageAgent`, one per issue (`<repo>#<number>`). Each owns its sandbox Container, runs the agent's turns, and stores the current run id; `TriageAgent` also queues the issue's runs (one active, one pending). `SnapshotRegistry` holds each agent class's sandbox snapshot record.                                                                                                                                                                |
 | [Agents SDK](https://developers.cloudflare.com/agents/), [Think](https://developers.cloudflare.com/agents/harnesses/think/) | `BumpAgent` and `TriageAgent` are Think agents sharing a `SandboxAgent` base: Think supplies the model loop, the tool calls (`run_command`, `write_file`, `fetch_url`), and the structured-output turns that return the reports.                                                                                                                                                                                                                                                                                                           |
 | [Workflows](https://developers.cloudflare.com/workflows/)                                                                   | `BumpDepsWorkflow` and `TriageWorkflow` (both `ThinkWorkflow`s) are the runs. Each step is durable and retried on its own, so a restart resumes where it stopped. `step.prompt` runs an agent turn as a step and validates its output against a schema. bump-deps runs one at a time and triage two; instances are kept for 30 days. The cron's instance id is `bump-<date>`, so a re-delivered cron joins that day's run; a triage run's id includes the delivery id, so a redelivery, or a re-run of the same relay run, is a duplicate. |
@@ -120,7 +163,7 @@ website Worker ─► Cloudflare API (read-only) ─► Workflows, Workers Logs
 | [Workers AI](https://developers.cloudflare.com/workers-ai/)                                                                 | The model, GLM-5.3 (`@cf/zai-org/glm-5.3`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | [AI Gateway](https://developers.cloudflare.com/ai-gateway/)                                                                 | Every model call goes through the `default` gateway, over HTTPS with `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN`. That account may differ from the one the Workers run in.                                                                                                                                                                                                                                                                                                                                                          |
 | [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)                                  | Both Workers enable observability. The factory writes structured JSON events (`log(event, fields)`) tagged with the run id; the website and `scripts/logs.ts` query them back per run.                                                                                                                                                                                                                                                                                                                                                     |
-| [Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)                                                 | GitHub App, webhook secret, AI Gateway, `RUN_TOKEN`, and the website's read token. GitHub credentials are used only inside Workflow steps; the AI Gateway token only for the Durable Object's model calls. None reaches the sandbox or the agent's tools.                                                                                                                                                                                                                                                                                  |
+| [Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)                                                 | GitHub App, webhook secret, AI Gateway, `FACTORY_RUN_TOKEN`, and the website's read token. The [Configuration](#configuration) section lists them all. GitHub credentials are used only inside Workflow steps; the AI Gateway token only for the Durable Object's model calls. None reaches the sandbox or the agent's tools.                                                                                                                                                                                                              |
 
 The website has no bindings to the agents. Its server functions call the Cloudflare REST API with `CLOUDFLARE_READ_TOKEN`: the Workflows API for runs and steps, and the Workers Observability telemetry query API for logs. The token must reach exactly one account.
 
@@ -136,33 +179,18 @@ One-time setup:
 
    Generate a private key for it.
 
-2. **Cloudflare deploy token.** Create a Cloudflare API token for the account that hosts the Workers, with these permissions:
-   - **Workers Scripts: Edit**;
-   - **Containers: Edit**;
-   - **Account Settings: Read**.
+2. **Cloudflare tokens.** Create the three API tokens in the [Secrets and variables](#secrets-and-variables) table, with the permissions it lists:
+   - on the Workers account, the deploy token and the read token;
+   - on the AI Gateway account, the gateway token, if there isn't one yet.
 
    Containers need the Workers Paid plan.
 
-3. **Cloudflare read token.** Create a second, read-only token for the website, with read access to **Workflows** and **Workers Observability**.
-4. **Secrets.** Add these Actions secrets, either on the repository or on the organization:
-
-   | Actions secret                                   | Value                                                                                |
-   | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
-   | `CLOUDFLARE_API_TOKEN`                           | The deploy token (step 2)                                                            |
-   | `CLOUDFLARE_READ_TOKEN`                          | The read token (step 3)                                                              |
-   | `CLOUDFLARE_ACCOUNT_ID`                          | The AI Gateway's account; becomes `AI_GATEWAY_ACCOUNT_ID`                            |
-   | `CLOUDFLARE_API_KEY`                             | The AI Gateway's token; becomes `AI_GATEWAY_API_TOKEN`                               |
-   | `CAPTAIN_ID`                                     | The GitHub App's ID; becomes `GITHUB_APP_ID`                                         |
-   | `CAPTAIN_KEY`                                    | The `.pem` GitHub downloaded, as is                                                  |
-   | `CAPTAIN_WEBHOOK_SECRET`                         | A random string that signs deliveries to `/webhook`; becomes `GITHUB_WEBHOOK_SECRET` |
-   | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Only if the Worker is behind Cloudflare Access: its service token (step 5)           |
-   | `RUN_TOKEN`                                      | A random string                                                                      |
-
-5. **Issue events.** The [Triage relay workflow](.github/workflows/triage-relay.yml) forwards issue events from Actions to `POST /webhook`, signed with `CAPTAIN_WEBHOOK_SECRET`. It needs no App webhook. Set the `FACTORY_URL` variable to the factory Worker's URL, `https://factory.<subdomain>.workers.dev`.
+3. **Secrets and variable.** Add everything in the [Secrets and variables](#secrets-and-variables) table, on the repository or the organization. Leave out the Access pair if the Workers account doesn't put Access in front of `workers.dev`.
+4. **Issue events.** The [Triage relay workflow](.github/workflows/triage-relay.yml) forwards issue events from Actions to `POST /webhook`, signed with `FACTORY_WEBHOOK_SECRET`. It needs no App webhook. Set the `FACTORY_URL` variable to the factory Worker's URL, `https://factory.<subdomain>.workers.dev`.
    - If the Worker is behind Cloudflare Access, create an Access service token, and a self-hosted Access application for the `/webhook`, `/run` and `/triage` paths whose only policy is **Service Auth** for that token. Add the token's ID and secret as `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`.
    - Without Access, the GitHub App's own webhook works too: URL `https://factory.<subdomain>.workers.dev/webhook`, the same secret, and the **Issues** and **Issue comment** events. Use it or the relay, not both, or each event starts two runs.
-6. **Repository settings.** Enable **Allow auto-merge**, and require the `ci` status check on `main`.
-7. **First deploy.** Run the Deploy workflow from the Actions tab.
+5. **Repository settings.** Enable **Allow auto-merge**, and require the `ci` status check on `main`.
+6. **First deploy.** Run the Deploy workflow from the Actions tab.
 
 ## Running and inspecting
 
@@ -174,7 +202,7 @@ One-time setup:
 
 - Triage an issue now: comment `/triage` on it, or call `POST /triage` with `{"issue": <number>}`. Unlike creating the instance by hand, this goes through the issue's run queue.
 
-- The [Run workflow](.github/workflows/run.yml) calls `POST /run`, or `POST /triage` when given an issue number. It uses the relay's `FACTORY_URL` variable and, behind Access, its service token (step 5 of [Deploy](#deploy)).
+- The [Run workflow](.github/workflows/run.yml) calls `POST /run`, or `POST /triage` when given an issue number. It uses the relay's `FACTORY_URL` variable and, behind Access, its service token (step 4 of [Deploy](#deploy)).
 
 - See a run's status and per-step errors:
 
