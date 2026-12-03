@@ -121,9 +121,9 @@ export async function readChanges(
  * the repository's install scripts control. With no file, the floor alone applies (`NO_POLICY`).
  * Anything else at the path that is not a valid policy file (a directory or submodule included),
  * or a `POLICY_DIR` that is not a directory, comes back as `ok: false` and is logged as
- * `policy-invalid`; the caller must not go on with less
- * protection than the repository asked for. A failure to read it throws, is retried like any other
- * GitHub call, and never falls back to the floor.
+ * `policy-invalid`; the caller must not go on with less protection than the repository asked for.
+ * A failure to read it throws, is retried like any other GitHub call, and never falls back to the
+ * floor.
  */
 export async function readPolicyFile(
   github: Octokit,
