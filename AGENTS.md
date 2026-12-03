@@ -25,6 +25,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/steps.ts`: what the Workflows share: step retry settings, and `prepareSandbox()`, the prepare step, which creates and revokes the clone token.
   - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage and review agents. It queues runs: one active, at most one pending.
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
+  - `src/sandbox-start.ts`: what `prepare()` starts the sandbox from, and when it saves a snapshot.
   - `src/github.ts`: the GitHub App client and shared GitHub helpers.
   - `src/branches.ts`: the branches bump-deps and triage push to, by which the review agent tells the factory's own pull requests apart.
   - `src/codeowners.ts`: CODEOWNERS parsing and matching, for assigning feature requests.
@@ -111,7 +112,8 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 
 - The sandbox uses the Cloudflare-managed `cloudflare/debian-trixie` image, and `prepare()` installs git, Vite+, and libatomic1 (which Vite+'s Node.js 26 needs) into it. The bootstrap ends with `vp node --version`, so a sandbox whose Node.js cannot start fails in prepare.
 - Do not add a Dockerfile. Building one needs Docker, and `vp run ready` must keep working inside the agent's own sandbox, which has none.
-- `prepare()` saves a Container snapshot right after the bootstrap, before cloning, so the snapshot holds tools only. Its key hashes the image and `BOOTSTRAP_SCRIPT`. It is stored in `SnapshotRegistry` under the agent's `snapshotName`, so every Durable Object of that class (every issue, for triage) restores the same one.
+- Every `prepare()` starts a fresh sandbox. A sandbox still running from an earlier run or attempt is destroyed, never reused: processes left in it could read the next clone's token.
+- `prepare()` saves a Container snapshot only of a sandbox it started from the image, right after the bootstrap and before cloning, so the snapshot holds tools only and nothing else ever ran in it (`shouldSaveSnapshot()`). A snapshot over a week old is not restored; that run starts from the image and saves a new one. Its key hashes the image and `BOOTSTRAP_SCRIPT`. It is stored in `SnapshotRegistry` under the agent's `snapshotName`, so every Durable Object of that class (every issue, for triage) restores the same one.
   - Bump `SNAPSHOT_VERSION` to retire a snapshot for any other reason.
 - Only `prepare()` starts the sandbox. Later steps must fail if it is gone, never start an empty one.
 

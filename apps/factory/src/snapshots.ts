@@ -1,8 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 
 /**
- * A Container snapshot taken right after the sandbox bootstrap (system packages and Vite+), so
- * later runs skip it. It holds no repository files: every run clones and installs afresh.
+ * A Container snapshot of a sandbox started from the image, taken right after the bootstrap
+ * (system packages and Vite+) and before anything else ran in it, so later runs skip it. It holds no repository files: every run clones and installs afresh.
  */
 export interface StoredSnapshot {
   id: string;
