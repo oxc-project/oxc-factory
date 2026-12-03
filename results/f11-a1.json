@@ -1,0 +1,50 @@
+{
+  "task": "f11",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "9ea3298",
+  "branch": "factory-foundation/t11-unstable-gate",
+  "base": "fast-forward on b2fa8a5, no rebase",
+  "gate": "vp run ready with node_modules/.bin/vp (pnpm 12.25.1, frozen lockfile) on 9ea3298: pass, 6/6 tasks, 11 test files, 113 tests.",
+  "findings": [
+    {
+      "n": 1,
+      "result": "fixed",
+      "sha": "9ea3298",
+      "how": "Without required checks, an empty check list waits NO_CHECKS_GRACE_MINUTES (3) merge checks before clean/has_hooks count as ready; unstable with no readable checks keeps waiting."
+    },
+    {
+      "n": 2,
+      "result": "fixed",
+      "sha": "9ea3298",
+      "how": "clean and has_hooks merge when the checks cannot be read (GitHub reports them passed); only unstable refuses unreadable checks."
+    },
+    {
+      "n": 3,
+      "result": "fixed",
+      "sha": "9ea3298",
+      "how": "isRateLimited() (x-ratelimit-remaining 0, retry-after, or 'rate limit' in the message) makes a 403 throw so the step retries; only other 403s and 404s read as none."
+    },
+    {
+      "n": 4,
+      "result": "fixed",
+      "sha": "9ea3298",
+      "how": "needsCheckGate(): loadCheckGate runs only for clean, unstable and has_hooks."
+    },
+    {
+      "n": 5,
+      "result": "fixed",
+      "sha": "9ea3298",
+      "how": "A failed non-required check now waits (in case of a re-run) instead of refusing; if the run gives up, waitedReason says the check failed and had not passed on a re-run."
+    },
+    {
+      "n": 6,
+      "result": "fixed",
+      "sha": "9ea3298",
+      "how": "Statuses come from getCombinedStatusForRef, paged by hand (Octokit's paginate cannot normalize it: its first key is 'state'), which returns only the latest status per context."
+    }
+  ],
+  "summary": "Fixed all six r11 nits in one commit on t11's branch (they all live in mergeReadiness/loadCheckGate and interact). mergeReadiness now takes (state, gate|undefined, minute); the wait readiness carries check {name, failed} instead of pending. Tests added for the grace window, waiting on failed checks, unreadable clean vs unstable, needsCheckGate, isRateLimited and the failed waitedReason. README and AGENTS.md updated.",
+  "gotchas": "setup-repo failed again (pnpm 10); decisions.md's fix worked. Octokit paginate() cannot page getCombinedStatusForRef.",
+  "wip_branch": "wip/factory-foundation-f11"
+}
