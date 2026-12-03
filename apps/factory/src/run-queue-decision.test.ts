@@ -18,10 +18,31 @@ describe("decide", () => {
     }
   });
 
-  it("queues any trigger in an empty pending slot, without a check", () => {
-    for (const kind of ["event", "writer", "unverified"] as const) {
+  it("queues an event or an unverified trigger in an empty pending slot, without a check", () => {
+    for (const kind of ["event", "unverified"] as const) {
       expect(decide(running, "run-c", kind)).toEqual({ action: "queue", replaces: null });
     }
+  });
+
+  it("checks a command's author before it may take an empty pending slot", () => {
+    expect(decide(running, "run-c", "writer")).toEqual({ action: "check" });
+    expect(decide(running, "run-c", "writer", true)).toEqual({ action: "queue", replaces: null });
+    expect(decide(running, "run-c", "writer", false)).toEqual({ action: "keep-pending" });
+  });
+
+  it("keeps the slot free for an author's reply after an outsider's command", () => {
+    // The outsider's /triage is dropped, so the reply that follows still gets the slot.
+    expect(decide(running, "run-outsider", "writer", false)).toEqual({ action: "keep-pending" });
+    expect(decide(running, "run-reply", "unverified")).toEqual({ action: "queue", replaces: null });
+  });
+
+  it("never lets an older trusted trigger replace a newer one", () => {
+    const newer = { ...waiting, pendingNewer: true };
+    expect(decide(newer, "run-c", "writer", true)).toEqual({ action: "keep-pending" });
+    expect(decide(newer, "run-c", "event")).toEqual({ action: "keep-pending" });
+    expect(decide({ ...stuck, pendingNewer: true }, "run-c", "writer", true)).toEqual({
+      action: "start-pending",
+    });
   });
 
   it("lets an event replace the pending trigger", () => {
