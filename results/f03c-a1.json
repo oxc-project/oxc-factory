@@ -1,0 +1,23 @@
+{
+  "task": "f03c",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "281d8e3",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "commits": "d3df857..281d8e3 (one commit), authored and committed by Dunqing <dengqing0821@gmail.com>, fast-forward push",
+  "gate": "pass: node_modules/.bin/vp run ready at 281d8e3 (pnpm 12.25.1, pnpm install --frozen-lockfile): check clean on 67 files, 12 test files / 100 tests passed, 6/6 tasks built, exit 0, tree clean",
+  "summary": [
+    "rf03b MUST-FIX (protected.ts:43, per-file FACTORY_SAFETY_PREFIXES) fixed in 281d8e3, as the user decided ('Bar all factory source'): FACTORY_SAFETY_PREFIXES is replaced by FACTORY_SOURCE_PREFIX = 'apps/factory/src/'. isBumpDepsForbiddenPath refuses everything there except files ending .test.ts inside it, plus .agents/ and .vite-hooks/ as before, plus every vite.config.* and cloudflare.config.* at any depth. Bare names and ancestors (apps, apps/factory, apps/factory/src) are refused through the existing touches(); the test exception does not apply to them, nor to a directory named like a test file (apps/factory/src/a.test.ts/index.ts).",
+    "rf03b nit (sandbox-start.ts and snapshots.ts missing from the per-file list) fixed by the same commit: the whole directory is barred.",
+    "Applied in both places the policy is checked: a new assertPathsAllowed() runs in the verify step on readChanges(headSha) before `vp run ready`, and again in the pull-request step (#assertChangesAllowed). The rejection is a NonRetryableError: 'No pull request was opened. bump-deps may not change <paths> (see src/protected.ts); a human has to make this upgrade.'",
+    "Deliberate widening beyond the brief's literal 'vite.config.ts and cloudflare.config.ts': the bar covers .js/.mjs/.cjs/.ts/.mts/.cts, because Vite looks up vite.config.js before vite.config.ts, so adding a vite.config.js next to the barred .ts would have bypassed it.",
+    "Scope note for the user: like the existing cloudflare.config.ts rule, the config bar is path-based and applies to whatever TARGET_REPO is; in another target repository bump-deps also may not change its vite.config.*. apps/factory/src/ only exists in this factory, so that bar only bites here.",
+    "Updated the bump-deps prompt's rule (bump-deps/prompt.ts), README's bump-deps list, and AGENTS.md's bump-deps rule (now 'enforced in verify and the pull-request step', and 'Do not narrow this back to a list of files'; the 'belongs in FACTORY_SAFETY_PREFIXES' sentence is gone). Tests in protected.test.ts: barred source incl. log.ts and new modules, allowed *.test.ts (any case), .test.tsx and .test.ts.json barred, configs at any depth and extension, bare names and ancestors."
+  ],
+  "gotchas": [
+    "setup-repo failed as decisions.md says; npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile worked, lockfile unchanged.",
+    "Restack: t04, t06, t09 and t10 still carry the pre-f03 protected.test.ts and AGENTS.md bump-deps line that mention FACTORY_SAFETY_PREFIXES and expect e.g. isBumpDepsForbiddenPath('apps/factory/src/log.ts') === false (now true) or per-file entries. When rebasing them, take t03's protected.ts/protected.test.ts and its AGENTS.md bump-deps line; any later-layer test that asserts a non-test file under apps/factory/src/ is allowed for bump-deps must flip. Any later layer that adds a FACTORY_SAFETY_PREFIXES entry should drop it (the constant no longer exists; the directory bar covers it).",
+    "bump-deps/prompt.ts builds its forbidden list from BUMP_DEPS_FORBIDDEN_PREFIXES; later layers editing that prompt line will conflict with this rewording."
+  ],
+  "wip_branch": "wip/factory-foundation-f03c"
+}
