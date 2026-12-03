@@ -260,7 +260,9 @@ describe("paths in the review body", () => {
       reason: "it changes `.github/x  @org/team Closes #1`, which only a maintainer merges",
     });
     const body = render("a.ts", decision);
-    expect(body).toContain("I won't merge this: it changes `.github/x  @org/team Closes #1`");
+    expect(body).toContain(
+      "I won't merge this: it changes `.github/x  @\u200borg/team C\u200bloses #1`",
+    );
     expect(body.split("\n").some((line) => line.startsWith("@org"))).toBe(false);
   });
 });

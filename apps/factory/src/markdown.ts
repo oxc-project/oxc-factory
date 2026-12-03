@@ -24,119 +24,21 @@ const CLOSING_KEYWORD =
  * - `<!--` cannot open an HTML comment, which could forge the factory's markers or hide text;
  * - a closing keyword (`Closes #12`) cannot close an issue when a pull request merges.
  *
- * Code is left as written, so copying it, or committing a suggestion, picks up no zero-width
- * space: mentions and issue references do nothing in code. Only `<!--` is defused there too,
- * because the factory finds its markers in the raw text. Code is left alone only where GitHub
- * surely renders it as code (see `codeRanges()`); otherwise the whole text is defused.
+ * Code is defused too: telling code from prose the way GitHub does is a whole CommonMark parser,
+ * and a mistake there would let a mention or a closing keyword through. The cost is cosmetic: a
+ * mention or closing keyword in code gets a zero-width space, which copying the code, or
+ * committing a suggestion, picks up.
  */
 export function neutralize(text: string): string {
-  text = lineFeeds(text);
-  let out = "";
-  let from = 0;
-  for (const [start, end] of codeRanges(text) ?? []) {
-    out += neutralizeProse(text.slice(from, start)) + text.slice(start, end);
-    from = end;
-  }
-  out += neutralizeProse(text.slice(from));
-  return defuseComments(out);
-}
-
-function neutralizeProse(text: string): string {
-  return text
-    .replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`)
-    .replaceAll(CLOSING_KEYWORD, (keyword) => `${keyword[0]}${ZWSP}${keyword.slice(1)}`);
-}
-
-/**
- * `text` with every line ending as `\n`. GitHub also ends a line at a lone `\r`, which would
- * otherwise hide a line break from the code detection here.
- */
-function lineFeeds(text: string): string {
-  return text.replaceAll(/\r\n?/g, "\n");
+  return defuseComments(
+    text
+      .replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`)
+      .replaceAll(CLOSING_KEYWORD, (keyword) => `${keyword[0]}${ZWSP}${keyword.slice(1)}`),
+  );
 }
 
 function defuseComments(text: string): string {
   return text.replaceAll("<!--", `<${ZWSP}!--`);
-}
-
-/**
- * The code in `text`, as `[start, end)` ranges, or `null` when GitHub might render part of it as
- * prose. Taking prose for code would let a mention through, so this errs toward `null`:
- *
- * - a fenced code block counts only when it opens at column 0 of a line after the first. The
- *   first line follows the factory's own text (`- **Blocking** path: `), where it starts no
- *   line. An indented fence may sit in a list item that a later unindented line ends, along with
- *   the fence, while a column-0 fence always ends any list or block quote. It closes at the
- *   first line indented at most three spaces that is only a fence run at least as long;
- * - an inline code span must close on its own line and hold no `|`, which splits table cells;
- * - a backtick run that closes nothing, or follows a backslash, gives `null`. So does raw HTML
- *   (`<` before a letter, `/`, `!` or `?`), or a link destination, reference definition or
- *   autolink that could hold a backtick, since GitHub would pair the backtick runs differently.
- *
- * `text` must end its lines with `\n` only (see `lineFeeds()`).
- */
-function codeRanges(text: string): [number, number][] | null {
-  const ranges: [number, number][] = [];
-  const lines: [number, number][] = [];
-  for (let start = 0; ;) {
-    const newline = text.indexOf("\n", start);
-    lines.push([start, newline === -1 ? text.length : newline]);
-    if (newline === -1) break;
-    start = newline + 1;
-  }
-  for (let n = 0; n < lines.length; n++) {
-    const [start, lineEnd] = lines[n];
-    const fence = n > 0 && /^(`{3,}(?=[^`]*$)|~{3,})/.exec(text.slice(start, lineEnd));
-    if (fence) {
-      const run = fence[1];
-      const close = new RegExp(`^ {0,3}${run[0]}{${run.length},}[ \\t]*$`);
-      let m = n + 1;
-      while (m < lines.length && !close.test(text.slice(...lines[m]))) m++;
-      ranges.push([start, m < lines.length ? lines[m][1] : text.length]);
-      n = m;
-      continue;
-    }
-    for (let i = start; i < lineEnd;) {
-      if (text[i] !== "`") {
-        i++;
-        continue;
-      }
-      if (text[i - 1] === "\\") return null;
-      let ticks = 0;
-      while (text[i + ticks] === "`") ticks++;
-      const close = new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`, "g");
-      close.lastIndex = i + ticks;
-      const closed = close.exec(text.slice(0, lineEnd));
-      if (!closed || text.slice(i, closed.index).includes("|")) return null;
-      ranges.push([i, closed.index + ticks]);
-      i = closed.index + ticks;
-    }
-  }
-
-  const inProse = (index: number) => !ranges.some(([start, end]) => start <= index && index < end);
-  let prose = "";
-  let from = 0;
-  for (const [start, end] of ranges) {
-    prose += `${text.slice(from, start)}\0`;
-    from = end;
-  }
-  prose += text.slice(from);
-  if (/<[A-Za-z/!?]/.test(prose)) return null;
-  if (ranges.length > 0 && prose.includes("]:")) return null;
-  for (const match of text.matchAll(/\]\(/g)) {
-    if (!inProse(match.index)) continue;
-    let depth = 1;
-    for (let i = match.index + 2; depth > 0; i++) {
-      if (i === text.length || /[`"'<\\]/.test(text[i])) return null;
-      if (text[i] === "(") depth++;
-      if (text[i] === ")") depth--;
-    }
-  }
-  // A GFM autolink runs to the next space or `<`, over backticks too.
-  for (const match of text.matchAll(/:\/\/|www\./gi)) {
-    if (inProse(match.index) && /^[^\s<]*`/.test(text.slice(match.index))) return null;
-  }
-  return ranges;
 }
 
 /**
@@ -226,7 +128,7 @@ export function repoPath(path: string): string {
  * Inline code around `text` on one line, with every other character shown as written. Its
  * backtick fence is longer than any run in `text`, so `text` cannot close the span. Its line
  * breaks become spaces, so it cannot end the paragraph and start a block of its own. Only
- * `<!--` is defused, as in `neutralize()`: mentions and issue references do nothing in code.
+ * `<!--` is defused: mentions and issue references do nothing in a span `text` cannot close.
  */
 export function inlineCode(text: string): string {
   // No code span is empty, so empty text gets a space, which a span of spaces keeps.
