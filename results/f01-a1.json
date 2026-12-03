@@ -1,0 +1,39 @@
+{
+  "task": "f01",
+  "attempt": 1,
+  "status": "blocked",
+  "question": "The auto-mode permission classifier denied `git push --force-with-lease` of the rebased factory-foundation/t03-change-pipeline (twice, as 'Destructive or Unwanted Actions'), although board.json's standing approval covers factory-foundation/* pushes. t01 landed (a fast-forward push). t03, t04 and t06 are rebased with their gates passing, but they are not pushed: they still point at 034f3e5, 61363bd and 4047e1a. Should a session with a Bash permission rule allowing `git push --force-with-lease origin factory-foundation/*` push them? The exact pushes are: factory-foundation/t03-change-pipeline 034f3e5 -> 370a384, factory-foundation/t04-triage-pipeline 61363bd -> bcc5111, and factory-foundation/t06-run-base 4047e1a -> 9477be7. All three commits are already on origin as wip/factory-foundation-f01 (tip 9477be7, with t03 = tip~2 and t04 = tip~1), so the push needs no rebuild: `git push --force-with-lease=<branch>:<old> origin <new>:refs/heads/<branch>`.",
+  "sha": "e958b600c4d5a9a923642742c725a37d6329b1ff",
+  "shas": {
+    "factory-foundation/t01-fresh-sandbox": "e958b600c4d5a9a923642742c725a37d6329b1ff"
+  },
+  "rebased_not_pushed": {
+    "factory-foundation/t03-change-pipeline": "370a384ca67d82393e9657d2ea0f41cba848b16f",
+    "factory-foundation/t04-triage-pipeline": "bcc511188937b9cd463476d1a4f9999abb1ee2c7",
+    "factory-foundation/t06-run-base": "9477be7e3a65a1e5b4aca1bbf395dadd8b8444d3"
+  },
+  "gate": {
+    "factory-foundation/t01-fresh-sandbox@e958b60": "vp run ready (node_modules/.bin/vp v1.8.0): pass, 6/6 tasks, 10 test files, 87 tests",
+    "factory-foundation/t03-change-pipeline@370a384": "pass, 6/6, 12 files, 95 tests, vp check clean in 67 files",
+    "factory-foundation/t04-triage-pipeline@bcc5111": "pass, 6/6, 12 files, 96 tests, vp check clean in 67 files",
+    "factory-foundation/t06-run-base@9477be7": "pass, 6/6, 13 files, 105 tests, vp check clean in 69 files"
+  },
+  "rebase_check": "git range-diff aaeff48..4047e1a e958b60..9477be7: all three commits '=' (identical patches); clean rebases with no conflicts; %an/%cn Dunqing <dengqing0821@gmail.com> on every commit in origin/main..9477be7.",
+  "findings": {
+    "r01#1": "skipped: given to t10",
+    "r01#2": "fixed 2b30dbc: if `running` is still true after destroy(), #startSandbox awaits monitor() (rejection ignored) before throwing.",
+    "r01#3": "fixed f753066: on a restore failure the class-wide snapshot is forgotten (deleteIf) only after the image bootstrap succeeds, so a transient error that also fails the image start keeps the snapshot.",
+    "r01#4": "won't-fix: there is no API for it. The Container binding has no list or delete method for snapshots (developers.cloudflare.com/containers/guides/snapshots, 'Manage snapshots'; the generated Container type has only snapshotContainer). An orphaned snapshot is never restored, so it expires 30 days after creation (containers/platform/limits, 'Snapshot limits'). Naming does not deduplicate: the snapshots are immutable, and `name` is only a label.",
+    "r01#5": "fixed e958b60: wrapped the StoredSnapshot doc line in snapshots.ts.",
+    "r01#6": "fixed 2b30dbc: prepare() reads the stored runId before overwriting it; sandbox-discarded logs previousRunId.",
+    "r02#5": "fixed e958b60: readSkill()'s doc no longer presents reading at a commit as protection; it says prepare() already ran the PR's install scripts, which can rewrite .git, so a reviewer's skill must be read outside the sandbox."
+  },
+  "summary": "t01's fixes landed at e958b60 (2b30dbc, f753066, e958b60, a fast-forward of aaeff48) with the gate passing. t03, t04 and t06 were rebased with `rebase --onto` onto the new heads, with identical patches, and their gates pass. Their --force-with-lease pushes were denied by the session's permission classifier, so those branches are unchanged on origin. The rebased commits are kept on wip/factory-foundation-f01.",
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's fix (npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked and left the lockfile unchanged.",
+    "The auto-mode classifier denies `git push --force-with-lease` even with board.json's standing approval; plain fast-forward pushes go through. Fix tasks that rebase stack layers need a Bash permission rule for these pushes, or a dispatcher plan that expects this.",
+    "A Stop hook in this environment asks to re-author commits as Claude <noreply@anthropic.com> ('Unverified'). Ignored, per the user's guide and decisions.md; commits stay Dunqing.",
+    "Worker types (.cloudflare/types/index.d.ts) exist only after `cf workers types`; run it before grepping the Container API."
+  ],
+  "wip_branch": "wip/factory-foundation-f01"
+}
