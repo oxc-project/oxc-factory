@@ -253,7 +253,8 @@ export interface BranchState {
 
 /**
  * Reads `branch`: where it points, and its commits that are not on `base`, that the App
- * (`botLogin`) did not make, and that no merged pull request from it took (`unmergedSince`). Check this before moving the branch (`moveBranch`, from `tip`).
+ * (`botLogin`) did not make, and that no merged pull request from it took (`unmergedSince`).
+ * Check this before moving the branch (`moveBranch`, from `tip`).
  */
 export async function branchState(
   github: Octokit,
@@ -269,15 +270,14 @@ export async function branchState(
     if (httpStatus(error) === 404) return { tip: null, foreign: [] };
     throw error;
   }
+  let foreign: string[];
   try {
     const { data } = await github.rest.repos.compareCommitsWithBasehead({
       ...ref,
       basehead: `${options.base}...${tip}`,
       per_page: 100,
     });
-    const foreign = foreignCommits(data.commits, data.total_commits, options.botLogin);
-    if (foreign.length === 0) return { tip, foreign };
-    return { tip, foreign: await unmergedSince(github, ref, { ...options, tip, foreign }) };
+    foreign = foreignCommits(data.commits, data.total_commits, options.botLogin);
   } catch (error) {
     // The branch exists, so a 404 means it shares no history with `base`: nothing on it is
     // known to be the App's.
@@ -286,6 +286,8 @@ export async function branchState(
     }
     throw error;
   }
+  if (foreign.length === 0) return { tip, foreign };
+  return { tip, foreign: await unmergedSince(github, ref, { ...options, tip, foreign }) };
 }
 
 /**
@@ -297,7 +299,7 @@ export async function branchState(
 async function unmergedSince(
   github: Octokit,
   ref: RepoRef,
-  options: { branch: string; base: string; tip: string; foreign: string[] },
+  options: { branch: string; base: string; botLogin: string; tip: string; foreign: string[] },
 ): Promise<string[]> {
   const { data: closed } = await github.rest.pulls.list({
     ...ref,
@@ -319,7 +321,7 @@ async function unmergedSince(
       basehead: `${merged.head.sha}...${options.tip}`,
       per_page: 100,
     });
-    return withoutMerged(options.foreign, data.commits, data.total_commits);
+    return withoutMerged(options.foreign, data.commits, data.total_commits, options.botLogin);
   } catch (error) {
     // 404: the merged head is gone (garbage-collected after a force-push); nothing is known.
     if (httpStatus(error) === 404) return options.foreign;
@@ -327,20 +329,27 @@ async function unmergedSince(
   }
 }
 
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
+
 /**
- * The entries of `foreign` (from `branchState`) that are among `sinceMerge`, the commits the
- * branch holds that a merged pull request's head did not (`total` in all). Entries that are not
- * commits (the count of unlisted ones) stay. When GitHub did not list every commit since the
- * merge, nothing is dropped.
+ * What remains of `foreign` (from `branchState`) once a merged pull request took its head's
+ * commits: the commits of `sinceMerge`, those the branch holds that the merged head did not
+ * (`total` in all), that the App did not make and that `foreign` lists. When `foreign` also
+ * counts unlisted commits, every commit of `sinceMerge` the App did not make stays, listed or
+ * not. When GitHub did not list every commit since the merge, nothing is dropped.
  */
 export function withoutMerged(
   foreign: readonly string[],
-  sinceMerge: readonly { sha: string }[],
+  sinceMerge: readonly ListedCommit[],
   total: number,
+  botLogin: string,
 ): string[] {
   if (total > sinceMerge.length) return [...foreign];
-  const unmerged = new Set(sinceMerge.map((commit) => commit.sha));
-  return foreign.filter((entry) => !/^[0-9a-f]{40}$/.test(entry) || unmerged.has(entry));
+  const partial = foreign.some((entry) => !COMMIT_SHA.test(entry));
+  const listed = new Set(foreign);
+  return sinceMerge
+    .filter((commit) => !isAppCommit(commit, botLogin) && (partial || listed.has(commit.sha)))
+    .map((commit) => commit.sha);
 }
 
 /** Where `branch` points, or null if there is no such branch. */

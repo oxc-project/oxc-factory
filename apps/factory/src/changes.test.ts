@@ -190,6 +190,24 @@ describe("change pipeline", () => {
         });
       });
 
+      it("keeps every commit when the merged head is gone", async () => {
+        const gone = ({ basehead }: { basehead: string }) =>
+          basehead.startsWith("main...") ? compare({ basehead }) : notFound();
+        expect(await branchState(github(getRef(later), gone, list), repo, options)).toEqual({
+          tip: later,
+          foreign: [fixup, later],
+        });
+      });
+
+      it("drops unlisted commits when the branch is the merged head", async () => {
+        const long = () =>
+          Promise.resolve({ data: { commits: [person(fixup)], total_commits: 150 } });
+        expect(await branchState(github(getRef(fixup), long, list), repo, options)).toEqual({
+          tip: fixup,
+          foreign: [],
+        });
+      });
+
       it("keeps every commit when nothing from the branch merged", async () => {
         const none = () => Promise.resolve({ data: [{ merged_at: null, head: { sha: fixup } }] });
         expect(await branchState(github(getRef(later), compare, none), repo, options)).toEqual({
@@ -201,10 +219,27 @@ describe("change pipeline", () => {
   });
 
   it("drops only merged commits, and nothing when the list since the merge is partial", () => {
-    const [a, b] = ["a", "b"].map((c) => c.repeat(40));
-    const foreign = [a, b, "3 commits not listed"];
-    expect(withoutMerged(foreign, [{ sha: b }], 1)).toEqual([b, "3 commits not listed"]);
-    expect(withoutMerged(foreign, [{ sha: b }], 2)).toEqual(foreign);
+    const bot = "factory[bot]";
+    const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40));
+    const person = (sha: string) => ({
+      sha,
+      author: { login: "maintainer" },
+      committer: { login: "maintainer" },
+      commit: {},
+    });
+    const app = {
+      sha: c,
+      author: { login: bot },
+      committer: { login: "web-flow" },
+      commit: { verification: { verified: true } },
+    };
+    expect(withoutMerged([a, b], [person(b)], 1, bot)).toEqual([b]);
+    expect(withoutMerged([a, b], [person(b)], 2, bot)).toEqual([a, b]);
+    // Commits beyond the first listing: those since the merge stay unless the App made them,
+    // and the rest went in with the merge.
+    const unlisted = [a, "3 commits not listed"];
+    expect(withoutMerged(unlisted, [person(b), app], 2, bot)).toEqual([b]);
+    expect(withoutMerged(unlisted, [], 0, bot)).toEqual([]);
   });
 });
 
