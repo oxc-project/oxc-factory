@@ -93,7 +93,7 @@ The factory, not the agent, decides whether to merge. It merges only when all of
 
 - the review approves;
 - the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is the triage agent's fix, from `factory/triage-<number>`, with only the factory's own commits;
-- GitHub listed every file it changes (the compare API lists at most 300), so the rules below see them all;
+- GitHub listed every file it changes (the compare API lists at most 300, and a comparison GitHub cannot make counts as unlisted), so the rules below see them all;
 - it changes nothing under `.github/`, `.agents/` or `.vite-hooks/`;
 - for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `cloudflare.config.ts` or `vite.config.ts`.
 

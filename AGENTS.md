@@ -49,7 +49,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `webhook.ts`: `route()`, which decides what starts a run.
     - `agent.ts`: `ReviewAgent`, one per pull request.
     - `workflow.ts`: `ReviewWorkflow`, the run.
-      - Steps: load-pr → reset-conversation → prepare (checks out the pull request's head) → read-skill (from the base commit, through the API) → review (`step.prompt`) → record-review → merge-decision → post-review → cleanup → if `mergeDecision()` allows, merge-check-N and merge-wait-N until the required checks pass → merge, or report-not-merged when it cannot → finish.
+      - Steps: load-pr → reset-conversation → prepare (checks out the pull request's head) → read-skill (from the base commit, through the API) → review (`step.prompt`) → record-review → compare (a failure leaves the list incomplete) → merge-decision → post-review → cleanup → if `mergeDecision()` allows, merge-check-N and merge-wait-N until the required checks pass → merge, or report-not-merged when it cannot → finish.
     - `pr.ts`: loading the pull request and deciding who may have it merged (`Eligibility`).
     - `merge.ts`: the merge gate's pure logic: the compared files, `stopReason()`, `mergeReadiness()`.
     - `report.ts`, `prompt.ts`: the output schema, `mergeDecision()`, review rendering, and the prompts.
@@ -99,7 +99,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - A merge to `main` deploys with secrets, so the factory, not the agent, decides what merges: `mergeDecision()` in `src/review/report.ts`. It merges only:
   - an approval with no blocking finding;
   - of a pull request whose author can push (checked live with `hasWriteAccess`) from a branch only they or the repository's writers can push to (`headControlledByAuthor`), or of a triage fix opened by the App from `factory/triage-<n>` with only its own commits;
-  - whose changed paths are all known: they come from comparing the base commit with the reviewed head, and a list at the compare API's cap never merges;
+  - whose changed paths are all known: they come from comparing the base commit with the reviewed head, and a list at the compare API's cap, or a comparison that fails, never merges;
   - that changes nothing under `TRIAGE_FORBIDDEN_PREFIXES`;
   - and, for a triage fix, no `isSensitivePath` file.
     Do not loosen these, and keep outside contributors' pull requests out of them.
