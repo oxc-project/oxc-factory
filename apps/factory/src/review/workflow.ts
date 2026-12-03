@@ -102,9 +102,9 @@ type Reviewed =
 
 /**
  * One review run on one pull request: review the checked-out head in the sandbox, post the
- * review, and merge when `mergeDecision()` allows it and its checks pass (the ones the base branch requires,
- * or every check if it requires none). The agent
- * never writes to GitHub; every write happens in a step here, from what the agent returned.
+ * review, and merge when `mergeDecision()` allows it and its checks pass (the ones the base
+ * branch requires, or every check if it requires none). The agent never writes to GitHub; every
+ * write happens in a step here, from what the agent returned.
  */
 export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   get #repo(): RepoRef {
