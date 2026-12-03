@@ -31,7 +31,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/codeowners.ts`: CODEOWNERS parsing and matching, for assigning feature requests.
   - `src/webhook.ts`: webhook signature verification, delivery ids, labels and bots, shared by the agents' `route()`s.
   - `src/markdown.ts`: `neutralize()`, `absolutize()`, `fence()` and `inlineCode()`, which make agent text safe to post and its repository links absolute.
-  - `src/changes.ts`: the change pipeline, which turns sandbox changes into a commit on the cloned `headSha` through the Git Data API (modes and symbolic links kept), a branch and a pull request. bump-deps uses it; triage still uses `octokit-plugin-create-pull-request`.
+  - `src/changes.ts`: the change pipeline, which turns sandbox changes into a commit on the cloned `headSha` through the Git Data API (modes and symbolic links kept), a branch and a pull request. bump-deps and triage use it.
   - `src/protected.ts`: the paths the factory refuses to commit or merge.
   - `src/log.ts`: structured logs.
   - `src/bump-deps/`, the dependency-upgrade agent:
@@ -90,6 +90,8 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - the fix merges only through the review agent, under `mergeDecision()`.
     Keep it that way.
 - A triage fix never touches `.github/`, `.agents/` or `.vite-hooks/` (`TRIAGE_FORBIDDEN_PREFIXES` in `src/protected.ts`, checked in verify and again in pull-request). Workflows pushed to a branch run with the repository's secrets before review.
+- The fix starts from `headSha`: reset-workspace checks it out detached (`resetWorkspace(headSha)`), whatever the investigation checked out or bisected, and the fix is listed (`changedFiles(headSha)`) and committed (`commitChanges`) against it, never against the sandbox's HEAD.
+- The pull-request step force-updates `factory/triage-<n>`, so it first refuses when the branch holds a commit the App did not author (`othersCommits` in `src/changes.ts`), whether or not a pull request is open for it. Commits GitHub does not list count as someone else's.
 - Agent text reaches GitHub only through `neutralize()` in `src/markdown.ts`, so it cannot mention people or forge the factory's comment markers. This holds for every agent.
 - The factory decides the state label (`finalState`). Classification labels are applied only if the repository already has them, and never `triage:` ones.
 - A feature request is assigned only to users that CODEOWNERS names, at the commit the agent read, for the files the agent lists, who pass `hasWriteAccess` live (find-owners). The agent names files, never people: never take an assignee from agent or issue text.

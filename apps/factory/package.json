@@ -16,7 +16,6 @@
     "ai": "catalog:",
     "just-bash": "catalog:",
     "octokit": "catalog:",
-    "octokit-plugin-create-pull-request": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
