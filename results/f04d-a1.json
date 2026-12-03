@@ -1,0 +1,32 @@
+{
+  "task": "f04d",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "e02436f",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "gate": "pass: node_modules/.bin/vp run ready (vp v1.8.0) on the committed tree (e02436f) after npm i -g pnpm@12.25.1 and pnpm install --frozen-lockfile; 6/6 tasks successful, 13 test files / 131 tests passed (123 before), vp check no warnings or errors in 69 files, tree clean after commit. Baseline at bd8c583 also passed.",
+  "summary": [
+    "One fast-forward commit on t03 (bd8c583..e02436f, Dunqing/Dunqing): 'Move the branch back when a person's pull request appears mid-move'.",
+    "rf04c MUST-FIX 1: fixed (e02436f). changes.ts: forceBranch now returns a HeadMove {from, to} (from = tip read before the update, null if it created the branch). openOrUpdatePullRequest takes moveHead: () => Promise<HeadMove> and restoreHead: (move) => Promise<RestoreOutcome>; when the post-move check finds someone else's PR it calls restoreHead before returning human-pr, and reports the outcome as `restore` (a thrown restore becomes 'failed', since a retry would refuse before moving and no longer know the prior tip). Pure restorePlan(current, move): update to `from`, or delete when from is null, only while the branch still points at `to`; leaves it if moved (someone pushed), gone, or unchanged. restoreBranch implements it over REST: getRef, then a forced updateRef/deleteRef only after verifying the tip equals the App's SHA (REST has no CAS; the window between the two calls is the only push it can drop, documented in its comment). bump-deps passes restoreHead: (move) => restoreBranch(..., BUMP_DEPS_BRANCH, move) and logs the restore outcome in run-end (inside the pull-request step.do); its step result stays {status, url}.",
+    "rf04c NIT 2: fixed (e02436f). AGENTS.md bump-deps entry now gives the real risk (the App's commit on their PR, a retitle) and describes the restore; the openOrUpdatePullRequest doc comment likewise drops the review-agent claim. README's bump-deps step 4 mentions the move-back.",
+    "rf04c NIT 3 (pre-existing, writer-only, App's own auto-merging PR left open on human-pr): won't-fix in this round: the user's approved option A for rf04c covers the restore and the AGENTS.md wording only; this needs a writer and is a separate behaviour change (disable auto-merge or close the App's PR). Left for the user/t07.",
+    "rf04c NIT 4 (pre-existing, writer-only, bump-deps overwrites a writer's commits on the App's PR): won't-fix in this round, same reason; triage already handles it via branchState in t04, bump-deps would need the same.",
+    "rf04c NIT 5 (cost: person's PR detected only after the full upgrade): won't-fix: a cost nit, not a correctness bug, and outside option A's scope.",
+    "Tests: restorePlan (5 cases: restore, delete created branch, leave on a push since with or without prior tip, leave when gone, leave when unchanged) and openOrUpdatePullRequest with a minimal fake pulls.list (refuses before moving; restores and reports 'restored' when the PR appears mid-move; reports 'failed' instead of throwing)."
+  ],
+  "gotchas": [
+    "Restack must reconcile t04's apps/factory/src/triage/workflow.ts and changes.ts: t04 calls moveBranch (GraphQL updateRefs CAS, from tip to commit.sha) itself, then the old 3-arg openOrUpdatePullRequest. After the restack, triage should call openOrUpdatePullRequest with botLogin, moveHead: async () => (await moveBranch(github, {repositoryId: repository.node_id, branch, from: tip, to: commit.sha}), {from: tip, to: commit.sha}), and restoreHead: async (move) => { await moveBranch(github, {repositoryId, branch, from: move.to, to: move.from ?? NO_REF-delete}); ... } — i.e. a CAS back from commit.sha to tip. moveBranch's `to` is a string, so deleting a branch it created needs afterOid = 40 zeros (export NO_REF or add a `to: string | null` path); a CAS failure (branch moved since) should map to 'left-moved' rather than throw. Map human-pr's new `restore` field into triage's log ('fix-branch-has-other-pr').",
+    "Restack must also reconcile forceBranch: t03's version now returns HeadMove (getRef then create-or-force-update); t04's version is updateRef-then-createRef on 422/404 returning void. Keep t03's return value if both stay; bump-deps depends on it.",
+    "Known limit: if the restore call itself fails, the step result reports restore 'failed' and the branch stays on the App's commit (logged as error in run-end); a step retry cannot restore because it refuses before moving.",
+    "setup-repo failed at session start (ERR_PNPM_BROKEN_LOCKFILE); decisions.md's pnpm 12.25.1 fix worked, lockfile unchanged.",
+    "Not exercised against the live GitHub API; the fake-octokit tests cover the decision path only."
+  ],
+  "findings": {
+    "rf04c#1": "fixed (e02436f)",
+    "rf04c#2": "fixed (e02436f)",
+    "rf04c#3": "won't-fix: pre-existing, outside the user's approved option A; needs its own decision",
+    "rf04c#4": "won't-fix: pre-existing, outside option A; needs its own decision",
+    "rf04c#5": "won't-fix: cost nit, not a defect"
+  },
+  "wip_branch": "wip/factory-foundation-f04d"
+}
