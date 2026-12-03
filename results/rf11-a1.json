@@ -1,0 +1,43 @@
+{
+  "task": "rf11",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "9ea3298",
+  "branch": "factory-foundation/t11-unstable-gate",
+  "reviewed": "b2fa8a5..9ea3298 (one fix commit, 9ea3298, author and committer Dunqing)",
+  "gate": "vp run ready with node_modules/.bin/vp (pnpm 12.25.1, frozen lockfile) on 9ea3298, in a separate worktree: pass, 6/6 tasks, 11 test files, 113 tests.",
+  "verdicts": [
+    {
+      "n": 1,
+      "verdict": "fixed, except one path",
+      "note": "An empty check list now waits NO_CHECKS_GRACE_MINUTES. But a clean/has_hooks commit whose checks the App cannot read skips the grace (see must-fix 1)."
+    },
+    {
+      "n": 2,
+      "verdict": "fixed; sound, does not loosen mergeDecision()",
+      "note": "mergeDecision() is untouched. GitHub defines clean and has_hooks as mergeable with passing commit status, so trusting them without reading the checks is the behaviour main and t02 already had. On main, clean merged without reading checks; on t02, clean, unstable and has_hooks did. unstable with unreadable checks still refuses. It is looser than b2fa8a5 only for clean/has_hooks with unreadable checks, and only when no check has registered yet does that matter (must-fix 1)."
+    },
+    {
+      "n": 3,
+      "verdict": "fixed",
+      "note": "isRateLimited() checks x-ratelimit-remaining 0, retry-after, or 'rate limit' in the message; it has a unit test. Side effect in nit 2."
+    },
+    {
+      "n": 4,
+      "verdict": "fixed",
+      "note": "needsCheckGate(): the gate is read only for clean/unstable/has_hooks; tested."
+    },
+    {
+      "n": 5,
+      "verdict": "fixed",
+      "note": "A failed check now waits for a re-run instead of refusing; it never makes a commit ready. waitedReason names it as failed. Tested."
+    },
+    {
+      "n": 6,
+      "verdict": "fixed",
+      "note": "getCombinedStatusForRef, paged by hand until a short page or total_count; the loop terminates. The paging itself is I/O and has no unit test (acceptable per AGENTS.md)."
+    }
+  ],
+  "summary": "No security rule is broken. mergeDecision() is untouched, and all GitHub calls stay inside step.do with no credentials persisted. Check names still go through inlineCode(), then neutralize() in the not-merged comment. Each r11 finding has a test. Ranked findings: (1) must-fix, apps/factory/src/review/pr.ts:461 (checksReadiness): when checks are unreadable (a non-rate-limited 403 or a 404) and the state is clean or has_hooks, it returns ready at minute 1 without the NO_CHECKS_GRACE_MINUTES wait. On an install without Checks/Commit statuses read, a PR whose CI has not registered a check yet (GitHub then reports clean) merges to main at once. That is r11 #1's race, on a path where b2fa8a5 refused. It is no looser than main or t02, but it loosens the gate relative to the reviewed parent. Fix: return ready only when minute > NO_CHECKS_GRACE_MINUTES on that path too, and add a test. (2) nit, pr.ts:341 (denied in loadCheckGate): a rate-limited 403 is now rethrown. A primary limit that outlasts GITHUB_RETRY's 5 retries (about 5 minutes) fails merge-check-N. #merge throws, record-merge-failure logs it, and no not-merged comment is posted, where before the run reported not-merged. This is partly pre-existing: pulls.get in the same step already threw on a rate limit. It could become a wait result so the 1-minute loop carries it. (3) nit, pr.ts:475 and the NO_CHECKS_GRACE_MINUTES doc (pr.ts:242): the grace compares the loop index, so minutes spent blocked/unknown (gate not read) use it up. A PR seen as clean with zero checks for the first time at minute 5 merges at once. Count the checks that saw an empty list, or reword the doc. (4) nit, pr.ts:329-331: loadCheckGate's doc still says a 403 reads as none and that unreadable checks 'never merge'. Neither holds now: rate-limited 403s throw, and clean/has_hooks merge. (5) nit, workflow.ts:407: merge-check-N results persisted by the old code carry 'pending', not 'check'. A run in its merge wait at deploy loses the waited check's name from its not-merged reason. Fall back to the legacy field, or accept it. Noting only: an unstable commit with unreadable checks is refused at minute 1 rather than waiting to turn clean (unchanged from b2fa8a5; f11 kept it deliberately). Method: a code-review skill fork at high effort on b2fa8a5..9ea3298, plus my own read; I checked each finding against the code and main.",
+  "gotchas": "setup-repo failed again with pnpm 10. decisions.md's fix worked in a separate worktree (/home/user/rf11): npm i -g pnpm@12.25.1, then pnpm install --frozen-lockfile, then node_modules/.bin/vp run ready. The parent at b2fa8a5 refused every unreadable-checks case; main and t02 merged clean without reading checks. Compare against both when judging 'loosening'."
+}
