@@ -21,6 +21,7 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
   - "New task after t01 (Recommended)": task t09, stacked on Stack A (on top of t06), in t08's PR set.
 - t01's out-of-brief changes (2026-12-03, relayed by the report session): "yes, keep both". This keeps (1) the snapshot expiry: snapshots older than a week are no longer restored, so the weekly retake starts from the image; and (2) the new apps/factory/src/sandbox-start.ts with its tests, plus the edit to README's snapshot paragraph.
 - Reviews (2026-12-03, relayed by the report session): "Start a session to review each PRs work". Each implementation task tNN gets a read-only review task, rNN (r01–r06, r09), which depends on tNN. t07 depends on every rNN and stays the final cross-stack review. When a review finds a must-fix issue, it blocks, and the user decides on a fix task. The stack layers above a fixed layer then need a rebase.
+- Run limit (2026-12-03, relayed by the report session): "Yes set limit to ten". board.json's limit is 10.
 
 ## Rules for every task, set by the setup session from the decisions above
 

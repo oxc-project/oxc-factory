@@ -2,7 +2,7 @@
   "run": "factory-foundation",
   "repo": "oxc-project/oxc-factory",
   "board_branch": "coord/factory-foundation",
-  "limit": 2,
+  "limit": 10,
   "dispatcher": "session_018ogydaEEu8JKXM74YqXRLA",
   "pending_check": "trig_01KXo4rReFJvFTBtyuj4bFKU",
   "report_session": "session_018ogydYJLQV7RfjD4YBdiAN",
