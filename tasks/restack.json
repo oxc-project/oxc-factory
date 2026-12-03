@@ -66,16 +66,20 @@
     "f03d",
     "rf03d",
     "f04c",
-    "rf04c"
+    "rf04c",
+    "f12d",
+    "rf12d",
+    "f04d",
+    "rf04d"
   ],
   "files": [],
   "brief": "Read decisions.md. For each stack bottom-up (A: t01 \u2192 t03 \u2192 t04 \u2192 t06 \u2192 t09 \u2192 t10; B: t02 \u2192 t05 \u2192 t11 \u2192 t12), rebase each layer's branch onto its parent's final tip.\n- Resolve conflicts keeping both sides' intent.\n- Rerun the gate on every layer.\n- Check %an/%cn on every commit.\n- Push each rebased layer to a new branch, wip/factory-foundation-restack-<id>. That is a normal, non-force push.\n- Then write status 'blocked' with the exact plan, one line per branch: `git push --force-with-lease=<branch>:<old sha> origin <new sha>:refs/heads/<branch>`, plus the range-diff summary per layer and any conflict you resolved.\n- The user approves the plan in this session. Then run exactly those pushes and report landed with every new SHA.\nf01's rebased layers on wip/factory-foundation-f01 (9477be7) may serve as a starting point for t03\u2013t06, but later fix commits on those branches must be included.\nAlso from rf01 #3: once both stacks combine, SandboxAgent.readSkill's `at` parameter has no caller (review reads the skill via fileAt()) and its doc and AGENTS.md must agree; t07 checks this, and the restack must not lose either side.\nf03 expects restack conflicts on t04: triage/workflow.ts (readChanges import and its changedFiles call), changes.ts (openOrUpdatePullRequest/forceBranch next to othersCommits), and AGENTS.md's steps.ts line.\nf05 expects a conflict when t12 rebases onto t05's e3718c0: markdown.ts's neutralize is split into neutralizeProse; keep t12's keyword regex inside neutralizeProse().\nf10 expects Stack A conflicts in sandbox-agent.ts with f09: keep both sides; any container.destroy() f09 added must go through f10's #destroyContainer, and any #destroy call must pass an attempt. PREPARE_STEP is 50 min (f10); f09's ENVIRONMENT_BUILD_MS 8 min stays. See results/f10-a1.json and results/f09-a1.json gotchas.\nf03c replaced FACTORY_SAFETY_PREFIXES with a directory bar on t03. When rebasing t04, t06, t09 and t10, take t03's protected.ts, protected.test.ts and AGENTS.md bump-deps line; flip any later-layer test asserting a non-test file under apps/factory/src/ is allowed for bump-deps; drop any later FACTORY_SAFETY_PREFIXES entry. See results/f03c-a1.json.\nf05c removed code skipping from t05's neutralize(); when rebasing t12 onto t05, take t12's CLOSING_KEYWORD and replace callback inside t05's single-expression neutralize(), keep defuseComments(), and drop any codeRanges/neutralizeProse that a 3-way merge resurrects. See results/f05c-a1.json.\nf12c: when rebasing t12 onto the fixed t05, take t12's neutralize() whole (no exemption callback, no code skipping, ligature regex, plus neutralizeTitle/neutralizeAfterKeyword/SAFE_DESCRIPTION/CONVENTIONAL_FIX); see results/f12c-a1.json.\nf03d (t03, 2278741) changes protected.ts, github.ts fileAt, bump-deps workflow/prompt, and adds the yaml dependency (package.json, pnpm-workspace.yaml, pnpm-lock.yaml). On later Stack A layers that changed the lockfile, run `pnpm install` after the rebase rather than hand-merging it. See results/f03d-a1.json.\nf04c (t03, bd8c583) changed openOrUpdatePullRequest's signature (botLogin, moveHead, union result). When rebasing t04, adapt triage/workflow.ts's pull-request step as results/f04c-a1.json's gotchas describe: pass moveHead instead of calling moveBranch first, and map human-pr.",
   "model": null,
-  "status": "blocked",
+  "status": "todo",
   "session": null,
   "attempts": 0,
   "wip_branch": null,
   "approval": null,
-  "blocked_by": "must-fix findings from rf12c and rf04c sent to the user",
+  "blocked_by": null,
   "archived": false
 }

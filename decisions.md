@@ -38,6 +38,10 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
   3. rf03c (t03): "close every way around it, so bump-deps can only change registry versions and the lockfile: bar test files; refuse changes to `package.json` scripts; refuse `link:`, `file:` and `workspace:` dependencies, new workspace packages and patched dependencies; bar `wrangler.*` files, and add `vite.config.js` to the triage fix's sensitive-file check." This is f03d.
   4. rf04b (t04): "fix it, so triage only updates PRs the App itself opened." This is f04c, on t03's branch, after f03d.
   These are user-approved rounds. Must-fix findings from their reviews go to the user, with no further automatic round. The restack waits for all eight tasks.
+- rf12c and rf04c (2026-12-03, relayed): the user answered "both recommended", accepting:
+  (1) rf12c: "A (recommended): apply the title exemption only when the first word after the colon is plain letters, digits and hyphens." This is f12d.
+  (2) rf04c: "A (recommended): when the second check finds someone else's PR, move the branch back with a compare-and-swap: to the previous tip, or delete the branch if it didn't exist before. This is cheap, and it also fixes the AGENTS.md wording." This is f04d.
+  Both are user-approved rounds with reviews rf12d and rf04d; must-fix findings from those reviews go to the user.
 
 ## Standing rule for review findings
 
