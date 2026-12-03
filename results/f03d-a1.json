@@ -1,0 +1,30 @@
+{
+  "task": "f03d",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "2278741",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "base": "281d8e3 (fast-forward, one commit 2278741, author and committer Dunqing <dengqing0821@gmail.com>)",
+  "gate": "pass: node_modules/.bin/vp run ready at 2278741 (pnpm 12.25.1): check clean, 13 test files / 117 tests passed, all builds succeeded, exit 0, tree clean after",
+  "findings": [
+    "rf03c #1 (editable tests and package.json scripts defeat the bar): fixed (2278741). The *.test.ts exception is gone, and every file Vitest would run (*.test.*, *.spec.*, any js/ts extension) is barred at any depth, not only under apps/factory. package.json `scripts` changes are refused (checkPackageJsonChange in src/manifests.ts), as are new or deleted package.json files, so a new workspace package with a test script cannot appear.",
+    "rf03c #2 (link:/file:/workspace: specifiers, new workspace packages, patchedDependencies): fixed (2278741). package.json and pnpm-workspace.yaml are parsed and compared with their content at headSha, read from GitHub. Changed or added entries in dependencies, devDependencies, optionalDependencies, peerDependencies, engines, pnpm.overrides, catalog, catalogs and overrides must be registry specifiers (semver range, dist-tag, npm: alias, or catalog:); no ':' or '/' otherwise, so link:, file:, workspace:, portal:, patch:, git, URL, path and owner/repo forms are refused. packageManager may change only its version (same manager, no URL); devEngines only `version` strings. Every other package.json field and pnpm-workspace.yaml setting (packages, patchedDependencies, allowBuilds, pnpmfile, registry, ...) must stay equal. Patch files (*.patch, patches/), files named by the root manifests' patchedDependencies at headSha, .pnpmfile.* and .npmrc are barred. pnpm-lock.yaml: no new line may resolve outside the registry (link:, file:, workspace:, git, URL, tarball/directory/git resolutions); deprecation messages are skipped. Unit tests in manifests.test.ts and protected.test.ts.",
+    "rf03c #3 (wrangler.json/jsonc/toml not barred): fixed (2278741). Barred at any depth (BUILD_CONFIG).",
+    "rf03c #4 (isSensitivePath misses vite.config.js): fixed (2278741). isSensitivePath now also matches every BUILD_CONFIG file (vite.config.*, cloudflare.config.* with every [cm][jt]s extension, wrangler.*), plus .pnpmfile.* and .npmrc."
+  ],
+  "summary": [
+    "The manifest checks run in verify (before the long verification; verify now connects to GitHub inside its step to read headSha content) and again in the pull-request step, via #assertChangesAllowed. Rejections are NonRetryableError, so a bump needing any of this fails and waits for a human.",
+    "Added the `yaml` package (catalog ^2.9.1, already in the lockfile transitively) as an apps/factory dependency to parse pnpm-workspace.yaml; duplicate keys or unparsable YAML are refused.",
+    "fileAt() in src/github.ts now falls back to the git blob API when the contents API returns encoding 'none' (files over 1 MB), so a large lockfile is compared against its real content rather than an empty string.",
+    "Beyond the brief's list, within the user's 'only registry versions and the lockfile': .npmrc and .pnpmfile.* are barred, test files are barred repo-wide rather than only under apps/factory, and the lockfile gets a new-lines check for non-registry resolutions. Reviewer should judge whether these are acceptable.",
+    "README (bump-deps limits, triage sensitive files), AGENTS.md (bump-deps rule, new manifests.ts code-map entry) and the bump-deps prompt are updated."
+  ],
+  "gotchas": [
+    "setup-repo failed at session start with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile worked.",
+    "Restack must reconcile on later Stack A layers (t04, t06, t09, t10): protected.ts (BUILD_CONFIG now includes wrangler, the TEST_FILE constant is removed, new RUNS_AT_BUILD and isSamePath, SENSITIVE_FILE rewritten), github.ts fileAt (blob fallback), bump-deps/workflow.ts #assertChangesAllowed and the verify step (now awaits #assertChangesAllowed with a GitHub client instead of assertPathsAllowed), bump-deps/prompt.ts rules, apps/factory/package.json + pnpm-workspace.yaml + pnpm-lock.yaml (yaml dependency added; layers that changed the lockfile need `pnpm install` after the rebase, not a hand merge), and README/AGENTS.md bump-deps paragraphs (keep both sides). f04c writes this branch next.",
+    "Stack B's review merge gate calls isSensitivePath; its behaviour only widens (more files flagged), no API change.",
+    "The lockfile check is line-based on lines new relative to headSha; an existing non-registry entry (e.g. an existing workspace link) stays allowed. A pnpm major that rewrites lockfile formatting would still pass as long as resolutions stay registry.",
+    "wip/factory-foundation-f03d was force-pushed once (my own WIP branch only, replacing a WIP commit with the final one); the layer branch was pushed by plain fast-forward."
+  ],
+  "wip_branch": "wip/factory-foundation-f03d"
+}
