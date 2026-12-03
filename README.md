@@ -28,10 +28,16 @@ Keeps a repository's dependencies and toolchain up to date. Each run:
 1. Clones the repository into a fresh sandbox and runs `vp install`.
 2. Reads the skill, [`.agents/skills/bump-deps/SKILL.md`](.agents/skills/bump-deps/SKILL.md). Without one, the run fails.
 3. Runs the agent, which follows the skill: it checks every source of versions the skill lists, reads release notes before major upgrades, and fixes breaking changes until `vp run ready` passes. It skips what it cannot land, with a reason.
-4. Runs `vp run ready` again, commits the changes to the `factory/bump-deps` branch, and opens or updates a pull request with the agent's report: what was upgraded, what was skipped, and why.
-5. Turns on auto-merge, so GitHub merges the pull request once the required `ci` check passes. If nothing changed, it closes any stale bump-deps pull request instead.
+4. Runs `vp run ready` again and commits the changes on top of the commit it cloned, with their file modes and symbolic links, so commits that reached `main` meanwhile are merged, never reverted. It points the `factory/bump-deps` branch at that commit and opens or updates a pull request with the agent's report: what was upgraded, what was skipped, and why.
+5. Turns on auto-merge, so GitHub merges the pull request once the required `ci` check passes. If nothing changed, or `main` already has the changes, it opens nothing and closes any stale bump-deps pull request instead.
 
-Under `.github/`, the only change it commits is a re-pinned action: an existing `uses:` line moved to the commit that its `# <tag>` comment names in the action's own repository. Any other change there fails the run, because those workflows run with deploy secrets once the pull request merges.
+Its pull request merges without review, so the factory limits what it commits, whatever the agent or the skill says. A change outside these rules fails the run and waits for a human:
+
+- Under `.github/`, the only change is a re-pinned action: an existing `uses:` line moved to the commit that its `# <tag>` comment names in the action's own repository, because those workflows run with deploy secrets once the pull request merges.
+- Nothing under `.agents/` (the skills) or `.vite-hooks/`.
+- None of the factory's safety files: `apps/factory/src/protected.ts`, `apps/factory/src/changes.ts`, `apps/factory/src/bump-deps/workflow.ts`, anything under `apps/factory/src/review/`, and every `cloudflare.config.ts`.
+
+It checks the changes against the commit it cloned, read from GitHub, not against the sandbox's Git history, which the agent can rewrite.
 
 This repository's skill upgrades npm packages (prerelease tracks included), pnpm, the minimum Node.js version, and SHA-pinned GitHub Actions.
 

@@ -21,7 +21,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/sandbox-agent.ts`: `SandboxAgent`, the Think agent base class whose Durable Object owns a sandbox Container.
     - The sandbox bootstrap and snapshots.
     - The model tools: `run_command`, `write_file`, `fetch_url`.
-  - `src/tools.ts`: the pure helpers behind the sandbox and the tools: workspace paths, the fetch allowlist, truncation, `git status` parsing.
+  - `src/tools.ts`: the pure helpers behind the sandbox and the tools: workspace paths, the fetch allowlist, truncation, `git diff --raw` parsing.
   - `src/steps.ts`: what the Workflows share: step retry settings, and `prepareSandbox()`, the prepare step, which creates and revokes the clone token.
   - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage and review agents. It queues runs: one active, at most one pending.
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
@@ -31,6 +31,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/codeowners.ts`: CODEOWNERS parsing and matching, for assigning feature requests.
   - `src/webhook.ts`: webhook signature verification, delivery ids, labels and bots, shared by the agents' `route()`s.
   - `src/markdown.ts`: `neutralize()`, `absolutize()`, `fence()` and `inlineCode()`, which make agent text safe to post and its repository links absolute.
+  - `src/changes.ts`: the change pipeline, which turns sandbox changes into a commit on the cloned `headSha` through the Git Data API (modes and symbolic links kept), a branch and a pull request. bump-deps uses it; triage still uses `octokit-plugin-create-pull-request`.
   - `src/protected.ts`: the paths the factory refuses to commit or merge.
   - `src/log.ts`: structured logs.
   - `src/bump-deps/`, the dependency-upgrade agent:
@@ -78,6 +79,8 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 ### bump-deps
 
 - Under `.github/`, the factory commits only re-pinned `uses:` lines whose `# <tag>` resolves to the pinned SHA in the action's repository (`src/protected.ts`, enforced in the pull-request step). Do not loosen it: those workflows run with deploy secrets after auto-merge.
+- bump-deps never commits under `.agents/` or `.vite-hooks/`, the factory's safety files, or any `cloudflare.config.ts` (`isBumpDepsForbiddenPath` in `src/protected.ts`, enforced in the pull-request step). Its pull request merges without review. A file that decides what the factory commits or merges belongs in `FACTORY_SAFETY_PREFIXES`.
+- Changes are listed against `headSha` (`changedFiles(headSha)`), never the sandbox's HEAD, and the pin check reads the old file from GitHub at `headSha` (`fileAt`), never from the sandbox, whose Git history the agent can rewrite. The commit's parent is `headSha` (`commitChanges` in `src/changes.ts`), so it never reverts newer commits on `main`.
 
 ### triage
 

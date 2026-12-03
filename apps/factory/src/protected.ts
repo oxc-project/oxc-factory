@@ -8,6 +8,8 @@
  *
  * on a line that already existed, with the same prefix and the same action. The workflow then
  * checks that `<tag>` is a tag of `owner/repo` pointing at exactly that SHA (see `ActionPin`).
+ * Everywhere else, bump-deps is barred from `BUMP_DEPS_FORBIDDEN_PREFIXES` and every
+ * `cloudflare.config.ts` (`isBumpDepsForbiddenPath`).
  */
 
 export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
@@ -18,6 +20,30 @@ export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
  * skills steer the agents, and Git hooks run on maintainers' machines.
  */
 export const TRIAGE_FORBIDDEN_PREFIXES = [".github/", ".agents/", ".vite-hooks/"] as const;
+
+/**
+ * The factory's own safety files: the code that decides what the factory commits and merges,
+ * and the Workers' configuration (bindings, secrets, containers). Paths in this repository.
+ */
+export const FACTORY_SAFETY_PREFIXES = [
+  "apps/factory/src/protected.ts",
+  "apps/factory/src/changes.ts",
+  "apps/factory/src/bump-deps/workflow.ts",
+  "apps/factory/src/review/",
+] as const;
+
+/** Every `cloudflare.config.ts`, at any depth. */
+const CLOUDFLARE_CONFIG = /(?:^|\/)cloudflare\.config\.ts$/;
+
+/**
+ * bump-deps: its pull request merges without review, so it never changes what a triage fix
+ * may not, except `.github/`, where it may only re-pin actions (`checkActionPinChange`), nor
+ * the factory's safety files. A bump that needs one fails and waits for a human.
+ */
+export const BUMP_DEPS_FORBIDDEN_PREFIXES = [
+  ...TRIAGE_FORBIDDEN_PREFIXES.filter((prefix) => prefix !== ".github/"),
+  ...FACTORY_SAFETY_PREFIXES,
+] as const;
 
 /**
  * Files a reviewer should look at twice in a triage fix: they run in CI or at deploy time,
@@ -43,6 +69,15 @@ export function isProtectedPath(path: string): boolean {
 export function isTriageForbiddenPath(path: string): boolean {
   const normalized = normalizePath(path);
   return TRIAGE_FORBIDDEN_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+/** Whether bump-deps may not change `path`. Case-insensitive, to be safe. */
+export function isBumpDepsForbiddenPath(path: string): boolean {
+  const normalized = normalizePath(path);
+  return (
+    BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => normalized.startsWith(prefix)) ||
+    CLOUDFLARE_CONFIG.test(normalized)
+  );
 }
 
 /** Whether `path` runs in CI or at deploy time; see `SENSITIVE_FILE`. */
