@@ -1,8 +1,7 @@
 {
  "task": "restack",
  "attempt": 1,
- "status": "blocked",
- "blocked_on": "The user's approval, in this session (session_018ogydavqfPFZt4Ldd9XHFr's restack worker), of the exact force-push plan below.",
+ "status": "landed",
  "base": {
   "main": "a9013cdd9ffa (unchanged since the run started), so t01 (390b104) and t02 (79cc9b0) need no rebase and are not pushed."
  },
@@ -88,6 +87,19 @@
   "updateRefs-based branch moves remain untested against the live GitHub API (GraphQL is blocked here), now on triage's path too."
  ],
  "sha": "5a42b7be478b13d2cd56734e3931d0154003ccc6 (A top), a4610de71c67eb75fc61efbd3c3cb8ce3ce87a41 (B top)",
- "branch": "wip/factory-foundation-restack-<id>",
- "summary": "Rebased Stack A (t03,t04,t06,t09,t10) and Stack B (t05,t11,t12) onto their fixed parents; t01/t02 unchanged (main did not move). Every layer passes vp run ready; all commits Dunqing/Dunqing. Pushed to wip/factory-foundation-restack-<id>; waiting for the user to approve the 8 force-pushes in this session."
+ "branch": "factory-foundation/<layer>",
+ "summary": "Rebased Stack A (t03,t04,t06,t09,t10) and Stack B (t05,t11,t12) onto their fixed parents and force-pushed them with the user's approval; every layer passes vp run ready.",
+ "approval": "The user approved the exact 8-line plan in this session: \"Approve\".",
+ "landed": {
+  "t03-change-pipeline": "e21a3a506ee0d123dbc3d7b92cbb04c063f5f08b",
+  "t04-triage-pipeline": "7b35ce7e07361ba88eb8862b42a31894a8aab45b",
+  "t06-run-base": "95fc06498e94e0cc0d37144d97c246625638b456",
+  "t09-repo-environments": "ecd55a5b409f337ae550472bbe4903dda0c15272",
+  "t10-exclusive-prepare": "5a42b7be478b13d2cd56734e3931d0154003ccc6",
+  "t05-safe-text": "b92bcdcfb3c045561c35e0245c0b1a39331ce0d1",
+  "t11-unstable-gate": "c1d426b4ce24f0941e051f1d2b8636b66e4e2baa",
+  "t12-closing-keywords": "a4610de71c67eb75fc61efbd3c3cb8ce3ce87a41"
+ },
+ "landed_verification": "Each factory-foundation/* head read back with git ls-remote equals its new SHA; all 62 commits on origin/main..t10 and origin/main..t12 are Dunqing/Dunqing; main unchanged at a9013cd. t01 390b104 and t02 79cc9b0 untouched.",
+ "cleanup": "wip/factory-foundation-restack-{t03,t04,t05,t06,t09,t10,t11,t12} can be deleted by the user."
 }
