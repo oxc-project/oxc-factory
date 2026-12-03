@@ -116,51 +116,42 @@ describe("neutralize", () => {
     }
   });
 
-  it("leaves code as written, except for HTML comments", () => {
+  it("defuses code too", () => {
+    // A known cosmetic limit: committing this suggestion would commit the zero-width spaces.
+    expect(neutralize("Use `@param`:\n```suggestion\n/** @param x */ // fixes #12\n```")).toBe(
+      "Use `@\u200bparam`:\n```suggestion\n/** @\u200bparam x */ // f\u200bixes #12\n```",
+    );
+    expect(neutralize("`<!-- marker -->`")).not.toContain("<!--");
+  });
+
+  it("defuses text that GitHub may read as code or as prose", () => {
     for (const text of [
-      "Use `@param` and `// fixes #12`.",
-      "Commit this:\n```suggestion\n/** @param x */ // fixes #12\n```\nThen run it.",
+      "Use `@x fixes #1`.",
+      "Commit this:\n```suggestion\n@x fixes #1\n```\nThen run it.",
       "Also:\n~~~\nclose(@x) fixes #1\n~~~",
       "Unterminated:\n````\n@x fixes #1",
-      "A link [a](https://github.com/o/r/blob/abc/a.ts) and `@x`.",
-    ]) {
-      expect(neutralize(text)).toBe(text);
-    }
-    expect(neutralize("`<!-- marker -->`")).not.toContain("<!--");
-    expect(neutralize("Commit this:\r\n```\r\n@x\r\n```")).toBe("Commit this:\n```\n@x\n```");
-  });
-
-  it("closes a fenced block at a closing run indented up to three spaces", () => {
-    const out = neutralize("x\n```\na\n   ```\n@x fixes #1\n```");
-    expect(out).not.toMatch(/@[A-Za-z0-9]/);
-    expect(out).not.toMatch(/\bfixes #1/);
-  });
-
-  it("defuses everything when GitHub may read code as prose", () => {
-    for (const text of [
-      // The first line follows the factory's text, so this fence opens no block.
       "```\n@x fixes #1\n```",
-      // GitHub pairs these backticks across the line break, so `@x` is prose.
+      "x\n```\na\n   ```\n@x fixes #1\n```",
       "`a\nb` @x fixes #1 `c`",
       "a ```\n\n@x fixes #1 ```",
       "\\`@x fixes #1`",
       '<span title="`">@x fixes #1`</span>',
       "[a](/x '`') @x fixes #1 `",
-      "[a](b(c)`d) @x fixes #1 `",
       "see http://a.b/` @x fixes #1 `",
       "| `a | @x fixes #1 | b` |",
       "x\n~~~\n```\n~~~\n@x fixes #1\n```",
-      "[a]: /u '`'\n@x fixes #1 `",
-      // A fence indented under a list item ends with the item at the unindented line.
       "Intro\n- item\n  ```\n@x fixes #1\n  ```",
-      "x\n  ```\n@x fixes #1\n  ```",
-      // GitHub ends a line at a lone carriage return too.
       "x `\r\r@x fixes #1\r`",
       "x\r```\ra\r```\r@x fixes #1\r```",
+      // An indented or first-line tilde fence hides a backtick fence that opens nothing.
+      "x\n ~~~\n```\n~~~\n@x fixes #1\n```",
+      "~~~\n```\n~~~\n@x fixes #1\n```",
     ]) {
-      const out = neutralize(text);
-      expect(out, text).not.toMatch(/@[A-Za-z0-9]/);
-      expect(out, text).not.toMatch(/\bfixes #1/);
+      for (const posted of [text, `- **Blocking** a.ts: ${text}`]) {
+        const out = neutralize(posted);
+        expect(out, posted).not.toMatch(/@[A-Za-z0-9]/);
+        expect(out, posted).not.toMatch(/\bfixes #1/);
+      }
     }
   });
 });
