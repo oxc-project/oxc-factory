@@ -6,6 +6,7 @@ import {
   foreignCommits,
   policyViolations,
   treeEntries,
+  withoutMerged,
 } from "./changes.ts";
 import type { FileChange, Octokit } from "./github.ts";
 import { isBumpDepsForbiddenPath } from "./protected.ts";
@@ -90,10 +91,14 @@ describe("change pipeline", () => {
     const repo = { owner: "o", repo: "r" };
     const options = { branch: "factory/triage-1", base: "main", botLogin: "factory[bot]" };
     const notFound = () => Promise.reject(Object.assign(new Error("Not Found"), { status: 404 }));
-    // Only the two calls branchState makes; anything else fails the test.
-    const github = (getRef: () => Promise<unknown>, compare: () => Promise<unknown>) =>
+    // Only the calls branchState makes; anything else fails the test.
+    const github = (
+      getRef: () => Promise<unknown>,
+      compare: (args: { basehead: string }) => Promise<unknown>,
+      list: () => Promise<unknown> = () => Promise.reject(new Error("pulls.list called")),
+    ) =>
       ({
-        rest: { git: { getRef }, repos: { compareCommitsWithBasehead: compare } },
+        rest: { git: { getRef }, repos: { compareCommitsWithBasehead: compare }, pulls: { list } },
       }) as unknown as Octokit;
 
     it("finds no commits on a branch that does not exist", async () => {
@@ -112,5 +117,59 @@ describe("change pipeline", () => {
         foreign: [`${tip} (no history in common with main)`],
       });
     });
+
+    describe("after a squash merge, branch kept", () => {
+      const [merged, fixup, later] = ["a", "b", "d"].map((c) => c.repeat(40));
+      const person = (sha: string) => ({
+        sha,
+        author: { login: "maintainer" },
+        committer: { login: "maintainer" },
+        commit: { verification: { verified: false } },
+      });
+      const getRef = (tip: string) => () => Promise.resolve({ data: { object: { sha: tip } } });
+      // `main...tip` holds every commit of the branch; `merged...tip` only the later ones.
+      const compare = ({ basehead }: { basehead: string }) =>
+        Promise.resolve({
+          data: basehead.startsWith("main...")
+            ? { commits: [person(fixup), person(later)], total_commits: 2 }
+            : { commits: [person(later)], total_commits: 1 },
+        });
+      const list = () =>
+        Promise.resolve({
+          data: [
+            { merged_at: null, head: { sha: later } },
+            { merged_at: "2026-12-01T00:00:00Z", head: { sha: fixup } },
+          ],
+        });
+
+      it("drops the commits the merged pull request took", async () => {
+        expect(await branchState(github(getRef(fixup), compare, list), repo, options)).toEqual({
+          tip: fixup,
+          foreign: [],
+        });
+      });
+
+      it("keeps the commits pushed after the merge", async () => {
+        expect(await branchState(github(getRef(later), compare, list), repo, options)).toEqual({
+          tip: later,
+          foreign: [later],
+        });
+      });
+
+      it("keeps every commit when nothing from the branch merged", async () => {
+        const none = () => Promise.resolve({ data: [{ merged_at: null, head: { sha: fixup } }] });
+        expect(await branchState(github(getRef(later), compare, none), repo, options)).toEqual({
+          tip: later,
+          foreign: [fixup, later],
+        });
+      });
+    });
+  });
+
+  it("drops only merged commits, and nothing when the list since the merge is partial", () => {
+    const [a, b] = ["a", "b"].map((c) => c.repeat(40));
+    const foreign = [a, b, "3 commits not listed"];
+    expect(withoutMerged(foreign, [{ sha: b }], 1)).toEqual([b, "3 commits not listed"]);
+    expect(withoutMerged(foreign, [{ sha: b }], 2)).toEqual(foreign);
   });
 });
