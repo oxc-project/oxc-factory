@@ -1,0 +1,24 @@
+{
+  "task": "f17b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "eda2a3ec6ffb73c4e8668d132982bc777e91dd69",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "base": "85829f9 (fast-forward: 3 commits, all Dunqing/Dunqing, %an/%cn checked before push; no rebase, no force-push)",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (pnpm 12.25.1, pnpm install --frozen-lockfile)",
+    "result": "pass at eda2a3e: 17 test files, 228 tests (baseline 85829f9: 223), build 6/6; 1 known lint warning, unused 'merged' at apps/factory/src/changes.test.ts:296 (t04, pre-existing)"
+  },
+  "summary": {
+    "1": "fixed e620b48: checkDependencyAliases walks every dependencies/optionalDependencies value under snapshots: (and packages:, where older lockfiles keep them). A value must resolve to the package it names (plain version or `1.2.3(peers)`), or to an alias target that the old lockfile already gave that same name anywhere (e.g. vite -> @voidzero-dev/vite-plus-core). Unreadable values (link:, lists) are refused unless the identical name/value pair was already there; a section, entry or field that is not a mapping is refused. A changed peer suffix that selects a new snapshot is covered, because that snapshot's dependencies are checked too. Tests: rf17's reproduction shape (`file: evil@1.0.0` under snapshot zod@4.6.7), the peer-suffix route via optionalDependencies, unreadable values, a non-mapping field, an existing alias moved to a new version (allowed), and an existing alias retargeted (refused). On the repository's real pnpm-lock.yaml, an unchanged lockfile passes and a transitive swap to is-even@1.0.0 is refused.",
+    "2": "fixed e620b48: checkResolutions requires every packages: entry that was added, or whose resolution changed, to have a resolution of exactly {integrity: <string>}. Tarball, git, directory, extra keys and missing or empty resolutions are refused, whatever the YAML escaping (test: the \\u0068ttps tarball rf17 found). The line-based check stays as well.",
+    "3": "fixed 8f17cf2: a web-flow, signed, two-parent merge whose second parent is on the default branch is only a candidate. contentFreeMerges proves it with four compares (ours, theirs, P1...M, P2...M): no path changed on both sides since the merge base, M differs from P1 only where the default branch changed, and from P2 only where the branch changed. If any compare 404s or lists 300 or more files, or if both sides changed a path, the merge stays foreign (fail closed: the run ends as human-pr, as before f17). Octopus merges are no longer candidates. Pure isContentFreeMerge is unit-tested, as is branchState with mocked compares (accepted, and a resolution that edits a third file is refused). AGENTS.md and README describe the rule. eda2a3e documents the lockfile rules (fixes 1 and 2) in README and AGENTS.md.",
+    "4": "skipped: marked noting only."
+  },
+  "gotchas": [
+    "Cost of fix 3: 4 extra compare calls per web-flow merge on a factory branch (usually none). A clean three-way content merge of a file both sides changed (e.g. package.json after main also bumped it) is not provable this way, so it still counts as foreign.",
+    "A Stop hook asks to re-author commits as Claude <noreply@anthropic.com> so GitHub shows them as Verified; ignored as instructed. Commits are Dunqing/Dunqing.",
+    "setup-repo still fails (pnpm 10 vs the pnpm 12 lockfile). git checkout pnpm-lock.yaml, then npm i -g pnpm@12.25.1, then pnpm install --frozen-lockfile works."
+  ],
+  "wip_branch": "wip/factory-foundation-f17b"
+}
