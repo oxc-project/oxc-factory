@@ -7,7 +7,7 @@
   "files": [],
   "brief": "Read-only review of task t01, branch factory-foundation/t01-fresh-sandbox at the SHA in results/t01-a<n>.json (n = the task's attempts in tasks/t01.json), against its parent origin/main. Do not push code and do not edit any branch except the board's results file.\n- Read decisions.md, tasks/t01.json (the brief and its done condition) and the project's AGENTS.md. Do not read the worker's result summary until you have formed your own view, so that you review the code, not the claim.\n- Review the diff origin/main...factory-foundation/t01-fresh-sandbox:\n  - Correctness bugs: use the code-review skill at high effort on that diff.\n  - Is the done condition actually met?\n  - Is every AGENTS.md security rule kept? In particular: credentials stay in steps, nothing is snapshotted after untrusted code, the merge gates are not loosened, and agent text reaches GitHub only through neutralize().\n  - Is any edit outside the task's files justified?\n  - Are there tests for the new pure logic?\n- Run the gate on the branch (vp run ready, with the repository's node_modules/.bin/vp; decisions.md has the pnpm gotcha) to confirm the worker's report.\n- Result: status 'landed' with sha = the reviewed SHA, gate = your gate run, and summary = the findings ranked, each marked must-fix or nit with file:line. If there is any must-fix finding, use status 'blocked' instead, with question = 'Fix task needed for t01: <the must-fix findings>', so that the user decides on a fix.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydc3fij2iZGBNGoW78g",
   "attempts": 1,
   "wip_branch": null,
