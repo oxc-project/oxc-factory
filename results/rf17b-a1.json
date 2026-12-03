@@ -1,0 +1,19 @@
+{
+  "task": "rf17b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "eda2a3e",
+  "gate": "pass: node_modules/.bin/vp run ready on eda2a3e (pnpm 12.25.1, frozen install): 0 errors, 1 warning (the pre-existing unused `merged` in changes.test.ts), 17 files / 228 tests passed, 6/6 tasks ok.",
+  "summary": {
+    "verdicts": "rf17 #1 mostly fixed (e620b48): snapshot and packages dependencies are now checked for aliases, with tests, but finding 1 below still swaps a transitive package. #2 fixed (e620b48): changed or added packages.*.resolution must be integrity only (tested). #3 fixed (8f17cf2): a web-flow merge counts only if four compares prove that each path comes from the side that changed it, with no path changed on both sides, any list possibly incomplete (>=300 files, 404) fails closed, and it is tested. I checked the proof: for each path, it forces the merge to equal ours, theirs or the only side that changed it, so it matches an automatic merge. per_page:1 still returns the whole files list (up to 300) on page 1. #4 noting only, skipped. Commits are authored and committed by Dunqing. AGENTS.md security rules hold: the gates are only tightened, and no credentials are added to the sandbox.",
+    "findings": [
+      "1. MUST-FIX: apps/factory/src/manifests.ts:310-318 (parseLockfile) and :421-451 (packageDependencies): pnpm 12.25.1 applies YAML merge keys (`<<:`), but the checker's `yaml` parse (YAML 1.2, merge off) reads `<<` as a plain key, so it never sees the merged fields. Reproduced: a pnpm 12.25.1 project with is-odd@3.0.1. The lockfile adds registry packages/snapshots entries for is-even@1.0.0 and its dependencies, and replaces the snapshot with `is-odd@3.0.1:\\n    <<: {dependencies: {is-number: is-even@1.0.0}}`. checkLockfileChange(base, edited) returns [], and `pnpm install --frozen-lockfile` succeeds with node_modules/.pnpm/is-odd@3.0.1/node_modules/is-number/package.json named is-even. A top-level `<<: {importers: ...}` or `<<: {snapshots: ...}` hides whole sections from importerEntries and packageDependencies in the same way. Fix (fail closed): refuse any `<<` mapping key anywhere in the new lockfile (also refusing aliases/anchors is cheap), or parse with `merge: true` and also refuse unknown top-level keys. Add this reproduction as a test.",
+      "2. nit (noting only): checkDependencyAliases keys a known alias by dependency name across the whole lockfile, not per snapshot key. If the old lockfile aliased `string-width-cjs: string-width@4.2.3` anywhere, any snapshot may add that alias. The target package is the same one, so nothing is swapped."
+    ],
+    "not_swappable": "Tried against pnpm 12.25.1 frozen install and refused: packages entry `name: is-even` / `version: 1.0.0` with is-even's integrity (pnpm fetches is-number's tarball, integrity mismatch); snapshot alias, `npm:` alias, `<<` inside a dependencies map or resolution, and a changed peer suffix (refused by the checker); tarball/YAML-escape resolutions (refused by checkResolutions)."
+  },
+  "gotchas": [
+    "setup-repo still fails (pnpm 10 vs the pnpm 12 lockfile); npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile works.",
+    "pnpm 12 parses pnpm-lock.yaml with YAML merge keys applied; the `yaml` package does not by default, so any parsed-lockfile check must refuse or apply `<<`."
+  ]
+}
