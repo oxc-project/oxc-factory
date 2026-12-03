@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { escapeWrapperTags, renderIssue, type IssueContext } from "./context.ts";
-import { fence, neutralize } from "../markdown.ts";
+import { absolutize, fence, neutralize } from "../markdown.ts";
 import { finalState, selectClassificationLabels, staleStateLabels } from "./labels.ts";
 import {
   commentMarker,
@@ -109,10 +109,33 @@ describe("fence", () => {
   });
 });
 
+describe("absolutize", () => {
+  it("rewrites relative repository paths to the commit's blob URL", () => {
+    expect(
+      absolutize(
+        "[Run an agent workflow](.github/workflows/run.yml), [route()](./apps/factory/src/triage/webhook.ts) and [labels](/labels.ts)",
+        "oxc-project/oxc-factory",
+        "0123456789abcdef",
+      ),
+    ).toBe(
+      "[Run an agent workflow](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/.github/workflows/run.yml), " +
+        "[route()](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/apps/factory/src/triage/webhook.ts) " +
+        "and [labels](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/labels.ts)",
+    );
+  });
+
+  it("leaves absolute URLs, anchors and other schemes alone", () => {
+    const text =
+      "[run.yml](https://github.com/o/r/blob/0123/.github/workflows/run.yml), [steps](#reproduction), [mail](mailto:a@b.c), [mirror](//example.com/x)";
+    expect(absolutize(text, "o/r", "0123")).toBe(text);
+  });
+});
+
 describe("renderComment", () => {
   it("carries the run marker and no live mentions from the agent", () => {
     const body = renderComment({
       runId: "triage-7-abc",
+      repo: "o/r",
       headSha: "0123456789abcdef",
       state: "fixProposed",
       investigation: investigation({ summary: "Ping @maintainer <!-- fake -->" }),
@@ -126,9 +149,29 @@ describe("renderComment", () => {
     expect(body).toContain("`triage: fix proposed`");
   });
 
+  it("makes the agent's relative repository links absolute", () => {
+    const body = renderComment({
+      runId: "triage-12-x",
+      repo: "oxc-project/oxc-factory",
+      headSha: "0123456789abcdef",
+      state: "confirmed",
+      investigation: investigation({
+        rootCause:
+          "The `if` in [Run an agent workflow](.github/workflows/run.yml) runs on every issue event.",
+      }),
+      fix: { status: "not-attempted", reason: "this run only investigates" },
+      duplicateOf: null,
+    });
+    expect(body).toContain(
+      "[Run an agent workflow](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/.github/workflows/run.yml)",
+    );
+    expect(body).not.toContain("](.github/");
+  });
+
   it("asks the reporter's questions when it needs info", () => {
     const body = renderComment({
       runId: "r",
+      repo: "o/r",
       headSha: "0123456",
       state: "needsInfo",
       investigation: investigation({
@@ -155,6 +198,8 @@ describe("pull request", () => {
     const body = renderPrBody({
       runId: "r",
       issue: 7,
+      repo: "o/r",
+      headSha: "0123456789abcdef",
       investigation: investigation(),
       fix: fixReport,
       paths: ["apps/factory/src/tools.ts", "package.json"],
@@ -162,6 +207,27 @@ describe("pull request", () => {
     });
     expect(body.startsWith("Fixes #7.")).toBe(true);
     expect(body).toContain("[!WARNING]");
+  });
+
+  it("makes the agent's relative repository links absolute", () => {
+    const body = renderPrBody({
+      runId: "r",
+      issue: 7,
+      repo: "o/r",
+      headSha: "0123456789abcdef",
+      investigation: investigation({
+        rootCause: "[webhook.ts](apps/factory/src/triage/webhook.ts) routes the events.",
+      }),
+      fix: { ...fixReport, summary: "Gate [run.yml](.github/workflows/run.yml) on `route()`." },
+      paths: [],
+      sensitive: [],
+    });
+    expect(body).toContain(
+      "[run.yml](https://github.com/o/r/blob/0123456789abcdef/.github/workflows/run.yml)",
+    );
+    expect(body).toContain(
+      "[webhook.ts](https://github.com/o/r/blob/0123456789abcdef/apps/factory/src/triage/webhook.ts)",
+    );
   });
 });
 
