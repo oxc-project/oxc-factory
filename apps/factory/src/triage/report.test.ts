@@ -249,6 +249,39 @@ describe("pull request", () => {
     expect(body).toContain("[!WARNING]");
   });
 
+  it("closes only the triaged issue", () => {
+    const body = renderPrBody({
+      runId: "r",
+      issue: 7,
+      repo: "o/r",
+      headSha: "0123456789abcdef",
+      investigation: investigation({ rootCause: "Also fixes #12." }),
+      fix: { ...fixReport, summary: "Closes #3 and resolves oxc-project/oxc#4." },
+      paths: [],
+      sensitive: [],
+    });
+    const closes = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[\w.-]+\/[\w.-]+)?#\d+/gi;
+    expect(body.match(closes)).toEqual(["Fixes #7"]);
+    expect(prTitle({ ...fixReport, title: "fix: closes #3" }, "x", 7)).not.toMatch(closes);
+  });
+
+  it("keeps changed paths with line breaks inside their code spans", () => {
+    const path = "a.ts\n\n@org/team\n- item";
+    const body = renderPrBody({
+      runId: "r",
+      issue: 7,
+      repo: "o/r",
+      headSha: "0123456789abcdef",
+      investigation: investigation(),
+      fix: fixReport,
+      paths: [path],
+      sensitive: [path],
+    });
+    expect(body).toContain("- `a.ts @org/team - item`");
+    expect(body).toContain("run in CI or at deploy time: `a.ts @org/team - item`. Check");
+    expect(body.split("\n").some((line) => /^(?:@org|- item)/.test(line))).toBe(false);
+  });
+
   it("makes the agent's relative repository links absolute", () => {
     const body = renderPrBody({
       runId: "r",

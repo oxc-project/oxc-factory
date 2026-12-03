@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { absolutize, fence, inlineCode, neutralize } from "./markdown.ts";
+import { absolutize, blobLink, fence, inlineCode, neutralize } from "./markdown.ts";
 
 describe("absolutize", () => {
   it("rewrites relative repository paths to the commit's blob URL", () => {
@@ -89,6 +89,32 @@ describe("neutralize", () => {
     expect(text).not.toContain("<!--");
     expect(neutralize("email a@b.c")).not.toMatch(/@[A-Za-z0-9]/);
   });
+
+  // GitHub's own pattern, loosened: a keyword, an optional colon, and an issue reference.
+  const closes =
+    /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\W*\s+\W*(?:#|gh-|[\w.-]+\/[\w.-]+#|https?:)/i;
+
+  it("defuses closing keywords before issue references", () => {
+    for (const text of [
+      "Closes #12",
+      "This fixes #3 too.",
+      "fixed: #4",
+      "RESOLVES oxc-project/oxc#5",
+      "resolved GH-6",
+      "close https://github.com/o/r/issues/7",
+      "Fixes [#8](https://github.com/o/r/issues/8)",
+      "**Fixes** #9",
+    ]) {
+      expect(text).toMatch(closes);
+      expect(neutralize(text)).not.toMatch(closes);
+    }
+  });
+
+  it("leaves closing keywords alone in prose", () => {
+    for (const text of ["It fixes the crash.", "Closes the file handle.", "prefix #1", "fix#1"]) {
+      expect(neutralize(text)).toBe(text);
+    }
+  });
 });
 
 describe("fence", () => {
@@ -102,5 +128,33 @@ describe("fence", () => {
 describe("inlineCode", () => {
   it("cannot be closed by the coded text", () => {
     expect(inlineCode("a`b``c")).toBe("`abc`");
+  });
+
+  it("cannot break out of its line", () => {
+    expect(inlineCode("a.ts\n\n# Heading\r\n@org/team")).toBe("`a.ts # Heading @org/team`");
+  });
+});
+
+describe("blobLink", () => {
+  it("links a path, at a line, at the commit", () => {
+    expect(blobLink("o/r", "abc", "./src/a b.ts", 3)).toBe(
+      "[`src/a b.ts:3`](https://github.com/o/r/blob/abc/src/a%20b.ts#L3)",
+    );
+    expect(blobLink("o/r", "abc", "src/a.ts")).toBe(
+      "[`src/a.ts`](https://github.com/o/r/blob/abc/src/a.ts)",
+    );
+  });
+
+  it("cannot end the link target early or leave a mention behind it", () => {
+    const link = blobLink("o/r", "abc", "x)@org/team", 1);
+    expect(link).toBe("[`x)@org/team:1`](https://github.com/o/r/blob/abc/x%29%40org/team#L1)");
+    // Outside the code span and the target, nothing is left.
+    expect(link.replace(/^\[`[^`]*`\]\([^()\s]*\)$/, "")).toBe("");
+  });
+
+  it("keeps a path with line breaks on one line", () => {
+    expect(blobLink("o/r", "abc", "a\n- b`.ts")).toBe(
+      "[`a - b.ts`](https://github.com/o/r/blob/abc/a%0A-%20b%60.ts)",
+    );
   });
 });

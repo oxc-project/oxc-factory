@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { absolutize, fence, inlineCode, neutralize } from "../markdown.ts";
+import { agentMarkdown, fence, inlineCode, neutralize } from "../markdown.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -146,8 +146,7 @@ export interface CommentInput {
 
 export function renderComment(input: CommentInput): string {
   const { investigation: inv, fix } = input;
-  // Agent-written markdown as posted: mention-safe, and relative repository links absolute.
-  const agentText = (text: string) => absolutize(neutralize(text), input.repo, input.headSha);
+  const agentText = (text: string) => agentMarkdown(text, input.repo, input.headSha);
   const lines: string[] = [commentMarker(input.runId)];
   lines.push(`### Triage: ${HEADLINES[input.state]}`, "", agentText(inv.summary.trim()), "");
   const finding = isFeature(inv)
@@ -256,7 +255,9 @@ export interface PrBodyInput {
 }
 
 export function renderPrBody(input: PrBodyInput): string {
-  const agentText = (text: string) => absolutize(neutralize(text), input.repo, input.headSha);
+  // `neutralize()` defuses closing keywords in the agent's text, so this line is the only one
+  // that closes an issue on merge.
+  const agentText = (text: string) => agentMarkdown(text, input.repo, input.headSha);
   const lines: string[] = [
     `Fixes #${input.issue}.`,
     "",
