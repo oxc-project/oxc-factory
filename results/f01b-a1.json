@@ -1,0 +1,39 @@
+{
+  "task": "f01b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "390b1043c5459957f823d6265cbf8c508b6ca318",
+  "branch": "factory-foundation/t01-fresh-sandbox",
+  "gate": "vp run ready (node_modules/.bin/vp, pnpm 12.25.1 --frozen-lockfile) on 390b104: pass, 6/6 tasks, vp check clean in 64 files, 10 test files, 87 tests; worktree clean afterwards",
+  "findings": {
+    "rf01#1": {
+      "outcome": "fixed",
+      "sha": "48a0d31",
+      "note": "#startSandbox races container.monitor() against scheduler.wait(DESTROY_WAIT_MS = 5s), so a container that never exits reaches the 'still running' throw in seconds instead of the 20-min step timeout."
+    },
+    "rf01#2": {
+      "outcome": "won't-fix",
+      "sha": "390b104",
+      "reason": "Accepted and documented in the code comment (390b104). Nothing tells a transient restore error that cleared before the image attempt apart from a broken snapshot. Keeping a broken one would cost every run a failed restore until it expires, and the image start's save (registry put) replaces the entry anyway, so a good snapshot is lost only when that save also fails, and then only the next run is slower."
+    },
+    "rf01#3": {
+      "outcome": "skipped",
+      "reason": "Cross-stack cleanup for the restack/t07, per the task brief."
+    },
+    "rf01#4": {
+      "outcome": "skipped",
+      "reason": "Noting only."
+    },
+    "rf01#5": {
+      "outcome": "skipped",
+      "reason": "Noting only; not a defect."
+    }
+  },
+  "summary": "Two fast-forward commits on t01 (e958b60..390b104): 48a0d31 bounds the post-destroy monitor() wait at 5s (fixes rf01#1); 390b104 states in the code comment why a transient restore error may drop a good snapshot (accepts rf01#2, with the reason). No rebase or force-push; no other branch touched. The review rfNNb should check only these two commits.",
+  "gotchas": [
+    "setup-repo failed again (ERR_PNPM_BROKEN_LOCKFILE); decisions.md's pnpm 12.25.1 + --frozen-lockfile fix worked.",
+    "The pre-commit hook's vp check fails with TS2304 'Cannot find name Env/crypto/setTimeout' until `vp run -r typegen` has run in a fresh checkout. Run typegen before the first commit.",
+    "With Worker types, setTimeout returns number but clearTimeout takes number|null, so a `let timer: number | undefined` pattern fails to type-check; scheduler.wait() avoids the timer handle."
+  ],
+  "wip_branch": "wip/factory-foundation-f01b"
+}
