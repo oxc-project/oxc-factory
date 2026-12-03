@@ -26,8 +26,15 @@ export const AGENTS: readonly Agent[] = [
     id: "triage",
     name: "triage",
     description:
-      "Triages each new issue: follows the repository's triage skill to reproduce it and find the cause, comments and labels, and opens a fix pull request for confirmed bugs. It never merges.",
+      "Triages each new issue: follows the repository's triage skill to reproduce it and find the cause, comments and labels, and opens a fix pull request for confirmed bugs, which the review agent reviews.",
     workflow: "triage",
+  },
+  {
+    id: "review",
+    name: "review",
+    description:
+      "Reviews each pull request against the repository's review skill and posts the review. It merges what it approves when a maintainer or the triage agent wrote it, the required checks pass, and it changes nothing under .github/, .agents/ or .vite-hooks/.",
+    workflow: "review",
   },
 ];
 

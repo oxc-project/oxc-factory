@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import { escapeWrapperTags, renderIssue, type IssueContext } from "./context.ts";
+import { fence, neutralize } from "../markdown.ts";
 import { finalState, selectClassificationLabels, staleStateLabels } from "./labels.ts";
 import {
   commentMarker,
-  fence,
-  neutralize,
   prTitle,
   renderComment,
   renderPrBody,

@@ -9,7 +9,7 @@ import {
   type Octokit,
   type RepoRef,
 } from "../github.ts";
-import { isBot } from "./webhook.ts";
+import { isBot, labelNames } from "../webhook.ts";
 import type { Trigger } from "./webhook.ts";
 import {
   MAX_BODY_CHARS,
@@ -29,14 +29,6 @@ import {
 
 /** How many other open issues the agent sees, for spotting duplicates. */
 const OPEN_ISSUES = 100;
-
-type LabelLike = string | { name?: string };
-
-function labelNames(labels: readonly LabelLike[]): string[] {
-  return labels
-    .map((label) => (typeof label === "string" ? label : (label.name ?? "")))
-    .filter(Boolean);
-}
 
 /**
  * Loads the issue as it is now (not as the webhook described it), or says why this run should

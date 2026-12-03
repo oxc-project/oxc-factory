@@ -10,8 +10,10 @@ import {
   type AppCredentials,
   type RepoRef,
 } from "../github.ts";
+import { reviewAgent } from "../agents.ts";
 import { describeError, log } from "../log.ts";
 import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
+import type { Trigger as ReviewTrigger } from "../review/webhook.ts";
 import type { TriageAgent } from "./agent.ts";
 import type { IssueContext } from "./context.ts";
 import { loadIssue, setState } from "./issue.ts";
@@ -248,7 +250,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     });
     if (!verified.ok) return verified.outcome;
 
-    return step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome> => {
+    const outcome = await step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome> => {
       // Read and commit in one step so file contents never land in persisted step output.
       const files = await this.agent.changedFiles();
       const paths = files.map((file) => file.path);
@@ -313,6 +315,33 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       log("pull-request", { runId, number, url: html_url });
       return { status: "pr-opened", number, url: html_url };
     });
+    if (outcome.status === "pr-opened") await this.#requestReview(outcome.number, runId, step);
+    return outcome;
+  }
+
+  /**
+   * Hands the fix pull request to the review agent, which merges it if it approves. Directly,
+   * not through a webhook: the relay ignores the factory's own events. A failure here leaves
+   * the fix for a maintainer (or their `/review`) and does not fail the triage.
+   */
+  async #requestReview(pr: number, runId: string, step: ThinkWorkflowStep): Promise<void> {
+    if (this.env.REVIEW_REPO.toLowerCase() !== this.env.TRIAGE_REPO.toLowerCase()) return;
+    await step
+      .do("request-review", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        const { data } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
+        // Named after the commit, so a retried step finds its run instead of starting another.
+        const trigger: ReviewTrigger = {
+          pr,
+          kind: "fix",
+          deliveryId: `fix-${data.head.sha.slice(0, 12)}`,
+        };
+        const result = await (await reviewAgent(this.env, pr)).enqueue(trigger);
+        log("review-requested", { runId, trigger, ...result });
+      })
+      .catch(() => {
+        // The step's own error is recorded with the run; the triage carries on.
+      });
   }
 
   async #verify(report: FixReport, runId: string): Promise<VerifyResult> {

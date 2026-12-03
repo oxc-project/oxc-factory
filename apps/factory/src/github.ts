@@ -125,7 +125,8 @@ export function toPluginFiles(files: FileChange[]) {
   );
 }
 
-function status(error: unknown): number | undefined {
+/** The HTTP status of an Octokit request error, if it has one. */
+export function httpStatus(error: unknown): number | undefined {
   return (error as { status?: number }).status;
 }
 
@@ -143,7 +144,7 @@ export async function hasWriteAccess(
     // `permission` folds maintain into write and triage into read.
     return data.permission === "admin" || data.permission === "write";
   } catch (error) {
-    if (status(error) === 404) return false;
+    if (httpStatus(error) === 404) return false;
     throw error;
   }
 }
@@ -168,7 +169,7 @@ export async function ensureLabels(
       await github.rest.issues.createLabel({ ...ref, ...spec });
     } catch (error) {
       // 422: someone created it meanwhile.
-      if (status(error) !== 422) throw error;
+      if (httpStatus(error) !== 422) throw error;
     }
   }
 }
@@ -184,7 +185,7 @@ export async function removeLabels(
     try {
       await github.rest.issues.removeLabel({ ...ref, issue_number: issue, name });
     } catch (error) {
-      if (status(error) !== 404) throw error;
+      if (httpStatus(error) !== 404) throw error;
     }
   }
 }
