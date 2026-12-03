@@ -110,3 +110,7 @@ A later option, not planned: an outcomes store (D1) that each run appends to, so
 4. **Other repositories:** today the factory serves one repository **[code]**. Should the agent only ever improve the factory, or also suggest skill edits to other repositories later?
 5. **Cost cap:** what is the limit per weekly run, in model tokens and sandbox minutes? The proposal is a fixed cap on the number of runs and log lines in the digest.
 6. **Ownership:** who is the human reviewer of its PRs, the CODEOWNERS of the paths, or a fixed maintainer?
+
+## 7. Relation to self-development
+
+[self-development.md](self-development.md) covers the other loop: people set a direction, and the factory plans, builds and reviews it. If both are built, this agent stops at reports and task proposals. A small fix becomes a task on a standing `maintenance` direction, which a person approves. A larger one becomes a draft direction issue. That pipeline then builds it, under the same path bar as §3 **[proposed]**.
