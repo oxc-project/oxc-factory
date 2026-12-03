@@ -1,0 +1,22 @@
+{
+  "task": "rf17",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "85829f9",
+  "gate": "pass: node_modules/.bin/vp run ready on 85829f9 (pnpm 12.25.1, frozen install): 0 errors, 1 warning (pre-existing unused `merged` at apps/factory/src/changes.test.ts:223 from 8e946cf, not f17), 17 files / 223 tests passed, builds ok.",
+  "summary": {
+    "verdicts": "r17 #1 fixed (20b3d00), #3 fixed (37472cd), #4 fixed (fdf999d), #5 fixed (fdf999d), #6 fixed (37472cd), #7 fixed (85829f9), #8 fixed (20b3d00). #2 only partly fixed: importer entries are checked, transitive ones are not (finding 1 below). Commits are authored and committed by Dunqing; tests cover 1, 2 (importers), 3, 4, 7, 8; 5 is workflow code (policyRefusal itself is tested). AGENTS.md security rules hold: no credentials reach the sandbox, every merge gate is only tightened.",
+    "merge_gate": "Sound, cannot loosen. nonFilePaths reads modes at the reviewed head and the base (merge-time: the base tip); anything not 100644/100755 (120000, 160000, 040000) counts as a link, and a truncated tree counts every path, so link:true is dropped only for paths proven to be regular files at both commits, which cannot stand in for a forbidden directory. The merge is pinned to that head (pulls.merge sha). The re-read at merge (#policyAtMerge) runs inside the merge step after the merged check and before pulls.merge, can only add a refusal (null means fall through to the earlier decision), and an API or policy read error throws and retries the step, so it never merges on a failed read; an invalid or missing-read policy refuses.",
+    "findings": [
+      "1. MUST-FIX: apps/factory/src/manifests.ts:355-405 checkImporterPackages reads only `importers:`; a lockfile-only edit of a transitive dependency in `snapshots:` swaps the installed package and passes. Reproduced: a pnpm 12.25.1 project with is-odd@3.0.1, lockfile edited to `snapshots: is-odd@3.0.1: dependencies: is-number: is-even@1.0.0` plus registry `packages`/`snapshots` entries for is-even@1.0.0; checkLockfileChange(base, edited) returns [], and `pnpm install --frozen-lockfile` succeeds with node_modules/.pnpm/is-odd@3.0.1/node_modules/is-number being is-even. The same hole is reachable from an importer through a changed peer suffix (`version: 4.6.7(evil@1.0.0)` passes) that selects a snapshot key whose dependencies alias anything. Fix: for every snapshot dependencies/optionalDependencies value added or changed, refuse one that resolves to a package other than its key (`name: other@x`) unless that same key->target alias was already in the old lockfile; fail closed on anything unreadable; with a test.",
+      "2. nit (pre-existing, defense in depth): apps/factory/src/manifests.ts:265-305 NON_REGISTRY_LOCK_LINE is line-based and misses YAML escapes, e.g. block `tarball: \"\\x68ttps://registry.npmjs.org/is-even/-/is-even-1.0.0.tgz\"` or flow `\"tarball\": \"\\u0068ttps://...\"` returns []. pnpm 12.25.1 refuses that lockfile itself (ERR_PNPM_TARBALL_URL_MISMATCH), so no swap with this pnpm; checking the parsed `packages.*.resolution` (only `integrity` on added or changed entries) would not depend on pnpm.",
+      "3. nit: apps/factory/src/changes.ts:244-258 isBaseMerge also accepts a web-flow merge made in GitHub's conflict editor, whose resolution can hold a maintainer's edits; moving factory/bump-deps or factory/triage-N past it drops them. Low impact (the run rebuilds its own change), but a merge whose tree differs from an automatic merge is not provably content-free.",
+      "4. noting only (cross-stack, for the restack): #post and #policyAtMerge (apps/factory/src/review/workflow.ts:222-226, :372-377) still list files with pulls.listFiles (capped at 3000); Stack B's compare-based list (t02) should feed both, including nonFilePaths."
+    ]
+  },
+  "gotchas": [
+    "setup-repo still fails (pnpm 10 vs the pnpm 12 lockfile); npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile in a worktree works.",
+    "vp test swallows console.log from passing tests; write probe output to a file.",
+    "pnpm 12 verifies lockfile tarball URLs (ERR_PNPM_TARBALL_URL_MISMATCH) but not transitive alias targets in snapshots."
+  ]
+}
