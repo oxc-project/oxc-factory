@@ -1,0 +1,28 @@
+{
+  "task": "f04b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "0586d6c",
+  "branch": "factory-foundation/t04-triage-pipeline",
+  "commits": ["403cdec Keep triage off other people's fix PRs and close only stale ones", "0586d6c Tighten branchState after a merged triage fix"],
+  "gate": "pass: node_modules/.bin/vp run ready (6/6 successful) on the final tree (identical to 0586d6c), after npm i -g pnpm@12.25.1 and pnpm install --frozen-lockfile; baseline at 70318dd also passed. Pushed 70318dd..0586d6c by fast-forward; %an/%cn Dunqing/Dunqing.",
+  "findings": {
+    "rf04 #1 must-fix (empty diff gives up-to-date)": "fixed 403cdec: verify's and pull-request's 'it changed no files.' and 'GitHub saw no changes in it.' are plain 'discarded'; only alreadyOnBranch returns 'up-to-date' and triggers close-stale-pr.",
+    "rf04 #2 moveBranch GraphQL schema risk": "fixed defensively 0586d6c: updateRefs is sent with Accept application/vnd.github.update-refs-preview+json (ignored where no preview is needed). Still never run against the live API (GraphQL blocked here); verify on the first triage fix after deploy.",
+    "rf04 #3 close-stale-pr not compare-and-swap": "fixed 403cdec: closes only PRs whose user.login is the App and whose head.sha equals the tip branchState just read; a moved PR is logged (stale-pr-moved) and left open. A push between the list and pulls.update remains possible (REST has no conditional close); closing is reversible.",
+    "rf04 #4 stale-PR comment reuses issue-facing reason": "fixed 403cdec: the comment now says '<base> already has this fix. Closing.'; the reason parameter is gone.",
+    "rf04 #5 forbiddenChange before movedHead in verify": "fixed 403cdec: #verify checks #movedHead first (pull-request already did).",
+    "rf04 pre-existing review/pr.ts eligibility by author login only": "won't-fix here: review/pr.ts belongs to Stack B (t02/t05), and this task may only add commits to t04's branch. Route to Stack B's fix chain (reuse isAppCommit there; it needs t04's changes.ts, so it may land after the restack).",
+    "rf04x #1 must-fix (person's open PR taken over / closed)": "fixed 403cdec: pull-request lists open PRs from the branch first and returns human-pr (their PR's url) if any is not authored by the App; close-stale-pr returns without closing anything in that case.",
+    "rf04x #2 human-pr link to a closed PR": "fixed 403cdec: links the App's open PR, else /tree/<branch>.",
+    "rf04x #3 unmergedSince inside branchState's 404 catch": "fixed 0586d6c: only the base...tip compare is in the try; unmergedSince runs after it (its own merged-head 404 still keeps every commit).",
+    "rf04x #4 'N commits not listed' liveness gap": "fixed 0586d6c: withoutMerged now takes the since-merge commits with authorship; when that list is complete, the foreign set is its non-App commits (all of them when the base compare was partial, else those foreign already listed), so the unlisted-count entry no longer blocks forever and agrees with the tip == merged head early return.",
+    "rf04x #5 tests and doc comment width": "fixed 0586d6c: tests for the merged-head 404 and for tip == merged head with unlisted commits, plus withoutMerged's partial cases; the branchState doc comment is rewrapped."
+  },
+  "summary": "All rf04 and rf04x findings on t04 are fixed in two fast-forward commits except rf04's pre-existing review/pr.ts item, which belongs to Stack B. Triage no longer closes a working fix PR on an empty diff, never takes over or closes someone else's PR on factory/triage-<n>, and close-stale-pr acts only on the App's PR at the read tip. AGENTS.md and README.md describe the new behavior.",
+  "gotchas": [
+    "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's pnpm 12.25.1 fix worked, lockfile unchanged.",
+    "moveBranch (GraphQL updateRefs) is still unverified against the live API."
+  ],
+  "wip_branch": null
+}
