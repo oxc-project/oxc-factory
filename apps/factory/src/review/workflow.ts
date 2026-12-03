@@ -58,7 +58,7 @@ import { SKIP_LABEL, type Trigger } from "./webhook.ts";
 const COMPARE_ATTEMPTS = 3;
 const COMPARE_RETRY_DELAY_MS = 5_000;
 
-/** How long a run waits for the required checks before it gives up on merging. */
+/** How long a run waits for the checks before it gives up on merging. */
 const MERGE_WAIT_MINUTES = 30;
 
 export type MergeOutcome =
