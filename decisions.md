@@ -30,6 +30,7 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
 - Review findings (2026-12-03, relayed): "Fix all bugs they found". This replaces the f04 setup above.
 - t06's credentials exception (2026-12-03, relayed): the user picked "Keep, narrowed (Recommended)": "Keep the exception, but mint a metadata:read-only token and revoke it right after the call (like createReadToken), and word AGENTS.md as two narrowly scoped exceptions." f06 does this.
 - t09's root setup (2026-12-03, relayed): the user picked "Accept and document (Recommended)": "The gain to an attacker is read access to the same repo for minutes. Keep root setup (needed for apt installs, like Claude Code environments) and state the trust model in README/AGENTS.md." f09b documents this on t09's branch, and rf09 #2 counts as an accepted won't-fix.
+- rf03b's finding (2026-12-03, relayed): the user picked "Bar all factory source (Recommended)": "bump-deps may not change anything under apps/factory/src/ (tests stay editable), vite.config.ts or cloudflare.config.ts. A bump that needs Worker code changes fails and waits for a human — matching your earlier \"Bar it in code\". Dependency upgrades themselves stay allowed." This is done in f03c, a user-approved round on t03 with its own review rf03c.
 
 ## Standing rule for review findings
 
