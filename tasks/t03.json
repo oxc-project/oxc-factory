@@ -1,0 +1,27 @@
+{
+  "id": "t03",
+  "title": "One change pipeline, with bump-deps on it and barred from the factory's safety files",
+  "depends_on": [
+    "t01"
+  ],
+  "files": [
+    "apps/factory/src/changes.ts (new) and its test",
+    "apps/factory/src/github.ts (commit helpers, toPluginFiles)",
+    "apps/factory/src/sandbox-agent.ts (changedPaths, changedFiles, headFile only)",
+    "apps/factory/src/tools.ts (status/diff parsing)",
+    "apps/factory/src/protected.ts and its test",
+    "apps/factory/src/bump-deps/workflow.ts",
+    "apps/factory/src/bump-deps/prompt.ts",
+    "README.md (bump-deps section)",
+    "AGENTS.md (code map, bump-deps rules)"
+  ],
+  "brief": "Read decisions.md first: its rules (landing, stacks, gate, identity, gotchas) apply. Paths are under apps/factory/src/ unless they start with apps/ or a dot. Stack A, layer 2: branch factory-foundation/t03-change-pipeline from t01's branch. Build one module that every agent uses to turn sandbox work into a commit: (1) list changes relative to the headSha recorded in prepare, not the sandbox's HEAD (diff against headSha plus untracked files; the agent or a dependency script can move HEAD); (2) read 'before' contents at headSha (bump-deps' pin check reads `git show HEAD:path` today, bump-deps/workflow.ts:60, sandbox-agent.ts:521: a commit inside the sandbox fools it, which is the worst finding of the review); (3) check paths against a per-agent policy; (4) commit on headSha through the Git Data API (blobs, a tree with base_tree at headSha, a commit whose parent is headSha) keeping file modes (100755) and symlinks (120000), then create or force-update the branch, so concurrent commits on main are never silently reverted (today octokit-plugin-create-pull-request writes whole files onto the current main, bump-deps/workflow.ts:145, github.ts:116); (5) open nothing when there is no diff (today an empty PR opens and auto-merges). Move bump-deps onto it. Per the user's decision 'Bar it in code', bump-deps' policy: TRIAGE_FORBIDDEN_PREFIXES except the existing .github/ re-pin rule, plus the factory's own safety files (at least apps/factory/src/protected.ts, the merge-decision code, and every cloudflare.config.ts); write the list in protected.ts and the README, and make the prompt line at bump-deps/prompt.ts:41 a description of the enforced rule. Keep checkActionPinChange's rule exactly as strict. Triage may keep using the plugin until t04; do not edit triage files or bump-deps/report.ts (t05). Unit-test the pure parts. Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

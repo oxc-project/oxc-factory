@@ -1,0 +1,79 @@
+# Decisions: factory-foundation run
+
+The user's decisions, quoted, with the setup session's reasons. The setup session was session_018ogydZx6npmFHTRdriY9Ft, on 2026-12-03.
+
+## Why this run
+
+The user wants the factory to develop itself. A review of main at a9013cd found several breaks of the repository's own stated rules (AGENTS.md, README.md). It also found that each agent re-implements the same pipeline. This run fixes those breaks and builds the shared foundation that future agents, such as #24's self-improver, will use. The run does not re-architect anything: Workflows, sandboxes without credentials, every write made by the factory, and code-decided merges all stay.
+
+## The user's decisions (picked options, quoted)
+
+- Branches: "Yes, those names (Recommended)". This allows pushes to oxc-project/oxc-factory of:
+  - `coord/factory-foundation` (this board);
+  - `wip/factory-foundation-<task>`;
+  - one PR branch per task, named `factory-foundation/<id>-<slug>`.
+- Landing: "PR labeled review: skip (Recommended)", described as: "Worker opens one PR per task, labeled `review: skip` so the buggy merge gate can't auto-merge it; you (or Boshen) merge by hand. You approve each PR's creation in the worker's session."
+- bump-deps scope: "Bar it in code (Recommended)", described as: "Enforce the README's promise: same forbidden paths as triage plus the factory's own safety files; a bump that needs them fails and waits for a human."
+- Scope: "Security + foundation (Recommended)", described as: "Fresh sandbox per run, change pipeline (bump-deps then triage), review merge gate, one publish path, run base and queue. About 7 tasks."
+
+## Rules for every task, set by the setup session from the decisions above
+
+- **Never push to main.** main is Boshen's, and every push to it deploys production with secrets.
+- **What "landed" means in this run.** A task lands when its PR branch `factory-foundation/<id>-<slug>` is pushed with the gate passing. The branch must be rebased onto its stack parent's latest branch, or onto origin/main for a stack's first layer. Workers do not open PRs. The result's `plan` field holds the PR's title and body, written per `writing-commits-and-prs`.
+- **Opening PRs.** Only t08 opens PRs. It needs the user's approval of its exact plan, given in t08's own session, because relayed approvals do not work for opening PRs.
+- **Stacks.** There are two linear stacks; each layer's branch is based on the one before it:
+  - Stack A, sandbox and changes: t01 → t03 → t04 → t06.
+  - Stack B, review and publishing: t02 → t05.
+  - The two stacks share no files. If one would have to touch the other's files, report it in your result instead.
+- **Gate.** Run `vp run ready` with the repository's own Vite+ (`node_modules/.bin/vp`, v1.8.0); the global `vp` is a different version and fails. Add unit tests next to new pure logic, as AGENTS.md describes. CI (`ci`) only runs on PRs and main, so it is first seen at t08.
+- **Repository rules.** AGENTS.md's Rules section holds throughout; never loosen a security rule. When a change alters behavior or the code map, update AGENTS.md and README.md in the same task. Expect rebase conflicts in those two files, and resolve them by keeping both sides.
+- **Commit identity.** Commit as the user, never as an agent:
+  - `GIT_AUTHOR_NAME=Dunqing`, `GIT_AUTHOR_EMAIL=dengqing0821@gmail.com`, and the same for `GIT_COMMITTER_*`;
+  - never change git config;
+  - check `%an` and `%cn` after every rebase;
+  - follow the user's guide (~/.agents/AGENTS.md) and `writing-commits-and-prs`, with no agent attribution lines.
+
+## Gotchas (dated facts)
+
+- 2026-12-03: `setup-repo` can fail with `ERR_PNPM_BROKEN_LOCKFILE`. The image's pnpm 10 cannot read this repository's pnpm 12 lockfile, and `vp install` with pnpm 10 rewrites `pnpm-lock.yaml`. The fix:
+  1. Run `git checkout pnpm-lock.yaml`.
+  2. Install the right pnpm: `npm i -g pnpm@12.25.1`.
+  3. Run `pnpm install --frozen-lockfile`.
+  4. Use `node_modules/.bin/vp`.
+- 2026-12-03: GraphQL is blocked in these cloud sessions. Use `gh api` (REST), and the REST build of `gh stack` for stacks.
+
+## Findings this run closes (from the review of a9013cd)
+
+All paths below are under apps/factory/src/.
+
+| Finding | Where | Task |
+|---|---|---|
+| The bump-deps `.github/` pin check reads the sandbox's movable HEAD. An agent or a dependency script commits a malicious workflow edit, then re-pins one line in that file, and the PR auto-merges with the edit. | bump-deps/workflow.ts:60, sandbox-agent.ts:521 | t03 |
+| `#startSandbox` reuses a running container and returns null. prepare() then snapshots that used container as the class-wide snapshot, and a retry's clone token can be read from /proc. | sandbox-agent.ts:224, :383-405 | t01 |
+| bump-deps is restricted only under .github/, yet it merges without review. "Do not edit the skill" exists only in its prompt. | protected.ts, bump-deps/prompt.ts:41 | t03 |
+| PRs write whole files onto the current main, which reverts concurrent commits. They also drop the +x mode and turn symlinks into regular files. | bump-deps/workflow.ts:145, triage/workflow.ts:354, github.ts:116 | t03, t04 |
+| bump-deps opens an empty PR when main already has the changes (createWhenEmpty is unset). | bump-deps/workflow.ts:145 | t03 |
+| Triage diffs against whatever HEAD the agent left. resetWorkspace resets to HEAD, not headSha, and the fix prompt claims the workspace is at headSha. | sandbox-agent.ts:480, :498, triage/prompt.ts:84 | t04 |
+| Triage force-updates factory/triage-N over other people's commits when no open PR exists. | triage/workflow.ts:336-351 | t04 |
+| The review skill is read after `vp install` has run the PR's own lifecycle scripts in the sandbox. | review/workflow.ts:173, sandbox-agent.ts:429-451 | t02 |
+| The merge file list comes from `pulls.listFiles`, which is capped at 3000 files. It is also read after the head check, so a push in between can race it. | review/workflow.ts:207-227 | t02 |
+| `mergeable_state` `unstable` (an optional check failing) never merges, and the message wrongly blames the required checks. The README says the review waits for "the required checks". | review/workflow.ts:312-315 | t02 |
+| The merge step does not re-check `review: skip` or draft. A post-review retry can recompute a different decision than the one already posted. | review/workflow.ts:220-240, :346-358 | t02 |
+| `link()` uses encodeURI, which leaves `)` and `@`, so a finding path like `x)@org/team` mentions the team. | review/report.ts:211-216 | t05 |
+| The bump-deps PR body never calls neutralize(). | bump-deps/report.ts:44-83 | t05 |
+| inlineCode() keeps newlines, so a path can break out of the code span. This affects merge reasons and triage paths. | review/report.ts:89, :227, triage/report.ts:270, :275 | t05 |
+| Closing keywords in agent text ("Closes #12") close unrelated issues on merge. | triage/report.ts:232, :261, :264 | t05 |
+| bump-deps never resets its conversation. | bump-deps/workflow.ts:89-115 | t06 |
+| An outsider's `/triage` replaces a maintainer's queued run. The run is rejected later, in load-issue. | run-queue.ts:36, triage/webhook.ts:69 | t06 |
+| A queued run is lost when starting it fails. | run-queue.ts:71-85 | t06 |
+| `log("run-end")` sits in catch blocks outside steps. | bump-deps/workflow.ts:201, triage/workflow.ts:109 | t06 (review's own: t02) |
+
+## Not in this run (for later)
+
+- A narrow GitHub client that makes raw write calls impossible.
+- Reporting bump-deps failures on GitHub.
+- Workflow tests with a fake GitHub and a fake sandbox.
+- A staging deploy with a smoke test and rollback.
+- An outcomes store (D1).
+- An outbound Worker for sandbox egress.
+- Serving several repositories.

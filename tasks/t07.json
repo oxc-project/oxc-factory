@@ -1,0 +1,18 @@
+{
+  "id": "t07",
+  "title": "Independent review of both stacks before PRs",
+  "depends_on": [
+    "t06",
+    "t05"
+  ],
+  "files": [],
+  "brief": "Read decisions.md first: its rules (landing, stacks, gate, identity, gotchas) apply. Paths are under apps/factory/src/ unless they start with apps/ or a dot. Read-only review; change no code. Review stack A (t01\u2192t03\u2192t04\u2192t06) and stack B (t02\u2192t05) against origin/main with fresh eyes: for each row of 'Findings this run closes' in decisions.md, say closed / not closed / partly, with file:line evidence; check AGENTS.md's Rules still hold and no gate was loosened; look for new correctness bugs in the diffs. Use the code-review skill at high effort on each stack. Write result status 'landed' with the review in 'summary' (short) and the full report pushed to wip/factory-foundation-t07 as REVIEW.md; set 'finding' to 'negative' if any finding is not closed or a must-fix bug exists, so the user decides on follow-up tasks.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
