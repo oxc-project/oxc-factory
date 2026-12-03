@@ -1,0 +1,47 @@
+{
+  "task": "f12b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "fa5c45908b6a2668e7249dd73f514428929da9e4",
+  "branch": "factory-foundation/t12-closing-keywords",
+  "gate": "pass: node_modules/.bin/vp run ready (Vite+ 1.8.0, pnpm 12.25.1) on the fa5c459 tree exited 0; vp check clean, 11 test files / 111 tests passed, 6/6 tasks succeeded, every app built.",
+  "findings": {
+    "rf12 #1": {
+      "outcome": "fixed",
+      "sha": "fa5c45908b6a2668e7249dd73f514428929da9e4",
+      "note": "prTitle's fallback keeps the literal `fix: ` outside neutralize() and passes the subject through the new neutralizeAfterKeyword() (markdown.ts), which neutralize()s it and puts a ZWSP before a leading reference (first word containing # or /, or GH-<digit>, or www.). Tests: `[linter] crash`, `` `no-foo` false positive ``, `Panic: x`, `1.2 regression`, `can't parse` keep `fix: <title> (#7)`; `#9 crashes`, `fix: #9`, `GH-9 crashes`, `o/r#9 crashes`, a bare issue URL give `fix: \\u200b<subject> (#7)`."
+    },
+    "rf12 #2": {
+      "outcome": "fixed",
+      "sha": "fa5c45908b6a2668e7249dd73f514428929da9e4",
+      "note": "CONVENTIONAL_FIX's scope is now `[^()\\s#]*` with a lookahead rejecting GH-<digit>, www., ://, /issues/, /pull/. The `@` case passes because the ZWSP neutralize() adds after `@` is not excluded. Tests: `fix(linter,parser): crash` unchanged, `fix(@oxc-project/types): wrong` -> `fix(@\\u200boxc-project/types): wrong`."
+    },
+    "rf12 #3": {
+      "outcome": "fixed",
+      "sha": "fa5c45908b6a2668e7249dd73f514428929da9e4",
+      "note": "The ASCII letter/digit check before a keyword moved out of the iu regex into the replacer (/[A-Za-z0-9]/ without flags). Tests: `\\u017ffixes #7` and `\\u212Aclose #7` are defused."
+    },
+    "rf12 #4": {
+      "outcome": "fixed",
+      "sha": "fa5c45908b6a2668e7249dd73f514428929da9e4",
+      "note": "Scope lookahead above; tests `fix(GH-7): word`, `fix(www.github.com/o/r/issues/7): word`, `fix(https://...)`, `fix(github.com/o/r/pull/7): word` and description `fix: www.github.com/...` are all defused."
+    },
+    "rf12 #5": {
+      "outcome": "fixed",
+      "sha": "fa5c45908b6a2668e7249dd73f514428929da9e4",
+      "note": "The fallback strips every leading fix header (`fix: fix(x): crash` -> `fix: crash (#7)`), and an empty subject gives `fix: issue #7` instead of a double space."
+    },
+    "rf12 #6": {
+      "outcome": "fixed",
+      "sha": "fa5c45908b6a2668e7249dd73f514428929da9e4",
+      "note": "The description condition is now `\\S` whose first word is not a reference (same test as LEADING_REFERENCE), instead of `\\p{L}+(?=\\s|$)`. Tests: `fix(parser): Panic: on empty input`, `fix: can't parse`, `fix: [linter] crash`, `fix: 1.2 regression` stay literal; `fix: (#7)`, `fix:  #7` (double space), `fix:` are defused."
+    },
+    "rf12 #7": {
+      "outcome": "skipped",
+      "note": "accepted trade-off per the task brief"
+    }
+  },
+  "summary": "One commit, fa5c459, on factory-foundation/t12-closing-keywords (fast-forward from cc159ce) fixes rf12 #1-#6. The fallback PR title keeps a literal `fix: ` again and defuses only a leading reference with a ZWSP, so 7079b3b's behavior for real conventional titles is restored without reopening `fix: #9`. CONVENTIONAL_FIX now accepts any reference-free scope and any description whose first word is not a reference, which also covers the pre-existing #6. No trade of one regression for another remains that I know of. Touched only markdown.ts, triage/report.ts and their tests; no security rule changed, and agent text still reaches GitHub only through markdown.ts.",
+  "gotchas": "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile fixed it with no lockfile change. Still unverified (needs a live post): that GitHub treats a ZWSP between `fix: ` and `#9` as breaking the reference, and the exact set of reference forms GitHub accepts after a keyword; LEADING_REFERENCE is deliberately broad (any first word with # or /), so a title like `a/b crashes` gets an invisible ZWSP. The fix-type exemption and the fallback's reference test are two regexes that must agree; they share the same first-word rule.",
+  "wip_branch": "wip/factory-foundation-f12b"
+}
