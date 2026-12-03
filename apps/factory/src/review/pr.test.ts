@@ -8,7 +8,7 @@ import {
   isRateLimited,
   mergeReadiness,
   needsCheckGate,
-  NO_CHECKS_GRACE_MINUTES,
+  NO_CHECKS_GRACE_CHECKS,
   UNREADABLE_CHECKS_REASON,
   stopReason,
   waitedReason,
@@ -62,7 +62,7 @@ describe("mergeReadiness", () => {
   const passed = (name: string): CheckResult => ({ name, completed: true, passed: true });
   const pending = (name: string): CheckResult => ({ name, completed: false, passed: false });
   const failed = (name: string): CheckResult => ({ name, completed: true, passed: false });
-  const late = NO_CHECKS_GRACE_MINUTES;
+  const late = NO_CHECKS_GRACE_CHECKS;
 
   it("merges once the required checks pass, whatever other checks say", () => {
     for (const s of ["clean", "unstable", "has_hooks"]) {
@@ -89,7 +89,7 @@ describe("mergeReadiness", () => {
 
   it("waits a few merge checks for a first check before taking none as passed", () => {
     for (const s of ["clean", "has_hooks"]) {
-      for (let before = 0; before < NO_CHECKS_GRACE_MINUTES; before++) {
+      for (let before = 0; before < NO_CHECKS_GRACE_CHECKS; before++) {
         expect(mergeReadiness(s, none(), before)).toEqual({ state: "wait", noChecks: true });
       }
       expect(mergeReadiness(s, none(), late)).toEqual({ state: "ready" });
@@ -144,6 +144,7 @@ describe("isRateLimited", () => {
     expect(isRateLimited(error({ "x-ratelimit-remaining": "4999" }))).toBe(false);
     expect(isRateLimited({ ...error({ "retry-after": "60" }), status: 429 })).toBe(true);
     expect(isRateLimited({ ...error({ "retry-after": "60" }), status: 500 })).toBe(false);
+    expect(isRateLimited({ ...error({}), status: 429 })).toBe(true);
     expect(isRateLimited(new Error("Resource not accessible by integration"))).toBe(false);
   });
 });
@@ -209,7 +210,8 @@ describe("hasRequiredChecks", () => {
 describe("waitedReason", () => {
   it("says what GitHub last reported", () => {
     expect(waitedReason("blocked", 30)).toMatch(/blocked the merge after 30 minutes/);
-    expect(waitedReason(null, 30)).toMatch(/had not worked out/);
+    expect(waitedReason("unknown", 30)).toMatch(/had not worked out/);
+    expect(waitedReason(null, 30)).toMatch(/rate limit kept the factory .* for 30 minutes/);
     expect(waitedReason("weird", 30)).toContain("`weird`");
     expect(waitedReason("unstable", 30, { name: "ci", failed: false })).toMatch(
       /check `ci` had not completed after 30/,
