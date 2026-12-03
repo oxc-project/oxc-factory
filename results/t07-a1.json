@@ -1,0 +1,23 @@
+{
+ "task": "t07",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "00d80fa4e27e2e252ca762be1a5e6a9cf707205c",
+ "branch": "wip/factory-foundation-t07",
+ "finding": "negative",
+ "summary": "Read-only review of Stack A (cb7af03) and Stack B (a4610de); full report in REVIEW.md on wip/factory-foundation-t07. 17 of 19 finding rows closed; 'closing keywords' partly (t12 overreaches, t05 inline code still open); cross-stack r05 #8 not closed (t05), rf01 #3 open until the stacks merge (t01). Must-fix, ranked: B1 apps/factory/src/markdown.ts:27/:74/:118 (t12) keyword defusal puts ZWSP inside URLs, so links to fix.rs etc. 404; B2 markdown.ts:70-80 via review/report.ts:191 (t12) defusal edits code and suggestion blocks (Promise.r\\u200besolve); A1 sandbox-agent.ts:826-842 (t09) restore-failed catch never resets the repo env, so the fallback tools bootstrap, install and agent commands run with it; A2 triage/workflow.ts:606 vs :404 (t04) a gitlink (embedded clone) passes verify then readChanges throws NonRetryable, run fails with no comment; A3 protected.ts:36-37 (t03) BUILD_CONFIG misses vitest.config.*, so an auto-merged bump can add a globalSetup that runs at deploy. Nits: B3 triage/report.ts:287,:289 bump-deps/report.ts:62,:77 (t05) keywords in inlineCode not defused; B4 review/workflow.ts:226-229 (t02) compare does not retry 5xx; B5 review/report.ts:240 triage/report.ts:276 (t02) 'required checks' wording; A4 changes.ts:57 triage/workflow.ts:408 (t14) symlink->file typechange link=false (rf14b #1); A5 steps.ts:120-124 (t14) doc wrap; A6 sandbox-agent.ts:800,:828-829 (t09/t10) unguarded deleteIf/#destroy in fallback catches; A7 changes.ts:376-385 (t03) bump-deps overwrites a maintainer's commits on factory/bump-deps; A8 manifests.ts:22-23 (t03) npm: alias passes; A9 steps.ts:81 (t09) clone token also used for REST reads, AGENTS.md wording stale. AGENTS.md rules hold; no gate loosened; t04's 7b35ce7 and bd9ace0's #setSandboxEnv generation check are correct.",
+ "gate": {
+  "command": "node_modules/.bin/vp run ready (Vite+ 1.8.0), pnpm 12.25.1",
+  "t14 cb7af03": "pass (17 files, 208 tests); 1 known lint warning: unused 'merged' at apps/factory/src/changes.test.ts:163 (t04)",
+  "t12 a4610de": "pass (11 files, 129 tests), no warnings"
+ },
+ "identity": "All 65 commits on origin/main..cb7af03 and origin/main..a4610de are Dunqing/Dunqing; REVIEW.md commit Dunqing/Dunqing.",
+ "wip_branches": [
+  "wip/factory-foundation-t07"
+ ],
+ "gotchas": [
+  "setup-repo still fails with ERR_PNPM_BROKEN_LOCKFILE; npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile in each worktree works.",
+  "rf01 #3 can only be closed on the combined code: Stack A still calls readSkill(path, baseSha) because t02's readSkillAt lives on Stack B; the AGENTS.md lines on the two stacks disagree and will conflict at merge.",
+  "B1/B2 share one fix (skip URLs and code when defusing keywords) and must stay consistent with B3."
+ ]
+}
