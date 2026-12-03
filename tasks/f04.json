@@ -9,7 +9,7 @@
   ],
   "brief": "Read decisions.md, then results/r04-a1.json. On factory-foundation/t04-triage-pipeline (now 61363bd), fix r04's must-fix #1 (sandbox-agent.ts: `git bisect reset --quiet` always fails; use `git bisect reset` and fail or log on a non-zero exit) and #2 (changes.ts: othersCommits treats every compare 404 as 'no branch'; check getRef first and treat a compare 404 on an existing branch as foreign, with unit tests for both cases), nits #3 and #5, and its two pre-existing items (an App commit is recognized by author login only; the push race between othersCommits and forceBranch). Nit #7 is noting only. #4 and #6 are in t03's code and go to f03. An earlier attempt (a1) was stopped before pushing anything.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydZYykQcHHUH2jBPz5F",
   "attempts": 2,
   "wip_branch": null,
