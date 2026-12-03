@@ -26,10 +26,19 @@ export const GITHUB_RETRY = {
   timeout: "5 minutes",
 } as const;
 
-/** Retries for the prepare step, which starts the sandbox, clones and installs. */
+/**
+ * Retries for the prepare step, which starts the sandbox, clones and installs.
+ *
+ * The timeout covers the slowest path `prepare()` takes when nothing hangs: the first build of a
+ * repository's environment. Its commands' own limits add up to about 105 minutes: two bootstraps
+ * (10 each), two snapshots (5 each), and the commit fetch, the setup, the branch fetch, the pull
+ * request fetch and `vp install` (15 each). A shorter timeout would retry attempts that were only
+ * slow. A retry is safe either way: it claims a new generation, so the timed-out attempt, whose
+ * RPC keeps running, fails at its next sandbox operation (`src/sandbox-generation.ts`).
+ */
 export const PREPARE_STEP = {
   retries: { limit: 2, delay: "1 minute", backoff: "constant" },
-  timeout: "20 minutes",
+  timeout: "2 hours",
 } as const;
 
 /** Retries for the cleanup step, which destroys the sandbox. */
