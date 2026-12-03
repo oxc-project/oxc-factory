@@ -36,6 +36,7 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     eligibility: MAINTAINER,
     paths: ["apps/factory/src/sandbox-agent.ts"],
     draft: false,
+    complete: true,
     skipped: false,
     ...overrides,
   };
@@ -54,6 +55,15 @@ describe("effectiveVerdict", () => {
 describe("mergeDecision", () => {
   it("merges a maintainer's approved pull request", () => {
     expect(mergeDecision(input())).toEqual({ merge: true });
+  });
+
+  it("never merges when GitHub may not have listed every changed path", () => {
+    for (const eligibility of [MAINTAINER, TRIAGE_FIX]) {
+      expect(mergeDecision(input({ eligibility, complete: false }))).toEqual({
+        merge: false,
+        reason: "GitHub did not list all of its changed files",
+      });
+    }
   });
 
   it("merges an approved triage fix that touches only code", () => {

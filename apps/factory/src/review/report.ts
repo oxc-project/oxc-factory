@@ -51,6 +51,8 @@ export interface MergeInput {
   eligibility: Eligibility;
   /** Every path the pull request changes, renames' old paths included. */
   paths: readonly string[];
+  /** Whether `paths` is known to be the whole list; GitHub caps the lists it returns. */
+  complete: boolean;
   draft: boolean;
   skipped: boolean;
 }
@@ -72,6 +74,7 @@ function listPaths(paths: readonly string[]): string {
  *
  * - only an approval merges;
  * - only a maintainer's pull request (its author can push) or the factory's own triage fix;
+ * - only when every changed path is known, so the rules below see all of them;
  * - never a change to `.github/`, `.agents/` or `.vite-hooks/`: workflows run with deploy
  *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines;
  * - a triage fix, written from an untrusted issue, also never changes a file that runs in CI
@@ -82,6 +85,9 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   if (!input.eligibility.eligible) return { merge: false, reason: input.eligibility.reason };
   if (input.draft) return { merge: false, reason: "it is a draft" };
   if (input.skipped) return { merge: false, reason: "it is labeled `review: skip`" };
+  if (!input.complete) {
+    return { merge: false, reason: "GitHub did not list all of its changed files" };
+  }
   const forbidden = input.paths.filter(isTriageForbiddenPath);
   if (forbidden.length > 0) {
     return {
