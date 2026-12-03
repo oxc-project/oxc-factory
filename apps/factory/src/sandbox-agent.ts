@@ -417,10 +417,12 @@ export abstract class SandboxAgent extends Think<Env> {
         { runId, snapshotId: restored.id, error: String(error) },
         "warn",
       );
-      await snapshotRegistry(this.env).deleteIf(this.snapshotName, restored.id);
       await this.destroySandbox();
       source = await this.#startSandbox({ ignoreSnapshot: true });
       await this.#bootstrap();
+      // Only now blame the snapshot: had the image failed too, the error was not the
+      // snapshot's (a network error, say), and the class-wide snapshot stays.
+      await snapshotRegistry(this.env).deleteIf(this.snapshotName, restored.id);
     }
     // Snapshot the tools only, before any repository files exist, so restores start clean.
     if (shouldSaveSnapshot(source)) {
