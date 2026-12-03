@@ -375,8 +375,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
 
   /**
    * Waits for the required checks on the reviewed commit, then squash-merges exactly that
-   * commit. Stops when anyone pushes, closes the pull request, makes it a draft or labels it
-   * `review: skip` first.
+   * commit. Stops when anyone pushes, closes the pull request, retargets it, makes it a draft
+   * or labels it `review: skip` first.
    */
   async #merge(
     pr: PullRequestContext,
@@ -397,7 +397,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           state: "done" as const,
           outcome: { status, reason } satisfies MergeOutcome,
         });
-        const stop = stopReason(mergeState(current), pr.headSha);
+        const stop = stopReason(mergeState(current), pr);
         if (stop) return end("stopped", stop);
         // Only the required checks count: a failing optional check leaves it `unstable`.
         const readiness = mergeReadiness(current.mergeable_state);
@@ -468,7 +468,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       const { data: current } = await github.rest.pulls.get({ ...ref, pull_number: pr.number });
       if (current.merged) return mergedOutcome(current.merge_commit_sha);
       // Anything may have changed since the last check; `sha` below only covers a push.
-      const stop = stopReason(mergeState(current), pr.headSha);
+      const stop = stopReason(mergeState(current), pr);
       if (stop) {
         log("merge-stopped", { runId, reason: stop });
         return { status: "stopped", reason: stop };
@@ -549,11 +549,13 @@ function mergeState(current: {
   state: string;
   draft?: boolean;
   head: { sha: string };
+  base: { ref: string };
   labels: Parameters<typeof labelNames>[0];
 }): MergeState {
   return {
     open: current.state === "open",
     headSha: current.head.sha,
+    baseRef: current.base.ref,
     draft: current.draft ?? false,
     labels: labelNames(current.labels),
   };

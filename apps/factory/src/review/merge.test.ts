@@ -9,9 +9,10 @@ import {
 } from "./merge.ts";
 
 const SHA = "8c79f1f232351812ea917f1f38fd8b9508dba0af";
+const REVIEWED = { headSha: SHA, baseRef: "main" };
 
 function state(overrides: Partial<MergeState> = {}): MergeState {
-  return { open: true, headSha: SHA, draft: false, labels: [], ...overrides };
+  return { open: true, headSha: SHA, baseRef: "main", draft: false, labels: [], ...overrides };
 }
 
 function file(filename: string) {
@@ -34,14 +35,17 @@ describe("comparedFiles", () => {
 
 describe("stopReason", () => {
   it("lets the reviewed, open, ready head merge", () => {
-    expect(stopReason(state(), SHA)).toBeNull();
+    expect(stopReason(state(), REVIEWED)).toBeNull();
   });
 
-  it("stops on a close, a push, a draft or review: skip", () => {
-    expect(stopReason(state({ open: false }), SHA)).toBe("it was closed");
-    expect(stopReason(state({ headSha: "0".repeat(40) }), SHA)).toBe("someone pushed to it");
-    expect(stopReason(state({ draft: true }), SHA)).toBe("it became a draft");
-    expect(stopReason(state({ labels: ["Review: Skip"] }), SHA)).toBe(
+  it("stops on a close, a push, a retarget, a draft or review: skip", () => {
+    expect(stopReason(state({ open: false }), REVIEWED)).toBe("it was closed");
+    expect(stopReason(state({ headSha: "0".repeat(40) }), REVIEWED)).toBe("someone pushed to it");
+    expect(stopReason(state({ baseRef: "next" }), REVIEWED)).toBe(
+      "its base branch changed to next",
+    );
+    expect(stopReason(state({ draft: true }), REVIEWED)).toBe("it became a draft");
+    expect(stopReason(state({ labels: ["Review: Skip"] }), REVIEWED)).toBe(
       "it was labeled review: skip",
     );
   });
