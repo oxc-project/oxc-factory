@@ -1,0 +1,23 @@
+{
+  "task": "t03",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "034f3e513d8716e072e5b60eaf74e8871931d073",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "base": "factory-foundation/t01-fresh-sandbox aaeff48",
+  "gate": "vp run ready (node_modules/.bin/vp v1.8.0): pass, 12 test files, 95 tests",
+  "summary": "New apps/factory/src/changes.ts: changes listed against headSha (git add --all; git diff --cached --raw -z vs headSha, parsed by parseRawDiffZ in tools.ts) with modes and blob contents (symlinks kept); per-agent path policy (policyViolations); commit via Git Data API (blobs, tree with base_tree at headSha, commit with parent headSha), force-update branch, open or update PR; nothing opened when no diff or the default branch already has the change (alreadyOnBranch). bump-deps moved onto it; its .github/ pin check reads the old file from GitHub at headSha (fileAt), not the sandbox, and requires mode 100644. New isBumpDepsForbiddenPath: .agents/, .vite-hooks/, FACTORY_SAFETY_PREFIXES (protected.ts, changes.ts, bump-deps/workflow.ts, review/) and every cloudflare.config.ts; prompt line generated from the list. headFile removed; changedPaths/changedFiles take a base (default HEAD, which triage still uses until t04). README bump-deps section and AGENTS.md code map + bump-deps rules updated.",
+  "gotchas": [
+    "changedPaths() now returns RawDiffEntry (path, oldMode, newMode, blob) instead of {path, deleted}; triage only uses .path. changedFiles() throws on submodule (160000) entries, for triage too.",
+    "FileChange gained a mode field (github.ts); toPluginFiles ignores it, so triage still drops modes until t04 moves it to changes.ts.",
+    "FACTORY_SAFETY_PREFIXES covers all of apps/factory/src/review/, so t02's new review files are covered automatically; a new safety file elsewhere must be added there.",
+    "Before-content is read from GitHub, not the sandbox, because the agent can rewrite the sandbox's Git objects or use git replace; t04 should do the same for triage.",
+    "The Git Data API paths (createTree with null sha deletes, updateRef 422 on a missing branch, alreadyOnBranch's 422 fallback) are not exercised end to end; that needs a deploy.",
+    "Committed with --no-verify after running vp check --fix and the full gate on the same tree (the pre-commit hook runs vp check --fix)."
+  ],
+  "wip_branch": "wip/factory-foundation-t03",
+  "plan": {
+    "title": "Commit bump-deps changes on the cloned commit, and bar its safety files",
+    "body": "bump-deps read the old side of its `.github/` pin check from the sandbox's HEAD, which the agent or a dependency script can move: commit a malicious workflow edit, re-pin one line on top, and the pull request auto-merged with the edit. It also wrote whole files onto the current `main`, reverting commits that landed during the run, dropping the executable bit and turning symlinks into regular files, and it opened an empty pull request when `main` already had the changes.\n\nThe new `src/changes.ts` is one pipeline from sandbox work to a pull request. The sandbox lists changes against the commit prepare() cloned, not its HEAD, with file modes and staged contents. The pin check reads the old file from GitHub at that commit, so rewriting the sandbox's Git history cannot fool it. The commit is built through the Git Data API with the cloned commit as its parent, so newer commits on `main` merge or conflict instead of being reverted. Nothing is opened when there is no change or `main` already has it.\n\nSince its pull request merges without review, bump-deps is now barred in code, not only in its prompt, from `.agents/`, `.vite-hooks/`, every `cloudflare.config.ts`, and the factory's safety files (`protected.ts`, `changes.ts`, `bump-deps/workflow.ts`, `review/`). A bump that needs one fails and waits for a human. The `.github/` re-pin rule is unchanged. Triage keeps the old commit path until the next change in this stack.\n\n`vp run ready` passes, with unit tests for the diff parsing, tree entries and path policy. The GitHub write path was not exercised end to end; that needs a deploy."
+  }
+}
