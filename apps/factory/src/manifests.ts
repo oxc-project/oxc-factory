@@ -22,6 +22,24 @@ type JsonObject = { [key: string]: Json };
 const REGISTRY_SPECIFIER =
   /^(?:catalog:[\w.-]*|(?:npm:(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*@)?[\w.*+^~<>=| -]+)$/i;
 
+/** The package an `npm:` alias installs, or null for a specifier that is not an alias. */
+function aliasTarget(specifier: unknown): string | null {
+  if (typeof specifier !== "string") return null;
+  const match = /^npm:(@?[^@]+)@/i.exec(specifier);
+  return match ? match[1]!.toLowerCase() : null;
+}
+
+/**
+ * Whether `after` is a registry version that installs the same package `before` did. An `npm:`
+ * alias installs another package under the entry's name, so `"react": "npm:other@1"` would swap
+ * every import of `react`; a bump may only move an alias it already had to a new version.
+ */
+function isRegistryChange(before: unknown, after: unknown): boolean {
+  if (typeof after !== "string" || !REGISTRY_SPECIFIER.test(after)) return false;
+  const target = aliasTarget(after);
+  return target === null || target === aliasTarget(before);
+}
+
 /** `packageManager`: `<name>@<exact version>`, optionally with a `+<hash>`. Never a URL. */
 const PACKAGE_MANAGER = /^([a-z]+)@\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?(?:\+[0-9a-z.]+)?$/i;
 
@@ -76,8 +94,8 @@ function show(value: unknown): string {
 }
 
 /**
- * Checks a name → specifier map: every entry added or changed must be a registry version.
- * Removing entries is allowed.
+ * Checks a name → specifier map: every entry added or changed must be a registry version of the
+ * package it installed before (`isRegistryChange`). Removing entries is allowed.
  */
 function checkSpecifiers(where: string, before: unknown, after: unknown): string[] {
   if (after === undefined) return [];
@@ -86,8 +104,12 @@ function checkSpecifiers(where: string, before: unknown, after: unknown): string
   const problems: string[] = [];
   for (const [name, specifier] of Object.entries(after)) {
     if (Object.hasOwn(old, name) && deepEqual(old[name], specifier)) continue;
-    if (typeof specifier !== "string" || !REGISTRY_SPECIFIER.test(specifier)) {
-      problems.push(`${where}.${name} is ${show(specifier)}, not a registry version`);
+    if (!isRegistryChange(old[name], specifier)) {
+      problems.push(
+        aliasTarget(specifier) !== null && REGISTRY_SPECIFIER.test(specifier as string)
+          ? `${where}.${name} is ${show(specifier)}, an alias of a package it did not alias before`
+          : `${where}.${name} is ${show(specifier)}, not a registry version`,
+      );
     }
   }
   return problems;
@@ -169,7 +191,7 @@ function checkVersionsOnly(where: string, before: Json | undefined, after: Json 
       key === "version" &&
       typeof a === "string" &&
       typeof b === "string" &&
-      REGISTRY_SPECIFIER.test(b) &&
+      isRegistryChange(a, b) &&
       !b.startsWith("catalog:")
     ) {
       return;

@@ -44,6 +44,23 @@ describe("package.json", () => {
     ).toEqual([]);
   });
 
+  it("refuses an npm: alias that swaps in another package", () => {
+    expect(packageChange((pkg) => void (pkg.dependencies.zod = "npm:evil@1.0.0"))).toEqual([
+      'apps/factory/package.json: dependencies.zod is "npm:evil@1.0.0", an alias of a package it did not alias before',
+    ]);
+    expect(
+      packageChange((pkg) => void (pkg.devDependencies.vite = "npm:@evil/vite@8.4.0")),
+    ).toHaveLength(1);
+    expect(
+      packageChange(
+        (pkg) => void ((pkg.dependencies as Record<string, string>).react = "npm:evil@1"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      packageChange((pkg) => void (pkg.devEngines.packageManager.version = "npm:evil@1")),
+    ).toHaveLength(1);
+  });
+
   it("keeps an existing non-registry specifier that the bump does not touch", () => {
     expect(packageChange((pkg) => void (pkg.dependencies.zod = "^5.0.0"))).toEqual([]);
   });
@@ -159,6 +176,13 @@ describe("pnpm-workspace.yaml", () => {
     ]);
     expect(workspaceChange(WORKSPACE.replace("^19.3.1", "file:../react"))).toHaveLength(1);
     expect(workspaceChange(WORKSPACE.replace('"catalog:"', "github:o/vite"))).toHaveLength(1);
+  });
+
+  it("refuses an alias that swaps in another package", () => {
+    expect(workspaceChange(WORKSPACE.replace("^5.0.5", "npm:evil@5.1.0"))).toHaveLength(1);
+    expect(
+      workspaceChange(WORKSPACE.replace("vite@*:", 'react: "npm:evil@1"\n  vite@*:')),
+    ).toHaveLength(1);
   });
 
   it("refuses new workspace packages, patched dependencies and other settings", () => {
