@@ -40,8 +40,14 @@ describe("decide", () => {
     const newer = { ...waiting, pendingNewer: true };
     expect(decide(newer, "run-c", "writer", true)).toEqual({ action: "keep-pending" });
     expect(decide(newer, "run-c", "event")).toEqual({ action: "keep-pending" });
+    // The stuck newer trigger starts, and the older one is dropped rather than rerun after it.
     expect(decide({ ...stuck, pendingNewer: true }, "run-c", "writer", true)).toEqual({
       action: "start-pending",
+      queueAfter: false,
+    });
+    expect(decide({ ...stuck, pendingNewer: true }, "run-c", "event")).toEqual({
+      action: "start-pending",
+      queueAfter: false,
     });
   });
 
@@ -60,14 +66,30 @@ describe("decide", () => {
 
   it("never lets an unverified trigger displace the pending one", () => {
     expect(decide(waiting, "run-c", "unverified")).toEqual({ action: "keep-pending" });
-    expect(decide(stuck, "run-c", "unverified")).toEqual({ action: "start-pending" });
+    expect(decide(stuck, "run-c", "unverified")).toEqual({
+      action: "start-pending",
+      queueAfter: true,
+    });
   });
 
   it("starts a pending trigger that failed to start before an untrusted one", () => {
     expect(decide(stuck, "run-c", "event")).toEqual({ action: "start", dropPending: true });
     expect(decide(stuck, "run-c", "writer")).toEqual({ action: "check" });
     expect(decide(stuck, "run-c", "writer", true)).toEqual({ action: "start", dropPending: true });
-    expect(decide(stuck, "run-c", "writer", false)).toEqual({ action: "start-pending" });
+    expect(decide(stuck, "run-c", "writer", false)).toEqual({
+      action: "start-pending",
+      queueAfter: false,
+    });
+  });
+
+  it("drops an outsider's command once the stuck pending trigger has started", () => {
+    // The outsider's /triage must not take the slot the stuck run leaves, so the author's
+    // reply that follows still gets it.
+    expect(decide(stuck, "run-outsider", "writer", false)).toEqual({
+      action: "start-pending",
+      queueAfter: false,
+    });
+    expect(decide(running, "run-reply", "unverified")).toEqual({ action: "queue", replaces: null });
   });
 });
 
