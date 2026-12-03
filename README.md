@@ -96,7 +96,7 @@ Reviews a repository's pull requests, and merges the ones it approves when it ma
 2. It checks out exactly the commit it read, and reads the skill, [`.agents/skills/review/SKILL.md`](.agents/skills/review/SKILL.md), from the base commit through the GitHub API, so a pull request cannot change what its reviewer is told, even from code that runs in the sandbox. Without one, the run fails.
 3. The agent reviews the change. It returns a verdict (approve, request changes, or comment), a summary, findings on specific lines, and the checks it ran. An approval with a blocking finding counts as a request for changes.
 4. It decides whether to merge, from the files that commit changes against the base commit, then posts a GitHub review on that commit, with the decision in it, with findings as inline comments where the diff shows their lines. On the factory's own pull requests, GitHub allows only a comment.
-5. If the factory may merge, it waits up to 30 minutes for the required checks, then squash-merges exactly the reviewed commit. A failing optional check does not stop it. A push, a close, a retarget to another base branch, a draft or `review: skip` stops it, up to the merge itself, and a push starts a new review. If it said it would merge and could not, it says why on the pull request: a retarget, merge conflicts, a branch that must be brought up to date, a required check or branch rule still unmet after 30 minutes, or GitHub refusing the merge. A retarget before the review is posted makes the review say it will not merge.
+5. If the factory may merge, it waits up to 30 minutes for the required checks, then squash-merges exactly the reviewed commit. A failing optional check does not stop it. If the base branch requires no status checks, read live from its branch protection and rulesets, it waits instead for every check run and commit status on the reviewed commit to pass, and a failed one stops it, because GitHub would otherwise let it merge with checks pending or failing. A push, a close, a retarget to another base branch, a draft or `review: skip` stops it, up to the merge itself, and a push starts a new review. If it said it would merge and could not, it says why on the pull request: a retarget, merge conflicts, a branch that must be brought up to date, a required check or branch rule still unmet after 30 minutes, a check that failed or had not finished when the base branch requires none, or GitHub refusing the merge. A retarget before the review is posted makes the review say it will not merge.
 
 The factory, not the agent, decides whether to merge. It merges only when all of these hold:
 
@@ -115,7 +115,7 @@ A `/review` comment from a maintainer reruns it. Runs queue per pull request, as
 1. Commit a skill at `.agents/skills/review/SKILL.md`. [This repository's skill](.agents/skills/review/SKILL.md) is an example.
 2. Set `REVIEW_REPO` in `apps/factory/cloudflare.config.ts`.
 3. Add the [Factory relay workflow](.github/workflows/relay.yml), as for triage. It forwards `pull_request_target` events, which run with the repository's secrets even for pull requests from forks, so it never checks out their code.
-4. Make the default branch require the checks that must pass before anything merges.
+4. Make the default branch require the checks that must pass before anything merges. Without required checks, the review agent waits for every check on the reviewed commit instead.
 
 ## Repository environments
 
@@ -205,7 +205,7 @@ To set up a factory of your own:
 
 1. **GitHub App.** Install a GitHub App on the target repository, with these permissions, and generate a private key for it:
    - **Contents**, **Pull requests**, **Issues** and **Workflows**: read and write;
-   - **Metadata**: read.
+   - **Checks**, **Commit statuses** and **Metadata**: read.
 2. **Cloudflare tokens.** Create the three API tokens listed under [Secrets and variables](#secrets-and-variables), with the permissions given there: the deploy token and the read token on the Workers account, and the gateway token on the AI Gateway account, if there isn't one yet. Containers need the Workers Paid plan.
 3. **Secrets and variables.** Add everything listed under [Secrets and variables](#secrets-and-variables) to the repository or the organization. Leave out the Access pair if the Workers account doesn't put Access in front of `workers.dev`.
 4. **Issue and pull request events.** The [Factory relay workflow](.github/workflows/relay.yml) forwards them from Actions to `POST /webhook`, signed with `FACTORY_WEBHOOK_SECRET`, so no App webhook is needed. Set the `FACTORY_URL` variable to the factory Worker's URL, `https://factory.<subdomain>.workers.dev`.
