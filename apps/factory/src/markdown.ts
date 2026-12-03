@@ -30,12 +30,14 @@ const ASCII_WORD_CHAR = /[A-Za-z0-9]/;
 /**
  * Text that may follow a closing keyword without forming an issue reference: its first word is
  * plain ASCII letters, digits and hyphens, followed by whitespace or the end (`crash`,
- * `no-foo false positive`). Anything else is not, whatever it holds: `#7`, `GH-7`, `o/r#7`, an
- * entity (`&num;7`, `o/r&#x23;7`), HTML, a link, a URL in any case, but also `[linter]`,
- * `Panic:`, `1.2` or `I/O`. `GH-7` is plain but a reference, so it is excluded too. Only ASCII
- * counts, so it has no `u` or `i` flag.
+ * `no-foo false positive`). The word may also hold an inner apostrophe (`don't`) and end with
+ * one `,` `.` `;` or `:` before the whitespace or the end (`crash.`, `Panic: on x`); neither can
+ * start a reference. Anything else is not, whatever it holds: `#7`, `GH-7`, `o/r#7`, an entity
+ * (`&num;7`, `o/r&#x23;7`), HTML, a link, a URL in any case, but also `[linter]`, `1.2` or
+ * `I/O`. `GH-7` is plain but a reference, so it is excluded too. Only ASCII counts, so it has
+ * no `u` or `i` flag.
  */
-const SAFE_DESCRIPTION = /^(?![Gg][Hh]-\d)[A-Za-z0-9-]+(?:\s|$)/;
+const SAFE_DESCRIPTION = /^(?![Gg][Hh]-\d)[A-Za-z0-9-]+(?:'[A-Za-z0-9-]+)*[,.;:]?(?:\s|$)/;
 
 /** A line break, which could start a link reference definition on the title's next line. */
 const LINE_BREAK = /[\n\r\u2028\u2029]/;
