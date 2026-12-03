@@ -42,6 +42,10 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
   (1) rf12c: "A (recommended): apply the title exemption only when the first word after the colon is plain letters, digits and hyphens." This is f12d.
   (2) rf04c: "A (recommended): when the second check finds someone else's PR, move the branch back with a compare-and-swap: to the previous tip, or delete the branch if it didn't exist before. This is cheap, and it also fixes the AGENTS.md wording." This is f04d.
   Both are user-approved rounds with reviews rf12d and rf04d; must-fix findings from those reviews go to the user.
+- rf04d and rf12d (2026-12-03, relayed): the user answered "A yes", accepting:
+  (1) rf04d: "A (Recommended): f04e, a fast-forward on t03. It brings moveBranch's compare-and-swap into t03 for the forward move and the restore; a stale ref then reports left-moved. It also fixes nits 2-6, and rf04e reviews it. The restack then keeps t04 on t03's moveBranch." updateRefs stays untested against the live API (GraphQL is blocked in these sessions).
+  (2) rf12d's suggested widening, "yes": the title rule also allows an inner apostrophe and one trailing `,` `.` `;` or `:` before whitespace or the end. This is f12e.
+  Both are user-approved rounds with reviews rf04e and rf12e; must-fix findings from those reviews go to the user.
 
 ## Standing rule for review findings
 
