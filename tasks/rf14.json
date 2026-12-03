@@ -8,7 +8,7 @@
   "brief": "Read-only review of fix task f14: only its fix commits on factory-foundation/t14-repo-policy, from 3c120ba to the head in results/f14-a<n>.json (9f83d5f) (n = the task's attempts in tasks/f14.json). Do not push code and do not edit any branch except the board's results file.\n- Read decisions.md (the \"Standing rule for review findings\" and \"One restack at the end\"), tasks/f14.json, the review result(s) it answers, and the project's AGENTS.md. Form your own view before reading f14's summary.\n- For each finding, is it fixed, or is the refutation or won't-fix sound? Use the code-review skill at high effort on the fix commits (3c120ba..<head>). Are AGENTS.md's security rules kept, and do the fixes have tests?\n- Run the gate (vp run ready, with the repository's node_modules/.bin/vp; decisions.md has the pnpm gotcha) on the fixed head.\n- Result: status 'landed' with sha = the reviewed head, gate = your gate run, and summary = the findings ranked, each marked must-fix or nit with file:line. Under \"Fix all review bugs please\", bug findings get one more automatic round (f14b/rf14b); after that, must-fix findings go to the user.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydYARuYDdBLNB3RgHB4",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
