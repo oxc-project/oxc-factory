@@ -4,7 +4,9 @@ import {
   choosePullRequest,
   describeChanges,
   fileMode,
+  baseMergeCandidates,
   foreignCommits,
+  isContentFreeMerge,
   forceBranch,
   isLinkFileChange,
   isUnsupportedModeError,
@@ -156,7 +158,7 @@ describe("change pipeline", () => {
     expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
   });
 
-  it("does not count a merge of the default branch that GitHub made", () => {
+  it("does not count a merge of the default branch that GitHub made with nothing of its own", () => {
     const bot = "factory[bot]";
     const mine = {
       sha: "a",
@@ -171,21 +173,43 @@ describe("change pipeline", () => {
       author: { login: "maintainer" },
       parents: [{ sha: "a" }, { sha: "main" }],
     };
-    expect(foreignCommits([mine, update], 2, bot)).toEqual([]);
-    // A merge of another branch, or one made outside GitHub, still counts.
-    expect(
-      foreignCommits(
-        [
-          mine,
-          { ...mine, sha: "x", author: { login: "someone" } },
-          { ...update, sha: "n", parents: [{ sha: "a" }, { sha: "x" }] },
-          { ...update, sha: "o", committer: { login: "maintainer" } },
-          { ...update, sha: "p", commit: { verification: { verified: false } } },
-        ],
-        5,
-        bot,
-      ),
-    ).toEqual(["x", "n", "o", "p"]);
+    expect(baseMergeCandidates([mine, update])).toEqual([["m", "a", "main"]]);
+    expect(foreignCommits([mine, update], 2, bot, new Set(["m"]))).toEqual([]);
+    // Not proven content-free: the conflict editor makes the same commit.
+    expect(foreignCommits([mine, update], 2, bot)).toEqual(["m"]);
+    // A merge of another branch, one made outside GitHub, or an octopus merge still counts.
+    const others = [
+      mine,
+      { ...mine, sha: "x", author: { login: "someone" } },
+      { ...update, sha: "n", parents: [{ sha: "a" }, { sha: "x" }] },
+      { ...update, sha: "o", committer: { login: "maintainer" } },
+      { ...update, sha: "p", commit: { verification: { verified: false } } },
+      { ...update, sha: "q", parents: [{ sha: "a" }, { sha: "main" }, { sha: "dev" }] },
+    ];
+    expect(baseMergeCandidates(others)).toEqual([]);
+    expect(foreignCommits(others, 6, bot, new Set(["n", "o", "p", "q"]))).toEqual([
+      "x",
+      "n",
+      "o",
+      "p",
+      "q",
+    ]);
+  });
+
+  it("proves a merge content-free only when it takes each path from the side that changed it", () => {
+    const set = (...paths: string[]) => new Set(paths);
+    // The branch changed a, the default branch b; the merge differs from ours at b, theirs at a.
+    const clean = { ours: set("a"), theirs: set("b"), fromOurs: set("b"), fromTheirs: set("a") };
+    expect(isContentFreeMerge(clean)).toBe(true);
+    // The default branch had already taken the branch's change: nothing differs from theirs.
+    expect(isContentFreeMerge({ ...clean, fromTheirs: set() })).toBe(true);
+    // A resolution that edits a path neither side changed, or keeps ours where theirs changed.
+    expect(isContentFreeMerge({ ...clean, fromOurs: set("b", "c") })).toBe(false);
+    expect(isContentFreeMerge({ ...clean, fromTheirs: set("a", "b") })).toBe(false);
+    // Both sides changed a: an automatic merge's content cannot be told from an edit.
+    expect(isContentFreeMerge({ ...clean, theirs: set("a", "b") })).toBe(false);
+    // A list GitHub may have cut short.
+    expect(isContentFreeMerge({ ...clean, fromOurs: null })).toBe(false);
   });
 
   describe("branchState", () => {
@@ -217,6 +241,55 @@ describe("change pipeline", () => {
         tip,
         foreign: [`${tip} (no history in common with main)`],
       });
+    });
+
+    it("counts an Update branch merge only when its compares prove it content-free", async () => {
+      const [mine, merge] = ["a", "m"].map((c) => c.repeat(40));
+      const getRef = () => Promise.resolve({ data: { object: { sha: merge } } });
+      const commits = [
+        {
+          sha: mine,
+          author: { login: options.botLogin },
+          committer: { login: "web-flow" },
+          commit: { verification: { verified: true } },
+        },
+        {
+          sha: merge,
+          author: { login: "maintainer" },
+          committer: { login: "web-flow" },
+          commit: { verification: { verified: true } },
+          parents: [{ sha: mine }, { sha: "main" }],
+        },
+      ];
+      // What each compare changed; `main...merge` also lists the branch's commits.
+      const files = (resolution: string[]): Record<string, string[]> => ({
+        [`main...${mine}`]: ["package.json"],
+        [`${mine}...main`]: ["README.md"],
+        [`${mine}...${merge}`]: ["README.md"],
+        [`main...${merge}`]: resolution,
+      });
+      const compare =
+        (paths: Record<string, string[]>) =>
+        ({ basehead }: { basehead: string }) =>
+          Promise.resolve({
+            data: {
+              commits,
+              total_commits: 2,
+              files: (paths[basehead] ?? []).map((filename) => ({ filename })),
+            },
+          });
+      expect(
+        await branchState(github(getRef, compare(files(["package.json"]))), repo, options),
+      ).toEqual({ tip: merge, foreign: [] });
+      // The resolution also changed src/index.ts, which neither side did.
+      const none = () => Promise.resolve({ data: [] });
+      expect(
+        await branchState(
+          github(getRef, compare(files(["package.json", "src/index.ts"])), none),
+          repo,
+          options,
+        ),
+      ).toEqual({ tip: merge, foreign: [merge] });
     });
 
     describe("after a squash merge, branch kept", () => {

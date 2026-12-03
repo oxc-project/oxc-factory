@@ -242,39 +242,133 @@ export function isAppCommit(commit: ListedCommit, botLogin: string): boolean {
 }
 
 /**
- * Whether `commit` is a merge GitHub made of the default branch into the branch, as the "Update
- * branch" button does: committed and signed by GitHub, with every parent after the first on the
- * default branch (not among `listed`, the commits it does not hold). It brings in only commits
- * the default branch already has, so moving the branch to a commit built on that branch drops
- * nothing of anyone's.
+ * Whether `commit` may be a merge GitHub made of the default branch into the branch, as the
+ * "Update branch" button does: committed and signed by GitHub, with two parents, the second on
+ * the default branch (not among `listed`, the commits the branch holds that it does not). The
+ * conflict editor makes the same kind of commit, with whatever its resolution holds, so such a
+ * merge counts only once `contentFreeMerges` proves it brings nothing of its own.
  */
-function isBaseMerge(commit: ListedCommit, listed: ReadonlySet<string>): boolean {
+function isBaseMergeCandidate(commit: ListedCommit, listed: ReadonlySet<string>): boolean {
   const parents = commit.parents ?? [];
   return (
-    parents.length >= 2 &&
-    parents.slice(1).every((parent) => !listed.has(parent.sha)) &&
+    parents.length === 2 &&
+    !listed.has(parents[1]!.sha) &&
     commit.committer?.login === GITHUB_COMMITTER &&
     commit.commit.verification?.verified === true
   );
 }
 
+/** The merges among `listed` that `contentFreeMerges` must check: `[sha, ours, theirs]`. */
+export function baseMergeCandidates(listed: readonly ListedCommit[]): [string, string, string][] {
+  const shas = new Set(listed.map((commit) => commit.sha));
+  return listed
+    .filter((commit) => isBaseMergeCandidate(commit, shas))
+    .map((commit) => [commit.sha, commit.parents![0]!.sha, commit.parents![1]!.sha]);
+}
+
 /**
  * The commits on a branch that the App did not make (`isAppCommit`), given the commits it holds
  * that the default branch does not (`listed`, of `total`). A merge of the default branch into it
- * (`isBaseMerge`) does not count. Commits GitHub did not list count as foreign, so a branch too
- * long to read is never overwritten.
+ * does not count if it is in `contentFree` (from `contentFreeMerges`). Commits GitHub did not
+ * list count as foreign, so a branch too long to read is never overwritten.
  */
 export function foreignCommits(
   listed: readonly ListedCommit[],
   total: number,
   botLogin: string,
+  contentFree: ReadonlySet<string> = new Set(),
 ): string[] {
   const shas = new Set(listed.map((commit) => commit.sha));
   const foreign = listed
-    .filter((commit) => !isAppCommit(commit, botLogin) && !isBaseMerge(commit, shas))
+    .filter(
+      (commit) =>
+        !isAppCommit(commit, botLogin) &&
+        !(isBaseMergeCandidate(commit, shas) && contentFree.has(commit.sha)),
+    )
     .map((commit) => commit.sha);
   if (total > listed.length) foreign.push(`${total - listed.length} commits not listed`);
   return foreign;
+}
+
+/** The paths a compare changed (both names of a rename), or null if it may not list them all. */
+export type ChangedPaths = ReadonlySet<string> | null;
+
+/**
+ * Whether a merge holds only what its parents hold, from the paths each side changed since their
+ * merge base (`ours`, `theirs`) and the paths where the merge differs from each parent
+ * (`fromOurs`, `fromTheirs`). With no path changed on both sides, an automatic merge takes each
+ * path from the side that changed it; the merge matches that if it differs from ours only where
+ * theirs changed, and from theirs only where ours changed. A path both sides changed cannot be
+ * checked without merging its content, so it, or a list that may be incomplete, proves nothing.
+ */
+export function isContentFreeMerge(changed: {
+  ours: ChangedPaths;
+  theirs: ChangedPaths;
+  fromOurs: ChangedPaths;
+  fromTheirs: ChangedPaths;
+}): boolean {
+  const { ours, theirs, fromOurs, fromTheirs } = changed;
+  if (!ours || !theirs || !fromOurs || !fromTheirs) return false;
+  return (
+    [...ours].every((path) => !theirs.has(path)) &&
+    [...fromOurs].every((path) => theirs.has(path)) &&
+    [...fromTheirs].every((path) => ours.has(path))
+  );
+}
+
+/** GitHub lists at most this many files in a compare. */
+const COMPARE_FILE_LIMIT = 300;
+
+/** The paths `base...head` changed, or null if GitHub may not list them all or cannot compare. */
+async function changedPaths(
+  github: Octokit,
+  ref: RepoRef,
+  base: string,
+  head: string,
+): Promise<ChangedPaths> {
+  let files: readonly { filename: string; previous_filename?: string }[] | undefined;
+  try {
+    ({
+      data: { files },
+    } = await github.rest.repos.compareCommitsWithBasehead({
+      ...ref,
+      basehead: `${base}...${head}`,
+      per_page: 1,
+    }));
+  } catch (error) {
+    if (httpStatus(error) === 404) return null;
+    throw error;
+  }
+  if (!files || files.length >= COMPARE_FILE_LIMIT) return null;
+  return new Set(
+    files.flatMap((file) =>
+      file.previous_filename ? [file.filename, file.previous_filename] : [file.filename],
+    ),
+  );
+}
+
+/**
+ * The merges among `candidates` (from `baseMergeCandidates`) that `isContentFreeMerge` proves
+ * bring nothing but their parents' content: four compares each.
+ */
+export async function contentFreeMerges(
+  github: Octokit,
+  ref: RepoRef,
+  candidates: readonly [string, string, string][],
+): Promise<Set<string>> {
+  const proven = new Set<string>();
+  for (const [sha, ours, theirs] of candidates) {
+    const [oursChanged, theirsChanged, fromOurs, fromTheirs] = await Promise.all([
+      changedPaths(github, ref, theirs, ours),
+      changedPaths(github, ref, ours, theirs),
+      changedPaths(github, ref, ours, sha),
+      changedPaths(github, ref, theirs, sha),
+    ]);
+    if (isContentFreeMerge({ ours: oursChanged, theirs: theirsChanged, fromOurs, fromTheirs })) {
+      proven.add(sha);
+    }
+  }
+  return proven;
 }
 
 /** A branch as the factory found it before force-updating it. */
@@ -312,7 +406,8 @@ export async function branchState(
       basehead: `${options.base}...${tip}`,
       per_page: 100,
     });
-    foreign = foreignCommits(data.commits, data.total_commits, options.botLogin);
+    const contentFree = await contentFreeMerges(github, ref, baseMergeCandidates(data.commits));
+    foreign = foreignCommits(data.commits, data.total_commits, options.botLogin, contentFree);
   } catch (error) {
     // The branch exists, so a 404 means it shares no history with `base`: nothing on it is
     // known to be the App's.
