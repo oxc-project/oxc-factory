@@ -8,7 +8,7 @@
  */
 
 /** A zero-width space: it breaks GitHub's patterns without changing what readers see. */
-const ZWSP = "​";
+const ZWSP = "\u200b";
 
 /**
  * GitHub's closing keywords followed by an issue reference (`#12`, `GH-12`, `owner/repo#12`,
@@ -30,6 +30,7 @@ const CLOSING_KEYWORD =
  * surely renders it as code (see `codeRanges()`); otherwise the whole text is defused.
  */
 export function neutralize(text: string): string {
+  text = lineFeeds(text);
   let out = "";
   let from = 0;
   for (const [start, end] of codeRanges(text) ?? []) {
@@ -46,6 +47,14 @@ function neutralizeProse(text: string): string {
     .replaceAll(CLOSING_KEYWORD, (keyword) => `${keyword[0]}${ZWSP}${keyword.slice(1)}`);
 }
 
+/**
+ * `text` with every line ending as `\n`. GitHub also ends a line at a lone `\r`, which would
+ * otherwise hide a line break from the code detection here.
+ */
+function lineFeeds(text: string): string {
+  return text.replaceAll(/\r\n?/g, "\n");
+}
+
 function defuseComments(text: string): string {
   return text.replaceAll("<!--", `<${ZWSP}!--`);
 }
@@ -54,27 +63,37 @@ function defuseComments(text: string): string {
  * The code in `text`, as `[start, end)` ranges, or `null` when GitHub might render part of it as
  * prose. Taking prose for code would let a mention through, so this errs toward `null`:
  *
- * - a fenced code block counts only at the start of a line after the first, because the first
- *   line follows the factory's own text (`- **Blocking** path: `), where it starts no line;
+ * - a fenced code block counts only when it opens at column 0 of a line after the first. The
+ *   first line follows the factory's own text (`- **Blocking** path: `), where it starts no
+ *   line. An indented fence may sit in a list item that a later unindented line ends, along with
+ *   the fence, while a column-0 fence always ends any list or block quote. It closes at the
+ *   first line indented at most three spaces that is only a fence run at least as long;
  * - an inline code span must close on its own line and hold no `|`, which splits table cells;
  * - a backtick run that closes nothing, or follows a backslash, gives `null`. So does raw HTML
  *   (`<` before a letter, `/`, `!` or `?`), or a link destination, reference definition or
  *   autolink that could hold a backtick, since GitHub would pair the backtick runs differently.
+ *
+ * `text` must end its lines with `\n` only (see `lineFeeds()`).
  */
 function codeRanges(text: string): [number, number][] | null {
   const ranges: [number, number][] = [];
-  for (let start = 0; start < text.length;) {
+  const lines: [number, number][] = [];
+  for (let start = 0; ;) {
     const newline = text.indexOf("\n", start);
-    const lineEnd = newline === -1 ? text.length : newline;
-    const fence = start > 0 && /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(text.slice(start, lineEnd));
+    lines.push([start, newline === -1 ? text.length : newline]);
+    if (newline === -1) break;
+    start = newline + 1;
+  }
+  for (let n = 0; n < lines.length; n++) {
+    const [start, lineEnd] = lines[n];
+    const fence = n > 0 && /^(`{3,}(?=[^`]*$)|~{3,})/.exec(text.slice(start, lineEnd));
     if (fence) {
       const run = fence[1];
-      const close = new RegExp(`^ {0,3}${run[0]}{${run.length},}[ \\t]*$`, "gm");
-      close.lastIndex = lineEnd + 1;
-      const closed = lineEnd < text.length ? close.exec(text) : null;
-      const end = closed ? closed.index + closed[0].length : text.length;
-      ranges.push([start, end]);
-      start = end + 1;
+      const close = new RegExp(`^ {0,3}${run[0]}{${run.length},}[ \\t]*$`);
+      let m = n + 1;
+      while (m < lines.length && !close.test(text.slice(...lines[m]))) m++;
+      ranges.push([start, m < lines.length ? lines[m][1] : text.length]);
+      n = m;
       continue;
     }
     for (let i = start; i < lineEnd;) {
@@ -92,7 +111,6 @@ function codeRanges(text: string): [number, number][] | null {
       ranges.push([i, closed.index + ticks]);
       i = closed.index + ticks;
     }
-    start = lineEnd + 1;
   }
 
   const inProse = (index: number) => !ranges.some(([start, end]) => start <= index && index < end);
@@ -211,7 +229,8 @@ export function repoPath(path: string): string {
  * `<!--` is defused, as in `neutralize()`: mentions and issue references do nothing in code.
  */
 export function inlineCode(text: string): string {
-  const flat = defuseComments(text.replaceAll(/\r\n?|\n/g, " "));
+  // No code span is empty, so empty text gets a space, which a span of spaces keeps.
+  const flat = defuseComments(text.replaceAll(/\r\n?|\n/g, " ")) || " ";
   const ticks = "`".repeat(longestRun(flat) + 1);
   // GitHub strips one space from each end when both ends have one, and a backtick at an end
   // would join the fence, so pad with a space then.
