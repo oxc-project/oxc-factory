@@ -512,6 +512,19 @@ export abstract class SandboxAgent extends Think<Env> {
     this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
   }
 
+  /**
+   * Whether HEAD is commit `sha` or a descendant of it. A diff against `sha` (`changedFiles`)
+   * is the agent's change only then; from anywhere else it also reverts or re-adds commits.
+   */
+  async headDescendsFrom(sha: string): Promise<boolean> {
+    if (!FULL_SHA.test(sha)) throw new Error(`Invalid commit ${sha}`);
+    const result = await this.#exec(["git", "merge-base", "--is-ancestor", sha, "HEAD"]);
+    // 1: not an ancestor. Anything else is an error.
+    if (result.exitCode === 1) return false;
+    this.#assertOk("git merge-base", result);
+    return true;
+  }
+
   /** Forgets the model conversation, so a new run starts without an earlier run's turns. */
   async resetConversation(): Promise<void> {
     await this.clearMessages();
