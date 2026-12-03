@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { MAX_POLICY_BYTES, NO_POLICY, parsePolicy, touchesPattern } from "./policy.ts";
+import {
+  MAX_POLICY_BYTES,
+  NO_POLICY,
+  parsePolicy,
+  policyFromEntry,
+  touchesPattern,
+} from "./policy.ts";
 
 describe("parsePolicy", () => {
   it("fills in what the file leaves out", () => {
@@ -58,6 +64,26 @@ describe("parsePolicy", () => {
   });
 });
 
+describe("policyFromEntry", () => {
+  it("gives no policy only when nothing is there", () => {
+    expect(policyFromEntry({ kind: "missing" })).toBeNull();
+  });
+
+  it("parses a file", () => {
+    expect(policyFromEntry({ kind: "file", text: "{}" })).toEqual({ ok: true, policy: NO_POLICY });
+    expect(policyFromEntry({ kind: "file", text: "[" })).toMatchObject({ ok: false });
+  });
+
+  it("fails closed on anything but a file", () => {
+    for (const type of ["dir", "submodule", "symlink"]) {
+      expect(policyFromEntry({ kind: "other", type })).toEqual({
+        ok: false,
+        error: `a ${type}, not a file`,
+      });
+    }
+  });
+});
+
 describe("touchesPattern", () => {
   it("treats a literal pattern as a path prefix", () => {
     expect(touchesPattern("src/a.ts", "src/")).toBe(true);
@@ -85,9 +111,25 @@ describe("touchesPattern", () => {
     expect(touchesPattern("v12.json", "v?.json")).toBe(false);
     expect(touchesPattern("a+b.json", "a+b.json")).toBe(true);
     expect(touchesPattern("aab.json", "a+b.json")).toBe(false);
-    // Parents of the literal part only: `src` could replace a match, `lib` could not.
+    // Parents up to the first `**`: `src` could replace a match, `lib` could not.
     expect(touchesPattern("src", "src/**/fixtures/")).toBe(true);
     expect(touchesPattern("lib", "src/**/fixtures/")).toBe(false);
     expect(touchesPattern("package.json", "**/*.snap")).toBe(false);
+  });
+
+  it("matches a parent of any possible match before the first **", () => {
+    // A file written at `crates/oxc` replaces `crates/oxc/src/`, which `crates/*/src/` names.
+    expect(touchesPattern("crates/oxc", "crates/*/src/")).toBe(true);
+    expect(touchesPattern("crates", "crates/*/src/")).toBe(true);
+    expect(touchesPattern("Crates/OXC/", "crates/*/src/")).toBe(true);
+    expect(touchesPattern("crates/oxc", "crates/ox?/src/")).toBe(true);
+    expect(touchesPattern("crates/oxcx", "crates/ox?/src/")).toBe(false);
+    expect(touchesPattern("tasks/oxc", "crates/*/src/")).toBe(false);
+    expect(touchesPattern("crates/oxc/tests", "crates/*/src/")).toBe(false);
+    expect(touchesPattern("apps/web", "apps/*/src/**/fixtures/")).toBe(true);
+    expect(touchesPattern("apps/web/src", "apps/*/src/**/fixtures/")).toBe(true);
+    // Past a `**` every path could be a parent; deletions of the replaced files match instead.
+    expect(touchesPattern("apps/web/src/a.ts", "apps/*/src/**/fixtures/")).toBe(false);
+    expect(touchesPattern("apps/web/src/fixtures/a.ts", "apps/*/src/**/fixtures/")).toBe(true);
   });
 });

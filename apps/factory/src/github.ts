@@ -135,6 +135,38 @@ export function httpStatus(error: unknown): number | undefined {
   return (error as { status?: number }).status;
 }
 
+/**
+ * What the repository holds at `path` at commit `sha`: nothing, a file's text, or another kind of
+ * entry (`dir`, `submodule`, or a `symlink` the contents API does not resolve to a file).
+ */
+export type RepoEntry =
+  | { kind: "missing" }
+  | { kind: "file"; text: string }
+  | { kind: "other"; type: string };
+
+/** The entry at `path` at commit `sha`; see `RepoEntry`. */
+export async function entryAt(
+  github: Octokit,
+  ref: RepoRef,
+  path: string,
+  sha: string,
+): Promise<RepoEntry> {
+  try {
+    const { data } = await github.rest.repos.getContent({ ...ref, path, ref: sha });
+    if (Array.isArray(data)) return { kind: "other", type: "dir" };
+    if (data.type !== "file") return { kind: "other", type: data.type };
+    // Above 1 MB (a lockfile, say) the contents API leaves `content` empty; the blob has it.
+    if (data.encoding === "none") {
+      const { data: blob } = await github.rest.git.getBlob({ ...ref, file_sha: data.sha });
+      return { kind: "file", text: decodeBase64Utf8(blob.content) };
+    }
+    return { kind: "file", text: decodeBase64Utf8(data.content) };
+  } catch (error) {
+    if (httpStatus(error) === 404) return { kind: "missing" };
+    throw error;
+  }
+}
+
 /** A file's text at commit `sha`, or null if there is no such file there. */
 export async function fileAt(
   github: Octokit,
@@ -142,19 +174,8 @@ export async function fileAt(
   path: string,
   sha: string,
 ): Promise<string | null> {
-  try {
-    const { data } = await github.rest.repos.getContent({ ...ref, path, ref: sha });
-    if (Array.isArray(data) || data.type !== "file") return null;
-    // Above 1 MB (a lockfile, say) the contents API leaves `content` empty; the blob has it.
-    if (data.encoding === "none") {
-      const { data: blob } = await github.rest.git.getBlob({ ...ref, file_sha: data.sha });
-      return decodeBase64Utf8(blob.content);
-    }
-    return decodeBase64Utf8(data.content);
-  } catch (error) {
-    if (httpStatus(error) === 404) return null;
-    throw error;
-  }
+  const entry = await entryAt(github, ref, path, sha);
+  return entry.kind === "file" ? entry.text : null;
 }
 
 /** Whether `login` may push to `ref`: write, maintain or admin. */

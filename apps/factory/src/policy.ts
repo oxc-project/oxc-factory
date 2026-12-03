@@ -5,6 +5,7 @@
  * add to that floor, never remove from it.
  */
 import { z } from "zod";
+import type { RepoEntry } from "./github.ts";
 
 /** Where a repository declares its policy, read from the default branch only. */
 export const POLICY_PATH = ".agents/policy.json";
@@ -109,6 +110,23 @@ export function parsePolicy(text: string): ParsedPolicy {
   return { ok: true, policy: parsed.data };
 }
 
+/**
+ * The policy that the entry at `POLICY_PATH` gives: null when there is none, so the floor alone
+ * applies. Anything there but a file (a directory, a submodule, a symbolic link GitHub does not
+ * resolve to a file) is invalid, never "no policy", so a mistake cannot drop what the repository
+ * asked for.
+ */
+export function policyFromEntry(entry: RepoEntry): ParsedPolicy | null {
+  switch (entry.kind) {
+    case "missing":
+      return null;
+    case "file":
+      return parsePolicy(entry.text);
+    case "other":
+      return { ok: false, error: `a ${entry.type}, not a file` };
+  }
+}
+
 function segmentRegex(glob: string): RegExp {
   const source = glob
     .split("")
@@ -135,8 +153,12 @@ function matchesWhole(path: readonly string[], glob: readonly string[]): boolean
  * segment and a `**` segment matches any number of segments. Both are case-insensitive.
  *
  * It does when `path` matches the pattern, is inside a directory that matches it, or is a parent
- * directory of the pattern's leading literal segments (or those segments themselves): a file or symbolic link written at `apps`
- * replaces everything below it, `apps/factory/src/` included.
+ * directory of a possible match: a file or symbolic link written at `apps` replaces everything
+ * below it, `apps/factory/src/` included, and one at `crates/oxc` replaces `crates/oxc/src/`, a
+ * match when the pattern's second segment is `*`. Parents are matched segment by segment, wildcards included, up to the pattern's
+ * first `**`. Past a `**` any path could be a parent of a match, so counting those would bar
+ * every path the `**` can reach; there the changed-file list covers it instead, since replacing a
+ * tracked directory also deletes the files in it, and those deletions match.
  */
 export function touchesPattern(path: string, pattern: string): boolean {
   const parts = normalizePath(path).replace(/\/+$/, "").split("/");
@@ -144,7 +166,10 @@ export function touchesPattern(path: string, pattern: string): boolean {
   for (let length = 1; length <= parts.length; length++) {
     if (matchesWhole(parts.slice(0, length), glob)) return true;
   }
-  const wildcard = glob.findIndex((part) => /[*?]/.test(part));
-  const literal = wildcard === -1 ? glob : glob.slice(0, wildcard);
-  return parts.length <= literal.length && parts.every((part, index) => part === literal[index]);
+  const globstar = glob.indexOf("**");
+  const fixed = globstar === -1 ? glob : glob.slice(0, globstar);
+  return (
+    parts.length <= fixed.length &&
+    parts.every((part, index) => segmentRegex(fixed[index]!).test(part))
+  );
 }

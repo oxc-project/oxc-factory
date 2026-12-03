@@ -24,7 +24,7 @@ import {
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
 import { inlineCode } from "../markdown.ts";
-import type { RepoPolicy } from "../policy.ts";
+import { POLICY_PATH, type RepoPolicy } from "../policy.ts";
 import { isSensitivePath, triageForbidden } from "../protected.ts";
 import type { Trigger as ReviewTrigger } from "../review/webhook.ts";
 import {
@@ -33,7 +33,7 @@ import {
   PREPARE_STEP,
   prepareSandbox,
   readChanges,
-  readPolicy,
+  readPolicyFile,
 } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import type { IssueContext } from "./context.ts";
@@ -333,11 +333,20 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<FixOutcome> {
-    // From GitHub at the cloned commit, before the agent writes the fix; see readPolicy().
-    const policy = await step.do("read-policy", GITHUB_RETRY, async () => {
+    // From GitHub at the cloned commit, before the agent writes the fix; see readPolicyFile().
+    const read = await step.do("read-policy", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      return readPolicy(github, this.#repo, headSha, runId);
+      return readPolicyFile(github, this.#repo, headSha, runId);
     });
+    // An invalid policy stops the fix, never the run: the investigation is still posted. The
+    // error itself stays in the `policy-invalid` log, since it can quote the file.
+    if (!read.ok) {
+      return {
+        status: "not-attempted",
+        reason: `the repository's ${inlineCode(POLICY_PATH)} at ${headSha.slice(0, 7)} is invalid, so the factory cannot tell which paths a fix may change; fix it on the default branch`,
+      };
+    }
+    const policy = read.policy;
 
     // Investigation leaves scratch files behind, and may have checked out another commit (a
     // bisect); the fix starts from the cloned commit, as its prompt says.
