@@ -68,11 +68,17 @@ export type FixReport = z.infer<typeof fixSchema>;
 
 /** What happened to the fix, as the comment reports it. */
 export type FixOutcome =
-  | { status: "not-attempted"; reason: string }
+  /** `policyInvalid`: the repository's policy file is invalid, so the factory tried no fix. */
+  | { status: "not-attempted"; reason: string; policyInvalid?: true }
   | { status: "not-fixed"; reason: string }
   | { status: "discarded"; reason: string }
   | { status: "human-pr"; url: string }
   | { status: "pr-opened"; number: number; url: string };
+
+/** Whether `fix` was not attempted because the repository's policy file is invalid. */
+export function isPolicyInvalid(fix: FixOutcome): boolean {
+  return fix.status === "not-attempted" && fix.policyInvalid === true;
+}
 
 /** Who decides a feature request, as the comment reports it. */
 export type OwnerOutcome =

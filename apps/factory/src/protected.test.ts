@@ -9,6 +9,7 @@ import {
   isSensitivePath,
   isTriageForbiddenPath,
   triageForbidden,
+  type PathChange,
 } from "./protected.ts";
 
 /** This repository's own policy, as `.agents/policy.json` declares it. */
@@ -18,8 +19,16 @@ function ownPolicy(): RepoPolicy {
   return parsed.policy;
 }
 
+/** A bar on changed paths, applied to a regular file at `path`, or with `link` a symbolic link. */
+function byPath(
+  forbidden: (change: PathChange) => boolean,
+  link = false,
+): (path: string) => boolean {
+  return (path) => forbidden({ path, link });
+}
+
 /** bump-deps' bar on this repository, which the tests below pin to the old hard-coded one. */
-const isBumpDepsForbiddenPath = bumpDepsForbidden(ownPolicy());
+const isBumpDepsForbiddenPath = byPath(bumpDepsForbidden(ownPolicy()));
 
 describe("protected paths", () => {
   it("forbids CI, skills and Git hooks in triage fixes", () => {
@@ -205,17 +214,18 @@ const CORPUS = [
 
 describe("repository policy", () => {
   it("keeps this repository's protection exactly what it was before the policy file", () => {
-    for (const path of CORPUS) {
-      expect([path, isBumpDepsForbiddenPath(path)]).toEqual([path, legacyBumpDepsForbidden(path)]);
-    }
-    const triage = triageForbidden(ownPolicy());
-    for (const path of CORPUS) {
-      expect([path, triage(path)]).toEqual([path, isTriageForbiddenPath(path)]);
+    for (const link of [false, true]) {
+      const bump = byPath(bumpDepsForbidden(ownPolicy()), link);
+      const triage = byPath(triageForbidden(ownPolicy()), link);
+      for (const path of CORPUS) {
+        expect([path, link, bump(path)]).toEqual([path, link, legacyBumpDepsForbidden(path)]);
+        expect([path, link, triage(path)]).toEqual([path, link, isTriageForbiddenPath(path)]);
+      }
     }
   });
 
   it("holds every other repository to the floor only", () => {
-    const floor = bumpDepsForbidden(NO_POLICY);
+    const floor = byPath(bumpDepsForbidden(NO_POLICY));
     expect(floor(".agents/skills/bump-deps/SKILL.md")).toBe(true);
     expect(floor(".vite-hooks/pre-commit")).toBe(true);
     expect(floor(".npmrc")).toBe(true);
@@ -227,8 +237,8 @@ describe("repository policy", () => {
     expect(floor("vite.config.ts")).toBe(false);
     expect(floor("packages/x/src/a.test.ts")).toBe(false);
     expect(floor("crates/oxc/src/lib.rs")).toBe(false);
-    expect(triageForbidden(NO_POLICY)(".agents/policy.json")).toBe(true);
-    expect(triageForbidden(NO_POLICY)("apps/factory/src/x.ts")).toBe(false);
+    expect(byPath(triageForbidden(NO_POLICY))(".agents/policy.json")).toBe(true);
+    expect(byPath(triageForbidden(NO_POLICY))("apps/factory/src/x.ts")).toBe(false);
   });
 
   it("adds a repository's paths to the floor, never removes any", () => {
@@ -237,8 +247,8 @@ describe("repository policy", () => {
       triage_forbidden: ["deploy/", ".github/workflows/release.yml"],
       tests_and_build_configs_run_at_deploy: false,
     };
-    const bump = bumpDepsForbidden(policy);
-    const triage = triageForbidden(policy);
+    const bump = byPath(bumpDepsForbidden(policy));
+    const triage = byPath(triageForbidden(policy));
     expect(bump("crates/oxc/src/lib.rs")).toBe(true);
     expect(bump("crates/oxc/Cargo.toml")).toBe(false);
     // bump-deps is barred from what a triage fix may not change, too.
@@ -249,5 +259,16 @@ describe("repository policy", () => {
     expect(triage("deploy/run.sh")).toBe(true);
     expect(triage("crates/oxc/src/lib.rs")).toBe(false);
     expect(triage(".github/workflows/ci.yml")).toBe(true);
+  });
+
+  it("bars root files from a wildcard pattern only when they are symbolic links", () => {
+    const policy: RepoPolicy = { ...NO_POLICY, triage_forbidden: ["*/src/", "*/tests/**"] };
+    for (const path of ["package.json", "pnpm-lock.yaml", "README.md"]) {
+      expect([path, byPath(bumpDepsForbidden(policy))(path)]).toEqual([path, false]);
+      expect([path, byPath(triageForbidden(policy))(path)]).toEqual([path, false]);
+      expect([path, byPath(bumpDepsForbidden(policy), true)(path)]).toEqual([path, true]);
+      expect([path, byPath(triageForbidden(policy), true)(path)]).toEqual([path, true]);
+    }
+    expect(byPath(bumpDepsForbidden(policy))("web/src/index.ts")).toBe(true);
   });
 });

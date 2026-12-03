@@ -69,42 +69,56 @@ const SENSITIVE_FILE = /(?:^|\/)(?:package\.json|pnpm-[^/]*|\.pnpmfile\.[cm]?js|
 
 /** Whether `path` is under a protected prefix. Case-insensitive, to be safe. */
 export function isProtectedPath(path: string): boolean {
-  return PROTECTED_PATH_PREFIXES.some((prefix) => touchesPattern(path, prefix));
+  return PROTECTED_PATH_PREFIXES.some((prefix) => touchesPattern(path, prefix, true));
 }
 
 /** Whether a triage fix may not change `path`, on any repository: the floor. */
 export function isTriageForbiddenPath(path: string): boolean {
-  return TRIAGE_FORBIDDEN_PREFIXES.some((prefix) => touchesPattern(path, prefix));
+  return TRIAGE_FORBIDDEN_PREFIXES.some((prefix) => touchesPattern(path, prefix, true));
 }
 
 /**
- * Whether a triage fix may not change a path, on the repository with `policy`: the floor
+ * Whether a change with these Git modes (old and new, or the one `FileChange` keeps) writes or
+ * removes a symbolic link, which matters to the policy's globs (`touchesPattern`).
+ */
+export function isLinkChange(...modes: (string | null)[]): boolean {
+  return modes.includes("120000");
+}
+
+/** A changed path, and whether the change writes or removes a symbolic link (`isLinkChange`). */
+export interface PathChange {
+  path: string;
+  link: boolean;
+}
+
+/**
+ * Whether a triage fix may not make `change`, on the repository with `policy`: the floor
  * (`isTriageForbiddenPath`) and the policy's `triage_forbidden`. Case-insensitive, to be safe.
  */
-export function triageForbidden(policy: RepoPolicy): (path: string) => boolean {
-  return (path) =>
+export function triageForbidden(policy: RepoPolicy): (change: PathChange) => boolean {
+  return ({ path, link }) =>
     isTriageForbiddenPath(path) ||
-    policy.triage_forbidden.some((pattern) => touchesPattern(path, pattern));
+    policy.triage_forbidden.some((pattern) => touchesPattern(path, pattern, link));
 }
 
 /**
- * Whether bump-deps may not change a path, on the repository with `policy`:
+ * Whether bump-deps may not make `change`, on the repository with `policy`:
  * - the floor: `BUMP_DEPS_FORBIDDEN_PREFIXES` and the package manager files in `PACKAGE_SOURCE`;
  * - the policy's `bump_deps_forbidden` and `triage_forbidden`;
  * - with `tests_and_build_configs_run_at_deploy`, every build config (`BUILD_CONFIG`) and test
  *   file (`TEST_FILE`).
  * Case-insensitive, to be safe.
  */
-export function bumpDepsForbidden(policy: RepoPolicy): (path: string) => boolean {
-  return (path) => {
+export function bumpDepsForbidden(policy: RepoPolicy): (change: PathChange) => boolean {
+  return ({ path, link }) => {
     const normalized = normalizePath(path);
     return (
-      BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => touchesPattern(normalized, prefix)) ||
+      BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => touchesPattern(normalized, prefix, true)) ||
       PACKAGE_SOURCE.test(normalized) ||
       (policy.tests_and_build_configs_run_at_deploy &&
         (BUILD_CONFIG.test(normalized) || TEST_FILE.test(normalized))) ||
       [...policy.bump_deps_forbidden, ...policy.triage_forbidden].some((pattern) =>
-        touchesPattern(normalized, pattern),
+        touchesPattern(normalized, pattern, link),
       )
     );
   };

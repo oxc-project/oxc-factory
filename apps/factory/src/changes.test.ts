@@ -83,6 +83,12 @@ describe("change pipeline", () => {
     expect(policyViolations(files.slice(0, 3), bumpDepsForbidden(NO_POLICY))).toEqual([]);
   });
 
+  it("checks a policy glob's parents only for symbolic links", () => {
+    // `link` is a symbolic link, which could stand in for a directory holding `link/src/`.
+    const policy = { ...NO_POLICY, bump_deps_forbidden: ["*/src/"] };
+    expect(policyViolations(files.slice(0, 3), bumpDepsForbidden(policy))).toEqual(["link"]);
+  });
+
   it("describes changes for the log", () => {
     expect(describeChanges(files)).toEqual([
       "package.json",

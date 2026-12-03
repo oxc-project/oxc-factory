@@ -25,7 +25,7 @@ import {
 import { describeError, log } from "../log.ts";
 import { inlineCode } from "../markdown.ts";
 import { POLICY_PATH, type RepoPolicy } from "../policy.ts";
-import { isSensitivePath, triageForbidden } from "../protected.ts";
+import { isLinkChange, isSensitivePath, triageForbidden, type PathChange } from "../protected.ts";
 import type { Trigger as ReviewTrigger } from "../review/webhook.ts";
 import {
   CLEANUP_STEP,
@@ -49,6 +49,7 @@ import {
   commentMarker,
   fixSchema,
   investigationSchema,
+  isPolicyInvalid,
   noFixReason,
   prTitle,
   renderComment,
@@ -69,6 +70,8 @@ export type TriageResult =
       kind: Investigation["kind"];
       reproduction: Investigation["reproduction"]["status"];
       fix: FixOutcome["status"];
+      /** Whether the fix was not attempted because the repository's policy file is invalid. */
+      policyInvalid: boolean;
       pr: string | null;
       /** Who the run assigned the issue to, for a feature request. */
       owners: string[];
@@ -95,11 +98,11 @@ const MAX_OWNER_CHECKS = 10;
  * of the prompt and the skill.
  */
 function forbiddenChange(
-  paths: readonly string[],
+  changes: readonly PathChange[],
   policy: RepoPolicy,
   runId: string,
 ): FixOutcome | null {
-  const forbidden = paths.filter(triageForbidden(policy));
+  const forbidden = changes.filter(triageForbidden(policy)).map((change) => change.path);
   if (forbidden.length === 0) return null;
   log("protected-change-rejected", { runId, paths: forbidden }, "error");
   return {
@@ -258,7 +261,12 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         });
       }
       log("labels", { runId, state: STATE_LABELS[state].name, added });
-      log("run-end", { runId, status: state, fix: fix.status });
+      log("run-end", {
+        runId,
+        status: state,
+        fix: fix.status,
+        policyInvalid: isPolicyInvalid(fix),
+      });
     });
 
     return {
@@ -267,6 +275,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       kind: investigation.kind,
       reproduction: investigation.reproduction.status,
       fix: fix.status,
+      policyInvalid: isPolicyInvalid(fix),
       pr: fix.status === "pr-opened" ? fix.url : null,
       owners: owners?.status === "assigned" ? owners.owners : [],
       comment,
@@ -343,6 +352,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     if (!read.ok) {
       return {
         status: "not-attempted",
+        policyInvalid: true,
         reason: `the repository's ${inlineCode(POLICY_PATH)} at ${headSha.slice(0, 7)} is invalid, so the factory cannot tell which paths a fix may change; fix it on the default branch`,
       };
     }
@@ -395,7 +405,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const paths = files.map((file) => file.path);
       log("changed-files", { runId, files: describeChanges(files) });
       // Checked again here because verification itself can change files.
-      const forbidden = forbiddenChange(paths, policy, runId);
+      const changes = files.map((file) => ({ path: file.path, link: isLinkChange(file.mode) }));
+      const forbidden = forbiddenChange(changes, policy, runId);
       if (forbidden) return forbidden;
       // Nothing to commit is the agent failing to fix a bug it just reproduced, not the default
       // branch having the fix: only `alreadyOnBranch` below says that.
@@ -592,11 +603,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // First, so a diff from another commit is reported as that, not as what it touches.
     const moved = await this.#movedHead(headSha, runId);
     if (moved) return { ok: false, outcome: moved };
-    const paths = (await this.agent.changedPaths(headSha)).map((entry) => entry.path);
-    if (paths.length === 0) {
+    const changes = (await this.agent.changedPaths(headSha)).map((entry) => ({
+      path: entry.path,
+      link: isLinkChange(entry.oldMode, entry.newMode),
+    }));
+    if (changes.length === 0) {
       return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
     }
-    const forbidden = forbiddenChange(paths, policy, runId);
+    const forbidden = forbiddenChange(changes, policy, runId);
     if (forbidden) return { ok: false, outcome: forbidden };
     const result = await this.agent.verify();
     log(

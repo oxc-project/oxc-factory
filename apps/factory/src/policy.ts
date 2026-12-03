@@ -10,6 +10,9 @@ import type { RepoEntry } from "./github.ts";
 /** Where a repository declares its policy, read from the default branch only. */
 export const POLICY_PATH = ".agents/policy.json";
 
+/** The directory `POLICY_PATH` is in, next to the skills. */
+export const POLICY_DIR = ".agents";
+
 /** The file's size cap, in UTF-8 bytes. */
 export const MAX_POLICY_BYTES = 16 * 1024;
 
@@ -127,6 +130,25 @@ export function policyFromEntry(entry: RepoEntry): ParsedPolicy | null {
   }
 }
 
+/**
+ * The policy when `POLICY_PATH` is missing, from the entry at `POLICY_DIR`: null (no policy) when
+ * that is a directory or missing. Anything else is invalid: GitHub's contents API does not follow
+ * a symbolic link or a submodule there, so `POLICY_PATH` reads as missing while the sandbox's
+ * checkout follows the link to the skills, and a policy, the agents use.
+ */
+export function policyFromDirectory(entry: RepoEntry): ParsedPolicy | null {
+  switch (entry.kind) {
+    case "missing":
+      return null;
+    case "file":
+      return { ok: false, error: `${POLICY_DIR} is a file, not a directory` };
+    case "other":
+      return entry.type === "dir"
+        ? null
+        : { ok: false, error: `${POLICY_DIR} is a ${entry.type}, not a directory` };
+  }
+}
+
 function segmentRegex(glob: string): RegExp {
   const source = glob
     .split("")
@@ -150,22 +172,34 @@ function matchesWhole(path: readonly string[], glob: readonly string[]): boolean
 /**
  * Whether a change at `path` can change what `pattern` names. `pattern` is a path prefix (a file
  * or a directory, with or without a trailing `/`) or a glob, where `*` and `?` match within one
- * segment and a `**` segment matches any number of segments. Both are case-insensitive.
+ * segment and a `**` segment matches any number of segments. Both are case-insensitive. `link`
+ * says whether the change writes or removes a symbolic link.
  *
  * It does when `path` matches the pattern, is inside a directory that matches it, or is a parent
- * directory of a possible match: a file or symbolic link written at `apps` replaces everything
- * below it, `apps/factory/src/` included, and one at `crates/oxc` replaces `crates/oxc/src/`, a
- * match when the pattern's second segment is `*`. Parents are matched segment by segment, wildcards included, up to the pattern's
- * first `**`. Past a `**` any path could be a parent of a match, so counting those would bar
- * every path the `**` can reach; there the changed-file list covers it instead, since replacing a
- * tracked directory also deletes the files in it, and those deletions match.
+ * directory of a possible match:
+ * - of the pattern's literal part, for any change: a file or symbolic link written at `apps`
+ *   replaces everything below it, `apps/factory/src/` included;
+ * - matched segment by segment, wildcards included, up to the pattern's first `**`, for a
+ *   symbolic link only: one at `crates/oxc` makes `crates/oxc/src/` a match where none was,
+ *   when the pattern's second segment is `*`. A regular file cannot be a parent of anything, and
+ *   one that replaces a tracked directory also deletes the files in it, which match themselves.
+ *   So a root `package.json` touches no pattern that starts with a `*` segment and goes deeper.
+ *
+ * Past a `**` any path could be a parent of a match, so counting those would bar every path the
+ * `**` can reach; there, too, the deletions of a replaced directory's files cover it.
  */
-export function touchesPattern(path: string, pattern: string): boolean {
+export function touchesPattern(path: string, pattern: string, link: boolean): boolean {
   const parts = normalizePath(path).replace(/\/+$/, "").split("/");
   const glob = normalizePath(pattern).replace(/\/+$/, "").split("/");
   for (let length = 1; length <= parts.length; length++) {
     if (matchesWhole(parts.slice(0, length), glob)) return true;
   }
+  const wildcard = glob.findIndex((segment) => /[*?]/.test(segment));
+  const literal = wildcard === -1 ? glob : glob.slice(0, wildcard);
+  if (parts.length <= literal.length && parts.every((part, index) => part === literal[index])) {
+    return true;
+  }
+  if (!link) return false;
   const globstar = glob.indexOf("**");
   const fixed = globstar === -1 ? glob : glob.slice(0, globstar);
   return (

@@ -25,7 +25,9 @@ import {
 import { describeError, log } from "./log.ts";
 import {
   NO_POLICY,
+  POLICY_DIR,
   POLICY_PATH,
+  policyFromDirectory,
   policyFromEntry,
   type ParsedPolicy,
   type RepoPolicy,
@@ -115,8 +117,9 @@ export async function readChanges(
  * The repository's policy (`src/policy.ts`), from `POLICY_PATH` at `commit`, the default branch's
  * commit the run is built on, through the GitHub API: never from the sandbox, which the agent and
  * the repository's install scripts control. With no file, the floor alone applies (`NO_POLICY`).
- * Anything else at the path that is not a valid policy file (a directory or submodule included)
- * comes back as `ok: false` and is logged as `policy-invalid`; the caller must not go on with less
+ * Anything else at the path that is not a valid policy file (a directory or submodule included),
+ * or a `POLICY_DIR` that is not a directory, comes back as `ok: false` and is logged as
+ * `policy-invalid`; the caller must not go on with less
  * protection than the repository asked for. A failure to read it throws, is retried like any other
  * GitHub call, and never falls back to the floor.
  */
@@ -126,7 +129,9 @@ export async function readPolicyFile(
   commit: string,
   runId: string,
 ): Promise<ParsedPolicy> {
-  const parsed = policyFromEntry(await entryAt(github, ref, POLICY_PATH, commit));
+  const parsed =
+    policyFromEntry(await entryAt(github, ref, POLICY_PATH, commit)) ??
+    policyFromDirectory(await entryAt(github, ref, POLICY_DIR, commit));
   if (parsed === null) {
     log("policy-read", { runId, path: POLICY_PATH, commit, found: false, policy: NO_POLICY });
     return { ok: true, policy: NO_POLICY };
