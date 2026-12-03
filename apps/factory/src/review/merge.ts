@@ -106,7 +106,7 @@ export type Readiness =
   | { state: "ready" }
   /**
    * `check` is the check the merge waits for, on a base branch that requires none. `noChecks`
-   * marks a wait for a first check, which counts toward `NO_CHECKS_GRACE_MINUTES`.
+   * marks a wait for a first check, which counts toward `NO_CHECKS_GRACE_CHECKS`.
    */
   | { state: "wait"; check?: WaitedCheck; noChecks?: true }
   | { state: "refused"; reason: string };
@@ -119,10 +119,11 @@ export interface WaitedCheck {
 
 /**
  * How many merge checks must see no check on the commit before a base branch that requires
- * none takes that as all passed, so CI that registers its first check late is still waited for. Only merge checks
- * that read the checks count; minutes spent `blocked` or `unknown` do not.
+ * none takes that as all passed, so CI that registers its first check late is still waited
+ * for. Only merge checks that read the checks count; those that see `blocked` or `unknown`,
+ * or are rate-limited, do not.
  */
-export const NO_CHECKS_GRACE_MINUTES = 3;
+export const NO_CHECKS_GRACE_CHECKS = 3;
 
 /** One check run or commit status on the reviewed commit. */
 export interface CheckResult {
@@ -281,14 +282,15 @@ function checksReadiness(
   // Something has not passed that the checks do not list yet.
   if (mergeableState === "unstable") return { state: "wait" };
   // No check seen: CI may not have registered one yet.
-  return noChecksBefore >= NO_CHECKS_GRACE_MINUTES
+  return noChecksBefore >= NO_CHECKS_GRACE_CHECKS
     ? { state: "ready" }
     : { state: "wait", noChecks: true };
 }
 
 /**
- * Why the run gave up after waiting `minutes`, from the last `mergeable_state` it read, or the
- * check it last waited for on a base branch that requires none.
+ * Why the run gave up after waiting `minutes`, from the last `mergeable_state` it read (null
+ * when every read was rate-limited), or the check it last waited for on a base branch that
+ * requires none.
  */
 export function waitedReason(
   mergeableState: string | null,
@@ -305,8 +307,9 @@ export function waitedReason(
     case "blocked":
       return `GitHub still blocked the merge after ${minutes} minutes: a required check had not passed, or another branch rule was not met`;
     case "unknown":
-    case null:
       return `GitHub had not worked out whether it can be merged after ${minutes} minutes`;
+    case null:
+      return `GitHub's rate limit kept the factory from reading the pull request and its checks for ${minutes} minutes`;
     default:
       return `GitHub still reported it as \`${mergeableState}\` after ${minutes} minutes`;
   }

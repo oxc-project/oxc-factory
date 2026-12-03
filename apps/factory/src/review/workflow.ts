@@ -389,10 +389,12 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     for (let minute = 1; minute <= MERGE_WAIT_MINUTES && !outcome; minute++) {
       const check = await step.do(`merge-check-${minute}`, GITHUB_RETRY, async () => {
         const { github } = await connectApp(this.#creds, ref);
-        // A rate limit that outlasts the step's retries is waited out like any other wait.
+        // A rate-limited read is not retried: this merge check waits, and the next one reads
+        // again.
         const rateLimited = (error: unknown) => {
-          if (isRateLimited(error)) return undefined;
-          throw error;
+          if (!isRateLimited(error)) throw error;
+          log("merge-rate-limited", { runId, minute, ...describeError(error) }, "warn");
+          return undefined;
         };
         const current = await github.rest.pulls
           .get({ ...ref, pull_number: pr.number })
@@ -412,6 +414,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         const gate = needsCheckGate(current.mergeable_state)
           ? await loadCheckGate(github, ref, current.base.ref, pr.headSha).catch(rateLimited)
           : undefined;
+        if (needsCheckGate(current.mergeable_state) && !gate) {
+          return { state: "wait" as const, mergeableState: null };
+        }
         const readiness = mergeReadiness(current.mergeable_state, gate, noChecks);
         if (readiness.state === "refused") return end("not-merged", readiness.reason);
         if (readiness.state === "ready") return { state: "ready" as const };
