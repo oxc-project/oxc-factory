@@ -7,7 +7,7 @@
   ],
   "brief": "User-approved round (decisions.md: \"both recommended\"; the cap does not apply). Read decisions.md and results/rf12c-a1.json. On factory-foundation/t12-closing-keywords (now 25bb2fa): in the title helper, apply the conventional-fix exemption only when the whole first word after `type(scope): ` matches /^[A-Za-z0-9-]+$/ (followed by whitespace or the end). Anything else, including &, <, #, /, entities and URLs in any case, is defused. Add tests for rf12c's cases (`fix: o/r&#x23;7 crash`, `fix: GH&#x2D;7`, `fix: github.com/o/r/Issues/7`) and keep the real-title cases passing.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydaXcfgn1YZnSJ8ys7K",
   "attempts": 1,
   "wip_branch": null,
