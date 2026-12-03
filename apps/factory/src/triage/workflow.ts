@@ -72,7 +72,7 @@ export type TriageResult =
  */
 type UpToDate = { status: "up-to-date"; reason: string };
 
-type VerifyResult = { ok: true } | { ok: false; outcome: FixOutcome | UpToDate };
+type VerifyResult = { ok: true } | { ok: false; outcome: FixOutcome };
 
 /** Most code owners a feature request is assigned to. */
 const MAX_ASSIGNEES = 3;
@@ -334,7 +334,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       ? await this.#pullRequest(issue, investigation, report, headSha, runId, step)
       : verified.outcome;
     if (result.status === "up-to-date") {
-      await this.#closeStalePullRequest(issue.number, result.reason, runId, step);
+      await this.#closeStalePullRequest(issue.number, runId, step);
       return { status: "discarded", reason: result.reason };
     }
     if (result.status === "pr-opened") await this.#requestReview(result.number, runId, step);
@@ -361,25 +361,35 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       // Checked again here because verification itself can change files.
       const forbidden = forbiddenChange(paths, runId);
       if (forbidden) return forbidden;
-      if (files.length === 0) return { status: "up-to-date", reason: "it changed no files." };
+      // Nothing to commit is the agent failing to fix a bug it just reproduced, not the default
+      // branch having the fix: only `alreadyOnBranch` below says that.
+      if (files.length === 0) return { status: "discarded", reason: "it changed no files." };
 
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const repo = this.#repo;
       const branch = triageFixBranch(issue.number);
       const { data: repository } = await github.rest.repos.get(repo);
       const base = repository.default_branch;
+      // A person's open pull request from the branch is theirs, whatever commits it holds:
+      // taking it over would retitle it and merge the App's fix under their authorship.
+      const { data: open } = await github.rest.pulls.list({
+        ...repo,
+        state: "open",
+        head: `${repo.owner}:${branch}`,
+      });
+      const theirs = open.find((pull) => pull.user?.login !== botLogin);
+      if (theirs) {
+        log("fix-branch-has-other-pr", { runId, branch, url: theirs.html_url });
+        return { status: "human-pr", url: theirs.html_url };
+      }
       // The branch is force-updated below; never drop someone's commits on it, whether or not
       // a pull request is open for it.
       const { tip, foreign: others } = await branchState(github, repo, { branch, base, botLogin });
       if (others.length > 0) {
-        // The open pull request, else the latest closed one, else the branch itself.
-        const { data: pulls } = await github.rest.pulls.list({
-          ...repo,
-          state: "all",
-          head: `${repo.owner}:${branch}`,
-        });
-        const pr = pulls.find((pull) => pull.state === "open") ?? pulls[0];
-        const url = pr?.html_url ?? `https://github.com/${repo.owner}/${repo.repo}/tree/${branch}`;
+        // The App's open pull request, else the branch itself: a closed or merged one never
+        // holds the commits that block it.
+        const url =
+          open[0]?.html_url ?? `https://github.com/${repo.owner}/${repo.repo}/tree/${branch}`;
         log("fix-branch-has-other-commits", { runId, branch, url, commits: others });
         return { status: "human-pr", url };
       }
@@ -391,7 +401,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         files,
         message: `${title}\n\nAutomated by the oxc-factory triage agent (${runId}) for #${issue.number}.`,
       });
-      if (!commit) return { status: "up-to-date", reason: "GitHub saw no changes in it." };
+      if (!commit) return { status: "discarded", reason: "GitHub saw no changes in it." };
       if (await alreadyOnBranch(github, repo, base, commit.entries)) {
         log("already-on-default-branch", { runId, branch: base });
         return { status: "up-to-date", reason: `${inlineCode(base)} already has the same change.` };
@@ -425,13 +435,13 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   }
 
   /**
-   * Closes the issue's open fix pull request when a new run finds nothing left to fix
-   * (`reason`), unless its branch holds someone else's commits. A failure here leaves the pull
-   * request open and does not fail the triage.
+   * Closes the issue's open fix pull request when a new run finds the default branch already
+   * has the fix. Only the App's own pull request, at the branch tip it read, and only when no
+   * one else's commits or pull request are on the branch. A failure here leaves the pull request
+   * open and does not fail the triage.
    */
   async #closeStalePullRequest(
     issue: number,
-    reason: string,
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<void> {
@@ -450,11 +460,17 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
           state: "open",
           head: `${repo.owner}:${branch}`,
         });
+        if (open.some((pull) => pull.user?.login !== botLogin)) return;
         for (const stale of open) {
+          // Pushed to since `tip` was read: someone's work, so theirs to close.
+          if (stale.head.sha !== tip) {
+            log("stale-pr-moved", { runId, pr: stale.html_url, tip, head: stale.head.sha }, "warn");
+            continue;
+          }
           await github.rest.issues.createComment({
             ...repo,
             issue_number: stale.number,
-            body: `A new triage run of #${issue} discarded its fix, which leaves nothing to change on ${inlineCode(base)}: ${reason} Closing.`,
+            body: `A new triage run of #${issue} found that ${inlineCode(base)} already has this fix. Closing.`,
           });
           await github.rest.pulls.update({ ...repo, pull_number: stale.number, state: "closed" });
           log("stale-pr-closed", { runId, pr: stale.html_url });
@@ -510,14 +526,15 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         outcome: { status: "not-fixed", reason: report.reason.trim() || "no reason given." },
       };
     }
+    // First, so a diff from another commit is reported as that, not as what it touches.
+    const moved = await this.#movedHead(headSha, runId);
+    if (moved) return { ok: false, outcome: moved };
     const paths = (await this.agent.changedPaths(headSha)).map((entry) => entry.path);
     if (paths.length === 0) {
-      return { ok: false, outcome: { status: "up-to-date", reason: "it changed no files." } };
+      return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
     }
     const forbidden = forbiddenChange(paths, runId);
     if (forbidden) return { ok: false, outcome: forbidden };
-    const moved = await this.#movedHead(headSha, runId);
-    if (moved) return { ok: false, outcome: moved };
     const result = await this.agent.verify();
     log(
       "verify",
