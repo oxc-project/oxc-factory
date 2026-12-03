@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  choosePullRequest,
   describeChanges,
   fileMode,
   isUnsupportedModeError,
@@ -78,5 +79,47 @@ describe("change pipeline", () => {
       "D .agents/skills/bump-deps/SKILL.md",
       "D old.sh",
     ]);
+  });
+});
+
+describe("choosePullRequest", () => {
+  const bot = "oxc-factory[bot]";
+  const pull = (number: number, login: string | null) => ({
+    number,
+    user: login === null ? null : { login },
+  });
+
+  it("picks the App's own open pull request", () => {
+    expect(choosePullRequest([pull(1, bot)], bot)).toEqual({ kind: "ours", pull: pull(1, bot) });
+  });
+
+  it("finds none when nothing is open", () => {
+    expect(choosePullRequest([], bot)).toEqual({ kind: "none" });
+  });
+
+  it("refuses someone else's pull request", () => {
+    expect(choosePullRequest([pull(2, "octocat")], bot)).toEqual({
+      kind: "theirs",
+      pull: pull(2, "octocat"),
+    });
+  });
+
+  it("refuses when someone else's is open beside the App's, in either order", () => {
+    // pulls.list sorts newest first, so a person's pull request can come before the App's.
+    for (const open of [
+      [pull(3, "octocat"), pull(1, bot)],
+      [pull(1, bot), pull(3, "octocat")],
+    ]) {
+      expect(choosePullRequest(open, bot)).toEqual({ kind: "theirs", pull: pull(3, "octocat") });
+    }
+  });
+
+  it("counts a pull request from a deleted account as someone else's", () => {
+    expect(choosePullRequest([pull(4, null)], bot).kind).toBe("theirs");
+  });
+
+  it("does not match the App's login by prefix or case", () => {
+    expect(choosePullRequest([pull(5, "oxc-factory")], bot).kind).toBe("theirs");
+    expect(choosePullRequest([pull(6, "OXC-factory[bot]")], bot).kind).toBe("theirs");
   });
 });
