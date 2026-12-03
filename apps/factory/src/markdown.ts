@@ -16,18 +16,27 @@ const ZWSP = "\u200b";
  * escaped or quoted), so the keyword itself is defused rather than the reference. A keyword
  * inside a longer word (`prefix`, `fixture`, `enclosed`) is left alone; `_` counts as a word
  * boundary, so `__Fixes__` is defused too. Only an ASCII letter or digit before the keyword
- * keeps it: whether GitHub treats `éfixes #7` as a keyword is unknown, so it is defused.
+ * keeps it (`neutralize()` checks that without the `i` flag, under which `[A-Za-z]` would
+ * also match `ſ` and `K`): whether GitHub treats `éfixes #7` as a keyword is unknown, so it
+ * is defused.
  */
-const CLOSING_KEYWORD =
-  /(?<![A-Za-z0-9])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?![\p{L}\p{N}])/giu;
+const CLOSING_KEYWORD = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?![\p{L}\p{N}])/giu;
+const ASCII_WORD_CHAR = /[A-Za-z0-9]/;
 
 /**
- * A conventional-commit `fix` header at the start of a title (`fix: crash`, `fix(scope)!: keep`)
- * whose scope is a plain name (`[\w./-]`, so no `#7`) and whose description starts with a plain
- * word. A reference cannot follow the keyword there, and the header is a pull request title's
- * and its squash commit's type, so it stays literal.
+ * Text whose first word could be an issue reference: it contains `#` or `/` (`#7`, `o/r#7`,
+ * a URL), or `GH-<digit>` or `www.`. GitHub needs a reference right after a closing keyword.
  */
-const CONVENTIONAL_FIX = /^fix(?:\([\w./-]*\))?!?: \p{L}+(?=\s|$)/u;
+const LEADING_REFERENCE = /^\S*(?:[#/]|[Gg][Hh]-\d|[Ww]{3}\.)/u;
+
+/**
+ * A conventional-commit `fix` header at the start of a title (`fix: crash`, `fix(a,b)!: keep`)
+ * whose scope holds no reference (`#`, `GH-<digit>`, `www.`, `://`, `/issues/` or `/pull/`)
+ * and whose description does not start with one (see `LEADING_REFERENCE`). The header is a
+ * pull request title's and its squash commit's type, so it stays literal.
+ */
+const CONVENTIONAL_FIX =
+  /^fix(?:\((?![^()\s]*(?:[Gg][Hh]-\d|[Ww]{3}\.|:\/\/|\/(?:issues|pull)\/))[^()\s#]*\))?!?: (?!\S*(?:[#/]|[Gg][Hh]-\d|[Ww]{3}\.))\S/u;
 
 /**
  * Makes agent-written text safe to post:
@@ -48,7 +57,8 @@ export function neutralize(text: string): string {
     text
       .replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`)
       .replaceAll(CLOSING_KEYWORD, (keyword, offset: number, whole: string) =>
-        offset === 0 && CONVENTIONAL_FIX.test(whole)
+        ASCII_WORD_CHAR.test(whole[offset - 1] ?? "") ||
+        (offset === 0 && CONVENTIONAL_FIX.test(whole))
           ? keyword
           : `${keyword[0]}${ZWSP}${keyword.slice(1)}`,
       ),
@@ -57,6 +67,16 @@ export function neutralize(text: string): string {
 
 function defuseComments(text: string): string {
   return text.replaceAll("<!--", `<${ZWSP}!--`);
+}
+
+/**
+ * `neutralize()`s `text` for use right after a literal closing keyword, as in a title built as
+ * `fix: ${text}`: a zero-width space goes before a leading issue reference (see
+ * `LEADING_REFERENCE`), so `fix: #9 crashes` cannot close #9.
+ */
+export function neutralizeAfterKeyword(text: string): string {
+  const safe = neutralize(text);
+  return LEADING_REFERENCE.test(safe) ? `${ZWSP}${safe}` : safe;
 }
 
 /**
