@@ -9,7 +9,7 @@
  * GitHub) with the agent's version (`after`), and returns what breaks the rules. `null` means
  * the file does not exist on that side.
  */
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, parseAllDocuments } from "yaml";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
@@ -30,14 +30,33 @@ function aliasTarget(specifier: unknown): string | null {
 }
 
 /**
+ * The package a name → specifier entry is for: the name itself, or for an override selector
+ * such as `foo@1>bar@^2`, its last package without the version range.
+ */
+function entryPackage(key: string): string {
+  const last = key.slice(key.lastIndexOf(">") + 1);
+  const at = last.indexOf("@", 1);
+  return (at === -1 ? last : last.slice(0, at)).toLowerCase();
+}
+
+/**
+ * The package a specifier installs under the entry `key`: an `npm:` alias's target, else the
+ * entry's own package. `key` undefined (a bare `version` field) leaves non-aliases as null.
+ */
+function installedPackage(key: string | undefined, specifier: unknown): string | null {
+  return aliasTarget(specifier) ?? (key === undefined ? null : entryPackage(key));
+}
+
+/**
  * Whether `after` is a registry version that installs the same package `before` did. An `npm:`
  * alias installs another package under the entry's name, so `"react": "npm:other@1"` would swap
- * every import of `react`; a bump may only move an alias it already had to a new version.
+ * every import of `react`, and dropping an alias swaps the package back to the entry's name. A
+ * plain specifier installs the entry's own package, so `"zod": "npm:zod@4"` is the same package,
+ * and a new entry may only install its own name.
  */
-function isRegistryChange(before: unknown, after: unknown): boolean {
+function isRegistryChange(key: string | undefined, before: unknown, after: unknown): boolean {
   if (typeof after !== "string" || !REGISTRY_SPECIFIER.test(after)) return false;
-  const target = aliasTarget(after);
-  return target === null || target === aliasTarget(before);
+  return installedPackage(key, after) === installedPackage(key, before);
 }
 
 /** `packageManager`: `<name>@<exact version>`, optionally with a `+<hash>`. Never a URL. */
@@ -95,7 +114,8 @@ function show(value: unknown): string {
 
 /**
  * Checks a name → specifier map: every entry added or changed must be a registry version of the
- * package it installed before (`isRegistryChange`). Removing entries is allowed.
+ * package it installed before, or of its own name if it is new (`isRegistryChange`). Removing
+ * entries is allowed.
  */
 function checkSpecifiers(where: string, before: unknown, after: unknown): string[] {
   if (after === undefined) return [];
@@ -104,10 +124,10 @@ function checkSpecifiers(where: string, before: unknown, after: unknown): string
   const problems: string[] = [];
   for (const [name, specifier] of Object.entries(after)) {
     if (Object.hasOwn(old, name) && deepEqual(old[name], specifier)) continue;
-    if (!isRegistryChange(old[name], specifier)) {
+    if (!isRegistryChange(name, old[name], specifier)) {
       problems.push(
-        aliasTarget(specifier) !== null && REGISTRY_SPECIFIER.test(specifier as string)
-          ? `${where}.${name} is ${show(specifier)}, an alias of a package it did not alias before`
+        typeof specifier === "string" && REGISTRY_SPECIFIER.test(specifier)
+          ? `${where}.${name} is ${show(specifier)}, which installs a different package than before`
           : `${where}.${name} is ${show(specifier)}, not a registry version`,
       );
     }
@@ -191,7 +211,7 @@ function checkVersionsOnly(where: string, before: Json | undefined, after: Json 
       key === "version" &&
       typeof a === "string" &&
       typeof b === "string" &&
-      isRegistryChange(a, b) &&
+      isRegistryChange(undefined, a, b) &&
       !b.startsWith("catalog:")
     ) {
       return;
@@ -284,6 +304,101 @@ export function checkLockfileChange(
     if (old.has(trimmed)) continue;
     if (NON_REGISTRY_LOCK_LINE.test(trimmed)) {
       problems.push(`${path}: adds ${show(trimmed)}, which is not a registry version`);
+    }
+  }
+  problems.push(...checkImporterPackages(path, before, after));
+  return problems;
+}
+
+/** Every YAML document in a lockfile (pnpm 12 writes two), or null if one does not parse. */
+function parseLockfile(text: string): JsonObject[] | null {
+  const documents = parseAllDocuments(text);
+  if (!Array.isArray(documents) || documents.some((doc) => doc.errors.length > 0)) return null;
+  const parsed = documents.map((doc) => doc.toJS() as unknown);
+  return parsed.every(isObject) ? parsed : null;
+}
+
+/** The package an importer's lockfile `version` resolved: `name@1.2.3(...)`, or the entry's. */
+function resolvedPackage(key: string, version: Json | undefined): string | null {
+  if (typeof version !== "string") return null;
+  if (/^\d/.test(version)) return key.toLowerCase();
+  const match = /^(@[^@/()]+\/[^@/()]+|[^@/()]+)@\d/.exec(version);
+  return match ? match[1]!.toLowerCase() : null;
+}
+
+/**
+ * The package a lockfile importer entry is meant to install, from its `specifier`: an `npm:`
+ * alias's target, a catalog entry's alias target, an override that aliases the name, or the
+ * name itself. Null if a catalog it names is missing.
+ */
+function expectedPackage(doc: JsonObject, key: string, specifier: Json | undefined): string | null {
+  const name = key.toLowerCase();
+  if (typeof specifier !== "string") return null;
+  let target = aliasTarget(specifier);
+  if (target === null && specifier.startsWith("catalog:")) {
+    const catalogs = isObject(doc.catalogs) ? doc.catalogs : {};
+    const catalog = catalogs[specifier.slice("catalog:".length) || "default"];
+    const entry = isObject(catalog) ? catalog[key] : undefined;
+    if (!isObject(entry)) return null;
+    target = aliasTarget(entry.specifier);
+  }
+  if (target === null && isObject(doc.overrides)) {
+    for (const [selector, value] of Object.entries(doc.overrides)) {
+      if (!selector.includes(">") && entryPackage(selector) === name) {
+        target = aliasTarget(value) ?? target;
+      }
+    }
+  }
+  return target ?? name;
+}
+
+/** Each importer's dependency entries in a lockfile: `[id, key, entry]`. */
+function* importerEntries(docs: JsonObject[]): Generator<[string, string, Json, JsonObject]> {
+  for (const [index, doc] of docs.entries()) {
+    if (!isObject(doc.importers)) continue;
+    for (const [importer, fields] of Object.entries(doc.importers)) {
+      if (!isObject(fields)) continue;
+      for (const [field, deps] of Object.entries(fields)) {
+        if (!isObject(deps)) continue;
+        for (const [key, entry] of Object.entries(deps)) {
+          yield [JSON.stringify([index, importer, field, key]), key, entry, doc];
+        }
+      }
+    }
+  }
+}
+
+/**
+ * pnpm-lock.yaml: every importer entry the bump adds or changes must resolve the package its
+ * specifier names (`expectedPackage`), and that package must be the one the entry installed
+ * before, or its own name if it is new. Otherwise a lockfile-only edit could resolve an importer
+ * to another package (`version: evil@1.0.0`) under a name the manifest still lists. A lockfile or
+ * entry the check cannot read is refused.
+ */
+function checkImporterPackages(path: string, before: string, after: string): string[] {
+  const newDocs = parseLockfile(after);
+  if (newDocs === null) return [`${path} does not parse as YAML`];
+  const oldEntries = new Map<string, [string | null, Json]>();
+  for (const [id, key, entry, doc] of importerEntries(parseLockfile(before) ?? [])) {
+    const specifier = isObject(entry) ? entry.specifier : undefined;
+    oldEntries.set(id, [expectedPackage(doc, key, specifier), entry]);
+  }
+  const problems: string[] = [];
+  for (const [id, key, entry, doc] of importerEntries(newDocs)) {
+    const old = oldEntries.get(id);
+    if (old && deepEqual(old[1], entry)) continue;
+    const [, importer, field] = JSON.parse(id) as [number, string, string];
+    const where = `${path}: ${importer} ${field}.${key}`;
+    if (!isObject(entry)) {
+      problems.push(`${where} is not an entry with a specifier and a version`);
+      continue;
+    }
+    const expected = expectedPackage(doc, key, entry.specifier);
+    const resolved = resolvedPackage(key, entry.version);
+    if (expected === null || resolved === null) {
+      problems.push(`${where} resolves ${show(entry.version)}, and which package is unclear`);
+    } else if (resolved !== expected || expected !== (old ? old[0] : key.toLowerCase())) {
+      problems.push(`${where} resolves ${show(entry.version)}, a different package than before`);
     }
   }
   return problems;

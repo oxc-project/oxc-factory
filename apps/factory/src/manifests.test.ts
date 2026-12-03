@@ -46,7 +46,7 @@ describe("package.json", () => {
 
   it("refuses an npm: alias that swaps in another package", () => {
     expect(packageChange((pkg) => void (pkg.dependencies.zod = "npm:evil@1.0.0"))).toEqual([
-      'apps/factory/package.json: dependencies.zod is "npm:evil@1.0.0", an alias of a package it did not alias before',
+      'apps/factory/package.json: dependencies.zod is "npm:evil@1.0.0", which installs a different package than before',
     ]);
     expect(
       packageChange((pkg) => void (pkg.devDependencies.vite = "npm:@evil/vite@8.4.0")),
@@ -59,6 +59,21 @@ describe("package.json", () => {
     expect(
       packageChange((pkg) => void (pkg.devEngines.packageManager.version = "npm:evil@1")),
     ).toHaveLength(1);
+  });
+
+  it("refuses dropping an alias, which swaps the package back to the entry's name", () => {
+    expect(packageChange((pkg) => void (pkg.devDependencies.vite = "^8.4.0"))).toEqual([
+      'apps/factory/package.json: devDependencies.vite is "^8.4.0", which installs a different package than before',
+    ]);
+  });
+
+  it("allows an alias of the entry's own package", () => {
+    expect(packageChange((pkg) => void (pkg.dependencies.zod = "npm:zod@4.7.0"))).toEqual([]);
+    expect(
+      packageChange(
+        (pkg) => void ((pkg.dependencies as Record<string, string>).react = "npm:react@19"),
+      ),
+    ).toEqual([]);
   });
 
   it("keeps an existing non-registry specifier that the bump does not touch", () => {
@@ -209,6 +224,15 @@ describe("pnpm-workspace.yaml", () => {
 
 const LOCKFILE = `lockfileVersion: '9.0'
 
+catalogs:
+  default:
+    vite:
+      specifier: npm:@voidzero-dev/vite-plus-core@8.3.8001
+      version: 8.3.8001
+    zod:
+      specifier: ^4.6.7
+      version: 4.6.7
+
 importers:
 
   apps/factory:
@@ -216,6 +240,9 @@ importers:
       local:
         specifier: workspace:*
         version: link:../local
+      vite:
+        specifier: 'catalog:'
+        version: '@voidzero-dev/vite-plus-core@8.3.8001(yaml@2.9.1)'
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -269,6 +296,60 @@ describe("pnpm-lock.yaml", () => {
     ]) {
       expect(lockChange(LOCKFILE.replace(from!, to!)), to).not.toEqual([]);
     }
+  });
+
+  it("refuses an importer resolved to another package", () => {
+    expect(
+      lockChange(LOCKFILE.replace("version: 4.6.7\n\npackages", "version: evil@1.0.0\n\npackages")),
+    ).toEqual([
+      'pnpm-lock.yaml: apps/factory dependencies.zod resolves "evil@1.0.0", a different package than before',
+    ]);
+    expect(
+      lockChange(
+        LOCKFILE.replace(
+          "specifier: 'catalog:'\n        version: 4.6.7",
+          "specifier: npm:evil@1\n        version: evil@1.0.0",
+        ),
+      ),
+    ).toHaveLength(1);
+    expect(
+      lockChange(
+        LOCKFILE.replace("'@voidzero-dev/vite-plus-core@8.3.8001(", "'@evil/vite@8.3.8001("),
+      ),
+    ).toHaveLength(1);
+    expect(
+      lockChange(
+        LOCKFILE.replace(
+          "      zod:\n        specifier: 'catalog:'",
+          "      react:\n        specifier: npm:evil@1\n        version: evil@1.0.0\n      zod:\n        specifier: 'catalog:'",
+        ),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("allows an aliased importer moved to a new version of the same package", () => {
+    expect(
+      lockChange(
+        LOCKFILE.replace("core@8.3.8001(yaml", "core@8.4.0(yaml").replace(
+          "vite-plus-core@8.3.8001\n      version: 8.3.8001",
+          "vite-plus-core@8.4.0\n      version: 8.4.0",
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses an importer whose package it cannot tell", () => {
+    expect(
+      lockChange(
+        LOCKFILE.replace("    zod:\n      specifier: ^4.6.7\n      version: 4.6.7\n", "").replace(
+          "version: 4.6.7\n\npackages",
+          "version: 4.7.0\n\npackages",
+        ),
+      ),
+    ).toHaveLength(1);
+    expect(lockChange(`${LOCKFILE}importers: {}\n`)).toEqual([
+      "pnpm-lock.yaml does not parse as YAML",
+    ]);
   });
 
   it("refuses new and deleted lockfiles", () => {
