@@ -327,6 +327,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     if (!verified.ok) return verified.outcome;
 
     const outcome = await step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome> => {
+      // Checked again here because verification itself can move HEAD.
+      const moved = await this.#movedHead(headSha, runId);
+      if (moved) return moved;
       // Read and commit in one step so file contents never land in persisted step output.
       const files = await readChanges(this.agent, headSha);
       const paths = files.map((file) => file.path);
@@ -423,6 +426,19 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       });
   }
 
+  /**
+   * The outcome for a fix whose workspace HEAD is no longer `headSha` or a descendant of it, or
+   * null if it is: the diff against `headSha` would then revert or re-add others' commits.
+   */
+  async #movedHead(headSha: string, runId: string): Promise<FixOutcome | null> {
+    if (await this.agent.headDescendsFrom(headSha)) return null;
+    log("fix-moved-head", { runId, headSha }, "error");
+    return {
+      status: "discarded",
+      reason: `it moved the workspace off ${inlineCode(headSha)}, the commit it was to fix.`,
+    };
+  }
+
   async #verify(report: FixReport, headSha: string, runId: string): Promise<VerifyResult> {
     if (!report.fixed) {
       return {
@@ -436,6 +452,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     }
     const forbidden = forbiddenChange(paths, runId);
     if (forbidden) return { ok: false, outcome: forbidden };
+    const moved = await this.#movedHead(headSha, runId);
+    if (moved) return { ok: false, outcome: moved };
     const result = await this.agent.verify();
     log(
       "verify",
