@@ -1,0 +1,21 @@
+{
+  "task": "t01",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "aaeff481f92b247e1c8380f836e90199106d1c83",
+  "branch": "factory-foundation/t01-fresh-sandbox",
+  "base": "origin/main a9013cd",
+  "gate": "vp run ready (node_modules/.bin/vp v1.8.0): pass, 6/6 tasks, 87 tests",
+  "summary": "#startSandbox now destroys a running container (log sandbox-discarded) and always starts fresh, returning a SandboxSource. prepare() saves a snapshot only when the source is the image (shouldSaveSnapshot). Snapshots older than a week are no longer restored (chooseSandboxSource), so the weekly retake starts from the image. Pure logic + tests in new apps/factory/src/sandbox-start.ts; AGENTS.md (Sandbox section and one code-map line) and README.md's Container snapshots bullet updated.",
+  "gotchas": [
+    "New file apps/factory/src/sandbox-start.ts (+ test) outside the listed files: snapshots.ts imports cloudflare:workers, so its logic cannot be unit-tested in Node.",
+    "Touched README.md line on Container snapshots and one AGENTS.md code-map line; later layers may conflict there (keep both sides).",
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; the documented pnpm 12.25.1 fix worked.",
+    "The repo's pre-commit hook runs vp check --fix."
+  ],
+  "wip_branch": "wip/factory-foundation-t01",
+  "plan": {
+    "title": "Start a fresh sandbox in every prepare, and snapshot only image starts",
+    "body": "prepare() reused a sandbox container that was still running, from an earlier run or a retried prepare step, and then saved it as the agent class's snapshot before wiping `/workspace`. In review, a retry after a failed `vp install` kept the pull request's install-script processes alive while the next `git clone` ran with the clone token, and that container became the starting point of every later run.\n\nNow every prepare() starts a fresh sandbox: a running container is destroyed (logged as `sandbox-discarded`) and never reused. A snapshot is taken only of a container prepare() just started from the image and bootstrapped, before anything is cloned. A snapshot over a week old is no longer restored and re-saved; that run starts from the image, so the weekly refresh actually installs current tools, since the bootstrap skips tools a restored snapshot already has.\n\nThe source choice and the snapshot rule are in the pure `src/sandbox-start.ts`, with unit tests. AGENTS.md's Sandbox section and the README's snapshot paragraph describe the new rules.\n\n`vp run ready` passes. The container lifecycle itself was not exercised end to end; that needs a deploy."
+  }
+}
