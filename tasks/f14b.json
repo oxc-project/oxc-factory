@@ -1,0 +1,19 @@
+{
+  "id": "f14b",
+  "title": "Fix rf14's findings on t14 (round 2)",
+  "depends_on": [
+    "rf14"
+  ],
+  "files": [
+    "only the named layer's branch (fast-forward commits)"
+  ],
+  "brief": "Second automatic fix round for t14 (decisions.md: \"Fix all review bugs please\"; this is the last automatic round). Read decisions.md and results/rf14-a1.json. On factory-foundation/t14-repo-policy (now 9f83d5f), fix rf14's findings 1-5:\n(1) must-fix: policy.ts's wildcard parent clause matches files that cannot be a parent of any match (package.json and pnpm-lock.yaml match '*/src/'); restrict the parent rule as rf14 suggests (only for symlinks/added non-regular entries, or drop it for wildcard segments and rely on deletions), with tests for both directions;\n(2) if '.agents' itself is a symlink or submodule, a 404 on .agents/policy.json reads as missing; on a missing read check entryAt('.agents') and treat a non-directory as policy-invalid;\n(3) README's Repository policy wording; (4) a distinct run-end field (e.g. policyInvalid) for triage's invalid-policy outcome; (5) re-wrap the long doc comment.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 → t10, r02 #1 → t11, r05 #1 → t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": "session_018ogydaJRAwzQLMDVsF6JJr",
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
