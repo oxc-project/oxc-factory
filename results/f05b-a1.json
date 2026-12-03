@@ -1,0 +1,23 @@
+{
+  "task": "f05b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "c5fcd3424cb769d50d38e72f5c4f6cb6066bc7b8",
+  "branch": "factory-foundation/t05-safe-text",
+  "base": "e3718c0 (fast-forward, one commit)",
+  "gate": "vp run ready (repo node_modules/.bin/vp, pnpm 12.25.1 frozen install) at c5fcd34: pass, 11 test files, 112 tests, 6/6 tasks, all apps built; lockfile untouched",
+  "findings": {
+    "rf05 #1 (must-fix, indented fence under a list item counts as code)": "fixed c5fcd34. A fence now counts as code only when it opens at column 0. The closer still accepts 0-3 spaces of indentation, NOT column 0 only as rf05 suggested: cmark-gfm closes a column-0 fence at '   ```', so a column-0-only closer would itself be a bypass ('x\\n```\\na\\n   ```\\n@x fixes #1\\n```' -> '@x fixes #1' is a paragraph in cmark-gfm). Tests cover both rf05 inputs and this closer case.",
+    "rf05 #2 (must-fix, lone \\r line ending)": "fixed c5fcd34. neutralize() turns \\r\\n and \\r into \\n first. The fence closer is now matched line by line instead of with a /m regex, because JS ^/$ with /m also match at U+2028, which GitHub does not treat as a line end: 'x\\n```\\na\\u2028```\\n```\\n@x fixes #1\\n```' would otherwise close the fence early and take the next fence's prose for code. Tests cover rf05's input and a CR-only fenced block.",
+    "rf05 #3 (nit, literal ZWSP)": "fixed c5fcd34: restored the \\u200b escape.",
+    "rf05 #4 (nit, inlineCode(''))": "fixed c5fcd34: inlineCode('') now returns '` `', a code span holding one space, with a test."
+  },
+  "summary": "All four rf05 findings fixed in one fast-forward commit on t05 (c5fcd34). Each bypass was checked by running neutralize() and rendering its output with cmark-gfm (Python cmarkgfm, the C library GitHub's renderer is built on), both alone and behind the factory's '- **Blocking** a.ts: ' list prefix. Every input, including a GFM table followed by a fence and a block quote followed by a fence, rendered with no live mention or closing keyword outside <code>. Well-formed fences indented 1-3 spaces are now fully defused (safety over fidelity). GitHub's own POST /markdown was not reachable, so this was checked against cmark-gfm and not github.com.",
+  "gotchas": [
+    "rf05's suggested fix for #1 (column 0 for opener AND closer) would have opened a new bypass; CommonMark closers may be indented 0-3 spaces regardless of the opener.",
+    "JS regexes with the m flag treat U+2028/U+2029 as line ends; CommonMark does not. Avoid /m when matching markdown lines.",
+    "pip install --target <scratch>/py cmarkgfm gives the real cmark-gfm renderer (GFM tables included), unlike commonmark.js.",
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's pnpm 12.25.1 fix worked in the primary checkout."
+  ],
+  "wip_branch": "wip/factory-foundation-f05b"
+}
