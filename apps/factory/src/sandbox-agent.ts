@@ -30,6 +30,8 @@ const SANDBOX_IMAGE = "cloudflare/debian-trixie";
 const SANDBOX_INSTANCE = "standard-2";
 /** Default per-command limit for agent commands, in seconds. */
 const COMMAND_TIMEOUT_S = 600;
+/** How long to wait for a destroyed sandbox to exit before failing the prepare step. */
+const DESTROY_WAIT_MS = 5_000;
 /** Where the standalone Vite+ CLI is installed in the sandbox. */
 const VP_HOME = "/opt/vite-plus";
 /**
@@ -235,7 +237,10 @@ export abstract class SandboxAgent extends Think<Env> {
       await container.destroy();
       // destroy() stops the container immediately, but `running` may lag behind it; monitor()
       // settles once it has exited (rejecting if it exited with an error, which is expected).
-      if (container.running) await container.monitor().catch(() => {});
+      // Bound the wait, so a container that never exits fails here fast, not at the step timeout.
+      if (container.running) {
+        await Promise.race([container.monitor().catch(() => {}), scheduler.wait(DESTROY_WAIT_MS)]);
+      }
       if (container.running) throw new Error("The previous sandbox is still running.");
     }
     const source = chooseSandboxSource(
