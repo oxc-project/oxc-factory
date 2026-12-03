@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { isBumpDepsForbiddenPath, isSensitivePath, isTriageForbiddenPath } from "./protected.ts";
+import {
+  isBumpDepsForbiddenPath,
+  isProtectedPath,
+  isSensitivePath,
+  isTriageForbiddenPath,
+} from "./protected.ts";
 
 describe("protected paths", () => {
   it("forbids CI, skills and Git hooks in triage fixes", () => {
@@ -23,7 +28,24 @@ describe("protected paths", () => {
     expect(isBumpDepsForbiddenPath(".github/workflows/ci.yml")).toBe(false);
     expect(isBumpDepsForbiddenPath("package.json")).toBe(false);
     expect(isBumpDepsForbiddenPath("pnpm-lock.yaml")).toBe(false);
-    expect(isBumpDepsForbiddenPath("apps/factory/src/tools.ts")).toBe(false);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/github.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/triage/workflow.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/log.ts")).toBe(false);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/protected.test.tsx")).toBe(false);
+  });
+
+  it("forbids a forbidden directory's bare name and its parents, which a file would replace", () => {
+    expect(isTriageForbiddenPath(".vite-hooks")).toBe(true);
+    expect(isTriageForbiddenPath(".github")).toBe(true);
+    expect(isTriageForbiddenPath(".githubx/a")).toBe(false);
+    expect(isProtectedPath(".github")).toBe(true);
+    expect(isProtectedPath(".GitHub/workflows/ci.yml")).toBe(true);
+    expect(isBumpDepsForbiddenPath(".agents")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/review")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/src")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/src/protected.ts/x")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/website/src/agents.ts")).toBe(false);
   });
 
   it("flags files that run in CI or at deploy time", () => {

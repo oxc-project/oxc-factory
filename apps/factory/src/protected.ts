@@ -24,11 +24,26 @@ export const TRIAGE_FORBIDDEN_PREFIXES = [".github/", ".agents/", ".vite-hooks/"
 /**
  * The factory's own safety files: the code that decides what the factory commits and merges,
  * and the Workers' configuration (bindings, secrets, containers). Paths in this repository.
+ *
+ * - `protected.ts`, `changes.ts`: the commit policy and the commit itself.
+ * - `sandbox-agent.ts`, `tools.ts`: the change listing the policy checks (`changedFiles`,
+ *   `parseRawDiffZ`).
+ * - `steps.ts`: the clone token.
+ * - `github.ts`: `hasWriteAccess`, which the review merge gate trusts.
+ * - `branches.ts`: how the review agent recognizes the factory's own pull requests.
+ * - `bump-deps/workflow.ts`, `triage/workflow.ts`: the checks each agent's commits pass.
+ * - `review/`: the merge gate.
  */
 export const FACTORY_SAFETY_PREFIXES = [
   "apps/factory/src/protected.ts",
   "apps/factory/src/changes.ts",
+  "apps/factory/src/sandbox-agent.ts",
+  "apps/factory/src/tools.ts",
+  "apps/factory/src/steps.ts",
+  "apps/factory/src/github.ts",
+  "apps/factory/src/branches.ts",
   "apps/factory/src/bump-deps/workflow.ts",
+  "apps/factory/src/triage/workflow.ts",
   "apps/factory/src/review/",
 ] as const;
 
@@ -59,23 +74,33 @@ function normalizePath(path: string): string {
     .toLowerCase();
 }
 
+/**
+ * Whether a change at `path` (normalized) can change what is at `prefix`: `path` is the prefix
+ * itself (with or without its trailing slash), inside it, or one of its parent directories. A
+ * file or symbolic link written at `.github`, or at `apps`, replaces everything below it.
+ */
+function touches(path: string, prefix: string): boolean {
+  const name = prefix.replace(/\/+$/, "");
+  return path === name || path.startsWith(`${name}/`) || name.startsWith(`${path}/`);
+}
+
 /** Whether `path` is under a protected prefix. Case-insensitive, to be safe. */
 export function isProtectedPath(path: string): boolean {
   const normalized = normalizePath(path);
-  return PROTECTED_PATH_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+  return PROTECTED_PATH_PREFIXES.some((prefix) => touches(normalized, prefix));
 }
 
 /** Whether a triage fix may not change `path`. Case-insensitive, to be safe. */
 export function isTriageForbiddenPath(path: string): boolean {
   const normalized = normalizePath(path);
-  return TRIAGE_FORBIDDEN_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+  return TRIAGE_FORBIDDEN_PREFIXES.some((prefix) => touches(normalized, prefix));
 }
 
 /** Whether bump-deps may not change `path`. Case-insensitive, to be safe. */
 export function isBumpDepsForbiddenPath(path: string): boolean {
   const normalized = normalizePath(path);
   return (
-    BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => normalized.startsWith(prefix)) ||
+    BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => touches(normalized, prefix)) ||
     CLOUDFLARE_CONFIG.test(normalized)
   );
 }
