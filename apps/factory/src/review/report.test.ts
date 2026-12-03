@@ -39,6 +39,7 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     draft: false,
     skipped: false,
     policy: { ok: true, policy: NO_POLICY },
+    links: new Set(),
     ...overrides,
   };
 }
@@ -111,11 +112,20 @@ describe("mergeDecision", () => {
       reason:
         "this triage fix changes `infra/deploy.sh`, which the repository's policy forbids a triage fix",
     });
-    // Any path could be a symbolic link standing in for the forbidden directory's parent.
+    // A symbolic link at `app` makes `app/src/` a path the glob forbids; a file there does not.
     const globbed = { ok: true as const, policy: { ...NO_POLICY, triage_forbidden: ["*/src/"] } };
-    expect(
-      mergeDecision(input({ eligibility: TRIAGE_FIX, paths: ["app"], policy: globbed })),
-    ).toMatchObject({ merge: false });
+    const fix = { eligibility: TRIAGE_FIX, paths: ["app", "README.md"], policy: globbed };
+    expect(mergeDecision(input({ ...fix, links: new Set(["app"]) }))).toEqual({
+      merge: false,
+      reason:
+        "this triage fix changes `app`, a symbolic link or other non-file, which can stand in for a path the repository's policy forbids a triage fix",
+    });
+    expect(mergeDecision(input(fix))).toEqual({ merge: true });
+    // Modes unread: every path may be a symbolic link.
+    expect(mergeDecision(input({ ...fix, links: null }))).toMatchObject({
+      merge: false,
+      reason: expect.stringContaining("`app`, `README.md`, each of which may be"),
+    });
     expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths: ["docs/a.md"], policy }))).toEqual(
       { merge: true },
     );

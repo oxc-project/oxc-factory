@@ -28,6 +28,7 @@ import {
   mergeDecision,
   mergeMarker,
   placeFindings,
+  policyRefusal,
   renderNotMergedComment,
   renderReviewBody,
   reviewEvent,
@@ -227,17 +228,18 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const verdict = effectiveVerdict(review);
     // A triage fix must also obey the repository's policy, read from the base commit like the
     // skill, so the pull request cannot change the rules it is merged under.
-    const policy =
-      pr.eligibility.eligible && pr.eligibility.as === "triage-fix"
-        ? await readPolicyFile(github, ref, baseSha, runId)
-        : null;
+    const paths = changedPaths(files.map(toChangedFile));
+    const triageFix = pr.eligibility.eligible && pr.eligibility.as === "triage-fix";
+    const policy = triageFix ? await readPolicyFile(github, ref, baseSha, runId) : null;
+    const links = triageFix ? await nonFilePaths(github, ref, [pr.headSha, baseSha], paths) : null;
     const decision = mergeDecision({
       verdict,
       eligibility: pr.eligibility,
-      paths: changedPaths(files.map(toChangedFile)),
+      paths,
       draft: current.draft ?? false,
       skipped: hasLabel(labelNames(current.labels), SKIP_LABEL),
       policy,
+      links,
     });
 
     const marker = reviewMarker(runId);
@@ -355,6 +357,33 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     return outcome;
   }
 
+  /**
+   * `policyRefusal()` for a triage fix against the policy at the tip of `baseRef` now, or null
+   * if that policy allows it.
+   */
+  async #policyAtMerge(
+    github: Octokit,
+    pr: PullRequestContext,
+    baseRef: string,
+    runId: string,
+  ): Promise<MergeOutcome | null> {
+    const ref = this.#repo;
+    const { data: base } = await github.rest.git.getRef({ ...ref, ref: `heads/${baseRef}` });
+    const baseSha = base.object.sha;
+    const files = await github.paginate(github.rest.pulls.listFiles, {
+      ...ref,
+      pull_number: pr.number,
+      per_page: 100,
+    });
+    const paths = changedPaths(files.map(toChangedFile));
+    const policy = await readPolicyFile(github, ref, baseSha, runId);
+    const links = await nonFilePaths(github, ref, [pr.headSha, baseSha], paths);
+    const refused = policyRefusal({ paths, policy, links });
+    if (!refused || refused.merge) return null;
+    log("merge-policy-refused", { runId, base: baseSha, reason: refused.reason }, "warn");
+    return { status: "not-merged", reason: refused.reason };
+  }
+
   async #squash(pr: PullRequestContext, runId: string, step: ThinkWorkflowStep) {
     const ref = this.#repo;
     return step.do("merge", GITHUB_RETRY, async (): Promise<MergeOutcome> => {
@@ -362,6 +391,12 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       // A retry after a merge that went through, but whose answer was lost.
       const { data: current } = await github.rest.pulls.get({ ...ref, pull_number: pr.number });
       if (current.merged) return mergedOutcome(current.merge_commit_sha);
+      if (pr.eligibility.eligible && pr.eligibility.as === "triage-fix") {
+        // The policy may have changed on the default branch while the checks ran: check the
+        // fix against the policy it is about to be merged under.
+        const refused = await this.#policyAtMerge(github, pr, current.base.ref, runId);
+        if (refused) return refused;
+      }
       try {
         // `sha` makes GitHub refuse if the head is no longer the commit that was reviewed.
         const { data } = await github.rest.pulls.merge({
@@ -385,6 +420,36 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       }
     });
   }
+}
+
+/**
+ * The `paths` that are, or were, symbolic links or not files at all, at any of `commits`; null if
+ * a tree is too large for GitHub to list, so that every path counts as one. The list-files API
+ * gives no modes.
+ */
+async function nonFilePaths(
+  github: Octokit,
+  ref: RepoRef,
+  commits: readonly string[],
+  paths: readonly string[],
+): Promise<Set<string> | null> {
+  const wanted = new Set(paths);
+  const links = new Set<string>();
+  for (const commit of commits) {
+    const { data } = await github.rest.git.getTree({ ...ref, tree_sha: commit, recursive: "1" });
+    if (data.truncated) return null;
+    for (const entry of data.tree) {
+      if (
+        entry.path &&
+        wanted.has(entry.path) &&
+        entry.mode !== "100644" &&
+        entry.mode !== "100755"
+      ) {
+        links.add(entry.path);
+      }
+    }
+  }
+  return links;
 }
 
 function mergedOutcome(sha: string | null): MergeOutcome {

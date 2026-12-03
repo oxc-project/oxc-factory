@@ -60,6 +60,12 @@ export interface MergeInput {
    * one.
    */
   policy: ParsedPolicy | null;
+  /**
+   * The paths in `paths` that are, or were, symbolic links or not files at all
+   * (`nonFilePaths`); null when the factory could not read the modes, which counts every path
+   * as one. Only a triage fix needs it.
+   */
+  links: ReadonlySet<string> | null;
 }
 
 export type Eligibility =
@@ -98,20 +104,8 @@ export function mergeDecision(input: MergeInput): MergeDecision {
     };
   }
   if (input.eligibility.as === "triage-fix") {
-    if (!input.policy?.ok) {
-      const state = input.policy ? "is invalid" : "could not be read";
-      return { merge: false, reason: `the base commit's ${inlineCode(POLICY_PATH)} ${state}` };
-    }
-    // The file list has no modes: count every path as a possible symbolic link, the stricter
-    // check, as `touchesPattern` explains.
-    const forbid = triageForbidden(input.policy.policy);
-    const barred = input.paths.filter((path) => forbid({ path, link: true }));
-    if (barred.length > 0) {
-      return {
-        merge: false,
-        reason: `this triage fix changes ${listPaths(barred)}, which the repository's policy forbids a triage fix`,
-      };
-    }
+    const refused = policyRefusal(input);
+    if (refused) return refused;
     const sensitive = input.paths.filter(isSensitivePath);
     if (sensitive.length > 0) {
       return {
@@ -121,6 +115,44 @@ export function mergeDecision(input: MergeInput): MergeDecision {
     }
   }
   return { merge: true };
+}
+
+/**
+ * Why the repository's policy (`policy`, read at the base commit) refuses a triage fix that
+ * changes `paths`, or null if it allows it. It refuses an invalid or unread policy, a path the
+ * policy forbids a triage fix, and a symbolic link (`links`) that can stand in for one, as
+ * `touchesPattern` explains. The merge step checks it again against the newest base commit.
+ */
+export function policyRefusal(
+  input: Pick<MergeInput, "paths" | "policy" | "links">,
+): MergeDecision | null {
+  if (!input.policy?.ok) {
+    const state = input.policy ? "is invalid" : "could not be read";
+    return { merge: false, reason: `the base commit's ${inlineCode(POLICY_PATH)} ${state}` };
+  }
+  const forbid = triageForbidden(input.policy.policy);
+  const forbidden = input.paths.filter((path) => forbid({ path, link: false }));
+  if (forbidden.length > 0) {
+    return {
+      merge: false,
+      reason: `this triage fix changes ${listPaths(forbidden)}, which the repository's policy forbids a triage fix`,
+    };
+  }
+  const links = input.links;
+  const linked = input.paths.filter(
+    (path) => (links === null || links.has(path)) && forbid({ path, link: true }),
+  );
+  if (linked.length > 0) {
+    const what =
+      links === null
+        ? "each of which may be a symbolic link (the factory could not read their modes)"
+        : "a symbolic link or other non-file";
+    return {
+      merge: false,
+      reason: `this triage fix changes ${listPaths(linked)}, ${what}, which can stand in for a path the repository's policy forbids a triage fix`,
+    };
+  }
+  return null;
 }
 
 /** The GitHub review event for a verdict. GitHub lets no one approve their own pull request. */
