@@ -1,0 +1,17 @@
+{
+  "task": "rf14b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "cb7af03d3de20dc1c2a9cea42113c57c3a999432",
+  "branch": "factory-foundation/t14-repo-policy",
+  "reviewed": "9f83d5f..cb7af03 (one commit)",
+  "gate": "pass: node_modules/.bin/vp run ready at cb7af03 after pnpm@12.25.1 install --frozen-lockfile (17 test files, 208 tests, 6/6 tasks)",
+  "summary": "No must-fix findings. rf14's findings: #1 fixed: touchesPattern(path, pattern, link) checks a glob's wildcard parents only for symbolic links, and a literal part's parents for any change. Probe-verified: package.json and pnpm-lock.yaml no longer match '*/src/' or '*/tests/**' through policyViolations/bumpDepsForbidden, while a link at a root path or at crates/oxc still does. Tests cover both directions (policy.test.ts, protected.test.ts, changes.test.ts). #2 fixed: on a missing .agents/policy.json, readPolicyFile reads entryAt('.agents'), and policyFromDirectory makes a symlink, submodule or file there policy-invalid (tested; a symlink to a file comes back from the contents API as type file and is invalid too). #3 fixed (README). #4 fixed: policyInvalid is set on the not-attempted outcome, logged in the run-end step.do and returned in TriageResult. #5 fixed in policy.ts. Floor unchanged: every floor caller (isProtectedPath, isTriageForbiddenPath including review/report.ts's merge gate, BUMP_DEPS_FORBIDDEN_PREFIXES) passes link=true, which is the old behavior, and the prefix lists are untouched. This repo's effective policy is unchanged: the pin test now checks the whole corpus for link=false and link=true. Security rules kept: the extra read is inside the read-policy step.do and returns only ParsedPolicy; the new reason text is factory-written. Findings, ranked: (1) nit (bug, fails open, low impact): apps/factory/src/changes.ts:57 and triage/workflow.ts:408 derive link from FileChange.mode, which is newMode ?? oldMode (changes.ts:41). So a typechange from a symbolic link to a regular file (git raw 'T', 120000 -> 100644) has link=false. bump-deps' verify and pull-request checks and triage's pull-request check miss it, while triage's verify (workflow.ts:608, isLinkChange(oldMode, newMode)) catches it. This contradicts the documented 'writes or removes a symbolic link'. Probe-verified: bump_deps_forbidden ['crates/*/src/'] does not bar replacing a link at crates/oxc with a file. The impact is limited: a regular file can only remove the alias a link created, never add matched content. Fix: keep the old mode on FileChange (or a link flag computed from both modes in readChanges) and add a test. (2) nit: apps/factory/src/steps.ts:122-123: the readPolicyFile doc comment was edited but not re-wrapped (a short line '`policy-invalid`; the caller must not go on with less').",
+  "findings": [
+    {"rank": 1, "severity": "nit (bug, fail-open, low impact)", "where": "apps/factory/src/changes.ts:41,57; apps/factory/src/triage/workflow.ts:408", "issue": "link flag from FileChange.mode (newMode ?? oldMode) misses a symlink->regular-file typechange; triage verify (workflow.ts:608) uses both modes"},
+    {"rank": 2, "severity": "nit", "where": "apps/factory/src/steps.ts:122-123", "issue": "edited doc comment not re-wrapped"}
+  ],
+  "gotchas": [
+    "setup-repo failed again (ERR_PNPM_BROKEN_LOCKFILE); decisions.md's fix (npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked in a worktree at /home/user/rf14b."
+  ]
+}
