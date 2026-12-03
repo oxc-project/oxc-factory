@@ -25,7 +25,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
   - `src/github.ts`: the GitHub App client and shared GitHub helpers.
   - `src/webhook.ts`: webhook signature verification, delivery ids, labels and bots, shared by the agents' `route()`s.
-  - `src/markdown.ts`: `neutralize()` and `fence()`, which make agent text safe to post.
+  - `src/markdown.ts`: `neutralize()`, `absolutize()` and `fence()`, which make agent text safe to post and its repository links absolute.
   - `src/protected.ts`: the paths the factory refuses to commit or merge.
   - `src/log.ts`: structured logs.
   - `src/bump-deps/`, the dependency-upgrade agent:
@@ -104,7 +104,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 
 ### Sandbox
 
-- The sandbox uses the Cloudflare-managed `cloudflare/debian-trixie` image, and `prepare()` installs git and Vite+ into it.
+- The sandbox uses the Cloudflare-managed `cloudflare/debian-trixie` image, and `prepare()` installs git, Vite+, and libatomic1 (which Vite+'s Node.js 26 needs) into it. The bootstrap ends with `vp node --version`, so a sandbox whose Node.js cannot start fails in prepare.
 - Do not add a Dockerfile. Building one needs Docker, and `vp run ready` must keep working inside the agent's own sandbox, which has none.
 - `prepare()` saves a Container snapshot right after the bootstrap, before cloning, so the snapshot holds tools only. Its key hashes the image and `BOOTSTRAP_SCRIPT`. It is stored in `SnapshotRegistry` under the agent's `snapshotName`, so every Durable Object of that class (every issue, for triage) restores the same one.
   - Bump `SNAPSHOT_VERSION` to retire a snapshot for any other reason.
