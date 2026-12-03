@@ -62,18 +62,25 @@ export function comparedFiles(files: Parameters<typeof toChangedFile>[0][] | und
 export interface MergeState {
   open: boolean;
   headSha: string;
+  /** The branch it merges into. */
+  baseRef: string;
   draft: boolean;
   labels: readonly string[];
 }
 
 /**
  * Why the run must not merge the reviewed commit any more, or null: someone closed the pull
- * request, pushed to it (the push's own run reviews the new head), made it a draft, or
- * labeled it `review: skip`.
+ * request, pushed to it (the push's own run reviews the new head), retargeted it to another
+ * base branch (the review read the old one's skill and diff), made it a draft, or labeled it
+ * `review: skip`.
  */
-export function stopReason(current: MergeState, reviewedSha: string): string | null {
+export function stopReason(
+  current: MergeState,
+  reviewed: { headSha: string; baseRef: string },
+): string | null {
   if (!current.open) return "it was closed";
-  if (current.headSha !== reviewedSha) return "someone pushed to it";
+  if (current.headSha !== reviewed.headSha) return "someone pushed to it";
+  if (current.baseRef !== reviewed.baseRef) return `its base branch changed to ${current.baseRef}`;
   if (current.draft) return "it became a draft";
   if (hasLabel(current.labels, SKIP_LABEL)) return `it was labeled ${SKIP_LABEL}`;
   return null;

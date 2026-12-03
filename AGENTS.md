@@ -105,7 +105,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     Do not loosen these, and keep outside contributors' pull requests out of them.
 - Pull request text, code and changed files are untrusted. The prompt wraps the title and body in `<pull_request>`, but the protection is structural: the agent holds no credentials, the Workflow does every write, and the gates above hold whatever the verdict.
 - The skill is read from the base commit through the GitHub API (`fileAt(..., baseSha)`), never from the pull request or the sandbox, where the pull request's own code has run (`vp install`), so a pull request cannot instruct its own reviewer.
-- The sandbox holds exactly the head that load-pr read: prepare fails as superseded if `refs/pull/N/head` moved. The merge is pinned to that commit (`pulls.merge` with `sha`), and every merge check, the merge step included, stops on a push, a close, a draft or `review: skip` (`stopReason()`).
+- The sandbox holds exactly the head that load-pr read: prepare fails as superseded if `refs/pull/N/head` moved. The merge is pinned to that commit (`pulls.merge` with `sha`), and every merge check, the merge step included, stops on a push, a close, a base branch change, a draft or `review: skip` (`stopReason()`).
 - The merge decision is its own step, before post-review, so a retried post-review posts, and the run acts on, the one decision recorded there.
 - The merge waits for the required checks only: `unstable` (an optional check failing) merges, and the not-merged comment names what GitHub last reported (`mergeReadiness()`, `waitedReason()`).
 - The merge waits after the cleanup step, so no sandbox is held while checks run.
