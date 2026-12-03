@@ -1,0 +1,21 @@
+{
+  "task": "rf04x",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "70318dd",
+  "reviewed": "factory-foundation/t04-triage-pipeline dc4513f..70318dd (one commit, parent dc4513f, author and committer Dunqing)",
+  "gate": "pass: node_modules/.bin/vp run ready at 70318dd after npm i -g pnpm@12.25.1 and pnpm install --frozen-lockfile; 6/6 tasks successful, tree clean afterwards.",
+  "r04_6": "fixed, with one gap (must-fix 1 below). Dropping commits that are ancestors of the latest merged PR's head is sound for the branch's content: everything reachable from that head and not from base went into the PR, so it is on base (squash or rebase) and also kept in refs/pull/<n>/head; the three-dot compare excludes only ancestors of merge-base(mergedHead, tip), which are ancestors of the merged head; partial listings, a 404 on the merged head, a recreated branch and older or missing merged PRs all fail toward keeping commits. The one unverified assumption is that a merged PR's head.sha never moves after the merge (f04x flagged it too); if it did, post-merge commits would be dropped.",
+  "summary": [
+    "MUST-FIX 1 - apps/factory/src/changes.ts:217 (with triage/workflow.ts:373 and :445): a person's open PR from factory/triage-<n> whose commits an earlier merged PR took now reads as foreign=[]. The pull-request step then force-moves the branch under that PR and openOrUpdatePullRequest (changes.ts:333) retitles it; review eligibility (review/pr.ts:164-181) keys on the PR's author, so the App's agent-written fix merges on the 'maintainer' path and skips the triage-fix gates (isSensitivePath, App-only commits). close-stale-pr also closes that person's PR. Scenario: PR #1 with a maintainer's commit is squash-merged, branch kept; the maintainer opens PR #2 from the same branch; the next triage run takes it over. The root is pre-existing in f04 (a person's PR on a branch holding only App commits), but f04x widens it to every merged branch. Fix: in both steps, refuse (human-pr / leave open) when an open PR on the branch is not authored by the App.",
+    "NIT 2 - apps/factory/src/triage/workflow.ts:381: with no open PR the human-pr link is now the latest closed/merged PR, which by the new rule never holds the blocking commits (they were pushed after it merged). Link /tree/<branch> or the compare from the merged head instead.",
+    "NIT 3 - apps/factory/src/changes.ts:217: unmergedSince runs inside branchState's try, whose catch reads any 404 as 'no history in common with main', so a 404 from pulls.list or the second compare is reported with the wrong reason. Fails safe (blocks); call it after the try/catch.",
+    "NIT 4 - apps/factory/src/changes.ts:279 vs :250: the 'N commits not listed' entry is dropped when tip == merged head but always kept by withoutMerged, even when the merged-head compare lists every commit, so a merged branch with >100 commits off main plus one later commit stays blocked for good. Safe, a liveness gap; f04x's result note ('always stay') also does not match the tip == merged head early return.",
+    "NIT 5 - tests: withoutMerged and three branchState cases are covered; unmergedSince's 404 path and the tip == merged head case with a 'not listed' entry are not. Doc comment at changes.ts:193 runs past the line width.",
+    "Security rules: kept. No credential reaches the sandbox or a step result; the human-pr url is GitHub's html_url or factory-built; mergeDecision and review/pr.ts are untouched; AGENTS.md's triage rule is updated for the new behavior."
+  ],
+  "gotchas": [
+    "code-review skill at high effort ran forked; finding 1 confirmed by hand against review/pr.ts eligibility and changes.ts openOrUpdatePullRequest. Not reproduced against the GitHub API.",
+    "setup-repo failed at session start with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's pnpm 12.25.1 fix worked, lockfile unchanged."
+  ]
+}
