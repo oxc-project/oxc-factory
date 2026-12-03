@@ -1,0 +1,43 @@
+{
+  "task": "f09b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+  "branch": "factory-foundation/t09-repo-environments",
+  "gate": "vp run ready (repo-local node_modules/.bin/vp, pnpm 12.25.1 frozen install) on the tree committed as 0774f72: passed, 6/6 tasks successful, exit 0. Fast-forward push 42e80f6..0774f72.",
+  "findings": {
+    "1": {
+      "outcome": "fixed",
+      "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+      "how": "TOKEN_GIT is now /usr/bin/git -c core.hooksPath=/dev/null and TOKEN_GIT_ENV sets PATH=/usr/bin:/bin (overrides SANDBOX_ENV's $VP_HOME/bin-first PATH, so `timeout` resolves there too). #cleanGitDir uses the same git, /bin/sh, TOKEN_GIT_ENV and withoutRepoEnv. With #2's fix no token-carrying git runs in a sandbox the setup touched anyway."
+    },
+    "2": {
+      "outcome": "fixed",
+      "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+      "how": "Option (a). prepare() uses the token only while no setup has run: the fresh clone (tools snapshot) and the build's fetch before the setup. Once the environment is restored or built, #moveToBranchHead and the PR fetch get TOKEN_GIT_ENV without the GIT_CONFIG_* auth. readEnvironment() returns null for private repositories (repos.get().private, which also covers internal), logged environment-unsupported, so they fall back to a fresh clone. AGENTS.md now pins the invariant ('Do not pass the token to a sandbox the setup ran in') and README says environments are public-only."
+    },
+    "3": {
+      "outcome": "fixed",
+      "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+      "how": "recordFailure() catches the registry error and returns 'not recorded: <error>' for the log, so both the build and restore catch paths still return 'failed' and fall back."
+    },
+    "4": {
+      "outcome": "fixed",
+      "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+      "how": "SnapshotRegistry.deleteBuildFailure(); #startEnvironment deletes the record after a build whose snapshot restored (best effort, logged environment-failure-not-cleared on error). README says a successful build resets the count."
+    },
+    "5": {
+      "outcome": "fixed",
+      "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+      "how": "timedOut now also requires the setup to have run for its whole limit (Date.now() - start >= setupLimitS * 1000). deadline.expired alone could not be used: the setup's limit keeps the 2-minute snapshot reserve, so the deadline is not expired when the setup times out."
+    }
+  },
+  "summary": "All five rf09 findings fixed in one fast-forward commit on t09 (0774f72). For #2 I chose option (a): the clone token never enters a sandbox the setup ran in, and private repositories get no environment until an unprivileged setup user exists (option b). Residual risk: a restored environment is still fully controlled by its root setup (and by any dependency lifecycle script the setup's install ran), so it can make the anonymous fetch, rev-parse and the workspace show code other than the real head (e.g. via /etc/hosts plus a CA, or a replaced git), which affects what the review agent sees and what bump-deps/triage diff. No credential is exposed, and the setup comes from the default branch, so this needs a compromised default branch or dependency; the merge stays pinned to the API-read SHA. Also untested beyond the gate: the token/no-token split lives in the Durable Object (no fake sandbox this run), so it is pinned by a comment and an AGENTS.md rule, not a test.",
+  "gotchas": [
+    "For the restack with t10: 0774f72 changes prepare() (tokenGitEnv vs gitEnv, setupRan), #startEnvironment (recordFailure try/catch, deleteBuildFailure), #buildEnvironment (setupLimitS/setupStarted) and #cleanGitDir (every #exec now passes { env: TOKEN_GIT_ENV, withoutRepoEnv: true }). t10 changes #exec/destroySandbox; keep both sides, and make sure #exec still merges options.env after SANDBOX_ENV so TOKEN_GIT_ENV's PATH wins.",
+    "Private repositories lose environments entirely; if the user wants them, option (b) (unprivileged setup user owning only /workspace and a cache dir, root-owned /usr,/etc,/opt/vite-plus) is the follow-up, then the token could return to restored fetches.",
+    "Restored runs now fetch anonymously from github.com: public-repo git over HTTPS has no auth rate limit issue in practice, but a repository flipped to private keeps its old snapshot in the registry until it ages out (it is just never restored, since readEnvironment returns null).",
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; npm i -g pnpm@12.25.1 and pnpm install --frozen-lockfile fixed it."
+  ],
+  "wip_branch": null
+}
