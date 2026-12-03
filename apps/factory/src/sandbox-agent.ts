@@ -1138,6 +1138,9 @@ export abstract class SandboxAgent extends Think<Env> {
     const files: FileChange[] = [];
     for (const entry of await this.changedPaths(base)) {
       const mode = fileMode(entry);
+      // A link replaced by a file is still a link change to the policy (`isLinkFileChange`).
+      const wasLink =
+        entry.oldMode === "120000" && mode !== "120000" ? { wasLink: true as const } : {};
       if (entry.newMode === null || entry.blob === null) {
         files.push({ path: entry.path, contentBase64: null, mode });
         continue;
@@ -1147,7 +1150,7 @@ export abstract class SandboxAgent extends Think<Env> {
         { quietStdout: true },
       );
       this.#assertOk(`read ${entry.path}`, content);
-      files.push({ path: entry.path, contentBase64: content.stdout.trim(), mode });
+      files.push({ path: entry.path, contentBase64: content.stdout.trim(), mode, ...wasLink });
     }
     return files;
   }

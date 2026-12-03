@@ -9,6 +9,7 @@ import {
   describeChanges,
   moveBranch,
   openOrUpdatePullRequest,
+  isLinkFileChange,
   isUnsupportedModeError,
   restoreBranch,
   unsupportedPaths,
@@ -429,7 +430,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const paths = files.map((file) => file.path);
       log("changed-files", { runId, files: describeChanges(files) });
       // Checked again here because verification itself can change files.
-      const changes = files.map((file) => ({ path: file.path, link: isLinkChange(file.mode) }));
+      const changes = files.map((file) => ({ path: file.path, link: isLinkFileChange(file) }));
       const forbidden = forbiddenChange(changes, policy, runId);
       if (forbidden) return forbidden;
       // Nothing to commit is the agent failing to fix a bug it just reproduced, not the default

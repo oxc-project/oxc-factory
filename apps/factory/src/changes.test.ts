@@ -6,6 +6,7 @@ import {
   fileMode,
   foreignCommits,
   forceBranch,
+  isLinkFileChange,
   isUnsupportedModeError,
   NO_REF,
   openOrUpdatePullRequest,
@@ -104,6 +105,16 @@ describe("change pipeline", () => {
     // `link` is a symbolic link, which could stand in for a directory holding `link/src/`.
     const policy = { ...NO_POLICY, bump_deps_forbidden: ["*/src/"] };
     expect(policyViolations(files.slice(0, 3), bumpDepsForbidden(policy))).toEqual(["link"]);
+  });
+
+  it("counts a symbolic link replaced by a file as a link change", () => {
+    const policy = { ...NO_POLICY, bump_deps_forbidden: ["*/src/"] };
+    const replaced: FileChange = { path: "app", contentBase64: "", mode: "100644", wasLink: true };
+    expect(isLinkFileChange(replaced)).toBe(true);
+    expect(policyViolations([replaced], bumpDepsForbidden(policy))).toEqual(["app"]);
+    const { wasLink: _, ...plain } = replaced;
+    expect(isLinkFileChange(plain)).toBe(false);
+    expect(policyViolations([plain], bumpDepsForbidden(policy))).toEqual([]);
   });
 
   it("describes changes for the log", () => {

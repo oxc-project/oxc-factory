@@ -57,13 +57,18 @@ export function isUnsupportedModeError(error: unknown): boolean {
   return error instanceof Error && error.message.includes(UNSUPPORTED_MODE);
 }
 
+/** Whether `file` writes, removes or replaces a symbolic link: `isLinkChange` for a `FileChange`. */
+export function isLinkFileChange(file: FileChange): boolean {
+  return file.wasLink === true || isLinkChange(file.mode);
+}
+
 /** The paths in `files` that `forbidden` rejects, with `D ` before deleted ones. */
 export function policyViolations(
   files: readonly FileChange[],
   forbidden: (change: PathChange) => boolean,
 ): string[] {
   return files
-    .filter((file) => forbidden({ path: file.path, link: isLinkChange(file.mode) }))
+    .filter((file) => forbidden({ path: file.path, link: isLinkFileChange(file) }))
     .map((file) => (file.contentBase64 === null ? `D ${file.path}` : file.path));
 }
 
