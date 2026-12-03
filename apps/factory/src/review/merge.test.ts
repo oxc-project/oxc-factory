@@ -171,8 +171,11 @@ describe("isRateLimited", () => {
     expect(rateLimitWaitMs(error({ "x-ratelimit-reset": String(now / 1000 + 600) }), now)).toBe(
       600_000,
     );
-    // A reset already past waits nothing; no header waits a minute.
-    expect(rateLimitWaitMs(error({ "x-ratelimit-reset": String(now / 1000 - 5) }), now)).toBe(0);
+    // retry-after: 0 or a reset already past still waits a second; no header waits a minute.
+    expect(rateLimitWaitMs(error({ "retry-after": "0" }), now)).toBe(1_000);
+    expect(rateLimitWaitMs(error({ "x-ratelimit-reset": String(now / 1000 - 5) }), now)).toBe(
+      1_000,
+    );
     expect(rateLimitWaitMs(error({}, "You have exceeded a secondary rate limit"), now)).toBe(
       60_000,
     );
