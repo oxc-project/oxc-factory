@@ -260,6 +260,13 @@ describe("renderComment for feature requests", () => {
 describe("pull request", () => {
   it("falls back to a title from the issue", () => {
     expect(prTitle(fixReport, "x", 7)).toBe("fix(factory): keep the last line in truncateTail");
+    for (const [title, expected] of [
+      ["fix(linter,parser): crash", "fix(linter,parser): crash"],
+      ["fix(@oxc-project/types): wrong", "fix(@\u200boxc-project/types): wrong"],
+      ["fix(parser): Panic: on empty input", "fix(parser): Panic: on empty input"],
+    ]) {
+      expect(prTitle({ ...fixReport, title }, "x", 7)).toBe(expected);
+    }
     expect(prTitle({ ...fixReport, title: " " }, "Crash  on\nempty input", 7)).toBe(
       "fix: Crash on empty input (#7)",
     );
@@ -281,6 +288,7 @@ describe("pull request", () => {
       ["GH-9 crashes", "GH-9 crashes"],
       ["o/r#9 crashes", "o/r#9 crashes"],
       ["https://github.com/o/r/issues/9", "https://github.com/o/r/issues/9"],
+      ["&num;9 crashes", "&num;9 crashes"],
     ]) {
       expect(fallback(issueTitle)).toBe(`fix: \u200b${subject} (#7)`);
     }
@@ -319,6 +327,22 @@ describe("pull request", () => {
     const closes = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[\w.-]+\/[\w.-]+)?#\d+/gi;
     expect(body.match(closes)).toEqual(["Fixes #7"]);
     expect(prTitle({ ...fixReport, title: "fix: closes #3" }, "x", 7)).not.toMatch(closes);
+    const titled = (title: string) => prTitle({ ...fixReport, title }, "x", 7);
+    for (const title of ["fix: &num;7", "fix: [x][1]\n\n[1]: https://github.com/o/r/issues/7"]) {
+      expect(titled(title)).toMatch(/^f\u200bix: /);
+    }
+    const startsWithFix = renderPrBody({
+      runId: "r",
+      issue: 7,
+      repo: "o/r",
+      headSha: "0123456789abcdef",
+      investigation: investigation({ rootCause: "fix: &num;12" }),
+      fix: { ...fixReport, summary: "fix: crash" },
+      paths: [],
+      sensitive: [],
+    });
+    expect(startsWithFix).toContain("f\u200bix: crash");
+    expect(startsWithFix).toContain("f\u200bix: &num;12");
   });
 
   it("keeps changed paths with line breaks inside their code spans", () => {
