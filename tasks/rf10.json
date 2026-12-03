@@ -8,7 +8,7 @@
   "brief": "Read-only review of fix task f10: only its fix commits on factory-foundation/t10-exclusive-prepare, from e0e6bbf to the head in results/f10-a<n>.json (ab98461) (n = the task's attempts in tasks/f10.json). Do not push code and do not edit any branch except the board's results file.\n- Read decisions.md (the \"Standing rule for review findings\" and \"One restack at the end\"), tasks/f10.json, the review result(s) it answers, and the project's AGENTS.md. Form your own view before reading f10's summary.\n- For each finding, is it fixed, or is the refutation or won't-fix sound? Use the code-review skill at high effort on the fix commits (e0e6bbf..<head>). Are AGENTS.md's security rules kept, and do the fixes have tests?\n- Run the gate (vp run ready, with the repository's node_modules/.bin/vp; decisions.md has the pnpm gotcha) on the fixed head.\n- Result: status 'landed' with sha = the reviewed head, gate = your gate run, and summary = the findings ranked, each marked must-fix or nit with file:line. Your findings are not auto-fixed: the dispatcher sends them to the user.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydZoNgQnMdDtF5yXW84",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
