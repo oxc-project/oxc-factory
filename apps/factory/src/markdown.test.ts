@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import { absolutize, blobLink, fence, inlineCode, neutralize } from "./markdown.ts";
+import {
+  absolutize,
+  blobLink,
+  fence,
+  inlineCode,
+  neutralize,
+  neutralizeAfterKeyword,
+} from "./markdown.ts";
 
 describe("absolutize", () => {
   it("rewrites relative repository paths to the commit's blob URL", () => {
@@ -112,6 +119,8 @@ describe("neutralize", () => {
       "auto-fix: x",
       "\u00e9fixes #7",
       "\u4e2dFixes #7",
+      "\u017ffixes #7",
+      "\u212Aclose #7",
     ]) {
       const safe = neutralize(text);
       expect(safe).not.toMatch(/close|fix|resolve/i);
@@ -120,9 +129,23 @@ describe("neutralize", () => {
   });
 
   it("leaves a title's conventional-commit fix type alone", () => {
-    for (const text of ["fix: typo", "fix(factory): keep the last line", "fix(a/b)!: drop x"]) {
+    for (const text of [
+      "fix: typo",
+      "fix(factory): keep the last line",
+      "fix(a/b)!: drop x",
+      "fix(linter,parser): crash",
+      "fix: [linter] crash",
+      "fix: `no-foo` false positive",
+      "fix: Panic: x",
+      "fix: 1.2 regression",
+      "fix: can't parse",
+      "fix(parser): Panic: on empty input",
+    ]) {
       expect(neutralize(text)).toBe(text);
     }
+    expect(neutralize("fix(@oxc-project/types): wrong")).toBe(
+      "fix(@\u200boxc-project/types): wrong",
+    );
     for (const text of [
       "fix: #7",
       "fix: GH-7",
@@ -132,6 +155,14 @@ describe("neutralize", () => {
       "fix(#7): word",
       "fix(o/r#7): word",
       "fix(a b): word",
+      "fix(GH-7): word",
+      "fix(www.github.com/o/r/issues/7): word",
+      "fix(https://github.com/o/r/issues/7): word",
+      "fix(github.com/o/r/pull/7): word",
+      "fix: www.github.com/o/r/issues/7",
+      "fix: (#7)",
+      "fix:  #7",
+      "fix:",
       "Fixes: crash",
     ]) {
       expect(neutralize(text)).not.toMatch(/^fix/i);
@@ -151,6 +182,18 @@ describe("neutralize", () => {
     ]) {
       expect(neutralize(text)).toBe(text);
     }
+  });
+});
+
+describe("neutralizeAfterKeyword", () => {
+  it("defuses a leading issue reference and nothing else", () => {
+    for (const text of ["#9 crashes", "GH-9 crashes", "o/r#9", "https://github.com/o/r/issues/9"]) {
+      expect(neutralizeAfterKeyword(text)).toBe(`\u200b${text}`);
+    }
+    for (const text of ["[linter] crash", "Panic: x", "1.2 regression", "crash in #9"]) {
+      expect(neutralizeAfterKeyword(text)).toBe(text);
+    }
+    expect(neutralizeAfterKeyword("fixes #3")).toBe("f\u200bixes #3");
   });
 });
 
