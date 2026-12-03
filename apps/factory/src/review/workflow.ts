@@ -26,7 +26,13 @@ import {
   type MergeState,
   type WaitedCheck,
 } from "./merge.ts";
-import { isRateLimited, loadCheckGate, loadPullRequest, type PullRequestContext } from "./pr.ts";
+import {
+  isRateLimited,
+  isTransient,
+  loadCheckGate,
+  loadPullRequest,
+  type PullRequestContext,
+} from "./pr.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
   diffLines,
@@ -44,6 +50,13 @@ import {
   type Verdict,
 } from "./report.ts";
 import { SKIP_LABEL, type Trigger } from "./webhook.ts";
+
+/**
+ * How many times the compare step asks GitHub when it answers with a server error or a rate
+ * limit, and the delay before the first retry, which grows with each one.
+ */
+const COMPARE_ATTEMPTS = 3;
+const COMPARE_RETRY_DELAY_MS = 5_000;
 
 /** How long a run waits for the required checks before it gives up on merging. */
 const MERGE_WAIT_MINUTES = 30;
@@ -211,21 +224,30 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
 
     // Its own step, so a comparison GitHub cannot make (a huge diff that errors or times out)
     // ends in "not merged" instead of failing the run before the review is posted. Only the
-    // compare API's own HTTP errors do: a token or code failure still fails the run.
+    // compare API's own HTTP errors do: a token or code failure still fails the run. A server
+    // error or a rate limit is retried here, a few times, before it counts: the step's own
+    // retries would fail the run instead, and a huge diff keeps failing with a 5xx.
     const compared = await step.do("compare", GITHUB_RETRY, async (): Promise<Compared> => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      try {
-        const { data: comparison } = await github.rest.repos.compareCommits({
-          ...this.#repo,
-          // base...head: the changes since their merge base, as the pull request's diff shows them.
-          base: prepared.baseSha,
-          head: pr.headSha,
-          per_page: 1,
-        });
-        return { ...comparedFiles(comparison.files), error: null };
-      } catch (error) {
-        if (httpStatus(error) === undefined) throw error;
-        return { files: [], complete: false, error: describeError(error).message };
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const { data: comparison } = await github.rest.repos.compareCommits({
+            ...this.#repo,
+            // base...head: the changes since their merge base, as the pull request's diff shows.
+            base: prepared.baseSha,
+            head: pr.headSha,
+            per_page: 1,
+          });
+          return { ...comparedFiles(comparison.files), error: null };
+        } catch (error) {
+          if (httpStatus(error) === undefined) throw error;
+          if (attempt < COMPARE_ATTEMPTS && isTransient(error)) {
+            log("compare-retry", { runId, attempt, ...describeError(error) }, "warn");
+            await new Promise((resolve) => setTimeout(resolve, COMPARE_RETRY_DELAY_MS * attempt));
+            continue;
+          }
+          return { files: [], complete: false, error: describeError(error).message };
+        }
       }
     });
 
