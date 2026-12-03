@@ -7,7 +7,7 @@
   "files": [],
   "brief": "Read decisions.md and results/r17-a1.json. On factory-foundation/t17-review-fixes-a (now 0237ae3), fix r17's findings 1-8 (9 is noting only):\n(1) must-fix: manifests.ts isRegistryChange must accept a change only when aliasTarget(after) === aliasTarget(before), with a plain specifier aliasing its own name (this also fixes 8);\n(2) must-fix: checkLockfileChange has no alias rule, so a lockfile-only edit can resolve an importer to another package; refuse a lockfile change whose resolved package name for an importer differs from the manifest's (fail closed if it can't tell), with tests;\n(3)-(7): the nits as r17 describes them (merge commits on factory/bump-deps, the link:true over-refusal at merge and its wording, re-reading the policy before the merge, human-pr linking the open PR, the 'which is not a file' wording).\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 → t10, r02 #1 → t11, r05 #1 → t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydbedNNs3ABY9JhVkj2",
   "attempts": 1,
   "wip_branch": null,
