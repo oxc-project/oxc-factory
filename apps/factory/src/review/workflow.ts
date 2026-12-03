@@ -274,7 +274,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const event = reviewEvent(verdict, pr.ownPullRequest);
     const create = async (inline: boolean) => {
       const { inline: comments, general } = inline
-        ? placeFindings(review.findings, commentable)
+        ? placeFindings(review.findings, commentable, this.env.REVIEW_REPO, pr.headSha)
         : { inline: [], general: review.findings };
       const body = renderReviewBody({
         runId,

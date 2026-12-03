@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { neutralize } from "../markdown.ts";
+import { absolutize, neutralize } from "../markdown.ts";
 import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
 
 /** What the agent returns after reviewing. Every field is required; see the sentinels. */
@@ -152,7 +152,11 @@ const SEVERITY: Record<Finding["severity"], string> = {
 export function placeFindings(
   findings: readonly Finding[],
   commentable: ReadonlyMap<string, ReadonlySet<number>>,
+  /** `owner/repo`, for absolute links: relative ones resolve against the page and 404. */
+  repo: string,
+  headSha: string,
 ): { inline: InlineComment[]; general: Finding[] } {
+  const agentText = (text: string) => absolutize(neutralize(text), repo, headSha);
   const inline: InlineComment[] = [];
   const general: Finding[] = [];
   for (const finding of findings) {
@@ -162,7 +166,7 @@ export function placeFindings(
         path,
         line: finding.line,
         side: "RIGHT",
-        body: `${SEVERITY[finding.severity]}: ${neutralize(finding.body.trim())}`,
+        body: `${SEVERITY[finding.severity]}: ${agentText(finding.body.trim())}`,
       });
     } else {
       general.push(finding);
@@ -203,8 +207,10 @@ function link(repo: string, sha: string, finding: Finding): string {
 
 export function renderReviewBody(input: ReviewBodyInput): string {
   const { review } = input;
+  // Agent-written markdown as posted: mention-safe, and relative repository links absolute.
+  const agentText = (text: string) => absolutize(neutralize(text), input.repo, input.headSha);
   const lines: string[] = [reviewMarker(input.runId)];
-  lines.push(`### Review: ${HEADLINES[input.verdict]}`, "", neutralize(review.summary.trim()), "");
+  lines.push(`### Review: ${HEADLINES[input.verdict]}`, "", agentText(review.summary.trim()), "");
   lines.push(
     input.decision.merge
       ? "**Merge:** I'll merge this once the required checks pass, if no one pushes to it first."
@@ -214,7 +220,7 @@ export function renderReviewBody(input: ReviewBodyInput): string {
     lines.push("", "#### Findings", "");
     for (const finding of input.general) {
       lines.push(
-        `- ${SEVERITY[finding.severity]} ${link(input.repo, input.headSha, finding)}: ${neutralize(finding.body.trim())}`,
+        `- ${SEVERITY[finding.severity]} ${link(input.repo, input.headSha, finding)}: ${agentText(finding.body.trim())}`,
       );
     }
   }
