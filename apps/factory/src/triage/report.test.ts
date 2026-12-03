@@ -179,8 +179,8 @@ describe("renderComment", () => {
       paths: [],
       sensitive: [],
     });
-    // In the body, a closing keyword in code is defused too: the squash commit message can be
-    // the body as plain text.
+    // In the pull request body, unlike the comment, a closing keyword in code is defused too: the
+    // squash commit message can be the body as plain text.
     expect(body).toContain("- `cargo test r\u200besolve @x`");
   });
 

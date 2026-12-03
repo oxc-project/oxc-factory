@@ -77,7 +77,7 @@ function forbiddenChange(paths: readonly string[], runId: string): FixOutcome | 
   log("protected-change-rejected", { runId, paths: forbidden }, "error");
   return {
     status: "discarded",
-    reason: `it changed ${forbidden.map(inlineCode).join(", ")}, which a triage fix may not touch.`,
+    reason: `it changed ${forbidden.map((path) => inlineCode(path)).join(", ")}, which a triage fix may not touch.`,
   };
 }
 

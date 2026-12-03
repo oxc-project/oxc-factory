@@ -72,7 +72,7 @@ export type Eligibility =
 export type MergeDecision = { merge: true } | { merge: false; reason: string };
 
 function listPaths(paths: readonly string[]): string {
-  const shown = paths.slice(0, 5).map(inlineCode);
+  const shown = paths.slice(0, 5).map((path) => inlineCode(path));
   return paths.length > 5 ? `${shown.join(", ")} and ${paths.length - 5} more` : shown.join(", ");
 }
 
@@ -235,7 +235,15 @@ export function renderReviewBody(input: ReviewBodyInput): string {
   const agentText = (text: string) =>
     agentMarkdown(text, input.repo, input.headSha, { comment: true });
   const lines: string[] = [reviewMarker(input.runId)];
-  lines.push(`### Review: ${HEADLINES[input.verdict]}`, "", agentText(review.summary.trim()), "");
+  lines.push(
+    `### Review: ${HEADLINES[input.verdict]}`,
+    "",
+    agentMarkdown(review.summary.trim(), input.repo, input.headSha, {
+      comment: true,
+      startsLine: true,
+    }),
+    "",
+  );
   lines.push(
     input.decision.merge
       ? "**Merge:** I'll merge this once its checks pass (the ones the base branch requires, or every check if it requires none), if no one pushes to it first."
@@ -245,14 +253,14 @@ export function renderReviewBody(input: ReviewBodyInput): string {
     lines.push("", "#### Findings", "");
     for (const finding of input.general) {
       lines.push(
-        `- ${SEVERITY[finding.severity]} ${blobLink(input.repo, input.headSha, finding.path, finding.line)}: ${agentText(finding.body.trim())}`,
+        `- ${SEVERITY[finding.severity]} ${blobLink(input.repo, input.headSha, finding.path, finding.line, { comment: true })}: ${agentText(finding.body.trim())}`,
       );
     }
   }
   if (review.checks.length > 0) {
     lines.push("", "#### Checks I ran", "");
     for (const check of review.checks) {
-      lines.push(`- ${inlineCode(check.trim())}`);
+      lines.push(`- ${inlineCode(check.trim(), { comment: true })}`);
     }
   }
   lines.push(
