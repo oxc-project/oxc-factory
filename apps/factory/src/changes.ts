@@ -141,7 +141,7 @@ export async function alreadyOnBranch(
 /** A commit as GitHub lists it: its author's account, null when no account matches. */
 export interface ListedCommit {
   sha: string;
-  author: { login: string } | null;
+  author: { login?: string } | null;
 }
 
 /**
