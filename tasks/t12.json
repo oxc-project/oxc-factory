@@ -11,7 +11,7 @@
   "brief": "Read decisions.md, then results/r05-a1.json. Stack B, top layer: branch factory-foundation/t12-closing-keywords from t11's branch (factory-foundation/t11-unstable-gate). markdown.ts:18 (at t05) defuses closing keywords only before some reference forms, so 'Fixes <https://\u2026/issues/7>' and 'Fixes \"#7\"' still close issues when the PR merges. This matters most for bump-deps, which auto-merges. Done when neutralize() defuses every GitHub closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved, in any case and followed by anything), without mangling ordinary prose more than needed, and tests cover the forms in r05's finding plus cross-repo (owner/repo#N) and URL forms. Skills: writing-commits-and-prs.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydaGjxnF372vmXAF24W",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
