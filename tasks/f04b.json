@@ -1,0 +1,20 @@
+{
+  "id": "f04b",
+  "title": "Fix rf04's and rf04x's findings on t04 (round 2)",
+  "depends_on": [
+    "rf04",
+    "rf04x"
+  ],
+  "files": [
+    "only the named layer's branch (fast-forward commits)"
+  ],
+  "brief": "Round 2 of fixes for layer t04 (decisions.md: \"Fix all review bugs please\"; the last automatic round; f04 and f04x were both round 1). Read decisions.md, then results/rf04-a1.json and results/rf04x-a1.json. On factory-foundation/t04-triage-pipeline (now 70318dd), fix rf04's must-fix #1 (an empty diff must stay a plain 'discarded', not 'up-to-date', so it never closes a working fix PR; only alreadyOnBranch gives 'up-to-date') and its nits (#2: if cheap, make moveBranch robust to the GraphQL schema, e.g. the preview Accept header, or say so; #3 close-stale-pr compare-and-swap on the head SHA and the App as opener; #4 and the rest), plus every rf04x finding.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
