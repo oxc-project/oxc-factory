@@ -110,6 +110,8 @@ describe("neutralize", () => {
       "It fixes the crash.",
       "Closed the file handle.",
       "auto-fix: x",
+      "\u00e9fixes #7",
+      "\u4e2dFixes #7",
     ]) {
       const safe = neutralize(text);
       expect(safe).not.toMatch(/close|fix|resolve/i);

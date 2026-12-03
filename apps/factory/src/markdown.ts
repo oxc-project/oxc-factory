@@ -15,10 +15,11 @@ const ZWSP = "\u200b";
  * of issue reference after a keyword (`#12`, `GH-12`, `owner/repo#12`, URLs bare or in `<>`,
  * escaped or quoted), so the keyword itself is defused rather than the reference. A keyword
  * inside a longer word (`prefix`, `fixture`, `enclosed`) is left alone; `_` counts as a word
- * boundary, so `__Fixes__` is defused too.
+ * boundary, so `__Fixes__` is defused too. Only an ASCII letter or digit before the keyword
+ * keeps it: whether GitHub treats `éfixes #7` as a keyword is unknown, so it is defused.
  */
 const CLOSING_KEYWORD =
-  /(?<![\p{L}\p{N}])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?![\p{L}\p{N}])/giu;
+  /(?<![A-Za-z0-9])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?![\p{L}\p{N}])/giu;
 
 /**
  * A conventional-commit `fix` header at the start of a title (`fix: crash`, `fix(scope)!: keep`)
