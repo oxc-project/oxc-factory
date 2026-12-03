@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { absolutize, inlineCode, neutralize } from "../markdown.ts";
+import { agentMarkdown, blobLink, inlineCode, neutralize } from "../markdown.ts";
 import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
 import { retargetedReason } from "./merge.ts";
 
@@ -179,7 +179,6 @@ export function placeFindings(
   repo: string,
   headSha: string,
 ): { inline: InlineComment[]; general: Finding[] } {
-  const agentText = (text: string) => absolutize(neutralize(text), repo, headSha);
   const inline: InlineComment[] = [];
   const general: Finding[] = [];
   for (const finding of findings) {
@@ -189,7 +188,7 @@ export function placeFindings(
         path,
         line: finding.line,
         side: "RIGHT",
-        body: `${SEVERITY[finding.severity]}: ${agentText(finding.body.trim())}`,
+        body: `${SEVERITY[finding.severity]}: ${agentMarkdown(finding.body.trim(), repo, headSha)}`,
       });
     } else {
       general.push(finding);
@@ -231,36 +230,28 @@ export interface ReviewBodyInput {
   decision: MergeDecision;
 }
 
-function link(repo: string, sha: string, finding: Finding): string {
-  const path = finding.path.replace(/^(?:\.\/)+/, "").replaceAll("`", "");
-  const label = finding.line > 0 ? `${path}:${finding.line}` : path;
-  const url = `https://github.com/${repo}/blob/${sha}/${encodeURI(path)}${finding.line > 0 ? `#L${finding.line}` : ""}`;
-  return `[\`${label}\`](${url})`;
-}
-
 export function renderReviewBody(input: ReviewBodyInput): string {
   const { review } = input;
-  // Agent-written markdown as posted: mention-safe, and relative repository links absolute.
-  const agentText = (text: string) => absolutize(neutralize(text), input.repo, input.headSha);
+  const agentText = (text: string) => agentMarkdown(text, input.repo, input.headSha);
   const lines: string[] = [reviewMarker(input.runId)];
   lines.push(`### Review: ${HEADLINES[input.verdict]}`, "", agentText(review.summary.trim()), "");
   lines.push(
     input.decision.merge
       ? "**Merge:** I'll merge this once the required checks pass, if no one pushes to it first."
-      : `**Merge:** I won't merge this: ${input.decision.reason}.`,
+      : `**Merge:** I won't merge this: ${neutralize(input.decision.reason)}.`,
   );
   if (input.general.length > 0) {
     lines.push("", "#### Findings", "");
     for (const finding of input.general) {
       lines.push(
-        `- ${SEVERITY[finding.severity]} ${link(input.repo, input.headSha, finding)}: ${agentText(finding.body.trim())}`,
+        `- ${SEVERITY[finding.severity]} ${blobLink(input.repo, input.headSha, finding.path, finding.line)}: ${agentText(finding.body.trim())}`,
       );
     }
   }
   if (review.checks.length > 0) {
     lines.push("", "#### Checks I ran", "");
     for (const check of review.checks) {
-      lines.push(`- \`${neutralize(check.replaceAll(/\s+/g, " ").trim()).replaceAll("`", "'")}\``);
+      lines.push(`- ${inlineCode(neutralize(check.trim()))}`);
     }
   }
   lines.push(
