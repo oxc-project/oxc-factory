@@ -14,7 +14,7 @@
   "brief": "Read decisions.md first: its rules (landing, stacks, gate, identity, gotchas) apply. Paths are under apps/factory/src/ unless they start with apps/ or a dot. Stack B, layer 2: branch factory-foundation/t05-safe-text from t02's branch. AGENTS.md says agent text reaches GitHub only through neutralize(), for every agent. Make that true and hard to get wrong: one function (or a small set in markdown.ts) for agent-derived prose, file paths, and link targets. Fix: link() in review/report.ts:211-216 (encodeURI leaves ')' and '@': path 'x)@org/team' mentions a team; newlines break the label); the bump-deps PR body never neutralizes notes, reason, codeChanges (bump-deps/report.ts:44-83); inlineCode() keeps newlines, so paths escape the span in merge reasons (review/report.ts:89, :227) and triage PR bodies (triage/report.ts:270, :275); closing keywords in agent text (close/closes/closed/fix/fixes/fixed/resolve/resolves/resolved #N or owner/repo#N) are defused, while the factory's own 'Fixes #<issue>' line stays (triage/report.ts:232, :261, :264). Add regression tests for each case. Do not touch any workflow.ts (stack A owns triage and bump-deps workflows; t02 owns review's). Skills: writing-commits-and-prs.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydbpr3GReXqFHbK2FRa",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
