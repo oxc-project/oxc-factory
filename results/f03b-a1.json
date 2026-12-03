@@ -1,0 +1,18 @@
+{
+  "task": "f03b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "d3df857",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "gate": "pass: node_modules/.bin/vp run ready at d3df857's tree (pnpm 12.25.1, pnpm install --frozen-lockfile); check clean on 67 files, 12 test files / 98 tests passed, build ok, exit 0, tree clean after",
+  "findings": [
+    {"finding": "rf03 MUST-FIX protected.ts:37 FACTORY_SAFETY_PREFIXES misses webhook.ts (hasLabel/labelNames read by the merge gate) and index.ts (verifySignature caller)", "outcome": "fixed", "sha": "d3df857", "note": "Added apps/factory/src/webhook.ts and apps/factory/src/index.ts to FACTORY_SAFETY_PREFIXES, the doc comment and README's list; protected.test.ts asserts both are forbidden to bump-deps and webhook.test.ts is not."},
+    {"finding": "rf03 nit protected.ts:37 markdown.ts (neutralize) left out", "outcome": "fixed", "sha": "d3df857", "note": "Added apps/factory/src/markdown.ts with the same doc comment, README and test coverage, since neutralize() backs an AGENTS.md security rule."}
+  ],
+  "summary": "One fast-forward commit d3df857 (906e3d8..d3df857) on t03: bump-deps is now barred from webhook.ts, index.ts and markdown.ts. Entries are exact file paths, so touches() also bars their parent directories (already barred) and nothing else; webhook.test.ts and markdown.test.ts stay editable. No rebase or force-push. Authored and committed by Dunqing.",
+  "gotchas": [
+    "setup-repo failed again with the pnpm 10 lockfile issue; decisions.md's Gotchas fix (npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked with the lockfile unchanged.",
+    "Test count stays at 98: the new assertions extend the existing isBumpDepsForbiddenPath test."
+  ],
+  "wip_branch": "wip/factory-foundation-f03b"
+}
