@@ -1,0 +1,17 @@
+{
+  "task": "f12",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "cc159ce05988426f0058746f79225e95e0faab1a",
+  "branch": "factory-foundation/t12-closing-keywords",
+  "gate": "pass: node_modules/.bin/vp run ready (Vite+ 1.8.0, pnpm 12.25.1) on cc159ce exited 0; vp check clean, 110 tests passed, every app built.",
+  "findings": {
+    "r12 #1": "fixed 230a63c: CLOSING_KEYWORD's lookbehind is ASCII again ((?<![A-Za-z0-9])), so 'éfixes #7' and '中Fixes #7' are defused (tests added). The lookahead stays Unicode, since GitHub needs whitespace after the keyword anyway.",
+    "r12 #2": "fixed e924b9c: CONVENTIONAL_FIX's scope is [\\w./-]*, so 'fix(#7): word', 'fix(o/r#7): word' and 'fix(a b): word' are defused (tests added).",
+    "r12 #3": "not handled here: it is r05 #2, fixed in f05 on t05's branch.",
+    "r12 #4": "fixed cc159ce: prTitle()'s fallback drops a leading fix header from the issue title ('fix: crash' gives 'fix: crash (#7)'), and it neutralizes the whole assembled title. That also fixes a bug that was already there: the literal 'fix: ' before an issue title such as '#9 crashes' gave 'fix: #9 crashes (#7)', and its squash commit would close #9. Now that gives 'f\\u200bix: #9 crashes (#7)' (tests added)."
+  },
+  "summary": "Three fast-forward commits on t12 (7079b3b..cc159ce), one per finding: an ASCII keyword lookbehind, a plain-name scope for the exempt fix header, and a fallback PR title neutralized as a whole. No rebase or force-push, and no other branch was touched. Only markdown.ts, triage/report.ts and their tests changed. No change to AGENTS.md or README.md was needed.",
+  "gotchas": "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; decisions.md's pnpm 12.25.1 fix worked with no lockfile change. The test count stays 110 because the new cases are assertions inside existing it() blocks.",
+  "wip_branch": "wip/factory-foundation-f12"
+}
