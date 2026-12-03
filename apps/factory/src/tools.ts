@@ -59,22 +59,51 @@ export function assertFetchAllowed(url: string): URL {
   return parsed;
 }
 
-/** Parses `git status --porcelain=v1 -z` output into changed and deleted paths. */
-export function parsePorcelainZ(output: string): { path: string; deleted: boolean }[] {
-  const entries = output.split("\0").filter(Boolean);
-  const result: { path: string; deleted: boolean }[] = [];
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]!;
-    const status = entry.slice(0, 2);
-    const path = entry.slice(3);
-    if (status.startsWith("R") || status.startsWith("C")) {
-      // Renames are followed by the original path; treat as delete + add.
-      const original = entries[++i];
-      if (original) result.push({ path: original, deleted: true });
-      result.push({ path, deleted: false });
-      continue;
-    }
-    result.push({ path, deleted: status.includes("D") });
+/** A Git file mode the factory commits: a regular file, an executable, or a symbolic link. */
+export type FileMode = "100644" | "100755" | "120000";
+
+/** One path that differs between two Git trees, as `git diff --raw` reports it. */
+export interface RawDiffEntry {
+  path: string;
+  /** The mode on the old side, or null when the path is new. */
+  oldMode: string | null;
+  /** The mode on the new side, or null when the path is deleted. */
+  newMode: string | null;
+  /** The blob on the new side, or null when the path is deleted. */
+  blob: string | null;
+}
+
+const RAW_HEADER = /^:(\d{6}) (\d{6}) [0-9a-f]{40,64} ([0-9a-f]{40,64}) ([ADMT])$/;
+const NO_MODE = "000000";
+
+/**
+ * Parses `git diff --raw -z --no-renames --no-abbrev` output. Each entry is a header
+ * (`:<old mode> <new mode> <old blob> <new blob> <status>`) and a path, NUL-terminated.
+ * Throws on anything else, so an unexpected status (a rename, say) is never misread.
+ */
+export function parseRawDiffZ(output: string): RawDiffEntry[] {
+  const fields = output.split("\0");
+  if (fields.at(-1) === "") fields.pop();
+  const entries: RawDiffEntry[] = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const header = RAW_HEADER.exec(fields[i]!);
+    const path = fields[i + 1];
+    if (!header || !path)
+      throw new Error(`Unexpected git diff output: ${JSON.stringify(fields[i])}`);
+    const [, oldMode, newMode, blob, status] = header as unknown as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    const deleted = status === "D";
+    entries.push({
+      path,
+      oldMode: oldMode === NO_MODE ? null : oldMode,
+      newMode: deleted ? null : newMode,
+      blob: deleted ? null : blob,
+    });
   }
-  return result;
+  return entries;
 }

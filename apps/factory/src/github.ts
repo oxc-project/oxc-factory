@@ -4,6 +4,7 @@
  */
 import { App, Octokit as OctokitCore } from "octokit";
 import { DELETE_FILE, createPullRequest } from "octokit-plugin-create-pull-request";
+import type { FileMode } from "./tools.ts";
 
 export const Octokit = OctokitCore.plugin(createPullRequest).defaults({
   userAgent: "oxc-factory",
@@ -101,10 +102,13 @@ export async function resolveTagCommit(
   }
 }
 
+/** A file as the sandbox changed it, for committing through the GitHub API. */
 export interface FileChange {
   path: string;
-  /** Base64 file content, or null when the file was deleted. */
+  /** Base64 file content (a symbolic link's target), or null when the file was deleted. */
   contentBase64: string | null;
+  /** The file's Git mode, or null when the file was deleted. */
+  mode: FileMode | null;
 }
 
 /** Decodes base64, as the sandbox and the contents API send files, to UTF-8 text. */
@@ -112,7 +116,10 @@ export function decodeBase64Utf8(base64: string): string {
   return new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
 }
 
-/** Converts sandbox changes to the plugin's `files` map. */
+/**
+ * Converts sandbox changes to the plugin's `files` map. The plugin writes whole files onto the
+ * branch's current head and drops modes; bump-deps commits through `src/changes.ts` instead.
+ */
 export function toPluginFiles(files: FileChange[]) {
   return Object.fromEntries(
     files.map(({ path, contentBase64 }) => [
