@@ -1,0 +1,25 @@
+{
+  "task": "rf03",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "906e3d8",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "reviewed": "034f3e5..906e3d8 (1f90a35, 906e3d8); both authored and committed by Dunqing <dengqing0821@gmail.com>, fast-forward on 034f3e5",
+  "gate": "pass: node_modules/.bin/vp run ready at 906e3d8 in a detached worktree (pnpm 12.25.1, pnpm install --frozen-lockfile, tree clean after); check clean, 12 test files / 98 tests passed, 6/6 tasks built",
+  "summary": [
+    "MUST-FIX apps/factory/src/protected.ts:37 (FACTORY_SAFETY_PREFIXES) - still misses apps/factory/src/webhook.ts, which the merge gate trusts: review/pr.ts:83 and review/workflow.ts:226, :309 decide `review: skip` with hasLabel/labelNames from ../webhook.ts, and index.ts:67 checks webhook signatures with its verifySignature. An auto-merged bump-deps PR can make hasLabel return false, and the review agent then merges PRs labeled `review: skip` (the label this run's landing relies on). Same class as r03 #1 and breaks the branch's own AGENTS.md rule. Fix: add webhook.ts (and index.ts, which calls verifySignature) to the list, protected.ts's doc comment and README's list, with a test.",
+    "nit apps/factory/src/protected.ts:37 - markdown.ts (neutralize, which keeps agent text from forging the factory's comment markers and mentions) is also left out; it decides no merge, so add it only if the list is meant to cover every AGENTS.md security rule.",
+    "r03 #1 fixed (1f90a35): sandbox-agent.ts, tools.ts, steps.ts, github.ts, branches.ts, triage/workflow.ts added; README and AGENTS.md follow. Complete except the item above.",
+    "r03 #2 fixed (1f90a35): touches() (protected.ts:82) matches the bare name, anything below, and parent directories, for isProtectedPath, isTriageForbiddenPath and isBumpDepsForbiddenPath. Checked that it cannot loosen a gate: each predicate is the old startsWith OR'd with two more conditions, so it only returns true more often; its callers (bump-deps policyViolations and pin check, triage verify triage/workflow.ts:75, review mergeDecision review/report.ts:85) all refuse on true. Checked it refuses nothing it should not: git diff --raw and pulls.listFiles list file paths only, so a directory path (parent or bare name) appears only when a file or symlink is written there; `.githubx/a`, `apps/factory/src/reviewer.ts`, `protected.test.ts` still pass (traced; the first and last are tested). Triage prefixes are top-level, so only bare names are added there. Lowercasing makes `Apps/...` forbidden to bump-deps on case-sensitive repos: harmless.",
+    "r03 nit changes.ts:65 fixed (906e3d8): deletions carry their old mode; gitlinks refused on either side. sandbox-agent.ts:546 now tests entry.newMode === null, which parseRawDiffZ (tools.ts:104-105) sets together with blob = null, so no modified file is turned into a deletion. bump-deps/workflow.ts:80's switch to contentBase64 !== null is equivalent.",
+    "r03 nit changes.ts:22 fixed (906e3d8): readChanges (steps.ts:57) turns the marked refusal into NonRetryableError in both pull-request steps; tested across a message-only Error. Matching by message substring is fine: a false positive only skips retries.",
+    "r03 nit changes.ts:152 fixed (906e3d8): forceBranch getRef (exact-match endpoint) -> 404 createRef, else forced updateRef whose errors propagate. A branch created between getRef and createRef 422s and the step retry finds it. Untested (I/O), as AGENTS.md expects.",
+    "r04 #4 fixed (906e3d8): openOrUpdatePullRequest looks up by head only and resets base on update.",
+    "Won't-fixes sound: toPluginFiles (t04 61363bd deletes it; at 906e3d8 alone triage still drops modes and turns symlinks into files, so t03 must not merge without t04); prompt.ts:43 (list derives from the enforced prefixes). r04 #6 refutation verified: 034f3e5's changes.ts has no othersCommits/foreignCommits, so #6 is t04's and currently UNOWNED - the dispatcher needs to give it to f04 or a new task.",
+    "Security rules kept: no credential reaches the sandbox or a step result; readChanges runs inside the pull-request steps, so file contents stay out of persisted output; mergeDecision only gets stricter. Tests cover the new pure logic (touches via the three predicates, fileMode deletions/gitlinks, isUnsupportedModeError, treeEntries deletion modes)."
+  ],
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile in a detached worktree worked, lockfile unchanged.",
+    "f03's result was read after forming this review's view of the diff."
+  ]
+}
