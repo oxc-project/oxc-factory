@@ -93,15 +93,16 @@ Triage runs again on a `/triage` comment from someone who can push to the reposi
 Reviews a repository's pull requests, and merges the ones it approves when it may. When a pull request is opened, reopened, marked ready for review, or pushed to:
 
 1. It re-reads the pull request. It stops if the pull request is closed, a draft, labeled `review: skip`, bump-deps' own, or not into the default branch.
-2. It checks out exactly the commit it read, and reads the skill, [`.agents/skills/review/SKILL.md`](.agents/skills/review/SKILL.md), from the base branch, so a pull request cannot change what its reviewer is told. Without one, the run fails.
+2. It checks out exactly the commit it read, and reads the skill, [`.agents/skills/review/SKILL.md`](.agents/skills/review/SKILL.md), from the base commit through the GitHub API, so a pull request cannot change what its reviewer is told, even from code that runs in the sandbox. Without one, the run fails.
 3. The agent reviews the change. It returns a verdict (approve, request changes, or comment), a summary, findings on specific lines, and the checks it ran. An approval with a blocking finding counts as a request for changes.
-4. It posts a GitHub review on that commit, with findings as inline comments where the diff shows their lines. On the factory's own pull requests, GitHub allows only a comment.
-5. If the factory may merge, it waits up to 30 minutes for the required checks, then squash-merges exactly the reviewed commit. A push, a close, a draft or `review: skip` stops it, and a push starts a new review. If it said it would merge and could not, it says why on the pull request.
+4. It decides whether to merge, from the files that commit changes against the base commit, then posts a GitHub review on that commit, with the decision in it, with findings as inline comments where the diff shows their lines. On the factory's own pull requests, GitHub allows only a comment.
+5. If the factory may merge, it waits up to 30 minutes for the required checks, then squash-merges exactly the reviewed commit. A failing optional check does not stop it. A push, a close, a draft or `review: skip` stops it, up to the merge itself, and a push starts a new review. If it said it would merge and could not, it says why on the pull request: merge conflicts, a branch that must be brought up to date, a required check or branch rule still unmet after 30 minutes, or GitHub refusing the merge.
 
 The factory, not the agent, decides whether to merge. It merges only when all of these hold:
 
 - the review approves;
 - the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is the triage agent's fix, from `factory/triage-<number>`, with only the factory's own commits;
+- GitHub listed every file it changes (the compare API lists at most 300), so the rules below see them all;
 - it changes nothing under `.github/`, `.agents/` or `.vite-hooks/`;
 - for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, and nothing the repository's [policy](#repository-policy) at the base commit forbids a triage fix or leaves to a person to merge; an invalid policy merges no triage fix.
 
