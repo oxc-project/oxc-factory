@@ -9,7 +9,7 @@
   ],
   "brief": "Round 2 of fixes for layer t01 (decisions.md: \"Fix all review bugs please\"; this is the last automatic round). Read decisions.md, then results/rf01-a1.json. On factory-foundation/t01-fresh-sandbox (now e958b60), fix rf01's #1 (bound `await container.monitor()` in #startSandbox with a few-second timeout so the 'still running' throw stays fast) and #2 (a transient restore error that clears before the image attempt still deletes a good snapshot: fix it, or if accepting it, say so in the code comment with the reason). #3 is a cross-stack cleanup (readSkill's `at` parameter and its doc vs AGENTS.md once Stack B's fileAt() lands) and belongs to the restack/t07; #4 and #5 are noting only.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydbyPEvbMfoVhnw7DV9",
   "attempts": 1,
   "wip_branch": null,

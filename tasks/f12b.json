@@ -1,0 +1,19 @@
+{
+  "id": "f12b",
+  "title": "Fix rf12's findings on t12 (round 2)",
+  "depends_on": [
+    "rf12"
+  ],
+  "files": [
+    "only the named layer's branch (fast-forward commits)"
+  ],
+  "brief": "Round 2 of fixes for layer t12 (decisions.md: \"Fix all review bugs please\"; the last automatic round). Read decisions.md, then results/rf12-a1.json. On factory-foundation/t12-closing-keywords (now cc159ce), fix rf12's two must-fix regressions (#1: keep the literal `fix: ` of the fallback title outside neutralize() and defuse only a leading reference in the subject; #2: widen CONVENTIONAL_FIX's scope to exclude only reference characters, e.g. `[^()\\s#]*`, and handle the `@` ZWSP case) with tests for every regressed title rf12 lists, then nits #3\u2013#6 (#7 is an accepted trade-off). If a fix cannot avoid trading one regression for another, prefer restoring 7079b3b's behavior for real conventional titles and report what remains.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
