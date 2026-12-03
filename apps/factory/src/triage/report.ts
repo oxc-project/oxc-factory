@@ -152,7 +152,8 @@ export interface CommentInput {
 
 export function renderComment(input: CommentInput): string {
   const { investigation: inv, fix } = input;
-  const agentText = (text: string) => agentMarkdown(text, input.repo, input.headSha);
+  const agentText = (text: string) =>
+    agentMarkdown(text, input.repo, input.headSha, { comment: true });
   const lines: string[] = [commentMarker(input.runId)];
   lines.push(`### Triage: ${HEADLINES[input.state]}`, "", agentText(inv.summary.trim()), "");
   const finding = isFeature(inv)
