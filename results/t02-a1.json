@@ -1,0 +1,21 @@
+{
+  "task": "t02",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "351adaf9ab12ce936c1549a3f1f93b5a69d9dc49",
+  "branch": "factory-foundation/t02-review-gate",
+  "base": "origin/main a9013cd",
+  "gate": "vp run ready (node_modules/.bin/vp 1.8.0): pass, 10 test files, 90 tests, all apps built",
+  "summary": "Review merge gate hardened: (a) skill read via fileAt() (GitHub API) at baseSha in read-skill; (b) new merge-decision step uses compareCommits(baseSha...headSha), refuses merge at the 300-file cap (MergeInput.complete), re-checks head after listing; (c) mergeReadiness(): clean/unstable/has_hooks merge, dirty/behind refuse, else wait; waitedReason() names the last state; (d) merge step re-checks close/push/draft/skip via stopReason(); (e) post-review uses the decision recorded by merge-decision; (f) run-end failure logs moved into steps (record-failure, record-merge-failure). README review section and AGENTS.md review rules/code map updated.",
+  "gotchas": [
+    "Octokit's compareCommits here takes base/head, not basehead (type error otherwise).",
+    "Install per decisions.md gotcha worked (pnpm 12.25.1, frozen lockfile).",
+    "SandboxAgent.readSkill(path, at) is now unused by review but kept (sandbox-agent.ts is outside t02); bump-deps and triage still use readSkill(path).",
+    "PRs with >=300 changed files no longer auto-merge (compare API cap); listFiles is still used for the prompt and for placing inline comments only."
+  ],
+  "wip_branch": "wip/factory-foundation-t02",
+  "plan": {
+    "title": "Harden the review agent's merge gate",
+    "body": "The review agent's merge gate broke several of the rules the README and AGENTS.md state for it:\n\n- It read its skill with `git show` inside the sandbox after `vp install` had run the pull request's own lifecycle scripts, so a pull request could change what its reviewer was told.\n- The merge decision's paths came from `pulls.listFiles`, capped at 3000 files and read after the head check, so a push in between could race it.\n- An `unstable` pull request (an optional check failing) never merged, and the comment blamed the required checks.\n- The merge step itself did not re-check draft or `review: skip`, and a retried post-review could recompute a different decision from the one it had posted.\n\nThis PR reads the skill through the GitHub API at the base commit. The merge decision is now its own step, before post-review: it compares the base commit with the reviewed head, refuses to merge when the list reaches the compare API's 300-file cap, and checks the head again after listing. A retried post-review posts, and the run acts on, that recorded decision. The merge waits for the required checks only: `clean`, `unstable` and `has_hooks` merge, conflicts and a `behind` branch stop at once, and a timeout names the state GitHub last reported. The merge step re-checks close, push, draft and `review: skip`, and a failing run's end is logged inside a step.\n\n`mergeDecision()` keeps every gate and gains one: incomplete file lists never merge. Pull requests with 300 or more changed files therefore wait for a maintainer.\n\n`vp run ready` passes, with unit tests for the new pure logic in `review/pr.ts` and the completeness gate."
+  }
+}
