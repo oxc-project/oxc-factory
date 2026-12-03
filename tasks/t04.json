@@ -16,7 +16,7 @@
   "brief": "Read decisions.md first: its rules (landing, stacks, gate, identity, gotchas) apply. Paths are under apps/factory/src/ unless they start with apps/ or a dot. Stack A, layer 3: branch factory-foundation/t04-triage-pipeline from t03's branch. (a) resetWorkspace resets to HEAD, not the headSha from prepare (sandbox-agent.ts:480), while the fix prompt tells the agent it is at headSha (triage/prompt.ts:84). After an investigation's `git checkout` or bisect, the fix is built and verified on an old tree. Reset to headSha (detached), clean, reinstall. (b) Move triage's verify and pull-request steps onto t03's change pipeline (changes relative to headSha, commit on headSha, forbidden-prefix checks in verify and again in pull-request as today). (c) Before force-updating factory/triage-<n> (triage/workflow.ts:336-351), refuse when the branch holds commits the App did not author, whether or not a PR is open. Do not touch triage/report.ts (t05). If the plugin is now unused, remove it and its catalog entry. Unit-test new pure logic. Skills: writing-commits-and-prs.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydahE7cCd26xG9N7n4p",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
