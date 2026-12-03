@@ -1,0 +1,19 @@
+{
+  "id": "f05b",
+  "title": "Fix rf05's findings on t05 (round 2)",
+  "depends_on": [
+    "rf05"
+  ],
+  "files": [
+    "only the named layer's branch (fast-forward commits)"
+  ],
+  "brief": "Round 2 of fixes for layer t05 (decisions.md: \"Fix all review bugs please\"; the last automatic round). Read decisions.md, then results/rf05-a1.json. On factory-foundation/t05-safe-text (now e3718c0), fix rf05's must-fix #1 (a fence indented 1-3 spaces under a list item must not count as code; the bypass gives a live mention and closing keyword) and every other finding. When unsure whether GitHub renders a span as code, defuse it: safety beats fidelity. Test each bypass rf05 lists.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
