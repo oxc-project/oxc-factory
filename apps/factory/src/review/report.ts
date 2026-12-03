@@ -355,7 +355,7 @@ export function renderReviewBody(input: ReviewBodyInput): string {
   lines.push(`### Review: ${HEADLINES[input.verdict]}`, "", agentText(review.summary.trim()), "");
   lines.push(
     input.decision.merge
-      ? "**Merge:** I'll merge this once the required checks pass, if no one pushes to it first."
+      ? "**Merge:** I'll merge this once its checks pass (the ones the base branch requires, or every check if it requires none), if no one pushes to it first."
       : `**Merge:** I won't merge this: ${neutralize(input.decision.reason)}.`,
   );
   if (input.general.length > 0) {

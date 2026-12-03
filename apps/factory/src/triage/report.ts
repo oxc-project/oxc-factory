@@ -280,7 +280,7 @@ export function renderPrBody(input: PrBodyInput): string {
   const lines: string[] = [
     `Fixes #${input.issue}.`,
     "",
-    "Automated fix by the oxc-factory **triage** agent, written from the issue's report. The factory's **review** agent reviews it and merges it if it approves, the required checks pass, and it changes no file that runs in CI or at deploy time, nor one the repository's policy leaves to a person to merge. Review it as you would a contribution from a stranger.",
+    "Automated fix by the oxc-factory **triage** agent, written from the issue's report. The factory's **review** agent reviews it and merges it if it approves, its checks pass (the ones the base branch requires, or every check if it requires none), and it changes no file that runs in CI or at deploy time, nor one the repository's policy leaves to a person to merge. Review it as you would a contribution from a stranger.",
     "",
     "### Changes",
     "",
