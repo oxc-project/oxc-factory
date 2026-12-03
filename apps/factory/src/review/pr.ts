@@ -221,11 +221,12 @@ async function latestStatuses(github: Octokit, ref: RepoRef, sha: string) {
 
 /**
  * Whether a 403 or 429 is GitHub's rate limit, primary or secondary, rather than a missing
- * permission. A rate-limited read is retried, not taken as unreadable.
+ * permission. A rate-limited read is waited out, not taken as unreadable.
  */
 export function isRateLimited(error: unknown): boolean {
   const code = httpStatus(error);
-  if (code !== 403 && code !== 429) return false;
+  if (code === 429) return true;
+  if (code !== 403) return false;
   const { response, message } = error as {
     response?: { headers?: Record<string, string | number | undefined> };
     message?: string;
