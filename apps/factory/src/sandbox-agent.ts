@@ -92,19 +92,22 @@ const BOOTSTRAP_TIMEOUT_S = 600;
 /** Time limit for a clone or fetch, in seconds. */
 const FETCH_TIMEOUT_S = 900;
 /**
- * Environment for every git command that carries the clone token, besides SANDBOX_ENV and
- * nothing of the repository's `env`: git reads no global or system config, so nothing a setup
- * left in `$HOME` or `/etc` (an `http.proxy`, `http.sslVerify`, a `core.hooksPath`) applies.
- * Those commands also pass `-c core.hooksPath=/dev/null` (`TOKEN_GIT`), and a build removes any
- * local config the setup wrote (`#cleanGitDir()`).
+ * Environment for every git command that carries the clone token, and for the build's checks
+ * of what the setup left (`#cleanGitDir()`), besides SANDBOX_ENV and nothing of the
+ * repository's `env`. PATH holds only root-owned system directories, so neither `timeout` nor
+ * git resolves to a file a setup or a lifecycle script wrote under `$VP_HOME/bin`. git reads no
+ * global or system config, so nothing left in `$HOME` or `/etc` (an `http.proxy`, a
+ * `core.hooksPath`) applies. The token itself never enters a sandbox the setup ran in
+ * (`prepare()`), so these guard the commands that run before the setup or check after it.
  */
 const TOKEN_GIT_ENV: Record<string, string> = {
+  PATH: "/usr/bin:/bin",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_TERMINAL_PROMPT: "0",
 };
-/** The start of every git command that carries the clone token: hooks disabled. */
-const TOKEN_GIT = ["git", "-c", "core.hooksPath=/dev/null"];
+/** The start of those commands: the system git by absolute path, with hooks disabled. */
+const TOKEN_GIT = ["/usr/bin/git", "-c", "core.hooksPath=/dev/null"];
 /**
  * Time limit for taking a Container snapshot. Cloudflare documents no time limit, only a
  * 20 GB size cap (over it the call fails) and a 30-day retention that each restore refreshes,
@@ -596,10 +599,11 @@ export abstract class SandboxAgent extends Think<Env> {
    *
    * `cloneToken` (a read-only token for private repositories) reaches only the `git clone` and
    * `git fetch` processes, through git's environment config: it is not in argv, `.git/config`
-   * or any file, so later commands, the agent, and snapshots cannot see it. Those processes run
-   * without hooks, global or system git config, or the repository's `env` (`TOKEN_GIT_ENV`), so
-   * nothing a restored setup left behind runs with it. The workflow revokes it after this
-   * returns.
+   * or any file, so later commands, the agent, and snapshots cannot see it. It is used only in a
+   * sandbox no setup has run in: the tools snapshot, and an environment build before its setup.
+   * A restored or just-built environment ran its setup as root, which could have replaced git,
+   * libcurl or the CA store, so its fetches run without the token; only public repositories get
+   * environments (`prepareSandbox()`). The workflow revokes the token after this returns.
    */
   async prepare(
     repo: string,
@@ -621,12 +625,16 @@ export abstract class SandboxAgent extends Think<Env> {
           GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${cloneToken}`)}`,
         }
       : {};
-    const gitEnv = { ...TOKEN_GIT_ENV, ...auth };
+    // Only for sandboxes no setup has run in.
+    const tokenGitEnv = { ...TOKEN_GIT_ENV, ...auth };
 
     const environment = request
-      ? await this.#startEnvironment(repo, request, gitEnv, phases)
+      ? await this.#startEnvironment(repo, request, tokenGitEnv, phases)
       : "none";
-    if (request && (environment === "restored" || environment === "built")) {
+    const setupRan = environment === "restored" || environment === "built";
+    // Every fetch from here on runs in this sandbox: never with the token after a setup.
+    const gitEnv = setupRan ? TOKEN_GIT_ENV : tokenGitEnv;
+    if (request && setupRan) {
       // The snapshot holds the default branch at `request.commit`; move it to the branch's head.
       await phases.time("fetch", () =>
         this.#moveToBranchHead(request.defaultBranch, options.history ?? false, gitEnv),
@@ -693,7 +701,7 @@ export abstract class SandboxAgent extends Think<Env> {
   async #startEnvironment(
     repo: string,
     request: EnvironmentRequest,
-    gitEnv: Record<string, string>,
+    tokenGitEnv: Record<string, string>,
     phases: Phases,
   ): Promise<"restored" | "built" | "skipped" | "failed"> {
     const runId = await this.#currentRunId();
@@ -706,10 +714,15 @@ export abstract class SandboxAgent extends Think<Env> {
       log("environment-skipped", { runId, name, key, reason: start.reason }, "warn");
       return "skipped";
     }
-    const recordFailure = async () => {
+    // Recording is best effort: a registry error must not turn a fallback into a failed step.
+    const recordFailure = async (): Promise<number | string> => {
       const recorded = recordBuildFailure(failure, key, Date.now());
-      await registry.putBuildFailure(name, recorded);
-      return recorded.count;
+      try {
+        await registry.putBuildFailure(name, recorded);
+        return recorded.count;
+      } catch (error) {
+        return `not recorded: ${String(error)}`;
+      }
     };
     let snapshot: StoredSnapshot;
     if (start.action === "restore") {
@@ -717,7 +730,15 @@ export abstract class SandboxAgent extends Think<Env> {
     } else {
       const deadline = new Deadline(ENVIRONMENT_BUILD_MS);
       try {
-        snapshot = await this.#buildEnvironment(repo, request, name, key, gitEnv, phases, deadline);
+        snapshot = await this.#buildEnvironment(
+          repo,
+          request,
+          name,
+          key,
+          tokenGitEnv,
+          phases,
+          deadline,
+        );
       } catch (error) {
         await this.destroySandbox();
         await this.#setSandboxEnv({});
@@ -762,6 +783,12 @@ export abstract class SandboxAgent extends Think<Env> {
       );
       return "failed";
     }
+    if (start.action === "build" && failure) {
+      // A later failure with this key starts counting afresh.
+      await registry.deleteBuildFailure(name).catch((error: unknown) => {
+        log("environment-failure-not-cleared", { runId, name, error: String(error) }, "warn");
+      });
+    }
     await this.#setSandboxEnv(request.environment.env ?? {});
     log("environment", { runId, name, key, action: start.action, snapshotId: snapshot.id });
     return start.action === "build" ? "built" : "restored";
@@ -772,8 +799,8 @@ export abstract class SandboxAgent extends Think<Env> {
    * with the tools, the default branch's `request.commit` fetched with the clone token, then the
    * setup script, run without it and with the environment's `env`. Nothing untrusted has run by
    * then: the commit, the file and the setup all come from the default branch. Before the
-   * snapshot, `#cleanGitDir()` removes the git config and hooks the setup left, which later runs'
-   * token-carrying git would otherwise read. The sandbox is destroyed afterwards, so no process
+   * snapshot, `#cleanGitDir()` removes the git config and hooks the setup left, so a restored
+   * workspace starts like a fresh clone. The sandbox is destroyed afterwards, so no process
    * the setup left running survives into the run, which restores the snapshot like any later
    * run.
    */
@@ -782,7 +809,7 @@ export abstract class SandboxAgent extends Think<Env> {
     request: EnvironmentRequest,
     name: string,
     key: string,
-    gitEnv: Record<string, string>,
+    tokenGitEnv: Record<string, string>,
     phases: Phases,
     deadline: Deadline,
   ): Promise<StoredSnapshot> {
@@ -804,7 +831,7 @@ export abstract class SandboxAgent extends Think<Env> {
         await this.#exec(
           [...TOKEN_GIT, "fetch", "--depth=1", "--no-tags", "origin", request.commit],
           {
-            env: gitEnv,
+            env: tokenGitEnv,
             withoutRepoEnv: true,
             timeoutSeconds: deadline.seconds(FETCH_TIMEOUT_S),
           },
@@ -816,16 +843,21 @@ export abstract class SandboxAgent extends Think<Env> {
       );
     });
     await this.#setSandboxEnv(request.environment.env ?? {});
+    // Leave the snapshot time to run.
+    const setupLimitS = deadline.seconds(Number.MAX_SAFE_INTEGER, SNAPSHOT_RESERVE_MS);
+    const setupStarted = Date.now();
     const setup = await phases.time("setup", () =>
       this.#exec(["bash", "-e", "-c", request.environment.setup], {
-        // Leave the snapshot time to run.
-        timeoutSeconds: deadline.seconds(Number.MAX_SAFE_INTEGER, SNAPSHOT_RESERVE_MS),
+        timeoutSeconds: setupLimitS,
         source: "environment-setup",
       }),
     );
     if (setup.exitCode !== 0) {
-      // `timeout` exits 124 when it stopped the command, 137 when it had to kill it.
-      const timedOut = setup.exitCode === 124 || setup.exitCode === 137;
+      // `timeout` exits 124 when it stopped the command, 137 when it had to kill it; a setup
+      // that exits with either code itself before its limit did not time out.
+      const timedOut =
+        (setup.exitCode === 124 || setup.exitCode === 137) &&
+        Date.now() - setupStarted >= setupLimitS * 1000;
       throw new (timedOut ? BuildTimedOut : Error)(
         `setup ${timedOut ? "ran out of time" : `failed with exit code ${setup.exitCode}`}\n${truncateTail(setup.stdout + setup.stderr, 4000)}`,
       );
@@ -849,19 +881,30 @@ export abstract class SandboxAgent extends Think<Env> {
    * snapshotted, if `.git` is not a plain directory or the config still holds other keys.
    */
   async #cleanGitDir(): Promise<void> {
+    // System tools by absolute path and a fixed PATH: the setup could write to $VP_HOME/bin.
+    const system = { env: TOKEN_GIT_ENV, withoutRepoEnv: true };
     this.#assertOk(
       "check .git",
-      await this.#exec(["sh", "-c", "test -d .git && ! test -L .git && ! test -L .git/config"]),
+      await this.#exec(
+        ["/bin/sh", "-c", "test -d .git && ! test -L .git && ! test -L .git/config"],
+        system,
+      ),
     );
     const listConfig = async () => {
-      const names = await this.#exec(["git", "config", "--local", "--name-only", "--list"]);
+      const names = await this.#exec(
+        [...TOKEN_GIT, "config", "--local", "--name-only", "--list"],
+        system,
+      );
       this.#assertOk("git config", names);
       return unexpectedGitConfig(names.stdout);
     };
     const removed = await listConfig();
     for (const key of removed) {
       // Exit 5: the key went with an earlier one's section.
-      const unset = await this.#exec(["git", "config", "--local", "--unset-all", key]);
+      const unset = await this.#exec(
+        [...TOKEN_GIT, "config", "--local", "--unset-all", key],
+        system,
+      );
       if (unset.exitCode !== 0 && unset.exitCode !== 5) this.#assertOk("git config", unset);
     }
     const left = await listConfig();
@@ -870,7 +913,7 @@ export abstract class SandboxAgent extends Think<Env> {
     }
     this.#assertOk(
       "remove hooks",
-      await this.#exec(["sh", "-c", "rm -rf .git/hooks && mkdir .git/hooks"]),
+      await this.#exec(["/bin/sh", "-c", "rm -rf .git/hooks && mkdir .git/hooks"], system),
     );
     if (removed.length > 0) {
       log("environment-git-config-removed", { runId: await this.#currentRunId(), keys: removed });

@@ -46,6 +46,10 @@ export class SnapshotRegistry extends DurableObject<Env> {
   async putBuildFailure(name: string, failure: BuildFailure): Promise<void> {
     await this.ctx.storage.put(`${name}:build-failed`, failure);
   }
+
+  async deleteBuildFailure(name: string): Promise<void> {
+    await this.ctx.storage.delete(`${name}:build-failed`);
+  }
 }
 
 /** The registry instance every agent uses. */

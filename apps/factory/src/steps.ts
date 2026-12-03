@@ -96,8 +96,11 @@ export async function readChanges(
 /**
  * The repository's environment, from `ENVIRONMENT_PATH` at its default branch's head through the
  * GitHub API: never from a sandbox or a pull request, so a pull request cannot change the
- * environment it is reviewed in. Null when there is no file, or when it is invalid (logged), in
- * which case the run goes on as if there were none.
+ * environment it is reviewed in. Null when there is no file, when it is invalid (logged), or
+ * when the repository is private (logged), in which case the run goes on as if there were none.
+ * A restored environment's setup ran as root and could have replaced git or its TLS stack, so
+ * `prepare()` never fetches into one with the clone token; a private repository could not be
+ * fetched without it.
  */
 async function readEnvironment(
   github: Octokit,
@@ -105,11 +108,16 @@ async function readEnvironment(
   runId: string,
 ): Promise<EnvironmentRequest | null> {
   const ref = parseRepo(repo);
-  const defaultBranch = (await github.rest.repos.get(ref)).data.default_branch;
+  const { default_branch: defaultBranch, private: isPrivate } = (await github.rest.repos.get(ref))
+    .data;
   const commit = (await github.rest.repos.getBranch({ ...ref, branch: defaultBranch })).data.commit
     .sha;
   const text = await fileAt(github, ref, ENVIRONMENT_PATH, commit);
   if (text === null) return null;
+  if (isPrivate) {
+    log("environment-unsupported", { runId, path: ENVIRONMENT_PATH, reason: "private" }, "warn");
+    return null;
+  }
   const parsed = parseEnvironment(text);
   if (!parsed.ok) {
     log(
