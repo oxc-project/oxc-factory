@@ -1,0 +1,19 @@
+{
+  "id": "f10b",
+  "title": "Fix rf10's findings on t10 (round 2)",
+  "depends_on": [
+    "rf10"
+  ],
+  "files": [
+    "only the named layer's branch (fast-forward commits)"
+  ],
+  "brief": "Round 2 of fixes for layer t10 (decisions.md: \"Fix all review bugs please\"; the last automatic round). Read decisions.md, then results/rf10-a1.json. On factory-foundation/t10-exclusive-prepare (now ab98461), fix rf10's findings, including #1 (bound #destroysSettled()'s wait, e.g. with withTimeout and SNAPSHOT_TIMEOUT_MS, and fail the start when exceeded) and every other bug or test nit.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
