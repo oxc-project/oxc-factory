@@ -1,0 +1,22 @@
+{
+  "task": "t04",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "61363bde0b5135f9232526b26acd86bf8f9dea32",
+  "branch": "factory-foundation/t04-triage-pipeline",
+  "base": "factory-foundation/t03-change-pipeline 034f3e5",
+  "gate": "vp run ready (node_modules/.bin/vp v1.8.0): pass, 12 test files, 96 tests",
+  "summary": "resetWorkspace(sha) resets hard, ends any bisect, checks out headSha detached, cleans, verifies HEAD == headSha, reinstalls; triage passes headSha and the fix prompt says to keep changes on it. Triage verify and pull-request now use changedPaths/changedFiles(headSha), commitChanges on headSha, alreadyOnBranch, forceBranch and openOrUpdatePullRequest from changes.ts; forbidden-prefix check still in both steps. New othersCommits/foreignCommits in changes.ts: compare default...factory/triage-<n>; refuse (human-pr, linking the open PR or the branch tree) if any commit's author is not the App, open PR or not; unlisted commits count as foreign. octokit-plugin-create-pull-request, toPluginFiles and its catalog entry removed. README triage step 4 and AGENTS.md code map + triage rules updated.",
+  "gotchas": [
+    "The foreign-commit check uses the commit author only (as the brief says): a human amending the App's commit while keeping the bot as author is not caught. Checking the committer too was not done because the committer of API-created App commits is unverified (may be web-flow).",
+    "changes.ts is in FACTORY_SAFETY_PREFIXES, so bump-deps may not touch the new othersCommits code either.",
+    "changedPaths/changedFiles still default to HEAD, but no caller uses the default now; t06 or later could drop it (outside this task's files).",
+    "The Git Data API path and the sandbox reset are not exercised end to end; that needs a deploy.",
+    "Committed with --no-verify after vp check --fix and the full gate on the same tree."
+  ],
+  "wip_branch": "wip/factory-foundation-t04",
+  "plan": {
+    "title": "Commit triage fixes on the cloned commit, and keep others' commits",
+    "body": "A triage fix could be built and verified on the wrong tree. The reset before the fix went back to the sandbox's HEAD, not to the commit prepare() cloned, so after an investigation's `git checkout` or bisect the fix was made and checked on an old commit, while its prompt said it was on the cloned one. The pull request then wrote whole files onto the current `main`, reverting commits that landed during the run and dropping file modes. It also force-updated `factory/triage-<number>` over other people's commits whenever no pull request was open for that branch.\n\nreset-workspace now checks out the cloned commit detached, cleans and reinstalls, and fails if HEAD is anywhere else. Verify and pull-request list changes against that commit, and the pull request goes through the change pipeline bump-deps already uses: committed on the cloned commit through the Git Data API, with modes and symbolic links kept, and nothing opened when `main` already has the change. The forbidden-path check still runs in both steps.\n\nBefore force-updating the fix branch, the factory compares it with the default branch and leaves it alone if any commit there was not authored by the App, with or without an open pull request; commits GitHub does not list count as someone else's. The issue comment links the open pull request, or the branch.\n\nWith triage moved off it, `octokit-plugin-create-pull-request` is unused and removed.\n\n`vp run ready` passes, with a unit test for the commit-author check. The GitHub write path and the sandbox reset were not exercised end to end; that needs a deploy."
+  }
+}
