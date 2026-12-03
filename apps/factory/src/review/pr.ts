@@ -226,6 +226,26 @@ export function isTransient(error: unknown): boolean {
 }
 
 /**
+ * How long to wait, in milliseconds, before retrying a rate-limited GitHub call at `now`: until
+ * `retry-after` seconds have passed, or else until the `x-ratelimit-reset` epoch second, or else
+ * a minute, as GitHub's documentation advises for a secondary rate limit with neither header.
+ */
+export function rateLimitWaitMs(error: unknown, now: number): number {
+  const headers =
+    (error as { response?: { headers?: Record<string, string | number | undefined> } }).response
+      ?.headers ?? {};
+  const retryAfter = Number(headers["retry-after"]);
+  if (headers["retry-after"] !== undefined && Number.isFinite(retryAfter)) {
+    return Math.max(0, retryAfter * 1000);
+  }
+  const reset = Number(headers["x-ratelimit-reset"]);
+  if (headers["x-ratelimit-reset"] !== undefined && Number.isFinite(reset)) {
+    return Math.max(0, reset * 1000 - now);
+  }
+  return 60_000;
+}
+
+/**
  * Whether a 403 or 429 is GitHub's rate limit, primary or secondary, rather than a missing
  * permission. A rate-limited read is waited out, not taken as unreadable.
  */

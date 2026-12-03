@@ -14,7 +14,7 @@ import {
   type CheckResult,
   type MergeState,
 } from "./merge.ts";
-import { isRateLimited, isTransient } from "./pr.ts";
+import { isRateLimited, isTransient, rateLimitWaitMs } from "./pr.ts";
 
 const SHA = "8c79f1f232351812ea917f1f38fd8b9508dba0af";
 const REVIEWED = { headSha: SHA, baseRef: "main" };
@@ -156,6 +156,27 @@ describe("isRateLimited", () => {
     expect(isTransient({ ...error({}), status: 404 })).toBe(false);
     expect(isTransient({ ...error({}), status: 422 })).toBe(false);
     expect(isTransient(new Error("no status"))).toBe(false);
+  });
+
+  it("waits as long as GitHub asks before retrying a rate-limited call", () => {
+    const now = 1_700_000_000_000;
+    expect(rateLimitWaitMs(error({ "retry-after": "90" }), now)).toBe(90_000);
+    // retry-after wins over the reset time.
+    expect(
+      rateLimitWaitMs(
+        error({ "retry-after": "2", "x-ratelimit-reset": String(now / 1000 + 600) }),
+        now,
+      ),
+    ).toBe(2_000);
+    expect(rateLimitWaitMs(error({ "x-ratelimit-reset": String(now / 1000 + 600) }), now)).toBe(
+      600_000,
+    );
+    // A reset already past waits nothing; no header waits a minute.
+    expect(rateLimitWaitMs(error({ "x-ratelimit-reset": String(now / 1000 - 5) }), now)).toBe(0);
+    expect(rateLimitWaitMs(error({}, "You have exceeded a secondary rate limit"), now)).toBe(
+      60_000,
+    );
+    expect(rateLimitWaitMs(error({ "retry-after": "soon" }), now)).toBe(60_000);
   });
 
   it("tells GitHub's rate limits from a missing permission", () => {

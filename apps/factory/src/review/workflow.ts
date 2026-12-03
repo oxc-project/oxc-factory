@@ -29,6 +29,7 @@ import {
 import {
   isRateLimited,
   isTransient,
+  rateLimitWaitMs,
   loadCheckGate,
   loadPullRequest,
   type PullRequestContext,
@@ -57,6 +58,8 @@ import { SKIP_LABEL, type Trigger } from "./webhook.ts";
  */
 const COMPARE_ATTEMPTS = 3;
 const COMPARE_RETRY_DELAY_MS = 5_000;
+/** The longest the compare step waits out rate limits in all, within its 5-minute timeout. */
+const COMPARE_RATE_LIMIT_BUDGET_MS = 3 * 60_000;
 
 /** How long a run waits for the checks before it gives up on merging. */
 const MERGE_WAIT_MINUTES = 30;
@@ -225,10 +228,12 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     // Its own step, so a comparison GitHub cannot make (a huge diff that errors or times out)
     // ends in "not merged" instead of failing the run before the review is posted. Only the
     // compare API's own HTTP errors do: a token or code failure still fails the run. A server
-    // error or a rate limit is retried here, a few times, before it counts: the step's own
-    // retries would fail the run instead, and a huge diff keeps failing with a 5xx.
+    // error is retried here, a few times, before it counts: the step's own retries would fail
+    // the run instead, and a huge diff keeps failing with a 5xx. A rate limit is waited out for
+    // as long as `retry-after` or `x-ratelimit-reset` asks, or thrown to the step's retries.
     const compared = await step.do("compare", GITHUB_RETRY, async (): Promise<Compared> => {
       const { github } = await connectApp(this.#creds, this.#repo);
+      let waited = 0;
       for (let attempt = 1; ; attempt++) {
         try {
           const { data: comparison } = await github.rest.repos.compareCommits({
@@ -241,6 +246,17 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           return { ...comparedFiles(comparison.files), error: null };
         } catch (error) {
           if (httpStatus(error) === undefined) throw error;
+          if (isRateLimited(error)) {
+            // Waited out here while the wait fits in the step's timeout; a longer one is thrown
+            // to the step's retries, whose backoff runs outside it. Posting the review needs the
+            // API too, so reporting "not merged" would not get past the limit either.
+            const wait = rateLimitWaitMs(error, Date.now());
+            waited += wait;
+            if (waited > COMPARE_RATE_LIMIT_BUDGET_MS) throw error;
+            log("compare-rate-limited", { runId, attempt, waitMs: wait }, "warn");
+            await new Promise((resolve) => setTimeout(resolve, wait));
+            continue;
+          }
           if (attempt < COMPARE_ATTEMPTS && isTransient(error)) {
             log("compare-retry", { runId, attempt, ...describeError(error) }, "warn");
             await new Promise((resolve) => setTimeout(resolve, COMPARE_RETRY_DELAY_MS * attempt));
