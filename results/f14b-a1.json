@@ -1,0 +1,42 @@
+{
+  "task": "f14b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "cb7af03d3de20dc1c2a9cea42113c57c3a999432",
+  "branch": "factory-foundation/t14-repo-policy",
+  "base": "9f83d5f (fast-forward, one commit)",
+  "gate": "pass: node_modules/.bin/vp run ready at cb7af03 after pnpm@12.25.1 install --frozen-lockfile (17 test files, 208 tests, 6/6 tasks; 1 pre-existing lint warning in changes.test.ts:163)",
+  "summary": "All five rf14 findings fixed in cb7af03. (1) fixed: touchesPattern(path, pattern, link) now matches a glob's possible parents up to the first ** only when the change writes or removes a symbolic link; parents of the pattern's literal part still count for any change (so protected.test.ts's pin holds, checked for link false and true). triageForbidden/bumpDepsForbidden take a PathChange {path, link}; isLinkChange(modes) derives link from Git modes (FileChange.mode in policyViolations and triage's pull-request step, old/new mode of changedPaths in triage verify). Tests both directions: package.json / pnpm-lock.yaml / README.md vs '*/src/' and '*/tests/**' are not barred as files and are as links; packages/README.md vs 'packages/*/src/' not barred; crates/oxc barred only as a link; crates still barred as a file. (2) fixed: readPolicyFile() falls back to policyFromDirectory(entryAt('.agents')) when policy.json is missing: missing or dir -> no policy, symlink/submodule/file -> policy-invalid ('.agents is a <type>, not a directory'), tested. (3) fixed: README 'Repository policy' describes literal-part parents for any change and wildcard parents for links only, plus the .agents case; AGENTS.md updated to match. (4) fixed: not-attempted FixOutcome carries policyInvalid: true; triage's run-end log and TriageResult gain policyInvalid (isPolicyInvalid()). (5) fixed: touchesPattern's doc comment rewritten and wrapped at 100 columns.",
+  "findings": [
+    {
+      "rank": 1,
+      "outcome": "fixed",
+      "sha": "cb7af03d3de20dc1c2a9cea42113c57c3a999432"
+    },
+    {
+      "rank": 2,
+      "outcome": "fixed",
+      "sha": "cb7af03d3de20dc1c2a9cea42113c57c3a999432"
+    },
+    {
+      "rank": 3,
+      "outcome": "fixed",
+      "sha": "cb7af03d3de20dc1c2a9cea42113c57c3a999432"
+    },
+    {
+      "rank": 4,
+      "outcome": "fixed",
+      "sha": "cb7af03d3de20dc1c2a9cea42113c57c3a999432"
+    },
+    {
+      "rank": 5,
+      "outcome": "fixed",
+      "sha": "cb7af03d3de20dc1c2a9cea42113c57c3a999432"
+    }
+  ],
+  "gotchas": [
+    "setup-repo failed (ERR_PNPM_BROKEN_LOCKFILE); decisions.md's fix (npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked.",
+    "'*/src/' matches only one leading segment, so packages/a/src/x is not a match; a first test draft assumed otherwise."
+  ],
+  "wip_branch": "wip/factory-foundation-f14b"
+}
