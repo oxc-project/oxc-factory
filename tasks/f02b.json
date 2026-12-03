@@ -1,0 +1,19 @@
+{
+  "id": "f02b",
+  "title": "Fix rf02's findings on t02 (round 2)",
+  "depends_on": [
+    "rf02"
+  ],
+  "files": [
+    "only the named layer's branch (fast-forward commits)"
+  ],
+  "brief": "Round 2 of fixes for layer t02 (decisions.md: \"Fix all review bugs please\"; the last automatic round). Read decisions.md, then results/rf02-a1.json. On factory-foundation/t02-review-gate (now a0be5f9), fix rf02's must-fix #1 and #2 (a retarget must end as 'not-merged' with a comment, and movedReason() must also check base.ref) and nits #3\u2013#9.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
