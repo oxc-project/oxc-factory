@@ -45,12 +45,14 @@ const SANDBOX_ENV: Record<string, string> = {
  * Installs git and the standalone Vite+ CLI into the managed image, skipping tools that are
  * already there (as in a restored snapshot). The npm `vite-plus` package is not enough: only
  * the standalone CLI can provision the Node.js and pnpm versions the repository pins.
+ * libatomic1 is for Node.js: its Linux builds from 26 on load libatomic.so.1, which the image
+ * lacks.
  */
 const BOOTSTRAP_SCRIPT = [
   "set -e",
-  "if ! command -v git >/dev/null || ! command -v curl >/dev/null; then",
+  "if ! dpkg -s ca-certificates curl git libatomic1 >/dev/null 2>&1; then",
   "  apt-get update -qq",
-  "  apt-get install -qq --yes --no-install-recommends ca-certificates curl git",
+  "  apt-get install -qq --yes --no-install-recommends ca-certificates curl git libatomic1",
   "  rm -rf /var/lib/apt/lists/*",
   "fi",
   // CI=1 runs the installer silently; VP_HOME (from SANDBOX_ENV) pins where it installs.
@@ -58,6 +60,9 @@ const BOOTSTRAP_SCRIPT = [
   // `bash -l` (the agent's run_command) resets PATH in /etc/profile; restore it there.
   `printf 'export VP_HOME=%s\\nexport PATH="%s/bin:$PATH"\\n' "$VP_HOME" "$VP_HOME" > /etc/profile.d/vite-plus.sh`,
   "vp --version",
+  // Fail here, not later in verify, if the managed Node.js cannot start. This also puts the
+  // default Node.js in the snapshot.
+  "vp node --version",
 ].join("\n");
 
 /** Retake the snapshot weekly, so the tools in it stay current. */
