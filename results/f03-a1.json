@@ -1,0 +1,32 @@
+{
+  "task": "f03",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "906e3d8",
+  "branch": "factory-foundation/t03-change-pipeline",
+  "base": "034f3e5 (fast-forward, two commits: 1f90a35, 906e3d8)",
+  "gate": "pass: node_modules/.bin/vp run ready at 906e3d8 (pnpm 12.25.1, pnpm install --frozen-lockfile, lockfile unchanged); check clean (67 files), 12 test files / 98 tests passed, 6/6 tasks",
+  "findings": {
+    "r03 #1 FACTORY_SAFETY_PREFIXES incomplete": "fixed 1f90a35: adds sandbox-agent.ts, tools.ts, steps.ts, github.ts, branches.ts, triage/workflow.ts (review/ already in); README list and the doc comment follow.",
+    "r03 #2 bare directory names pass": "fixed 1f90a35: isProtectedPath, isTriageForbiddenPath and isBumpDepsForbiddenPath match a prefix's bare name, anything below it, and its parent directories (`apps` is forbidden to bump-deps). Tests cover `.vite-hooks`, `.github`, `.agents`, `apps/factory/src/review`, `apps`, and that `.githubx/a` and `protected.test.tsx` still pass. Stricter isTriageForbiddenPath also tightens review's mergeDecision (it only refuses more).",
+    "r03 nit sandbox-agent.ts:542 triage via toPluginFiles drops modes": "won't-fix: t04 (61363bd) already replaces this path with commitChanges and deletes toPluginFiles; a t03-only change would be discarded at the restack and only add a conflict. The stack's PRs land in order (t08), so t03 never ships without t04 unless the user merges it alone.",
+    "r03 nit changes.ts:65 deletions always 100644": "fixed 906e3d8: FileChange.mode is now the old mode for a deleted path (never null); deleting or replacing a gitlink is refused.",
+    "r03 nit changes.ts:22 fileMode plain Error retries": "fixed 906e3d8: the refusal carries a marker that survives Durable Object RPC (isUnsupportedModeError); steps.ts readChanges() rethrows it as NonRetryableError, used by both pull-request steps.",
+    "r03 nit changes.ts:152 forceBranch hides 422s": "fixed 906e3d8: getRef first; 404 -> createRef, otherwise a forced updateRef whose errors propagate.",
+    "r03 nit bump-deps/prompt.ts:43 names oxc-factory paths": "won't-fix: the list is built from the code-enforced BUMP_DEPS_FORBIDDEN_PREFIXES, which isBumpDepsForbiddenPath applies to every target repository, so telling the agent about it is a rule for every repository; the reviewer marked it acceptable.",
+    "r03 pre-existing triage/workflow.ts lists against sandbox HEAD": "skipped: t04's scope, already addressed there.",
+    "r04 #4 openOrUpdatePullRequest filters by base": "fixed 906e3d8: looks up the open PR by head only and sets base on update.",
+    "r04 #6 squash-merged triage branch blocks triage forever": "won't-fix here: refuted as t03's code. othersCommits/foreignCommits exist only on t04's branch (61363bd); t03's changes.ts has 179 lines and no such function. f03 may not touch t04's branch, and f04's brief says #6 went to f03, so #6 is currently unowned: it needs f04 (or a new task) on t04."
+  },
+  "summary": [
+    "Two fast-forward commits on t03: 1f90a35 (both r03 must-fixes, README/AGENTS.md) and 906e3d8 (deletion modes, gitlink refusal without retries, forceBranch, PR lookup by head).",
+    "New: steps.ts readChanges(), changes.ts isUnsupportedModeError(); FileChange.mode is non-null. t04 and later layers that construct FileChange with mode null or call agent.changedFiles directly will need small adjustments at the restack.",
+    "Unverified against GitHub: that pulls.update accepts the same base unchanged, and that a deleted entry's real mode is what createTree expects (both documented API behavior)."
+  ],
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile worked.",
+    "r04 #6 is assigned to f03 by f04's brief but its code is t04's; flag to the dispatcher.",
+    "Restack conflicts to expect on t04: triage/workflow.ts import of readChanges and its changedFiles call, changes.ts openOrUpdatePullRequest/forceBranch next to othersCommits, AGENTS.md steps.ts line."
+  ],
+  "wip_branch": "wip/factory-foundation-f03"
+}
