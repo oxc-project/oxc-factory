@@ -8,8 +8,9 @@
  *
  * on a line that already existed, with the same prefix and the same action. The workflow then
  * checks that `<tag>` is a tag of `owner/repo` pointing at exactly that SHA (see `ActionPin`).
- * Everywhere else, bump-deps is barred from `BUMP_DEPS_FORBIDDEN_PREFIXES` and every
- * `cloudflare.config.ts` (`isBumpDepsForbiddenPath`).
+ * Everywhere else, bump-deps is barred from `BUMP_DEPS_FORBIDDEN_PREFIXES`, apart from test
+ * files in the factory's source, and from every Vite and Cloudflare config
+ * (`isBumpDepsForbiddenPath`).
  */
 
 export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
@@ -22,49 +23,30 @@ export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
 export const TRIAGE_FORBIDDEN_PREFIXES = [".github/", ".agents/", ".vite-hooks/"] as const;
 
 /**
- * The factory's own safety files: the code that decides what the factory commits and merges,
- * and the Workers' configuration (bindings, secrets, containers). Paths in this repository.
- *
- * - `protected.ts`, `changes.ts`: the commit policy and the commit itself.
- * - `sandbox-agent.ts`, `tools.ts`: the change listing the policy checks (`changedFiles`,
- *   `parseRawDiffZ`).
- * - `steps.ts`: the clone token.
- * - `github.ts`: `hasWriteAccess`, which the review merge gate trusts.
- * - `branches.ts`: how the review agent recognizes the factory's own pull requests.
- * - `webhook.ts`, `index.ts`: webhook signature checks, and the labels (`review: skip`) the
- *   merge gate reads.
- * - `markdown.ts`: `neutralize()`, which keeps agent text from mentioning people or forging the
- *   factory's comment markers.
- * - `bump-deps/workflow.ts`, `triage/workflow.ts`: the checks each agent's commits pass.
- * - `review/`: the merge gate.
+ * The factory Worker's source, in this repository. Every module bundled into the Worker runs in
+ * the same isolate as the merge gate, so any of them can change what the gate sees (by wrapping
+ * `fetch` or patching built-ins at load time), and a list of "safety files" always misses one.
  */
-export const FACTORY_SAFETY_PREFIXES = [
-  "apps/factory/src/protected.ts",
-  "apps/factory/src/changes.ts",
-  "apps/factory/src/sandbox-agent.ts",
-  "apps/factory/src/tools.ts",
-  "apps/factory/src/steps.ts",
-  "apps/factory/src/github.ts",
-  "apps/factory/src/branches.ts",
-  "apps/factory/src/webhook.ts",
-  "apps/factory/src/index.ts",
-  "apps/factory/src/markdown.ts",
-  "apps/factory/src/bump-deps/workflow.ts",
-  "apps/factory/src/triage/workflow.ts",
-  "apps/factory/src/review/",
-] as const;
+export const FACTORY_SOURCE_PREFIX = "apps/factory/src/";
 
-/** Every `cloudflare.config.ts`, at any depth. */
-const CLOUDFLARE_CONFIG = /(?:^|\/)cloudflare\.config\.ts$/;
+/** Unit tests in the factory's source: nothing the Worker bundles imports them. */
+const TEST_FILE = /\.test\.ts$/;
+
+/**
+ * Every Vite and Cloudflare config, at any depth: they decide what is built, bundled and
+ * deployed. Every extension the tools look up counts, since `vite.config.js` would take
+ * precedence over `vite.config.ts`.
+ */
+const BUILD_CONFIG = /(?:^|\/)(?:vite|cloudflare)\.config\.[cm]?[jt]s$/;
 
 /**
  * bump-deps: its pull request merges without review, so it never changes what a triage fix
  * may not, except `.github/`, where it may only re-pin actions (`checkActionPinChange`), nor
- * the factory's safety files. A bump that needs one fails and waits for a human.
+ * the factory's source. A bump that needs one fails and waits for a human.
  */
 export const BUMP_DEPS_FORBIDDEN_PREFIXES = [
   ...TRIAGE_FORBIDDEN_PREFIXES.filter((prefix) => prefix !== ".github/"),
-  ...FACTORY_SAFETY_PREFIXES,
+  FACTORY_SOURCE_PREFIX,
 ] as const;
 
 /**
@@ -103,12 +85,19 @@ export function isTriageForbiddenPath(path: string): boolean {
   return TRIAGE_FORBIDDEN_PREFIXES.some((prefix) => touches(normalized, prefix));
 }
 
-/** Whether bump-deps may not change `path`. Case-insensitive, to be safe. */
+/**
+ * Whether bump-deps may not change `path`: under `BUMP_DEPS_FORBIDDEN_PREFIXES` (a `*.test.ts`
+ * file inside the factory's source excepted), or a Vite or Cloudflare config. Case-insensitive,
+ * to be safe.
+ */
 export function isBumpDepsForbiddenPath(path: string): boolean {
   const normalized = normalizePath(path);
+  const isFactoryTest = normalized.startsWith(FACTORY_SOURCE_PREFIX) && TEST_FILE.test(normalized);
   return (
-    BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => touches(normalized, prefix)) ||
-    CLOUDFLARE_CONFIG.test(normalized)
+    BUMP_DEPS_FORBIDDEN_PREFIXES.some(
+      (prefix) =>
+        touches(normalized, prefix) && !(prefix === FACTORY_SOURCE_PREFIX && isFactoryTest),
+    ) || BUILD_CONFIG.test(normalized)
   );
 }
 
