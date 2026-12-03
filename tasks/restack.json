@@ -27,7 +27,9 @@
     "t09",
     "t10",
     "t11",
-    "t12"
+    "t12",
+    "f09",
+    "rf09"
   ],
   "files": [],
   "brief": "Read decisions.md. For each stack bottom-up (A: t01 \u2192 t03 \u2192 t04 \u2192 t06 \u2192 t09 \u2192 t10; B: t02 \u2192 t05 \u2192 t11 \u2192 t12), rebase each layer's branch onto its parent's final tip.\n- Resolve conflicts keeping both sides' intent.\n- Rerun the gate on every layer.\n- Check %an/%cn on every commit.\n- Push each rebased layer to a new branch, wip/factory-foundation-restack-<id>. That is a normal, non-force push.\n- Then write status 'blocked' with the exact plan, one line per branch: `git push --force-with-lease=<branch>:<old sha> origin <new sha>:refs/heads/<branch>`, plus the range-diff summary per layer and any conflict you resolved.\n- The user approves the plan in this session. Then run exactly those pushes and report landed with every new SHA.\nf01's rebased layers on wip/factory-foundation-f01 (9477be7) may serve as a starting point for t03\u2013t06, but later fix commits on those branches must be included.",
