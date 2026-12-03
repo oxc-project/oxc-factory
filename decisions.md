@@ -32,6 +32,12 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
 - t09's root setup (2026-12-03, relayed): the user picked "Accept and document (Recommended)": "The gain to an attacker is read access to the same repo for minutes. Keep root setup (needed for apt installs, like Claude Code environments) and state the trust model in README/AGENTS.md." f09b documents this on t09's branch, and rf09 #2 counts as an accepted won't-fix.
 - rf03b's finding (2026-12-03, relayed): the user picked "Bar all factory source (Recommended)": "bump-deps may not change anything under apps/factory/src/ (tests stay editable), vite.config.ts or cloudflare.config.ts. A bump that needs Worker code changes fails and waits for a human — matching your earlier \"Bar it in code\". Dependency upgrades themselves stay allowed." This is done in f03c, a user-approved round on t03 with its own review rf03c.
 - rf11b's finding (2026-12-03, relayed): the user picked "Refuse unreadable checks (Recommended)": "Restore the first version: if checks can't be read, never merge and say why. Fails closed; installs lacking that permission must grant it to get auto-merges. Small fix on t11's branch." This is done in f11c, a user-approved round on t11 with its own review rf11c.
+- The four open findings (2026-12-03, relayed): the user answered "all as recommended", accepting:
+  1. rf12b (t12): "keep the `fix(scope):` exemption for PR titles only, so PR bodies are always fully defused." This is f12c.
+  2. rf05b (t05): "drop the code-block skipping in `neutralize()` and defuse everything. The only cost is cosmetic: invisible characters in code blocks." This is f05c.
+  3. rf03c (t03): "close every way around it, so bump-deps can only change registry versions and the lockfile: bar test files; refuse changes to `package.json` scripts; refuse `link:`, `file:` and `workspace:` dependencies, new workspace packages and patched dependencies; bar `wrangler.*` files, and add `vite.config.js` to the triage fix's sensitive-file check." This is f03d.
+  4. rf04b (t04): "fix it, so triage only updates PRs the App itself opened." This is f04c, on t03's branch, after f03d.
+  These are user-approved rounds. Must-fix findings from their reviews go to the user, with no further automatic round. The restack waits for all eight tasks.
 
 ## Standing rule for review findings
 

@@ -1,0 +1,17 @@
+{
+  "id": "f03d",
+  "title": "Close every bump-deps path around the bar (user-approved)",
+  "depends_on": [],
+  "files": [
+    "only the named layer's branch (fast-forward commits)"
+  ],
+  "brief": "User-approved round (decisions.md: \"all as recommended\"; the cap does not apply). Read decisions.md and results/rf03c-a1.json. On factory-foundation/t03-change-pipeline (now 281d8e3):\n- Extend the bump-deps bar from f03c: bar every *.test.ts under apps/factory too.\n- Refuse any change to package.json `scripts`, any non-registry specifier (link:, file:, workspace:, git and URL specifiers, and so on), changes to pnpm-workspace.yaml `packages`, `patchedDependencies` (in package.json or pnpm-workspace.yaml), and any patch file.\n- Bar wrangler.json, wrangler.jsonc and wrangler.toml at any depth.\n- Add vite.config.js (and the other vite config extensions) to isSensitivePath.\n- Parse package.json and pnpm-workspace.yaml diffs structurally where needed, compare before and after at headSha via GitHub, and add unit tests. A bump needing any of these fails and waits for a human.\n- Update the README and AGENTS.md bump-deps text.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 \u2192 t10, r02 #1 \u2192 t11, r05 #1 \u2192 t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
