@@ -24,6 +24,8 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
 - Run limit (2026-12-03, relayed by the report session): "Yes set limit to ten". board.json's limit is 10.
 - r01's follow-up (2026-12-03, relayed): the user picked "Add t10 (Recommended)" for "Add t10 to fix it (start generation checked by #exec/destroySandbox, step timeout matched), stacked on Stack A after t09?". t10 stacks on t09, and r10 reviews it.
 - r02's nit (2026-12-03, relayed): the user picked "Fix in code (Recommended)": "t11 on top of Stack B (after t05): 'unstable' counts as ready only when the base branch has required status checks; otherwise wait for all checks. Own review r11." t11 stacks on t05, and r11 reviews it.
+- r04's question (2026-12-03, relayed): the user picked "Fix in t04, after t06 (Recommended)": "Task f04 waits for t06 to land (so it doesn't race t06's worker), commits the fix on t04's branch, rebases t06's branch onto it, then t09 builds on that. Each PR stays self-contained. Own review rf04." t09 now depends on f04.
+- r05's nit (2026-12-03, relayed): the user picked "Fix it (Recommended)": "t12 on top of Stack B after t11: defuse every close/fix/resolve keyword whatever follows it, with tests. Own review r12."
 
 ## Rules for every task, set by the setup session from the decisions above
 
@@ -32,7 +34,7 @@ The user wants the factory to develop itself. A review of main at a9013cd found 
 - **Opening PRs.** Only t08 opens PRs. It needs the user's approval of its exact plan, given in t08's own session, because relayed approvals do not work for opening PRs.
 - **Stacks.** There are two linear stacks; each layer's branch is based on the one before it:
   - Stack A, sandbox and changes: t01 → t03 → t04 → t06 → t09 → t10.
-  - Stack B, review and publishing: t02 → t05 → t11.
+  - Stack B, review and publishing: t02 → t05 → t11 → t12.
   - The two stacks share no files. If one would have to touch the other's files, report it in your result instead.
 - **Gate.** Run `vp run ready` with the repository's own Vite+ (`node_modules/.bin/vp`, v1.8.0); the global `vp` is a different version and fails. Add unit tests next to new pure logic, as AGENTS.md describes. CI (`ci`) only runs on PRs and main, so it is first seen at t08.
 - **Repository rules.** AGENTS.md's Rules section holds throughout; never loosen a security rule. When a change alters behavior or the code map, update AGENTS.md and README.md in the same task. Expect rebase conflicts in those two files, and resolve them by keeping both sides.

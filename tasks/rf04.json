@@ -1,0 +1,17 @@
+{
+  "id": "rf04",
+  "title": "Review f04's fix and t06's rebase",
+  "depends_on": [
+    "f04"
+  ],
+  "files": [],
+  "brief": "Read-only review of task f04: the fix commit on factory-foundation/t04-triage-pipeline (the SHAs are in results/f04-a<n>.json, n = the task's attempts in tasks/f04.json) against t04's previous head 61363bd, plus a check that the rebased factory-foundation/t06-run-base differs from its old head 4047e1a only by its new base (compare `git range-diff 61363bd..4047e1a <new t04>..<new t06>`). Do not push code and do not edit any branch except the board's results file.\n- Read decisions.md, tasks/f04.json, results/r04-a1.json (the findings being fixed) and the project's AGENTS.md. Form your own view before reading f04's result summary.\n- Check that both must-fix findings are fixed and tested, with the code-review skill at high effort on the fix diff; check the AGENTS.md security rules.\n- Run the gate (vp run ready, with the repository's node_modules/.bin/vp; decisions.md has the pnpm gotcha) on the new t06 head.\n- Result: status 'landed' with sha = the reviewed t04 SHA, gate = your gate run, and summary = the findings ranked, each marked must-fix or nit with file:line. If there is any must-fix finding, use status 'blocked' instead, with question = 'Fix task needed for f04: <the must-fix findings>'.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

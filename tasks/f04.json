@@ -1,0 +1,21 @@
+{
+  "id": "f04",
+  "title": "Fix t04's must-fix findings; rebase t06 onto the fix",
+  "depends_on": [
+    "t06"
+  ],
+  "files": [
+    "apps/factory/src/sandbox-agent.ts (resetWorkspace only)",
+    "apps/factory/src/changes.ts and its test",
+    "branch rewrites: factory-foundation/t04-triage-pipeline (new commit), factory-foundation/t06-run-base (rebase, --force-with-lease)"
+  ],
+  "brief": "Read decisions.md, then results/r04-a1.json. t06 has landed, so no worker writes t04's or t06's branch now. On t04's branch (factory-foundation/t04-triage-pipeline), fix:\n(1) sandbox-agent.ts:503: `git bisect reset --quiet` always fails, because git reads --quiet as a commit, and the exit code is ignored. Use `git bisect reset` with no argument, and fail or log on a non-zero exit as resetWorkspace does elsewhere.\n(2) changes.ts:182: othersCommits treats every compare 404 as 'no branch', but GitHub also returns 404 when the branch shares no history with the default branch, so the check fails open and forceBranch overwrites it. First check that the branch exists (getRef). If it exists and compare returns 404, treat it as foreign and refuse to overwrite. Add unit tests for both cases.\nRun the gate and push t04's branch. Then rebase t06's branch (factory-foundation/t06-run-base) onto the new t04 head, rerun the gate there, push with --force-with-lease, and check %an/%cn on both. Report both new SHAs.\nNote: t09 started at 16:12 UTC on t06's pre-rebase tip 4047e1a (factory-foundation/t09-repo-environments may exist); do not touch t09's branch.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
