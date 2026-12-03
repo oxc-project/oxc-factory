@@ -1,0 +1,22 @@
+{
+  "task": "t11",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "b2fa8a557b0b857dd30062a3d5c8b38150715721",
+  "branch": "factory-foundation/t11-unstable-gate",
+  "base": "factory-foundation/t05-safe-text b5db451",
+  "gate": "vp run ready (node_modules/.bin/vp 1.8.0): pass, 6/6 tasks, 11 test files, 109 tests. Run before a comment-only reflow in workflow.ts; the pre-commit vp check --fix passed on the committed tree.",
+  "summary": "review/pr.ts: new CheckGate/CheckResult, hasRequiredChecks() (classic protection contexts/checks with enforcement != off, or a ruleset required_status_checks rule with entries), checkRunResult() (success/neutral/skipped pass), commitStatusResults() (newest per context), loadCheckGate() (repos.getBranch + repos.getBranchRules, 403/404 -> none; checks.listForRef filter=latest + repos.listCommitStatusesForRef, 403/404 -> null = unreadable). mergeReadiness(state, gate): clean/unstable/has_hooks are ready with required checks; without, wait on a pending check, refuse on a failed one or unreadable checks; dirty/behind refuse; else wait. waitedReason() names the pending check. workflow.ts merge-check reads the gate live each minute using current.base.ref. README (review step 5, not-merged reasons, setup step 4, App permissions) and AGENTS.md (rule, code map) updated.",
+  "gotchas": [
+    "The App needs Checks: read and Commit statuses: read (added to README's setup list). Without them on a repo with no required checks, the merge is refused with a reason rather than proceeding; on oxc-factory the ruleset requires ci, so those calls are never made.",
+    "octokit paginate() mis-normalizes getCombinedStatusForRef (its first key is 'state'), so the code uses listCommitStatusesForRef and keeps the newest status per context.",
+    "A failed check refuses the merge immediately rather than waiting for a rerun; /review retries.",
+    "Zero checks on the commit with no required checks counts as ready (same as GitHub's clean); the merge runs minutes after the push, after the review, so CI normally has registered by then.",
+    "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's pnpm 12.25.1 fix worked."
+  ],
+  "wip_branch": "wip/factory-foundation-t11",
+  "plan": {
+    "title": "Merge on unstable only when the base branch requires checks",
+    "body": "When the base branch requires no status checks, the review agent could merge a pull request, and so deploy it, before its CI passed. GitHub reports `unstable` both for a failing optional check next to passing required ones and, without required checks, for any check still pending or failing, and the merge treated `unstable` as ready.\n\nEach merge check now reads the base branch's required status checks live, from classic branch protection and the rulesets that apply to it; a 403 or 404 reads as none. With required checks, as on this repository's `main`, nothing changes: `unstable` merges. Without them, the merge waits until every check run and commit status on the reviewed commit has passed. A failed check, or checks the App cannot read, stops it, and the not-merged comment names the check. A pending check still unfinished after 30 minutes is named too.\n\nThe App now needs **Checks** and **Commit statuses** read; README's setup list, the review section and AGENTS.md's review rules say so. `mergeDecision()` is unchanged.\n\n`vp run ready` passes, with unit tests for the readiness decision, the check-result mapping and the required-checks detection; the branch-rules shape was checked against this repository's live `main` ruleset."
+  }
+}
