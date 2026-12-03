@@ -1,0 +1,27 @@
+{
+ "task": "t14",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "3c120ba735ba794c9643e1f191ed40929e9f6f7f",
+ "branch": "factory-foundation/t14-repo-policy",
+ "base": "5a42b7b (wip/factory-foundation-restack-t10)",
+ "gate": "pass: node_modules/.bin/vp run ready (199 tests, 6/6 tasks); one warning, the pre-existing unused `merged` in changes.test.ts:157",
+ "identity": "3c120ba: author and committer Dunqing <dengqing0821@gmail.com>",
+ "summary": "New pure module src/policy.ts (POLICY_PATH .agents/policy.json, zod schema, 16 KB cap, 100 entries per list, touchesPattern for prefixes and *, ?, ** globs, which also matches parents of a pattern's literal part). protected.ts keeps the floor (.github/ pin rule, .agents/, .vite-hooks/, .npmrc/.pnpmfile/patches as PACKAGE_SOURCE, isSensitivePath) and adds bumpDepsForbidden(policy)/triageForbidden(policy). FACTORY_SOURCE_PREFIX and the unconditional test/build-config bar moved into this repository's .agents/policy.json (apps/factory/src/ plus tests_and_build_configs_run_at_deploy). readPolicy() in steps.ts reads via the API at headSha: no file means NO_POLICY; an invalid file throws NonRetryableError and logs policy-invalid; read errors are retried and never fall back. bump-deps gets a read-policy step after prepare. Triage gets read-policy at the start of #fix, so an invalid policy fails only runs that would write a fix. The bump-deps prompt is generic, and policyRules(policy) goes into the upgrade user message. protected.test.ts loads the real .agents/policy.json and runs the existing oxc-factory expectations plus a corpus against a copy of 5a42b7b's isBumpDepsForbiddenPath; they are equal (triage equals the floor). README has a new 'Repository policy' section, and AGENTS.md covers the code map, steps and rules.",
+ "decisions": [
+  "'Had one' (f): simply fail closed on an invalid file. A missing file means the floor, because deleting it is a default-branch commit under .agents/, which neither agent may change (documented).",
+  ".npmrc, .pnpmfile.* and patch files stay in the floor rather than behind the flag: they decide what gets installed (like f03d's specifier rules), not layout. For oxc-factory the effective bar is unchanged.",
+  "bump-deps is also barred from the policy's triage_forbidden, which keeps the old invariant that bump-deps never changes what a triage fix may not (except re-pins under .github/).",
+  "review/report.ts mergeDecision still uses the floor (isTriageForbiddenPath); review was outside t14's files. A repository's triage_forbidden is enforced by triage's verify and pull-request steps, not by the merge gate."
+ ],
+ "plan": {
+  "title": "Move repository-specific protected paths into .agents/policy.json",
+  "body": "bump-deps barred `apps/factory/src/`, every test file and every Vite, Cloudflare and Wrangler config on every target repository, and its prompt named oxc-factory's own paths. On oxc or rolldown, a Vite or Vitest upgrade that needs a config or test change would fail for no reason.\n\nA repository now declares its own extra paths in `.agents/policy.json`:\n\n```json\n{\n  \"bump_deps_forbidden\": [\"apps/factory/src/\"],\n  \"triage_forbidden\": [],\n  \"tests_and_build_configs_run_at_deploy\": true\n}\n```\n\nEntries are path prefixes or globs (`*`, `?`, `**`). The flag turns on the test and build-config bar. The factory reads the file through the GitHub API at the default-branch commit the run cloned, in a new read-policy step: before the agent runs for bump-deps, and before the fix for triage. It never reads it from the sandbox or a pull request. A schema checks it, with a 16 KB cap and at most 100 entries per list. With no file, a repository gets the floor alone. An invalid file fails the run without retries (`policy-invalid`), so a typo never lowers protection. Deleting the file needs a commit under `.agents/`, which no agent can make.\n\nThe floor stays in code, and a policy can only add to it: `.github/` with the pin rule, `.agents/`, `.vite-hooks/`, `.npmrc`, `.pnpmfile.*`, patches, the manifest and `patchedDependencies` rules, and the review merge rules. bump-deps is also barred from the policy's triage list. This repository's policy declares `apps/factory/src/` and the deploy flag, and `protected.test.ts` checks that its effective bar equals the old hard-coded one. The only difference is a path with a trailing slash, which git never reports; the new bar refuses it. The bump-deps system prompt is now generic, and the policy's rules go into the run's user message. Review's merge gate still uses the floor only.\n\n`vp run ready` passes."
+ },
+ "gotchas": [
+  "setup-repo failed (ERR_PNPM_BROKEN_LOCKFILE); the decisions.md fix (pnpm 12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked.",
+  "The factory tsconfig has types: [], so a test cannot use node:fs. protected.test.ts imports the policy with `?raw` and `/// <reference types=\"vite/client\" />`.",
+  "A trailing-slash path ('apps/') differs: the old touches() let it through, and the new matcher refuses it. git never reports such paths, and the corpus test documents it."
+ ],
+ "wip_branch": "wip/factory-foundation-t14"
+}
