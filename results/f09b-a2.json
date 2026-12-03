@@ -1,0 +1,41 @@
+{
+  "task": "f09b",
+  "attempt": 2,
+  "status": "landed",
+  "sha": "2a2326b7375ec7720406d4fdd8abc02e5958c78a",
+  "branch": "factory-foundation/t09-repo-environments",
+  "gate": "vp run ready (repo-local node_modules/.bin/vp, pnpm 12.25.1 frozen install) on the tree committed as 2a2326b: passed, 6/6 tasks successful, exit 0. Fast-forward pushes 42e80f6..0774f72..2a2326b.",
+  "findings": {
+    "1": {
+      "outcome": "fixed",
+      "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+      "how": "TOKEN_GIT is now /usr/bin/git -c core.hooksPath=/dev/null and TOKEN_GIT_ENV sets PATH=/usr/bin:/bin (overrides SANDBOX_ENV's $VP_HOME/bin-first PATH, so `timeout` resolves there too). #cleanGitDir uses the same git, /bin/sh, TOKEN_GIT_ENV and withoutRepoEnv. With #2's fix no token-carrying git runs in a sandbox the setup touched anyway."
+    },
+    "2": {
+      "outcome": "won't-fix: accepted by the user, documented (2a2326b7375ec7720406d4fdd8abc02e5958c78a)",
+      "sha": "2a2326b7375ec7720406d4fdd8abc02e5958c78a",
+      "how": "Per the user's 'Accept and document (Recommended)', relayed by the dispatcher. 0774f72 had landed option (a) (no token in restored environments, no environments for private repositories) before the decision reached this session; 2a2326b reverts that token-flow part, so restored fetches use the token again and private repositories keep environments. README ('Repository environments') and AGENTS.md (Sandbox) now state the trust model: the setup comes from the default branch and runs as root, so it or a dependency it installs can change anything in the snapshot (git, libcurl/CA store, /etc/ld.so.preload, /etc/hosts, PATH); later runs fetch into it with a contents:read token for that repository only, revoked when prepare ends; so a compromised setup can at most read the same repository during prepare, accepted like a Claude Code cloud environment's setup script; a repository whose default branch is not trusted should not define an environment."
+    },
+    "3": {
+      "outcome": "fixed",
+      "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+      "how": "recordFailure() catches the registry error and returns 'not recorded: <error>' for the log, so both the build and restore catch paths still return 'failed' and fall back."
+    },
+    "4": {
+      "outcome": "fixed",
+      "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+      "how": "SnapshotRegistry.deleteBuildFailure(); #startEnvironment deletes the record after a build whose snapshot restored (best effort, logged environment-failure-not-cleared on error). README says a successful build resets the count."
+    },
+    "5": {
+      "outcome": "fixed",
+      "sha": "0774f722c4ddf470dc90f97d2db2728785fbe5f9",
+      "how": "timedOut now also requires the setup to have run for its whole limit (Date.now() - start >= setupLimitS * 1000). deadline.expired alone could not be used: the setup's limit keeps the 2-minute snapshot reserve, so the deadline is not expired when the setup times out."
+    }
+  },
+  "summary": "All five rf09 findings handled on t09 in two fast-forward commits. 0774f72: #1 (token git as /usr/bin/git with PATH=/usr/bin:/bin, also in #cleanGitDir), #3 (registry error while recording a failure no longer fails the step), #4 (successful build clears the failure record), #5 (124/137 counts as a timeout only after the setup's full limit); it also carried option (a) for #2. 2a2326b reverts option (a) per the user's decision and documents the trust model, so #2 is won't-fix, accepted and documented. Residual risk (accepted): a root setup, or a dependency it installs, can tamper with the snapshot and read the same repository with the contents:read clone token during prepare, or show the review agent code other than the real head; the merge stays pinned to the API-read SHA.",
+  "gotchas": [
+    "For the restack with t10: the net diff over 42e80f6 touches #startEnvironment (recordFailure try/catch, deleteBuildFailure), #buildEnvironment (setupLimitS/setupStarted), #cleanGitDir (every #exec passes { env: TOKEN_GIT_ENV, withoutRepoEnv: true }) and TOKEN_GIT/TOKEN_GIT_ENV; prepare() is back to 42e80f6's token flow. t10 changes #exec/destroySandbox; keep both sides, and keep #exec merging options.env after SANDBOX_ENV so TOKEN_GIT_ENV's PATH wins.",
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE as decisions.md says; npm i -g pnpm@12.25.1 and pnpm install --frozen-lockfile fixed it."
+  ],
+  "wip_branch": null
+}
