@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { agentMarkdown, fence, inlineCode, neutralizeAfterKeyword } from "../markdown.ts";
+import {
+  agentMarkdown,
+  fence,
+  inlineCode,
+  neutralizeTitle,
+  neutralizeAfterKeyword,
+} from "../markdown.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -234,7 +240,7 @@ function renderOwners(owners: OwnerOutcome | null): string {
 
 /** The pull request title: the agent's conventional-commit title, or one from the issue. */
 export function prTitle(fix: FixReport, issueTitle: string, issue: number): string {
-  const title = neutralize(fix.title.replaceAll(/\s+/g, " ").trim());
+  const title = neutralizeTitle(fix.title.replaceAll(/\s+/g, " ").trim());
   if (title) return title.slice(0, 200);
   // An issue titled `fix: crash` would otherwise give `fix: fix: crash`.
   const subject = issueTitle

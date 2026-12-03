@@ -3,6 +3,8 @@
  * through these helpers:
  *
  * - prose through `neutralize()`, or `agentMarkdown()` where relative links should resolve;
+ * - a pull request title through `neutralizeTitle()`, or `neutralizeAfterKeyword()` for the
+ *   subject of a title the factory builds as `fix: ${subject}`;
  * - paths and other code through `inlineCode()` or `fence()`;
  * - links to repository files through `blobLink()`.
  */
@@ -18,25 +20,30 @@ const ZWSP = "\u200b";
  * boundary, so `__Fixes__` is defused too. Only an ASCII letter or digit before the keyword
  * keeps it (`neutralize()` checks that without the `i` flag, under which `[A-Za-z]` would
  * also match `ſ` and `K`): whether GitHub treats `éfixes #7` as a keyword is unknown, so it
- * is defused.
+ * is defused. The `ﬁ` ligature counts as `fi`, which the `i` flag does not fold.
  */
-const CLOSING_KEYWORD = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?![\p{L}\p{N}])/giu;
+const CLOSING_KEYWORD = /(?:close[sd]?|(?:fi|\ufb01)x(?:e[sd])?|resolve[sd]?)(?![\p{L}\p{N}])/giu;
 const ASCII_WORD_CHAR = /[A-Za-z0-9]/;
 
 /**
- * Text whose first word could be an issue reference: it contains `#` or `/` (`#7`, `o/r#7`,
- * a URL), or `GH-<digit>` or `www.`. GitHub needs a reference right after a closing keyword.
+ * Text that may follow a closing keyword without forming an issue reference. It is an
+ * allow-list: the text starts with a letter, a digit, a backtick, a quote, or a `[...]` that
+ * is not a link (`[linter] crash`, not `[x][1]` or `[x](url)`), so an entity (`&num;7`) or
+ * HTML (`<a href=...>`) never passes. And its first word holds no reference: no `#<digit>`,
+ * `GH-<digit>`, `www.`, `://`, `/issues/` or `/pull/` (`` `#7` ``, `o/r#7`, a URL), while a
+ * plain `/` (`I/O error`) is fine.
  */
-const LEADING_REFERENCE = /^\S*(?:[#/]|[Gg][Hh]-\d|[Ww]{3}\.)/u;
+const SAFE_DESCRIPTION =
+  /^(?![^\s]*(?:#\d|[Gg][Hh]-\d|[Ww]{3}\.|:\/\/|\/(?:issues|pull)\/))(?:[\p{L}\p{N}`'"]|\[[^[\]\n]*\](?![[(:]))/u;
 
 /**
- * A conventional-commit `fix` header at the start of a title (`fix: crash`, `fix(a,b)!: keep`)
- * whose scope holds no reference (`#`, `GH-<digit>`, `www.`, `://`, `/issues/` or `/pull/`)
- * and whose description does not start with one (see `LEADING_REFERENCE`). The header is a
- * pull request title's and its squash commit's type, so it stays literal.
+ * A conventional-commit `fix` header at the start of a one-line title (`fix: crash`,
+ * `fix(a,b)!: keep`) whose scope holds no reference or entity and whose description is a
+ * `SAFE_DESCRIPTION`. The header is a pull request title's and its squash commit's type, so
+ * `neutralizeTitle()` keeps it literal.
  */
 const CONVENTIONAL_FIX =
-  /^fix(?:\((?![^()\s]*(?:[Gg][Hh]-\d|[Ww]{3}\.|:\/\/|\/(?:issues|pull)\/))[^()\s#]*\))?!?: (?!\S*(?:[#/]|[Gg][Hh]-\d|[Ww]{3}\.))\S/u;
+  /^fix(?:\((?![^()\s]*(?:#\d|[Gg][Hh]-\d|[Ww]{3}\.|:\/\/|\/(?:issues|pull)\/))[^()\s&<]*\))?!?: (?=[^\n]*$)/u;
 
 /**
  * Makes agent-written text safe to post:
@@ -44,8 +51,8 @@ const CONVENTIONAL_FIX =
  * - `@name` does not notify anyone;
  * - `<!--` cannot open an HTML comment, which could forge the factory's markers or hide text;
  * - a closing keyword (`Closes #12`, `fixes <https://github.com/o/r/issues/7>`) cannot close an
- *   issue when a pull request merges: every one gets a zero-width space, whatever follows it,
- *   except a title's conventional-commit `fix` type (see `CONVENTIONAL_FIX`).
+ *   issue when a pull request merges: every one gets a zero-width space, whatever follows it.
+ *   Only `neutralizeTitle()` keeps a title's conventional-commit `fix` type.
  *
  * Code is defused too: telling code from prose the way GitHub does is a whole CommonMark parser,
  * and a mistake there would let a mention or a closing keyword through. The cost is cosmetic: a
@@ -57,8 +64,7 @@ export function neutralize(text: string): string {
     text
       .replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`)
       .replaceAll(CLOSING_KEYWORD, (keyword, offset: number, whole: string) =>
-        ASCII_WORD_CHAR.test(whole[offset - 1] ?? "") ||
-        (offset === 0 && CONVENTIONAL_FIX.test(whole))
+        ASCII_WORD_CHAR.test(whole[offset - 1] ?? "")
           ? keyword
           : `${keyword[0]}${ZWSP}${keyword.slice(1)}`,
       ),
@@ -70,13 +76,26 @@ function defuseComments(text: string): string {
 }
 
 /**
+ * `neutralize()`s an agent-written pull request title, but keeps a leading conventional-commit
+ * `fix` type (see `CONVENTIONAL_FIX`) literal, so the squash commit keeps its type. For titles
+ * only: a body goes through `neutralize()`, which defuses every keyword.
+ */
+export function neutralizeTitle(title: string): string {
+  const safe = neutralize(title);
+  const header = CONVENTIONAL_FIX.exec(title);
+  return header && SAFE_DESCRIPTION.test(title.slice(header[0].length))
+    ? `fix${safe.slice(`f${ZWSP}ix`.length)}`
+    : safe;
+}
+
+/**
  * `neutralize()`s `text` for use right after a literal closing keyword, as in a title built as
- * `fix: ${text}`: a zero-width space goes before a leading issue reference (see
- * `LEADING_REFERENCE`), so `fix: #9 crashes` cannot close #9.
+ * `fix: ${text}`: unless it is a `SAFE_DESCRIPTION`, a zero-width space goes before it, so
+ * `fix: #9 crashes` cannot close #9.
  */
 export function neutralizeAfterKeyword(text: string): string {
   const safe = neutralize(text);
-  return LEADING_REFERENCE.test(safe) ? `${ZWSP}${safe}` : safe;
+  return SAFE_DESCRIPTION.test(text) ? safe : `${ZWSP}${safe}`;
 }
 
 /**
