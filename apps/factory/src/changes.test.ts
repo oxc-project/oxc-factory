@@ -91,17 +91,31 @@ describe("change pipeline", () => {
     ]);
   });
 
-  it("finds the commits on a branch that the App did not author", () => {
+  it("finds the commits on a branch that the App did not make", () => {
     const bot = "factory[bot]";
-    const mine = { sha: "a", author: { login: bot } };
+    const signed = { verification: { verified: true } };
+    const mine = {
+      sha: "a",
+      author: { login: bot },
+      committer: { login: "web-flow" },
+      commit: signed,
+    };
     expect(foreignCommits([mine], 1, bot)).toEqual([]);
     expect(
       foreignCommits(
-        [mine, { sha: "b", author: { login: "someone" } }, { sha: "c", author: null }],
-        3,
+        [
+          mine,
+          { ...mine, sha: "b", author: { login: "someone" } },
+          { ...mine, sha: "c", author: null },
+          // Amended or rebased by someone else, who kept the App as the author.
+          { ...mine, sha: "d", committer: { login: "someone" } },
+          { ...mine, sha: "e", commit: { verification: { verified: false } } },
+          { ...mine, sha: "f", commit: {} },
+        ],
+        6,
         bot,
       ),
-    ).toEqual(["b", "c"]);
+    ).toEqual(["b", "c", "d", "e", "f"]);
     // Commits GitHub did not list are never assumed to be the App's.
     expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
   });
