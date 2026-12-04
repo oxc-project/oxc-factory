@@ -20,7 +20,7 @@
   ],
   "branch": "factory-m1/m0-questions",
   "brief": "Fix round 2 for m0 (decisions.md: fix rounds; this is the last round). Check out factory-m1/m0-questions at e99d549 and add fast-forward commits only; never rebase. Fix the nit-bug in results/rfm0-a1.json: anyone who can comment can block approval, because the MAX_AUTHORS cap counts every distinct quoting author after answers_read_through, writers or not, and approval refuses while any author is left unchecked. Make outsiders unable to block it while staying fail closed for writers (for example count only authors who pass hasWriteAccess toward the cap, or skip non-writers without counting them, and advance read-through past checked non-writers). Also fix the nit if cheap: after a failed plan/answer run the approval refusal's remedy does not apply; say to add `plan: run` in that case, or keep a revision marker in the failed status. Noting-only items need no change. Never loosen a security rule. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Rerun the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. Report the new tip sha and branch, live checks, and an updated PR body draft. Skills: writing-commits-and-prs.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydZMoY77ZXMdLULR6XN",
