@@ -1,0 +1,55 @@
+{
+ "task": "fm1",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "6405faaf8f72e799554efe5eb8458f125c869fc5",
+ "branch": "factory-m1/m1-status-schedule",
+ "base": "43289ca",
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) exit 0 on the tree committed as 6405faa: 27 files / 439 tests pass, builds pass, 0 errors, 1 pre-existing lint warning.",
+ "summary": "One fast-forward commit on 43289ca. A person's task is no longer closed out by a resume: BoardFacts gains `closedOut` (person tasks a writer ticked done in the status comment, attributed live), honored only once the task's dependencies are merged, after the observe pass. BoardFacts.resume is now the event id of the newest writer-added plan: approved; status.json records `handled_resume`, the first advance takes the approval as handled (no resume), each resume applies once (changed: true even when it does nothing), and a stop in the same read consumes it. carryStatus() takes budgetMs and adds one budget when the old one is spent. Spec §3, §8 row 3, §9 (new live check 7) and AGENTS.md updated.",
+ "findings": [
+  {
+   "finding": "must-fix schedule.ts:210 (first advance applies a resume)",
+   "outcome": "fixed",
+   "sha": "6405faa",
+   "test": "takes the approval on the first advance as handled, closing out no person's task"
+  },
+  {
+   "finding": "must-fix schedule.ts:225 (any resume closes out person tasks)",
+   "outcome": "fixed",
+   "sha": "6405faa",
+   "test": "never closes out a person's task on a resume that retries a failed one; closes out a person's task a writer closed out, once its dependencies are merged; closes out a chain of person tasks listed before what they depend on"
+  },
+  {
+   "finding": "nit-bug schedule.ts:337 (resume not recorded)",
+   "outcome": "fixed",
+   "sha": "6405faa",
+   "test": "records a resume that changes nothing, so a later failure is not restarted by it; lets a stop win over a resume in the same read, and consumes the resume"
+  },
+  {
+   "finding": "nit status.ts:258 (carried budget after a budget stop)",
+   "outcome": "fixed",
+   "sha": "6405faa",
+   "test": "adds a budget when the budget is spent, so the re-planned board does not stop at once"
+  },
+  {
+   "finding": "noting-only schedule.ts:336 (plan: building while stopped)",
+   "outcome": "fixed (spec text): §3 now says the label is removed when the board is done or stopped",
+   "sha": "6405faa"
+  }
+ ],
+ "live_checks": [
+  "None in this layer. Row 3 must: attribute plan: approved / plan: stop and the close-out tick from issue events / comment edits (§9.4, §9.6); render a person task's done box only once its dependencies are merged; pass resume as the newest writer-added plan: approved event id, relying on event ids increasing with time (new §9.7; if not, a resume is skipped, never applied twice). stop stays level-triggered on the label's presence."
+ ],
+ "gotchas": [
+  "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; the decisions.md fix worked (checkout lockfile, pnpm@12.25.1 global from /, pnpm install --frozen-lockfile, vp run -r typegen).",
+  "Interface change for row 3: BoardFacts is now {stop: boolean, resume: number|null, closedOut: string[], tasks}; carryStatus() takes a 4th budgetMs argument; status.json has handled_resume."
+ ],
+ "wip_branch": null,
+ "plan": {
+  "base": "factory-m1/m0-questions",
+  "head": "factory-m1/m1-status-schedule @ 6405faa",
+  "title": "Add the plan board's build status and the scheduler's nextActions()",
+  "body": "Row 1 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #45.\n\nAdds the two pure modules the scheduler will run on. Nothing calls them yet; the advance run that gathers the facts and does the actions comes in row 3.\n\n- `plan/status.ts`: `status.json`, the build status that will sit beside `board.json` on `factory/plan-<n>`. `parseStatus()` checks it against its board and refuses anything that does not fit (wrong board, tasks missing or reordered, a state the task cannot be in, counts over the caps). `carryStatus()` keeps a task `merged` across a re-plan only when its id, files, brief, done conditions and builder are unchanged, and adds a budget when the old one is spent. `replanRefusal()` names the tasks that refuse `plan: run`.\n- `plan/schedule.ts`: the caps (3 tasks running per board, 1 retry, 2 fix rounds, 2 h / 1 h steps, 12 sandbox-hours per board) and `nextActions()`. From the board, its status and what the scheduler read live, it returns the new status, the builds and fix rounds to start, and the notices for the issue. A task starts once everything it depends on is merged; `plan: stop` starts nothing new and wins over a resume; `plan: approved` again resumes, adds a budget after a budget stop and retries failed tasks once. Each resume is recorded (`handled_resume`), so it applies once, and the approval itself resumes nothing. A person's task is merged only when a writer closes it out after its dependencies merge, never by a resume. It is level-triggered, so the same facts twice change nothing, and a run it cannot find gets its trigger sent again.\n\nThe spec's §3 and §5 now list the status fields and these choices.\n\n`vp run ready` passes; `schedule.test.ts` covers ordering, the caps, retries, fix rounds, stop, resume, close-out, budget, carry-over and `parseStatus()`.\n\n## Live checks\n\nNone in this layer. Row 3 relies on labeler attribution from issue events (§9.4) for stop, resume and close-out, on a tick in the status comment reaching it as `issue_comment.edited` (§9.6), and on issue event ids increasing with time (§9.7); row 2 relies on the `updateRefs` compare-and-swap (§9.2) for writing `status.json`."
+ }
+}
