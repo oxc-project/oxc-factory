@@ -7,7 +7,7 @@
   "files": [],
   "brief": "User-approved round (decisions.md: \"A\" for rf17d; must-fixes from its review go to the user). Read decisions.md and results/rf17d-a1.json. On factory-foundation/t17-review-fixes-a (now 461fea3):\n- treat package.yaml and package.json5 at any depth as manifests that bump-deps may not add, change or delete;\n- refuse any lockfile importer that was added or removed;\n- fix rf17d's BOM nit (decodeManifest only for the YAML files, or strip a BOM before JSON.parse);\n- add both rf17d reproductions (apps/evil/package.yaml and package.json5 with a postinstall, plus the bare importer line) as tests.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 → t10, r02 #1 → t11, r05 #1 → t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydb5ji6PGQiLaYMZfpk",
   "attempts": 1,
   "wip_branch": null,
