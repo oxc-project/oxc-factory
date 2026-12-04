@@ -63,3 +63,4 @@
 - 2026-12-04 09:08Z: started f04d (session_018ogydaTfnV5ZWvRCxwosYB) and t05 (session_018ogydZhMY5WJY3dDPeUKx1). Running: f04d, t05. Waiting: rf04d, p04c. Check trig_01DKJardL8ULq2X1uAV53CCc at 10:22Z.
 - 2026-12-04 09:10Z: f04d landed 3a68712 (1 ff commit on 48ea700, Dunqing/Dunqing; gate passed, worker-reported). Both nit-bugs and 2 nits fixed; issues:read token removed; re-plan approval drop kept as Known gap. rf04d claimed.
 - 2026-12-04 09:11Z: started rf04d (session_018ogydbJJGF6n9i9iqCHsPD). Running: rf04d, t05. Check trig_01DKJardL8ULq2X1uAV53CCc pending.
+- 2026-12-04 09:12Z: t05 blocked: M2 spec docs/design/self-development-m2.md @ dae19a6 on wip/factory-m1-t05 (Dunqing/Dunqing). 6 open questions (approval starts build; dependents wait for merges; separate auto_merge planned-task; caps; status.json on board branch; board page in M2). SENT to report session 09:12Z. Running: rf04d.

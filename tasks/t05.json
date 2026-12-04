@@ -6,12 +6,12 @@
     "docs/design/self-development-m2.md"
   ],
   "brief": "Docs only; may run in parallel with f04d. Branch wip/factory-m1-t05 from factory-m1/t04-plan-agent at 48ea700 or later. Read decisions.md (M1 approval, the labels decision, and \"Next: fix #44 and M2 spec\"), docs/design/self-development-m1.md on that branch (its §8 lists later work), and #44's code. Write docs/design/self-development-m2.md, a short implementation spec (2-4 pages) against #44's code. Cover:\n- how an approved board's tasks get built: an implementer per task on a branch, the diff held to the task's `files` by code, hand-off to the review agent, capped fix rounds, and status back on the board and issue;\n- the merge rule for planned tasks using the `auto_merge` allowlist from #42 (default: a person merges);\n- ordering and stacking by depends_on, concurrency caps, cost and time caps;\n- failure and retry, security under AGENTS.md's rules, and the website;\n- what M1's live test must confirm first;\n- a sized task list, and what stays for M3 (/answer, the prose coordinator, cross-repo).\nRecommend, with one-line alternatives. Push to wip/factory-m1-t05 only. Then write status \"blocked\" with \"plan\": the spec's path and SHA, a 10-line summary, and the open questions for the user; the user approves the spec through the report session. Commit as the user. Skills: writing-commits-and-prs.",
-  "status": "running",
+  "status": "blocked",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydZhMY5WJY3dDPeUKx1",
-  "wip_branch": null,
+  "wip_branch": "wip/factory-m1-t05",
   "approval": null,
-  "blocked_by": null,
+  "blocked_by": "awaiting the user's approval of the M2 spec at dae19a6",
   "archived": false
 }
