@@ -60,19 +60,10 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
   return Response.json(result, { status: 202 });
 }
 
-/** `POST /plan` with `{"issue": N}`: plan a direction issue now, for end-to-end tests. */
-async function runPlan(request: Request, env: Env): Promise<Response> {
-  const issue = await requestedIssue(request);
-  if (issue === null) return new Response('Expected {"issue": <number>}', { status: 400 });
-  const trigger: PlanTrigger = { issue, kind: "manual", deliveryId: `manual-${Date.now()}` };
-  const result = await (await planAgent(env, issue)).enqueue(trigger);
-  log("plan-requested", { trigger, ...result });
-  return Response.json(result, { status: 202 });
-}
-
 /**
  * `POST /webhook`: GitHub events, from the relay workflow. Verifies the signature, routes the
- * delivery to plan (`/plan` and `/approve` comments on issues), triage (other issue events) or
+ * delivery to plan (`plan: run` and `plan: approved` added to an issue), triage (other issue
+ * events) or
  * review (pull requests), and hands the trigger to that issue's or pull request's agent, which
  * starts or queues the run. Never runs work inline.
  */
@@ -105,7 +96,7 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     return new Response("Invalid JSON", { status: 400 });
   }
 
-  // Issue events go to the plan agent when they are plan commands, and to triage otherwise.
+  // Issue events go to the plan agent when they add a plan label, and to triage otherwise.
   const plan = isPullRequestEvent(event, payload)
     ? null
     : routePlan(event, payload, env.PLAN_REPO, deliveryId);
@@ -142,14 +133,14 @@ export default {
   /**
    * - `POST /webhook`: issue and pull request events from the Factory relay (signed with
    *   FACTORY_WEBHOOK_SECRET).
-   * - `POST /run`, `POST /triage`, `POST /plan`: manual runs, with
+   * - `POST /run`, `POST /triage`: manual runs, with
    *   `Authorization: Bearer <FACTORY_RUN_TOKEN>`.
    *
    * Nothing else is served.
    */
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
-    if (!["/run", "/triage", "/plan", "/webhook"].includes(pathname)) {
+    if (!["/run", "/triage", "/webhook"].includes(pathname)) {
       return new Response("Not found", { status: 404 });
     }
     if (request.method !== "POST") {
@@ -157,7 +148,6 @@ export default {
     }
     if (pathname === "/webhook") return webhook(request, env);
     if (!(await authorized(request, env))) return new Response("Unauthorized", { status: 401 });
-    if (pathname === "/plan") return runPlan(request, env);
     return pathname === "/run" ? runBumpDeps(env) : runTriage(request, env);
   },
 

@@ -9,10 +9,10 @@ oxc-factory is a Vite+ monorepo of Cloudflare Workers (pnpm workspace under `app
 
 ## What a good plan is
 
-- A summary a maintainer can approve in a minute: the goal, the approach, and what it changes for users of the factory.
+- A summary a maintainer can approve in a minute, by adding `plan: approved`: the goal, the approach, and what it changes for users of the factory.
 - Tasks a reviewer can review alone: one deliverable each, usually one pull request, sized S (under an hour), M (a few hours) or L (a day or more). Split an L when the parts can land on their own.
 - Dependencies only where a task needs another's code. Tasks without one may run at once, so their file areas must not overlap.
-- Questions only when the plan depends on the answer, with a recommendation.
+- Questions only when the plan depends on the answer, with a recommendation. A maintainer answers in a comment and adds `plan: run` to have you revise the plan, so make each answerable in a line.
 
 ## File areas
 

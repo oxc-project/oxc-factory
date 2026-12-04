@@ -102,8 +102,8 @@ export default defineConfig({
       /** The repository whose pull requests review reviews and merges. */
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
-       * The repository whose direction issues the plan agent plans (`/plan`, `/approve`); webhooks
-       * from other repositories are ignored.
+       * The repository whose direction issues the plan agent plans (labels `plan: run`,
+       * `plan: approved`); webhooks from other repositories are ignored.
        */
       PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
       // Secrets carry the same name as the GitHub Actions secrets they come from; see the
@@ -118,7 +118,7 @@ export default defineConfig({
       FACTORY_APP_PRIVATE_KEY: bindings.secret(),
       /** Verifies every delivery to `POST /webhook`, which the Factory relay workflow signs with it. */
       FACTORY_WEBHOOK_SECRET: bindings.secret(),
-      /** Bearer token for `POST /run`, `POST /triage` and `POST /plan`, which start runs by hand. */
+      /** Bearer token for `POST /run` and `POST /triage`, which start runs by hand. */
       FACTORY_RUN_TOKEN: bindings.secret(),
     },
   },

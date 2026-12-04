@@ -1,11 +1,10 @@
 name: Direction
-description: A larger goal for the factory to plan. A maintainer comments /plan to start the planner.
-labels: [direction]
+description: "A larger goal for the factory to plan. A maintainer adds the plan: run label to start the planner."
 body:
   - type: markdown
     attributes:
       value: |
-        A direction is a goal larger than one issue. After you open it, a maintainer comments `/plan`, and the plan agent posts a task board for a maintainer to approve. Nothing is built from it yet.
+        A direction is a goal larger than one issue. After you open it, someone who can push adds the `plan: run` label, and the plan agent posts a task board, labeled `plan: ready`, for a maintainer to approve by adding `plan: approved`. Nothing is built from it yet.
   - type: textarea
     id: goal
     attributes:
