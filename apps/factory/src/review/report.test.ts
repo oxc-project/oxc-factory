@@ -33,6 +33,9 @@ function review(overrides: Partial<Review> = {}): Review {
   };
 }
 
+/** A policy that lets a triage fix to any path merge, so the other rules show. */
+const ALLOW_ALL = { ...NO_POLICY, auto_merge: { "triage-fix": ["**"], "bump-deps": [] } };
+
 const MAINTAINER: Eligibility = { eligible: true, as: "maintainer" };
 const TRIAGE_FIX: Eligibility = { eligible: true, as: "triage-fix" };
 
@@ -45,7 +48,7 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     complete: true,
     compareError: null,
     skipped: false,
-    policy: { ok: true, policy: NO_POLICY },
+    policy: { ok: true, policy: ALLOW_ALL },
     links: new Set(),
     fileCount: { listed: 1, changed: 1 },
     retargetedTo: null,
@@ -138,7 +141,7 @@ describe("mergeDecision", () => {
   });
 
   it("never merges a triage fix that changes what the base commit's policy forbids", () => {
-    const policy = { ok: true as const, policy: { ...NO_POLICY, triage_forbidden: ["infra/"] } };
+    const policy = { ok: true as const, policy: { ...ALLOW_ALL, triage_forbidden: ["infra/"] } };
     const paths = ["src/a.ts", "infra/deploy.sh"];
     expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths, policy }))).toEqual({
       merge: false,
@@ -147,7 +150,7 @@ describe("mergeDecision", () => {
       final: true,
     });
     // A symbolic link at `app` makes `app/src/` a path the glob forbids; a file there does not.
-    const globbed = { ok: true as const, policy: { ...NO_POLICY, triage_forbidden: ["*/src/"] } };
+    const globbed = { ok: true as const, policy: { ...ALLOW_ALL, triage_forbidden: ["*/src/"] } };
     const fix = { eligibility: TRIAGE_FIX, paths: ["app", "README.md"], policy: globbed };
     expect(mergeDecision(input({ ...fix, links: new Set(["app"]) }))).toEqual({
       merge: false,
@@ -170,54 +173,100 @@ describe("mergeDecision", () => {
     expect(mergeDecision(input({ paths, policy: null }))).toEqual({ merge: true });
   });
 
-  it("leaves a triage fix to a person where the policy says so", () => {
-    // This repository's own policy leaves the factory's code, merge gate included, to a person.
-    const policy = parsePolicy(policyText);
-    const paths = ["apps/factory/src/review/report.ts", "README.md"];
-    expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths, policy }))).toEqual({
+  it("merges a triage fix only where the policy's auto_merge lists every path", () => {
+    const fix = (paths: string[], policy = NO_POLICY) =>
+      mergeDecision(input({ eligibility: TRIAGE_FIX, paths, policy: { ok: true, policy } }));
+    // Empty by default: a person merges every triage fix.
+    expect(fix(["README.md"])).toEqual({
       merge: false,
       reason:
-        "this triage fix changes `apps/factory/src/review/report.ts`, which the repository's policy (`triage_human_merge`) leaves to a person, so a person must merge this pull request",
+        "the repository's policy lists no path under `auto_merge.triage-fix`, so a person merges every triage fix",
       final: true,
     });
-    // So do the TypeScript configurations that steer how that code compiles.
-    for (const config of ["apps/factory/tsconfig.json", "tsconfig.json"]) {
-      expect(
-        mergeDecision(input({ eligibility: TRIAGE_FIX, paths: [config], policy })),
-      ).toMatchObject({ merge: false, final: true });
-    }
-    // So do test files and Vitest configs at any depth: the deploy runs the tests before it builds
-    // the factory from the same checkout, so a test could rewrite the merge gate that ships.
-    for (const file of [
-      "docs/x.test.ts",
-      "src/foo.spec.js",
-      "apps/website/src/a/b.test.mtsx",
-      "x.test.cjs",
-      "apps/website/vitest.config.mts",
-      "vitest.workspace.json",
-    ]) {
-      expect(
-        mergeDecision(input({ eligibility: TRIAGE_FIX, paths: [file], policy })),
-      ).toMatchObject({ merge: false, final: true });
-    }
-    // A fix outside those paths merges as before.
-    const outside = ["apps/website/src/routes/index.tsx", "docs/a.md", "docs/testing.md"];
-    expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths: outside, policy }))).toEqual({
-      merge: true,
+    const docs = {
+      ...NO_POLICY,
+      auto_merge: { "triage-fix": ["docs/", "**/*.md"], "bump-deps": [] },
+    };
+    expect(fix(["docs/guide/a.txt", "README.md", "src/x.md"], docs)).toEqual({ merge: true });
+    // One path outside the list leaves the whole fix to a person.
+    expect(fix(["docs/a.txt", "src/a.ts"], docs)).toEqual({
+      merge: false,
+      reason:
+        "this triage fix changes `src/a.ts`, which the repository's policy does not list under `auto_merge.triage-fix`, so a person must merge this pull request",
+      final: true,
     });
-    // A symbolic link that can stand in for one counts, as for triage_forbidden.
+    // A glob names files, not directories: a test inside a directory named like a match is not
+    // listed.
+    expect(fix(["x.md/a.test.ts"], docs)).toMatchObject({ merge: false, final: true });
+    // The bump-deps list does not let a triage fix merge.
+    const bumpOnly = { ...NO_POLICY, auto_merge: { "triage-fix": [], "bump-deps": ["**"] } };
+    expect(fix(["README.md"], bumpOnly)).toMatchObject({ merge: false, final: true });
+    // A symbolic link never merges without a person, even at a listed path.
     expect(
       mergeDecision(
         input({
           eligibility: TRIAGE_FIX,
-          paths: ["apps/factory"],
-          policy,
-          links: new Set(["apps/factory"]),
+          paths: ["docs/a.md"],
+          policy: { ok: true, policy: docs },
+          links: new Set(["docs/a.md"]),
         }),
       ),
-    ).toMatchObject({ merge: false, reason: expect.stringContaining("a person must merge") });
+    ).toEqual({
+      merge: false,
+      reason:
+        "this triage fix changes `docs/a.md`, a symbolic link or other non-file, so a person must merge this pull request",
+      final: true,
+    });
+    // Nor does any path when the modes are unread; another run may read them, so not final.
+    const unread = mergeDecision(
+      input({
+        eligibility: TRIAGE_FIX,
+        paths: ["docs/a.md"],
+        policy: { ok: true, policy: docs },
+        links: null,
+      }),
+    );
+    expect(unread).toMatchObject({
+      merge: false,
+      reason: expect.stringContaining("may be a symbolic link"),
+    });
+    expect(unread).not.toHaveProperty("final");
+    // The floors still hold over the list.
+    expect(fix(["package.json", ".github/workflows/ci.yml"], ALLOW_ALL)).toMatchObject({
+      merge: false,
+    });
     // A maintainer's pull request does not read it.
-    expect(mergeDecision(input({ paths, policy }))).toEqual({ merge: true });
+    expect(
+      mergeDecision(input({ paths: ["src/a.ts"], policy: { ok: true, policy: NO_POLICY } })),
+    ).toEqual({
+      merge: true,
+    });
+  });
+
+  it("auto-merges no triage fix to what runs at deploy under this repository's policy", () => {
+    const policy = parsePolicy(policyText);
+    const fix = (path: string) =>
+      mergeDecision(input({ eligibility: TRIAGE_FIX, paths: [path], policy }));
+    for (const path of ["README.md", "docs/design/m1.md"]) {
+      expect([path, fix(path)]).toEqual([path, { merge: true }]);
+    }
+    for (const path of [
+      "apps/factory/src/review/report.ts",
+      "apps/factory/tsconfig.json",
+      "tsconfig.json",
+      "docs/x.test.ts",
+      "src/foo.spec.js",
+      "apps/website/src/routes/index.tsx",
+      "apps/website/vitest.config.mts",
+      "vitest.workspace.json",
+      "AGENTS.md",
+      "docs/a.md/b.test.ts",
+    ]) {
+      expect([path, fix(path)]).toEqual([
+        path,
+        expect.objectContaining({ merge: false, final: true }),
+      ]);
+    }
   });
 
   it("never merges a triage fix when the base commit's policy is invalid or unread", () => {

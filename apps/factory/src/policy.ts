@@ -62,6 +62,15 @@ const pattern = z
 
 const patterns = z.array(pattern).max(MAX_PATTERNS);
 
+/** The kinds of the App's own pull requests that can merge without a person. */
+export const AUTO_MERGE_KINDS = ["triage-fix", "bump-deps"] as const;
+
+export type AutoMergeKind = (typeof AUTO_MERGE_KINDS)[number];
+
+const autoMerge = z
+  .object({ "triage-fix": patterns.default([]), "bump-deps": patterns.default([]) })
+  .strict();
+
 const policySchema = z
   .object({
     /** Paths bump-deps may not change, on top of the floor and `triage_forbidden`. */
@@ -69,10 +78,11 @@ const policySchema = z
     /** Paths a triage fix may not change, on top of the floor. bump-deps is barred too. */
     triage_forbidden: patterns.default([]),
     /**
-     * Paths a triage fix may change, but only a person may merge: the review agent still reviews
-     * the pull request and never merges it. bump-deps is not affected.
+     * The paths each kind of the App's own pull requests may change and still merge without a
+     * person (`withinPattern`). A missing kind, or a missing field, lists none: a person merges
+     * every such pull request.
      */
-    triage_human_merge: patterns.default([]),
+    auto_merge: autoMerge.default({ "triage-fix": [], "bump-deps": [] }),
     /**
      * The repository runs its tests and build configs where its deploy credentials are (CI that
      * deploys after the tests, a deploy that builds with the configs). bump-deps then may not
@@ -89,7 +99,7 @@ export type RepoPolicy = z.infer<typeof policySchema>;
 export const NO_POLICY: RepoPolicy = {
   bump_deps_forbidden: [],
   triage_forbidden: [],
-  triage_human_merge: [],
+  auto_merge: { "triage-fix": [], "bump-deps": [] },
   tests_and_build_configs_run_at_deploy: false,
 };
 
@@ -243,4 +253,23 @@ export function touchesPattern(path: string, pattern: string, link: boolean): bo
     parts.length <= fixed.length &&
     parts.every((part, index) => segmentRegex(fixed[index]!).test(part))
   );
+}
+
+/**
+ * Whether `path` is inside what `pattern` names, for a list of what is allowed (`auto_merge`):
+ * `path` matches the pattern whole, or is inside a directory it names. Only a pattern that ends in
+ * `/` or has no wildcard names a directory, so a glob for every `.md` file allows `docs/a.md`
+ * but not `x.md/a.test.ts`. Unlike `touchesPattern`, a parent of a match never counts. Case-insensitive,
+ * like the bars.
+ */
+export function withinPattern(path: string, pattern: string): boolean {
+  const parts = normalizePath(path).replace(/\/+$/, "").split("/");
+  const normalized = normalizePath(pattern);
+  const glob = normalized.replace(/\/+$/, "").split("/");
+  if (matchesWhole(parts, glob)) return true;
+  if (!normalized.endsWith("/") && /[*?]/.test(normalized)) return false;
+  for (let length = 1; length < parts.length; length++) {
+    if (matchesWhole(parts.slice(0, length), glob)) return true;
+  }
+  return false;
 }

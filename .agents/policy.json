@@ -1,14 +1,9 @@
 {
   "bump_deps_forbidden": ["apps/factory/src/"],
   "triage_forbidden": [],
-  "triage_human_merge": [
-    "apps/factory/src/",
-    "apps/factory/tsconfig.json",
-    "tsconfig.json",
-    "**/*.test.*",
-    "**/*.spec.*",
-    "**/vitest.config.*",
-    "**/vitest.workspace.*"
-  ],
+  "auto_merge": {
+    "triage-fix": ["README.md", "docs/**/*.md"],
+    "bump-deps": []
+  },
   "tests_and_build_configs_run_at_deploy": true
 }
