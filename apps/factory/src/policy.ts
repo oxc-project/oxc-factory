@@ -69,6 +69,11 @@ const policySchema = z
     /** Paths a triage fix may not change, on top of the floor. bump-deps is barred too. */
     triage_forbidden: patterns.default([]),
     /**
+     * Paths a triage fix may change, but only a person may merge: the review agent still reviews
+     * the pull request and never merges it. bump-deps is not affected.
+     */
+    triage_human_merge: patterns.default([]),
+    /**
      * The repository runs its tests and build configs where its deploy credentials are (CI that
      * deploys after the tests, a deploy that builds with the configs). bump-deps then may not
      * change any test file or Vite, Cloudflare or Wrangler config.
@@ -84,6 +89,7 @@ export type RepoPolicy = z.infer<typeof policySchema>;
 export const NO_POLICY: RepoPolicy = {
   bump_deps_forbidden: [],
   triage_forbidden: [],
+  triage_human_merge: [],
   tests_and_build_configs_run_at_deploy: false,
 };
 
@@ -101,6 +107,8 @@ export function parsePolicy(text: string): ParsedPolicy {
   } catch (error) {
     return { ok: false, error: `not JSON: ${String(error)}` };
   }
+  const duplicate = duplicateKey(text);
+  if (duplicate !== null) return { ok: false, error: `duplicate key ${JSON.stringify(duplicate)}` };
   const parsed = policySchema.safeParse(json);
   if (!parsed.success) {
     return {
@@ -111,6 +119,35 @@ export function parsePolicy(text: string): ParsedPolicy {
     };
   }
   return { ok: true, policy: parsed.data };
+}
+
+/**
+ * The first key that an object in `text`, which must be valid JSON, repeats, or null. JSON.parse
+ * keeps the last one, so `{"a": ["x"], "a": []}` would silently drop the first list.
+ */
+export function duplicateKey(text: string): string | null {
+  const stack: { keys: Set<string> | null; expectKey: boolean }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const top = stack.at(-1);
+    if (char === "{") stack.push({ keys: new Set(), expectKey: true });
+    else if (char === "[") stack.push({ keys: null, expectKey: false });
+    else if (char === "}" || char === "]") stack.pop();
+    else if (char === "," && top?.keys) top.expectKey = true;
+    else if (char === '"') {
+      let end = i + 1;
+      while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      if (top?.keys && top.expectKey) {
+        // Decoded, so `"a"` and `"\u0061"` are the same key.
+        const key = JSON.parse(text.slice(i, end + 1)) as string;
+        if (top.keys.has(key)) return key;
+        top.keys.add(key);
+        top.expectKey = false;
+      }
+      i = end;
+    }
+  }
+  return null;
 }
 
 /**

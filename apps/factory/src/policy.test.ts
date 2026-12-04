@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
+import policyText from "../../../.agents/policy.json?raw";
 import {
+  duplicateKey,
   MAX_POLICY_BYTES,
   NO_POLICY,
   parsePolicy,
@@ -23,6 +25,7 @@ describe("parsePolicy", () => {
       policy: {
         bump_deps_forbidden: ["src/"],
         triage_forbidden: [],
+        triage_human_merge: [],
         tests_and_build_configs_run_at_deploy: true,
       },
     });
@@ -54,9 +57,28 @@ describe("parsePolicy", () => {
         false,
       ]);
     }
+    expect(parsePolicy(JSON.stringify({ triage_human_merge: ["../src"] }))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("triage_human_merge"),
+    });
     expect(
       parsePolicy(JSON.stringify({ triage_forbidden: Array.from({ length: 101 }, () => "a") })),
     ).toMatchObject({ ok: false });
+  });
+
+  it("refuses a duplicate key, which JSON.parse would let override the first", () => {
+    const text = '{"triage_human_merge": ["apps/factory/src/"], "triage_human_merge": []}';
+    expect(parsePolicy(text)).toEqual({
+      ok: false,
+      error: 'duplicate key "triage_human_merge"',
+    });
+    // Escapes are decoded first, and keys inside strings or other objects do not count.
+    expect(duplicateKey('{"a": 1, "\\u0061": 2}')).toBe("a");
+    expect(duplicateKey('{"a": ["a", "\\"a"], "b": {"a": 1}, "c": [{"a": 1}, {"a": 2}]}')).toBe(
+      null,
+    );
+    expect(duplicateKey('{"b": {"a": 1, "a": 2}}')).toBe("a");
+    expect(parsePolicy(policyText)).toMatchObject({ ok: true });
   });
 
   it("caps the file's size", () => {

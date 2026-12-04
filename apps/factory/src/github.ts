@@ -123,6 +123,8 @@ export interface FileChange {
   contentBase64: string | null;
   /** The file's Git mode; for a deleted file, the mode it had. */
   mode: FileMode;
+  /** Set when the path was a symbolic link before and is not one now. */
+  wasLink?: true;
 }
 
 /** Decodes base64, as the sandbox and the contents API send files, to UTF-8 text. */

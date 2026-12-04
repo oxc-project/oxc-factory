@@ -5,6 +5,7 @@ import type { BumpAgent } from "./agent.ts";
 import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import {
   alreadyOnBranch,
+  branchState,
   commitChanges,
   describeChanges,
   forceBranch,
@@ -24,7 +25,12 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import { checkManifestChange, isManifestPath, patchedDependencyPaths } from "../manifests.ts";
+import {
+  checkManifestChange,
+  decodeManifest,
+  isManifestPath,
+  patchedDependencyPaths,
+} from "../manifests.ts";
 import type { RepoPolicy } from "../policy.ts";
 import {
   bumpDepsForbidden,
@@ -126,7 +132,8 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         reject(`${file.path}: becomes mode ${file.mode}, not a regular file`);
       }
       const before = await fileAt(github, this.#repo, file.path, headSha);
-      const after = file.contentBase64 === null ? null : decodeBase64Utf8(file.contentBase64);
+      const after =
+        file.contentBase64 === null ? null : decodeManifest(file.path, file.contentBase64);
       problems.push(...checkManifestChange(file.path, before, after));
     }
     if (problems.length > 0) {
@@ -250,15 +257,37 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           log("already-on-default-branch", { runId, branch: base });
           return null;
         }
+        // The branch is force-updated below; never drop someone's commits on it, whether or not
+        // a pull request is open for it.
+        const { tip, foreign } = await branchState(github, ref, {
+          branch: BUMP_DEPS_BRANCH,
+          base,
+          botLogin,
+        });
+        if (foreign.length > 0) {
+          // The pull request open from the branch, else the branch itself: a closed or merged
+          // one never holds the commits that block it.
+          const { data: open } = await github.rest.pulls.list({
+            ...ref,
+            state: "open",
+            head: `${ref.owner}:${BUMP_DEPS_BRANCH}`,
+          });
+          const url =
+            open[0]?.html_url ??
+            `https://github.com/${ref.owner}/${ref.repo}/tree/${BUMP_DEPS_BRANCH}`;
+          log("run-end", { runId, status: "human-pr", url, commits: foreign }, "error");
+          return { status: "human-pr" as const, url };
+        }
         const branch = { repositoryId: repository.node_id, branch: BUMP_DEPS_BRANCH };
-        // Moves the branch only if no one else has a pull request open from it.
+        // Moves the branch only from the tip read above, so a push since then fails the step and
+        // its retry finds that push; and only if no one else has a pull request open from it.
         const outcome = await openOrUpdatePullRequest(github, ref, {
           head: BUMP_DEPS_BRANCH,
           base,
           title: prTitle(report),
           body: renderPrBody(report, runId),
           botLogin,
-          moveHead: () => forceBranch(github, ref, { ...branch, sha: commit.sha }),
+          moveHead: () => forceBranch(github, { ...branch, from: tip, sha: commit.sha }),
           restoreHead: async (move) => {
             try {
               const restore = await restoreBranch(github, ref, { ...branch, move });
@@ -288,13 +317,25 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         await step.do("close-stale-pr", GITHUB_RETRY, async () => {
           const { github, botLogin } = await this.#app();
           const ref = this.#repo;
+          const { data: repository } = await github.rest.repos.get(ref);
+          const { tip, foreign } = await branchState(github, ref, {
+            branch: BUMP_DEPS_BRANCH,
+            base: repository.default_branch,
+            botLogin,
+          });
           const { data: open } = await github.rest.pulls.list({
             ...ref,
             state: "open",
             head: `${ref.owner}:${BUMP_DEPS_BRANCH}`,
           });
-          // Only the App's own: someone else's pull request from the branch is theirs to close.
+          // Only the App's own, at the tip read above, on a branch with no one else's commits:
+          // anything else holds someone's work, and is theirs to close.
+          const closable = foreign.length === 0 && tip !== null;
           for (const stale of open.filter((pull) => pull.user?.login === botLogin)) {
+            if (!closable || stale.head.sha !== tip) {
+              log("stale-pr-kept", { runId, pr: stale.html_url, tip, foreign }, "warn");
+              continue;
+            }
             await github.rest.issues.createComment({
               ...ref,
               issue_number: stale.number,

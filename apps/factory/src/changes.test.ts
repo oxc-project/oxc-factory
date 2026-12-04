@@ -4,8 +4,11 @@ import {
   choosePullRequest,
   describeChanges,
   fileMode,
+  baseMergeCandidates,
   foreignCommits,
+  isContentFreeMerge,
   forceBranch,
+  isLinkFileChange,
   isUnsupportedModeError,
   NO_REF,
   openOrUpdatePullRequest,
@@ -16,6 +19,7 @@ import {
   restorePlan,
   type RestoreOutcome,
   treeEntries,
+  unsupportedPaths,
   withoutMerged,
 } from "./changes.ts";
 import type { FileChange, Octokit } from "./github.ts";
@@ -46,6 +50,22 @@ describe("change pipeline", () => {
     expect(() =>
       fileMode({ path: "x", oldMode: "160000", newMode: "100644", blob: "a".repeat(40) }),
     ).toThrow(/mode 160000/);
+  });
+
+  it("lists the paths fileMode refuses, so verify can discard them first", () => {
+    const blob = "a".repeat(40);
+    const entries = [
+      { path: "src/a.ts", oldMode: "100644", newMode: "100644", blob },
+      { path: "vendor/lib", oldMode: null, newMode: "160000", blob },
+      { path: "old-sub", oldMode: "160000", newMode: null, blob: null },
+      { path: "link", oldMode: "100644", newMode: "120000", blob },
+    ];
+    expect(unsupportedPaths(entries)).toEqual(["vendor/lib", "old-sub"]);
+    for (const entry of entries) {
+      const refused = unsupportedPaths([entry]).length > 0;
+      if (refused) expect(() => fileMode(entry)).toThrow();
+      else expect(() => fileMode(entry)).not.toThrow();
+    }
   });
 
   it("tells its refusal from other errors, after a trip over RPC", () => {
@@ -89,6 +109,16 @@ describe("change pipeline", () => {
     expect(policyViolations(files.slice(0, 3), bumpDepsForbidden(policy))).toEqual(["link"]);
   });
 
+  it("counts a symbolic link replaced by a file as a link change", () => {
+    const policy = { ...NO_POLICY, bump_deps_forbidden: ["*/src/"] };
+    const replaced: FileChange = { path: "app", contentBase64: "", mode: "100644", wasLink: true };
+    expect(isLinkFileChange(replaced)).toBe(true);
+    expect(policyViolations([replaced], bumpDepsForbidden(policy))).toEqual(["app"]);
+    const { wasLink: _, ...plain } = replaced;
+    expect(isLinkFileChange(plain)).toBe(false);
+    expect(policyViolations([plain], bumpDepsForbidden(policy))).toEqual([]);
+  });
+
   it("describes changes for the log", () => {
     expect(describeChanges(files)).toEqual([
       "package.json",
@@ -128,6 +158,60 @@ describe("change pipeline", () => {
     expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
   });
 
+  it("does not count a merge of the default branch that GitHub made with nothing of its own", () => {
+    const bot = "factory[bot]";
+    const mine = {
+      sha: "a",
+      author: { login: bot },
+      committer: { login: "web-flow" },
+      commit: { verification: { verified: true } },
+    };
+    // "Update branch": the branch's tip and a commit on the default branch.
+    const update = {
+      ...mine,
+      sha: "m",
+      author: { login: "maintainer" },
+      parents: [{ sha: "a" }, { sha: "main" }],
+    };
+    expect(baseMergeCandidates([mine, update])).toEqual([["m", "a", "main"]]);
+    expect(foreignCommits([mine, update], 2, bot, new Set(["m"]))).toEqual([]);
+    // Not proven content-free: the conflict editor makes the same commit.
+    expect(foreignCommits([mine, update], 2, bot)).toEqual(["m"]);
+    // A merge of another branch, one made outside GitHub, or an octopus merge still counts.
+    const others = [
+      mine,
+      { ...mine, sha: "x", author: { login: "someone" } },
+      { ...update, sha: "n", parents: [{ sha: "a" }, { sha: "x" }] },
+      { ...update, sha: "o", committer: { login: "maintainer" } },
+      { ...update, sha: "p", commit: { verification: { verified: false } } },
+      { ...update, sha: "q", parents: [{ sha: "a" }, { sha: "main" }, { sha: "dev" }] },
+    ];
+    expect(baseMergeCandidates(others)).toEqual([]);
+    expect(foreignCommits(others, 6, bot, new Set(["n", "o", "p", "q"]))).toEqual([
+      "x",
+      "n",
+      "o",
+      "p",
+      "q",
+    ]);
+  });
+
+  it("proves a merge content-free only when it takes each path from the side that changed it", () => {
+    const set = (...paths: string[]) => new Set(paths);
+    // The branch changed a, the default branch b; the merge differs from ours at b, theirs at a.
+    const clean = { ours: set("a"), theirs: set("b"), fromOurs: set("b"), fromTheirs: set("a") };
+    expect(isContentFreeMerge(clean)).toBe(true);
+    // The default branch had already taken the branch's change: nothing differs from theirs.
+    expect(isContentFreeMerge({ ...clean, fromTheirs: set() })).toBe(true);
+    // A resolution that edits a path neither side changed, or keeps ours where theirs changed.
+    expect(isContentFreeMerge({ ...clean, fromOurs: set("b", "c") })).toBe(false);
+    expect(isContentFreeMerge({ ...clean, fromTheirs: set("a", "b") })).toBe(false);
+    // Both sides changed a: an automatic merge's content cannot be told from an edit.
+    expect(isContentFreeMerge({ ...clean, theirs: set("a", "b") })).toBe(false);
+    // A list GitHub may have cut short.
+    expect(isContentFreeMerge({ ...clean, fromOurs: null })).toBe(false);
+  });
+
   describe("branchState", () => {
     const repo = { owner: "o", repo: "r" };
     const options = { branch: "factory/triage-1", base: "main", botLogin: "factory[bot]" };
@@ -157,6 +241,55 @@ describe("change pipeline", () => {
         tip,
         foreign: [`${tip} (no history in common with main)`],
       });
+    });
+
+    it("counts an Update branch merge only when its compares prove it content-free", async () => {
+      const [mine, merge] = ["a", "m"].map((c) => c.repeat(40));
+      const getRef = () => Promise.resolve({ data: { object: { sha: merge } } });
+      const commits = [
+        {
+          sha: mine,
+          author: { login: options.botLogin },
+          committer: { login: "web-flow" },
+          commit: { verification: { verified: true } },
+        },
+        {
+          sha: merge,
+          author: { login: "maintainer" },
+          committer: { login: "web-flow" },
+          commit: { verification: { verified: true } },
+          parents: [{ sha: mine }, { sha: "main" }],
+        },
+      ];
+      // What each compare changed; `main...merge` also lists the branch's commits.
+      const files = (resolution: string[]): Record<string, string[]> => ({
+        [`main...${mine}`]: ["package.json"],
+        [`${mine}...main`]: ["README.md"],
+        [`${mine}...${merge}`]: ["README.md"],
+        [`main...${merge}`]: resolution,
+      });
+      const compare =
+        (paths: Record<string, string[]>) =>
+        ({ basehead }: { basehead: string }) =>
+          Promise.resolve({
+            data: {
+              commits,
+              total_commits: 2,
+              files: (paths[basehead] ?? []).map((filename) => ({ filename })),
+            },
+          });
+      expect(
+        await branchState(github(getRef, compare(files(["package.json"]))), repo, options),
+      ).toEqual({ tip: merge, foreign: [] });
+      // The resolution also changed src/index.ts, which neither side did.
+      const none = () => Promise.resolve({ data: [] });
+      expect(
+        await branchState(
+          github(getRef, compare(files(["package.json", "src/index.ts"])), none),
+          repo,
+          options,
+        ),
+      ).toEqual({ tip: merge, foreign: [merge] });
     });
 
     describe("after a squash merge, branch kept", () => {
@@ -442,7 +575,7 @@ describe("branch compare-and-swap", () => {
   it("moves the branch from the tip it read, or creates it", async () => {
     for (const tip of [prior, null]) {
       const { gh, updates } = github([tip]);
-      expect(await forceBranch(gh, ref, { repositoryId, branch, sha: app })).toEqual({
+      expect(await forceBranch(gh, { repositoryId, branch, from: tip, sha: app })).toEqual({
         from: tip,
         to: app,
       });
@@ -452,7 +585,7 @@ describe("branch compare-and-swap", () => {
 
   it("does not write a branch already at the commit", async () => {
     const { gh, updates } = github([app]);
-    expect(await forceBranch(gh, ref, { repositoryId, branch, sha: app })).toEqual({
+    expect(await forceBranch(gh, { repositoryId, branch, from: app, sha: app })).toEqual({
       from: app,
       to: app,
     });
@@ -461,7 +594,9 @@ describe("branch compare-and-swap", () => {
 
   it("throws when the branch moves between the read and the swap", async () => {
     const { gh } = github([prior], new Error("stale"));
-    await expect(forceBranch(gh, ref, { repositoryId, branch, sha: app })).rejects.toThrow("stale");
+    await expect(forceBranch(gh, { repositoryId, branch, from: prior, sha: app })).rejects.toThrow(
+      "stale",
+    );
   });
 
   it("restores from the App's commit to the prior tip, or deletes a branch the move created", async () => {

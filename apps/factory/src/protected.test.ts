@@ -9,6 +9,7 @@ import {
   isSensitivePath,
   isTriageForbiddenPath,
   triageForbidden,
+  triageHumanMerge,
   type PathChange,
 } from "./protected.ts";
 
@@ -88,6 +89,9 @@ describe("protected paths", () => {
     expect(isBumpDepsForbiddenPath("apps/website/vite.config.ts")).toBe(true);
     expect(isBumpDepsForbiddenPath("packages/a/b/vite.config.mts")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/factory/vite.config.js")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/factory/vitest.config.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("vitest.config.mjs")).toBe(true);
+    expect(isBumpDepsForbiddenPath("vitest.workspace.json")).toBe(true);
     expect(isBumpDepsForbiddenPath("cloudflare.config.ts")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/factory/cloudflare.config.ts")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/factory/src/vite.config.ts")).toBe(true);
@@ -124,6 +128,7 @@ describe("protected paths", () => {
     expect(isSensitivePath("apps/factory/cloudflare.config.ts")).toBe(true);
     expect(isSensitivePath("vite.config.ts")).toBe(true);
     expect(isSensitivePath("apps/factory/vite.config.js")).toBe(true);
+    expect(isSensitivePath("apps/factory/vitest.config.ts")).toBe(true);
     expect(isSensitivePath("vite.config.mts")).toBe(true);
     expect(isSensitivePath("apps/factory/cloudflare.config.js")).toBe(true);
     expect(isSensitivePath("apps/factory/wrangler.toml")).toBe(true);
@@ -231,6 +236,11 @@ describe("repository policy", () => {
     expect(floor(".npmrc")).toBe(true);
     expect(floor("packages/a/.pnpmfile.cjs")).toBe(true);
     expect(floor("patches/a.patch")).toBe(true);
+    // rf17d: pnpm reads these as project manifests, and runs a new project's postinstall.
+    for (const path of ["apps/evil/package.yaml", "package.json5", "a/b/Package.YML"]) {
+      expect([path, floor(path)]).toEqual([path, true]);
+    }
+    expect(floor("apps/factory/package.json")).toBe(false);
     // The pin rule, not this bar, decides `.github/`.
     expect(floor(".github/workflows/ci.yml")).toBe(false);
     expect(floor("apps/factory/src/protected.ts")).toBe(false);
@@ -245,6 +255,7 @@ describe("repository policy", () => {
     const policy: RepoPolicy = {
       bump_deps_forbidden: ["crates/*/src/**/*.rs"],
       triage_forbidden: ["deploy/", ".github/workflows/release.yml"],
+      triage_human_merge: [],
       tests_and_build_configs_run_at_deploy: false,
     };
     const bump = byPath(bumpDepsForbidden(policy));
@@ -270,5 +281,18 @@ describe("repository policy", () => {
       expect([path, byPath(triageForbidden(policy), true)(path)]).toEqual([path, true]);
     }
     expect(byPath(bumpDepsForbidden(policy))("web/src/index.ts")).toBe(true);
+  });
+
+  it("leaves paths to a person without barring the fix or bump-deps", () => {
+    const policy: RepoPolicy = { ...NO_POLICY, triage_human_merge: ["apps/*/src/"] };
+    const human = byPath(triageHumanMerge(policy));
+    expect(human("apps/factory/src/review/report.ts")).toBe(true);
+    expect(human("apps/website/README.md")).toBe(false);
+    // A symbolic link at `apps/factory` can stand in for `apps/factory/src/`; a file cannot.
+    expect(human("apps/factory")).toBe(false);
+    expect(byPath(triageHumanMerge(policy), true)("apps/factory")).toBe(true);
+    // The fix may still change them, and bump-deps is unaffected.
+    expect(byPath(triageForbidden(policy))("apps/factory/src/review/report.ts")).toBe(false);
+    expect(byPath(bumpDepsForbidden(policy))("apps/factory/src/review/report.ts")).toBe(false);
   });
 });

@@ -18,7 +18,12 @@ import type { FileChange } from "./github.ts";
 import { LOG_OUTPUT_CHARS, log } from "./log.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
-import { DestroyTracker, SandboxGenerations, StaleAttempt } from "./sandbox-generation.ts";
+import {
+  bestEffort,
+  DestroyTracker,
+  SandboxGenerations,
+  StaleAttempt,
+} from "./sandbox-generation.ts";
 import {
   chooseEnvironmentStart,
   environmentKey,
@@ -797,8 +802,9 @@ export abstract class SandboxAgent extends Think<Env> {
         });
       } catch (error) {
         this.#generations.assertCurrent(attempt, "environment-build-failed");
-        await this.#destroy(attempt);
         await this.#setSandboxEnv({}, attempt);
+        // The tools start destroys a sandbox left running, so a failed destroy only gets logged.
+        const destroyError = await bestEffort(() => this.#destroy(attempt));
         log(
           "environment-build-failed",
           {
@@ -808,6 +814,7 @@ export abstract class SandboxAgent extends Think<Env> {
             timedOut: error instanceof BuildTimedOut || deadline.expired,
             failures: await recordFailure(),
             error: String(error),
+            destroyError,
           },
           "warn",
         );
@@ -825,8 +832,10 @@ export abstract class SandboxAgent extends Think<Env> {
       }
     } catch (error) {
       this.#generations.assertCurrent(attempt, "environment-restore-failed");
-      await registry.deleteIf(name, snapshot.id);
-      await this.#destroy(attempt);
+      // A fresh build applied the env; the fallback runs without it.
+      await this.#setSandboxEnv({}, attempt);
+      const deleteError = await bestEffort(() => registry.deleteIf(name, snapshot.id));
+      const destroyError = await bestEffort(() => this.#destroy(attempt));
       log(
         "environment-restore-failed",
         {
@@ -836,6 +845,8 @@ export abstract class SandboxAgent extends Think<Env> {
           // A snapshot this run just built that does not restore would be rebuilt by every run.
           failures: start.action === "build" ? await recordFailure() : undefined,
           error: String(error),
+          deleteError,
+          destroyError,
         },
         "warn",
       );
@@ -1127,6 +1138,9 @@ export abstract class SandboxAgent extends Think<Env> {
     const files: FileChange[] = [];
     for (const entry of await this.changedPaths(base)) {
       const mode = fileMode(entry);
+      // A link replaced by a file is still a link change to the policy (`isLinkFileChange`).
+      const wasLink =
+        entry.oldMode === "120000" && mode !== "120000" ? { wasLink: true as const } : {};
       if (entry.newMode === null || entry.blob === null) {
         files.push({ path: entry.path, contentBase64: null, mode });
         continue;
@@ -1136,7 +1150,7 @@ export abstract class SandboxAgent extends Think<Env> {
         { quietStdout: true },
       );
       this.#assertOk(`read ${entry.path}`, content);
-      files.push({ path: entry.path, contentBase64: content.stdout.trim(), mode });
+      files.push({ path: entry.path, contentBase64: content.stdout.trim(), mode, ...wasLink });
     }
     return files;
   }

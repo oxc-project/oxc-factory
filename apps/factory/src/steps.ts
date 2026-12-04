@@ -14,6 +14,7 @@ import {
 } from "./environment.ts";
 import {
   Octokit,
+  connectApp,
   createReadToken,
   entryAt,
   fileAt,
@@ -77,13 +78,14 @@ export async function prepareSandbox(
   const read = await createReadToken(creds, parseRepo(repo));
   log("github-app", { runId, app: read.appSlug });
   try {
-    // Any failure to read the environment falls back to a run without one.
-    const environment = await readEnvironment(new Octokit({ auth: read.token }), repo, runId).catch(
-      (error: unknown) => {
+    // Any failure to read the environment falls back to a run without one. It is read with the
+    // App's client, like the policy and the skill, so the clone token only ever reaches git.
+    const environment = await connectApp(creds, parseRepo(repo))
+      .then(({ github }) => readEnvironment(github, repo, runId))
+      .catch((error: unknown) => {
         log("environment-read-failed", { runId, ...describeError(error) }, "warn");
         return null;
-      },
-    );
+      });
     const prepared = await agent.prepare(repo, runId, read.token, {
       ...options,
       ...(environment ? { environment } : {}),
@@ -119,9 +121,9 @@ export async function readChanges(
  * the repository's install scripts control. With no file, the floor alone applies (`NO_POLICY`).
  * Anything else at the path that is not a valid policy file (a directory or submodule included),
  * or a `POLICY_DIR` that is not a directory, comes back as `ok: false` and is logged as
- * `policy-invalid`; the caller must not go on with less
- * protection than the repository asked for. A failure to read it throws, is retried like any other
- * GitHub call, and never falls back to the floor.
+ * `policy-invalid`; the caller must not go on with less protection than the repository asked for.
+ * A failure to read it throws, is retried like any other GitHub call, and never falls back to the
+ * floor.
  */
 export async function readPolicyFile(
   github: Octokit,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  bestEffort,
   DestroyTracker,
   SandboxGenerations,
   StaleAttempt,
@@ -96,5 +97,28 @@ describe("DestroyTracker", () => {
     await expect(tracker.settled(10)).rejects.toThrow(
       "Waiting for earlier sandbox destroys took over 0.01 seconds",
     );
+  });
+});
+
+describe("bestEffort", () => {
+  it("returns nothing when the action succeeds", async () => {
+    expect(await bestEffort(async () => "done")).toBeUndefined();
+  });
+
+  it("returns the error of a failed action instead of throwing", async () => {
+    expect(
+      await bestEffort(async () => {
+        throw new Error("registry unavailable");
+      }),
+    ).toBe("Error: registry unavailable");
+  });
+
+  it("still throws for a replaced attempt", async () => {
+    const generations = new SandboxGenerations(store());
+    const stale = generations.claim();
+    generations.claim();
+    await expect(
+      bestEffort(async () => generations.assertCurrent(stale, "sandbox destroy")),
+    ).rejects.toThrow(StaleAttempt);
   });
 });

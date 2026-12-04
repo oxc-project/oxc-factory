@@ -11,7 +11,13 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
+import {
+  CLEANUP_STEP,
+  GITHUB_RETRY,
+  PREPARE_STEP,
+  prepareSandbox,
+  readPolicyFile,
+} from "../steps.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { ReviewAgent } from "./agent.ts";
 import { changedPaths, loadPullRequest, toChangedFile, type PullRequestContext } from "./pr.ts";
@@ -22,6 +28,7 @@ import {
   mergeDecision,
   mergeMarker,
   placeFindings,
+  policyRefusal,
   renderNotMergedComment,
   renderReviewBody,
   reviewEvent,
@@ -39,7 +46,8 @@ const MERGE_WAIT_MINUTES = 30;
 export type MergeOutcome =
   | { status: "merged"; sha: string }
   /** Something stopped the merge; the run says why on the pull request. */
-  | { status: "not-merged"; reason: string }
+  /** `final` when another `/review` cannot merge it either (`MergeDecision`'s `final`). */
+  | { status: "not-merged"; reason: string; final?: true }
   /** Someone pushed, closed it, made it a draft or labeled it `review: skip`: no comment. */
   | { status: "stopped"; reason: string };
 
@@ -187,7 +195,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
 
     const posted = await step.do("post-review", GITHUB_RETRY, async (): Promise<Posted> => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      return this.#post(github, botLogin, pr, review, runId);
+      return this.#post(github, botLogin, pr, prepared.baseSha, review, runId);
     });
     if (posted.status === "superseded") {
       return { done: { status: "superseded", reason: posted.reason } };
@@ -200,6 +208,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     github: Octokit,
     botLogin: string,
     pr: PullRequestContext,
+    baseSha: string,
     review: Review,
     runId: string,
   ): Promise<Posted> {
@@ -218,12 +227,21 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       per_page: 100,
     });
     const verdict = effectiveVerdict(review);
+    // A triage fix must also obey the repository's policy, read from the base commit like the
+    // skill, so the pull request cannot change the rules it is merged under.
+    const paths = changedPaths(files.map(toChangedFile));
+    const triageFix = pr.eligibility.eligible && pr.eligibility.as === "triage-fix";
+    const policy = triageFix ? await readPolicyFile(github, ref, baseSha, runId) : null;
+    const links = triageFix ? await nonFilePaths(github, ref, [pr.headSha, baseSha], paths) : null;
     const decision = mergeDecision({
       verdict,
       eligibility: pr.eligibility,
-      paths: changedPaths(files.map(toChangedFile)),
+      paths,
       draft: current.draft ?? false,
       skipped: hasLabel(labelNames(current.labels), SKIP_LABEL),
+      policy,
+      links,
+      fileCount: { listed: files.length, changed: current.changed_files },
     });
 
     const marker = reviewMarker(runId);
@@ -324,7 +342,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     };
 
     if (outcome.status === "not-merged") {
-      const reason = outcome.reason;
+      const { reason, final = false } = outcome;
       await step.do("report-not-merged", GITHUB_RETRY, async () => {
         const { github, botLogin } = await connectApp(this.#creds, ref);
         const url = await upsertMarkedComment(
@@ -333,12 +351,41 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           pr.number,
           botLogin,
           mergeMarker(runId),
-          renderNotMergedComment(runId, pr.headSha, reason),
+          renderNotMergedComment(runId, pr.headSha, reason, !final),
         );
         log("merge-skipped", { runId, reason, comment: url });
       });
     }
     return outcome;
+  }
+
+  /**
+   * `policyRefusal()` for a triage fix against the policy at the tip of `baseRef` now, or null
+   * if that policy allows it.
+   */
+  async #policyAtMerge(
+    github: Octokit,
+    pr: PullRequestContext,
+    baseRef: string,
+    changedFiles: number,
+    runId: string,
+  ): Promise<MergeOutcome | null> {
+    const ref = this.#repo;
+    const { data: base } = await github.rest.git.getRef({ ...ref, ref: `heads/${baseRef}` });
+    const baseSha = base.object.sha;
+    const files = await github.paginate(github.rest.pulls.listFiles, {
+      ...ref,
+      pull_number: pr.number,
+      per_page: 100,
+    });
+    const paths = changedPaths(files.map(toChangedFile));
+    const policy = await readPolicyFile(github, ref, baseSha, runId);
+    const links = await nonFilePaths(github, ref, [pr.headSha, baseSha], paths);
+    const fileCount = { listed: files.length, changed: changedFiles };
+    const refused = policyRefusal({ paths, policy, links, fileCount });
+    if (!refused || refused.merge) return null;
+    log("merge-policy-refused", { runId, base: baseSha, reason: refused.reason }, "warn");
+    return { status: "not-merged", reason: refused.reason, ...(refused.final && { final: true }) };
   }
 
   async #squash(pr: PullRequestContext, runId: string, step: ThinkWorkflowStep) {
@@ -348,6 +395,18 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       // A retry after a merge that went through, but whose answer was lost.
       const { data: current } = await github.rest.pulls.get({ ...ref, pull_number: pr.number });
       if (current.merged) return mergedOutcome(current.merge_commit_sha);
+      if (pr.eligibility.eligible && pr.eligibility.as === "triage-fix") {
+        // The policy may have changed on the default branch while the checks ran: check the
+        // fix against the policy it is about to be merged under.
+        const refused = await this.#policyAtMerge(
+          github,
+          pr,
+          current.base.ref,
+          current.changed_files,
+          runId,
+        );
+        if (refused) return refused;
+      }
       try {
         // `sha` makes GitHub refuse if the head is no longer the commit that was reviewed.
         const { data } = await github.rest.pulls.merge({
@@ -371,6 +430,36 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       }
     });
   }
+}
+
+/**
+ * The `paths` that are, or were, symbolic links or not files at all, at any of `commits`; null if
+ * a tree is too large for GitHub to list, so that every path counts as one. The list-files API
+ * gives no modes.
+ */
+async function nonFilePaths(
+  github: Octokit,
+  ref: RepoRef,
+  commits: readonly string[],
+  paths: readonly string[],
+): Promise<Set<string> | null> {
+  const wanted = new Set(paths);
+  const links = new Set<string>();
+  for (const commit of commits) {
+    const { data } = await github.rest.git.getTree({ ...ref, tree_sha: commit, recursive: "1" });
+    if (data.truncated) return null;
+    for (const entry of data.tree) {
+      if (
+        entry.path &&
+        wanted.has(entry.path) &&
+        entry.mode !== "100644" &&
+        entry.mode !== "100755"
+      ) {
+        links.add(entry.path);
+      }
+    }
+  }
+  return links;
 }
 
 function mergedOutcome(sha: string | null): MergeOutcome {
