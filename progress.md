@@ -25,3 +25,4 @@
 - 2026-12-04 07:16Z: started rf02 (session_018ogydYmBgeTscFaxg9j6yo). Running: rf02. Waiting: t04, r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
 - 2026-12-04 07:18Z: rf02 landed (1 nit branches.ts:6, 1 noting-only), no f02b; t02 final tip 9c522a3. Added p02; claimed t04 (from 9c522a3) and p02.
 - 2026-12-04 07:18Z: started t04 (session_018ogydbRZZwSQCPi73dKi3R, from 9c522a3) and p02 (session_018ogydaLKH3LTUL3cJTQsvw). Running: t04, p02. Waiting: r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
+- 2026-12-04 07:20Z: p02 blocked: PR plan base factory-m1/t01-build-config-postcss, head factory-m1/t02-auto-merge-allowlist @ 9c522a3, title "Auto-merge App pull requests only where the policy's auto_merge lists every path", label review: skip (body in results/p02-a1.json); user approves in session_018ogydaLKH3LTUL3cJTQsvw. SENT to report session 07:20Z. Running: t04.
