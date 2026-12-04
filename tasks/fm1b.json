@@ -13,7 +13,7 @@
   ],
   "branch": "factory-m1/m1-status-schedule",
   "brief": "Fix round 2 for m1 (decisions.md: fix rounds; this is the last round). Check out factory-m1/m1-status-schedule at 6405faa and add fast-forward commits only; never rebase. Fix the nit-bug in results/rfm1-a1.json: schedule.ts:225, a stop read in the same advance as a resume always wins and consumes the resume even when plan: approved was added after plan: stop, because stop is a boolean; give the pure function the order (for example event ids or times for stop and resume in BoardFacts) so the later signal wins, staying fail-safe when the order is unknown, and add tests. Also fix the nit (schedule.ts:309, closedOut honored against the post-advance status, and ticks from an earlier render) if cheap, or align spec §3 with the behavior. Never loosen a security rule. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Rerun the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. Report the new tip sha and branch, live checks, and an updated PR body draft. Skills: writing-commits-and-prs.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydbjan5A3qWG5HDy25m",

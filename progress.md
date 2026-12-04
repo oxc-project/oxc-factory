@@ -101,3 +101,4 @@
 - 2026-12-04 11:38Z: started rfm1 (session_018ogydatDv5AmiCFmtKLWAW). Running: rfm1. Next: pm1 and m2 after rfm1. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
 - 2026-12-04 11:39Z: rfm1 landed (1 nit-bug: a stop and resume in one advance, stop always wins even if resume came later; 1 nit). Added fm1b (claimed) + rfm1b, the last round for m1; m2 and pm1 depend on them.
 - 2026-12-04 11:40Z: started fm1b (session_018ogydbjan5A3qWG5HDy25m). Running: fm1b. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
+- 2026-12-04 11:42Z: fm1b landed 8d60b51 (1 ff commit on 6405faa, Dunqing/Dunqing; gate passed, worker-reported; nit-bug and nit fixed). rfm1b claimed.
