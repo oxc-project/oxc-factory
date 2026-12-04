@@ -103,6 +103,55 @@ describe("protected paths", () => {
     expect(isBumpDepsForbiddenPath("vite.config.ts.md")).toBe(false);
   });
 
+  it("counts every PostCSS and Tailwind config as a build config, at any depth", () => {
+    const configs = [
+      "postcss.config.js",
+      "apps/website/postcss.config.mjs",
+      "postcss.config.cjs",
+      "a/b/postcss.config.ts",
+      "postcss.config.mts",
+      "postcss.config.cts",
+      ".postcssrc",
+      "apps/website/.postcssrc",
+      ".postcssrc.json",
+      ".postcssrc.yaml",
+      ".postcssrc.yml",
+      ".postcssrc.js",
+      ".postcssrc.cjs",
+      ".postcssrc.mjs",
+      ".postcssrc.ts",
+      ".postcssrc.cts",
+      ".postcssrc.mts",
+      "tailwind.config.js",
+      "apps/website/tailwind.config.ts",
+      "tailwind.config.cjs",
+      "tailwind.config.mjs",
+      "tailwind.config.mts",
+      "tailwind.config.cts",
+      "./Apps/Website/PostCSS.Config.MJS",
+      "Tailwind.Config.TS",
+      ".PostCSSrc.YML",
+    ];
+    for (const path of configs) {
+      expect([path, isSensitivePath(path)]).toEqual([path, true]);
+      expect([path, isBumpDepsForbiddenPath(path)]).toEqual([path, true]);
+    }
+    // Without the flag, only the floor applies.
+    const floor = byPath(bumpDepsForbidden(NO_POLICY));
+    expect(floor("apps/website/postcss.config.mjs")).toBe(false);
+    for (const path of [
+      "docs/postcss.md",
+      "my-postcss.config.js",
+      "postcss.config.js.md",
+      ".postcssrc.md",
+      ".postcssrcx",
+      "tailwind.config.json",
+      "src/tailwind.css",
+    ]) {
+      expect([path, isSensitivePath(path)]).toEqual([path, false]);
+    }
+  });
+
   it("forbids a forbidden directory's bare name and its parents, which a file would replace", () => {
     expect(isTriageForbiddenPath(".vite-hooks")).toBe(true);
     expect(isTriageForbiddenPath(".github")).toBe(true);
