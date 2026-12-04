@@ -50,3 +50,4 @@
 - 2026-12-04 08:37Z: f04c landed 48ea700 (1 ff commit on 2e247c4, Dunqing/Dunqing; gate passed, worker-reported). Deviation of note: github.ts scoped token gains issues:read (outside files; for rf04c to judge). rf04c claimed.
 - 2026-12-04 08:37Z: started rf04c (session_018ogydb3fSTYVki5Ju7iYo7). Running: rf04c. Waiting: p04b. Check trig_01GMdQDrd1V3YrqCiDMkqCkt pending.
 - 2026-12-04 08:40Z: rf04c landed (no must-fix; 2 nit-bugs: labeler attribution has no cross-check against the webhook sender, so a lagging events API can credit a non-writer's re-added label to an earlier writer (direction.ts:127, agent.ts:50); a terminated plan run blocks approvals until a re-plan (workflow.ts:442); 3 nits; 3 noting-only). Per the user's decision these become Known gaps; attribution nit-bug flagged to the report session 08:40Z. p04b claimed.
+- 2026-12-04 08:41Z: started p04b (session_018ogydZe6pp4bF2beGsqb4Z). Running: p04b. Check trig_01GMdQDrd1V3YrqCiDMkqCkt pending.
