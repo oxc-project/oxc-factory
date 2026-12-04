@@ -402,7 +402,10 @@ const boardMeta = z.object({
       option: z.enum(OPTION_LETTERS).nullable(),
       text: z.string().max(MAX_ANSWER_CHARS).nullable(),
       by: z.string().min(1).nullable(),
-      at: z.string().nullable(),
+      at: z
+        .string()
+        .refine((at) => !Number.isNaN(Date.parse(at)), "must be a time")
+        .nullable(),
       comment: z.number().int().positive().nullable(),
     }),
   ),

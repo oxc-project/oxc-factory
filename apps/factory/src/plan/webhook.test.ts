@@ -204,6 +204,10 @@ describe("routeAnswer", () => {
     expect(ignored(comment("edited", status, { from: status }))).toBe(true);
     expect(ignored(comment("edited", status, { from: ticked }))).toBe(true);
     expect(ignored(comment("edited", ticked))).toBe(true);
+    // An edit with no time to record the answer at.
+    const timeless = comment("edited", ticked, { from: status });
+    delete timeless.comment!.updated_at;
+    expect(ignored(timeless)).toBe(true);
     // An edit of someone else's comment, or of a bot comment without the status marker.
     expect(ignored(comment("edited", ticked, { from: status, author: "carol" }))).toBe(true);
     expect(

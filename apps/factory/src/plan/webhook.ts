@@ -180,6 +180,8 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
   if (from === undefined) return { ignore: "edit that did not change the body" };
   const ticks = tickChanges(from, comment.body ?? "");
   if (ticks.length === 0) return { ignore: "edit ticked no box" };
+  // When the box was ticked: without it, the answer has no time to record.
+  if (!comment.updated_at) return { ignore: "edit with no time" };
   return {
     trigger: {
       ...base,
@@ -187,7 +189,7 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
         comment: comment.id,
         revision: shownRevision(from),
         ticks,
-        at: comment.updated_at ?? "",
+        at: comment.updated_at,
       },
     },
   };
