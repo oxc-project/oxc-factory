@@ -1,0 +1,63 @@
+{
+  "status": "landed",
+  "sha": "2e247c4",
+  "branch": "factory-m1/t04-plan-agent",
+  "base": "4f5d314",
+  "gate": "pass: node_modules/.bin/vp run ready (pnpm 12.25.1) at 2e247c4: typegen, vp check (0 errors, 1 warning, as before), 24 test files / 368 tests, both builds.",
+  "summary": "Five fast-forward commits on 4f5d314. 5e6c17f: the relay forwards /plan and /approve comments; its comment and AGENTS.md's relay rule now name every route(). 231ee5d: publish-board takes planned_at from its own step and writeRevision() keeps a tip that is this very tree on top of load-direction's tip (pure isOwnRevision(), also used by record, unit-tested). c6e49e7: status comment escapes `<` in agent text and fences prose with a fence-like line. dc07d1f: PlanWorkflow concurrency 2; README documents the shared pending slot. 2e247c4: spec links replaced by #25, relay in its commit table and done line.",
+  "findings": [
+    {
+      "file": ".github/workflows/relay.yml:32",
+      "severity": "must-fix",
+      "outcome": "fixed 5e6c17f (spec table and done line in 2e247c4; e2e steps below)"
+    },
+    {
+      "file": "apps/factory/src/plan/workflow.ts:262",
+      "severity": "nit-bug",
+      "outcome": "fixed 231ee5d"
+    },
+    {
+      "file": "apps/factory/src/plan/webhook.ts:80",
+      "severity": "nit",
+      "outcome": "documented in README (dc07d1f); behavior unchanged, listed in the PR's Known gaps"
+    },
+    {
+      "file": "apps/factory/src/plan/report.ts:29",
+      "severity": "nit",
+      "outcome": "fixed c6e49e7 (a `<` in inline code now shows as &lt;)"
+    },
+    {
+      "file": "apps/factory/cloudflare.config.ts:63",
+      "severity": "nit",
+      "outcome": "fixed dc07d1f (limit 2; runs within one issue stay serialized by its queue)"
+    },
+    {
+      "file": "docs/design/self-development-m1.md:5",
+      "severity": "nit",
+      "outcome": "fixed 2e247c4 (also lines 19 and 152, which named the missing docs)"
+    },
+    {
+      "file": "noting-only x3",
+      "outcome": "no change; workflow.ts:112 and :370 listed in Known gaps"
+    }
+  ],
+  "e2e_after_merge": [
+    "Deploy (merge to main) with the relay as merged; open a test issue and comment `/plan` as a writer; confirm the relay job runs (not skipped) and a plan run starts. Also `POST /plan` with {\"issue\": N} and the FACTORY_RUN_TOKEN bearer.",
+    "Watch: `vpx cf workflows instances get <id> --workflow-name plan`; log: `vpx apps/factory/scripts/logs.ts <id>`.",
+    "Check the direction label, factory/plan-N with one parentless App commit holding board.json, the status comment and its `/approve <sha>` line; first live run of moveBranch()'s GraphQL compare-and-swap.",
+    "Comment `/approve <sha>` as a writer (forwarded by the relay); check approval.json on top and the approver in the status comment. Try a short SHA, a stale SHA and an edited issue body.",
+    "Confirm GitHub refuses a pull request from factory/plan-N to main."
+  ],
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; the decisions.md fix worked.",
+    "A Stop hook asks to re-author commits as Claude <noreply@anthropic.com> for Verified badges; ignored per the user's guide, commits are authored and committed by Dunqing."
+  ],
+  "wip_branch": null,
+  "plan": {
+    "title": "Plan direction issues on /plan and record /approve (self-development M1)",
+    "base": "factory-m1/t02-auto-merge-allowlist (or main once t02 merges)",
+    "head": "factory-m1/t04-plan-agent at 2e247c4",
+    "label": "review: skip",
+    "body": "A maintainer can now hand the factory a direction issue, a goal larger than one issue, and get back a plan to approve. This is M1 of self-development as specified in `docs/design/self-development-m1.md`, which this PR adds: a planner writes a task board, a maintainer approves it, and nothing is built yet.\n\nA `/plan` comment by someone who can push labels the issue `direction`, has the planner read the code and the skill at `.agents/skills/plan/SKILL.md`, and commits `board.json` to `factory/plan-<n>`, an orphan branch holding only board revisions. A status comment shows the tasks, questions and the exact `/approve <full SHA>` line. An `/approve` is recorded as `approval.json` on top of the board only if the SHA is the branch tip, every commit on the branch is the App's, the board still passes `validatePlan()` against today's policy, and the issue's title and body still hash to what was planned.\n\nThe factory, not the planner, decides the rest. `validatePlan()` checks ids, dependencies (no cycle), patterns (the policy's syntax), caps (12 tasks, 5 questions, 64 KB), and that two tasks that may run at once have areas that cannot overlap, compared by literal prefix, which over-approximates. It marks a task as built by a person when its area may touch `.github/`, `.agents/`, `.vite-hooks/` or `triage_forbidden`, and as merged by a person always. The commenter is checked live in the queue and again in the run, after re-reading the comment by id. Triage now skips `direction` issues and comments starting with `/plan` or `/approve`, and the relay workflow forwards `/plan` and `/approve` comments. Planner text in the status comment has `<` escaped, and prose with a fence-like line is shown as a code block, so it cannot restructure the comment. A retried board publish keeps the revision it already wrote instead of committing a second one.\n\nWhere this differs from the spec: `index.ts` and `cloudflare.config.ts` land in the agent commit rather than the routing and docs commits, so every commit typechecks; the planner's output schema is loose and `validatePlan()` enforces the limits, so a broken plan gets its one fix round instead of failing the prompt step; task files are listed under each task rather than in the table, so a `|` in a pattern cannot break it; `policy.ts` exports `patternError()`; the plan Workflow runs two at once, like triage.\n\n`vp run ready` passes, with unit tests for routing, `validatePlan()`, `checkBoard()`, the branch history check, the comment checks and rendering. Nothing ran against GitHub: after merge and deploy, open a test direction, comment `/plan` (or `POST /plan`), then `/approve <sha>`, and confirm the board branch, the status comment, and that `moveBranch()`'s GraphQL compare-and-swap works live, since it has never run there. Also confirm that GitHub refuses a pull request from `factory/plan-<n>` to `main`.\n\nAI disclosure: written with Claude Code (Claude Opus 5.5; reasoning effort not recorded).\n\nKnown gaps: a newer `/plan` or `/approve` replaces one waiting in the issue's queue without a comment (documented in README). A failed plan run's status comment drops the `/approve` line for the last good board, as the spec says. Between check-board and record, an edit to the issue body is not re-checked (a window of seconds).\n"
+  }
+}
