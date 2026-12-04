@@ -1,0 +1,35 @@
+{
+  "status": "blocked",
+  "sha": "dae19a61a6fe8b470dad015df5d55b95c72c90bf",
+  "gate": "pass: node_modules/.bin/vp run ready on the worktree before commit, exit 0 (6/6 tasks); docs only",
+  "summary": "Wrote docs/design/self-development-m2.md (one file, 141 lines, ~2.5k words) against #44's code at 48ea700 and pushed it to wip/factory-m1-t05 only. It specifies how an approved board gets built: the plan agent becomes the scheduler (advance trigger), a BuildAgent builds one task per branch with the diff held to its files in code, the review agent reviews it with at most 2 fix rounds, and a person merges unless auto_merge[\"planned-task\"] lists the paths. Blocked on the user's approval of the spec.",
+  "gotchas": [
+    "2026-12-04: setup-repo again left no node_modules (ERR_PNPM_BROKEN_LOCKFILE with pnpm 10); npm i -g pnpm@12.25.1 && pnpm install --frozen-lockfile fixed it.",
+    "Plain `vp check` before `vp run ready` reports ~267 errors because Worker types are not generated yet; `vp run ready` generates them and passes."
+  ],
+  "wip_branch": "wip/factory-m1-t05",
+  "plan": {
+    "spec": "docs/design/self-development-m2.md",
+    "spec_sha": "dae19a61a6fe8b470dad015df5d55b95c72c90bf",
+    "summary": [
+      "Approval starts the build: the approve run ends by enqueueing an `advance` on PlanAgent, which becomes a level-triggered scheduler (pure nextActions(), no sandbox).",
+      "A new BuildAgent (one per task) runs BuildWorkflow: prepare at the default head, implement, verify, PR to factory/build-<n>-<id>, hand off to review.",
+      "verify holds the diff to the task's `files` in code (withinPattern, no symbolic links), plus the triage floor and policy, plus the gate.",
+      "Review gets a `build` kind; fix rounds come from the review's recorded findings, capped at 2, then `needs-person`.",
+      "Status lives in status.json on the board branch (CAS writes) and a state column in the M1 status comment; `plan: building` / `plan: stop`; re-adding `plan: approved` resumes.",
+      "Ordering: a task starts when all its dependencies are merged; no stacks in M2 (person merges by default).",
+      "Merge rule: new AUTO_MERGE_KINDS entry `planned-task`, empty by default, with triage-fix's checks plus 'paths within the approved task's files'.",
+      "Caps: 3 tasks at once per board, 6 build containers, 1 auto retry, 2 fix rounds, 2h/1h steps, 12 sandbox-hours per board; token caps left for M3.",
+      "Website: `build` agent entry plus a read-only board page; 8 sized PRs (2 L, 5 M, 1 S), each review: skip, a person merges.",
+      "M1's live test must first confirm relay+labels, live updateRefs CAS, orphan-branch PR refusal, label attribution, and triage's review hand-off; M3 keeps /answer, the prose coordinator, cross-repo, stacking, token caps."
+    ],
+    "open_questions": [
+      "Does approval start the build (recommended), or a separate `plan: build` label?",
+      "Dependents wait for their dependencies to merge (recommended), or stack on unmerged branches?",
+      "A separate auto_merge[\"planned-task\"] list (recommended), or reuse triage-fix's?",
+      "Caps: 3 tasks at once per board, 1 automatic retry, 2 fix rounds, 12 sandbox-hours per board. Right for a first version?",
+      "Status in status.json on the board branch (recommended), or Durable Object storage only?",
+      "The board page in M2 (recommended), or the status comment only until M3?"
+    ]
+  }
+}
