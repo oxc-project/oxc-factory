@@ -44,3 +44,4 @@
 - Workers (cost / peak context): t03 $1.96/171k, t01 $1.81/150k, r01 $1.10/130k, f01 $1.02/124k, rf01 $0.74/124k, p01 $0.99/133k, t02 $2.76/188k, r02 $1.30/153k, f02 $1.26/136k, rf02 $0.80/128k, p02 $1.10/142k, t04 $6.10/281k, r04 $2.26/202k, f04 $2.03/163k, rf04 $1.09/142k, p04 $1.89/161k. Total about $28.21 over 16 workers.
 - Dispatcher: $8.19, context 300k of 784k threshold at finish (one dispatcher, no rotation).
 - Baseline: none in board.json.
+- 2026-12-04 08:25Z: run reopened by the report session for #44: Boshen CHANGES_REQUESTED (review 6185609586, verified via gh api) "Don't use /commands. Use labels instead"; user picked "Labels as proposed (Recommended)" (decisions.md). Added f04c (claimed), rf04c, p04b.

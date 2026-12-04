@@ -42,3 +42,9 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 
 - The user approved the M1 spec at 9731c9e (docs/design/self-development-m1.md on wip/factory-m1-t03), choosing "Approve as recommended (Recommended)" for: "Approve the M1 spec (9731c9e) with all of the worker's recommendations? They are: board on an orphan branch holding only board.json; any writer may /approve; /approve takes the full SHA only; triage skips `direction` issues; caps of 12 tasks and 5 questions per plan; M1 is plan-only (the coordinator, /answer and the merge rule for planned tasks are left for later, §8)."
 - 2026-12-04, relayed by the report session: plan boards are never merged into main (factory/plan-<n> is an orphan branch no PR can merge, and M1 opens no PRs). Cleanup of those branches was offered as keep / delete when the issue closes / leave for M2 (recommended); the user replied "Ok", so plan-branch cleanup is left for M2 and t04's brief stays as is.
+
+## #44 review: labels instead of /commands (2026-12-04, relayed by the report session)
+
+- Boshen reviewed #44 with CHANGES_REQUESTED (review 6185609586): "Don't use /commands. Use labels instead".
+- The user picked "Labels as proposed (Recommended)" for: "`plan: run` triggers (factory removes it, re-add to re-plan), factory sets `plan: ready`, `plan: approved` approves the latest board revision before the label was added (refused if newer); writers checked live via issue events. Fix round on #44 + review, then a PR body update you approve."
+- The run reopens for this one round: f04c (fix), rf04c (review; its findings become Known gaps, no further round), p04b (body update and optional reply to the review, each approved separately in p04b's session).
