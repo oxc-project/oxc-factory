@@ -4,6 +4,8 @@ An autonomous software factory for open source projects: AI agents that do a pro
 
 **This repository's factory:** [oxc-factory.bchen-individual-account.workers.dev](https://oxc-factory.bchen-individual-account.workers.dev) shows every agent's runs, steps and logs. It is behind Cloudflare Access, so sign in to see it. The agents' own Worker, `factory.bchen-individual-account.workers.dev`, has no pages: it answers only the GitHub events and manual runs sent to it, and `Not found` to anything else.
 
+**It dogfoods itself.** The factory maintains this repository. If a job here has no agent, we build one.
+
 ## What it does
 
 | Agent                   | Runs when                                            | What it does                                                                                                                                       |
