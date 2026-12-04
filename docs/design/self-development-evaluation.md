@@ -270,7 +270,7 @@ People should see what the factory is doing on a direction without opening the w
 
 **Waiting for a person:** t02's review found a bypass after round 2. Keep, trim or replace? Answer with `/answer q3 <letter>`.
 
-<details><summary>History (latest 20)</summary>
+<details><summary>History</summary>
 
 - 10:14 t02 fix round 2 pushed `9f8e7d6`; review requested
 - 09:52 t01 merged by a maintainer as `4c5d6e7`
@@ -286,11 +286,7 @@ People should see what the factory is doing on a direction without opening the w
   - A box ticked by hand, or an edit to the comment by a writer, changes nothing. The next update overwrites it.
 - **One writer.** Only the coordinator's Durable Object updates the comment. Task Workflows report to it, as this run's workers wrote result files for the dispatcher. Two writers editing the same comment would lose updates **[inferred]**.
 - **Update at state changes only:** a plan published or approved, a task started, a PR opened, a review verdict, a fix round, a merge, a question, a finish or a failure. Not at every step.
-- **The history stays short.**
-  - The comment keeps the last 20 events.
-  - The full history goes to a `progress.md` on the board branch, linked from the comment, like this run's.
-  - A comment body is limited to about 65k characters **[unverified]**.
-- **Questions also get a new comment.** Editing a comment does not notify subscribers, but a new comment does **[unverified]**. So a question that needs a person is posted as its own comment and linked from the status comment.
+- **The status comment holds the whole history.** When the factory needs someone's attention, such as a question or a finished direction, it also posts a short follow-up comment linked from the status comment.
 - **Agent text goes through `neutralize()`,** as every agent's does today. Task titles and question text are agent-written.
 - **Pinning the comment** to the top of the issue is optional. GitHub sends `issue_comment` events for pinned and unpinned comments **[docs]**, but whether an App can pin through REST is **[unverified]**.
 
