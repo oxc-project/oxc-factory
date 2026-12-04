@@ -6,7 +6,7 @@
   ],
   "files": [],
   "brief": "Read-only review of fm3b: only the commits fm3b added on factory-m1/m3-scheduler on top of d1c49e0 (d1c49e0..b78a52f), checked against the settled findings in results/rm3-a1.json and results/rfm3-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m3. This is the last round: findings become Known gaps in the PR. Write findings to results/rfm3b-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status landed either way.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydZnVr62fMLTfinjesW",
