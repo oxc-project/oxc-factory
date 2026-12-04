@@ -4,19 +4,35 @@ import type { AgentWorkflowEvent } from "agents/workflows";
 import type { BumpAgent } from "./agent.ts";
 import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import {
+  alreadyOnBranch,
+  commitChanges,
+  describeChanges,
+  forceBranch,
+  openOrUpdatePullRequest,
+  restoreBranch,
+  policyViolations,
+} from "../changes.ts";
+import {
   appCredentials,
   connectApp,
   decodeBase64Utf8,
+  fileAt,
   parseRepo,
   resolveTagCommit,
-  toPluginFiles,
   type FileChange,
   type Octokit,
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import { checkActionPinChange, isProtectedPath, type ActionPin } from "../protected.ts";
-import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
+import { checkManifestChange, isManifestPath, patchedDependencyPaths } from "../manifests.ts";
+import {
+  checkActionPinChange,
+  isBumpDepsForbiddenPath,
+  isProtectedPath,
+  isSamePath,
+  type ActionPin,
+} from "../protected.ts";
+import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox, readChanges } from "../steps.ts";
 import { SKILL_PATH } from "./prompt.ts";
 import { prTitle, renderPrBody, reportSchema } from "./report.ts";
 
@@ -28,7 +44,24 @@ export interface BumpParams {
 export type BumpResult =
   | { status: "no-changes" }
   | { status: "verify-failed"; log: string }
-  | { status: "pr-opened"; url: string };
+  | { status: "pr-opened"; url: string }
+  | { status: "human-pr"; url: string };
+
+function rejectChange(runId: string, reason: string): never {
+  log("protected-change-rejected", { runId, reason }, "error");
+  throw new NonRetryableError(`No pull request was opened. ${reason}`);
+}
+
+/** Fails the run (without retries) if any change is under `isBumpDepsForbiddenPath`. */
+function assertPathsAllowed(files: FileChange[], runId: string): void {
+  const forbidden = policyViolations(files, isBumpDepsForbiddenPath);
+  if (forbidden.length > 0) {
+    rejectChange(
+      runId,
+      `bump-deps may not change ${forbidden.join(", ")} (see src/protected.ts); a human has to make this upgrade.`,
+    );
+  }
+}
 
 export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
   get #repo(): RepoRef {
@@ -40,24 +73,64 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
     return (await connectApp(appCredentials(this.env), this.#repo)).github;
   }
 
+  /** `#github()` with the App's login, for telling its pull requests from people's. */
+  async #app(): Promise<{ github: Octokit; botLogin: string }> {
+    return connectApp(appCredentials(this.env), this.#repo);
+  }
+
   /**
-   * Fails the run (without retries) unless every change under `.github/` only re-pins existing
-   * GitHub Actions, each to the commit its `# <tag>` comment names in the action's own
-   * repository. Checking the tag matters: GitHub resolves a fork's commit SHA through the
-   * upstream repository's name, so a well-formed SHA alone proves nothing.
+   * Fails the run (without retries) unless the changes keep to bump-deps' policy:
+   * - nothing under `isBumpDepsForbiddenPath`, nor a patch file the root manifests'
+   *   `patchedDependencies` name;
+   * - in package.json, pnpm-workspace.yaml and pnpm-lock.yaml, only registry versions
+   *   (`checkManifestChange`);
+   * - under `.github/`, only re-pins of existing GitHub Actions, each to the commit its `# <tag>`
+   *   comment names in the action's own repository. Checking the tag matters: GitHub resolves a
+   *   fork's commit SHA through the upstream repository's name, so a well-formed SHA alone
+   *   proves nothing.
+   * The old content is read from GitHub at `headSha`, the commit the pull request is built on,
+   * never from the sandbox.
    */
-  async #assertProtectedChangesAllowed(
+  async #assertChangesAllowed(
     files: FileChange[],
     github: Octokit,
+    headSha: string,
     runId: string,
   ): Promise<void> {
-    const reject = (reason: string): never => {
-      log("protected-change-rejected", { runId, reason }, "error");
-      throw new NonRetryableError(`No pull request was opened. ${reason}`);
-    };
+    const reject = (reason: string): never => rejectChange(runId, reason);
+    assertPathsAllowed(files, runId);
+    const patches: string[] = [];
+    for (const path of ["package.json", "pnpm-workspace.yaml"]) {
+      patches.push(
+        ...patchedDependencyPaths(path, await fileAt(github, this.#repo, path, headSha)),
+      );
+    }
+    const patched = files.filter((file) => isSamePath(file.path, patches));
+    if (patched.length > 0) {
+      reject(
+        `bump-deps may not change ${patched.map((f) => f.path).join(", ")}, which patchedDependencies names; a human has to make this upgrade.`,
+      );
+    }
+    const problems: string[] = [];
+    for (const file of files.filter((f) => isManifestPath(f.path))) {
+      if (file.contentBase64 !== null && file.mode !== "100644") {
+        reject(`${file.path}: becomes mode ${file.mode}, not a regular file`);
+      }
+      const before = await fileAt(github, this.#repo, file.path, headSha);
+      const after = file.contentBase64 === null ? null : decodeBase64Utf8(file.contentBase64);
+      problems.push(...checkManifestChange(file.path, before, after));
+    }
+    if (problems.length > 0) {
+      reject(
+        `bump-deps may only change registry versions in package manager files: ${problems.join("; ")}. A human has to make this upgrade.`,
+      );
+    }
     const pins: ActionPin[] = [];
     for (const file of files.filter((f) => isProtectedPath(f.path))) {
-      const before = await this.agent.headFile(file.path);
+      if (file.contentBase64 !== null && file.mode !== "100644") {
+        reject(`${file.path}: becomes mode ${file.mode}, not a regular file`);
+      }
+      const before = await fileAt(github, this.#repo, file.path, headSha);
       const after = file.contentBase64 === null ? null : decodeBase64Utf8(file.contentBase64);
       const check = checkActionPinChange(file.path, before, after);
       if (!check.ok) reject(check.reason);
@@ -122,6 +195,9 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           skipped: report.skipped,
           codeChanges: report.codeChanges,
         });
+        // Fail before the long verification if the changes break the policy.
+        const files = await readChanges(this.agent, headSha);
+        await this.#assertChangesAllowed(files, await this.#github(), headSha, runId);
         const result = await this.agent.verify();
         log("verify", { runId, ok: result.ok }, result.ok ? "info" : "error");
         if (!result.ok)
@@ -132,42 +208,71 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
 
       const pr = await step.do("pull-request", GITHUB_RETRY, async () => {
         // Read and commit in one step so file contents never land in persisted step output.
-        const files = await this.agent.changedFiles();
-        log("changed-files", {
-          runId,
-          files: files.map((f) => (f.contentBase64 === null ? `D ${f.path}` : f.path)),
-        });
+        const files = await readChanges(this.agent, headSha);
+        log("changed-files", { runId, files: describeChanges(files) });
         if (files.length === 0) return null;
-        const github = await this.#github();
+        const { github, botLogin } = await this.#app();
+        const ref = this.#repo;
         // Hard rule, independent of the prompt and the skill; see src/protected.ts.
-        await this.#assertProtectedChangesAllowed(files, github, runId);
-        // Commits on the default branch head, force-updates the branch, and opens or updates the PR.
-        const response = await github.createPullRequest({
-          ...this.#repo,
+        await this.#assertChangesAllowed(files, github, headSha, runId);
+        // Built on the cloned commit, so main's newer commits are merged, never reverted.
+        const commit = await commitChanges(github, ref, {
+          base: headSha,
+          files,
+          message: `${prTitle(report)}\n\nAutomated by the oxc-factory bump-deps agent (${runId}).`,
+        });
+        if (!commit) return null;
+        const { data: repository } = await github.rest.repos.get(ref);
+        const base = repository.default_branch;
+        if (await alreadyOnBranch(github, ref, base, commit.entries)) {
+          log("already-on-default-branch", { runId, branch: base });
+          return null;
+        }
+        const branch = { repositoryId: repository.node_id, branch: BUMP_DEPS_BRANCH };
+        // Moves the branch only if no one else has a pull request open from it.
+        const outcome = await openOrUpdatePullRequest(github, ref, {
           head: BUMP_DEPS_BRANCH,
+          base,
           title: prTitle(report),
           body: renderPrBody(report, runId),
-          update: true,
-          changes: {
-            files: toPluginFiles(files),
-            commit: `${prTitle(report)}\n\nAutomated by the oxc-factory bump-deps agent (${runId}).`,
+          botLogin,
+          moveHead: () => forceBranch(github, ref, { ...branch, sha: commit.sha }),
+          restoreHead: async (move) => {
+            try {
+              const restore = await restoreBranch(github, ref, { ...branch, move });
+              log("branch-restore", { runId, ...move, restore });
+              return restore;
+            } catch (error) {
+              log(
+                "branch-restore",
+                { runId, ...move, restore: "failed", ...describeError(error) },
+                "error",
+              );
+              throw error;
+            }
           },
         });
-        if (!response) return null;
-        const { number, node_id, html_url } = response.data;
-        log("pull-request", { runId, number, url: html_url });
-        return { number, node_id, html_url };
+        if (outcome.status === "human-pr") {
+          const { url, restore } = outcome;
+          log("run-end", { runId, status: "human-pr", url, restore }, "error");
+          return { status: "human-pr" as const, url };
+        }
+        const { number, node_id, html_url } = outcome;
+        log("pull-request", { runId, number, url: html_url, commit: commit.sha });
+        return { status: "pr-opened" as const, node_id, html_url };
       });
+      if (pr?.status === "human-pr") return pr;
       if (!pr) {
         await step.do("close-stale-pr", GITHUB_RETRY, async () => {
-          const github = await this.#github();
+          const { github, botLogin } = await this.#app();
           const ref = this.#repo;
           const { data: open } = await github.rest.pulls.list({
             ...ref,
             state: "open",
             head: `${ref.owner}:${BUMP_DEPS_BRANCH}`,
           });
-          for (const stale of open) {
+          // Only the App's own: someone else's pull request from the branch is theirs to close.
+          for (const stale of open.filter((pull) => pull.user?.login === botLogin)) {
             await github.rest.issues.createComment({
               ...ref,
               issue_number: stale.number,

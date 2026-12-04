@@ -1,0 +1,367 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  choosePullRequest,
+  describeChanges,
+  fileMode,
+  forceBranch,
+  isUnsupportedModeError,
+  NO_REF,
+  openOrUpdatePullRequest,
+  policyViolations,
+  refUpdate,
+  refusedRestoreOutcome,
+  restoreBranch,
+  restorePlan,
+  type RestoreOutcome,
+  treeEntries,
+} from "./changes.ts";
+import type { FileChange, Octokit } from "./github.ts";
+import { isBumpDepsForbiddenPath } from "./protected.ts";
+
+const files: FileChange[] = [
+  { path: "package.json", contentBase64: "e30K", mode: "100644" },
+  { path: "scripts/run.sh", contentBase64: "ZWNobwo=", mode: "100755" },
+  { path: "link", contentBase64: "dGFyZ2V0", mode: "120000" },
+  { path: ".agents/skills/bump-deps/SKILL.md", contentBase64: null, mode: "100644" },
+  { path: "old.sh", contentBase64: null, mode: "100755" },
+];
+
+describe("change pipeline", () => {
+  it("keeps files, executables and symbolic links, and refuses submodules", () => {
+    const entry = { path: "x", oldMode: null, blob: "a".repeat(40) };
+    expect(fileMode({ ...entry, newMode: "100755" })).toBe("100755");
+    expect(fileMode({ ...entry, newMode: "120000" })).toBe("120000");
+    expect(() => fileMode({ ...entry, newMode: "160000" })).toThrow(/mode 160000/);
+  });
+
+  it("gives a deleted path the mode it had, and refuses deleting or replacing a submodule", () => {
+    const deleted = { path: "x", newMode: null, blob: null };
+    expect(fileMode({ ...deleted, oldMode: "100644" })).toBe("100644");
+    expect(fileMode({ ...deleted, oldMode: "120000" })).toBe("120000");
+    expect(() => fileMode({ ...deleted, oldMode: "160000" })).toThrow(/mode 160000/);
+    expect(() =>
+      fileMode({ path: "x", oldMode: "160000", newMode: "100644", blob: "a".repeat(40) }),
+    ).toThrow(/mode 160000/);
+  });
+
+  it("tells its refusal from other errors, after a trip over RPC", () => {
+    let refusal: unknown;
+    try {
+      fileMode({ path: "x", oldMode: null, newMode: "160000", blob: "a".repeat(40) });
+    } catch (error) {
+      refusal = error;
+    }
+    expect(isUnsupportedModeError(refusal)).toBe(true);
+    expect(isUnsupportedModeError(new Error((refusal as Error).message))).toBe(true);
+    expect(isUnsupportedModeError(new Error("Sandbox is not running"))).toBe(false);
+  });
+
+  it("writes each file's mode and deletes with a null sha", () => {
+    const blobs = new Map([
+      ["package.json", "1"],
+      ["scripts/run.sh", "2"],
+      ["link", "3"],
+    ]);
+    expect(treeEntries(files, blobs)).toEqual([
+      { path: "package.json", mode: "100644", type: "blob", sha: "1" },
+      { path: "scripts/run.sh", mode: "100755", type: "blob", sha: "2" },
+      { path: "link", mode: "120000", type: "blob", sha: "3" },
+      { path: ".agents/skills/bump-deps/SKILL.md", mode: "100644", type: "blob", sha: null },
+      { path: "old.sh", mode: "100755", type: "blob", sha: null },
+    ]);
+    expect(() => treeEntries(files, new Map())).toThrow(/No blob/);
+  });
+
+  it("lists the paths a policy rejects, deletions included", () => {
+    expect(policyViolations(files, isBumpDepsForbiddenPath)).toEqual([
+      "D .agents/skills/bump-deps/SKILL.md",
+    ]);
+    expect(policyViolations(files.slice(0, 3), isBumpDepsForbiddenPath)).toEqual([]);
+  });
+
+  it("describes changes for the log", () => {
+    expect(describeChanges(files)).toEqual([
+      "package.json",
+      "scripts/run.sh (100755)",
+      "link (120000)",
+      "D .agents/skills/bump-deps/SKILL.md",
+      "D old.sh",
+    ]);
+  });
+});
+
+describe("choosePullRequest", () => {
+  const bot = "oxc-factory[bot]";
+  const pull = (number: number, login: string | null) => ({
+    number,
+    user: login === null ? null : { login },
+  });
+
+  it("picks the App's own open pull request", () => {
+    expect(choosePullRequest([pull(1, bot)], bot)).toEqual({ kind: "ours", pull: pull(1, bot) });
+  });
+
+  it("finds none when nothing is open", () => {
+    expect(choosePullRequest([], bot)).toEqual({ kind: "none" });
+  });
+
+  it("refuses someone else's pull request", () => {
+    expect(choosePullRequest([pull(2, "octocat")], bot)).toEqual({
+      kind: "theirs",
+      pull: pull(2, "octocat"),
+    });
+  });
+
+  it("refuses when someone else's is open beside the App's, in either order", () => {
+    // pulls.list sorts newest first, so a person's pull request can come before the App's.
+    for (const open of [
+      [pull(3, "octocat"), pull(1, bot)],
+      [pull(1, bot), pull(3, "octocat")],
+    ]) {
+      expect(choosePullRequest(open, bot)).toEqual({ kind: "theirs", pull: pull(3, "octocat") });
+    }
+  });
+
+  it("counts a pull request from a deleted account as someone else's", () => {
+    expect(choosePullRequest([pull(4, null)], bot).kind).toBe("theirs");
+  });
+
+  it("does not match the App's login by prefix or case", () => {
+    expect(choosePullRequest([pull(5, "oxc-factory")], bot).kind).toBe("theirs");
+    expect(choosePullRequest([pull(6, "OXC-factory[bot]")], bot).kind).toBe("theirs");
+  });
+});
+
+describe("restorePlan", () => {
+  const app = "a".repeat(40);
+  const prior = "b".repeat(40);
+  const pushed = "c".repeat(40);
+
+  it("moves the branch back to the tip it had", () => {
+    expect(restorePlan(app, { from: prior, to: app })).toEqual({ kind: "update", sha: prior });
+  });
+
+  it("deletes a branch the move created", () => {
+    expect(restorePlan(app, { from: null, to: app })).toEqual({ kind: "delete" });
+  });
+
+  it("leaves a branch someone pushed to since, whether or not the move created it", () => {
+    for (const from of [prior, null]) {
+      expect(restorePlan(pushed, { from, to: app })).toEqual({ kind: "leave", reason: "moved" });
+    }
+  });
+
+  it("leaves a branch someone deleted since", () => {
+    expect(restorePlan(null, { from: prior, to: app })).toEqual({ kind: "leave", reason: "gone" });
+  });
+
+  it("leaves a branch the move did not change", () => {
+    expect(restorePlan(app, { from: app, to: app })).toEqual({
+      kind: "leave",
+      reason: "unchanged",
+    });
+  });
+});
+
+describe("openOrUpdatePullRequest", () => {
+  const bot = "oxc-factory[bot]";
+  const ref = { owner: "o", repo: "r" };
+  const move = { from: "b".repeat(40), to: "a".repeat(40) };
+  const theirs = { number: 7, user: { login: "octocat" }, html_url: "https://x/7" };
+  /** A GitHub whose `pulls.list` answers each call with the next list; other calls fail. */
+  const github = (...lists: unknown[][]) =>
+    ({
+      rest: { pulls: { list: async () => ({ data: lists.shift() ?? [] }) } },
+    }) as unknown as Octokit;
+  const run = (gh: Octokit, restoreHead: () => Promise<RestoreOutcome>) => {
+    const calls: string[] = [];
+    const outcome = openOrUpdatePullRequest(gh, ref, {
+      head: "factory/bump-deps",
+      base: "main",
+      title: "t",
+      body: "b",
+      botLogin: bot,
+      moveHead: async () => (calls.push("move"), move),
+      restoreHead: async (m) => (calls.push(`restore ${m.from}`), restoreHead()),
+    });
+    return { calls, outcome };
+  };
+
+  it("refuses before moving when someone else's pull request is open", async () => {
+    const { calls, outcome } = run(github([theirs]), async () => "restored");
+    expect(await outcome).toEqual({ status: "human-pr", url: theirs.html_url });
+    expect(calls).toEqual([]);
+  });
+
+  it("moves the branch back when someone else's pull request appears during the move", async () => {
+    const { calls, outcome } = run(github([], [theirs]), async () => "restored");
+    expect(await outcome).toEqual({
+      status: "human-pr",
+      url: theirs.html_url,
+      restore: "restored",
+    });
+    expect(calls).toEqual(["move", `restore ${move.from}`]);
+  });
+
+  it("reports a failed restore instead of throwing", async () => {
+    const { outcome } = run(github([], [theirs]), async () => {
+      throw new Error("boom");
+    });
+    expect(await outcome).toEqual({
+      status: "human-pr",
+      url: theirs.html_url,
+      restore: "failed: boom",
+    });
+  });
+
+  it("moves the branch back before rethrowing an error after the move", async () => {
+    // The second pulls.list fails, as a transient error would.
+    const gh = {
+      rest: {
+        pulls: {
+          list: async () => {
+            if (listed++ > 0) throw new Error("502");
+            return { data: [] };
+          },
+        },
+      },
+    } as unknown as Octokit;
+    let listed = 0;
+    const { calls, outcome } = run(gh, async () => {
+      throw new Error("restore failed too");
+    });
+    await expect(outcome).rejects.toThrow("502");
+    expect(calls).toEqual(["move", `restore ${move.from}`]);
+  });
+});
+
+describe("branch compare-and-swap", () => {
+  const ref = { owner: "o", repo: "r" };
+  const app = "a".repeat(40);
+  const prior = "b".repeat(40);
+  const pushed = "c".repeat(40);
+  const repositoryId = "R_1";
+  const branch = "factory/bump-deps";
+
+  it("uses the all-zero id for a missing branch, before and after", () => {
+    expect(refUpdate(branch, null, app)).toEqual({
+      name: `refs/heads/${branch}`,
+      beforeOid: NO_REF,
+      afterOid: app,
+      force: true,
+    });
+    expect(refUpdate(branch, app, null)).toMatchObject({ beforeOid: app, afterOid: NO_REF });
+  });
+
+  /**
+   * A GitHub whose branch points at `tips[0]` (null: missing), then `tips[1]`, and so on, and
+   * whose updateRefs fails with `refuse` when given; it records each ref update.
+   */
+  const github = (tips: (string | null)[], refuse?: Error) => {
+    const updates: unknown[] = [];
+    const gh = {
+      graphql: async (_query: string, variables: { refUpdates: unknown[] }) => {
+        if (refuse) throw refuse;
+        updates.push(...variables.refUpdates);
+        return {};
+      },
+      rest: {
+        git: {
+          getRef: async () => {
+            const sha = tips.length > 1 ? tips.shift() : tips[0];
+            if (sha === null || sha === undefined)
+              throw Object.assign(new Error("Not Found"), { status: 404 });
+            return { data: { object: { sha } } };
+          },
+        },
+      },
+    } as unknown as Octokit;
+    return { gh, updates };
+  };
+
+  it("moves the branch from the tip it read, or creates it", async () => {
+    for (const tip of [prior, null]) {
+      const { gh, updates } = github([tip]);
+      expect(await forceBranch(gh, ref, { repositoryId, branch, sha: app })).toEqual({
+        from: tip,
+        to: app,
+      });
+      expect(updates).toEqual([refUpdate(branch, tip, app)]);
+    }
+  });
+
+  it("does not write a branch already at the commit", async () => {
+    const { gh, updates } = github([app]);
+    expect(await forceBranch(gh, ref, { repositoryId, branch, sha: app })).toEqual({
+      from: app,
+      to: app,
+    });
+    expect(updates).toEqual([]);
+  });
+
+  it("throws when the branch moves between the read and the swap", async () => {
+    const { gh } = github([prior], new Error("stale"));
+    await expect(forceBranch(gh, ref, { repositoryId, branch, sha: app })).rejects.toThrow("stale");
+  });
+
+  it("restores from the App's commit to the prior tip, or deletes a branch the move created", async () => {
+    for (const [from, outcome] of [
+      [prior, "restored"],
+      [null, "deleted"],
+    ] as const) {
+      const { gh, updates } = github([app]);
+      const move = { from, to: app };
+      expect(await restoreBranch(gh, ref, { repositoryId, branch, move })).toBe(outcome);
+      expect(updates).toEqual([refUpdate(branch, app, from)]);
+    }
+  });
+
+  it("does nothing for a move that changed nothing", async () => {
+    const { gh, updates } = github([app]);
+    const move = { from: app, to: app };
+    expect(await restoreBranch(gh, ref, { repositoryId, branch, move })).toBe("left-unchanged");
+    expect(updates).toEqual([]);
+  });
+
+  it("reports a refused swap from the branch as it is after the refusal", async () => {
+    const move = { from: prior, to: app };
+    for (const [tip, outcome] of [
+      [pushed, "left-moved"],
+      [null, "left-gone"],
+      [prior, "restored"],
+    ] as const) {
+      const { gh } = github([tip], new Error("stale"));
+      expect(await restoreBranch(gh, ref, { repositoryId, branch, move })).toBe(outcome);
+    }
+  });
+
+  it("throws a refusal while the branch still points at the App's commit", async () => {
+    const { gh } = github([app], new Error("forbidden"));
+    const move = { from: prior, to: app };
+    await expect(restoreBranch(gh, ref, { repositoryId, branch, move })).rejects.toThrow(
+      "forbidden",
+    );
+  });
+});
+
+describe("refusedRestoreOutcome", () => {
+  const app = "a".repeat(40);
+  const prior = "b".repeat(40);
+  const pushed = "c".repeat(40);
+
+  it("counts a branch already back where it was as restored or deleted", () => {
+    expect(refusedRestoreOutcome(prior, { from: prior, to: app })).toBe("restored");
+    expect(refusedRestoreOutcome(null, { from: null, to: app })).toBe("deleted");
+  });
+
+  it("leaves a branch someone moved or deleted", () => {
+    expect(refusedRestoreOutcome(pushed, { from: prior, to: app })).toBe("left-moved");
+    expect(refusedRestoreOutcome(pushed, { from: null, to: app })).toBe("left-moved");
+    expect(refusedRestoreOutcome(null, { from: prior, to: app })).toBe("left-gone");
+  });
+
+  it("treats a refusal at the App's commit as real", () => {
+    expect(refusedRestoreOutcome(app, { from: prior, to: app })).toBeNull();
+    expect(refusedRestoreOutcome(app, { from: null, to: app })).toBeNull();
+  });
+});

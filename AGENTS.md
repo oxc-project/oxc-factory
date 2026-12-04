@@ -21,8 +21,8 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/sandbox-agent.ts`: `SandboxAgent`, the Think agent base class whose Durable Object owns a sandbox Container.
     - The sandbox bootstrap and snapshots.
     - The model tools: `run_command`, `write_file`, `fetch_url`.
-  - `src/tools.ts`: the pure helpers behind the sandbox and the tools: workspace paths, the fetch allowlist, truncation, `git status` parsing.
-  - `src/steps.ts`: what the Workflows share: step retry settings, and `prepareSandbox()`, the prepare step, which creates and revokes the clone token.
+  - `src/tools.ts`: the pure helpers behind the sandbox and the tools: workspace paths, the fetch allowlist, truncation, `git diff --raw` parsing.
+  - `src/steps.ts`: what the Workflows share: step retry settings, `prepareSandbox()`, the prepare step, which creates and revokes the clone token, and `readChanges()`, which fails a step without retries on a change the factory does not commit (a submodule).
   - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage and review agents. It queues runs: one active, at most one pending.
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
   - `src/sandbox-start.ts`: what `prepare()` starts the sandbox from, and when it saves a snapshot.
@@ -31,7 +31,9 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/codeowners.ts`: CODEOWNERS parsing and matching, for assigning feature requests.
   - `src/webhook.ts`: webhook signature verification, delivery ids, labels and bots, shared by the agents' `route()`s.
   - `src/markdown.ts`: `neutralize()`, `absolutize()`, `fence()` and `inlineCode()`, which make agent text safe to post and its repository links absolute.
+  - `src/changes.ts`: the change pipeline, which turns sandbox changes into a commit on the cloned `headSha` through the Git Data API (modes and symbolic links kept), a branch and a pull request. bump-deps uses it; triage still uses `octokit-plugin-create-pull-request`.
   - `src/protected.ts`: the paths the factory refuses to commit or merge.
+  - `src/manifests.ts`: the changes bump-deps may make to `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`: registry versions only.
   - `src/log.ts`: structured logs.
   - `src/bump-deps/`, the dependency-upgrade agent:
     - `workflow.ts`: `BumpDepsWorkflow`, the run.
@@ -78,6 +80,10 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 ### bump-deps
 
 - Under `.github/`, the factory commits only re-pinned `uses:` lines whose `# <tag>` resolves to the pinned SHA in the action's repository (`src/protected.ts`, enforced in the pull-request step). Do not loosen it: those workflows run with deploy secrets after auto-merge.
+- bump-deps never commits under `.agents/`, `.vite-hooks/` or `apps/factory/src/`, nor, at any depth, a `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file, a test file (`*.test.*`, `*.spec.*`), `.npmrc`, `.pnpmfile.*`, or a patch file (`isBumpDepsForbiddenPath` in `src/protected.ts`), nor a file the root manifests' `patchedDependencies` name. Its pull request merges without review, every module bundled into the factory Worker runs beside the merge gate, and the deploy runs the tests in the same checkout before it builds, so a bump that needs any of these fails and waits for a human. Do not narrow this back to a list of files. The forbidden-path checks also match a prefix's bare name and its parent directories, since a file or symbolic link written there replaces the whole directory.
+- In `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`, bump-deps changes only registry versions (`checkManifestChange` in `src/manifests.ts`): no `link:`, `file:`, `workspace:`, git or URL specifier, no new or deleted manifest, no change to `scripts`, workspace `packages`, `patchedDependencies` or any other setting, and no new lockfile line resolved outside the registry. The workflow compares each file with its content at `headSha`, read from GitHub. Both rules are enforced in verify and again in the pull-request step.
+- Changes are listed against `headSha` (`changedFiles(headSha)`), never the sandbox's HEAD, and the pin check reads the old file from GitHub at `headSha` (`fileAt`), never from the sandbox, whose Git history the agent can rewrite. The commit's parent is `headSha` (`commitChanges` in `src/changes.ts`), so it never reverts newer commits on `main`.
+- The factory moves its branch and updates or closes a pull request from it only when it is the App's own (`openOrUpdatePullRequest`, `choosePullRequest` in `src/changes.ts`). Someone else's open pull request from the branch ends the run as `human-pr` before the branch moves: taking it over would put the App's commit on their pull request and retitle it. The branch moves only by compare-and-swap (`moveBranch`, GraphQL `updateRefs` with `beforeOid`), from the tip read just before, so no push is ever overwritten. One pull request opened while the branch moved is found by a second check, and the move is undone the same way (`restoreBranch`, `restorePlan`), as is a move followed by an error: the branch goes back to the tip read before the move, or is deleted if the move created it, which closes a pull request whose head it is, but only while it still points at the App's commit, so a push made since is kept. The restore is best effort: a branch someone pushed to or deleted since, or a failed restore, leaves the App's commit on their pull request; run-end's `restore` field records which (`left-moved`, `left-gone`, `failed: <error>`).
 
 ### triage
 

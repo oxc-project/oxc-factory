@@ -28,10 +28,18 @@ Keeps a repository's dependencies and toolchain up to date. Each run:
 1. Clones the repository into a fresh sandbox and runs `vp install`.
 2. Reads the skill, [`.agents/skills/bump-deps/SKILL.md`](.agents/skills/bump-deps/SKILL.md). Without one, the run fails.
 3. Runs the agent, which follows the skill: it checks every source of versions the skill lists, reads release notes before major upgrades, and fixes breaking changes until `vp run ready` passes. It skips what it cannot land, with a reason.
-4. Runs `vp run ready` again, commits the changes to the `factory/bump-deps` branch, and opens or updates a pull request with the agent's report: what was upgraded, what was skipped, and why.
-5. Turns on auto-merge, so GitHub merges the pull request once the required `ci` check passes. If nothing changed, it closes any stale bump-deps pull request instead.
+4. Runs `vp run ready` again and commits the changes on top of the commit it cloned, with their file modes and symbolic links, so commits that reached `main` meanwhile are merged, never reverted. It points the `factory/bump-deps` branch at that commit and opens or updates its own pull request with the agent's report: what was upgraded, what was skipped, and why. If someone else has a pull request open from that branch, it leaves the branch and their pull request alone and ends the run; if theirs was opened while the branch moved, it tries to move the branch back first, or to delete it if the run created it, which closes their pull request. That restore is best effort: it leaves a branch someone pushed to or deleted since, and the run's `run-end` log records what happened in its `restore` field.
+5. Turns on auto-merge, so GitHub merges the pull request once the required `ci` check passes. If nothing changed, or `main` already has the changes, it opens nothing and closes its own stale bump-deps pull request instead.
 
-Under `.github/`, the only change it commits is a re-pinned action: an existing `uses:` line moved to the commit that its `# <tag>` comment names in the action's own repository. Any other change there fails the run, because those workflows run with deploy secrets once the pull request merges.
+Its pull request merges without review, so the factory limits what it commits, whatever the agent or the skill says. A change outside these rules fails the run and waits for a human:
+
+- Under `.github/`, the only change is a re-pinned action: an existing `uses:` line moved to the commit that its `# <tag>` comment names in the action's own repository, because those workflows run with deploy secrets once the pull request merges.
+- Nothing under `.agents/` (the skills) or `.vite-hooks/`.
+- Nothing in the factory's own source, `apps/factory/src/`: every module there runs in the same Worker as the merge gate.
+- Nothing that runs when the repository is installed, tested or built, at any depth: no `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file, no test file (`*.test.*`, `*.spec.*`), since the deploy runs the tests before it builds the Worker, and no `.npmrc`, `.pnpmfile.*` or patch file (`*.patch`, anything in a `patches/` directory, or a file `patchedDependencies` names). A file written at a parent directory's path, such as `.agents` or `apps/factory`, counts as a change to everything below it.
+- In `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`, only registry versions: each dependency, catalog or override it adds or changes must be a version from the registry, never a `link:`, `file:`, `workspace:`, git or URL specifier, and the lockfile may gain no entry resolved outside the registry. `scripts`, workspace `packages`, `patchedDependencies` and every other setting stay as they are; only the versions in `engines`, `packageManager` and `devEngines` may change.
+
+It checks these before verification and again before committing, and checks the changes against the commit it cloned, read from GitHub, not against the sandbox's Git history, which the agent can rewrite.
 
 This repository's skill upgrades npm packages (prerelease tracks included), pnpm, the minimum Node.js version, and SHA-pinned GitHub Actions.
 
@@ -94,7 +102,7 @@ The factory, not the agent, decides whether to merge. It merges only when all of
 - the review approves;
 - the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is the triage agent's fix, from `factory/triage-<number>`, with only the factory's own commits;
 - it changes nothing under `.github/`, `.agents/` or `.vite-hooks/`;
-- for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `cloudflare.config.ts` or `vite.config.ts`.
+- for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file.
 
 Everything else gets the review and waits for a maintainer. The factory reviews outside contributors' pull requests but never merges them.
 

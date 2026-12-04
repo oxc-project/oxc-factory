@@ -17,6 +17,7 @@
     "just-bash": "catalog:",
     "octokit": "catalog:",
     "octokit-plugin-create-pull-request": "catalog:",
+    "yaml": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

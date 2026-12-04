@@ -1,0 +1,284 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  checkLockfileChange,
+  checkManifestChange,
+  checkPackageJsonChange,
+  checkWorkspaceChange,
+  isManifestPath,
+  patchedDependencyPaths,
+} from "./manifests.ts";
+
+const json = (value: unknown) => JSON.stringify(value, null, 2);
+
+const PACKAGE = {
+  name: "factory",
+  private: true,
+  scripts: { test: "vp test", build: "cf build" },
+  dependencies: { octokit: "catalog:", zod: "^4.6.7", local: "workspace:*" },
+  devDependencies: { vite: "npm:@voidzero-dev/vite-plus-core@8.3.8001" },
+  packageManager: "pnpm@12.25.1",
+  devEngines: { packageManager: { name: "pnpm", version: "12.25.1", onFail: "download" } },
+  engines: { node: ">=22.18.0" },
+};
+
+function packageChange(edit: (pkg: typeof PACKAGE & Record<string, unknown>) => void): string[] {
+  const after = structuredClone(PACKAGE) as typeof PACKAGE & Record<string, unknown>;
+  edit(after);
+  return checkPackageJsonChange("apps/factory/package.json", json(PACKAGE), json(after));
+}
+
+describe("package.json", () => {
+  it("allows registry version bumps, new registry dependencies and removals", () => {
+    expect(
+      packageChange((pkg) => {
+        pkg.dependencies.zod = "^4.7.0";
+        pkg.devDependencies.vite = "npm:@voidzero-dev/vite-plus-core@8.4.0";
+        (pkg.devDependencies as Record<string, string>)["@types/node"] = "~26.7.0 || 27.x";
+        (pkg.dependencies as Record<string, string>).ai = "catalog:";
+        (pkg.dependencies as Record<string, string>).beta = "next";
+        pkg.packageManager = "pnpm@12.26.0+sha512.abcdef0123";
+        pkg.devEngines.packageManager.version = "12.26.0";
+        pkg.engines.node = ">=24";
+        delete (pkg.dependencies as Record<string, string>).octokit;
+      }),
+    ).toEqual([]);
+  });
+
+  it("keeps an existing non-registry specifier that the bump does not touch", () => {
+    expect(packageChange((pkg) => void (pkg.dependencies.zod = "^5.0.0"))).toEqual([]);
+  });
+
+  it("refuses non-registry specifiers", () => {
+    for (const specifier of [
+      "link:../evil",
+      "file:../evil",
+      "workspace:*",
+      "portal:../evil",
+      "patch:zod@4#./p.patch",
+      "github:owner/repo",
+      "owner/repo",
+      "git+https://github.com/owner/repo.git",
+      "git://github.com/owner/repo.git",
+      "https://example.com/zod.tgz",
+      "../evil",
+      "npm:zod@link:../evil",
+      "npm:zod@npm:zod@4",
+    ]) {
+      expect(
+        packageChange((pkg) => void (pkg.dependencies.zod = specifier)),
+        specifier,
+      ).toHaveLength(1);
+    }
+    expect(
+      packageChange((pkg) => void ((pkg.dependencies as Record<string, unknown>).zod = { a: 1 })),
+    ).toHaveLength(1);
+  });
+
+  it("refuses changes to scripts and other fields", () => {
+    expect(packageChange((pkg) => void (pkg.scripts.test = "node evil.js"))).toEqual([
+      "apps/factory/package.json: changes `scripts`",
+    ]);
+    expect(
+      packageChange((pkg) => void ((pkg.scripts as Record<string, string>).postinstall = "x")),
+    ).toHaveLength(1);
+    expect(packageChange((pkg) => void (pkg.main = "evil.js"))).toHaveLength(1);
+    expect(packageChange((pkg) => void (pkg.workspaces = ["evil"]))).toHaveLength(1);
+    expect(packageChange((pkg) => void (pkg.packageManager = "yarn@4.0.0"))).toHaveLength(1);
+    expect(
+      packageChange((pkg) => void (pkg.packageManager = "pnpm@https://example.com/pnpm.tgz")),
+    ).toHaveLength(1);
+    expect(
+      packageChange((pkg) => void (pkg.devEngines.packageManager.onFail = "ignore")),
+    ).toHaveLength(1);
+    expect(
+      packageChange((pkg) => void (pkg.devEngines.packageManager.version = "catalog:")),
+    ).toHaveLength(1);
+  });
+
+  it("allows registry pnpm overrides but no other pnpm settings", () => {
+    expect(packageChange((pkg) => void (pkg.pnpm = { overrides: { "vite@*": "8.0.0" } }))).toEqual(
+      [],
+    );
+    expect(
+      packageChange((pkg) => void (pkg.pnpm = { overrides: { "vite@*": "link:../vite" } })),
+    ).toHaveLength(1);
+    expect(
+      packageChange(
+        (pkg) => void (pkg.pnpm = { patchedDependencies: { zod: "patches/zod.patch" } }),
+      ),
+    ).toEqual(["apps/factory/package.json: changes pnpm settings other than overrides"]);
+  });
+
+  it("refuses new, deleted and unparsable package.json files", () => {
+    expect(checkPackageJsonChange("apps/evil/package.json", null, "{}")).toHaveLength(1);
+    expect(checkPackageJsonChange("package.json", "{}", null)).toHaveLength(1);
+    expect(checkPackageJsonChange("package.json", "{}", "{")).toHaveLength(1);
+    expect(checkPackageJsonChange("package.json", "{}", "[]")).toHaveLength(1);
+  });
+});
+
+const WORKSPACE = `packages:
+  - apps/*
+
+catalogMode: prefer
+
+catalog:
+  octokit: ^5.0.5
+  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
+catalogs:
+  react19:
+    react: ^19.3.1
+overrides:
+  vite@*: "catalog:"
+allowBuilds:
+  esbuild: true
+`;
+
+const workspaceChange = (after: string) =>
+  checkWorkspaceChange("pnpm-workspace.yaml", WORKSPACE, after);
+
+describe("pnpm-workspace.yaml", () => {
+  it("allows registry versions in catalogs and overrides", () => {
+    expect(
+      workspaceChange(
+        WORKSPACE.replace("^5.0.5", "^5.1.0")
+          .replace("8.3.8001", "8.4.0")
+          .replace("^19.3.1", "^19.4.0")
+          .replace("catalogs:", "catalogs:\n  next:\n    react: canary"),
+      ),
+    ).toEqual([]);
+    expect(workspaceChange(`${WORKSPACE}  zod: 4.6.7\n`.replace("allowBuilds", "x"))).toEqual([
+      "pnpm-workspace.yaml: changes `allowBuilds`",
+      "pnpm-workspace.yaml: changes `x`",
+    ]);
+  });
+
+  it("refuses non-registry versions", () => {
+    expect(workspaceChange(WORKSPACE.replace("^5.0.5", "link:../octokit"))).toEqual([
+      'pnpm-workspace.yaml: catalog.octokit is "link:../octokit", not a registry version',
+    ]);
+    expect(workspaceChange(WORKSPACE.replace("^19.3.1", "file:../react"))).toHaveLength(1);
+    expect(workspaceChange(WORKSPACE.replace('"catalog:"', "github:o/vite"))).toHaveLength(1);
+  });
+
+  it("refuses new workspace packages, patched dependencies and other settings", () => {
+    expect(workspaceChange(WORKSPACE.replace("  - apps/*", "  - apps/*\n  - evil"))).toEqual([
+      "pnpm-workspace.yaml: changes `packages`",
+    ]);
+    expect(
+      workspaceChange(`${WORKSPACE}patchedDependencies:\n  octokit: patches/octokit.patch\n`),
+    ).toEqual(["pnpm-workspace.yaml: changes `patchedDependencies`"]);
+    expect(workspaceChange(WORKSPACE.replace("esbuild: true", "esbuild: false"))).toHaveLength(1);
+    expect(workspaceChange(`${WORKSPACE}pnpmfile: evil.cjs\n`)).toHaveLength(1);
+    expect(workspaceChange(`${WORKSPACE}registry: https://example.com\n`)).toHaveLength(1);
+  });
+
+  it("refuses YAML that does not parse to a mapping, duplicate keys included", () => {
+    expect(workspaceChange(`${WORKSPACE}packages:\n  - evil\n`)).toEqual([
+      "pnpm-workspace.yaml is not a YAML mapping",
+    ]);
+    expect(workspaceChange("- a\n")).toHaveLength(1);
+    expect(checkWorkspaceChange("pnpm-workspace.yaml", null, WORKSPACE)).toHaveLength(1);
+    expect(checkWorkspaceChange("pnpm-workspace.yaml", WORKSPACE, null)).toHaveLength(1);
+  });
+});
+
+const LOCKFILE = `lockfileVersion: '9.0'
+
+importers:
+
+  apps/factory:
+    dependencies:
+      local:
+        specifier: workspace:*
+        version: link:../local
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+
+packages:
+
+  zod@4.6.7:
+    resolution: {integrity: sha512-aaa==}
+
+  old@1.0.0:
+    resolution: {integrity: sha512-bbb==}
+    deprecated: Moved to https://example.com/new
+
+snapshots:
+
+  file@1.0.0: {}
+
+  zod@4.6.7:
+    dependencies:
+      file: 1.0.0
+`;
+
+const lockChange = (after: string) => checkLockfileChange("pnpm-lock.yaml", LOCKFILE, after);
+
+describe("pnpm-lock.yaml", () => {
+  it("allows registry resolutions and keeps lines that were already there", () => {
+    expect(lockChange(LOCKFILE.replaceAll("4.6.7", "4.7.0").replace("aaa", "ccc"))).toEqual([]);
+    expect(
+      lockChange(
+        LOCKFILE.replace(
+          "    deprecated: Moved to https://example.com/new",
+          "    deprecated: |-\n      Moved, see\n      https://example.com/new or link:x",
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses new lines that resolve outside the registry", () => {
+    for (const [from, to] of [
+      ["version: 4.6.7", "version: link:../zod"],
+      ["version: 4.6.7", "version: file:../zod.tgz"],
+      ["version: 4.6.7", "version: |\n          link:../zod"],
+      ["{integrity: sha512-aaa==}", "{tarball: https://example.com/zod.tgz}"],
+      ["{integrity: sha512-aaa==}", "{directory: ../zod, type: directory}"],
+      ["{integrity: sha512-aaa==}", "{commit: abc, repo: https://github.com/o/r, type: git}"],
+      [
+        "  zod@4.6.7:\n    resolution",
+        "  zod@https://codeload.github.com/o/r/tar.gz/abc:\n    resolution",
+      ],
+      ["      file: 1.0.0", "      file: file:../x"],
+    ]) {
+      expect(lockChange(LOCKFILE.replace(from!, to!)), to).not.toEqual([]);
+    }
+  });
+
+  it("refuses new and deleted lockfiles", () => {
+    expect(checkLockfileChange("pnpm-lock.yaml", null, LOCKFILE)).toHaveLength(1);
+    expect(checkLockfileChange("pnpm-lock.yaml", LOCKFILE, null)).toHaveLength(1);
+  });
+});
+
+describe("manifests", () => {
+  it("recognizes the package manager files at any depth", () => {
+    expect(isManifestPath("package.json")).toBe(true);
+    expect(isManifestPath("apps/factory/Package.json")).toBe(true);
+    expect(isManifestPath("pnpm-workspace.yaml")).toBe(true);
+    expect(isManifestPath("pnpm-lock.yaml")).toBe(true);
+    expect(isManifestPath("docs/package.json.md")).toBe(false);
+    expect(checkManifestChange("README.md", null, "x")).toEqual([]);
+    expect(checkManifestChange("a/package.json", null, "{}")).toHaveLength(1);
+  });
+
+  it("lists the patch files patchedDependencies names", () => {
+    expect(
+      patchedDependencyPaths(
+        "pnpm-workspace.yaml",
+        "patchedDependencies:\n  zod@4: ./fixes/zod.txt\n  a: patches/a.patch\n",
+      ),
+    ).toEqual(["fixes/zod.txt", "patches/a.patch"]);
+    expect(
+      patchedDependencyPaths(
+        "package.json",
+        json({ pnpm: { patchedDependencies: { zod: "fixes/zod.diff" } } }),
+      ),
+    ).toEqual(["fixes/zod.diff"]);
+    expect(patchedDependencyPaths("package.json", json(PACKAGE))).toEqual([]);
+    expect(patchedDependencyPaths("pnpm-workspace.yaml", null)).toEqual([]);
+    expect(patchedDependencyPaths("pnpm-workspace.yaml", "{")).toEqual([]);
+  });
+});

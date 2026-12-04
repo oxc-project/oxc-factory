@@ -1,8 +1,10 @@
 /**
- * What every agent's Workflow does the same way: step retry settings, and the body of the
- * prepare step, which owns the clone token.
+ * What every agent's Workflow does the same way: step retry settings, the body of the prepare
+ * step, which owns the clone token, and reading the sandbox's changes.
  */
-import { createReadToken, parseRepo, type AppCredentials } from "./github.ts";
+import { NonRetryableError } from "cloudflare:workflows";
+import { isUnsupportedModeError } from "./changes.ts";
+import { createReadToken, parseRepo, type AppCredentials, type FileChange } from "./github.ts";
 import { describeError, log } from "./log.ts";
 import type { PrepareOptions, Prepared, SandboxAgent } from "./sandbox-agent.ts";
 
@@ -45,5 +47,21 @@ export async function prepareSandbox(
     await read.revoke().catch((error: unknown) => {
       log("clone-token-revoke-failed", { runId, ...describeError(error) }, "warn");
     });
+  }
+}
+
+/**
+ * The sandbox's changes against `base` (`SandboxAgent.changedFiles`). A change the factory does
+ * not commit, such as a submodule, fails the step without retries: no retry changes it.
+ */
+export async function readChanges(
+  agent: Pick<SandboxAgent, "changedFiles">,
+  base?: string,
+): Promise<FileChange[]> {
+  try {
+    return await agent.changedFiles(base);
+  } catch (error) {
+    if (isUnsupportedModeError(error)) throw new NonRetryableError((error as Error).message);
+    throw error;
   }
 }
