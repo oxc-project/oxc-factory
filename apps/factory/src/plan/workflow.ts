@@ -1,11 +1,12 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { branchTip } from "../changes.ts";
+import { branchState, branchTip } from "../changes.ts";
 import {
   appCredentials,
   connectApp,
   hasWriteAccess,
   parseRepo,
+  type Octokit,
   removeLabels,
   upsertMarkedComment,
   type AppCredentials,
@@ -23,9 +24,25 @@ import {
 } from "../steps.ts";
 import type { PlanAgent } from "./agent.ts";
 import {
+  buildPull,
+  closedOutFact,
+  carriedStatus,
+  mayRemoveStop,
+  previousBoard,
+  pullFacts,
+  replanBlockers,
+  resumeFact,
+  stopFact,
+  type BuildAction,
+  type Builder,
+  type ListedPull,
+} from "./advance.ts";
+import {
   APPROVAL_FILE,
   BOARD_FILE,
+  checkApprovedBoard,
   checkBoard,
+  parseApproval,
   planOutputSchema,
   validatePlan,
   type ApprovalRecord,
@@ -48,9 +65,12 @@ import {
   blobText,
   isOwnRevision,
   planBranch,
+  readApprovedBoard,
   readBoardBranch,
+  readHistory,
   treeFiles,
   writeRevision,
+  writeStatus,
 } from "./branch.ts";
 import {
   checkLabeler,
@@ -58,21 +78,41 @@ import {
   loadDirection,
   readDirection,
   type Direction,
+  type ListedEvent,
 } from "./direction.ts";
 import { SKILL_PATH, fixPlanPrompt, planPrompt } from "./prompt.ts";
 import {
   renderAnswerNotes,
   renderApproved,
+  renderNotices,
   renderPlanInvalid,
   renderPlanReady,
+  renderProblem,
   renderRefused,
   renderStatus,
   renderStatusFailed,
+  problemMarker,
   runMarker,
   statusMarker,
+  type RecordedApproval,
 } from "./report.ts";
 import { committedBefore } from "./planning.ts";
-import { PLAN_LABELS, triggerLabel, type LabelTrigger, type PlanTrigger } from "./webhook.ts";
+import {
+  STATUS_CAPS,
+  nextActions,
+  type Action,
+  type Notice,
+  type RunOutcome,
+  type TaskFacts,
+} from "./schedule.ts";
+import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
+import {
+  PLAN_LABELS,
+  buildBranch,
+  triggerLabel,
+  type LabelTrigger,
+  type PlanTrigger,
+} from "./webhook.ts";
 import { labelNames } from "../webhook.ts";
 
 export type PlanResult =
@@ -82,7 +122,90 @@ export type PlanResult =
   | { status: "plan-invalid"; errors: string[]; comment: string }
   | { status: "refused"; reason: string; comment: string }
   | { status: "label-refused"; reason: string; comment: string }
-  | { status: "approved"; sha: string; by: string; commit: string; comment: string };
+  | { status: "approved"; sha: string; by: string; commit: string; comment: string }
+  | { status: "advanced"; tip: string; actions: number }
+  | { status: "on-hold"; reason: string; comment: string };
+
+/** What an advance's main step found, and did to `status.json`. */
+type Advanced =
+  | { kind: "skip"; reason: string }
+  | { kind: "problem"; reason: string; details: string[] }
+  | {
+      kind: "ok";
+      board: Board;
+      approvedSha: string;
+      approval: RecordedApproval;
+      status: BuildStatus;
+      /** The board branch's tip after the write: the one whose `status.json` is `status`. */
+      tip: string;
+      actions: Action[];
+      buildingLabel: boolean;
+      stop: number | "unknown" | null;
+    };
+
+/** The blob SHA of each regular file at the root of tree `tree`. */
+async function rootFiles(
+  github: Octokit,
+  ref: RepoRef,
+  tree: string,
+): Promise<Map<string, string>> {
+  const { data } = await github.rest.git.getTree({ ...ref, tree_sha: tree });
+  const files = new Map<string, string>();
+  for (const entry of data.tree) {
+    if (entry.type === "blob" && entry.mode === "100644" && entry.path && entry.sha) {
+      files.set(entry.path, entry.sha);
+    }
+  }
+  return files;
+}
+
+/**
+ * The status of the newest approved board before `approvedSha` on the board branch at `tip`,
+ * whose history `readApprovedBoard()` checked is the App's own and complete: the status a
+ * re-plan carries (`carriedStatus()`). Null when no earlier revision holds one. Reads one tree per
+ * earlier revision, once per approval: the first advance writes the carried status.
+ */
+async function previousStatus(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  tip: string,
+  approvedSha: string,
+): Promise<{ found: { board: Board; status: BuildStatus } | null } | { problem: string }> {
+  const { commits, complete } = await readHistory(github, ref, issue, tip);
+  const index = commits.findIndex((commit) => commit.sha === approvedSha);
+  if (!complete || index < 0) return { problem: `the history below ${approvedSha} cannot be read` };
+  for (const commit of commits.slice(index + 1)) {
+    const tree = (commit.commit as { tree?: { sha?: string } }).tree?.sha;
+    const files = tree
+      ? await rootFiles(github, ref, tree)
+      : await treeFiles(github, ref, commit.sha);
+    const statusBlob = files.get(STATUS_FILE);
+    if (statusBlob === undefined) continue;
+    const approvalBlob = files.get(APPROVAL_FILE);
+    const boardBlob = files.get(BOARD_FILE);
+    const approval =
+      approvalBlob === undefined ? null : parseApproval(await blobText(github, ref, approvalBlob));
+    const board =
+      boardBlob === undefined ? null : previousBoard(await blobText(github, ref, boardBlob));
+    if (approval === null || board === null) {
+      return { problem: `the earlier approved board at ${commit.sha} cannot be read` };
+    }
+    const status = parseStatus(
+      await blobText(github, ref, statusBlob),
+      board,
+      approval.approved_sha,
+      STATUS_CAPS,
+    );
+    if (!status.ok) {
+      return {
+        problem: `the status of the earlier approved board at ${commit.sha} cannot be carried (${status.errors.join("; ")})`,
+      };
+    }
+    return { found: { board, status: status.status } };
+  }
+  return { found: null };
+}
 
 type Comments = Awaited<
   ReturnType<Awaited<ReturnType<typeof connectApp>>["github"]["rest"]["issues"]["listComments"]>
@@ -141,11 +264,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     let result: PlanResult;
     try {
       result =
-        trigger.kind === "answer"
-          ? await this.#answer(trigger, runId, step)
-          : trigger.kind === "approve"
-            ? await this.#approve(trigger as LabelTrigger, runId, step)
-            : await this.#plan(trigger as LabelTrigger, runId, step);
+        trigger.kind === "advance"
+          ? await this.#advance(step, runId, trigger)
+          : trigger.kind === "answer"
+            ? await this.#answer(trigger, runId, step)
+            : trigger.kind === "approve"
+              ? await this.#approve(trigger as LabelTrigger, runId, step)
+              : await this.#plan(trigger as LabelTrigger, runId, step);
     } catch (error) {
       // Code outside steps reruns on every replay, and the steps below replay the run.
       await step
@@ -155,7 +280,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         .catch(() => {
           // Best effort; the run's own error is the one to report.
         });
-      if (trigger.kind !== "approve") {
+      // An approval or an advance never renders a plan, so it leaves the status comment as is.
+      if (trigger.kind === "plan" || trigger.kind === "answer") {
         try {
           await step.do("mark-failed", GITHUB_RETRY, async () => {
             const { github, botLogin } = await connectApp(this.#creds, this.#repo);
@@ -174,12 +300,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       throw error;
     } finally {
-      // An approval never starts the sandbox; only a plan run cleans it up.
-      if (trigger.kind !== "approve") {
+      // An approval or an advance never starts the sandbox; only a plan run cleans it up.
+      if (trigger.kind === "plan" || trigger.kind === "answer") {
         await step.do("plan-ended", () => this.agent.planEnded(runId));
         await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
       }
     }
+    // Every run ends by advancing the board (the reconcile step), so an advance the queue dropped
+    // behind this run loses nothing. After cleanup: it holds no sandbox.
+    if (trigger.kind !== "advance") await this.#reconcile(step, runId, trigger);
     // After cleanup, so the issue's next queued run never meets this run's sandbox.
     await step.reportComplete(result);
     return result;
@@ -252,6 +381,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if ("refuse" in loadedDirection) return loadedDirection;
       const { direction, labeled } = loadedDirection;
       const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip !== null && current.problem === null && current.approved) {
+        const refused = await this.#replanRefusal(github, trigger.issue, botLogin);
+        if (refused !== null) return { refuse: refused };
+      }
       const problem = current.tip !== null && current.problem !== null ? current.problem : null;
       const previousBoard = current.tip !== null && current.problem === null ? current.board : null;
       log("direction-loaded", {
@@ -438,6 +571,32 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       log("run-end", { runId, status: "published", sha: published.sha, comment });
     });
     return { status: "published", sha: published.sha, tasks: plan.tasks.length, comment };
+  }
+
+  /**
+   * Why `plan: run` may not re-plan the issue's approved board, or null if it may: while it
+   * builds, no task may be building, in review or fixing; once it is stopped, none may still be
+   * building or fixing (`replanRefusal()`). A status that cannot be read refuses too, since a run
+   * may be in flight. A re-plan replaces the board with an unapproved revision, so nothing builds
+   * until a writer approves it, which carries the status over (`carriedStatus()`).
+   */
+  async #replanRefusal(github: Octokit, issue: number, botLogin: string): Promise<string | null> {
+    const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
+    if (read.kind !== "approved") {
+      return read.kind === "problem"
+        ? `the approved board on \`${planBranch(issue)}\` cannot be read (${read.problem})`
+        : null;
+    }
+    if (read.status === null) return null;
+    const blocking = replanBlockers(read.status);
+    if (blocking === null) {
+      return `the approved board's \`${STATUS_FILE}\` cannot be read, so a task may still be running`;
+    }
+    if (blocking.length === 0) return null;
+    const stopped = (JSON.parse(read.status) as { state?: string }).state === "stopped";
+    return stopped
+      ? `the approved board is stopped, but ${blocking.join(", ")} still run; add \`${PLAN_LABELS.run.name}\` again once they end`
+      : `the approved board is building ${blocking.join(", ")}; add \`${PLAN_LABELS.stop.name}\` first, then \`${PLAN_LABELS.run.name}\` again once they end`;
   }
 
   /** Ends a plan run that may not write the board, saying why on the issue. */
@@ -738,13 +897,25 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const checked = checkBoard(current.board, { repo, issue: trigger.issue }, policy.policy);
       if (!checked.ok) return skip(`the board at ${tip} does not pass the factory's checks`);
       const board = checked.board;
-      let approval = null;
+      let approval: RecordedApproval | null = null;
+      let build: { status: BuildStatus; tip: string } | null = null;
       if (current.approved) {
-        const files = await treeFiles(github, this.#repo, tip);
-        const record = JSON.parse(
-          await blobText(github, this.#repo, files.get(APPROVAL_FILE)!),
-        ) as ApprovalRecord;
-        approval = { by: record.by, sha: record.approved_sha, commit: tip, at: record.at };
+        // The approved board as the scheduler reads it, so a re-render keeps its build status.
+        const read = await readApprovedBoard(github, this.#repo, trigger.issue, botLogin);
+        if (read.kind !== "approved") return skip(`the approved board at ${tip} cannot be read`);
+        const record = parseApproval(read.approval);
+        if (record === null) return skip(`${APPROVAL_FILE} at ${tip} is not well-formed`);
+        approval = {
+          by: record.by,
+          sha: record.approved_sha,
+          commit: read.approvalCommit,
+          at: record.at,
+        };
+        if (read.status !== null) {
+          const status = parseStatus(read.status, board, record.approved_sha, STATUS_CAPS);
+          if (!status.ok) return skip(`${STATUS_FILE} at ${tip} does not fit its board`);
+          build = { status: status.status, tip: read.tip };
+        }
       }
       const notes: string[] = [];
 
@@ -779,7 +950,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           );
         }
         log("answers-resolved", { runId, tip, approved: true, notes });
-        return { kind: "unchanged" as const, tip, board, approval, notes, rerender: edit !== null };
+        return {
+          kind: "unchanged" as const,
+          tip,
+          board,
+          approval,
+          build,
+          notes,
+          rerender: edit !== null,
+        };
       }
       const resolved = resolveAnswers({
         tip,
@@ -803,7 +982,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         notes: resolved.notes,
       });
       if (!resolved.changed) {
-        return { kind: "unchanged" as const, tip, board, approval, notes, rerender: edit !== null };
+        return {
+          kind: "unchanged" as const,
+          tip,
+          board,
+          approval,
+          build,
+          notes,
+          rerender: edit !== null,
+        };
       }
       return {
         kind: "record" as const,
@@ -853,6 +1040,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               sha: loaded.approval?.sha ?? loaded.tip,
               branch,
               approval: loaded.approval,
+              build: loaded.build,
             }),
           );
         });
@@ -912,5 +1100,340 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       previousBoard: boardText,
       boardTip: recorded,
     });
+  }
+
+  /**
+   * The builder the scheduler hands builds and fix rounds to (`Builder`), or null while none is
+   * deployed. Row 4 of the spec's §8 adds the build agent and row 7 binds it; until then the
+   * scheduler starts nothing and records nothing (`#advance()`), so an approved board stays as
+   * M1 left it, instead of showing tasks as building that nothing builds.
+   */
+  #builder(): Builder | null {
+    return null;
+  }
+
+  /**
+   * The reconcile step that ends every plan, approval and answer run: advances the board as an
+   * `advance` run would, so an advance trigger the queue dropped behind this run loses nothing.
+   * The run's own result stands whatever this does; a failure is logged, and the next trigger
+   * advances again.
+   */
+  async #reconcile(step: ThinkWorkflowStep, runId: string, trigger: PlanTrigger): Promise<void> {
+    try {
+      await this.#advance(step, runId, { issue: trigger.issue, kind: "advance", deliveryId: "" });
+    } catch (error) {
+      await step
+        .do("record-reconcile-failure", async () => {
+          log("advance-failed", { runId, ...describeError(error) }, "warn");
+        })
+        .catch(() => {
+          // Best effort.
+        });
+    }
+  }
+
+  /**
+   * An advance (`docs/design/self-development-m2.md` §1, §3): reads the issue's approved board,
+   * its `status.json` and what its tasks' runs and pull requests show now, asks `nextActions()`
+   * what to do, writes the new status by compare-and-swap, then starts the builds and fix rounds
+   * it names, sets `plan: building`, removes a recorded `plan: stop`, renders the status comment
+   * from the new status, and posts the notices a writer must act on. Level-triggered: everything
+   * is read again from GitHub, and the trigger only says why it ran. A board that fails the
+   * factory's checks now is on hold: nothing starts, and a comment says why, since a status is
+   * never written beside a board that fails them (`writeStatus()`).
+   */
+  async #advance(
+    step: ThinkWorkflowStep,
+    runId: string,
+    trigger: PlanTrigger,
+  ): Promise<PlanResult> {
+    const repo = this.env.PLAN_REPO;
+    const issue = trigger.issue;
+    const branch = planBranch(issue);
+    const builder = this.#builder();
+    if (builder === null) {
+      await step.do("advance-skipped", async () => {
+        log("advance", { runId, issue, skipped: "no builder is deployed" });
+      });
+      return { status: "skipped", reason: "no builder is deployed" };
+    }
+
+    // One step reads and writes, so a retry reads the tip it writes on again.
+    const advanced: Advanced = await step.do("advance", GITHUB_RETRY, async () => {
+      log("advance-start", { runId, repo, trigger });
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const skip = (reason: string) => {
+        log("advance", { runId, issue, skipped: reason });
+        return { kind: "skip" as const, reason };
+      };
+      const problem = (reason: string, details: string[] = []) => {
+        log("advance-problem", { runId, issue, reason, details }, "warn");
+        return { kind: "problem" as const, reason, details };
+      };
+      const { data: issueData } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: issue,
+      });
+      if (issueData.pull_request || issueData.state !== "open")
+        return skip("the issue is not open");
+      const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
+      if (read.kind === "missing" || read.kind === "unapproved") return skip("no approved board");
+      if (read.kind === "problem") {
+        return problem(`\`${branch}\` is not an approved board the factory can build`, [
+          read.problem,
+        ]);
+      }
+      const defaultBranch = (await github.rest.repos.get(this.#repo)).data.default_branch;
+      const head = await branchTip(github, this.#repo, defaultBranch);
+      if (head === null) throw new Error(`The default branch ${defaultBranch} is missing`);
+      const policy = await readPolicyFile(github, this.#repo, head, runId);
+      if (!policy.ok) return problem(`\`${POLICY_PATH}\` on the default branch is invalid`);
+      const checked = checkApprovedBoard(
+        { board: read.board, approval: read.approval, status: read.status },
+        { repo, issue, approvedSha: read.approvedSha },
+        policy.policy,
+        STATUS_CAPS,
+      );
+      if (!checked.ok) {
+        return problem("the approved board does not pass the factory's checks now", checked.errors);
+      }
+      const { board, approval } = checked;
+      let status = checked.status;
+      let carried = false;
+      if (status === null) {
+        const previous = await previousStatus(
+          github,
+          this.#repo,
+          issue,
+          read.tip,
+          read.approvedSha,
+        );
+        if ("problem" in previous) return problem(previous.problem);
+        if (previous.found !== null) {
+          status = carriedStatus(previous.found, board, read.approvedSha, approval.event_id);
+          carried = true;
+        }
+      }
+
+      // Each person is checked live once per advance.
+      const writers = new Map<string, Promise<boolean>>();
+      const canPush = (login: string) => {
+        const key = login.toLowerCase();
+        if (!writers.has(key)) writers.set(key, hasWriteAccess(github, this.#repo, login));
+        return writers.get(key)!;
+      };
+      const events = (await github.paginate(github.rest.issues.listEvents, {
+        ...this.#repo,
+        issue_number: issue,
+        per_page: 100,
+      })) as ListedEvent[];
+      const stop = await stopFact(events, labelNames(issueData.labels), canPush);
+      const resume = await resumeFact(events, status?.handled_resume ?? approval.event_id, canPush);
+      const closer =
+        trigger.reason === "close-out" && trigger.sender ? await canPush(trigger.sender) : false;
+      // A carried status was never rendered, so no tick was made against it.
+      const closedOut = carried ? [] : closedOutFact(trigger.closeOut, closer, read.tip);
+      const tasks: Record<string, TaskFacts> = {};
+      for (const task of status?.tasks ?? []) {
+        const run: RunOutcome = RUNNING_STATES.includes(task.state)
+          ? await builder.outcome(issue, task)
+          : { kind: "none" };
+        const taskBranch = buildBranch(issue, task.id);
+        let pull: ListedPull | null = null;
+        if (task.pr !== null) {
+          pull = (await github.rest.pulls.get({ ...this.#repo, pull_number: task.pr })).data;
+        } else if (task.state === "building" && run.kind === "succeeded") {
+          const { data } = await github.rest.pulls.list({
+            ...this.#repo,
+            head: `${this.#repo.owner}:${taskBranch}`,
+            state: "all",
+            per_page: 100,
+          });
+          const found = buildPull(data, repo, taskBranch);
+          // The list does not carry `mergeable`.
+          pull = found
+            ? (await github.rest.pulls.get({ ...this.#repo, pull_number: found.number })).data
+            : null;
+        }
+        if (pull === null) {
+          tasks[task.id] = { run, pr: null, review: "none" };
+          continue;
+        }
+        const open = pull.state === "open" && pull.merged_at === null;
+        const foreign = open
+          ? (
+              await branchState(github, this.#repo, {
+                branch: taskBranch,
+                base: defaultBranch,
+                botLogin,
+              })
+            ).foreign
+          : [];
+        tasks[task.id] = {
+          run,
+          pr: pullFacts(pull, foreign),
+          review: open ? await builder.review(issue, task.id, pull.number, pull.head.sha) : "none",
+        };
+      }
+
+      const schedule = nextActions(
+        board,
+        status,
+        { stop, resume, closedOut, tasks },
+        read.approvedSha,
+      );
+      let tip = read.tip;
+      if (schedule.changed || carried) {
+        const { data: repository } = await github.rest.repos.get(this.#repo);
+        tip = await writeStatus(github, this.#repo, {
+          repositoryId: repository.node_id,
+          issue,
+          read,
+          parent: read.tip,
+          policy: policy.policy,
+          status: schedule.status,
+          message: `Advance the build of #${issue}\n\nRun ${runId}.`,
+        });
+      }
+      log("advance", {
+        runId,
+        issue,
+        from: read.tip,
+        tip,
+        carried,
+        state: schedule.status.state,
+        facts: { stop, resume, closedOut, tasks },
+        actions: schedule.actions,
+      });
+      for (const [index, task] of schedule.status.tasks.entries()) {
+        const before = status?.tasks[index];
+        if (before?.state !== task.state) {
+          log("task-state", {
+            runId,
+            issue,
+            task: task.id,
+            from: before?.state ?? null,
+            to: task.state,
+          });
+        }
+      }
+      if (schedule.status.state === "done" && status?.state !== "done") {
+        log("board-done", { runId, issue, tip });
+      }
+      return {
+        kind: "ok" as const,
+        board,
+        approvedSha: read.approvedSha,
+        approval: {
+          by: approval.by,
+          sha: read.approvedSha,
+          commit: read.approvalCommit,
+          at: approval.at,
+        },
+        status: schedule.status,
+        tip,
+        actions: schedule.actions,
+        buildingLabel: schedule.buildingLabel,
+        stop,
+      };
+    });
+
+    if (advanced.kind === "skip") return { status: "skipped", reason: advanced.reason };
+    if (advanced.kind === "problem") {
+      const comment = await step.do("advance-problem", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        await removeLabels(github, this.#repo, issue, [PLAN_LABELS.building.name]);
+        return upsertMarkedComment(
+          github,
+          this.#repo,
+          issue,
+          botLogin,
+          problemMarker(issue),
+          renderProblem({ issue, runId, reason: advanced.reason, details: advanced.details }),
+        );
+      });
+      return { status: "on-hold", reason: advanced.reason, comment };
+    }
+
+    // The status names each attempt before it starts, so a dispatch lost here is sent again by
+    // the next advance, and a repeat starts nothing new.
+    const builds = advanced.actions.filter(
+      (action): action is BuildAction => action.kind === "build" || action.kind === "fix",
+    );
+    if (builds.length > 0) {
+      await step.do("advance-dispatch", GITHUB_RETRY, async () => {
+        for (const action of builds) await builder.dispatch(issue, action);
+        log("advance-dispatched", { runId, issue, actions: builds });
+      });
+    }
+    await step.do("advance-labels", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      if (advanced.buildingLabel) {
+        await github.rest.issues.addLabels({
+          ...this.#repo,
+          issue_number: issue,
+          labels: [PLAN_LABELS.building.name],
+        });
+      } else {
+        await removeLabels(github, this.#repo, issue, [PLAN_LABELS.building.name]);
+      }
+      const stop = advanced.stop;
+      if (stop !== null && advanced.actions.some((action) => action.kind === "remove-stop-label")) {
+        // Read again: a stop added while this advance ran stays for the next one.
+        const events = (await github.paginate(github.rest.issues.listEvents, {
+          ...this.#repo,
+          issue_number: issue,
+          per_page: 100,
+        })) as ListedEvent[];
+        if (mayRemoveStop(events, stop)) {
+          await removeLabels(github, this.#repo, issue, [PLAN_LABELS.stop.name]);
+        }
+      }
+    });
+    const statusUrl = await step.do("advance-status", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      return upsertMarkedComment(
+        github,
+        this.#repo,
+        issue,
+        botLogin,
+        statusMarker(issue),
+        renderStatus({
+          repo,
+          board: advanced.board,
+          sha: advanced.approvedSha,
+          branch,
+          approval: advanced.approval,
+          build: { status: advanced.status, tip: advanced.tip },
+        }),
+      );
+    });
+    const notices = advanced.actions
+      .filter((action): action is { kind: "notify"; notice: Notice } => action.kind === "notify")
+      .map((action) => action.notice);
+    if (notices.length > 0) {
+      await step.do("advance-notices", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const marker = runMarker(`${runId}-advance`);
+        const url = await upsertMarkedComment(
+          github,
+          this.#repo,
+          issue,
+          botLogin,
+          marker,
+          renderNotices(marker, repo, notices, statusUrl),
+        );
+        log("advance-notices", { runId, issue, url, notices });
+      });
+    }
+    await step.do("advance-end", async () => {
+      log("run-end", {
+        runId,
+        status: "advanced",
+        tip: advanced.tip,
+        state: advanced.status.state,
+      });
+    });
+    return { status: "advanced", tip: advanced.tip, actions: advanced.actions.length };
   }
 }
