@@ -6,7 +6,7 @@
   ],
   "files": [],
   "brief": "Read-only review of fm0: only the commits fm0 added on factory-m1/m0-questions on top of e20645c (e20645c..e99d549), checked against the settled findings in results/rm0-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m0. Write findings to results/rfm0-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydcd4PkRoVhJDWYYYQY",

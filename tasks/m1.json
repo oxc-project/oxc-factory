@@ -5,7 +5,9 @@
     "m0",
     "rm0",
     "fm0",
-    "rfm0"
+    "rfm0",
+    "fm0b",
+    "rfm0b"
   ],
   "files": [
     "apps/factory/src/plan/status.ts",
