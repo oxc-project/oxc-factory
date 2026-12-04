@@ -45,3 +45,4 @@
 - Dispatcher: $8.19, context 300k of 784k threshold at finish (one dispatcher, no rotation).
 - Baseline: none in board.json.
 - 2026-12-04 08:25Z: run reopened by the report session for #44: Boshen CHANGES_REQUESTED (review 6185609586, verified via gh api) "Don't use /commands. Use labels instead"; user picked "Labels as proposed (Recommended)" (decisions.md). Added f04c (claimed), rf04c, p04b.
+- 2026-12-04 08:26Z: started f04c (session_018ogydapyhk67pWDBmaPNqC). Running: f04c. Waiting: rf04c, p04b. Check trig_01GMdQDrd1V3YrqCiDMkqCkt at 09:40Z.
