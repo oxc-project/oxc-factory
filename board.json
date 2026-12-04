@@ -9,6 +9,8 @@
   "queue_order": [
     "m0",
     "rm0",
+    "fm0",
+    "rfm0",
     "m1",
     "rm1",
     "m2",

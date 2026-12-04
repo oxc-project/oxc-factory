@@ -1,0 +1,31 @@
+{
+  "id": "fm0",
+  "title": "Fix round 1 for m0: approval must hold every answer given before the label",
+  "depends_on": [
+    "rm0"
+  ],
+  "files": [
+    "apps/factory/src/plan/board.ts",
+    "apps/factory/src/plan/report.ts",
+    "apps/factory/src/plan/webhook.ts",
+    "apps/factory/src/plan/workflow.ts",
+    "apps/factory/src/plan/agent.ts",
+    "apps/factory/src/plan/",
+    ".agents/skills/plan/",
+    ".github/workflows/relay.yml",
+    "docs/design/self-development-m2.md",
+    "AGENTS.md",
+    "README.md",
+    "docs/design/self-development-m2.md"
+  ],
+  "branch": "factory-m1/m0-questions",
+  "brief": "Fix round 1 for m0 (decisions.md: fix rounds). Check out factory-m1/m0-questions at e20645c and add fast-forward commits only; never rebase. Fix every must-fix and nit-bug finding in results/rm0-a1.json: (1) must-fix: `plan: approved` can approve a board missing answers a writer gave before the label; follow rm0's suggested fix (fail closed in check-board: the live status comment's ticked boxes must match board.answers, and no writer quote-reply newer than answers_read_through may be pending; a pure, unit-tested helper such as pendingAnswers(); refusal says to wait for the answer run and add the label again); (2) nit-bug: readThrough advances past quote-replies skipped by the MAX_AUTHORS cap; (3) nit-bug: a non-writer's tick is not always undone (document it, or make the must-fix's check cover it as rm0 suggests). The nits (empty `at`, the spec's stale 'M2 starts only after #44 is merged' line, the missing relay live check in the PR body) are cheap: fix them too. Noting-only items need no change. Never loosen a security rule. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Rerun the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. Report the new tip sha and branch, live checks, and an updated PR body draft. Skills: writing-commits-and-prs.",
+  "status": "running",
+  "attempts": 1,
+  "model": null,
+  "session": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

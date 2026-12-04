@@ -80,3 +80,4 @@
 - 2026-12-04 10:52Z: started m0 (session_018ogydafXBU6AqGNfuLX1kV). Running: m0. Check trig_01C8vJDAfrHV6nfpRGaYBwWG at 12:06Z.
 - 2026-12-04 11:03Z: m0 landed e20645c on factory-m1/m0-questions (3 commits on 3a68712, Dunqing/Dunqing; gate passed, worker-reported). Checkbox finding (docs only, not live): ticking another's comment needs comment-edit rights (Moderate, Write and up); code records ticks only from senders passing hasWriteAccess. rm0 claimed.
 - 2026-12-04 11:04Z: started rm0 (session_018ogyda4MpgXekWXJhzUswG). Running: rm0. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
+- 2026-12-04 11:08Z: rm0 landed (1 must-fix: plan: approved can approve a board missing answers given before the label; 2 nit-bugs; 3 nits; 2 noting-only). Added fm0 (claimed) + rfm0; m1 now depends on them.

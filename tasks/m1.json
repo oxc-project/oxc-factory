@@ -3,7 +3,9 @@
   "title": "M2 row 1: status schema and nextActions()",
   "depends_on": [
     "m0",
-    "rm0"
+    "rm0",
+    "fm0",
+    "rfm0"
   ],
   "files": [
     "apps/factory/src/plan/status.ts",
