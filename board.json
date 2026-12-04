@@ -4,7 +4,7 @@
   "board_branch": "coord/factory-foundation",
   "limit": 10,
   "dispatcher": "session_018ogydaEEu8JKXM74YqXRLA",
-  "pending_check": "trig_01DDbq9NqFhWwLhsCabxcfV4",
+  "pending_check": null,
   "report_session": "session_018ogydYJLQV7RfjD4YBdiAN",
   "queue_order": [
     "t01",
