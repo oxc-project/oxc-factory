@@ -1,6 +1,6 @@
 # Spec: self-development M1, plan only
 
-Status: implementation spec for t04, waiting for the maintainers' approval. Nothing here is built.
+Status: approved and built as specified, with the deviations listed in the pull request that built it. §8 is left for later.
 
 M1 is the first step of [self-development.md](self-development.md) (its phase 1) under the evaluation's recommendation ([self-development-evaluation.md](self-development-evaluation.md)): a writer asks the factory to plan a direction issue, a planner writes a task board, and a writer approves it. **Nothing is built.** An approval is recorded and nothing else happens. Self-improvement (#24) is a separate loop and out of scope.
 

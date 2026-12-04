@@ -36,6 +36,13 @@ export const AGENTS: readonly Agent[] = [
       "Reviews each pull request against the repository's review skill and posts the review. It merges what it approves when a maintainer or the triage agent wrote it, its checks pass (the ones the base branch requires, or every check if it requires none), and it changes nothing under .github/, .agents/ or .vite-hooks/.",
     workflow: "review",
   },
+  {
+    id: "plan",
+    name: "plan",
+    description:
+      "Turns a direction issue into a task board when a maintainer comments /plan: follows the repository's plan skill to write tasks with file areas and done conditions, commits the board to factory/plan-<number>, and records a maintainer's /approve of it. It builds nothing yet.",
+    workflow: "plan",
+  },
 ];
 
 export function findAgent(id: string): Agent | undefined {

@@ -10,3 +10,4 @@ What a repository can commit to configure them:
 
 - [Repository environments](environments.md): `.agents/environment.json`, the sandbox setup.
 - [Repository policy](policy.md): `.agents/policy.json`, the paths the agents may not change.
+- [plan](plan.md): turn a direction issue into an approved task board.

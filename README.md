@@ -13,6 +13,7 @@ An autonomous software factory for open source projects: AI agents that do a pro
 | [bump-deps](docs/agents/bump-deps.md) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request. It merges automatically only if the repository policy allows every changed path and CI passes. |
 | [triage](docs/agents/triage.md)       | An issue is opened or reopened                       | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request, assigns it to its code owner, and implements it once they approve.                                    |
 | [review](docs/agents/review.md)       | A pull request is opened, pushed to, or marked ready | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                                                                                       |
+| [plan](docs/agents/plan.md)           | A maintainer comments `/plan` on an issue            | Turns a direction issue into a task board on a branch, and records a maintainer's `/approve` of it. It builds nothing yet.                                                            |
 
 Each agent follows a skill that the repository commits, `.agents/skills/<agent>/SKILL.md`, in the [Agent Skills](https://agentskills.io) format. The skill says what to do on that repository. The factory enforces the rules that hold on every repository:
 
@@ -37,12 +38,13 @@ How each agent works, and how to use it on a repository, is in [`docs/agents/`](
 
   - triage: comment `/triage` on the issue, or run the Run an agent workflow with the issue's number, which calls `POST /triage` with `{"issue": <number>}`. Both go through the issue's run queue.
   - review: comment `/review` on the pull request.
+  - plan: comment `/plan` on the issue, or call `POST /plan` with `{"issue": <number>}` and the `FACTORY_RUN_TOKEN` bearer token. Approve with `/approve <sha>`.
 
 - **Inspect a run in the terminal**, with your `cf` login (see [Your shell](#your-shell)):
 
   ```bash
   # Status and per-step errors
-  vpx cf workflows instances get <run-id> --workflow-name <bump-deps|triage|review>
+  vpx cf workflows instances get <run-id> --workflow-name <bump-deps|triage|review|plan>
 
   # The run's log; leave out the run id to list recent runs, add -v for full command output
   vpx apps/factory/scripts/logs.ts [run-id] [-v]
@@ -102,21 +104,22 @@ The factory Worker uses the App only inside Workflow steps: to clone, commit, co
 The factory:
 
 - `FACTORY_WEBHOOK_SECRET` (secret): a random string. The relay workflow signs each delivery with it, and the factory Worker's `POST /webhook` rejects any delivery without a valid signature.
-- `FACTORY_RUN_TOKEN` (secret): a random string. The Run workflow sends it as a bearer token to the factory Worker's `POST /run` and `POST /triage`.
+- `FACTORY_RUN_TOKEN` (secret): a random string. The Run workflow sends it as a bearer token to the factory Worker's `POST /run` and `POST /triage`; call `POST /plan` with it by hand.
 - `FACTORY_URL` (variable): the factory Worker's URL, `https://factory.<subdomain>.workers.dev`, for the relay and Run workflows.
 
 ### Worker bindings
 
 Besides the secrets above, `apps/factory/cloudflare.config.ts` sets:
 
-| Name                                                  | Value                                                                                                                                        |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TARGET_REPO`                                         | The repository bump-deps keeps up to date.                                                                                                   |
-| `TRIAGE_REPO`                                         | The repository whose issues triage handles. Deliveries from other repositories are ignored.                                                  |
-| `REVIEW_REPO`                                         | The repository whose pull requests review handles. Deliveries from other repositories are ignored.                                           |
-| `BUMP_AGENT`, `TRIAGE_AGENT`, `REVIEW_AGENT`          | The agents' Durable Objects. The Agents SDK finds a Workflow's agent by binding name, so each binding is its class name in upper snake case. |
-| `SNAPSHOT_REGISTRY`                                   | The Durable Object that keeps each agent class's sandbox snapshots: tools, and one per repository environment.                               |
-| `BUMP_WORKFLOW`, `TRIAGE_WORKFLOW`, `REVIEW_WORKFLOW` | The `bump-deps`, `triage` and `review` Workflows.                                                                                            |
+| Name                                                                   | Value                                                                                                                                        |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TARGET_REPO`                                                          | The repository bump-deps keeps up to date.                                                                                                   |
+| `TRIAGE_REPO`                                                          | The repository whose issues triage handles. Deliveries from other repositories are ignored.                                                  |
+| `REVIEW_REPO`                                                          | The repository whose pull requests review handles. Deliveries from other repositories are ignored.                                           |
+| `PLAN_REPO`                                                            | The repository whose direction issues plan handles. Deliveries from other repositories are ignored.                                          |
+| `BUMP_AGENT`, `TRIAGE_AGENT`, `REVIEW_AGENT`, `PLAN_AGENT`             | The agents' Durable Objects. The Agents SDK finds a Workflow's agent by binding name, so each binding is its class name in upper snake case. |
+| `SNAPSHOT_REGISTRY`                                                    | The Durable Object that keeps each agent class's sandbox snapshots: tools, and one per repository environment.                               |
+| `BUMP_WORKFLOW`, `TRIAGE_WORKFLOW`, `REVIEW_WORKFLOW`, `PLAN_WORKFLOW` | The `bump-deps`, `triage`, `review` and `plan` Workflows.                                                                                    |
 
 The website Worker has only `CLOUDFLARE_READ_TOKEN`.
 
@@ -130,21 +133,23 @@ Each app declares everything it uses in its `cloudflare.config.ts`, and `cf` dep
 
 ```
 cron, POST /run ──────────────┐
-Actions relay, POST /triage ──┴─► factory Worker ─┬─► BumpAgent (per repository) ─► BumpDepsWorkflow ─┐
+Actions relay, POST /triage ──┤
+POST /plan ───────────────────┴─► factory Worker ─┬─► BumpAgent (per repository) ─► BumpDepsWorkflow ─┐
                                                   ├─► TriageAgent (per issue) ────► TriageWorkflow ───┤
-                                                  └─► ReviewAgent (per PR) ───────► ReviewWorkflow ───┤
+                                                  ├─► ReviewAgent (per PR) ───────► ReviewWorkflow ───┤
+                                                  └─► PlanAgent (per direction) ──► PlanWorkflow ─────┤
                                                       each agent owns a Container sandbox ◄─ commands ─┤
                                                                                                        ├─► agent turns ─► AI Gateway ─► Workers AI
                                                                                                        └─► GitHub API
 website Worker ─► Cloudflare API (read-only) ─► Workflows, Workers Logs
 ```
 
-- **[Workers](https://developers.cloudflare.com/workers/):** two of them. `factory` runs the agents: a cron trigger (`0 2 * * 1`) for bump-deps, `POST /webhook` for issue and pull request events, and `POST /run` and `POST /triage` for manual runs. `oxc-factory` serves the website.
-- **[Durable Objects](https://developers.cloudflare.com/durable-objects/):** SQLite-backed, one per job: a `BumpAgent` per target repository, a `TriageAgent` per issue, and a `ReviewAgent` per pull request (named `<repo>#<number>`). Each owns its sandbox, runs the agent's turns and remembers its current run. The triage and review agents queue their runs: one active, one pending. `SnapshotRegistry` keeps each agent class's sandbox snapshots.
-- **[Agents SDK](https://developers.cloudflare.com/agents/) and [Think](https://developers.cloudflare.com/agents/harnesses/think/):** the three agents are Think agents with a shared `SandboxAgent` base. Think runs the model loop, the tool calls (`run_command`, `write_file`, `fetch_url`), and the structured-output turns that return the agents' reports.
-- **[Workflows](https://developers.cloudflare.com/workflows/):** each run is a `ThinkWorkflow`. Its steps are durable and retried on their own, so a restarted run resumes where it stopped, and `step.prompt` runs an agent turn as a step and checks its output against a schema. bump-deps runs one at a time, triage and review two each, and runs are kept for 30 days. Run ids make repeats harmless: a re-delivered cron joins that day's `bump-<date>` run, and a triage or review id includes the webhook delivery id, so a redelivery is a duplicate.
-- **[Containers](https://developers.cloudflare.com/containers/):** the sandboxes (`factory-bump-deps-sandbox`, `factory-triage-sandbox` and `factory-review-sandbox`, instance type `standard-2`), from the Cloudflare-managed `cloudflare/debian-trixie` image, so there is no Dockerfile. Only a run's prepare step starts one. It stops after 30 idle minutes, and the run destroys it at cleanup.
-- **Container snapshots:** every run starts a fresh sandbox, destroying any left running. When it starts from the image, after installing git, libatomic1 and Vite+, the prepare step snapshots the sandbox before cloning, so the snapshot holds tools only. Later runs of the same agent, on any issue or pull request, restore it and skip the installs. It is keyed on the image and the install script, retaken weekly, and rebuilt if a restore fails. A repository with an [environment](docs/agents/environments.md) gets a second snapshot per agent, taken right after its setup ran on the default branch, before any pull request or agent code runs; the clone token is never in it.
+- **[Workers](https://developers.cloudflare.com/workers/):** two of them. `factory` runs the agents: a cron trigger (`0 2 * * 1`) for bump-deps, `POST /webhook` for issue and pull request events, and `POST /run`, `POST /triage` and `POST /plan` for manual runs. `oxc-factory` serves the website.
+- **[Durable Objects](https://developers.cloudflare.com/durable-objects/):** SQLite-backed, one per job: a `BumpAgent` per target repository, a `TriageAgent` per issue, a `ReviewAgent` per pull request, and a `PlanAgent` per direction issue (named `<repo>#<number>`). Each owns its sandbox, runs the agent's turns and remembers its current run. The triage, review and plan agents queue their runs: one active, one pending. `SnapshotRegistry` keeps each agent class's sandbox snapshots.
+- **[Agents SDK](https://developers.cloudflare.com/agents/) and [Think](https://developers.cloudflare.com/agents/harnesses/think/):** the four agents are Think agents with a shared `SandboxAgent` base. Think runs the model loop, the tool calls (`run_command`, `write_file`, `fetch_url`), and the structured-output turns that return the agents' reports.
+- **[Workflows](https://developers.cloudflare.com/workflows/):** each run is a `ThinkWorkflow`. Its steps are durable and retried on their own, so a restarted run resumes where it stopped, and `step.prompt` runs an agent turn as a step and checks its output against a schema. bump-deps and plan run one at a time, triage and review two each, and runs are kept for 30 days. Run ids make repeats harmless: a re-delivered cron joins that day's `bump-<date>` run, and a triage or review id includes the webhook delivery id, so a redelivery is a duplicate.
+- **[Containers](https://developers.cloudflare.com/containers/):** the sandboxes (`factory-bump-deps-sandbox`, `factory-triage-sandbox`, `factory-review-sandbox` and `factory-plan-sandbox`, instance type `standard-2`), from the Cloudflare-managed `cloudflare/debian-trixie` image, so there is no Dockerfile. Only a run's prepare step starts one. It stops after 30 idle minutes, and the run destroys it at cleanup.
+- **Container snapshots:** every run starts a fresh sandbox, destroying any left running. When it starts from the image, after installing git, libatomic1 and Vite+, the prepare step snapshots the sandbox before cloning, so the snapshot holds tools only. Later runs of the same agent, on any issue or pull request, restore it and skip the installs. It is keyed on the image and the install script, retaken weekly, and rebuilt if a restore fails. A repository with an [environment](#repository-environments) gets a second snapshot per agent, taken right after its setup ran on the default branch, before any pull request or agent code runs; the clone token is never in it.
 - **[Workers AI](https://developers.cloudflare.com/workers-ai/) and [AI Gateway](https://developers.cloudflare.com/ai-gateway/):** the model is GLM-5.3 (`@cf/zai-org/glm-5.3`), called over HTTPS through the AI Gateway account's `default` gateway. That account may differ from the one the Workers run in.
 - **[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/):** the factory writes structured events (`log(event, fields)`) tagged with the run id, and the website and `scripts/logs.ts` read them back per run.
 - **[Secrets](https://developers.cloudflare.com/workers/configuration/secrets/):** listed under [Configuration](#configuration). GitHub credentials are used only inside Workflow steps, and the AI Gateway token only for model calls. None reaches the sandbox or the agent's tools.
