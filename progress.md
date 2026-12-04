@@ -19,3 +19,4 @@
 - 2026-12-04 07:10Z: t02 landed d08df20 on factory-m1/t02-auto-merge-allowlist (1 commit on 08c608a, Dunqing/Dunqing; gate passed, worker-reported). r02 claimed.
 - 2026-12-04 07:10Z: started r02 (session_018ogydbmLwSqBu6N3mxZ9tF). Running: r02. Blocked: p01 (PR approval). Waiting: t04, r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
 - 2026-12-04 07:12Z: p01 landed: PR #41 open (head factory-m1/t01-build-config-postcss @ 08c608a, base main, label review: skip, verified via gh api). Proxy footer still in its body; worker gave the user a local `gh pr edit 41` to remove it. SENT to report session 07:12Z. Running: r02.
+- 2026-12-04 07:14Z: r02 landed (1 nit-bug: policy.ts:265 wildcard-free entry acts as a directory, README.md allows README.md/x; 2 nits; 2 noting-only). Added f02 (claimed) + rf02; t04 now depends on f02, rf02.

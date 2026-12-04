@@ -3,7 +3,9 @@
   "title": "Build M1 per the approved spec",
   "depends_on": [
     "t03",
-    "r02"
+    "r02",
+    "f02",
+    "rf02"
   ],
   "files": [
     "apps/factory/src/plan/",
