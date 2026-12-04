@@ -5,6 +5,7 @@ import {
   appCredentials,
   connectApp,
   parseRepo,
+  removeLabels,
   upsertMarkedComment,
   type AppCredentials,
   type RepoRef,
@@ -32,7 +33,7 @@ import {
   type ValidPlan,
 } from "./board.ts";
 import { isOwnRevision, planBranch, readBoardBranch, treeFiles, writeRevision } from "./branch.ts";
-import { checkCommand, directionHash, loadDirection } from "./direction.ts";
+import { checkLabeler, directionHash, loadDirection } from "./direction.ts";
 import { SKILL_PATH, fixPlanPrompt, planPrompt } from "./prompt.ts";
 import {
   renderApproved,
@@ -44,15 +45,17 @@ import {
   runMarker,
   statusMarker,
 } from "./report.ts";
-import type { PlanTrigger } from "./webhook.ts";
+import { committedBefore } from "./planning.ts";
+import { PLAN_LABELS, triggerLabel, type PlanTrigger } from "./webhook.ts";
+import { labelNames } from "../webhook.ts";
 
 export type PlanResult =
   | { status: "skipped"; reason: string }
   | { status: "published"; sha: string; tasks: number; comment: string }
   | { status: "plan-invalid"; errors: string[]; comment: string }
   | { status: "refused"; reason: string; comment: string }
-  | { status: "approved"; sha: string; by: string; commit: string; comment: string }
-  | { status: "approval-refused"; reason: string; comment: string };
+  | { status: "label-refused"; reason: string; comment: string }
+  | { status: "approved"; sha: string; by: string; commit: string; comment: string };
 
 /** The status comment's URL on `issue`, or null if there is none yet. */
 async function findStatus(
@@ -74,10 +77,10 @@ async function findStatus(
 }
 
 /**
- * One run of a direction issue's plan agent. A `plan` (or `manual`) run reads the direction and
- * the code, has the planner write a plan, checks it (`validatePlan()`), and commits it to the
- * board branch; an `approve` run checks the board a writer named and records the approval on
- * it. The agent never writes to GitHub; every write happens in a step here.
+ * One run of a direction issue's plan agent. A `plan` run (`plan: run` added) reads the
+ * direction and the code, has the planner write a plan, checks it (`validatePlan()`), commits it
+ * to the board branch and labels the issue `plan: ready`; an `approve` run (`plan: approved`
+ * added) checks the board at the branch's tip and records the approval on it. The agent never writes to GitHub; every write happens in a step here.
  */
 export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   get #repo(): RepoRef {
@@ -130,6 +133,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     } finally {
       // An approval never starts the sandbox; only a plan run cleans it up.
       if (trigger.kind !== "approve") {
+        await step.do("plan-ended", () => this.agent.planEnded(runId));
         await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
       }
     }
@@ -155,6 +159,44 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     });
   }
 
+  /**
+   * Ends a run whose trigger label may not be acted on: says why on the issue and removes the
+   * label, so it can be added again.
+   */
+  async #refuseLabel(
+    step: ThinkWorkflowStep,
+    runId: string,
+    trigger: PlanTrigger,
+    reason: string,
+    details: string[] = [],
+  ): Promise<PlanResult> {
+    const label = triggerLabel(trigger.kind);
+    const status = await step.do("find-status", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      return findStatus(github, this.#repo, trigger.issue, botLogin);
+    });
+    const comment = await this.#comment(
+      step,
+      runId,
+      trigger.issue,
+      renderRefused({
+        runId,
+        what: trigger.kind === "approve" ? "Approval" : "Planning",
+        reason: `${reason}; the factory removed \`${label}\``,
+        details,
+        statusUrl: status,
+      }),
+    );
+    await step.do("remove-label", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      await removeLabels(github, this.#repo, trigger.issue, [label]);
+    });
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "label-refused", label, reason, details });
+    });
+    return { status: "label-refused", reason, comment };
+  }
+
   async #plan(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
     const repo = this.env.PLAN_REPO;
     const branch = planBranch(trigger.issue);
@@ -162,22 +204,20 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const loaded = await step.do("load-direction", GITHUB_RETRY, async () => {
       log("plan-start", { runId, repo, trigger });
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const command = await checkCommand(github, this.#repo, trigger);
-      if ("skip" in command) {
-        log("run-end", { runId, status: "skipped", reason: command.skip });
-        return command;
+      const loadedDirection = await loadDirection(github, this.#repo, trigger);
+      if ("skip" in loadedDirection) {
+        log("run-end", { runId, status: "skipped", reason: loadedDirection.skip });
+        return loadedDirection;
       }
-      const direction = await loadDirection(github, this.#repo, trigger.issue);
-      if ("skip" in direction) {
-        log("run-end", { runId, status: "skipped", reason: direction.skip });
-        return direction;
-      }
+      if ("refuse" in loadedDirection) return loadedDirection;
+      const { direction, labeled } = loadedDirection;
       const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
       const problem = current.tip !== null && current.problem !== null ? current.problem : null;
       const previousBoard = current.tip !== null && current.problem === null ? current.board : null;
       log("direction-loaded", {
         runId,
         issue: direction.url,
+        by: labeled.actor,
         comments: direction.comments.length,
         sha256: direction.pin.sha256,
         boardTip: current.tip,
@@ -186,7 +226,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return { direction, previousBoard, problem, boardTip: current.tip };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
+    if ("refuse" in loaded) return this.#refuseLabel(step, runId, trigger, loaded.refuse);
     const { direction, previousBoard } = loaded;
+    // Removed once the labeler is checked, so adding it again plans again.
+    await step.do("remove-run-label", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.run.name]);
+    });
+    await step.do("plan-started", () => this.agent.planStarted(runId));
     if (loaded.problem !== null)
       return this.#refusePlan(step, runId, trigger.issue, loaded.problem);
 
@@ -207,7 +254,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         step,
         runId,
         trigger.issue,
-        `\`${POLICY_PATH}\` on the default branch is invalid, and the board's checks depend on it; fix it, then \`/plan\` again`,
+        `\`${POLICY_PATH}\` on the default branch is invalid, and the board's checks depend on it; fix it, then add \`${PLAN_LABELS.run.name}\` again`,
       );
     }
 
@@ -307,6 +354,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         renderStatus({ repo, board: published.board, sha: published.sha, branch, approval: null }),
       );
     });
+    // A new board is not approved: `plan: approved` goes, and `plan: ready` says it waits.
+    await step.do("labels", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.approved.name]);
+      await github.rest.issues.addLabels({
+        ...this.#repo,
+        issue_number: trigger.issue,
+        labels: [PLAN_LABELS.ready.name],
+      });
+    });
     const comment = await this.#comment(
       step,
       runId,
@@ -349,16 +406,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   ): Promise<PlanResult> {
     const repo = this.env.PLAN_REPO;
     const branch = planBranch(trigger.issue);
-    const sha = trigger.sha ?? "";
 
     const loaded = await step.do("load-approval", GITHUB_RETRY, async () => {
       log("approve-start", { runId, repo, trigger });
       const { github } = await connectApp(this.#creds, this.#repo);
-      const command = await checkCommand(github, this.#repo, trigger);
-      if ("skip" in command) {
-        log("run-end", { runId, status: "skipped", reason: command.skip });
-        return command;
-      }
       const { data: issue } = await github.rest.issues.get({
         ...this.#repo,
         issue_number: trigger.issue,
@@ -367,23 +418,53 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         log("run-end", { runId, status: "skipped", reason: "the issue is not an open issue" });
         return { skip: "the issue is not an open issue" };
       }
-      return { by: command.comment!.author, comment: command.comment! };
+      const checked = await checkLabeler(github, this.#repo, trigger, labelNames(issue.labels));
+      if ("skip" in checked) {
+        log("run-end", { runId, status: "skipped", reason: checked.skip });
+        return checked;
+      }
+      if ("refuse" in checked) return checked;
+      return { by: checked.labeled.actor, labeled: checked.labeled };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
+    if ("refuse" in loaded) return this.#refuseLabel(step, runId, trigger, loaded.refuse);
+    const label = PLAN_LABELS.approved.name;
 
     const checked = await step.do("check-board", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const refuse = (reason: string, details: string[] = []) => {
-        log("approval-refused", { runId, sha, reason, details });
-        return { refused: reason, details };
+        log("approval-refused", { runId, reason, details });
+        return { kind: "refused" as const, refused: reason, details };
       };
+      const planning = await this.agent.planningAt(loaded.labeled.at);
+      if (planning !== null) {
+        return refuse(
+          `a plan run (\`${planning}\`) was in progress when \`${label}\` was added; add it again once the run has posted its result`,
+        );
+      }
       const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
       if (current.tip === null) return refuse(`\`${branch}\` does not exist`);
       if (current.problem !== null) return refuse(`\`${branch}\` is not the factory's own`);
-      if (current.tip !== sha) {
-        return refuse(`${sha} is not the tip of \`${branch}\`, which is ${current.tip}`);
+      const sha = current.tip;
+      // Approved already, by an earlier run: the label stays, and there is nothing to record.
+      if (current.approved) {
+        log("run-end", { runId, status: "skipped", reason: "already approved", tip: sha });
+        return {
+          kind: "skip" as const,
+          skip: `${sha}, the tip of \`${branch}\`, is already approved`,
+        };
       }
-      if (current.approved) return refuse(`${sha} is already approved`);
+      // The latest revision committed before the label was added must be the tip: a newer one
+      // is a board the approver may not have seen.
+      const { data: tipCommit } = await github.rest.git.getCommit({
+        ...this.#repo,
+        commit_sha: sha,
+      });
+      if (!committedBefore(tipCommit.committer.date, loaded.labeled.at)) {
+        return refuse(
+          `a newer revision, ${sha}, was committed at ${tipCommit.committer.date}, after \`${label}\` was added at ${loaded.labeled.at}; review it, then add \`${label}\` again`,
+        );
+      }
       const files = await treeFiles(github, this.#repo, sha);
       if (files.size !== 1 || !files.has(BOARD_FILE) || current.board === null) {
         return refuse(`${sha} is not a board revision`);
@@ -402,40 +483,24 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       });
       const hash = await directionHash(issue.title, issue.body ?? "");
       if (hash !== board.board.direction.sha256) {
-        return refuse("the issue's title or body changed since it was planned; `/plan` again");
+        return refuse(
+          `the issue's title or body changed since it was planned; add \`${PLAN_LABELS.run.name}\` to plan again`,
+        );
       }
-      return { board: board.board, boardBlob: files.get(BOARD_FILE)! };
+      return { kind: "ok" as const, sha, board: board.board, boardBlob: files.get(BOARD_FILE)! };
     });
-    if ("refused" in checked) {
-      const status = await step.do("find-status", GITHUB_RETRY, async () => {
-        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-        return findStatus(github, this.#repo, trigger.issue, botLogin);
-      });
-      const comment = await this.#comment(
-        step,
-        runId,
-        trigger.issue,
-        renderRefused({
-          runId,
-          what: "Approval",
-          reason: checked.refused,
-          details: checked.details,
-          statusUrl: status,
-        }),
-      );
-      await step.do("record-end", async () => {
-        log("run-end", { runId, status: "approval-refused", reason: checked.refused });
-      });
-      return { status: "approval-refused", reason: checked.refused, comment };
+    if (checked.kind === "skip") return { status: "skipped", reason: checked.skip };
+    if (checked.kind === "refused") {
+      return this.#refuseLabel(step, runId, trigger, checked.refused, checked.details);
     }
+    const { sha } = checked;
 
     const record: ApprovalRecord = {
       approved_sha: sha,
       by: loaded.by,
-      comment_id: trigger.commentId!,
-      comment_url: loaded.comment.url,
-      // The comment's time, not the step's, so a retried step writes the same tree.
-      at: loaded.comment.createdAt,
+      event_id: loaded.labeled.eventId,
+      // The label's time, not the step's, so a retried step writes the same tree.
+      at: loaded.labeled.at,
     };
     const commit = await step.do("record", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
@@ -492,9 +557,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           board: checked.board,
           sha,
           branch,
-          approval: { by: loaded.by, sha, commit, commentUrl: loaded.comment.url },
+          approval: { by: loaded.by, sha, commit, at: loaded.labeled.at },
         }),
       );
+    });
+    // Approved: no longer waiting for an approval.
+    await step.do("labels", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.ready.name]);
     });
     const comment = await this.#comment(
       step,

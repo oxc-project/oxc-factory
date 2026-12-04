@@ -68,7 +68,7 @@ export function createReadToken(creds: AppCredentials, ref: RepoRef): Promise<Re
 }
 
 /** Read-only permissions a scoped token may ask for. */
-export type ReadPermissions = { contents?: "read"; metadata?: "read" };
+export type ReadPermissions = { contents?: "read"; metadata?: "read"; issues?: "read" };
 
 /**
  * A short-lived installation token for `ref` alone, with only `permissions`, all read-only.

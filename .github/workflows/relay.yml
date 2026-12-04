@@ -1,8 +1,8 @@
 name: Factory relay
 
 # Forwards issue and pull request events to the factory's `POST /webhook`, signed with the
-# webhook secret the way a GitHub App delivery is: issue comments that are `/plan` or
-# `/approve <sha>` go to the plan agent, other issue events to triage, pull requests to review.
+# webhook secret the way a GitHub App delivery is: `plan: run` and `plan: approved` added to an
+# issue go to the plan agent, other issue events to triage, pull requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
@@ -27,13 +27,12 @@ jobs:
     if: >-
       github.event.sender.type != 'Bot' &&
       ((github.event_name == 'issues' &&
-      (github.event.action != 'labeled' || github.event.label.name == 'triage: implement')) ||
+      (github.event.action != 'labeled' || github.event.label.name == 'triage: implement' ||
+      github.event.label.name == 'plan: run' || github.event.label.name == 'plan: approved')) ||
       (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
       (github.event.issue.pull_request && contains(github.event.comment.body, '/review')) ||
       (!github.event.issue.pull_request &&
       (contains(github.event.comment.body, '/triage') ||
-      contains(github.event.comment.body, '/plan') ||
-      contains(github.event.comment.body, '/approve') ||
       (github.event.comment.user.login == github.event.issue.user.login &&
       contains(github.event.issue.labels.*.name, 'triage: needs info')))))
     runs-on: ubuntu-latest

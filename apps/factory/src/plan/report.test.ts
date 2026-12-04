@@ -60,10 +60,14 @@ function board(overrides: Partial<Board> = {}): Board {
 describe("renderStatus", () => {
   const branch = "factory/plan-42";
 
-  it("renders the board with the exact /approve line", () => {
+  it("renders the board with its SHA and how to approve it", () => {
     const body = renderStatus({ repo: REPO, board: board(), sha: SHA, branch, approval: null });
     expect(body.startsWith(statusMarker(42))).toBe(true);
-    expect(body).toContain(`/approve ${SHA}`);
+    expect(body).toContain(`Board revision: \`${SHA}\`.`);
+    expect(body).toContain("adds the `plan: approved` label");
+    expect(body).toContain("then add `plan: run`");
+    expect(body).not.toContain("/approve");
+    expect(body).not.toContain("`/plan`");
     expect(body).toContain("| t02 | Then this | t01 | S | person | person |");
     expect(body).toContain(`https://github.com/${REPO}/blob/${SHA}/board.json`);
     expect(body).toContain("(recommended)");
@@ -105,9 +109,9 @@ describe("renderStatus", () => {
     expect(body).toContain("&lt;/summary>&lt;/details>Approved");
     expect(body).toContain("&lt;details>&lt;summary>x");
     expect(body).toContain("- &lt;/details>");
-    // The summary's fence is inside a longer one, so the /approve block stays a block of its own.
+    // The summary's fence is inside a longer one, so the board's SHA stays outside any code block.
     expect(body).toContain("````\nEnds with an open fence\n```\n````");
-    expect(body).toContain(`\`\`\`\n/approve ${SHA}\n\`\`\``);
+    expect(body).toMatch(new RegExp(`\n\nBoard revision: \`${SHA}\`\\.\n`));
     expect(body.split("</details>").length).toBe(base.tasks.length + 1);
   });
 
@@ -117,10 +121,11 @@ describe("renderStatus", () => {
       board: board(),
       sha: SHA,
       branch,
-      approval: { by: "carol", sha: SHA, commit: "c".repeat(40), commentUrl: "https://x/y" },
+      approval: { by: "carol", sha: SHA, commit: "c".repeat(40), at: "2026-12-04T01:02:03Z" },
     });
     expect(body).toContain("**Approved** by `carol`");
-    expect(body).not.toContain(`/approve ${SHA}`);
+    expect(body).toContain("`plan: approved` added 2026-12-04T01:02:03Z");
+    expect(body).not.toContain("Board revision:");
   });
 
   it("leaves out empty sections", () => {

@@ -128,21 +128,19 @@ describe("route", () => {
     expect(route("issue_comment", edited, REPO, DELIVERY)).toHaveProperty("ignore");
   });
 
-  it("leaves direction issues and plan commands to the plan agent", () => {
-    const direction = issuePayload({
-      issue: { number: 7, state: "open", labels: [{ name: "Direction" }] },
-    });
-    expect(route("issues", direction, REPO, DELIVERY)).toHaveProperty("ignore");
-    expect(
-      route("issue_comment", commentPayload("/triage", "bob", ["direction"]), REPO, DELIVERY),
-    ).toHaveProperty("ignore");
-    // The author's reply to needs info would otherwise start a triage run.
-    for (const body of ["/plan", "/PLAN please", "/approve abc", ` /approve ${"a".repeat(40)}`]) {
-      const reply = commentPayload(body, "alice", ["triage: needs info"]);
-      expect(route("issue_comment", reply, REPO, DELIVERY)).toEqual({ ignore: "plan command" });
+  it("leaves issues with any plan: label to the plan agent", () => {
+    for (const label of ["plan: run", "Plan: Ready", "plan: approved", "plan: other"]) {
+      const direction = issuePayload({
+        issue: { number: 7, state: "open", labels: [{ name: label }] },
+      });
+      expect(route("issues", direction, REPO, DELIVERY)).toEqual({ ignore: `labeled ${label}` });
+      expect(
+        route("issue_comment", commentPayload("/triage", "bob", [label]), REPO, DELIVERY),
+      ).toHaveProperty("ignore");
     }
-    const planner = commentPayload("/planning notes", "alice", ["triage: needs info"]);
-    expect(route("issue_comment", planner, REPO, DELIVERY)).toHaveProperty("trigger");
+    // A comment that starts with /plan is no longer anything special.
+    const reply = commentPayload("/plan", "alice", ["triage: needs info"]);
+    expect(route("issue_comment", reply, REPO, DELIVERY)).toHaveProperty("trigger");
   });
 
   it("ignores the factory's own comments", () => {

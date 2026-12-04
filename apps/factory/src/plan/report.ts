@@ -4,7 +4,7 @@
  */
 import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { BOARD_FILE, type Board } from "./board.ts";
-import { APPROVE_COMMAND } from "./webhook.ts";
+import { PLAN_LABELS } from "./webhook.ts";
 
 /** Marks the one status comment of a direction, which every run updates. */
 export function statusMarker(issue: number): string {
@@ -16,13 +16,14 @@ export function runMarker(runId: string): string {
   return `<!-- oxc-factory:plan run=${runId} -->`;
 }
 
-/** An approval, as the factory recorded it: the login comes from the live check. */
+/** An approval, as the factory recorded it: the login comes from the issue's events. */
 export interface RecordedApproval {
   by: string;
   sha: string;
   /** The approval commit on the board branch. */
   commit: string;
-  commentUrl: string;
+  /** When `plan: approved` was added. */
+  at: string;
 }
 
 /**
@@ -41,7 +42,7 @@ function cell(text: string): string {
 /**
  * Agent prose on its own lines, in a comment. Prose with a fence-like line is shown as a code
  * block it cannot close, since an unclosed fence would turn the factory's own lines below it,
- * the `/approve` line included, into code.
+ * the board's SHA and how to approve it included, into code.
  */
 function prose(text: string): string {
   const trimmed = text.trim();
@@ -59,7 +60,7 @@ function commitLink(repo: string, sha: string): string {
 }
 
 /**
- * The status comment: the board at `sha`, with the `/approve` line to copy, or the approval.
+ * The status comment: the board at `sha`, with how to approve it, or the approval.
  * `repo` and `sha` come from the factory, not the agent.
  */
 export function renderStatus(input: {
@@ -110,7 +111,7 @@ export function renderStatus(input: {
     }
     lines.push(
       "",
-      `Answer in a comment, then comment \`/plan\` to revise the plan. Only comments by people who can push reach the planner.`,
+      `Answer in a comment, then add \`${PLAN_LABELS.run.name}\` to revise the plan. Only comments by people who can push reach the planner.`,
       "",
     );
   }
@@ -126,17 +127,15 @@ export function renderStatus(input: {
   lines.push(`Board: ${boardLink} at ${commitLink(repo, sha)} on \`${branch}\`.`, "");
   if (approval) {
     lines.push(
-      `**Approved** by ${inlineCode(approval.by)} at ${commitLink(repo, approval.sha)} ([comment](${approval.commentUrl}), recorded in ${commitLink(repo, approval.commit)}). Nothing is built yet: a later version of the factory builds approved plans.`,
+      `**Approved** by ${inlineCode(approval.by)} at ${commitLink(repo, approval.sha)} (\`${PLAN_LABELS.approved.name}\` added ${approval.at}, recorded in ${commitLink(repo, approval.commit)}). Nothing is built yet: a later version of the factory builds approved plans.`,
     );
   } else {
     lines.push(
-      "To approve this plan, someone who can push comments exactly:",
+      `Board revision: \`${sha}\`.`,
       "",
-      "```",
-      `${APPROVE_COMMAND} ${sha}`,
-      "```",
+      `To approve this revision, someone who can push adds the \`${PLAN_LABELS.approved.name}\` label. It approves the latest revision committed before the label was added, and is refused if a newer one exists or a plan run is in progress.`,
       "",
-      "To change it, comment what should change, then `/plan`. Nothing is built yet.",
+      `To change it, comment what should change, then add \`${PLAN_LABELS.run.name}\`. Nothing is built yet.`,
     );
   }
   return lines.join("\n");
@@ -148,7 +147,7 @@ export function renderStatusFailed(issue: number, runId: string): string {
     statusMarker(issue),
     "### Plan",
     "",
-    `The last plan run failed: see the run log (\`${runId}\`). Comment \`/plan\` to try again.`,
+    `The last plan run failed: see the run log (\`${runId}\`). Add \`${PLAN_LABELS.run.name}\` to try again.`,
   ].join("\n");
 }
 
@@ -171,7 +170,7 @@ export function renderPlanInvalid(runId: string, errors: readonly string[]): str
     "",
     fence(errors.join("\n")),
     "",
-    "Comment what should change, then `/plan` to try again.",
+    `Comment what should change, then add \`${PLAN_LABELS.run.name}\` to try again.`,
   ].join("\n");
 }
 
