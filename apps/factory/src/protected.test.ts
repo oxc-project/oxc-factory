@@ -358,6 +358,15 @@ describe("repository policy", () => {
     expect(byPath(bumpDepsForbidden(policy))("docs/a.md")).toBe(false);
   });
 
+  it("auto-merges a triage fix on this repository only for its listed Markdown files", () => {
+    const fix = byPath(autoMergeAllows(ownPolicy(), "triage-fix"));
+    expect(fix("README.md")).toBe(true);
+    expect(fix("docs/design/a.md")).toBe(true);
+    for (const path of ["README.md/a.test.ts", "docs/a.md/b.test.ts", "readme.md", "docs/a.ts"]) {
+      expect([path, fix(path)]).toEqual([path, false]);
+    }
+  });
+
   it("auto-merges no bump-deps change on this repository", () => {
     const bump = byPath(autoMergeAllows(ownPolicy(), "bump-deps"));
     for (const path of ["package.json", "pnpm-lock.yaml", "README.md"]) {

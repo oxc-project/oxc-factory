@@ -10,7 +10,7 @@ An autonomous software factory for open source projects: AI agents that do a pro
 
 | Agent                                 | Runs when                                            | What it does                                                                                                                                       |
 | ------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [bump-deps](docs/agents/bump-deps.md) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request that merges itself once CI passes.                           |
+| [bump-deps](docs/agents/bump-deps.md) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request. It merges automatically only if the repository policy allows every changed path and CI passes.                           |
 | [triage](docs/agents/triage.md)       | An issue is opened or reopened                       | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request, assigns it to its code owner, and implements it once they approve. |
 | [review](docs/agents/review.md)       | A pull request is opened, pushed to, or marked ready | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                                                    |
 

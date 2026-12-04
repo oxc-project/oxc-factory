@@ -257,17 +257,19 @@ export function touchesPattern(path: string, pattern: string, link: boolean): bo
 
 /**
  * Whether `path` is inside what `pattern` names, for a list of what is allowed (`auto_merge`):
- * `path` matches the pattern whole, or is inside a directory it names. Only a pattern that ends in
- * `/` or has no wildcard names a directory, so a glob for every `.md` file allows `docs/a.md`
- * but not `x.md/a.test.ts`. Unlike `touchesPattern`, a parent of a match never counts. Case-insensitive,
- * like the bars.
+ * `path` matches the pattern whole, or the pattern ends in `/` and `path` is inside a directory it
+ * matches. Only a trailing `/` names a directory, so `README.md` allows that file but not
+ * `README.md/a.test.ts`, and a glob for every `.md` file allows `docs/a.md` but not
+ * `x.md/a.test.ts`. Unlike `touchesPattern`, a parent of a match never counts. Case-sensitive,
+ * unlike the bars, since an allowlist must not reach a path its author did not write.
  */
 export function withinPattern(path: string, pattern: string): boolean {
-  const parts = normalizePath(path).replace(/\/+$/, "").split("/");
-  const normalized = normalizePath(pattern);
+  const trim = (value: string) => value.replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+  const parts = trim(path).replace(/\/+$/, "").split("/");
+  const normalized = trim(pattern);
   const glob = normalized.replace(/\/+$/, "").split("/");
   if (matchesWhole(parts, glob)) return true;
-  if (!normalized.endsWith("/") && /[*?]/.test(normalized)) return false;
+  if (!normalized.endsWith("/")) return false;
   for (let length = 1; length < parts.length; length++) {
     if (matchesWhole(parts.slice(0, length), glob)) return true;
   }
