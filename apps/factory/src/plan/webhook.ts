@@ -48,9 +48,9 @@ export interface PlanTrigger {
   /** GitHub's `X-GitHub-Delivery`. Part of the run id, so redeliveries dedupe. */
   deliveryId: string;
   /**
-   * Who last added the trigger's label, read from the issue's events by the plan agent before it
-   * queues the trigger (`PlanAgent.enqueue`), never from the webhook payload. The run reads the
-   * events again.
+   * Who added the trigger's label, as the webhook's sender. Never trusted as is: the queue
+   * checks their write access live, and the run refuses unless the issue's events name them as
+   * the label's last adder and they can push (`checkLabeler()`).
    */
   labeler?: string;
 }
@@ -69,9 +69,8 @@ export function planRunId(trigger: Pick<PlanTrigger, "issue" | "kind" | "deliver
 }
 
 /**
- * How far the issue's queue may trust a trigger (see `decide()`): the person the issue's events
- * name as the label's last adder must be able to push, checked live. A trigger whose labeler
- * the events did not show is never trusted.
+ * How far the issue's queue may trust a trigger (see `decide()`): the webhook's sender must be
+ * able to push, checked live. A trigger with no sender is never trusted.
  */
 export function planAuthority(trigger: PlanTrigger): Authority {
   return trigger.labeler ? { kind: "writer", login: trigger.labeler } : { kind: "unverified" };
@@ -108,5 +107,6 @@ export function route(
   if (!kind) return { ignore: `labeled ${payload.label?.name ?? "(none)"}` };
   if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
   if (issue.state !== "open") return { ignore: "issue is closed" };
-  return { trigger: { issue: issue.number, kind, deliveryId } };
+  const labeler = payload.sender?.login;
+  return { trigger: { issue: issue.number, kind, deliveryId, ...(labeler ? { labeler } : {}) } };
 }

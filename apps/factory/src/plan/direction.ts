@@ -96,12 +96,14 @@ export async function readLabeled(
 /**
  * Why the trigger's label, as the issue has it now (`labels`, and `labeled` from its events),
  * does not stand for the trigger, or null if it does: the issue still has the label, and the
- * events name who last added it, not a bot.
+ * events name its last adder, not a bot, as the webhook's sender (`trigger.labeler`). A sender
+ * the events do not show yet (GitHub's events can lag the webhook) is refused, never credited
+ * to an earlier adder.
  */
 export function labelProblem(
   labels: readonly string[],
   labeled: Labeled | null,
-  trigger: Pick<PlanTrigger, "kind">,
+  trigger: Pick<PlanTrigger, "kind" | "labeler">,
 ): string | null {
   const label = triggerLabel(trigger.kind);
   if (!labels.some((name) => name.toLowerCase() === label)) {
@@ -109,12 +111,15 @@ export function labelProblem(
   }
   if (!labeled || !labeled.actor) return `the issue's events do not show who added ${label}`;
   if (labeled.bot) return `${label} was added by a bot, ${labeled.actor}`;
+  if (!trigger.labeler || labeled.actor.toLowerCase() !== trigger.labeler.toLowerCase()) {
+    return `the issue's events do not show ${trigger.labeler ?? "the webhook's sender"} as the last to add ${label}`;
+  }
   return null;
 }
 
 /**
- * Checks the trigger's label against GitHub now: the issue still has it, and the person its
- * events name as its last adder (`labelProblem()`) can push. Returns who added it and when, or
+ * Checks the trigger's label against GitHub now: the issue still has it, its events name the
+ * webhook's sender as its last adder (`labelProblem()`), and they can push. Returns who added it and when, or
  * why the run must not act on it (`refuse`: the factory says so on the issue and removes the
  * label; `skip`: the label is gone, so there is nothing to answer).
  */
