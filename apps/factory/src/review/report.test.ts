@@ -157,8 +157,22 @@ describe("mergeDecision", () => {
         mergeDecision(input({ eligibility: TRIAGE_FIX, paths: [config], policy })),
       ).toMatchObject({ merge: false, final: true });
     }
+    // So do test files and Vitest configs at any depth: the deploy runs the tests before it builds
+    // the factory from the same checkout, so a test could rewrite the merge gate that ships.
+    for (const file of [
+      "docs/x.test.ts",
+      "src/foo.spec.js",
+      "apps/website/src/a/b.test.mtsx",
+      "x.test.cjs",
+      "apps/website/vitest.config.mts",
+      "vitest.workspace.json",
+    ]) {
+      expect(
+        mergeDecision(input({ eligibility: TRIAGE_FIX, paths: [file], policy })),
+      ).toMatchObject({ merge: false, final: true });
+    }
     // A fix outside those paths merges as before.
-    const outside = ["apps/website/src/routes/index.tsx", "docs/a.md"];
+    const outside = ["apps/website/src/routes/index.tsx", "docs/a.md", "docs/testing.md"];
     expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths: outside, policy }))).toEqual({
       merge: true,
     });
