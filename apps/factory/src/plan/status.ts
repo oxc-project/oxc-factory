@@ -16,7 +16,8 @@ export const STATUS_FILE = "status.json";
  * - `building`: a build attempt is running; `fixing`: a fix round is running on its pull request.
  * - `in-review`: its pull request waits for the review agent; `ready`: approved, waiting for a merge.
  * - `merged`: done. `failed`: its attempts failed. `needs-person`: a person must act on it.
- * - `person-builds`: a `build: "person"` task, which a writer closes out (`closeOut` in `schedule.ts`).
+ * - `person-builds`: a `build: "person"` task, until a writer closes it out (`BoardFacts.closedOut`
+ *   in `schedule.ts`), which makes it `merged`.
  */
 export const TASK_STATES = [
   "waiting",
@@ -69,6 +70,11 @@ export interface BuildStatus {
   sandbox_ms: number;
   /** The sandbox time the board may spend; a resume after a budget stop adds one budget. */
   budget_ms: number;
+  /**
+   * The issue event id of the newest `plan: approved` the scheduler has handled: the approval on
+   * the first advance, then each resume. One at or before it is not applied again.
+   */
+  handled_resume: number | null;
   tasks: TaskStatus[];
 }
 
@@ -83,6 +89,7 @@ const statusSchema = z
     stopped: z.enum(["person", "budget"]).nullable(),
     sandbox_ms: count,
     budget_ms: count,
+    handled_resume: z.number().int().positive().nullable(),
     tasks: z.array(
       z
         .object({
@@ -228,6 +235,7 @@ export function initialStatus(board: Board, boardSha: string, budgetMs: number):
     stopped: null,
     sandbox_ms: 0,
     budget_ms: budgetMs,
+    handled_resume: null,
     tasks: board.tasks.map(freshTask),
   };
 }
@@ -246,16 +254,22 @@ function sameWork(a: BoardTask, b: BoardTask): boolean {
 /**
  * The status of a re-planned board, approved at `boardSha`: a task keeps its `merged` state (and
  * pull request) only when the previous board had a merged task with the same id, files, brief,
- * done conditions and builder; every other task starts over. The time spent and the budget carry
- * over, so a re-plan does not reset the cap.
+ * done conditions and builder; every other task starts over. The time spent, the budget and the
+ * handled resume carry over, so a re-plan does not reset the cap; but when the budget is spent,
+ * the new approval adds `budgetMs` (`BOARD_BUDGET_MS` in `schedule.ts`), as a resume after a
+ * budget stop does, since the carried board starts `building` and would stop again at once.
  */
 export function carryStatus(
   previous: { board: Board; status: BuildStatus },
   board: Board,
   boardSha: string,
+  budgetMs: number,
 ): BuildStatus {
-  const next = initialStatus(board, boardSha, previous.status.budget_ms);
-  next.sandbox_ms = previous.status.sandbox_ms;
+  const { sandbox_ms, budget_ms, handled_resume } = previous.status;
+  const budget = sandbox_ms >= budget_ms ? sandbox_ms + budgetMs : budget_ms;
+  const next = initialStatus(board, boardSha, budget);
+  next.sandbox_ms = sandbox_ms;
+  next.handled_resume = handled_resume;
   next.tasks = board.tasks.map((task) => {
     const index = previous.board.tasks.findIndex((old) => old.id === task.id);
     const old = previous.board.tasks[index];
