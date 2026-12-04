@@ -46,6 +46,22 @@ export function boardHistoryProblem(
   return null;
 }
 
+/**
+ * Whether the branch's tip (`tip`: its parents' SHAs and its tree) is the revision a step is
+ * writing: `tree`, on top of `parent` (null: the first revision, with no parent). Only then may a
+ * retried step take the tip as its own commit instead of writing a second one; a tip with that
+ * tree on any other parent is someone else's revision.
+ */
+export function isOwnRevision(
+  tip: { parents: readonly string[]; tree: string },
+  expected: { parent: string | null; tree: string },
+): boolean {
+  if (tip.tree !== expected.tree) return false;
+  return expected.parent === null
+    ? tip.parents.length === 0
+    : tip.parents.length === 1 && tip.parents[0] === expected.parent;
+}
+
 /** The board branch as GitHub has it now. */
 export type BoardBranch =
   | { tip: null }
@@ -111,9 +127,10 @@ export async function blobText(github: Octokit, ref: RepoRef, sha: string): Prom
 /**
  * Commits a revision whose tree holds exactly `files` (name → text, or `{ sha }` of an existing
  * blob), with `from` as its only parent (null: the first revision, with none), and moves the
- * board branch there from `from` by compare-and-swap, so a push in between fails the step. When
- * the branch is already at a commit with that very tree (a retry after the move), it is kept.
- * Returns the branch's new tip.
+ * board branch there from `from` by compare-and-swap, so a push in between fails the step.
+ * `parent` is the tip the step meant to write on, read before any attempt: when `from` is
+ * already this very revision on top of it (`isOwnRevision`, a retry after the move), `from` is
+ * kept and nothing is written. Returns the branch's new tip.
  */
 export async function writeRevision(
   github: Octokit,
@@ -122,6 +139,7 @@ export async function writeRevision(
     repositoryId: string;
     issue: number;
     from: string | null;
+    parent: string | null;
     files: Record<string, string | { sha: string }>;
     message: string;
   },
@@ -136,7 +154,12 @@ export async function writeRevision(
   });
   if (options.from !== null) {
     const { data: tip } = await github.rest.git.getCommit({ ...ref, commit_sha: options.from });
-    if (tip.tree.sha === tree.sha) return options.from;
+    const parents = tip.parents.map((commit) => commit.sha);
+    if (
+      isOwnRevision({ parents, tree: tip.tree.sha }, { parent: options.parent, tree: tree.sha })
+    ) {
+      return options.from;
+    }
   }
   const { data: commit } = await github.rest.git.createCommit({
     ...ref,
