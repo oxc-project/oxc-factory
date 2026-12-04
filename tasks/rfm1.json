@@ -6,7 +6,7 @@
   ],
   "files": [],
   "brief": "Read-only review of fm1: only the commits fm1 added on factory-m1/m1-status-schedule on top of 43289ca (43289ca..6405faa), checked against the settled findings in results/rm1-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m1. Write findings to results/rfm1-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way. fm1 added a new mechanism (writer-ticked close-out of person tasks in the status comment, live check 7): judge it against the spec and AGENTS.md Rules.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydatDv5AmiCFmtKLWAW",

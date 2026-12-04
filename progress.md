@@ -99,3 +99,4 @@
 - 2026-12-04 11:36Z: user picked "m1's PR after its fixes (Recommended)" for "Submit"; added pm1 (depends on rfm1), pm2 brief adjusted.
 - 2026-12-04 11:37Z: fm1 landed 6405faa (1 ff commit on 43289ca, Dunqing/Dunqing; gate passed, worker-reported; both must-fixes, nit-bug, nit fixed; new writer-ticked close-out, spec live check 7). rfm1 claimed.
 - 2026-12-04 11:38Z: started rfm1 (session_018ogydatDv5AmiCFmtKLWAW). Running: rfm1. Next: pm1 and m2 after rfm1. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
+- 2026-12-04 11:39Z: rfm1 landed (1 nit-bug: a stop and resume in one advance, stop always wins even if resume came later; 1 nit). Added fm1b (claimed) + rfm1b, the last round for m1; m2 and pm1 depend on them.

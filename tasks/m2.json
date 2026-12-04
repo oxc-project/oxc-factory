@@ -5,7 +5,9 @@
     "m1",
     "rm1",
     "fm1",
-    "rfm1"
+    "rfm1",
+    "fm1b",
+    "rfm1b"
   ],
   "files": [
     "apps/factory/src/plan/branch.ts",

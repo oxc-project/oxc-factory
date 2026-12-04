@@ -1,0 +1,17 @@
+{
+  "id": "rfm1b",
+  "title": "Review of fix round 2 (fm1b) on m1",
+  "depends_on": [
+    "fm1b"
+  ],
+  "files": [],
+  "brief": "Read-only review of fm1b: only the commits fm1b added on factory-m1/m1-status-schedule on top of 6405faa, checked against the settled findings in results/rfm1-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m1. Write findings to results/rfm1b-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way. This is the last round: remaining findings become Known gaps, except one that makes main worse than before the run, which goes to the user.",
+  "status": "todo",
+  "attempts": 0,
+  "model": null,
+  "session": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
