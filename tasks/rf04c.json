@@ -5,9 +5,9 @@
     "f04c"
   ],
   "files": [],
-  "brief": "Read-only review of f04c: only the commits f04c added on factory-m1/t04-plan-agent on top of 2e247c4, against decisions.md's entry for Boshen's review and the user's choice, the approved spec and AGENTS.md's Rules (fail closed, never loosen a gate; live write-access checks with the actor from the issue events API; label events routed like main's `triage: implement`). Write findings to results/rf04c-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way. Per the user's decision there is no further fix round: findings become Known gaps in #44. Also check (decisions.md, issue-form clarification): .github/ISSUE_TEMPLATE/direction.yml applies no labels (no `plan:` label and no label that triage skips); the labeler's write access is checked live from the issue events even though the triage role can add labels; and a test shows a `plan:` label added by someone without write access starts nothing.",
-  "status": "todo",
-  "attempts": 0,
+  "brief": "Read-only review of f04c: only the commits f04c added on factory-m1/t04-plan-agent on top of 2e247c4 (2e247c4..48ea700), against decisions.md's entry for Boshen's review and the user's choice, the approved spec and AGENTS.md's Rules (fail closed, never loosen a gate; live write-access checks with the actor from the issue events API; label events routed like main's `triage: implement`). Write findings to results/rf04c-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way. Per the user's decision there is no further fix round: findings become Known gaps in #44. Also check (decisions.md, issue-form clarification): .github/ISSUE_TEMPLATE/direction.yml applies no labels (no `plan:` label and no label that triage skips); the labeler's write access is checked live from the issue events even though the triage role can add labels; and a test shows a `plan:` label added by someone without write access starts nothing. Judge each deviation in results/f04c-a1.json, especially the widened scoped token (issues: read) in apps/factory/src/github.ts.",
+  "status": "running",
+  "attempts": 1,
   "model": null,
   "session": null,
   "wip_branch": null,
