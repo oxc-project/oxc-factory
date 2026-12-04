@@ -36,3 +36,11 @@
 - 2026-12-04 07:57Z: p02 landed: PR #42 open (head factory-m1/t02-auto-merge-allowlist @ 9c522a3, base factory-m1/t01-build-config-postcss, label review: skip, verified via gh api). Proxy footer in its body (and still in #41); worker gave a local gh pr edit command in results/p02-a2.json local_fix. SENT to report session 07:57Z. Blocked: p04 (PR approval). Nothing running.
 - 2026-12-04 07:58Z: archived t02, p01, r02, f02, rf02, t04 workers (idle 30+ min, no unpushed work). Worker cost / peak context at archive (for Measure): t03 $1.96/171k, t01 $1.81/150k, r01 $1.10/130k, f01 $1.02/124k, rf01 $0.74/124k, t02 $2.76/188k, p01 $0.99/133k, r02 $1.30/153k, f02 $1.26/136k, rf02 $0.80/128k, t04 $6.10/281k. p02 left unarchived (get_session reports unpushed_work true).
 - 2026-12-04 08:04Z: check pass. p04 still blocked (plan revised 24d8c35 to name #42; awaiting user in session_018ogydaGcHAfsGjXKwYgaGH). #41, #42 open, unmerged. Archived r04 ($2.26/202k), f04 ($2.03/163k), rf04 ($1.09/142k). p02 worker kept (unpushed_work true). New check trig_01My9QZ4VCMxJyywvkQJYuxG at 09:34Z.
+- 2026-12-04 08:13Z: p04 landed: PR #44 open (head factory-m1/t04-plan-agent @ 2e247c4, base factory-m1/t02-auto-merge-allowlist, label review: skip, verified via gh api; proxy footer in body). Nothing running, nothing can start: run finished. Check trig_01My9QZ4VCMxJyywvkQJYuxG deleted. Final report SENT to report session 08:13Z.
+
+## Measure (2026-12-04)
+
+- Wall clock: board taken 06:46Z, last PR opened 08:12Z (about 1h26m; about 45m of it waiting on the user's PR approvals). Build and review work ran 06:47Z-07:33Z.
+- Workers (cost / peak context): t03 $1.96/171k, t01 $1.81/150k, r01 $1.10/130k, f01 $1.02/124k, rf01 $0.74/124k, p01 $0.99/133k, t02 $2.76/188k, r02 $1.30/153k, f02 $1.26/136k, rf02 $0.80/128k, p02 $1.10/142k, t04 $6.10/281k, r04 $2.26/202k, f04 $2.03/163k, rf04 $1.09/142k, p04 $1.89/161k. Total about $28.21 over 16 workers.
+- Dispatcher: $8.19, context 300k of 784k threshold at finish (one dispatcher, no rotation).
+- Baseline: none in board.json.
