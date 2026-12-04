@@ -3,6 +3,7 @@
  * verifies the signature and hands the trigger to the issue's agent.
  */
 import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
+import { DIRECTION_LABEL, isPlanCommandComment } from "../plan/webhook.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { IMPLEMENT_LABEL, SKIP_LABEL, STATE_LABELS } from "./labels.ts";
 
@@ -57,7 +58,9 @@ export function triggerAuthority(trigger: Trigger): Authority {
  * - adding `triage: implement` does (the workflow checks, live, that an assignee who can push
  *   added it, and implements the feature request).
  *
- * Bots (the factory included), pull requests, closed issues and other repositories never do.
+ * Bots (the factory included), pull requests, closed issues and other repositories never do;
+ * nor does an issue labeled `direction`, which the plan agent handles, or a comment whose first
+ * word is `/plan` or `/approve`, a plan command (`src/plan/webhook.ts`).
  */
 export function route(
   event: string,
@@ -74,6 +77,7 @@ export function route(
   if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
   const labels = labelNames(issue.labels ?? []);
   if (hasLabel(labels, SKIP_LABEL)) return { ignore: `labeled ${SKIP_LABEL}` };
+  if (hasLabel(labels, DIRECTION_LABEL.name)) return { ignore: `labeled ${DIRECTION_LABEL.name}` };
 
   if (event === "issues") {
     if (payload.action === "opened" || payload.action === "reopened") {
@@ -96,6 +100,7 @@ export function route(
     if (issue.state !== "open") return { ignore: "issue is closed" };
     const commenter = payload.comment?.user?.login;
     if (!commenter) return { ignore: "comment has no author" };
+    if (isPlanCommandComment(payload.comment?.body ?? "")) return { ignore: "plan command" };
     if (payload.comment?.body?.trim().toLowerCase() === TRIAGE_COMMAND) {
       return { trigger: { issue: issue.number, kind: "command", deliveryId, commenter } };
     }
