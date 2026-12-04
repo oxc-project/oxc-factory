@@ -17,12 +17,12 @@
   ],
   "brief": "Create factory-m1/t02-auto-merge-allowlist from t01's branch at its final tip (after any f01/f01b rounds; the dispatcher makes this task depend on them). The user's decision (\"A\"): \"a per-repository, per-path allowlist in .agents/policy.json (e.g. \"auto_merge\": {\"triage-fix\": [\"docs/\"]}), empty by default\". App PRs then auto-merge only when every changed path matches a pattern listed for their type; it replaces the interim deny-list triage_human_merge. Scope: (1) policy.ts: parse `auto_merge` as an object whose keys are the App PR types (`triage-fix`, `bump-deps`), each a list of the same path patterns the policy already uses; unknown keys or bad patterns make the policy invalid; missing means empty. Remove `triage_human_merge` (an existing file that still has it is invalid, failing closed, or document a migration; pick the fail-closed one unless it breaks this repository's own policy, which you update). (2) Triage fixes: mergeDecision()/policyRefusal() in review/ merges a triage fix only if every changed path (with link handling as touchesPattern does today) matches auto_merge[\"triage-fix\"]; empty list means a person merges every triage fix. All existing floors (TRIAGE_FORBIDDEN_PREFIXES, isSensitivePath, triage_forbidden, file-count caps, base-commit policy read at post-review and again at merge) stay. (3) bump-deps: its auto-merge step enables auto-merge only if every committed path matches auto_merge[\"bump-deps\"]; otherwise the PR stays open for a person and the run log says why. Keep bumpDepsForbidden as is. (4) This repository's .agents/policy.json: set auto_merge to what keeps today's behavior closest without auto-merging anything that runs at deploy; if unsure, leave both lists empty and say so in the plan. README's \"Repository policy\" and AGENTS.md's review/triage/bump-deps rules updated. Tests for the parser, both gates and the fail-closed cases. Read decisions.md (and coord/factory-foundation's decisions.md for earlier context) and AGENTS.md first. Gate: `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1; see the gotchas). Commit as the user (decisions.md), never push main, after the first push only fast-forward pushes. Report sha, branch, gate and a \"plan\" field with the PR title and body draft per writing-commits-and-prs. Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "blocked",
+  "status": "todo",
   "session": null,
   "attempts": 0,
   "wip_branch": null,
   "approval": null,
-  "blocked_by": "dependency r01 is blocked",
+  "blocked_by": null,
   "archived": false,
   "branch": "factory-m1/t02-auto-merge-allowlist"
 }
