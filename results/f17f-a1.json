@@ -1,0 +1,22 @@
+{
+  "task": "f17f",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "15681a9",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "base": "461fea3 (fast-forward: 1 commit, Dunqing/Dunqing checked before push; no rebase, no force-push)",
+  "gate": "pass at 15681a9: node_modules/.bin/vp run ready (pnpm 12.25.1, frozen install): 0 errors, 1 known warning (unused 'merged' in changes.test.ts), 17 files / 242 tests (461fea3: 240), all apps built",
+  "summary": {
+    "rf17d #1 (manifests)": "fixed 15681a9: PACKAGE_SOURCE in apps/factory/src/protected.ts bars package.yaml, package.yml (fail-closed extra) and package.json5 at any depth, case-insensitive, in bumpDepsForbidden's floor for every repository, so bump-deps may not add, change or delete one. Test: protected.test.ts floor test with apps/evil/package.yaml, package.json5 and a/b/Package.YML.",
+    "rf17d #1 (importers)": "fixed 15681a9: checkImporterSet in apps/factory/src/manifests.ts refuses any importer added or removed, per lockfile document index. Tests: rf17d's bare `  apps/evil: {}` line (and `apps/evil:` with no value), a removed importer, and an importer added in document 0 of a two-document lockfile. Mutation check: removing the call fails the test. The real pnpm update --latest fixture still passes.",
+    "rf17d #2 (BOM nit)": "fixed 15681a9: decodeManifest(path, base64) keeps a BOM only for pnpm-lock.yaml and pnpm-workspace.yaml; a package.json loses it, as fileAt's old content does. Test: a BOM'd package.json version bump returns [].",
+    "rf17d #3": "skipped: marked noting only.",
+    "docs": "15681a9: AGENTS.md and README.md describe both bars and the decodeManifest change."
+  },
+  "gotchas": [
+    "Not changed (outside the brief, for the user): the triage merge gate's SENSITIVE_FILE (isSensitivePath) lists package.json and pnpm-* but not package.yaml/package.json5, so a triage fix adding apps/x/package.yaml with a postinstall is not treated as sensitive by mergeDecision. Same class as rf17d #1, on the triage side.",
+    "Importer sets are compared per document index, so a pnpm 10 -> 12 migration (one document to two) is refused as added importers; fails closed, like the existing importer entry check.",
+    "setup-repo still fails (pnpm 10 vs the pnpm 12 lockfile); npm i -g pnpm@12.25.1 && pnpm install --frozen-lockfile, then node_modules/.bin/vp, works."
+  ],
+  "wip_branch": "wip/factory-foundation-f17f"
+}
