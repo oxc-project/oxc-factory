@@ -219,6 +219,47 @@ async function latestStatuses(github: Octokit, ref: RepoRef, sha: string) {
   }
 }
 
+/** Whether a GitHub error may pass on a retry: a server error (5xx) or a rate limit. */
+export function isTransient(error: unknown): boolean {
+  const code = httpStatus(error);
+  return (code !== undefined && code >= 500) || isRateLimited(error);
+}
+
+/** The shortest wait before retrying a rate-limited GitHub call. */
+const MIN_RATE_LIMIT_WAIT_MS = 1_000;
+
+/**
+ * How long to wait, in milliseconds, before retrying a rate-limited GitHub call at `now`:
+ *
+ * - until a positive `retry-after` has passed;
+ * - else, for the primary rate limit (`x-ratelimit-remaining: 0`), until the
+ *   `x-ratelimit-reset` epoch second. GitHub sends that header on every response, so on a
+ *   secondary limit it says when the primary one resets, not when to retry;
+ * - else a minute, as GitHub's documentation advises for a secondary rate limit, which a
+ *   `retry-after: 0` is too: retrying it at once would spend the budget in requests.
+ *
+ * It is at least `MIN_RATE_LIMIT_WAIT_MS`, so a reset already past (a skewed clock) cannot
+ * retry back to back.
+ */
+export function rateLimitWaitMs(error: unknown, now: number): number {
+  const headers =
+    (error as { response?: { headers?: Record<string, string | number | undefined> } }).response
+      ?.headers ?? {};
+  const retryAfter = Number(headers["retry-after"]);
+  if (headers["retry-after"] !== undefined && Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.max(MIN_RATE_LIMIT_WAIT_MS, retryAfter * 1000);
+  }
+  const reset = Number(headers["x-ratelimit-reset"]);
+  if (
+    String(headers["x-ratelimit-remaining"]) === "0" &&
+    headers["x-ratelimit-reset"] !== undefined &&
+    Number.isFinite(reset)
+  ) {
+    return Math.max(MIN_RATE_LIMIT_WAIT_MS, reset * 1000 - now);
+  }
+  return 60_000;
+}
+
 /**
  * Whether a 403 or 429 is GitHub's rate limit, primary or secondary, rather than a missing
  * permission. A rate-limited read is waited out, not taken as unreadable.

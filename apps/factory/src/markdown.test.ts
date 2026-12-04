@@ -99,7 +99,7 @@ describe("neutralize", () => {
     expect(neutralize("email a@b.c")).not.toMatch(/@[A-Za-z0-9]/);
   });
 
-  it("defuses every closing keyword, whatever follows it", () => {
+  it("defuses every closing keyword, whatever reference follows it", () => {
     for (const text of [
       "Closes #12",
       "This fixes #3 too.",
@@ -159,20 +159,133 @@ describe("neutralize", () => {
     }
   });
 
-  it("defuses code too", () => {
-    // A known cosmetic limit: committing this suggestion would commit the zero-width spaces.
-    expect(neutralize("Use `@param`:\n```suggestion\n/** @param x */ // fixes #12\n```")).toBe(
-      "Use `@\u200bparam`:\n```suggestion\n/** @\u200bparam x */ // f\u200bixes #12\n```",
+  it("leaves closing keywords in URLs, domains and paths alone", () => {
+    for (const text of [
+      "[x](https://github.com/o/r/blob/abc/src/fix.rs)",
+      "See fix.rs and src/fix/a.ts.",
+      "https://example.com/closed/x?q=fixed+y&a=resolve-z",
+      "a fix-up, fix_it and fix%20it",
+    ]) {
+      expect(neutralize(text)).toBe(text);
+      expect(neutralize(text, { comment: true })).toBe(text);
+    }
+    expect(agentMarkdown("[x](src/fix.rs) and [y](closes/b.ts)", "o/r", "abc")).toBe(
+      "[x](https://github.com/o/r/blob/abc/src/fix.rs) and [y](https://github.com/o/r/blob/abc/closes/b.ts)",
     );
-    expect(neutralize("`<!-- marker -->`")).not.toContain("<!--");
   });
 
-  it("defuses text that GitHub may read as code or as prose", () => {
+  it("leaves a closing keyword that ends a URL's path, query value or anchor alone", () => {
+    for (const text of [
+      "[dir](https://github.com/o/r/tree/main/src/fix)",
+      "https://github.com/o/r/pulls?state=closed&x=1",
+      "[x](README.md#fixes)",
+      "See <https://x.com/a/fixes>, <https://x.com/a/fixes>. and <https://x.com/a/fixes> for more.",
+      "(https://x.com/a/fix) #1",
+      "[a](?q=fix) [b](x.fix)",
+    ]) {
+      expect(neutralize(text), text).toBe(text);
+      expect(neutralize(text, { comment: true }), text).toBe(text);
+    }
+    expect(agentMarkdown("[x](src/fix)", "o/r", "abc")).toBe(
+      "[x](https://github.com/o/r/blob/abc/src/fix)",
+    );
+    expect(inlineCode("crates/x/src/fix/a.ts")).toBe("`crates/x/src/fix/a.ts`");
+  });
+
+  it("leaves a closing keyword that ends a URL at the end of the text alone only on request", () => {
+    for (const text of ["https://x.com/a/fix", "<https://x.com/a/fixes>", "1.0/fixes"]) {
+      expect(neutralize(text, { ownTextAfter: true }), text).toBe(text);
+      expect(neutralize(text, { comment: true, ownTextAfter: true }), text).toBe(text);
+      // In a comment nothing closes, so the URL keeps working.
+      expect(neutralize(text, { comment: true }), text).toBe(text);
+      // Whatever comes next may be agent text, such as a table's next cell.
+      expect(neutralize(text), text).not.toMatch(/\bfix/);
+    }
+    // In a comment, also before the backtick that closes the path's inline code; elsewhere, or
+    // with a space or a reference after the keyword, it is defused.
+    expect(neutralize("changed to `release/fix` after", { comment: true })).toBe(
+      "changed to `release/fix` after",
+    );
+    expect(neutralize("changed to `release/fix` after")).toBe(
+      "changed to `release/f\u200bix` after",
+    );
+    expect(neutralize("see release/fix #7", { comment: true })).toBe("see release/f\u200bix #7");
+    expect(neutralize("fix`", { comment: true })).toBe("f\u200bix`");
+    // Rendering drops the closing backticks, so the caller's next text follows the keyword.
+    expect(inlineCode("crates/x/src/fix")).toBe("`crates/x/src/f\u200bix`");
+  });
+
+  it("defuses a closing keyword that ends a URL or that markup may follow", () => {
+    for (const text of [
+      "https://x.com/fix #1",
+      "<https://x.com/fixes> #1",
+      "<https://x.com/fixes>: #1",
+      "<https://x.com/fixes>\n#1",
+      "<https://x.com/fixes> GH-1",
+      "<https://x.com/fixes>*  #1*",
+      "<https://x.com/fixes>&#32;#1",
+      "https://x.com/a/fix: #1",
+      "https://x.com/a/fix&#32;#1",
+      "https://x.com/a/fix&nbsp;#1",
+      "https://x.com/a/fix\n#1",
+      "https://x.com/a/fix* #1*",
+      "a/fix] #1",
+      "fix. #1",
+      "fix.#1",
+      "fix-#1",
+      "fix_ #1",
+      "_fix_ #1",
+      "fix&nbsp;#1",
+      "fix\\.x",
+      "fix:x",
+    ]) {
+      expect(neutralize(text), text).not.toMatch(/\bfix/);
+      expect(neutralize(text, { comment: true }), text).not.toMatch(/\bfix/);
+    }
+  });
+
+  it("in a comment, leaves closing keywords in fenced code blocks alone", () => {
+    expect(
+      neutralize(
+        "Use `@param`, fixes #1:\n```suggestion\n/** @param x */ // fixes #12\nPromise.resolve()\n```\nfixes #2\n````\n```\nclose()\n````",
+        { comment: true },
+      ),
+    ).toBe(
+      "Use `@\u200bparam`, f\u200bixes #1:\n```suggestion\n/** @\u200bparam x */ // fixes #12\nPromise.resolve()\n```\nf\u200bixes #2\n````\n```\nclose()\n````",
+    );
+    expect(neutralize("Then:\r\n```\r\nfix(x)\r\n  ```  \r\nfix", { comment: true })).toBe(
+      "Then:\r\n```\r\nfix(x)\r\n  ```  \r\nf\u200bix",
+    );
+    expect(neutralize("`<!-- marker -->`", { comment: true })).not.toContain("<!--");
+  });
+
+  it("in a comment, leaves a first-line fence alone when the text starts a line", () => {
+    const text = "```suggestion\nPromise.resolve() // fixes #12\n```\nfixes #2";
+    expect(neutralize(text, { comment: true, startsLine: true })).toBe(
+      "```suggestion\nPromise.resolve() // fixes #12\n```\nf\u200bixes #2",
+    );
+    // The caller may have put text before the first line, so the fence may open nothing.
+    expect(neutralize(text, { comment: true })).toBe(
+      "```suggestion\nPromise.r\u200besolve() // f\u200bixes #12\n```\nf\u200bixes #2",
+    );
+    // Only for comments: a pull request body defuses its fences anyway.
+    expect(neutralize(text, { startsLine: true })).toContain("f\u200bixes #12");
+  });
+
+  it("defuses closing keywords in inline code, and in the fenced code of a pull request body", () => {
+    expect(neutralize("Use `Promise.resolve()`.", { comment: true })).toBe(
+      "Use `Promise.r\u200besolve()`.",
+    );
+    // A squash commit message can be the body as plain text, where this closes #12.
+    expect(neutralize("Then:\n```\nfixes #12\n```")).toBe("Then:\n```\nf\u200bixes #12\n```");
+  });
+
+  it("defuses every keyword when it is not sure where the fences are", () => {
     for (const text of [
       "Use `@x fixes #1`.",
-      "Commit this:\n```suggestion\n@x fixes #1\n```\nThen run it.",
       "Also:\n~~~\nclose(@x) fixes #1\n~~~",
       "Unterminated:\n````\n@x fixes #1",
+      // The first line follows the factory's text, so this fence opens no block.
       "```\n@x fixes #1\n```",
       "x\n```\na\n   ```\n@x fixes #1\n```",
       "`a\nb` @x fixes #1 `c`",
@@ -180,20 +293,41 @@ describe("neutralize", () => {
       "\\`@x fixes #1`",
       '<span title="`">@x fixes #1`</span>',
       "[a](/x '`') @x fixes #1 `",
+      "[a](b(c)`d) @x fixes #1 `",
+      "[a]: /u '`'\n@x fixes #1 `",
       "see http://a.b/` @x fixes #1 `",
       "| `a | @x fixes #1 | b` |",
       "x\n~~~\n```\n~~~\n@x fixes #1\n```",
+      // A fence indented under a list item ends with the item at the unindented line.
       "Intro\n- item\n  ```\n@x fixes #1\n  ```",
+      "x\n  ```\n@x fixes #1\n  ```",
+      // GitHub ends a line at a lone carriage return too.
       "x `\r\r@x fixes #1\r`",
       "x\r```\ra\r```\r@x fixes #1\r```",
       // An indented or first-line tilde fence hides a backtick fence that opens nothing.
       "x\n ~~~\n```\n~~~\n@x fixes #1\n```",
       "~~~\n```\n~~~\n@x fixes #1\n```",
+      // In an HTML block, a fence line is HTML, until the block ends.
+      "x\n<pre>\n```\n</pre>\n@x fixes #1\n```",
+      "x\n- <pre>\n```\n</pre>\n@x fixes #1\n```",
+      "x\n<!--\n```\n-->\n@x fixes #1\n```",
+      // A fence in a block quote, or indented as code, opens nothing at column 0.
+      "x\n> ```\n```\n@x fixes #1\n```",
+      "x\n    ```\n```\n@x fixes #1\n```",
+      "x\n\t```\n@x fixes #1\n```",
     ]) {
       for (const posted of [text, `- **Blocking** a.ts: ${text}`]) {
-        const out = neutralize(posted);
-        expect(out, posted).not.toMatch(/@[A-Za-z0-9]/);
-        expect(out, posted).not.toMatch(/\bfixes #1/);
+        for (const options of [{}, { comment: true }]) {
+          const out = neutralize(posted, options);
+          expect(out, posted).not.toMatch(/@[A-Za-z0-9]/);
+          expect(out, posted).not.toMatch(/\bfixes #1/);
+        }
+      }
+      // At the start of a line, a first-line fence opens a block, so that one case is code.
+      if (text !== "```\n@x fixes #1\n```") {
+        const out = neutralize(text, { comment: true, startsLine: true });
+        expect(out, text).not.toMatch(/@[A-Za-z0-9]/);
+        expect(out, text).not.toMatch(/\bfixes #1/);
       }
     }
   });
@@ -361,6 +495,28 @@ describe("inlineCode", () => {
   it("cannot break out of its line, and keeps its other whitespace", () => {
     expect(inlineCode("a.ts\n\n# Heading\r\n@org/team")).toBe("`a.ts  # Heading @org/team`");
     expect(inlineCode("a  b.sh")).toBe("`a  b.sh`");
+  });
+
+  it("defuses closing keywords, except in URLs and paths", () => {
+    expect(inlineCode("fixes #4123 regression")).toBe("`f\u200bixes #4123 regression`");
+    expect(inlineCode("src/fix.rs")).toBe("`src/fix.rs`");
+    expect(inlineCode("@org/team")).toBe("`@org/team`");
+  });
+
+  it("in a comment, leaves closing keywords alone", () => {
+    expect(inlineCode("cargo test resolve", { comment: true })).toBe("`cargo test resolve`");
+    expect(inlineCode("fixes #4123 <!-- x -->", { comment: true })).toBe(
+      "`fixes #4123 <\u200b!-- x -->`",
+    );
+    expect(blobLink("o/r", "abc", "src/fix", 0, { comment: true })).toBe(
+      "[`src/fix`](https://github.com/o/r/blob/abc/src/fix)",
+    );
+    expect(blobLink("o/r", "abc", "fix", 2, { comment: true })).toBe(
+      "[`fix:2`](https://github.com/o/r/blob/abc/fix#L2)",
+    );
+    expect(blobLink("o/r", "abc", "fix", 2)).toBe(
+      "[`f\u200bix:2`](https://github.com/o/r/blob/abc/fix#L2)",
+    );
   });
 
   it("defuses HTML comments", () => {

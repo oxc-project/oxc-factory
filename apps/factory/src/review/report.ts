@@ -105,7 +105,7 @@ export type Eligibility =
 export type MergeDecision = { merge: true } | { merge: false; reason: string; final?: true };
 
 function listPaths(paths: readonly string[]): string {
-  const shown = paths.slice(0, 5).map(inlineCode);
+  const shown = paths.slice(0, 5).map((path) => inlineCode(path, { comment: true }));
   return paths.length > 5 ? `${shown.join(", ")} and ${paths.length - 5} more` : shown.join(", ");
 }
 
@@ -296,7 +296,7 @@ export function placeFindings(
         path,
         line: finding.line,
         side: "RIGHT",
-        body: `${SEVERITY[finding.severity]}: ${agentMarkdown(finding.body.trim(), repo, headSha)}`,
+        body: `${SEVERITY[finding.severity]}: ${agentMarkdown(finding.body.trim(), repo, headSha, { comment: true })}`,
       });
     } else {
       general.push(finding);
@@ -326,7 +326,7 @@ export function renderNotMergedComment(
   retry: boolean,
 ): string {
   const next = retry ? " Comment `/review` to try again." : "";
-  return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason)}.${next}`;
+  return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason, { comment: true, ownTextAfter: true })}.${next}`;
 }
 
 const HEADLINES: Record<Verdict, string> = {
@@ -349,26 +349,35 @@ export interface ReviewBodyInput {
 
 export function renderReviewBody(input: ReviewBodyInput): string {
   const { review } = input;
-  const agentText = (text: string) => agentMarkdown(text, input.repo, input.headSha);
+  const agentText = (text: string) =>
+    agentMarkdown(text, input.repo, input.headSha, { comment: true });
   const lines: string[] = [reviewMarker(input.runId)];
-  lines.push(`### Review: ${HEADLINES[input.verdict]}`, "", agentText(review.summary.trim()), "");
+  lines.push(
+    `### Review: ${HEADLINES[input.verdict]}`,
+    "",
+    agentMarkdown(review.summary.trim(), input.repo, input.headSha, {
+      comment: true,
+      startsLine: true,
+    }),
+    "",
+  );
   lines.push(
     input.decision.merge
-      ? "**Merge:** I'll merge this once the required checks pass, if no one pushes to it first."
-      : `**Merge:** I won't merge this: ${neutralize(input.decision.reason)}.`,
+      ? "**Merge:** I'll merge this once its checks pass (the ones the base branch requires, or every check if it requires none), if no one pushes to it first."
+      : `**Merge:** I won't merge this: ${neutralize(input.decision.reason, { comment: true, ownTextAfter: true })}.`,
   );
   if (input.general.length > 0) {
     lines.push("", "#### Findings", "");
     for (const finding of input.general) {
       lines.push(
-        `- ${SEVERITY[finding.severity]} ${blobLink(input.repo, input.headSha, finding.path, finding.line)}: ${agentText(finding.body.trim())}`,
+        `- ${SEVERITY[finding.severity]} ${blobLink(input.repo, input.headSha, finding.path, finding.line, { comment: true })}: ${agentText(finding.body.trim())}`,
       );
     }
   }
   if (review.checks.length > 0) {
     lines.push("", "#### Checks I ran", "");
     for (const check of review.checks) {
-      lines.push(`- ${inlineCode(check.trim())}`);
+      lines.push(`- ${inlineCode(check.trim(), { comment: true })}`);
     }
   }
   lines.push(

@@ -111,7 +111,7 @@ function forbiddenChange(
   log("protected-change-rejected", { runId, paths: forbidden }, "error");
   return {
     status: "discarded",
-    reason: `it changed ${forbidden.map(inlineCode).join(", ")}, which a triage fix may not touch.`,
+    reason: `it changed ${forbidden.map((path) => inlineCode(path)).join(", ")}, which a triage fix may not touch.`,
   };
 }
 
@@ -119,7 +119,7 @@ const NOT_COMMITTED = "(a submodule, say), which the factory does not commit.";
 
 /** `paths`, and that they are not files: what the factory does not commit. */
 function notFiles(paths: readonly string[]): string {
-  const list = paths.map(inlineCode).join(", ");
+  const list = paths.map((path) => inlineCode(path)).join(", ");
   return paths.length === 1
     ? `${list}, which is not a file or a symbolic link ${NOT_COMMITTED}`
     : `${list}, which are not files or symbolic links ${NOT_COMMITTED}`;

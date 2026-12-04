@@ -14,7 +14,7 @@ import {
   type CheckResult,
   type MergeState,
 } from "./merge.ts";
-import { isRateLimited } from "./pr.ts";
+import { isRateLimited, isTransient, rateLimitWaitMs } from "./pr.ts";
 
 const SHA = "8c79f1f232351812ea917f1f38fd8b9508dba0af";
 const REVIEWED = { headSha: SHA, baseRef: "main" };
@@ -146,6 +146,68 @@ describe("isRateLimited", () => {
     status: 403,
     message,
     response: { headers },
+  });
+
+  it("counts server errors and rate limits as transient, not missing permissions", () => {
+    expect(isTransient({ ...error({}), status: 502 })).toBe(true);
+    expect(isTransient({ ...error({}), status: 500 })).toBe(true);
+    expect(isTransient(error({ "retry-after": "60" }))).toBe(true);
+    expect(isTransient(error({}))).toBe(false);
+    expect(isTransient({ ...error({}), status: 404 })).toBe(false);
+    expect(isTransient({ ...error({}), status: 422 })).toBe(false);
+    expect(isTransient(new Error("no status"))).toBe(false);
+  });
+
+  it("waits as long as GitHub asks before retrying a rate-limited call", () => {
+    const now = 1_700_000_000_000;
+    expect(rateLimitWaitMs(error({ "retry-after": "90" }), now)).toBe(90_000);
+    // retry-after wins over the reset time.
+    expect(
+      rateLimitWaitMs(
+        error({ "retry-after": "2", "x-ratelimit-reset": String(now / 1000 + 600) }),
+        now,
+      ),
+    ).toBe(2_000);
+    expect(
+      rateLimitWaitMs(
+        error({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(now / 1000 + 600) }),
+        now,
+      ),
+    ).toBe(600_000);
+    // A reset already past still waits a second.
+    expect(
+      rateLimitWaitMs(
+        error({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(now / 1000 - 5) }),
+        now,
+      ),
+    ).toBe(1_000);
+    // A secondary limit, with requests left, waits a minute whatever the reset says, and so does
+    // retry-after: 0, or no header at all.
+    for (const headers of [
+      { "x-ratelimit-remaining": "4000", "x-ratelimit-reset": String(now / 1000 + 3000) },
+      { "x-ratelimit-remaining": "4000", "x-ratelimit-reset": String(now / 1000 + 2) },
+      { "x-ratelimit-reset": String(now / 1000 + 600) },
+      { "retry-after": "0" },
+      { "retry-after": "0", "x-ratelimit-remaining": "4000" },
+      {},
+    ] as Array<Record<string, string>>) {
+      expect(
+        rateLimitWaitMs(error(headers, "You have exceeded a secondary rate limit"), now),
+        JSON.stringify(headers),
+      ).toBe(60_000);
+    }
+    // retry-after: 0 on the primary limit waits for its reset.
+    expect(
+      rateLimitWaitMs(
+        error({
+          "retry-after": "0",
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": String(now / 1000 + 30),
+        }),
+        now,
+      ),
+    ).toBe(30_000);
+    expect(rateLimitWaitMs(error({ "retry-after": "soon" }), now)).toBe(60_000);
   });
 
   it("tells GitHub's rate limits from a missing permission", () => {

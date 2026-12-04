@@ -32,4 +32,13 @@ describe("renderPrBody", () => {
     expect(body).toContain("| npm | ``zod` @x`` | 5.0.0 |");
     expect(body).toContain("\\| injected \\|");
   });
+
+  it("defuses a keyword that ends a cell, as the next cell renders right after it", () => {
+    // GitHub renders the row as `<td>1.0/fixes</td>\n<td>#7</td>`.
+    const row = renderPrBody(
+      { ...report, upgraded: [{ kind: "npm", name: "x", from: "1.0/fixes", to: "#7", notes: "" }] },
+      "bump-deps-1",
+    );
+    expect(row).toContain("| 1.0/f\u200bixes | #7 |");
+  });
 });

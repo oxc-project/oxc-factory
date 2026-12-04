@@ -151,7 +151,7 @@ describe("renderComment", () => {
     expect(body).toContain("`triage: fix proposed`");
   });
 
-  it("shows the agent's output and test commands as written", () => {
+  it("shows the agent's output and test commands as written, but for closing keywords in the body", () => {
     const comment = renderComment({
       runId: "triage-7-abc",
       repo: "o/r",
@@ -179,7 +179,9 @@ describe("renderComment", () => {
       paths: [],
       sensitive: [],
     });
-    expect(body).toContain("- `cargo test resolve @x`");
+    // In the pull request body, unlike the comment, a closing keyword in code is defused too: the
+    // squash commit message can be the body as plain text.
+    expect(body).toContain("- `cargo test r\u200besolve @x`");
   });
 
   it("makes the agent's relative repository links absolute", () => {
@@ -276,6 +278,13 @@ describe("pull request", () => {
       "fix: Crash on empty input (#7)",
     );
     expect(prTitle({ ...fixReport, title: "" }, "fix: crash", 7)).toBe("fix: crash (#7)");
+    // A keyword kept because `/abc` followed it is defused once the cut leaves it last.
+    const long = `fix: ${"a".repeat(183)} x.com/fixes/abc`;
+    expect(Array.from(long.slice(0, 200)).length).toBe(200);
+    expect(long.slice(0, 200).endsWith("x.com/fixes")).toBe(true);
+    expect(prTitle({ ...fixReport, title: long }, "x", 7)).toBe(
+      `fix: ${"a".repeat(183)} x.com/f\u200bixes`,
+    );
     expect(prTitle({ ...fixReport, title: "" }, "Fix(x): crash", 7)).toBe("fix: crash (#7)");
     const fallback = (issueTitle: string) => prTitle({ ...fixReport, title: "" }, issueTitle, 7);
     for (const issueTitle of [
