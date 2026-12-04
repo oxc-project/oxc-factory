@@ -7,6 +7,7 @@
     "f17",
     "f17b",
     "f17c",
+    "f17d",
     "f18",
     "f18b",
     "f18c",
@@ -18,6 +19,7 @@
     "rf17",
     "rf17b",
     "rf17c",
+    "rf17d",
     "rf18",
     "rf18b",
     "rf18c",
@@ -37,5 +39,6 @@
   "wip_branch": null,
   "approval": null,
   "blocked_by": null,
-  "archived": false
+  "archived": false,
+  "hold": "The report session asked to hold t08 until it replies (a possible second t17 round for the triage merge-gate gap), even if rf17d is clean."
 }
