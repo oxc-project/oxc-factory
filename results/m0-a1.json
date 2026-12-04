@@ -1,0 +1,42 @@
+{
+  "task": "m0",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "e20645c0852db9cbb538f1a0454657df707bd499",
+  "branch": "factory-m1/m0-questions",
+  "base": "factory-m1/t04-plan-agent at 3a68712 (PR #44)",
+  "gate": "vp run ready passed (exit 0) at e20645c with node_modules/.bin/vp, pnpm 12.25.1; 74 plan unit tests pass. One lint warning is pre-existing (changes.test.ts unused 'merged').",
+  "commits": [
+    "2a178dc Add the M2 spec (from dae19a6) plus \u00a77a answering questions, \u00a78 row 0, \u00a79 item 6",
+    "47a5f8c Answer a plan's questions by ticking an option or quote-replying",
+    "e20645c Note an ignored quote-reply only in the run its own comment started"
+  ],
+  "summary": "New plan/answers.ts (pure): status-comment boxes and revision marker, tickChanges(from,to), quoteAnswers, resolveAnswers (records option/other answers, notes for ignored ones), carryAnswers across re-plans. board.json gains answers[] (kind recommended|option|other, option, text, by, at, comment, asked_at), replan and answers_read_through; checkBoard requires one well-formed answer per question; approval refuses replan:true. New trigger kind 'answer' (routeAnswer: issue_comment.edited of the App's status comment that ticked a box, or issue_comment.created quoting '> Question qN', on an open issue with a plan: label). Answer run: load-answers (live checks) -> notes -> either re-render from the board (undoing stray ticks) or plan-started -> record-answers revision -> status -> the shared re-plan (#planFrom, refactored out of #plan). relay.yml forwards issue_comment.edited for this. AGENTS.md, README, the plan skill and the prompt updated.",
+  "deviations": [
+    "The spec commit also changes the status line (approved), \u00a710 (moves /answer out of M3) and adds \u00a79 item 6, beyond 'a short section'.",
+    "direction.ts and prompt.ts and src/webhook.ts (payload type: comment id/updated_at, changes.body.from) changed; they are not in the task's file list but are needed by the plan/ changes (direction.ts/prompt.ts are under apps/factory/src/plan/, which is listed).",
+    "board.json stays version 1 with new required fields: M1 is unmerged, so no deployed boards exist; an M1-era board without answers fails checkBoard (refused approval; plan: run fixes it).",
+    "Answer recording writes an interim revision (replan:true) before re-planning, so a failed re-plan keeps the answers but cannot be approved until a plan run publishes."
+  ],
+  "live_checks": [
+    "A tick in the App's comment sends issue_comment.edited with sender = the person who ticked and changes.body.from = the previous body (spec \u00a79 item 6). Undocumented; if it fails, no tick is recorded (route ignores edits without changes; fail closed).",
+    "updateRefs compare-and-swap (moveBranch), used by record-answers like every board revision (\u00a79 item 2).",
+    "The App's comment user.type is 'Bot' in the relay payload (relay if) and comment.user.login == botLogin live (run check)."
+  ],
+  "checkbox_permissions": "GitHub docs (about-tasklists) only say people 'can select or deselect the checkboxes'; they do not say who may tick in someone else's comment. The repository roles table (docs.github.com .../repository-roles-for-an-organization) gives 'Edit anyone's comments on issues' to Moderate, Write, Maintain and Admin, not Read or Triage; the issue author gets only 'edit their own comments'. Inference (not verified live): ticking another's comment needs comment-edit rights, so Moderate users without push can tick. The code does not rely on this: it records ticks only from a sender passing hasWriteAccess live and re-renders the comment from the board otherwise. Verified from docs via a fetch, not by a live tick; a live test should tick as a triage-role and a moderate-role user.",
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; the board's fix (git checkout pnpm-lock.yaml, pnpm 12.25.1, pnpm install --frozen-lockfile) worked.",
+    "The pre-commit hook runs vp check --fix; formatting renumbers ordered lists in the spec.",
+    "The queue keeps one pending run, so a tick trigger displaced by a newer one is lost (shown unticked after the re-render); quote-replies are read from all comments past answers_read_through, so they are not lost.",
+    "Agent prose (summary, briefs) can contain a forged '- [x] **q1 a.**' line; boxes() treats a box listed twice as unticked, and an unknown question/letter is ignored with a note."
+  ],
+  "wip_branch": "wip/factory-m1-m0",
+  "plan": {
+    "base": "factory-m1/t04-plan-agent",
+    "head": "factory-m1/m0-questions",
+    "sha": "e20645c0852db9cbb538f1a0454657df707bd499",
+    "label": "review: skip",
+    "title": "Answer a plan's questions by ticking an option or quote-replying",
+    "body": "Stacked on #44. First of the M2 stack: it adds the M2 spec (`docs/design/self-development-m2.md`) and lets maintainers answer a plan's questions on the issue, so `plan: approved` approves the answers along with the tasks. Before this, the only way to answer was a free-form comment followed by `plan: run`, and the board did not record the answer.\n\nThe status comment now shows each question as a `Question qN:` line, with one checkbox per option and one for Other. The planner's recommendation starts ticked. A maintainer who can push answers in one of two ways:\n\n- **Tick another box.** The relay now forwards `issue_comment.edited`. The factory compares the event's old and new comment bodies to find which box was ticked, and records it as that sender's answer.\n- **Quote-reply a question line** and write the answer below the quote. This is recorded as an Other answer. One comment can answer several questions.\n\nEach answer run commits the answers to the board as their own revision, with `replan: true`, then plans again in the same run. The planner sees the answers on the previous board as data. A question that comes back unchanged keeps its answer; one that changed is asked again. An approval refuses a board that is still waiting for its re-plan.\n\nSome answers are not recorded, and the factory says so on the issue: a tick on an outdated revision, a tick of Other with no text, two boxes ticked at once, a quote of a question that changed since, an empty or overlong answer, or any answer after approval. People without push access are ignored. GitHub lets the Moderate role edit, and so tick in, the App's comment, so an ignored tick is undone by rendering the comment again from the board.\n\nUnit tests cover parsing ticks and quotes, resolving and carrying answers, rendering, routing and the board checks; `vp run ready` passes.\n\nLive checks this relies on, run after merge:\n- A tick sends `issue_comment.edited` with the person who ticked as `sender` and the old body in `changes.body.from` (spec \u00a79, item 6). The docs do not say this.\n- The board branch's `updateRefs` compare-and-swap (\u00a79, item 2), which records answers like other revisions.\n\nKnown limitation: the queue keeps one pending run, so a tick whose trigger a newer one replaces is not recorded. The re-render shows it unticked, so it can be ticked again. Quote-replies are never lost, because each run reads every unread one.\n"
+  }
+}
