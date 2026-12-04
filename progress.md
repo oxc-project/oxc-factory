@@ -48,3 +48,4 @@
 - 2026-12-04 08:26Z: started f04c (session_018ogydapyhk67pWDBmaPNqC). Running: f04c. Waiting: rf04c, p04b. Check trig_01GMdQDrd1V3YrqCiDMkqCkt at 09:40Z.
 - 2026-12-04 08:28Z: report session clarification for f04c (issue form applies no labels; test that a plan: label from a non-writer starts nothing) recorded in decisions.md, forwarded to f04c worker, added to rf04c brief.
 - 2026-12-04 08:37Z: f04c landed 48ea700 (1 ff commit on 2e247c4, Dunqing/Dunqing; gate passed, worker-reported). Deviation of note: github.ts scoped token gains issues:read (outside files; for rf04c to judge). rf04c claimed.
+- 2026-12-04 08:37Z: started rf04c (session_018ogydb3fSTYVki5Ju7iYo7). Running: rf04c. Waiting: p04b. Check trig_01GMdQDrd1V3YrqCiDMkqCkt pending.
