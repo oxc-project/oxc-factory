@@ -1,0 +1,9 @@
+{
+  "setup": "vp install --frozen-lockfile",
+  "cache_key_files": [
+    "package.json",
+    "pnpm-workspace.yaml",
+    "apps/factory/package.json",
+    "apps/website/package.json"
+  ]
+}

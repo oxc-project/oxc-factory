@@ -115,6 +115,32 @@ A `/review` comment from a maintainer reruns it. Runs queue per pull request, as
 3. Add the [Factory relay workflow](.github/workflows/relay.yml), as for triage. It forwards `pull_request_target` events, which run with the repository's secrets even for pull requests from forks, so it never checks out their code.
 4. Make the default branch require the checks that must pass before anything merges.
 
+## Repository environments
+
+A repository can define its sandbox environment, so runs skip most of their setup. Commit `.agents/environment.json`:
+
+```json
+{
+  "setup": "vp install --frozen-lockfile",
+  "env": { "NODE_OPTIONS": "--max-old-space-size=4096" },
+  "cache_key_files": ["package.json", "pnpm-workspace.yaml"]
+}
+```
+
+- `setup` is a bash script, run with `set -e` in the workspace.
+- `env` holds non-secret variables for the setup and every later command in the sandbox. Names the factory sets (`PATH`, `CI`, `GIT_*`, ...) and names that look like credentials are refused.
+- `cache_key_files` lists the files the setup's result depends on, besides the common lockfiles, which always count.
+
+The factory reads the file from the default branch's head through the GitHub API, never from a pull request, so a pull request cannot change the environment it is reviewed in. The first run clones that commit into a fresh sandbox, runs `setup`, and snapshots the sandbox. Later runs of the same agent on the repository restore the snapshot, fetch the default branch's head (and the pull request's, for review), and run `vp install`, which then installs only what changed.
+
+The snapshot is rebuilt when the setup, `env`, a cache key file's contents or the sandbox tools change, and weekly. Building it, the setup included, must finish within 8 minutes. If the build fails or runs out of time, the run goes on with a fresh clone, as without the file (`env` included), and the build is not retried for an hour unless its inputs change, or for a day once it failed twice in a row; a build that succeeds resets the count. An invalid file is ignored and logged as `environment-invalid`, and a file that cannot be read as `environment-read-failed`. Each run logs its prepare phases' durations as `prepare-phases`.
+
+The setup is trusted like the default branch it comes from. It runs as root, so it, or a dependency it installs, can change anything in the snapshot, including git and its TLS stack, `/etc/ld.so.preload`, `/etc/hosts` and PATH. Later runs restore that snapshot and fetch into it with a token that can only read that repository and is revoked when the prepare step ends, so a compromised setup can at most read the same repository during that step. This is the same trust a Claude Code cloud environment gives its setup script. A repository whose default branch is not trusted should not define an environment.
+
+A restored run keeps the files the setup left that git ignores, as a CI cache would: installed dependencies and build caches, but also build outputs from the snapshot's older commit, which stay stale unless the run's own scripts rebuild them. A setup should install, not build. Git config and hooks the setup added (a `core.hooksPath` from a `prepare` script, say) are removed before the snapshot.
+
+The file is under `.agents/`, which neither triage nor bump-deps may change.
+
 ## Running and inspecting
 
 - **Watch runs on the website.** [This repository's](https://oxc-factory.bchen-individual-account.workers.dev) lists each agent's runs with their status, steps and errors, and the full log of each run: every sandbox command, the agent's report, and what the factory posted. Active runs refresh live.
@@ -205,7 +231,7 @@ Besides the secrets above, `apps/factory/cloudflare.config.ts` sets:
 | `TRIAGE_REPO`                                         | The repository whose issues triage handles. Deliveries from other repositories are ignored.                                                  |
 | `REVIEW_REPO`                                         | The repository whose pull requests review handles. Deliveries from other repositories are ignored.                                           |
 | `BUMP_AGENT`, `TRIAGE_AGENT`, `REVIEW_AGENT`          | The agents' Durable Objects. The Agents SDK finds a Workflow's agent by binding name, so each binding is its class name in upper snake case. |
-| `SNAPSHOT_REGISTRY`                                   | The Durable Object that keeps each agent class's sandbox snapshot.                                                                           |
+| `SNAPSHOT_REGISTRY`                                   | The Durable Object that keeps each agent class's sandbox snapshots: tools, and one per repository environment.                               |
 | `BUMP_WORKFLOW`, `TRIAGE_WORKFLOW`, `REVIEW_WORKFLOW` | The `bump-deps`, `triage` and `review` Workflows.                                                                                            |
 
 The website Worker has only `CLOUDFLARE_READ_TOKEN`.
@@ -230,11 +256,11 @@ website Worker ─► Cloudflare API (read-only) ─► Workflows, Workers Logs
 ```
 
 - **[Workers](https://developers.cloudflare.com/workers/):** two of them. `factory` runs the agents: a cron trigger (`0 2 * * 1`) for bump-deps, `POST /webhook` for issue and pull request events, and `POST /run` and `POST /triage` for manual runs. `oxc-factory` serves the website.
-- **[Durable Objects](https://developers.cloudflare.com/durable-objects/):** SQLite-backed, one per job: a `BumpAgent` per target repository, a `TriageAgent` per issue, and a `ReviewAgent` per pull request (named `<repo>#<number>`). Each owns its sandbox, runs the agent's turns and remembers its current run. The triage and review agents queue their runs: one active, one pending. `SnapshotRegistry` keeps each agent class's sandbox snapshot.
+- **[Durable Objects](https://developers.cloudflare.com/durable-objects/):** SQLite-backed, one per job: a `BumpAgent` per target repository, a `TriageAgent` per issue, and a `ReviewAgent` per pull request (named `<repo>#<number>`). Each owns its sandbox, runs the agent's turns and remembers its current run. The triage and review agents queue their runs: one active, one pending. `SnapshotRegistry` keeps each agent class's sandbox snapshots.
 - **[Agents SDK](https://developers.cloudflare.com/agents/) and [Think](https://developers.cloudflare.com/agents/harnesses/think/):** the three agents are Think agents with a shared `SandboxAgent` base. Think runs the model loop, the tool calls (`run_command`, `write_file`, `fetch_url`), and the structured-output turns that return the agents' reports.
 - **[Workflows](https://developers.cloudflare.com/workflows/):** each run is a `ThinkWorkflow`. Its steps are durable and retried on their own, so a restarted run resumes where it stopped, and `step.prompt` runs an agent turn as a step and checks its output against a schema. bump-deps runs one at a time, triage and review two each, and runs are kept for 30 days. Run ids make repeats harmless: a re-delivered cron joins that day's `bump-<date>` run, and a triage or review id includes the webhook delivery id, so a redelivery is a duplicate.
 - **[Containers](https://developers.cloudflare.com/containers/):** the sandboxes (`factory-bump-deps-sandbox`, `factory-triage-sandbox` and `factory-review-sandbox`, instance type `standard-2`), from the Cloudflare-managed `cloudflare/debian-trixie` image, so there is no Dockerfile. Only a run's prepare step starts one. It stops after 30 idle minutes, and the run destroys it at cleanup.
-- **Container snapshots:** every run starts a fresh sandbox, destroying any left running. When it starts from the image, after installing git, libatomic1 and Vite+, the prepare step snapshots the sandbox before cloning, so the snapshot holds tools only. Later runs of the same agent, on any issue or pull request, restore it and skip the installs. It is keyed on the image and the install script, retaken weekly, and rebuilt if a restore fails.
+- **Container snapshots:** every run starts a fresh sandbox, destroying any left running. When it starts from the image, after installing git, libatomic1 and Vite+, the prepare step snapshots the sandbox before cloning, so the snapshot holds tools only. Later runs of the same agent, on any issue or pull request, restore it and skip the installs. It is keyed on the image and the install script, retaken weekly, and rebuilt if a restore fails. A repository with an [environment](#repository-environments) gets a second snapshot per agent, taken right after its setup ran on the default branch, before any pull request or agent code runs; the clone token is never in it.
 - **[Workers AI](https://developers.cloudflare.com/workers-ai/) and [AI Gateway](https://developers.cloudflare.com/ai-gateway/):** the model is GLM-5.3 (`@cf/zai-org/glm-5.3`), called over HTTPS through the AI Gateway account's `default` gateway. That account may differ from the one the Workers run in.
 - **[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/):** the factory writes structured events (`log(event, fields)`) tagged with the run id, and the website and `scripts/logs.ts` read them back per run.
 - **[Secrets](https://developers.cloudflare.com/workers/configuration/secrets/):** listed under [Configuration](#configuration). GitHub credentials are used only inside Workflow steps, and the AI Gateway token only for model calls. None reaches the sandbox or the agent's tools.

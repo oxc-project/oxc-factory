@@ -4,7 +4,23 @@
  */
 import { NonRetryableError } from "cloudflare:workflows";
 import { isUnsupportedModeError } from "./changes.ts";
-import { createReadToken, parseRepo, type AppCredentials, type FileChange } from "./github.ts";
+import {
+  ENVIRONMENT_PATH,
+  blobShasInTree,
+  cacheKeyFiles,
+  parseEnvironment,
+  type EnvironmentRequest,
+  type TreeEntries,
+} from "./environment.ts";
+import {
+  Octokit,
+  createReadToken,
+  fileAt,
+  parseRepo,
+  type AppCredentials,
+  type FileChange,
+  type RepoRef,
+} from "./github.ts";
 import { describeError, log } from "./log.ts";
 import type { PrepareOptions, Prepared, SandboxAgent } from "./sandbox-agent.ts";
 
@@ -26,9 +42,10 @@ export const CLEANUP_STEP = {
 } as const;
 
 /**
- * The prepare step: clones `repo` into the agent's sandbox. The read-only clone token is
- * created and revoked here and never returned, so it is not stored in workflow state and is
- * dead before the agent runs.
+ * The prepare step: clones `repo` into the agent's sandbox, set up by the repository's
+ * environment when its default branch defines one. The read-only clone token is created and
+ * revoked here and never returned, so it is not stored in workflow state and is dead before the
+ * agent runs.
  */
 export async function prepareSandbox(
   agent: Pick<SandboxAgent, "prepare">,
@@ -40,7 +57,17 @@ export async function prepareSandbox(
   const read = await createReadToken(creds, parseRepo(repo));
   log("github-app", { runId, app: read.appSlug });
   try {
-    const prepared = await agent.prepare(repo, runId, read.token, options);
+    // Any failure to read the environment falls back to a run without one.
+    const environment = await readEnvironment(new Octokit({ auth: read.token }), repo, runId).catch(
+      (error: unknown) => {
+        log("environment-read-failed", { runId, ...describeError(error) }, "warn");
+        return null;
+      },
+    );
+    const prepared = await agent.prepare(repo, runId, read.token, {
+      ...options,
+      ...(environment ? { environment } : {}),
+    });
     log("prepared", { runId, ...prepared });
     return prepared;
   } finally {
@@ -64,4 +91,55 @@ export async function readChanges(
     if (isUnsupportedModeError(error)) throw new NonRetryableError((error as Error).message);
     throw error;
   }
+}
+
+/**
+ * The repository's environment, from `ENVIRONMENT_PATH` at its default branch's head through the
+ * GitHub API: never from a sandbox or a pull request, so a pull request cannot change the
+ * environment it is reviewed in. Null when there is no file, or when it is invalid (logged), in
+ * which case the run goes on as if there were none.
+ */
+async function readEnvironment(
+  github: Octokit,
+  repo: string,
+  runId: string,
+): Promise<EnvironmentRequest | null> {
+  const ref = parseRepo(repo);
+  const defaultBranch = (await github.rest.repos.get(ref)).data.default_branch;
+  const commit = (await github.rest.repos.getBranch({ ...ref, branch: defaultBranch })).data.commit
+    .sha;
+  const text = await fileAt(github, ref, ENVIRONMENT_PATH, commit);
+  if (text === null) return null;
+  const parsed = parseEnvironment(text);
+  if (!parsed.ok) {
+    log(
+      "environment-invalid",
+      { runId, path: ENVIRONMENT_PATH, commit, error: parsed.error },
+      "warn",
+    );
+    return null;
+  }
+  const cacheFiles = await blobShas(github, ref, commit, cacheKeyFiles(parsed.environment));
+  log("environment-read", { runId, path: ENVIRONMENT_PATH, commit, cacheFiles });
+  return { environment: parsed.environment, defaultBranch, commit, cacheFiles };
+}
+
+/** Each path's blob SHA at `commit`, or null where there is none, without downloading files. */
+async function blobShas(
+  github: Octokit,
+  ref: RepoRef,
+  commit: string,
+  paths: string[],
+): Promise<Record<string, string | null>> {
+  return blobShasInTree(commit, paths, async (sha) => {
+    const { data } = await github.rest.git.getTree({ ...ref, tree_sha: sha });
+    if (data.truncated) throw new Error(`The tree ${sha} is too large to list.`);
+    const entries: TreeEntries = new Map();
+    for (const entry of data.tree) {
+      if (entry.path && entry.type && entry.sha) {
+        entries.set(entry.path, { type: entry.type, sha: entry.sha });
+      }
+    }
+    return entries;
+  });
 }
