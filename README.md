@@ -6,11 +6,11 @@ An autonomous software factory for open source projects: AI agents that do a pro
 
 ## What it does
 
-| Agent                   | Runs when                                            | What it does                                                                                                             |
-| ----------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| [bump-deps](#bump-deps) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request that merges itself once CI passes. |
-| [triage](#triage)       | An issue is opened or reopened                       | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request and assigns it to its code owner.         |
-| [review](#review)       | A pull request is opened, pushed to, or marked ready | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                          |
+| Agent                   | Runs when                                            | What it does                                                                                                                                       |
+| ----------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [bump-deps](#bump-deps) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request that merges itself once CI passes.                           |
+| [triage](#triage)       | An issue is opened or reopened                       | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request, assigns it to its code owner, and implements it once they approve. |
+| [review](#review)       | A pull request is opened, pushed to, or marked ready | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                                                    |
 
 Each agent follows a skill that the repository commits, `.agents/skills/<agent>/SKILL.md`, in the [Agent Skills](https://agentskills.io) format. The skill says what to do on that repository. The factory enforces the rules that hold on every repository:
 
@@ -63,23 +63,26 @@ Triages a repository's issues. When an issue is opened or reopened:
    - anything else: it classifies the issue, or asks the reporter what it needs to know.
 4. For a reproduced bug with a confident root cause, the agent fixes it, with a regression test, in a clean workspace reset to the commit it cloned. The factory runs `vp run ready` and discards a fix that fails, that touches `.github/`, `.agents/`, `.vite-hooks/` or a path the repository's [policy](#repository-policy) forbids, or that the agent built on another commit. When `main` already has the same change, it also closes an earlier run's pull request for the issue, unless someone else committed to its branch or opened a pull request from it. Otherwise it commits the fix on top of the commit it cloned, as bump-deps does, points `factory/triage-<number>` at it, opens or updates a pull request that says `Fixes #<number>`, and hands it to the [review](#review) agent. If that branch holds a commit the factory did not write, or someone else's open pull request, it leaves the branch alone and says so on the issue.
 5. For a feature request, it assigns the issue to the code owners of the files the feature would change, from `CODEOWNERS` on the default branch, if they can push. The owners decide; the recommendation is only advice. It leaves an issue that already has an assignee alone.
-6. It posts one comment with what it found, and sets one state label.
+6. When an assignee approves a feature request by labeling it `triage: implement`, a new run implements it. The factory checks, live, that the label is still there and that whoever last added it is assigned to the issue and can push. The agent builds the feature in a clean workspace, with tests, following the issue, the earlier triage and what the approver wrote on the issue (its body if they opened it, and their comments), which wins where they disagree. Write the design in a comment before adding the label. The factory runs `vp run ready`, discards a change that fails or touches `.github/`, `.agents/` or `.vite-hooks/` (the agent lists what a maintainer must add there), and opens a pull request from `factory/feature-<number>` that says `Closes #<number>`. It asks the approver to review it and hands it to the [review](#review) agent, which reviews it but never merges it: the code owner does. The run removes `triage: implement` when it ends, so adding it again retries.
+7. It posts one comment with what it found, and sets one state label.
 
-| State label                                            | Meaning                                                              |
-| ------------------------------------------------------ | -------------------------------------------------------------------- |
-| `triage: in progress`                                  | A run is working on the issue.                                       |
-| `triage: fix proposed`                                 | The bug is reproduced, and a fix pull request is open.               |
-| `triage: confirmed`                                    | The bug is reproduced, without a fix.                                |
-| `triage: not reproduced`                               | The agent followed the report, and the bug did not happen.           |
-| `triage: needs info`                                   | The comment asks the reporter questions. Their reply reruns triage.  |
-| `triage: accept`, `triage: decline`, `triage: discuss` | The recommendation for a feature request. Its code owner decides.    |
-| `triage: done`                                         | Triaged, with nothing more to do, such as a question or a duplicate. |
-| `triage: failed`                                       | The run failed.                                                      |
-| `triage: skip`                                         | Set by a maintainer to keep the factory off the issue.               |
+| State label                                            | Meaning                                                                                                         |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `triage: in progress`                                  | A run is working on the issue.                                                                                  |
+| `triage: fix proposed`                                 | The bug is reproduced, and a fix pull request is open.                                                          |
+| `triage: feature proposed`                             | The feature was approved, and a pull request implementing it is open.                                           |
+| `triage: confirmed`                                    | The bug is reproduced, without a fix.                                                                           |
+| `triage: not reproduced`                               | The agent followed the report, and the bug did not happen.                                                      |
+| `triage: needs info`                                   | The comment asks the reporter questions. Their reply reruns triage.                                             |
+| `triage: accept`, `triage: decline`, `triage: discuss` | The recommendation for a feature request. Its code owner decides.                                               |
+| `triage: done`                                         | Triaged, with nothing more to do, such as a question or a duplicate.                                            |
+| `triage: failed`                                       | The run failed.                                                                                                 |
+| `triage: implement`                                    | Set by an assignee who can push, to approve a feature request. The factory implements it and removes the label. |
+| `triage: skip`                                         | Set by a maintainer to keep the factory off the issue.                                                          |
 
 It also adds the skill's classification labels, such as `bug` or `enhancement`, but only labels the repository already has.
 
-Triage runs again on a `/triage` comment from someone who can push to the repository, and on the author's reply while the issue is labeled `triage: needs info`. It ignores other comments, bots (the factory included) and pull requests. Each issue's runs queue, so one runs at a time and the newest request waits its turn, though a `/triage` from someone who cannot push is dropped rather than queued, so it never takes or displaces a queued run. Who can push is checked live, and if GitHub cannot answer, the delivery fails instead of being dropped. A queued run whose start fails stays queued and is tried again. At most two issues are triaged at once.
+Triage runs again on a `/triage` comment from someone who can push to the repository, on an assignee's `triage: implement`, and on the author's reply while the issue is labeled `triage: needs info`. It ignores other comments, bots (the factory included) and pull requests. Each issue's runs queue, so one runs at a time and the newest request waits its turn, though a `/triage` from someone who cannot push is dropped rather than queued, so it never takes or displaces a queued run. Who can push is checked live, and if GitHub cannot answer, the delivery fails instead of being dropped. A queued run whose start fails stays queued and is tried again. At most two issues are triaged at once.
 
 ### Using it on a repository
 
@@ -101,7 +104,7 @@ Reviews a repository's pull requests, and merges the ones it approves when it ma
 The factory, not the agent, decides whether to merge. It merges only when all of these hold:
 
 - the review approves;
-- the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is the triage agent's fix, from `factory/triage-<number>`, with only the factory's own commits;
+- the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is the triage agent's fix, from `factory/triage-<number>`, with only the factory's own commits. A feature the triage agent implemented, from `factory/feature-<number>`, is never merged by the factory;
 - GitHub listed every file it changes (the compare API lists at most 300, and a comparison GitHub cannot make counts as unlisted), so the rules below see them all;
 - it changes nothing under `.github/`, `.agents/` or `.vite-hooks/`;
 - for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, and nothing the repository's [policy](#repository-policy) at the base commit forbids a triage fix or leaves to a person to merge; an invalid policy merges no triage fix.

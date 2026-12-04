@@ -3,6 +3,8 @@
  * persisted as step output: truncated, public data only), rendered into the prompt here.
  */
 
+import { truncateTail } from "../tools.ts";
+
 export const MAX_BODY_CHARS = 20_000;
 export const MAX_COMMENT_CHARS = 4_000;
 export const MAX_COMMENTS = 50;
@@ -39,7 +41,7 @@ export interface IssueContext {
  * as the factory's own prompt.
  */
 export function escapeWrapperTags(text: string): string {
-  return text.replace(/<(\/?)(issue|comment|body|open-issues)\b/gi, "<​$1$2");
+  return text.replace(/<(\/?)(issue|comment|body|open-issues|approval)\b/gi, "<​$1$2");
 }
 
 function oneLine(text: string): string {
@@ -87,4 +89,24 @@ export function renderRepoLabels(issue: IssueContext): string {
       (label) => `- \`${label.name}\`${label.description ? `: ${oneLine(label.description)}` : ""}`,
     )
     .join("\n");
+}
+
+/**
+ * The approver's guidance: what they wrote on the issue, its body if they opened it and their
+ * comments, oldest first, keeping the newest when it is long. They can push, so this is the
+ * design the agent follows; the rest of the thread stays untrusted.
+ */
+export function approverGuidance(
+  approver: string,
+  issue: { author: string; body: string },
+  comments: readonly { author: string; body: string }[],
+): string {
+  const login = approver.toLowerCase();
+  const texts = [
+    ...(issue.author.toLowerCase() === login ? [issue.body] : []),
+    ...comments.filter((c) => c.author.toLowerCase() === login).map((c) => c.body),
+  ]
+    .map((text) => text.trim())
+    .filter(Boolean);
+  return truncateTail(texts.join("\n\n---\n\n"), MAX_BODY_CHARS);
 }

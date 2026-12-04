@@ -3,7 +3,7 @@
  * step connected itself. What is loaded is persisted as step output: truncated, and without
  * patches, which the post-review step reads again itself.
  */
-import { BUMP_DEPS_BRANCH, isTriageFixBranch } from "../branches.ts";
+import { BUMP_DEPS_BRANCH, isFeatureBranch, isTriageFixBranch } from "../branches.ts";
 import { hasWriteAccess, httpStatus, type Octokit, type RepoRef } from "../github.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
@@ -137,6 +137,12 @@ async function eligibility(
   },
 ): Promise<Eligibility> {
   if (pr.author === pr.botLogin) {
+    if (pr.sameRepo && isFeatureBranch(pr.headRef)) {
+      return {
+        eligible: false,
+        reason: "it implements a feature request, which its code owner merges",
+      };
+    }
     if (!pr.sameRepo || !isTriageFixBranch(pr.headRef)) {
       return { eligible: false, reason: "the factory opened it, but not as a triage fix" };
     }

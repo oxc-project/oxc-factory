@@ -4,10 +4,13 @@
  */
 import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
 import type { Authority } from "../run-queue-decision.ts";
-import { SKIP_LABEL, STATE_LABELS } from "./labels.ts";
+import { IMPLEMENT_LABEL, SKIP_LABEL, STATE_LABELS } from "./labels.ts";
 
-/** What started a triage run. `command` and `reply` are checked again by the workflow. */
-export type TriggerKind = "opened" | "reopened" | "command" | "reply" | "manual";
+/**
+ * What started a triage run. `command`, `reply` and `implement` are checked again by the
+ * workflow.
+ */
+export type TriggerKind = "opened" | "reopened" | "command" | "reply" | "implement" | "manual";
 
 /** A request to triage one issue; also the TriageWorkflow's params. */
 export interface Trigger {
@@ -15,7 +18,7 @@ export interface Trigger {
   kind: TriggerKind;
   /** GitHub's `X-GitHub-Delivery`, or `manual-<ms>`. Part of the run id, so redeliveries dedupe. */
   deliveryId: string;
-  /** Who commented, for `command` and `reply`. */
+  /** Who commented, for `command` and `reply`; who added the label, for `implement`. */
   commenter?: string;
 }
 
@@ -30,11 +33,12 @@ export function triageRunId(trigger: Pick<Trigger, "issue" | "deliveryId">): str
 }
 
 /**
- * How far the issue's queue may trust a trigger (see `decide()`): a `/triage` command needs a
- * commenter who can push, checked live; the author's reply rests on a label only the run checks.
+ * How far the issue's queue may trust a trigger (see `decide()`): a `/triage` command and a
+ * `triage: implement` label need someone who can push, checked live; the author's reply rests
+ * on a label only the run checks.
  */
 export function triggerAuthority(trigger: Trigger): Authority {
-  if (trigger.kind === "command") {
+  if (trigger.kind === "command" || trigger.kind === "implement") {
     return trigger.commenter
       ? { kind: "writer", login: trigger.commenter }
       : { kind: "unverified" };
@@ -49,7 +53,9 @@ export function triggerAuthority(trigger: Trigger): Authority {
  * - `issues.opened` and `issues.reopened` always do;
  * - an issue comment that is exactly `/triage` does (the workflow checks the commenter can
  *   push, because webhooks report private organization members as contributors);
- * - the issue author's comment does while the issue is labeled `triage: needs info`.
+ * - the issue author's comment does while the issue is labeled `triage: needs info`;
+ * - adding `triage: implement` does (the workflow checks, live, that an assignee who can push
+ *   added it, and implements the feature request).
  *
  * Bots (the factory included), pull requests, closed issues and other repositories never do.
  */
@@ -72,6 +78,15 @@ export function route(
   if (event === "issues") {
     if (payload.action === "opened" || payload.action === "reopened") {
       return { trigger: { issue: issue.number, kind: payload.action, deliveryId } };
+    }
+    if (payload.action === "labeled") {
+      if (payload.label?.name?.toLowerCase() !== IMPLEMENT_LABEL.name) {
+        return { ignore: `labeled ${payload.label?.name ?? "(none)"}` };
+      }
+      if (issue.state !== "open") return { ignore: "issue is closed" };
+      const commenter = payload.sender?.login;
+      if (!commenter) return { ignore: "label has no sender" };
+      return { trigger: { issue: issue.number, kind: "implement", deliveryId, commenter } };
     }
     return { ignore: `issues.${payload.action}` };
   }

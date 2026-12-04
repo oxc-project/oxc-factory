@@ -12,7 +12,7 @@ name: Factory relay
 # only skips events they always ignore.
 on:
   issues:
-    types: [opened, reopened]
+    types: [opened, reopened, labeled]
   issue_comment:
     types: [created]
   pull_request_target:
@@ -25,7 +25,8 @@ jobs:
     name: relay
     if: >-
       github.event.sender.type != 'Bot' &&
-      (github.event_name == 'issues' ||
+      ((github.event_name == 'issues' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'triage: implement')) ||
       (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
       (github.event.issue.pull_request && contains(github.event.comment.body, '/review')) ||
       (!github.event.issue.pull_request &&

@@ -61,6 +61,8 @@ export interface WebhookPayload {
     pull_request?: unknown;
   };
   comment?: { body?: string; user?: User };
+  /** The label added or removed, for `issues.labeled` and `issues.unlabeled`. */
+  label?: { name?: string };
   /** Pull request events. */
   pull_request?: {
     number: number;

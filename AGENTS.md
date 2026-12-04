@@ -30,7 +30,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/sandbox-start.ts`: what `prepare()` starts the sandbox from, and when it saves a snapshot.
   - `src/sandbox-generation.ts`: the generation each `prepare()` call (and the cleanup step) claims, which makes an earlier, still running call stale, and `DestroyTracker`, the container destroys in flight.
   - `src/github.ts`: the GitHub App client and shared GitHub helpers.
-  - `src/branches.ts`: the branches bump-deps and triage push to, by which the review agent tells the factory's own pull requests apart.
+  - `src/branches.ts`: the branches bump-deps and triage push to (fixes and features), by which the review agent tells the factory's own pull requests apart.
   - `src/codeowners.ts`: CODEOWNERS parsing and matching, for assigning feature requests.
   - `src/webhook.ts`: webhook signature verification, delivery ids, labels and bots, shared by the agents' `route()`s.
   - `src/markdown.ts`: the only path for agent text to GitHub: `neutralize()` and `agentMarkdown()` for prose, `neutralizeTitle()` and `neutralizeAfterKeyword()` for pull request titles, `inlineCode()` and `fence()` for paths and code, `blobLink()` for links to repository files, and `absolutize()`, which makes relative repository links absolute.
@@ -50,6 +50,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `agent.ts`: `TriageAgent`, one per issue.
     - `workflow.ts`: `TriageWorkflow`, the run.
       - Steps: load-issue → reset-conversation → prepare → read-skill → investigate (`step.prompt`) → record-investigation → for confirmed bugs, read-policy → (unless the policy is invalid, which skips the fix) reset-workspace → fix (`step.prompt`) → verify → pull-request → request-review, or close-stale-pr when the default branch already has the fix; for feature requests, find-owners → assign → then comment → labels → cleanup, or mark-failed → cleanup.
+      - An assignee's `triage: implement` label (checked in load-issue) runs: load-issue → reset-conversation → prepare → read-skill → read-policy → implement (`step.prompt`) → verify → pull-request (`factory/feature-<n>`) → request-approver-review → request-review → record-feature → comment → labels → cleanup.
     - `issue.ts`: loading the issue and setting its state label.
     - `labels.ts`, `report.ts`, `context.ts`, `prompt.ts`: state labels, output schemas and rendering, the issue as the prompt shows it, and the system prompt.
   - `src/review/`, the pull-request review agent:
@@ -110,6 +111,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - The factory decides the state label (`finalState`). Classification labels are applied only if the repository already has them, and never `triage:` ones.
 - A feature request is assigned only to users that CODEOWNERS names, at the commit the agent read, for the files the agent lists, who pass `hasWriteAccess` live (find-owners). The agent names files, never people: never take an assignee from agent or issue text.
 - Who may rerun triage is checked in `load-issue` against live data (`hasWriteAccess`), not from the webhook payload: webhooks report private organization members as contributors.
+- A feature request is implemented only when `checkApprover()` confirms against live data that the issue still has `triage: implement`, that the issue's events show the last person to add it is the one the webhook named, and that they are a current assignee who passes `hasWriteAccess`. Their guidance is only what they wrote on the issue (`approverGuidance()`), wrapped in `<approval>`; it is the design, but it does not change the agent's rules. The labels step removes `triage: implement`, so adding it again retries; `staleStateLabels()` must keep it, as it keeps `triage: skip`. The implementation goes to `factory/feature-<n>`, which review's `eligibility()` never merges: a feature is larger than a fix and the factory deploys what merges, so its code owner merges it. Keep feature branches out of `mergeDecision()`.
 - `step.reportComplete` comes after the cleanup step, so the issue's next queued run never meets this run's sandbox.
 - The relay workflow runs with secrets on events anyone can cause, `pull_request_target` from forks included. It never checks out code and never puts event text into a command: the payload reaches curl as a file, and secrets stay off command lines. Its `if` may only skip events both `route()`s always ignore; they decide.
 

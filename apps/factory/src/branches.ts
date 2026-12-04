@@ -11,6 +11,19 @@ export function triageFixBranch(issue: number): string {
   return `factory/triage-${issue}`;
 }
 
+/**
+ * The branch an approved feature request for `issue` is pushed to. Not a `triageFixBranch()`:
+ * review never merges a feature, its code owner does.
+ */
+export function featureBranch(issue: number): string {
+  return `factory/feature-${issue}`;
+}
+
+/** Whether `branch` is a `featureBranch()`. */
+export function isFeatureBranch(branch: string): boolean {
+  return /^factory\/feature-\d+$/.test(branch);
+}
+
 /** Whether `branch` is a `triageFixBranch()`. */
 export function isTriageFixBranch(branch: string): boolean {
   return /^factory\/triage-\d+$/.test(branch);
