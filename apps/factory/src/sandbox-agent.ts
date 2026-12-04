@@ -1043,16 +1043,15 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   /**
-   * A skill the repository commits, by path: from the workspace, or from commit `at`. Throws if
-   * it is missing.
+   * A skill the repository commits, by path, from the workspace. Throws if it is missing.
    *
-   * Reading at a commit does not protect a reviewer's skill from the pull request under review:
-   * `prepare()` has already run its install scripts in the sandbox, and they can rewrite `.git`.
-   * Read such a skill outside the sandbox instead.
+   * Only for a workspace where no pull request's code has run: `prepare()` runs a pull request's
+   * install scripts in the sandbox, and they can rewrite the skill and `.git`. The review agent
+   * reads its skill through the GitHub API at the base commit instead (`readSkillAt()` in
+   * `review/workflow.ts`).
    */
-  async readSkill(path: string, at?: string): Promise<string> {
-    if (at !== undefined && !FULL_SHA.test(at)) throw new Error(`Invalid commit ${at}`);
-    const argv = at === undefined ? ["cat", "--", path] : ["git", "show", `${at}:${path}`];
+  async readSkill(path: string): Promise<string> {
+    const argv = ["cat", "--", path];
     const result = await this.#exec(argv, { quietStdout: true });
     if (result.exitCode !== 0) {
       throw new Error(

@@ -7,22 +7,13 @@ import { BUMP_DEPS_BRANCH, isTriageFixBranch } from "../branches.ts";
 import { hasWriteAccess, type Octokit, type RepoRef } from "../github.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
+import { type ChangedFile, toChangedFile } from "./merge.ts";
 import type { Eligibility } from "./report.ts";
 import { SKIP_LABEL, type Trigger } from "./webhook.ts";
 
 const MAX_BODY_CHARS = 20_000;
 /** Most files the prompt lists; the merge decision always sees every path. */
 export const MAX_LISTED_FILES = 300;
-
-export interface ChangedFile {
-  path: string;
-  /** added, removed, modified, renamed, ... */
-  status: string;
-  additions: number;
-  deletions: number;
-  /** For a rename, the old path. */
-  previousPath?: string;
-}
 
 export interface PullRequestContext {
   number: number;
@@ -40,30 +31,6 @@ export interface PullRequestContext {
   labels: string[];
   files: ChangedFile[];
   eligibility: Eligibility;
-}
-
-/** A file from the list-files API, without its patch. */
-export function toChangedFile(file: {
-  filename: string;
-  status: string;
-  additions: number;
-  deletions: number;
-  previous_filename?: string;
-}): ChangedFile {
-  return {
-    path: file.filename,
-    status: file.status,
-    additions: file.additions,
-    deletions: file.deletions,
-    ...(file.previous_filename ? { previousPath: file.previous_filename } : {}),
-  };
-}
-
-/** Every path a pull request touches, renames' old paths included. */
-export function changedPaths(files: readonly ChangedFile[]): string[] {
-  return files.flatMap((file) =>
-    file.previousPath ? [file.previousPath, file.path] : [file.path],
-  );
 }
 
 /**

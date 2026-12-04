@@ -8,6 +8,7 @@ import {
   triageHumanMerge,
   type PathChange,
 } from "../protected.ts";
+import { retargetedReason } from "./merge.ts";
 
 /** What the agent returns after reviewing. Every field is required; see the sentinels. */
 export const reviewSchema = z.object({
@@ -58,6 +59,10 @@ export interface MergeInput {
   eligibility: Eligibility;
   /** Every path the pull request changes, renames' old paths included. */
   paths: readonly string[];
+  /** Whether `paths` is known to be the whole list; GitHub caps the lists it returns. */
+  complete: boolean;
+  /** Why GitHub could not compare the reviewed commit with its base, or null if it did. */
+  compareError: string | null;
   draft: boolean;
   skipped: boolean;
   /**
@@ -73,11 +78,17 @@ export interface MergeInput {
    */
   links: ReadonlySet<string> | null;
   /**
-   * How many files `pulls.listFiles` listed (`listed`) and how many the pull request says it
-   * changes (`changed_files`). Only a triage fix needs it: its `paths` are checked against the
-   * policy, so they must be every path it changes.
+   * How many files GitHub listed (`listed`: the compare API's list when the review decides,
+   * `pulls.listFiles` at merge) and how many the pull request says it changes (`changed_files`).
+   * Only a triage fix needs it: its `paths` are checked against the policy, so they must be every
+   * path it changes.
    */
   fileCount: { listed: number; changed: number };
+  /**
+   * The base branch it merges into now, when that changed after the review read the old
+   * base's skill and diff; null when it did not.
+   */
+  retargetedTo: string | null;
 }
 
 /** The most files `pulls.listFiles` lists for one pull request. */
@@ -104,6 +115,7 @@ function listPaths(paths: readonly string[]): string {
  *
  * - only an approval merges;
  * - only a maintainer's pull request (its author can push) or the factory's own triage fix;
+ * - only when every changed path is known, so the rules below see all of them;
  * - never a change to `.github/`, `.agents/` or `.vite-hooks/`: workflows run with deploy
  *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines;
  * - a triage fix, written from an untrusted issue, also never changes a file that runs in CI
@@ -116,6 +128,18 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   if (!input.eligibility.eligible) return { merge: false, reason: input.eligibility.reason };
   if (input.draft) return { merge: false, reason: "it is a draft" };
   if (input.skipped) return { merge: false, reason: "it is labeled `review: skip`" };
+  if (input.retargetedTo !== null) {
+    return { merge: false, reason: retargetedReason(input.retargetedTo) };
+  }
+  if (input.compareError !== null) {
+    return {
+      merge: false,
+      reason: `GitHub could not compare it with its base branch (${input.compareError})`,
+    };
+  }
+  if (!input.complete) {
+    return { merge: false, reason: "GitHub did not list all of its changed files" };
+  }
   const forbidden = input.paths.filter(isTriageForbiddenPath);
   if (forbidden.length > 0) {
     return {

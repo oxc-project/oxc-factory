@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import policyText from "../../../../.agents/policy.json?raw";
 import { NO_POLICY, parsePolicy } from "../policy.ts";
-import { changedPaths, headControlledByAuthor, type PullRequestContext } from "./pr.ts";
+import { changedPaths } from "./merge.ts";
+import { headControlledByAuthor, type PullRequestContext } from "./pr.ts";
 import { escapeWrapperTags, renderFiles, renderPullRequest } from "./prompt.ts";
 import {
   diffLines,
@@ -40,10 +41,13 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     eligibility: MAINTAINER,
     paths: ["apps/factory/src/sandbox-agent.ts"],
     draft: false,
+    complete: true,
+    compareError: null,
     skipped: false,
     policy: { ok: true, policy: NO_POLICY },
     links: new Set(),
     fileCount: { listed: 1, changed: 1 },
+    retargetedTo: null,
     ...overrides,
   };
 }
@@ -61,6 +65,30 @@ describe("effectiveVerdict", () => {
 describe("mergeDecision", () => {
   it("merges a maintainer's approved pull request", () => {
     expect(mergeDecision(input())).toEqual({ merge: true });
+  });
+
+  it("never merges when GitHub may not have listed every changed path", () => {
+    for (const eligibility of [MAINTAINER, TRIAGE_FIX]) {
+      expect(mergeDecision(input({ eligibility, complete: false }))).toEqual({
+        merge: false,
+        reason: "GitHub did not list all of its changed files",
+      });
+    }
+  });
+
+  it("says when GitHub could not compare it at all", () => {
+    const failed = input({ complete: false, compareError: "Server Error (HTTP 500)" });
+    expect(mergeDecision(failed)).toEqual({
+      merge: false,
+      reason: "GitHub could not compare it with its base branch (Server Error (HTTP 500))",
+    });
+  });
+
+  it("never merges a pull request retargeted after the review read its base", () => {
+    expect(mergeDecision(input({ retargetedTo: "next" }))).toEqual({
+      merge: false,
+      reason: "its base branch changed to `next` after the review read the old one",
+    });
   });
 
   it("merges an approved triage fix that touches only code", () => {
