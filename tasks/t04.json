@@ -28,6 +28,6 @@
   "wip_branch": "wip/factory-m1-t04",
   "approval": null,
   "blocked_by": null,
-  "archived": false,
+  "archived": true,
   "branch": "factory-m1/t04-plan-agent"
 }
