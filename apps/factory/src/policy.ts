@@ -69,6 +69,11 @@ const policySchema = z
     /** Paths a triage fix may not change, on top of the floor. bump-deps is barred too. */
     triage_forbidden: patterns.default([]),
     /**
+     * Paths a triage fix may change, but only a person may merge: the review agent still reviews
+     * the pull request and never merges it. bump-deps is not affected.
+     */
+    triage_human_merge: patterns.default([]),
+    /**
      * The repository runs its tests and build configs where its deploy credentials are (CI that
      * deploys after the tests, a deploy that builds with the configs). bump-deps then may not
      * change any test file or Vite, Cloudflare or Wrangler config.
@@ -84,6 +89,7 @@ export type RepoPolicy = z.infer<typeof policySchema>;
 export const NO_POLICY: RepoPolicy = {
   bump_deps_forbidden: [],
   triage_forbidden: [],
+  triage_human_merge: [],
   tests_and_build_configs_run_at_deploy: false,
 };
 

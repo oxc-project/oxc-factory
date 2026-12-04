@@ -9,6 +9,7 @@ import {
   isSensitivePath,
   isTriageForbiddenPath,
   triageForbidden,
+  triageHumanMerge,
   type PathChange,
 } from "./protected.ts";
 
@@ -249,6 +250,7 @@ describe("repository policy", () => {
     const policy: RepoPolicy = {
       bump_deps_forbidden: ["crates/*/src/**/*.rs"],
       triage_forbidden: ["deploy/", ".github/workflows/release.yml"],
+      triage_human_merge: [],
       tests_and_build_configs_run_at_deploy: false,
     };
     const bump = byPath(bumpDepsForbidden(policy));
@@ -274,5 +276,18 @@ describe("repository policy", () => {
       expect([path, byPath(triageForbidden(policy), true)(path)]).toEqual([path, true]);
     }
     expect(byPath(bumpDepsForbidden(policy))("web/src/index.ts")).toBe(true);
+  });
+
+  it("leaves paths to a person without barring the fix or bump-deps", () => {
+    const policy: RepoPolicy = { ...NO_POLICY, triage_human_merge: ["apps/*/src/"] };
+    const human = byPath(triageHumanMerge(policy));
+    expect(human("apps/factory/src/review/report.ts")).toBe(true);
+    expect(human("apps/website/README.md")).toBe(false);
+    // A symbolic link at `apps/factory` can stand in for `apps/factory/src/`; a file cannot.
+    expect(human("apps/factory")).toBe(false);
+    expect(byPath(triageHumanMerge(policy), true)("apps/factory")).toBe(true);
+    // The fix may still change them, and bump-deps is unaffected.
+    expect(byPath(triageForbidden(policy))("apps/factory/src/review/report.ts")).toBe(false);
+    expect(byPath(bumpDepsForbidden(policy))("apps/factory/src/review/report.ts")).toBe(false);
   });
 });

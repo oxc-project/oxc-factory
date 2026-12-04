@@ -103,7 +103,7 @@ The factory, not the agent, decides whether to merge. It merges only when all of
 - the review approves;
 - the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is the triage agent's fix, from `factory/triage-<number>`, with only the factory's own commits;
 - it changes nothing under `.github/`, `.agents/` or `.vite-hooks/`;
-- for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, and nothing the repository's [policy](#repository-policy) at the base commit forbids a triage fix; an invalid policy merges no triage fix.
+- for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, and nothing the repository's [policy](#repository-policy) at the base commit forbids a triage fix or leaves to a person to merge; an invalid policy merges no triage fix.
 
 Everything else gets the review and waits for a maintainer. The factory reviews outside contributors' pull requests but never merges them.
 
@@ -150,18 +150,20 @@ A repository can forbid the agents more paths than the factory always does. Comm
 {
   "bump_deps_forbidden": ["apps/factory/src/"],
   "triage_forbidden": ["deploy/", "**/*.snap"],
+  "triage_human_merge": ["apps/factory/src/"],
   "tests_and_build_configs_run_at_deploy": true
 }
 ```
 
 - `bump_deps_forbidden` lists paths bump-deps may not change, and `triage_forbidden` paths a triage fix may not change. bump-deps may not change either list's paths, since its pull request merges without review. An entry is a path prefix (a directory with or without its trailing `/`, or a file), or a glob, where `*` and `?` match within one directory and a `**` segment matches any number of them. Matching ignores case. A file or symbolic link written at a parent directory of an entry's literal part (`crates` for `crates/*/src/`) counts as a change to it, and so does a symbolic link at a parent of anything the entry could match up to its first `**` (`crates/oxc`), since the link can make a new match; a regular file there cannot.
+- `triage_human_merge` lists paths a triage fix may change, but only a person may merge: the fix still runs, is verified and opens its pull request, and the review agent still reviews it, but never merges it and says which paths a person must merge it for. It uses the same syntax, and counts symbolic links the same way. bump-deps is not affected. This repository lists `apps/factory/src/`, the factory's own code, merge gate included, since what merges there deploys with secrets.
 - `tests_and_build_configs_run_at_deploy` says that the repository's tests and build configs run where its deploy credentials are, as this repository's do: its deploy runs the tests before it builds, in the same checkout. bump-deps then may not change any test file (`*.test.*`, `*.spec.*`) or `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, at any depth.
 
 Every field is optional, and other fields are refused. The file is at most 16 KB, with at most 100 entries per list.
 
 The policy only adds to the floor the factory enforces on every repository, which no policy can lift: the `.github/` rules (re-pinned actions only for bump-deps, nothing for triage), `.agents/` and `.vite-hooks/`, bump-deps' package manager rules (registry versions only; no `.npmrc`, `.pnpmfile.*`, patches or `patchedDependencies`), and the review agent's merge rules. A repository without the file gets that floor alone.
 
-The factory reads the file through the GitHub API at the default branch's commit the run cloned, never from the sandbox or a pull request, and logs it as `policy-read`. bump-deps reads it before the agent runs, triage before it writes a fix. An invalid file, anything at that path that is not a file (a directory, say), or an `.agents` that is not a directory (a symbolic link or submodule), is logged as `policy-invalid` and never treated as no policy, so a mistake never lowers the protection the repository asked for: bump-deps fails, and triage still posts its investigation but tries no fix, says why, and ends with `policyInvalid` in its `run-end` log; deleting the file is a commit to the default branch, which no agent can make, since the file is under `.agents/`. The review agent reads it at the pull request's base commit when it reviews a triage fix, and again at the default branch's newest commit just before it merges one, and merges none that changes a path `triage_forbidden` names (symbolic links counted as above, by their modes in the Git trees), or while the file is invalid.
+The factory reads the file through the GitHub API at the default branch's commit the run cloned, never from the sandbox or a pull request, and logs it as `policy-read`. bump-deps reads it before the agent runs, triage before it writes a fix. An invalid file, anything at that path that is not a file (a directory, say), or an `.agents` that is not a directory (a symbolic link or submodule), is logged as `policy-invalid` and never treated as no policy, so a mistake never lowers the protection the repository asked for: bump-deps fails, and triage still posts its investigation but tries no fix, says why, and ends with `policyInvalid` in its `run-end` log; deleting the file is a commit to the default branch, which no agent can make, since the file is under `.agents/`. The review agent reads it at the pull request's base commit when it reviews a triage fix, and again at the default branch's newest commit just before it merges one, and merges none that changes a path `triage_forbidden` or `triage_human_merge` names (symbolic links counted as above, by their modes in the Git trees), or while the file is invalid.
 
 ## Running and inspecting
 

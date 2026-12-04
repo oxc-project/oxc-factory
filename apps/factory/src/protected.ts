@@ -103,6 +103,15 @@ export function triageForbidden(policy: RepoPolicy): (change: PathChange) => boo
 }
 
 /**
+ * Whether only a person may merge a triage fix that makes `change`, on the repository with
+ * `policy`: the policy's `triage_human_merge`. Case-insensitive, like the bars.
+ */
+export function triageHumanMerge(policy: RepoPolicy): (change: PathChange) => boolean {
+  return ({ path, link }) =>
+    policy.triage_human_merge.some((pattern) => touchesPattern(path, pattern, link));
+}
+
+/**
  * Whether bump-deps may not make `change`, on the repository with `policy`:
  * - the floor: `BUMP_DEPS_FORBIDDEN_PREFIXES` and the package manager files in `PACKAGE_SOURCE`;
  * - the policy's `bump_deps_forbidden` and `triage_forbidden`;

@@ -1,5 +1,7 @@
+/// <reference types="vite/client" />
 import { describe, expect, it } from "vite-plus/test";
-import { NO_POLICY } from "../policy.ts";
+import policyText from "../../../../.agents/policy.json?raw";
+import { NO_POLICY, parsePolicy } from "../policy.ts";
 import { changedPaths, headControlledByAuthor, type PullRequestContext } from "./pr.ts";
 import { escapeWrapperTags, renderFiles, renderPullRequest } from "./prompt.ts";
 import {
@@ -131,6 +133,35 @@ describe("mergeDecision", () => {
     );
     // The policy is the repository's rule for triage fixes; a maintainer's merge does not read it.
     expect(mergeDecision(input({ paths, policy: null }))).toEqual({ merge: true });
+  });
+
+  it("leaves a triage fix to a person where the policy says so", () => {
+    // This repository's own policy leaves the factory's code, merge gate included, to a person.
+    const policy = parsePolicy(policyText);
+    const paths = ["apps/factory/src/review/report.ts", "README.md"];
+    expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths, policy }))).toEqual({
+      merge: false,
+      reason:
+        "this triage fix changes `apps/factory/src/review/report.ts`, which the repository's policy (`triage_human_merge`) leaves to a person, so a person must merge this pull request",
+    });
+    // A fix outside those paths merges as before.
+    const outside = ["apps/website/src/routes/index.tsx", "docs/a.md"];
+    expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths: outside, policy }))).toEqual({
+      merge: true,
+    });
+    // A symbolic link that can stand in for one counts, as for triage_forbidden.
+    expect(
+      mergeDecision(
+        input({
+          eligibility: TRIAGE_FIX,
+          paths: ["apps/factory"],
+          policy,
+          links: new Set(["apps/factory"]),
+        }),
+      ),
+    ).toMatchObject({ merge: false, reason: expect.stringContaining("a person must merge") });
+    // A maintainer's pull request does not read it.
+    expect(mergeDecision(input({ paths, policy }))).toEqual({ merge: true });
   });
 
   it("never merges a triage fix when the base commit's policy is invalid or unread", () => {
