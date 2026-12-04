@@ -8,6 +8,7 @@ import {
   previousBoard,
   pullFacts,
   replanBlockers,
+  replanCheck,
   resumeFact,
   stopFact,
   type ListedPull,
@@ -252,6 +253,45 @@ describe("replanBlockers", () => {
       null,
     );
     expect(replanBlockers(JSON.stringify({ state: "paused", tasks: [] }))).toBe(null);
+  });
+
+  // An on-hold board's status is never written again (rm3: the remedy the on-hold comment names
+  // must be accepted, or the board deadlocks).
+  it("lets a writer's stop re-plan a board on hold, whatever its status still shows", () => {
+    const frozen = status(["merged", "in-review", "building"], "building");
+    expect(replanCheck(frozen, true, 1200)).toEqual({ kind: "ok" });
+    expect(replanCheck("{", true, 1200)).toEqual({ kind: "ok" });
+    // No stop, a stop no writer added, or a stop whose adder the events do not show yet.
+    for (const stop of [null, "unknown"] as const) {
+      expect(replanCheck(frozen, true, stop)).toEqual({
+        kind: "blocked",
+        tasks: ["t02", "t03"],
+        stopped: false,
+        onHold: true,
+      });
+    }
+    expect(replanCheck("{", true, null)).toEqual({ kind: "unreadable" });
+  });
+
+  it("keeps refusing a board that is not on hold while its tasks run, stop or not", () => {
+    const building = status(["merged", "in-review", "building"], "building");
+    expect(replanCheck(building, false, 1200)).toEqual({
+      kind: "blocked",
+      tasks: ["t02", "t03"],
+      stopped: false,
+      onHold: false,
+    });
+    const stopped = status(["merged", "in-review", "building"], "stopped");
+    expect(replanCheck(stopped, false, 1200)).toEqual({
+      kind: "blocked",
+      tasks: ["t03"],
+      stopped: true,
+      onHold: false,
+    });
+    expect(replanCheck(status(["merged", "in-review", "failed"], "stopped"), false, null)).toEqual({
+      kind: "ok",
+    });
+    expect(replanCheck("{", false, 1200)).toEqual({ kind: "unreadable" });
   });
 });
 

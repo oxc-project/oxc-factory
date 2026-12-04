@@ -30,7 +30,7 @@ import {
   mayRemoveStop,
   previousBoard,
   pullFacts,
-  replanBlockers,
+  replanCheck,
   resumeFact,
   stopFact,
   type BuildAction,
@@ -305,10 +305,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         await step.do("plan-ended", () => this.agent.planEnded(runId));
         await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
       }
+      // Every run ends by advancing the board (the reconcile step), a failed one too, so an
+      // advance the queue dropped behind this run loses nothing. After cleanup: it holds no
+      // sandbox. It never throws, so a failed run's own error is the one reported.
+      if (trigger.kind !== "advance") await this.#reconcile(step, runId, trigger);
     }
-    // Every run ends by advancing the board (the reconcile step), so an advance the queue dropped
-    // behind this run loses nothing. After cleanup: it holds no sandbox.
-    if (trigger.kind !== "advance") await this.#reconcile(step, runId, trigger);
     // After cleanup, so the issue's next queued run never meets this run's sandbox.
     await step.reportComplete(result);
     return result;
@@ -382,7 +383,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const { direction, labeled } = loadedDirection;
       const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
       if (current.tip !== null && current.problem === null && current.approved) {
-        const refused = await this.#replanRefusal(github, trigger.issue, botLogin);
+        const refused = await this.#replanRefusal(github, trigger.issue, botLogin, runId);
         if (refused !== null) return { refuse: refused };
       }
       const problem = current.tip !== null && current.problem !== null ? current.problem : null;
@@ -577,10 +578,19 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * Why `plan: run` may not re-plan the issue's approved board, or null if it may: while it
    * builds, no task may be building, in review or fixing; once it is stopped, none may still be
    * building or fixing (`replanRefusal()`). A status that cannot be read refuses too, since a run
-   * may be in flight. A re-plan replaces the board with an unapproved revision, so nothing builds
-   * until a writer approves it, which carries the status over (`carriedStatus()`).
+   * may be in flight. A board on hold (it fails `checkApprovedBoard()` against the policy at the
+   * default branch's head, or that policy is invalid) keeps a status no advance can change, so
+   * once a writer's `plan: stop` is on the issue its re-plan is allowed whatever the status says,
+   * as the on-hold comment advises (`replanCheck()`). A re-plan replaces the board with an
+   * unapproved revision, so nothing builds until a writer approves it, which carries the status
+   * over (`carriedStatus()`).
    */
-  async #replanRefusal(github: Octokit, issue: number, botLogin: string): Promise<string | null> {
+  async #replanRefusal(
+    github: Octokit,
+    issue: number,
+    botLogin: string,
+    runId: string,
+  ): Promise<string | null> {
     const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
     if (read.kind !== "approved") {
       return read.kind === "problem"
@@ -588,15 +598,50 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         : null;
     }
     if (read.status === null) return null;
-    const blocking = replanBlockers(read.status);
-    if (blocking === null) {
-      return `the approved board's \`${STATUS_FILE}\` cannot be read, so a task may still be running`;
+    // The same checks as the advance's, so the board is on hold here exactly when it is there.
+    const defaultBranch = (await github.rest.repos.get(this.#repo)).data.default_branch;
+    const head = await branchTip(github, this.#repo, defaultBranch);
+    if (head === null) throw new Error(`The default branch ${defaultBranch} is missing`);
+    const policy = await readPolicyFile(github, this.#repo, head, runId);
+    const onHold =
+      !policy.ok ||
+      !checkApprovedBoard(
+        { board: read.board, approval: read.approval, status: read.status },
+        { repo: this.env.PLAN_REPO, issue, approvedSha: read.approvedSha },
+        policy.policy,
+        STATUS_CAPS,
+      ).ok;
+    let stop: number | "unknown" | null = null;
+    if (onHold) {
+      const { data: issueData } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: issue,
+      });
+      const events = (await github.paginate(github.rest.issues.listEvents, {
+        ...this.#repo,
+        issue_number: issue,
+        per_page: 100,
+      })) as ListedEvent[];
+      stop = await stopFact(events, labelNames(issueData.labels), (login) =>
+        hasWriteAccess(github, this.#repo, login),
+      );
     }
-    if (blocking.length === 0) return null;
-    const stopped = (JSON.parse(read.status) as { state?: string }).state === "stopped";
-    return stopped
-      ? `the approved board is stopped, but ${blocking.join(", ")} still run; add \`${PLAN_LABELS.run.name}\` again once they end`
-      : `the approved board is building ${blocking.join(", ")}; add \`${PLAN_LABELS.stop.name}\` first, then \`${PLAN_LABELS.run.name}\` again once they end`;
+    const check = replanCheck(read.status, onHold, stop);
+    switch (check.kind) {
+      case "ok":
+        return null;
+      case "unreadable":
+        return `the approved board's \`${STATUS_FILE}\` cannot be read, so a task may still be running`;
+      case "blocked": {
+        const tasks = check.tasks.join(", ");
+        if (check.onHold) {
+          return `building is on hold and the approved board's status still shows ${tasks} running; add \`${PLAN_LABELS.stop.name}\` first, then \`${PLAN_LABELS.run.name}\` again`;
+        }
+        return check.stopped
+          ? `the approved board is stopped, but ${tasks} still run; add \`${PLAN_LABELS.run.name}\` again once they end`
+          : `the approved board is building ${tasks}; add \`${PLAN_LABELS.stop.name}\` first, then \`${PLAN_LABELS.run.name}\` again once they end`;
+      }
+    }
   }
 
   /** Ends a plan run that may not write the board, saying why on the issue. */

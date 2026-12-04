@@ -184,16 +184,15 @@ export function planRunId(trigger: Pick<PlanTrigger, "issue" | "kind" | "deliver
 /**
  * How far the issue's queue may trust a trigger (see `decide()`): the webhook's sender must be
  * able to push, checked live. A trigger with no sender is never trusted. An `advance` is never
- * trusted either, except a close-out tick, which only its own trigger carries: it never displaces
- * a pending run, and is dropped when one is pending, since that run ends by advancing the board
- * anyway (the stop label and the pull request are read from GitHub, not from the trigger).
+ * trusted, a close-out tick included: it takes the pending slot only while it is empty, and never
+ * displaces a pending run (a writer's `plan: run`, say), which ends by advancing the board
+ * anyway. The stop label and the pull request are read from GitHub, not from the trigger; a
+ * close-out's ticks are not, so one dropped behind a pending run counts for nothing, and the
+ * next render of the status comment undoes them. The run checks a close-out's sender live
+ * (`closedOutFact()`).
  */
 export function planAuthority(trigger: PlanTrigger): Authority {
-  if (trigger.kind === "advance") {
-    return trigger.reason === "close-out" && trigger.sender
-      ? { kind: "writer", login: trigger.sender }
-      : { kind: "unverified" };
-  }
+  if (trigger.kind === "advance") return { kind: "unverified" };
   const login = trigger.kind === "answer" ? trigger.sender : trigger.labeler;
   return login ? { kind: "writer", login } : { kind: "unverified" };
 }
