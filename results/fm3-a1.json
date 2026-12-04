@@ -1,0 +1,46 @@
+{
+ "task": "fm3",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "d1c49e0",
+ "branch": "factory-m1/m3-scheduler",
+ "base": "74ead74",
+ "gate": "`vp check --fix`, then `vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) exit 0 on the tree committed as d1c49e0: 28 files / 492 tests pass, builds pass, 0 errors, 1 pre-existing lint warning.",
+ "findings": [
+  {
+   "file": "apps/factory/src/plan/workflow.ts:583",
+   "outcome": "fixed",
+   "sha": "d1c49e0",
+   "note": "#replanRefusal() now runs the advance's own checks (policy at the default branch head, checkApprovedBoard()). On hold with a writer's plan: stop (stopFact() returns an event id), the re-plan is allowed whatever the status shows; an 'unknown' or non-writer stop still refuses, with a message naming the on-hold state. Pure decision in replanCheck() (advance.ts) with tests. renderProblem()'s advice ('add plan: stop, then plan: run') now matches what #plan accepts."
+  },
+  {
+   "file": "apps/factory/src/plan/workflow.ts:311",
+   "outcome": "fixed",
+   "sha": "d1c49e0",
+   "note": "#reconcile() moved into the run's finally block after cleanup, so failed plan/approve/answer runs advance too. #reconcile() never throws, so the run's own error is still the one reported."
+  },
+  {
+   "file": "apps/factory/src/plan/webhook.ts:191",
+   "outcome": "fixed",
+   "sha": "d1c49e0",
+   "note": "planAuthority() returns 'unverified' for every advance, close-outs included: a close-out takes only an empty pending slot and never displaces a pending plan: run. The run still counts ticks only from a sender who passes hasWriteAccess (closedOutFact()). decide() cases added to webhook.test.ts. Trade-off: the queue no longer checks a close-out sender live before it takes an empty slot (decide() and the agent are outside this task's files); the run checks it, so this fails closed."
+  },
+  {
+   "file": "apps/factory/src/plan/advance.ts:257",
+   "outcome": "won't-fix",
+   "note": "Noting-only; fails closed. Keeping an 'unknown' stop's label until events show its adder is more than a trivial tightening."
+  }
+ ],
+ "summary": "One fast-forward commit, d1c49e0, on 74ead74, fixing rm3's three nit-bugs. (1) An on-hold board re-plans once a writer's plan: stop is on the issue (replanCheck()), ending the deadlock. (2) The reconcile step runs in finally, so failed runs advance too. (3) Close-out advances are 'unverified' to the queue and never displace a pending plan: run. AGENTS.md and the M2 spec §2 re-planning paragraph are updated; README unchanged.",
+ "gotchas": [
+  "setup-repo had failed at session start; pnpm 12.25.1 + `pnpm install --frozen-lockfile` + `vp run -r typegen` in a worktree at 74ead74 worked first time.",
+  "For rfm3: the on-hold re-plan and reconcile-on-failure paths stay untested end to end while #builder() is null."
+ ],
+ "wip_branch": null,
+ "plan": {
+  "base": "factory-m1/m2-status-json",
+  "head": "factory-m1/m3-scheduler @ d1c49e0",
+  "title": "Advance an approved plan board from GitHub on every plan run",
+  "body": "Row 3 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #NN (row 2).\n\nThe plan agent becomes the board's scheduler. An advance run reads the approved board, its `status.json` and what each task's run and pull request show now, asks `nextActions()` what to do, writes the new status by compare-and-swap, and acts on it. Nothing builds yet: until rows 4 and 7 wire the build agent, `#builder()` returns null and the advance records and starts nothing, so an approved board is never shown building what nothing builds.\n\n- **Triggers.** `plan: stop` added by a writer, a closed pull request from `factory/build-<n>-<task>` (`routeBuildClosed()`, tried before review's route), and a tick of a person's task's close-out box in the status comment each start an `advance`. Every plan, approval and answer run, a failed one too, ends with the same steps (the reconcile step), so an advance the queue drops behind a pending run loses nothing. An approval of an already approved board is how a resume reaches the scheduler.\n- **Facts, checked live** (`plan/advance.ts`). Only a writer's `plan: stop` or `plan: approved` counts, from the issue's events; a stop added only by people who cannot push stops nothing, and one whose adder the events do not show stops the board. A close-out counts only from a sender who can push, on the comment that showed the status the advance passes in (the comment now carries that status's tip). Like every advance, the queue never lets it displace a pending run. `plan: stop` is removed only when no one added it again while the advance ran.\n- **On hold.** A board that fails `readApprovedBoard()` or `checkApprovedBoard()` against today's policy starts nothing, loses `plan: building`, and gets one comment saying why, since `writeStatus()` never writes a status beside it.\n- **Re-plans.** `plan: run` on an approved board with a status is refused while `replanRefusal()` names a task (\"add `plan: stop` first\"), or when the status cannot be read. A board on hold keeps a status nothing can update, so once a writer's `plan: stop` is on the issue its re-plan is allowed (`replanCheck()`), as the on-hold comment advises. The new revision's approval carries the newest earlier status found on the board branch (`carriedStatus()`), with the approval itself as the handled resume.\n- **M1 fixes.** The answer run parses `approval.json` with `parseApproval()`, names the approval commit rather than the tip, and keeps the build status when it re-renders the comment. A failed advance or approval no longer overwrites the status comment.\n- **Status comment.** It gains a State column (state, attempt, pull request, reason), the board's state and sandbox time, how to stop and resume, and the close-out boxes of person tasks whose dependencies are merged. Notices go in one short comment per advance.\n\nThe relay forwards `plan: stop` and closed pull requests from `factory/build-` branches. AGENTS.md and the spec describe the scheduler; README is unchanged, since nothing users see changes until the builder is wired.\n\n`vp run ready` passes; new tests cover the facts, the routes, the close-out boxes and the status column.\n\n## Live checks\n\n- §9.2: status writes rely on `moveBranch()`'s GraphQL `updateRefs` compare-and-swap refusing a stale `beforeOid`.\n- §9.4: stops and resumes are attributed from issue events and checked with `hasWriteAccess`, and a close-out's sender is checked live by the run.\n- §9.6: a close-out tick is read from `issue_comment.edited`, with the ticking person as `sender` and the old body in `changes.body.from`.\n- §9.7: a resume applies only when its `plan: approved` event id is newer than `handled_resume`, and a stop and a resume read together are ordered by event id.\n- The relay skips events a bot sends, so a pull request the factory merges itself never starts an advance from here; row 5 advances on its own merges.\n\n## Known gaps\n\n- A close-out tick made while another advance rewrites the status, or while a run is pending, counts for nothing (the next render undoes it); the person ticks again.\n- If an advance's write step retries after its write landed, it recomputes from its own status and the notices of the first attempt are not posted."
+ }
+}
