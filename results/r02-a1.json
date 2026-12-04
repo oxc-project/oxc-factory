@@ -1,0 +1,43 @@
+{
+  "status": "landed",
+  "sha": "d08df20",
+  "gate": "read-only review of 08c608a..d08df20 (git diff, code reading of policy.ts, protected.ts, review/report.ts, review/pr.ts, review/webhook.ts, bump-deps/workflow.ts, changes.ts, README.md, AGENTS.md); gate not rerun, t02-a1 reports vp run ready passing on d08df20 and no finding needed a run to confirm",
+  "summary": "The allowlist is opt-in and fails closed where it should: auto_merge is strict, missing means empty, triage_human_merge is refused, links and unknown modes never merge, the existing floors run first, policyRefusal still runs at merge-decision and again in the merge step, and bump-deps turns off an earlier run's auto-merge before the branch moves. One nit-bug: withinPattern treats a wildcard-free file entry (this repository's `README.md`) as a directory, so the list allows any file under a directory of that name. Two nits: the review agent still says bump-deps PRs merge on their own, and the case-insensitive match is looser than an allowlist needs.",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/policy.ts:265",
+      "summary": "withinPattern treats every entry without a wildcard as a directory, so a file entry also allows everything under a directory of the same name. `auto_merge[\"triage-fix\"]: [\"README.md\"]` allows `README.md/x.test.ts`, and so on.",
+      "failure_scenario": "A triage fix deletes README.md and adds `README.md/evil.test.ts` (or any other file under it). Every path is within `README.md` under withinPattern, so policyRefusal returns null and the review agent merges it. In this repository the root has no test script and the apps' Vitest roots are apps/*, so nothing found here runs that file at deploy. A repository that lists a file such as `apps/web/README.md`, whose Vitest include covers that app, would auto-merge a test that runs where the deploy credentials are. Of the fail-closed cases, the tests cover only `docs/a.md/b.test.ts` (a glob), not a literal file entry.",
+      "suggested_fix": "For an allowlist, only an entry ending in `/` names a directory: drop the `!/[*?]/.test(normalized)` alternative, so a wildcard-free entry without a trailing `/` matches only that exact path (or keep `docs` and `docs/` equivalent only when the base tree shows a directory there, which is more work). Change `.agents/policy.json` if it needs `docs/`-style entries, add a test that `README.md/a.test.ts` is refused under this repository's policy, and update the README/AGENTS.md wording ('ends in `/` or has no wildcard')."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/review/pr.ts:60",
+      "summary": "The review agent still skips bump-deps' PR as 'bump-deps' pull request, which merges on its own' (and webhook.ts:84 'bump-deps merges its own'). With `bump-deps: []` in this repository, none of them merges on its own any more, and the person who merges it gets no review from the agent.",
+      "failure_scenario": "A bump-deps PR left for a person: a `/review` command on it is skipped with a reason that says it merges on its own, which is now false here.",
+      "suggested_fix": "Reword both reasons (e.g. 'bump-deps' pull request, which the factory does not review'), or, as a separate decision, let the review agent review (never merge) bump-deps PRs that are left to a person."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/policy.ts:265",
+      "summary": "withinPattern lowercases both sides, like the deny-lists. For an allowlist that is the loose direction: `docs/**/*.md` also allows `DOCS/A.MD` and `Docs/x.md`, paths that differ from the listed ones on a case-sensitive checkout (Linux CI).",
+      "failure_scenario": "No exploit was found with this repository's entries (the allowed paths are still Markdown under a docs-like directory). With a directory entry such as `docs/`, a fix can add `Docs/a.test.ts`, which the author did not list, though `docs/a.test.ts` is already allowed.",
+      "suggested_fix": "Match allowlist entries case-sensitively (normalize only the leading `./` and `/`), and say so in README's `auto_merge` bullet; or record why case-insensitive is fine."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/policy.ts:72",
+      "summary": "Refusing `triage_human_merge` makes every repository whose policy still has it invalid. Its bump-deps runs fail without retries and its triage runs try no fix until the file is migrated. That is the fail-closed choice the brief asked for; this repository's own file is migrated in the same commit. Say it in the PR's notes for other repositories."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/bump-deps/workflow.ts:86",
+      "summary": "disableAutoMerge uses GraphQL (disablePullRequestAutoMerge) from the Worker. It is untested live, like enablePullRequestAutoMerge. With `bump-deps: []` it runs on every bump-deps run that finds the App's open PR with auto-merge on. If it fails, the step retries and the run fails before the branch moves, so it fails closed."
+    }
+  ],
+  "gotchas": [
+    "setup-repo failed at session start (the board gotcha's ERR_PNPM_BROKEN_LOCKFILE, likely); this review did not need node_modules, so it was not repaired."
+  ],
+  "wip_branch": null
+}
