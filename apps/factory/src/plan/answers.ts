@@ -325,3 +325,64 @@ export function previousAnswers(text: string | null): {
     readThrough: parsed.data.answers_read_through,
   };
 }
+
+/**
+ * Why an approval at `tip` would leave out answers given before it, or an empty list. The status
+ * comment as GitHub has it now (`live`) must tick the same boxes as the comment the factory
+ * renders from the board (`expected`), and show the same revision: a box ticked there and not on
+ * the board is an answer whose run has not recorded it yet, one whose trigger the queue dropped,
+ * or a tick by someone who cannot push that no run has undone yet. A writer's quote-reply after
+ * the board's `answers_read_through` (`quotes`) that would change an answer (`resolveAnswers()`)
+ * is one no run has recorded yet; so is any quote-reply whose author was left unchecked
+ * (`unchecked`). Each reason names only question ids, letters, comment ids and logins.
+ */
+export function pendingAnswers(input: {
+  tip: string;
+  questions: readonly BoardQuestion[];
+  answers: readonly BoardAnswer[];
+  expected: string;
+  live: string | null;
+  quotes: readonly AnswerComment[];
+  unchecked: boolean;
+}): string[] {
+  const { tip, expected, live } = input;
+  const reasons: string[] = [];
+  if (live === null) {
+    reasons.push("the plan's status comment is missing");
+  } else {
+    const shown = shownRevision(live);
+    if (shown !== tip)
+      reasons.push(`the status comment shows ${shown ?? "no revision"}, not ${tip}`);
+    const want = boxes(expected);
+    const have = boxes(live);
+    const differ = new Set<string>();
+    for (const key of new Set([...want.keys(), ...have.keys()])) {
+      if ((want.get(key) ?? false) !== (have.get(key) ?? false)) differ.add(key.split(" ")[0]!);
+    }
+    for (const id of [...differ].sort()) {
+      const ticked = [...have]
+        .filter(([key, on]) => on && key.startsWith(`${id} `))
+        .map(([key]) => key.split(" ")[1]!);
+      reasons.push(
+        `${id}: the status comment ticks ${ticked.length > 0 ? ticked.join(", ") : "nothing"}, which the board does not record`,
+      );
+    }
+  }
+  if (input.quotes.length > 0) {
+    const resolved = resolveAnswers({
+      tip,
+      questions: input.questions,
+      answers: input.answers,
+      edit: null,
+      comments: input.quotes,
+    });
+    if (resolved.changed) {
+      const ids = [...input.quotes].sort((a, b) => a.id - b.id).map((quote) => quote.id);
+      reasons.push(`quote-replies not recorded yet (comments ${ids.join(", ")})`);
+    }
+  }
+  if (input.unchecked) {
+    reasons.push("more people quote-replied a question than one run checks for push access");
+  }
+  return reasons;
+}

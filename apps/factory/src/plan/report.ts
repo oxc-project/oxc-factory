@@ -151,7 +151,7 @@ export function renderStatus(input: {
       );
     } else if (!approval) {
       lines.push(
-        `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for Other, quote-replies the line \`Question qN:\` and writes the answer below the quote (several questions can be answered in one comment); the factory records the answer and plans again. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks.`,
+        `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for Other, quote-replies the line \`Question qN:\` and writes the answer below the quote (several questions can be answered in one comment); the factory records the answer and plans again. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
         "",
       );
     }

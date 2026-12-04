@@ -3,6 +3,7 @@ import {
   boxes,
   carryAnswers,
   hasQuoteAnswer,
+  pendingAnswers,
   previousAnswers,
   quoteAnswers,
   recommendedAnswers,
@@ -223,5 +224,72 @@ describe("previousAnswers", () => {
     expect(previousAnswers(null)).toBeNull();
     expect(previousAnswers("{")).toBeNull();
     expect(previousAnswers(JSON.stringify({ questions: QUESTIONS }))).toBeNull();
+  });
+});
+
+describe("pendingAnswers", () => {
+  function status(ticked: Record<string, string>, sha = TIP): string {
+    const lines = [revisionMarker(sha)];
+    for (const question of QUESTIONS) {
+      lines.push(`Question ${question.id}: ${question.text}`);
+      for (const choice of [...Object.keys(question.options), "other"]) {
+        const box = ticked[question.id] === choice ? "x" : " ";
+        lines.push(`- [${box}] **${question.id} ${choice}.** ...`);
+      }
+    }
+    return lines.join("\n");
+  }
+  const expected = status({ q1: "b", q2: "a" });
+  function pending(input: Partial<Parameters<typeof pendingAnswers>[0]> = {}) {
+    return pendingAnswers({
+      tip: TIP,
+      questions: QUESTIONS,
+      answers: START,
+      expected,
+      live: expected,
+      quotes: [],
+      unchecked: false,
+      ...input,
+    });
+  }
+
+  it("passes when the status comment ticks what the board records and no answer is unread", () => {
+    expect(pending()).toEqual([]);
+  });
+
+  it("refuses a box the board does not record, whoever ticked it", () => {
+    expect(pending({ live: status({ q1: "a", q2: "a" }) })).toEqual([
+      "q1: the status comment ticks a, which the board does not record",
+    ]);
+    expect(pending({ live: status({ q1: "b" }) })).toEqual([
+      "q2: the status comment ticks nothing, which the board does not record",
+    ]);
+    const both = expected.replace("- [ ] **q1 a.**", "- [x] **q1 a.**");
+    expect(pending({ live: both })).toEqual([
+      "q1: the status comment ticks a, b, which the board does not record",
+    ]);
+  });
+
+  it("refuses a missing status comment, or one that shows another revision", () => {
+    expect(pending({ live: null })).toEqual(["the plan's status comment is missing"]);
+    const other = "b".repeat(40);
+    expect(pending({ live: status({ q1: "b", q2: "a" }, other) })).toEqual([
+      `the status comment shows ${other}, not ${TIP}`,
+    ]);
+  });
+
+  it("refuses a writer's unread quote-reply that would change an answer", () => {
+    expect(pending({ quotes: [quote(9, "> Question q1: Which way?\n\nNeither.")] })).toEqual([
+      "quote-replies not recorded yet (comments 9)",
+    ]);
+    // One the answer run would ignore, with a note, is not pending.
+    expect(pending({ quotes: [quote(9, "> Question q1: Which way?\n")] })).toEqual([]);
+    expect(pending({ quotes: [quote(9, "> Question q7: What?\n\nYes.")] })).toEqual([]);
+  });
+
+  it("refuses when a quote-reply's author was left unchecked", () => {
+    expect(pending({ unchecked: true })).toEqual([
+      "more people quote-replied a question than one run checks for push access",
+    ]);
   });
 });

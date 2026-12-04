@@ -36,6 +36,7 @@ import {
 import {
   hasQuoteAnswer,
   carryAnswers,
+  pendingAnswers,
   previousAnswers,
   resolveAnswers,
   type AnswerComment,
@@ -80,6 +81,55 @@ export type PlanResult =
   | { status: "refused"; reason: string; comment: string }
   | { status: "label-refused"; reason: string; comment: string }
   | { status: "approved"; sha: string; by: string; commit: string; comment: string };
+
+type Comments = Awaited<
+  ReturnType<Awaited<ReturnType<typeof connectApp>>["github"]["rest"]["issues"]["listComments"]>
+>["data"];
+
+/**
+ * The quote-replies (`hasQuoteAnswer()`) after comment `after` whose author can push, checked
+ * live for at most `MAX_AUTHORS` authors. `readThrough` is the last comment read in full: it
+ * stops before the first quote-reply whose author was left unchecked, so a later run reads it
+ * again, and `unchecked` says one was.
+ */
+async function readQuoteReplies(
+  github: Awaited<ReturnType<typeof connectApp>>["github"],
+  ref: RepoRef,
+  comments: Comments,
+  after: number,
+): Promise<{ quotes: AnswerComment[]; readThrough: number; unchecked: boolean }> {
+  const canPush = new Map<string, boolean>();
+  const quotes: AnswerComment[] = [];
+  let readThrough = after;
+  let unchecked = false;
+  for (const comment of [...comments].sort((a, b) => a.id - b.id)) {
+    if (comment.id <= after) continue;
+    const login = comment.user?.login;
+    const quoting =
+      login !== undefined &&
+      !isBot(comment.user ?? undefined) &&
+      hasQuoteAnswer(comment.body ?? "");
+    if (quoting) {
+      let ok = canPush.get(login);
+      if (ok === undefined && canPush.size >= MAX_AUTHORS) unchecked = true;
+      if (unchecked) break;
+      if (ok === undefined) {
+        ok = await hasWriteAccess(github, ref, login);
+        canPush.set(login, ok);
+      }
+      if (ok) {
+        quotes.push({
+          id: comment.id,
+          author: login,
+          createdAt: comment.created_at,
+          body: comment.body ?? "",
+        });
+      }
+    }
+    readThrough = comment.id;
+  }
+  return { quotes, readThrough, unchecked };
+}
 
 /** The status comment's URL on `issue`, or null if there is none yet. */
 async function findStatus(
@@ -539,6 +589,38 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           `the issue's title or body changed since it was planned; add \`${PLAN_LABELS.run.name}\` to plan again`,
         );
       }
+      // Every answer given before the label must be on the board it approves: the status
+      // comment ticks only what the board records, and no writer's quote-reply is unread.
+      const comments = await github.paginate(github.rest.issues.listComments, {
+        ...this.#repo,
+        issue_number: trigger.issue,
+        per_page: 100,
+      });
+      const live = comments.find(
+        (comment) =>
+          comment.user?.login === botLogin && comment.body?.includes(statusMarker(trigger.issue)),
+      );
+      const replies = await readQuoteReplies(
+        github,
+        this.#repo,
+        comments,
+        board.board.answers_read_through,
+      );
+      const pending = pendingAnswers({
+        tip: sha,
+        questions: board.board.questions,
+        answers: board.board.answers,
+        expected: renderStatus({ repo, board: board.board, sha, branch, approval: null }),
+        live: live?.body ?? null,
+        quotes: replies.quotes,
+        unchecked: replies.unchecked,
+      });
+      if (pending.length > 0) {
+        return refuse(
+          `answers given on the issue are not all recorded on ${sha}; wait for the factory's answer run to post; if none comes (a tick by someone who cannot push, or one whose run was dropped), set the boxes back to the board's answers, or untick and tick a box again to answer it; then add \`${label}\` again`,
+          pending,
+        );
+      }
       return { kind: "ok" as const, sha, board: board.board, boardBlob: files.get(BOARD_FILE)! };
     });
     if (checked.kind === "skip") return { status: "skipped", reason: checked.skip };
@@ -704,34 +786,21 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         issue_number: trigger.issue,
         per_page: 100,
       });
-      const canPush = new Map<string, boolean>();
-      const quotes: AnswerComment[] = [];
-      let readThrough = board.answers_read_through;
-      for (const comment of comments) {
-        if (comment.id <= board.answers_read_through) continue;
-        readThrough = Math.max(readThrough, comment.id);
-        const login = comment.user?.login;
-        if (!login || isBot(comment.user ?? undefined) || !hasQuoteAnswer(comment.body ?? "")) {
-          continue;
-        }
-        let ok = canPush.get(login);
-        if (ok === undefined) {
-          if (canPush.size >= MAX_AUTHORS) continue;
-          ok = await hasWriteAccess(github, this.#repo, login);
-          canPush.set(login, ok);
-        }
-        if (!ok) continue;
-        quotes.push({
-          id: comment.id,
-          author: login,
-          createdAt: comment.created_at,
-          body: comment.body ?? "",
-        });
+      const { quotes, readThrough, unchecked } = await readQuoteReplies(
+        github,
+        this.#repo,
+        comments,
+        board.answers_read_through,
+      );
+      if (unchecked) {
+        notes.push(
+          `More than ${MAX_AUTHORS} people quote-replied a question since the answers were last recorded, so later quote-replies are not read yet; delete the ones that are not answers`,
+        );
       }
       if (approval) {
         if ((edit && writer) || quotes.length > 0) {
           notes.push(
-            `The plan is approved at ${approval.sha}; answers given since are not recorded`,
+            `The plan is approved at ${approval.sha}; these answers are not recorded on the approved board`,
           );
         }
         log("answers-resolved", { runId, tip, approved: true, notes });
