@@ -104,26 +104,144 @@ export function retargetedReason(baseRef: string): string {
 
 export type Readiness =
   | { state: "ready" }
-  | { state: "wait" }
+  /**
+   * `check` is the check the merge waits for, on a base branch that requires none. `noChecks`
+   * marks a wait for a first check, which counts toward `NO_CHECKS_GRACE_CHECKS`.
+   */
+  | { state: "wait"; check?: WaitedCheck; noChecks?: true }
   | { state: "refused"; reason: string };
 
+/** A check that has not passed yet: still running, or failed and waiting for a re-run. */
+export interface WaitedCheck {
+  name: string;
+  failed: boolean;
+}
+
 /**
- * What GitHub's `mergeable_state` means for a run that waits for the required checks only:
+ * How many merge checks must see no check on the commit before a base branch that requires
+ * none takes that as all passed, so CI that registers its first check late is still waited
+ * for. Only merge checks that read the checks count; those that see `blocked` or `unknown`,
+ * or are rate-limited, do not.
+ */
+export const NO_CHECKS_GRACE_CHECKS = 3;
+
+/** One check run or commit status on the reviewed commit. */
+export interface CheckResult {
+  name: string;
+  completed: boolean;
+  /** Completed with success, or as neutral or skipped. */
+  passed: boolean;
+}
+
+/**
+ * What the merge waits for besides `mergeable_state`. With required status checks on the base
+ * branch, GitHub blocks the merge until they pass, so nothing more. Without them, GitHub calls
+ * a commit with a pending or failing check `unstable` too, so the merge waits for `checks`,
+ * every check run and commit status on the reviewed commit; null when the App cannot read
+ * them.
+ */
+export type CheckGate =
+  | { required: true }
+  | { required: false; checks: readonly CheckResult[] | null };
+
+/** A check run as the checks API lists it. */
+export function checkRunResult(run: {
+  name: string;
+  status: string;
+  conclusion: string | null;
+}): CheckResult {
+  const completed = run.status === "completed";
+  const passed = completed && ["success", "neutral", "skipped"].includes(run.conclusion ?? "");
+  return { name: run.name, completed, passed };
+}
+
+/**
+ * The commit statuses as the statuses API lists them, newest first: the latest status of each
+ * context. The combined status already holds only those.
+ */
+export function commitStatusResults(
+  statuses: readonly { context: string; state: string }[],
+): CheckResult[] {
+  const latest = new Map<string, CheckResult>();
+  for (const { context, state } of statuses) {
+    if (latest.has(context)) continue;
+    latest.set(context, {
+      name: context,
+      completed: state !== "pending",
+      passed: state === "success",
+    });
+  }
+  return [...latest.values()];
+}
+
+/**
+ * Whether the base branch requires status checks, from its classic branch protection (the
+ * branch API's `protection`) and the rulesets that apply to it (the branch-rules API).
+ */
+export function hasRequiredChecks(
+  protection:
+    | {
+        required_status_checks?: {
+          enforcement_level?: string;
+          contexts?: readonly string[];
+          checks?: readonly unknown[];
+        };
+      }
+    | null
+    | undefined,
+  rules: readonly { type: string; parameters?: unknown }[],
+): boolean {
+  const classic = protection?.required_status_checks;
+  if (
+    classic &&
+    classic.enforcement_level !== "off" &&
+    ((classic.contexts?.length ?? 0) > 0 || (classic.checks?.length ?? 0) > 0)
+  ) {
+    return true;
+  }
+  return rules.some((rule) => {
+    if (rule.type !== "required_status_checks") return false;
+    const params = rule.parameters as { required_status_checks?: readonly unknown[] } | undefined;
+    return (params?.required_status_checks?.length ?? 0) > 0;
+  });
+}
+
+/** Whether `mergeableState` lets the merge go ahead once the checks allow it. */
+export function needsCheckGate(mergeableState: string): boolean {
+  return ["clean", "unstable", "has_hooks"].includes(mergeableState);
+}
+
+/**
+ * What GitHub's `mergeable_state`, and the checks the base branch does not require, mean for
+ * the merge:
  *
  * - clean: mergeable, every check passed;
- * - unstable: mergeable, the required checks passed, and an optional one failed or is pending;
+ * - unstable: mergeable, and a check that is not required failed or is pending. Ready only
+ *   when the base branch requires checks, which then passed; without required checks, the
+ *   merge waits until every check on the commit has passed, and waits out a failed one in
+ *   case it is re-run;
  * - has_hooks: mergeable, with pre-receive hooks;
  * - dirty: merge conflicts, which waiting does not fix;
  * - behind: the branch rules require the branch to be up to date, and updating it is a push;
  * - blocked (a required check or another branch rule is unmet), unknown (still computing):
  *   wait.
+ *
+ * `gate` is read only for the states `needsCheckGate()` names. `noChecksBefore` counts the
+ * earlier merge checks that waited with `noChecks`.
  */
-export function mergeReadiness(mergeableState: string): Readiness {
+export function mergeReadiness(
+  mergeableState: string,
+  gate: CheckGate | undefined,
+  noChecksBefore: number,
+): Readiness {
   switch (mergeableState) {
     case "clean":
     case "unstable":
     case "has_hooks":
-      return { state: "ready" };
+      if (!gate) return { state: "wait" };
+      return gate.required
+        ? { state: "ready" }
+        : checksReadiness(mergeableState, gate.checks, noChecksBefore);
     case "dirty":
       return { state: "refused", reason: "it has merge conflicts" };
     case "behind":
@@ -136,14 +254,62 @@ export function mergeReadiness(mergeableState: string): Readiness {
   }
 }
 
-/** Why the run gave up after waiting `minutes`, from the last `mergeable_state` it read. */
-export function waitedReason(mergeableState: string | null, minutes: number): string {
+/**
+ * Why a commit whose checks the App cannot read never merges. It fails closed: an install
+ * without these permissions gets no auto-merge until it grants them.
+ */
+export const UNREADABLE_CHECKS_REASON =
+  "the base branch requires no status checks, and the factory cannot read the commit's checks to wait for them: the GitHub App needs read access to Checks and Commit statuses";
+
+/**
+ * Whether every check passed, for a base branch that requires none. A commit whose checks the
+ * App cannot read never merges, whatever its state, since a check it cannot see may be failing
+ * or not registered yet.
+ */
+function checksReadiness(
+  mergeableState: string,
+  checks: readonly CheckResult[] | null,
+  noChecksBefore: number,
+): Readiness {
+  if (!checks) return { state: "refused", reason: UNREADABLE_CHECKS_REASON };
+  if (checks.length > 0) {
+    const failed = checks.find((check) => check.completed && !check.passed);
+    if (failed) return { state: "wait", check: { name: failed.name, failed: true } };
+    const pending = checks.find((check) => !check.completed);
+    if (pending) return { state: "wait", check: { name: pending.name, failed: false } };
+    return { state: "ready" };
+  }
+  // Something has not passed that the checks do not list yet.
+  if (mergeableState === "unstable") return { state: "wait" };
+  // No check seen: CI may not have registered one yet.
+  return noChecksBefore >= NO_CHECKS_GRACE_CHECKS
+    ? { state: "ready" }
+    : { state: "wait", noChecks: true };
+}
+
+/**
+ * Why the run gave up after waiting `minutes`, from the last `mergeable_state` it read (null
+ * when every read was rate-limited), or the check it last waited for on a base branch that
+ * requires none.
+ */
+export function waitedReason(
+  mergeableState: string | null,
+  minutes: number,
+  check?: WaitedCheck,
+): string {
+  if (check?.failed) {
+    return `the check ${inlineCode(check.name)} failed and had not passed on a re-run after ${minutes} minutes, and the base branch requires no status checks`;
+  }
+  if (check) {
+    return `the check ${inlineCode(check.name)} had not completed after ${minutes} minutes, and the base branch requires no status checks`;
+  }
   switch (mergeableState) {
     case "blocked":
       return `GitHub still blocked the merge after ${minutes} minutes: a required check had not passed, or another branch rule was not met`;
     case "unknown":
-    case null:
       return `GitHub had not worked out whether it can be merged after ${minutes} minutes`;
+    case null:
+      return `GitHub's rate limit kept the factory from reading the pull request and its checks for ${minutes} minutes`;
     default:
       return `GitHub still reported it as \`${mergeableState}\` after ${minutes} minutes`;
   }

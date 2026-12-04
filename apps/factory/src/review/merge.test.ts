@@ -1,12 +1,20 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  checkRunResult,
+  commitStatusResults,
   COMPARE_FILE_CAP,
   comparedFiles,
+  hasRequiredChecks,
   mergeReadiness,
+  needsCheckGate,
+  NO_CHECKS_GRACE_CHECKS,
+  UNREADABLE_CHECKS_REASON,
   stopReason,
   waitedReason,
+  type CheckResult,
   type MergeState,
 } from "./merge.ts";
+import { isRateLimited } from "./pr.ts";
 
 const SHA = "8c79f1f232351812ea917f1f38fd8b9508dba0af";
 const REVIEWED = { headSha: SHA, baseRef: "main" };
@@ -59,28 +67,168 @@ describe("stopReason", () => {
 });
 
 describe("mergeReadiness", () => {
-  it("merges once the required checks pass, whatever optional checks say", () => {
+  const required = { required: true } as const;
+  const none = (...checks: CheckResult[]) => ({ required: false, checks }) as const;
+  const unreadable = { required: false, checks: null } as const;
+  const passed = (name: string): CheckResult => ({ name, completed: true, passed: true });
+  const pending = (name: string): CheckResult => ({ name, completed: false, passed: false });
+  const failed = (name: string): CheckResult => ({ name, completed: true, passed: false });
+  const late = NO_CHECKS_GRACE_CHECKS;
+
+  it("merges once the required checks pass, whatever other checks say", () => {
     for (const s of ["clean", "unstable", "has_hooks"]) {
-      expect(mergeReadiness(s)).toEqual({ state: "ready" });
+      expect(mergeReadiness(s, required, 0)).toEqual({ state: "ready" });
     }
   });
 
-  it("waits while a required check or rule is pending, or GitHub is still computing", () => {
+  it("without required checks, waits for every check on the commit", () => {
+    for (const s of ["clean", "unstable", "has_hooks"]) {
+      expect(mergeReadiness(s, none(passed("ci"), pending("lint")), 0)).toEqual({
+        state: "wait",
+        check: { name: "lint", failed: false },
+      });
+      expect(mergeReadiness(s, none(passed("ci"), passed("lint")), 0)).toEqual({ state: "ready" });
+    }
+  });
+
+  it("without required checks, waits out a failed check in case it is re-run", () => {
+    expect(mergeReadiness("unstable", none(pending("ci"), failed("lint")), late)).toEqual({
+      state: "wait",
+      check: { name: "lint", failed: true },
+    });
+  });
+
+  it("waits a few merge checks for a first check before taking none as passed", () => {
+    for (const s of ["clean", "has_hooks"]) {
+      for (let before = 0; before < NO_CHECKS_GRACE_CHECKS; before++) {
+        expect(mergeReadiness(s, none(), before)).toEqual({ state: "wait", noChecks: true });
+      }
+      expect(mergeReadiness(s, none(), late)).toEqual({ state: "ready" });
+    }
+    expect(mergeReadiness("unstable", none(), late)).toEqual({ state: "wait" });
+  });
+
+  it("refuses every state when it cannot read the checks, naming the permissions", () => {
+    for (const s of ["clean", "has_hooks", "unstable"]) {
+      for (const before of [0, late, late + 5]) {
+        expect(mergeReadiness(s, unreadable, before)).toEqual({
+          state: "refused",
+          reason: UNREADABLE_CHECKS_REASON,
+        });
+      }
+    }
+    expect(UNREADABLE_CHECKS_REASON).toContain("Checks and Commit statuses");
+  });
+
+  it("waits while GitHub blocks the merge or is still computing", () => {
     for (const s of ["blocked", "unknown", "draft"]) {
-      expect(mergeReadiness(s)).toEqual({ state: "wait" });
+      expect(needsCheckGate(s)).toBe(false);
+      expect(mergeReadiness(s, undefined, 0)).toEqual({ state: "wait" });
     }
   });
 
-  it("gives up on what waiting cannot fix", () => {
-    expect(mergeReadiness("dirty")).toEqual({ state: "refused", reason: "it has merge conflicts" });
-    expect(mergeReadiness("behind")).toMatchObject({ state: "refused" });
+  it("refuses what waiting cannot fix", () => {
+    expect(needsCheckGate("dirty")).toBe(false);
+    expect(mergeReadiness("dirty", undefined, 0)).toEqual({
+      state: "refused",
+      reason: "it has merge conflicts",
+    });
+    expect(mergeReadiness("behind", undefined, 0)).toMatchObject({ state: "refused" });
+  });
+
+  it("reads the checks only for the states that can merge", () => {
+    for (const s of ["clean", "unstable", "has_hooks"]) expect(needsCheckGate(s)).toBe(true);
+  });
+});
+
+describe("isRateLimited", () => {
+  const error = (headers: Record<string, string>, message = "Forbidden") => ({
+    status: 403,
+    message,
+    response: { headers },
+  });
+
+  it("tells GitHub's rate limits from a missing permission", () => {
+    expect(isRateLimited(error({ "x-ratelimit-remaining": "0" }))).toBe(true);
+    expect(isRateLimited(error({ "retry-after": "60" }))).toBe(true);
+    expect(isRateLimited(error({}, "You have exceeded a secondary rate limit"))).toBe(true);
+    expect(isRateLimited(error({ "x-ratelimit-remaining": "4999" }))).toBe(false);
+    expect(isRateLimited({ ...error({ "retry-after": "60" }), status: 429 })).toBe(true);
+    expect(isRateLimited({ ...error({ "retry-after": "60" }), status: 500 })).toBe(false);
+    expect(isRateLimited({ ...error({}), status: 429 })).toBe(true);
+    expect(isRateLimited(new Error("Resource not accessible by integration"))).toBe(false);
+  });
+});
+
+describe("check results", () => {
+  it("counts success, neutral and skipped check runs as passed", () => {
+    expect(checkRunResult({ name: "a", status: "completed", conclusion: "skipped" })).toEqual({
+      name: "a",
+      completed: true,
+      passed: true,
+    });
+    expect(checkRunResult({ name: "a", status: "completed", conclusion: "failure" }).passed).toBe(
+      false,
+    );
+    expect(checkRunResult({ name: "a", status: "in_progress", conclusion: null })).toEqual({
+      name: "a",
+      completed: false,
+      passed: false,
+    });
+  });
+
+  it("keeps the newest status of each context", () => {
+    expect(
+      commitStatusResults([
+        { context: "ci", state: "success" },
+        { context: "ci", state: "failure" },
+        { context: "deploy", state: "pending" },
+        { context: "lint", state: "error" },
+      ]),
+    ).toEqual([
+      { name: "ci", completed: true, passed: true },
+      { name: "deploy", completed: false, passed: false },
+      { name: "lint", completed: true, passed: false },
+    ]);
+  });
+});
+
+describe("hasRequiredChecks", () => {
+  it("reads classic branch protection", () => {
+    const protection = (contexts: string[], enforcement_level = "everyone") => ({
+      required_status_checks: { enforcement_level, contexts, checks: [] },
+    });
+    expect(hasRequiredChecks(protection(["ci"]), [])).toBe(true);
+    expect(hasRequiredChecks(protection([]), [])).toBe(false);
+    expect(hasRequiredChecks(protection(["ci"], "off"), [])).toBe(false);
+    expect(hasRequiredChecks(null, [])).toBe(false);
+    expect(hasRequiredChecks({}, [])).toBe(false);
+  });
+
+  it("reads rulesets", () => {
+    const rule = (checks: { context: string }[]) => ({
+      type: "required_status_checks",
+      parameters: { required_status_checks: checks, strict_required_status_checks_policy: false },
+    });
+    expect(hasRequiredChecks(undefined, [{ type: "deletion" }, rule([{ context: "ci" }])])).toBe(
+      true,
+    );
+    expect(hasRequiredChecks(undefined, [rule([])])).toBe(false);
+    expect(hasRequiredChecks(undefined, [{ type: "pull_request", parameters: {} }])).toBe(false);
   });
 });
 
 describe("waitedReason", () => {
   it("says what GitHub last reported", () => {
     expect(waitedReason("blocked", 30)).toMatch(/blocked the merge after 30 minutes/);
-    expect(waitedReason(null, 30)).toMatch(/had not worked out/);
+    expect(waitedReason("unknown", 30)).toMatch(/had not worked out/);
+    expect(waitedReason(null, 30)).toMatch(/rate limit kept the factory .* for 30 minutes/);
     expect(waitedReason("weird", 30)).toContain("`weird`");
+    expect(waitedReason("unstable", 30, { name: "ci", failed: false })).toMatch(
+      /check `ci` had not completed after 30/,
+    );
+    expect(waitedReason("unstable", 30, { name: "lint`\n@x", failed: true })).toMatch(
+      /check ``lint` @x`` failed and had not passed on a re-run after 30/,
+    );
   });
 });

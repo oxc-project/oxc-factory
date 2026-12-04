@@ -4,10 +4,17 @@
  * patches, which the post-review step reads again itself.
  */
 import { BUMP_DEPS_BRANCH, isTriageFixBranch } from "../branches.ts";
-import { hasWriteAccess, type Octokit, type RepoRef } from "../github.ts";
+import { hasWriteAccess, httpStatus, type Octokit, type RepoRef } from "../github.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
-import { type ChangedFile, toChangedFile } from "./merge.ts";
+import {
+  type ChangedFile,
+  type CheckGate,
+  checkRunResult,
+  commitStatusResults,
+  hasRequiredChecks,
+  toChangedFile,
+} from "./merge.ts";
 import type { Eligibility } from "./report.ts";
 import { SKIP_LABEL, type Trigger } from "./webhook.ts";
 
@@ -151,4 +158,83 @@ async function eligibility(
     eligible: false,
     reason: `its author cannot push to the repository, so a maintainer merges it`,
   };
+}
+
+/**
+ * Reads the base branch's required checks and, when it has none, the checks on `headSha`,
+ * live. A 403 or 404 for the branch rules reads as no required checks; for the checks
+ * themselves, as checks the App cannot read (see `mergeReadiness()`). A rate-limited 403 or
+ * 429 is thrown, not read as either.
+ */
+export async function loadCheckGate(
+  github: Octokit,
+  ref: RepoRef,
+  baseRef: string,
+  headSha: string,
+): Promise<CheckGate> {
+  const denied = (error: unknown) => {
+    const code = httpStatus(error);
+    if (code === 404 || (code === 403 && !isRateLimited(error))) return null;
+    throw error;
+  };
+  const branch = await github.rest.repos
+    .getBranch({ ...ref, branch: baseRef })
+    .then(({ data }) => data, denied);
+  const rules = await github
+    .paginate(github.rest.repos.getBranchRules, { ...ref, branch: baseRef, per_page: 100 })
+    .catch(denied);
+  if (hasRequiredChecks(branch?.protection, rules ?? [])) return { required: true };
+
+  const runs = await github
+    .paginate(github.rest.checks.listForRef, {
+      ...ref,
+      ref: headSha,
+      filter: "latest",
+      per_page: 100,
+    })
+    .catch(denied);
+  const statuses = await latestStatuses(github, ref, headSha).catch(denied);
+  if (!runs || !statuses) return { required: false, checks: null };
+  return {
+    required: false,
+    checks: [...runs.map(checkRunResult), ...commitStatusResults(statuses)],
+  };
+}
+
+/**
+ * The latest status of each context on `sha`, from the combined status, which Octokit's
+ * paginate() cannot page.
+ */
+async function latestStatuses(github: Octokit, ref: RepoRef, sha: string) {
+  const statuses: { context: string; state: string }[] = [];
+  for (let page = 1; ; page++) {
+    const { data } = await github.rest.repos.getCombinedStatusForRef({
+      ...ref,
+      ref: sha,
+      per_page: 100,
+      page,
+    });
+    statuses.push(...data.statuses);
+    if (data.statuses.length < 100 || statuses.length >= data.total_count) return statuses;
+  }
+}
+
+/**
+ * Whether a 403 or 429 is GitHub's rate limit, primary or secondary, rather than a missing
+ * permission. A rate-limited read is waited out, not taken as unreadable.
+ */
+export function isRateLimited(error: unknown): boolean {
+  const code = httpStatus(error);
+  if (code === 429) return true;
+  if (code !== 403) return false;
+  const { response, message } = error as {
+    response?: { headers?: Record<string, string | number | undefined> };
+    message?: string;
+  };
+  const headers = response?.headers ?? {};
+  return (
+    String(headers["x-ratelimit-remaining"]) === "0" ||
+    headers["retry-after"] !== undefined ||
+    /rate limit/i.test(message ?? "")
+  );
 }
