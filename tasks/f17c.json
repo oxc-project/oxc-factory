@@ -7,7 +7,7 @@
   "files": [],
   "brief": "User-approved round (decisions.md: \"A\" for rf17b/rf18b; the cap does not apply; must-fixes from its review go to the user). Read decisions.md and results/rf17b-a1.json. On factory-foundation/t17-review-fixes-a (now eda2a3e), fix rf17b's must-fix: pnpm 12.25.1 applies YAML merge keys (`<<:`) but the checker parses YAML 1.2 without them. In a changed lockfile, fail closed on any `<<` merge key, YAML anchor or alias, and any unknown top-level key, anywhere. Add rf17b's real-pnpm reproduction (is-odd@3.0.1 snapshot with `<<: {dependencies: {is-number: is-even@1.0.0}}`, and the top-level `<<:` cases) as tests. Check the repository's real pnpm-lock.yaml still passes.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 → t10, r02 #1 → t11, r05 #1 → t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydaYEsymPSPbkcZRH4S",
   "attempts": 1,
   "wip_branch": null,
