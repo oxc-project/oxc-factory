@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { agentMarkdown, blobLink, inlineCode, neutralize, repoPath } from "../markdown.ts";
-import { POLICY_PATH, type ParsedPolicy } from "../policy.ts";
+import { POLICY_PATH, type ParsedPolicy, type RepoPolicy } from "../policy.ts";
 import {
   isSensitivePath,
   isTriageForbiddenPath,
   triageForbidden,
-  triageHumanMerge,
+  autoMergeAllows,
   type PathChange,
 } from "../protected.ts";
 import { retargetedReason } from "./merge.ts";
@@ -120,8 +120,9 @@ function listPaths(paths: readonly string[]): string {
  *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines;
  * - a triage fix, written from an untrusted issue, also never changes a file that runs in CI
  *   or at deploy time (`isSensitivePath`), nor a path the base commit's policy forbids a triage
- *   fix (`triageForbidden`) or leaves to a person to merge (`triageHumanMerge`), and never
- *   merges when that policy is invalid or unread.
+ *   fix (`triageForbidden`), and merges only when that policy lists every changed path under
+ *   `auto_merge["triage-fix"]` (`autoMergeAllows`), none a symbolic link, so a person merges
+ *   every triage fix by default; never when that policy is invalid or unread.
  */
 export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.verdict !== "approve") return { merge: false, reason: "the review did not approve" };
@@ -165,9 +166,10 @@ export function mergeDecision(input: MergeInput): MergeDecision {
  * Why the repository's policy (`policy`, read at the base commit) refuses to merge a triage fix
  * that changes `paths`, or null if it allows it. It refuses a file list that may be incomplete
  * (`fileCount`: GitHub lists at most `LIST_FILES_LIMIT` files), an invalid or unread policy, a path
- * the policy forbids a triage fix or leaves to a person to merge, and a symbolic link (`links`)
- * that can stand in for one, as `touchesPattern` explains. The merge step checks it again
- * against the newest base commit.
+ * the policy forbids a triage fix, or a symbolic link (`links`) that can stand in for one, as
+ * `touchesPattern` explains, and then any path its `auto_merge["triage-fix"]` does not list
+ * (`autoMergeAllows`), and any symbolic link, or any path at all when the modes are unknown. The
+ * merge step checks it again against the newest base commit.
  */
 export function policyRefusal(
   input: Pick<MergeInput, "paths" | "policy" | "links" | "fileCount">,
@@ -188,13 +190,46 @@ export function policyRefusal(
       input,
       triageForbidden(input.policy.policy),
       "the repository's policy forbids a triage fix",
-    ) ??
-    matchRefusal(
-      input,
-      triageHumanMerge(input.policy.policy),
-      "the repository's policy (`triage_human_merge`) leaves to a person, so a person must merge this pull request",
-    )
+    ) ?? autoMergeRefusal(input, input.policy.policy)
   );
+}
+
+/**
+ * Why a triage fix that changes `paths` must be merged by a person under `policy`, which must
+ * list each of them under `auto_merge["triage-fix"]`, or null if none must. A symbolic link (by
+ * `links`, or any path when they are unknown) never merges without a person.
+ */
+function autoMergeRefusal(
+  input: Pick<MergeInput, "paths" | "links">,
+  policy: RepoPolicy,
+): MergeDecision | null {
+  const allows = autoMergeAllows(policy, "triage-fix");
+  const listed = policy.auto_merge["triage-fix"].length > 0;
+  const outside = input.paths.filter((path) => !allows({ path, link: false }));
+  if (outside.length > 0) {
+    return {
+      merge: false,
+      reason: listed
+        ? `this triage fix changes ${listPaths(outside)}, which the repository's policy does not list under \`auto_merge.triage-fix\`, so a person must merge this pull request`
+        : "the repository's policy lists no path under `auto_merge.triage-fix`, so a person merges every triage fix",
+      final: true,
+    };
+  }
+  const links = input.links;
+  const linked = input.paths.filter((path) => links === null || links.has(path));
+  if (linked.length > 0) {
+    return links === null
+      ? {
+          merge: false,
+          reason: `this triage fix changes ${listPaths(linked)}, each of which may be a symbolic link (the factory could not read their modes), and a symbolic link never merges without a person`,
+        }
+      : {
+          merge: false,
+          reason: `this triage fix changes ${listPaths(linked)}, a symbolic link or other non-file, so a person must merge this pull request`,
+          final: true,
+        };
+  }
+  return null;
 }
 
 /**
