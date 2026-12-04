@@ -68,3 +68,9 @@
 - 2026-12-04 09:15Z: started p04c (session_018ogydYdAEbPxfrho1YMw9G). Running: p04c. Blocked: t05 (M2 spec approval). Check trig_01DKJardL8ULq2X1uAV53CCc pending.
 - 2026-12-04 09:16Z: p04c blocked: #44 body in results/p04c-a1.json; user approves in session_018ogydYdAEbPxfrho1YMw9G. SENT to report session 09:16Z. Nothing running; blocked: p04c, t05.
 - 2026-12-04 09:21Z: report session: user approved the M2 spec ("Approve as recommended (Recommended)"), recorded in decisions.md; t05 landed dae19a6. No build tasks until #41, #42, #44 merge and M1 live test passes. Blocked: p04c (approval in its session).
+- 2026-12-04 09:39Z: p04c landed: #44 body replaced (verified via gh api; head 3a68712; proxy footer back). Nothing running, nothing can start: finished again. Check trig_01DKJardL8ULq2X1uAV53CCc deleted. Final report SENT to report session 09:39Z.
+
+## Measure addendum (fix #44 + M2 spec, 09:05Z-09:39Z)
+
+- Workers: f04d $2.28/171k, t05 $1.84/159k, rf04d $1.05/143k, p04c $1.26/152k. Run total now about $44.40 over 23 workers.
+- Dispatcher: $14.31, context 394k of 784k threshold.
