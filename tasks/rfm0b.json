@@ -6,7 +6,7 @@
   ],
   "files": [],
   "brief": "Read-only review of fm0b: only the commits fm0b added on factory-m1/m0-questions on top of e99d549 (e99d549..eb1dce8), checked against the settled findings in results/rfm0-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m0. Write findings to results/rfm0b-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way. This is the last round: remaining findings become Known gaps, except one that makes main worse than before the run, which goes to the user.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydY7ey9rv7udHXfd8dM",
