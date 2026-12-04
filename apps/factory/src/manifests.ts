@@ -9,7 +9,15 @@
  * GitHub) with the agent's version (`after`), and returns what breaks the rules. `null` means
  * the file does not exist on that side.
  */
-import { parse as parseYaml, parseAllDocuments } from "yaml";
+import {
+  isAlias,
+  isNode,
+  isPair,
+  isScalar,
+  parse as parseYaml,
+  parseAllDocuments,
+  visit,
+} from "yaml";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
@@ -318,6 +326,60 @@ function parseLockfile(text: string): JsonObject[] | null {
   return parsed.every(isObject) ? parsed : null;
 }
 
+/** The top-level keys of a pnpm 9.0 lockfile document. */
+const LOCKFILE_KEYS = new Set([
+  "lockfileVersion",
+  "settings",
+  "catalogs",
+  "overrides",
+  "packageExtensionsChecksum",
+  "ignoredOptionalDependencies",
+  "pnpmfileChecksum",
+  "patchedDependencies",
+  "importers",
+  "packages",
+  "snapshots",
+  "time",
+]);
+
+/**
+ * pnpm-lock.yaml: YAML that pnpm and this checker could read differently. pnpm applies merge keys
+ * (`<<:`), which the YAML 1.2 parse here keeps as a plain `<<` key, so a merge could swap a
+ * dependency or hide a whole section from the checks. pnpm never writes merge keys, anchors,
+ * aliases or tags, so the new lockfile may hold none of them, and no key pnpm does not write at
+ * its top level unless the old lockfile's document had it.
+ */
+function checkLockfileSyntax(path: string, before: string, after: string): string[] {
+  const oldKeys = (parseLockfile(before) ?? []).map((doc) => new Set(Object.keys(doc)));
+  const problems = new Set<string>();
+  for (const [index, document] of parseAllDocuments(after).entries()) {
+    if (!("contents" in document)) continue;
+    visit(document, (_key, node) => {
+      if (isAlias(node)) problems.add(`${path}: uses a YAML alias (*${node.source})`);
+      else if (isPair(node)) {
+        if (!isScalar(node.key)) problems.add(`${path}: has a mapping key that is not a scalar`);
+        else if (node.key.value === "<<") problems.add(`${path}: uses a YAML merge key (<<)`);
+      } else if (isNode(node) && node.anchor) {
+        problems.add(`${path}: uses a YAML anchor (&${node.anchor})`);
+      }
+      if (isNode(node) && !isAlias(node) && node.tag) {
+        problems.add(`${path}: uses a YAML tag (${node.tag})`);
+      }
+    });
+    const contents = document.contents;
+    if (!contents || !("items" in contents)) continue;
+    for (const item of contents.items) {
+      const key = isPair(item) && isScalar(item.key) ? item.key.value : null;
+      if (typeof key === "string" && (LOCKFILE_KEYS.has(key) || oldKeys[index]?.has(key))) continue;
+      if (key === "<<") continue;
+      problems.add(
+        `${path}: has the top-level key ${show(String(key))}, which pnpm does not write`,
+      );
+    }
+  }
+  return [...problems];
+}
+
 /**
  * The package a lockfile dependency `version` resolves for the dependency `name`: `name` itself
  * for a plain version (`1.2.3(...)`), or the package an alias names (`other@1.2.3(...)`, with a
@@ -382,6 +444,8 @@ function* importerEntries(docs: JsonObject[]): Generator<[string, string, Json, 
 function checkImporterPackages(path: string, before: string, after: string): string[] {
   const newDocs = parseLockfile(after);
   if (newDocs === null) return [`${path} does not parse as YAML`];
+  const syntax = checkLockfileSyntax(path, before, after);
+  if (syntax.length > 0) return syntax;
   const oldEntries = new Map<string, [string | null, Json]>();
   for (const [id, key, entry, doc] of importerEntries(parseLockfile(before) ?? [])) {
     const specifier = isObject(entry) ? entry.specifier : undefined;

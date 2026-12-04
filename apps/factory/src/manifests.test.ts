@@ -1,4 +1,8 @@
+/// <reference types="vite/client" />
+
 import { describe, expect, it } from "vite-plus/test";
+
+import realLockfile from "../../../pnpm-lock.yaml?raw";
 import {
   checkLockfileChange,
   checkManifestChange,
@@ -411,6 +415,93 @@ describe("pnpm-lock.yaml", () => {
     expect(
       lockChange(LOCKFILE.replace("packages:\n", "packages:\n\n  new@1.0.0: {}\n")),
     ).toHaveLength(1);
+  });
+
+  it("refuses YAML merge keys, anchors, aliases and tags", () => {
+    // rf17b's reproduction: pnpm 12 applies the merge and installs is-even as is-odd's is-number.
+    const isOdd = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      is-odd:
+        specifier: 3.0.1
+        version: 3.0.1
+
+packages:
+
+  is-even@1.0.0:
+    resolution: {integrity: sha512-even==}
+
+  is-number@6.0.0:
+    resolution: {integrity: sha512-number==}
+
+  is-odd@3.0.1:
+    resolution: {integrity: sha512-odd==}
+
+snapshots:
+
+  is-even@1.0.0: {}
+
+  is-number@6.0.0: {}
+
+  is-odd@3.0.1:
+    dependencies:
+      is-number: 6.0.0
+`;
+    const merged = isOdd.replace(
+      "  is-odd@3.0.1:\n    dependencies:\n      is-number: 6.0.0\n",
+      "  is-odd@3.0.1:\n    <<: {dependencies: {is-number: is-even@1.0.0}}\n",
+    );
+    expect(checkLockfileChange("pnpm-lock.yaml", isOdd, isOdd)).toEqual([]);
+    expect(checkLockfileChange("pnpm-lock.yaml", isOdd, merged)).toEqual([
+      "pnpm-lock.yaml: uses a YAML merge key (<<)",
+    ]);
+    // A top-level merge hides whole sections from the checks.
+    for (const section of ["importers", "snapshots"]) {
+      const hidden = LOCKFILE.replace(`\n${section}:\n`, `\n<<:\n ${section}:\n`);
+      expect(lockChange(hidden), section).toContain("pnpm-lock.yaml: uses a YAML merge key (<<)");
+    }
+    expect(lockChange(`${LOCKFILE}<<: {importers: {}}\n`)).toContain(
+      "pnpm-lock.yaml: uses a YAML merge key (<<)",
+    );
+    expect(
+      lockChange(LOCKFILE.replace("      file: 1.0.0\n", "      file: 1.0.0\n      '<<': {}\n")),
+    ).toEqual(["pnpm-lock.yaml: uses a YAML merge key (<<)"]);
+    expect(
+      lockChange(
+        LOCKFILE.replace("  file@1.0.0: {}", "  file@1.0.0: &deps\n    dependencies: {}").replace(
+          "  zod@4.6.7:\n    dependencies:",
+          "  zod@4.6.7: *deps\n  other@1.0.0:\n    dependencies:",
+        ),
+      ),
+    ).toEqual([
+      "pnpm-lock.yaml: uses a YAML anchor (&deps)",
+      "pnpm-lock.yaml: uses a YAML alias (*deps)",
+    ]);
+    expect(lockChange(LOCKFILE.replace("      file: 1.0.0", "      file: !!str 1.0.0"))).toEqual([
+      "pnpm-lock.yaml: uses a YAML tag (tag:yaml.org,2002:str)",
+    ]);
+    expect(
+      lockChange(LOCKFILE.replace("      file: 1.0.0", "      ? [file]\n      : 1.0.0")),
+    ).toEqual(["pnpm-lock.yaml: has a mapping key that is not a scalar"]);
+  });
+
+  it("refuses a top-level key pnpm does not write", () => {
+    expect(lockChange(`${LOCKFILE}\nextra: {}\n`)).toEqual([
+      'pnpm-lock.yaml: has the top-level key "extra", which pnpm does not write',
+    ]);
+    // Unless the old lockfile had it.
+    const withExtra = `${LOCKFILE}\nextra: {}\n`;
+    expect(checkLockfileChange("pnpm-lock.yaml", withExtra, withExtra)).toEqual([]);
+  });
+
+  it("accepts the repository's own lockfile", () => {
+    expect(checkLockfileChange("pnpm-lock.yaml", realLockfile, realLockfile)).toEqual([]);
+    expect(
+      checkLockfileChange("pnpm-lock.yaml", realLockfile, `${realLockfile}<<: {snapshots: {}}\n`),
+    ).toEqual(["pnpm-lock.yaml: uses a YAML merge key (<<)"]);
   });
 
   it("refuses new and deleted lockfiles", () => {
