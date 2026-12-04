@@ -1,0 +1,25 @@
+{
+  "task": "f17g",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "35ff1300b0eafae4d34f82073797618b71d23910",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "base": "15681a9 (fast-forward: 1 commit, Dunqing/Dunqing, %an/%cn checked before push; no rebase, no force-push)",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (Vite+ 1.8.0, pnpm 12.25.1, pnpm install --frozen-lockfile)",
+    "result": "pass at 35ff130: 17 test files, 245 tests, vp run 6/6; 1 known lint warning (unused 'merged' in apps/factory/src/changes.test.ts, pre-existing)"
+  },
+  "summary": {
+    "rf17e must-fix-1 (file count)": "fixed 35ff130: MergeInput gains fileCount {listed, changed}; policyRefusal() (used by mergeDecision in #post and by #policyAtMerge before pulls.merge) refuses a triage fix first when listed !== changed_files or listed >= LIST_FILES_LIMIT (3000). #post passes files.length and current.changed_files from its pulls.get; #squash passes its current.changed_files into #policyAtMerge. Maintainer PRs are unaffected. Unit test: 'never merges a triage fix whose file list may be incomplete' (3000/3001, 3000/3000, 2/3, 3/2 refuse; 1/1 merges; maintainer at 3000/3001 merges). Not exercised live against GitHub.",
+    "rf17e nit-1 (duplicate keys)": "fixed 35ff130: parsePolicy() refuses duplicate keys after JSON.parse succeeds, via a new duplicateKey(text) scanner (per-object key sets at any depth, keys decoded so \"a\" and \"\\u0061\" collide; strings in arrays and keys in sibling objects don't count). Tests in policy.test.ts, plus the repository's own policy.json still parses.",
+    "rf17e nit-2 (tsconfig)": "fixed 35ff130: .agents/policy.json triage_human_merge is now [\"apps/factory/src/\", \"apps/factory/tsconfig.json\", \"tsconfig.json\"]; README's example and bullet and AGENTS.md's triage rule updated; report.test.ts checks both files are refused with the real policy.",
+    "rf17e nit-3 (not-merged wording)": "fixed 35ff130: MergeDecision refusals may carry final: true, set by matchRefusal for triage_forbidden and triage_human_merge matches (direct, or links whose modes were read; not when links is null, which a rerun may change). #policyAtMerge passes it into the not-merged outcome, and renderNotMergedComment(runId, headSha, reason, retry) omits 'Comment `/review` to try again.' when final. Invalid/unread policy, file-count, check-timeout, conflict and GitHub-refusal outcomes keep the retry sentence. Tests cover both forms.",
+    "docs": "README's read-at-merge paragraph and AGENTS.md's review merge list describe the file-count refusal."
+  },
+  "gotchas": [
+    "setup-repo failed again (pnpm 10 vs the pnpm 12 lockfile); decisions.md's fix (git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile) worked.",
+    "Restack: renderNotMergedComment's new retry parameter, MergeDecision's final, and policyRefusal's fileCount move with mergeDecision to review/merge.ts on Stack B; README's policy section and AGENTS.md's review merge list changed again.",
+    "wip/factory-foundation-f17g was created at 35ff130 (same commit as the task branch); delete it with the other wip branches."
+  ],
+  "wip_branch": "wip/factory-foundation-f17g"
+}
