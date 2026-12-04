@@ -13,3 +13,4 @@
 - 2026-12-04 07:01Z: recorded decision: plan-branch cleanup left for M2 (user: "Ok"). No task changes. Running: f01.
 - 2026-12-04 07:03Z: f01 landed 08c608a on factory-m1/t01-build-config-postcss (1 ff commit on 56e8724, Dunqing/Dunqing; gate passed, worker-reported). rf01 claimed.
 - 2026-12-04 07:03Z: started rf01 (session_018ogydcLoMec5ibv6ZqcaFE). Running: rf01. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
+- 2026-12-04 07:05Z: rf01 landed (1 nit only: protected.ts:43 doc comment), so no f01b; t01 review rounds done at 08c608a. Added p01; claimed t02 (from 08c608a) and p01.
