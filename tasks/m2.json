@@ -3,7 +3,9 @@
   "title": "M2 row 2: status.json writes and checkBoard() with status",
   "depends_on": [
     "m1",
-    "rm1"
+    "rm1",
+    "fm1",
+    "rfm1"
   ],
   "files": [
     "apps/factory/src/plan/branch.ts",
