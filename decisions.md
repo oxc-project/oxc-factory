@@ -54,3 +54,8 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 
 - The user asked "Can we start next?", then picked "Fix #44 + M2 spec (Recommended)": "In parallel: (1) one fix round on #44 for the approval-attribution and terminated-run bugs, with a review (~30 min), then a PR body update you approve; (2) an M2 spec (docs only, like t03) for you to approve. M2 is built after M1 is merged and passes the live test."
 - Tasks: f04d (fix), rf04d (review; findings become Known gaps, no further round), p04c (#44 body update, approved in its own session; no reply or comment drafts), t05 (M2 spec, docs only, blocks for approval).
+
+## M2 spec approval (2026-12-04, relayed by the report session)
+
+- The user approved the M2 spec, picking "Approve as recommended (Recommended)" for: "Approve the M2 spec (dae19a6, docs/design/self-development-m2.md on wip/factory-m1-t05) with the worker's recommendations? They are: (1) `plan: approved` starts the build (no separate `plan: build` label); (2) dependent tasks wait for their dependencies to merge (no stacks); (3) a separate auto_merge["planned-task"] list, empty by default; (4) caps of 3 concurrent tasks per board, 1 retry, 2 fix rounds, 12 sandbox-hours per board; (5) status.json on the board branch; (6) a board page on the website in M2. Building it still waits for M1's merge and live test."
+- M2 build tasks will be added by the report session after #41, #42 and #44 are merged and M1's live test passes.

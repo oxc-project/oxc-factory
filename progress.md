@@ -67,3 +67,4 @@
 - 2026-12-04 09:14Z: rf04d landed (no must-fix; 1 nit-bug: committedBefore uses commit date not ref-move time, so after a terminated run a board committed before but moved after the label becomes approvable (agent.ts:44-55, branch.ts:164-171); 2 nits; 2 noting-only). Known gaps per decision. p04c claimed.
 - 2026-12-04 09:15Z: started p04c (session_018ogydYdAEbPxfrho1YMw9G). Running: p04c. Blocked: t05 (M2 spec approval). Check trig_01DKJardL8ULq2X1uAV53CCc pending.
 - 2026-12-04 09:16Z: p04c blocked: #44 body in results/p04c-a1.json; user approves in session_018ogydYdAEbPxfrho1YMw9G. SENT to report session 09:16Z. Nothing running; blocked: p04c, t05.
+- 2026-12-04 09:21Z: report session: user approved the M2 spec ("Approve as recommended (Recommended)"), recorded in decisions.md; t05 landed dae19a6. No build tasks until #41, #42, #44 merge and M1 live test passes. Blocked: p04c (approval in its session).
