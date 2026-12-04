@@ -1,0 +1,46 @@
+{
+ "task": "rm3",
+ "attempt": 1,
+ "status": "landed",
+ "reviewed": {
+  "branch": "factory-m1/m3-scheduler",
+  "sha": "74ead749974d4eb227dea10290cd70186fd4dfae",
+  "base": "d38d5e0 (factory-m1/m2-status-json)"
+ },
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) at 74ead74: exit 0, 28 files / 490 tests pass, 0 errors, 1 pre-existing lint warning.",
+ "findings": [
+  {
+   "severity": "nit-bug",
+   "file": "apps/factory/src/plan/workflow.ts:583",
+   "summary": "An on-hold board with a task recorded as building, in review or fixing cannot be stopped or re-planned: the remedy renderProblem() names is refused.",
+   "failure_scenario": "Once a builder is wired: t01 is in review and status.json says building. The policy on main changes so the approved board fails checkApprovedBoard(). Every advance returns 'problem' and writeStatus() is never called, so status.json stays 'building' with t01 in review. The on-hold comment (report.ts:350) says to add `plan: stop` and then `plan: run`. The stop is never recorded, because the advance is on hold. #replanRefusal() reads the stale status through replanBlockers(), still sees t01, and refuses with 'add plan: stop first'. The only way out is to revert the policy or edit the branch by hand. This is the rfm2 contract note (branch.ts:402). The deadlock is latent at 74ead74, because #builder() is null and no status is written yet.",
+   "suggested_fix": "In #replanRefusal(), when the approved board fails checkApprovedBoard() against today's policy (the on-hold case), allow the re-plan once a writer's `plan: stop` is on the issue (stopFact() returns a number). A re-plan writes an unapproved revision, so nothing new starts. Alternatively, let writeStatus() record a stopped state beside a failing board. Either way, keep renderProblem()'s advice in line with what #plan accepts, and cover it with a test."
+  },
+  {
+   "severity": "nit-bug",
+   "file": "apps/factory/src/plan/workflow.ts:311",
+   "summary": "The reconcile step runs only after a run succeeds. A run that throws rethrows at line 301 first, so an advance trigger the queue dropped behind it is lost.",
+   "failure_scenario": "A plan run is active and an answer is pending. A build PR merges, and its pr-closed advance is 'unverified', so the queue drops it behind the pending run (webhook.ts:191). The pending answer run then throws, for example on a sandbox or GitHub error, and never reaches #reconcile(). No advance runs until the next trigger, so dependents of the merged task wait indefinitely. A dropped `plan: stop` advance is also not acted on until then.",
+   "suggested_fix": "Run #reconcile() on the failure path too. For example, call it in the catch block before rethrowing, or move it into the finally block after cleanup, keeping its own try/catch. Then every run ends by advancing, as the doc comments at workflow.ts:309 and webhook.ts:118 promise."
+  },
+  {
+   "severity": "nit-bug",
+   "file": "apps/factory/src/plan/webhook.ts:191",
+   "summary": "A close-out advance gets 'writer' authority, so decide() lets it displace a pending `plan: run` (or another writer trigger). The doc comment at webhook.ts:187 says it never displaces a pending run.",
+   "failure_scenario": "A run is active. Writer A adds `plan: run` to re-plan, and it waits as pending. Writer B then ticks a close-out box, and the live check passes, so decide() returns queue/replaces: pending. A's re-plan is dropped silently and the `plan: run` label stays on the issue, so adding it again does nothing until someone removes it. Resumes are unaffected, because resumeFact() reads `plan: approved` from the issue events.",
+   "suggested_fix": "Never let a close-out advance displace a pending trigger. It may take an empty slot after the live check, but it is dropped when a trigger is pending, like other advances. The tick stays on the comment, and the next render undoes it, as the PR's known gap already says. Alternatively, fix the doc and route a close-out only as a non-displacing writer. Add a decide() case to webhook.test.ts."
+  },
+  {
+   "severity": "noting-only",
+   "file": "apps/factory/src/plan/advance.ts:257",
+   "summary": "When the label is on the issue but the events don't show it yet, stopFact() returns \"unknown\". The board stops, and mayRemoveStop() then removes the label, even if the person who added it cannot push.",
+   "failure_scenario": "Someone with the triage role, who can add labels but cannot push, adds `plan: stop` while GitHub's events lag. The advance stops the board and removes the label. A writer has to add `plan: approved` again to resume. This fails closed, as the brief allows, but a non-writer can pause a build.",
+   "suggested_fix": "None needed now. Optionally keep an \"unknown\" stop's label until the events show who added it, then remove it only if that was a writer."
+  }
+ ],
+ "summary": "One commit, 74ead74, on d38d5e0. The scheduler wiring is sound and fails closed. #builder() is null, so every advance ends 'skipped' and nothing is recorded or started. The live facts check writers live from the issue events: stop by writer only, resume above handled_resume, and close-out only from a writer on the comment rendered at the passed-in tip. Status writes go through writeStatus() compare-and-swap. No credential leaves a step. Agent and board text reach GitHub through inlineCode(), cell(), inline() and fence(). The rm2 notes are handled: answer runs use parseApproval() and name the approval commit, and the re-render keeps the build status. A plan run on an approved board is refused while tasks run. The rfm1b contract notes hold in stopFact() and closedOutFact(). The relay forwards only `plan: stop` and closed factory/build- PRs, and routeBuildClosed() ignores forks. The four live checks m3 lists (§9.2, §9.4, §9.6, §9.7) match the code. Three nit-bugs: an on-hold board that has running tasks deadlocks (latent until the builder is wired); reconcile is skipped after a failed run; and a close-out tick can displace a pending `plan: run`. No must-fix.",
+ "gotchas": [
+  "setup-repo was not needed: decisions.md's pnpm 12.25.1 + `pnpm install --frozen-lockfile` + `vp run -r typegen` worked first time in a worktree at 74ead74.",
+  "The on-hold path, reconcile and close-out displacement all go untested while #builder() is null, so row 4/7 reviews should re-check them once a builder is wired."
+ ]
+}
