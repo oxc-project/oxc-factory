@@ -1,0 +1,39 @@
+{
+ "task": "rfm3",
+ "attempt": 1,
+ "status": "landed",
+ "reviewed": {
+  "branch": "factory-m1/m3-scheduler",
+  "range": "74ead74..d1c49e0",
+  "sha": "d1c49e0"
+ },
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) at d1c49e0: exit 0, 28 files / 492 tests pass, 0 errors, 1 pre-existing lint warning.",
+ "findings": [
+  {
+   "severity": "nit-bug",
+   "file": "apps/factory/src/plan/workflow.ts:311",
+   "summary": "Now that #reconcile() runs in the finally block, a failed answer run or re-plan on an approved board has its failure notice overwritten. The catch block's mark-failed step (workflow.ts:286) writes renderStatusFailed() to the status comment, and the reconcile's advance-status step (workflow.ts:1438) then re-renders that same comment from the build status. Before fm3, a failed run never reached reconcile, so the notice stayed.",
+   "failure_scenario": "Once a builder is wired, a board is approved and building. A writer answers a question, or adds `plan: run` while no task runs, and that run throws (for example a sandbox error). mark-failed writes 'The last plan run failed: see the run log ... Add plan: run to try again' to the status comment. The finally block then runs #reconcile(), which advances the approved board and upserts the status comment with renderStatus(). The failure notice disappears, and nothing on the issue says the answer or re-plan failed. The writer has to find it in the logs. This is latent at d1c49e0, because #builder() is null and the advance returns 'skipped' before it renders.",
+   "suggested_fix": "Keep the failure visible after the reconcile. Either post it in the run's own comment (runMarker(runId), through #comment) instead of the status comment, or run mark-failed after #reconcile() on the failure path. The second option means reconciling in the catch block before mark-failed and in finally only on success, or recording the failure and calling mark-failed in finally after the reconcile. Add a test or a note to the spec saying which comment carries a failed run's notice on an approved board."
+  },
+  {
+   "severity": "nit",
+   "file": "apps/factory/src/plan/workflow.ts:638",
+   "summary": "On hold with an \"unknown\" stop (the label is on the issue, but the events don't show who added it yet), or with a stop added only by non-writers, the refusal still says 'add `plan: stop` first'. The label is already there.",
+   "failure_scenario": "A writer adds `plan: stop`, then `plan: run`, while GitHub's events lag. stopFact() returns \"unknown\", so replanCheck() blocks, and the refusal tells the writer to add a label that is already on the issue. Retrying `plan: run` later works, because the refused label is removed, but the message doesn't say so.",
+   "suggested_fix": "When the stop label is on the issue but stopFact() returns \"unknown\" or null, say that the stop isn't attributed to someone with write access yet, and that a writer must add it, or add `plan: run` again shortly."
+  },
+  {
+   "severity": "noting-only",
+   "file": "apps/factory/src/plan/advance.ts:232",
+   "summary": "On hold with a writer's stop, the re-plan is allowed even when the status is unreadable or names tasks that may still be running in a build sandbox started before the hold. The re-plan writes an unapproved revision, and a later approval carries the status (carriedStatus()), so the next advance reads each running task's real outcome. This is the trade-off rm3's suggested fix accepted. It doesn't loosen any gate: nothing new starts until a writer approves.",
+   "failure_scenario": "Not a failure today. A leftover writer stop also does not stop the newly approved revision, because its approval is a newer `plan: approved` and nextActions() lets the newer of a stop and a resume win.",
+   "suggested_fix": "None. Row 4/7 reviews should check that a builder's outcome() copes with a task whose board was replaced while it ran."
+  }
+ ],
+ "summary": "One commit, d1c49e0, on 74ead74. All three of rm3's nit-bugs are fixed, and no gate is loosened. (1) #replanRefusal() repeats the advance's on-hold checks exactly: policy at the default branch head, readPolicyFile(), and checkApprovedBoard() with the same repository and approvedSha. Only a writer's stop (an event id from stopFact()) unblocks an on-hold board; \"unknown\", a non-writer stop and a board that isn't on hold still refuse. replanCheck() is pure and tested. (2) #reconcile() moved into finally after cleanup. It catches its own errors, so a failed run still reports its own error. (3) planAuthority() returns 'unverified' for every advance. In decide() that takes only an empty pending slot, runs after a pending run (start-pending, queueAfter), and never displaces one; the new decide() cases test this. The run still checks a close-out's sender live. Moving reconcile into finally adds one latent nit-bug: once a builder exists, a failed answer run or re-plan on an approved board has its status-comment failure notice overwritten by the reconcile's re-render. One nit about the on-hold refusal wording. No must-fix.",
+ "gotchas": [
+  "The container's pnpm is 10.28.0, and `npx pnpm@12.25.1` inside the checkout fails with EBADDEVENGINES. Running `npx -y pnpm@12.25.1 -C <checkout> install --frozen-lockfile` from a directory outside the repository works, then `vp run -r typegen` and `vp run ready`.",
+  "#replanRefusal() now reads the default branch and policy on every re-plan of an approved board with a status, not only on hold. A transient read error is retried inside load-direction's GITHUB_RETRY, and a persistent one fails the plan run instead of re-planning."
+ ]
+}
