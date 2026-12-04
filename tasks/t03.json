@@ -1,0 +1,17 @@
+{
+  "id": "t03",
+  "title": "M1 implementation spec: direction issue -> planner -> board -> approval",
+  "depends_on": [],
+  "files": [
+    "docs/design/self-development-m1.md"
+  ],
+  "brief": "Docs only; may start before Stack B is merged. Branch wip/factory-m1-t03 from origin/wip/factory-foundation-t13 (which holds docs/design/self-improve.md, self-development.md and self-development-evaluation.md; the user accepted the evaluation). Also read issues #24 and #25 with gh api. Write docs/design/self-development-m1.md, a short implementation spec (aim for 2-4 pages) for M1 only: a direction issue gets a planner that writes a task board and asks a maintainer to approve it; no building yet. Self-improve (#24) stays a separate loop and is out of scope. Cover, concretely against the current code (src/index.ts, webhook routing, QueuedSandboxAgent, the Workflows, markdown.ts, policy.ts): (1) the trigger: how an issue becomes a direction issue (label and/or command), who may trigger it (hasWriteAccess live, like /triage); (2) the planner Workflow and agent: steps, sandbox use, prompt/skill location (.agents/skills/plan/SKILL.md read from the default branch), the output schema; (3) the board: format, where it lives (a comment, a file on a branch, or the issue body; recommend one with reasons), what a task entry holds; (4) approval: how a maintainer approves, edits or rejects, and what M1 does on approval (nothing beyond recording it); (5) security under AGENTS.md's rules (issue text untrusted, no credentials in the sandbox, neutralize(), no writes outside the Workflow); (6) the website view; (7) the task list for building it (t04, sized, with files), plus what is deliberately left to M2. Keep options to a recommendation with one-line alternatives. Push to wip/factory-m1-t03 only. Then write status \"blocked\" with \"plan\": the spec's path and SHA, a 10-line summary, and the open questions for the user; the user approves the spec through the report session. Commit as the user. Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

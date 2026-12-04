@@ -1,0 +1,28 @@
+{
+  "run": "factory-m1",
+  "repo": "oxc-project/oxc-factory",
+  "board_branch": "coord/factory-m1",
+  "limit": 4,
+  "dispatcher": null,
+  "pending_check": null,
+  "report_session": "session_018ogydZuEASM2Bd7uvHEoM3",
+  "queue_order": ["t03", "t01", "r01", "t02", "r02", "t04", "r04"],
+  "baseline": null,
+  "standing_approvals": [
+    {
+      "quote": "factory-m1 names (Recommended)",
+      "covers": "Pushing coord/factory-m1, wip/factory-m1-<task>, and one PR branch per deliverable (factory-m1/<id>-<slug>) to oxc-project/oxc-factory. Never main.",
+      "given_in": "the report session, 2026-12-04"
+    },
+    {
+      "quote": "PR per task, review: skip (Recommended)",
+      "covers": "The landing method only: one PR per deliverable, labeled `review: skip`, merged by the user by hand. Opening each PR still needs the user's approval of the exact plan, typed in the PR task's own session.",
+      "given_in": "the report session, 2026-12-04"
+    },
+    {
+      "quote": "Review + 2 rounds, then ship (Recommended)",
+      "covers": "Each implementation task gets a read-only review rNN. The dispatcher adds fix rounds fNN/rfNN and fNNb/rfNNb (fast-forward commits on the task's branch only) for findings. After the second round, remaining findings become Known gaps in the PR, except a finding that makes main worse than before the run, which goes to the user.",
+      "given_in": "the report session, 2026-12-04"
+    }
+  ]
+}

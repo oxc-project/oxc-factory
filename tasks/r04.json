@@ -1,0 +1,17 @@
+{
+  "id": "r04",
+  "title": "Review t04",
+  "depends_on": [
+    "t04"
+  ],
+  "files": [],
+  "brief": "Read-only review of t04's branch (factory-m1/t04-<slug> (see tasks/t04.json)) against its base: correctness, security (AGENTS.md Rules: fail closed, never loosen a gate), tests, docs in step. Write findings to results/r04-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. A clean review lands with an empty list. Status 'landed' either way; the dispatcher adds fNN rounds per decisions.md.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

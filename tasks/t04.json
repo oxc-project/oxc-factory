@@ -1,0 +1,18 @@
+{
+  "id": "t04",
+  "title": "Build M1 per the approved spec",
+  "depends_on": [
+    "t03",
+    "r02"
+  ],
+  "files": [],
+  "brief": "Placeholder: the report session fills in this brief (branch factory-m1/t04-<slug> from t02's final tip, files, done condition) from t03's spec once the user approves it. Do not start while this text is here.",
+  "model": null,
+  "status": "blocked",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": "t03's spec awaits the user's approval; the report session rewrites this brief.",
+  "archived": false
+}
