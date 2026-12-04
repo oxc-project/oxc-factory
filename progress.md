@@ -128,3 +128,4 @@
 - 2026-12-04 12:24Z: fm3b landed b78a52f (1 ff commit on d1c49e0, Dunqing/Dunqing; gate passed, worker-reported; nit-bug and nit fixed). rfm3b claimed.
 - 2026-12-04 12:24Z: started rfm3b (session_018ogydZnVr62fMLTfinjesW). Running: rfm3b. Next: m4. Check trig_01SH5LH8yijrkcvc8Rimnpzb at 13:13Z.
 - 2026-12-04 12:26Z: rfm3b landed (no must-fix/nit-bug; 1 nit report.ts:432 refusal wording for a non-writer stop; 1 noting-only). Last round for m3: findings become Known gaps in m3's PR (not worse than main: the feature is new). m3 final tip b78a52f. m4 claimed (files += plan/workflow.ts, index.ts for wiring #builder()).
+- 2026-12-04 12:26Z: started m4 (session_018ogydaPhRYGbVBwvxBuRFn, from b78a52f). Running: m4. Check trig_01SH5LH8yijrkcvc8Rimnpzb at 13:13Z.
