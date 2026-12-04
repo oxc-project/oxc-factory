@@ -2,21 +2,44 @@
 
 Status: evaluation for the maintainers. It compares options and recommends one. Nothing here is built.
 
-The question: is a coordinator agent per feature-discussion thread a good way for the factory to develop itself? Its behavior would live in a skill, and humans would talk to it on GitHub over many turns. This document compares it with the alternatives. [self-development.md](self-development.md) (option A) is left as drafted.
+The question: should the factory develop itself through a coordinator per feature thread that people talk to on GitHub over many turns? This document compares that with the alternatives. [self-development.md](self-development.md) (option A) is left as drafted.
+
+The factory would take the coordination mechanism used in this run, not the session skills' exact rules. The mechanism is:
+
+- a thread;
+- a coordinator;
+- a board;
+- a dispatcher;
+- one-shot workers;
+- reviews with capped fix rounds;
+- recorded decisions;
+- approvals.
+
+Its details adapt to what a Worker and a GitHub App can do.
 
 Each claim is marked:
 
-- **[code]**: checked in the code. The sources are `main` at a9013cd, Stack A's top `factory-foundation/t14-repo-policy` (3c120ba), or Stack B's top `factory-foundation/t12-closing-keywords` (a4610de). Paths are under `apps/factory/src/`.
+- **[code]**: checked in the code. The sources are `main` at a9013cd, Stack A's top `factory-foundation/t14-repo-policy` at cb7af03 ("on t14"), or Stack B's top `factory-foundation/t12-closing-keywords` at a4610de ("on t12"). Paths are under `apps/factory/src/`.
 - **[docs]**: checked in GitHub or Cloudflare documentation, or in the published `@cloudflare/think` 0.24.0 or `agents` 0.34.1 package.
-- **[run]**: from this run's board, `coord/factory-foundation`.
-- **[estimate]** or **[unverified]**: not checked.
+- **[run]**: from this run's board, `coord/factory-foundation`, as of 2026-12-04 01:35 UTC.
+- **[estimate]**, **[inferred]** or **[unverified]**: not checked.
 
 ## The options
 
-- **A. Pipeline.** This is t15's design: `/plan` on a direction issue, a planner, `validate-plan` in code, a board on `factory/plan-<n>`, `/approve <board-sha>`, then implement, review and capped fix rounds. Each run is short and stateless. Questions go out as `/answer` commands.
+- **A. Pipeline.** This is t15's design:
+  - `/plan` on a direction issue starts a planner;
+  - `validate-plan` checks the plan in code;
+  - the board lives on `factory/plan-<n>`, and `/approve <board-sha>` approves it;
+  - then come implementation, review and capped fix rounds.
+
+  Each run is short and stateless, and questions go out as `/answer` commands.
+
 - **B. Humans coordinate.** People keep running Claude Code coordinator sessions with a board, as in this run. The factory is the build, review and merge engine.
-- **T. Thread coordinator.** One long-lived coordinator agent per feature thread, with its policy in a skill. People talk to it in prose over many turns. It drafts and updates the board, asks questions and starts tasks.
-- **C. Coordination as the core.** The coordination model of thread, coordinator, board, dispatcher, one-shot workers, capped fix rounds, quoted decisions and approvals becomes the factory's architecture. bump-deps, triage and review become task types under it: a bump is a one-task board, and a triage fix is a small board started from an issue.
+- **M. The mechanism in code.** The mechanism above runs in the Worker. A coordinator per issue thread talks in prose and proposes board changes and questions; code enforces approvals, caps and merges. It comes in two scopes:
+  - **M1, directions only:** a new develop workflow next to bump-deps, triage and review.
+  - **M2, the core:** bump-deps, triage and review also become task types under it. A bump is a one-task board, and a triage fix is a small board started from an issue.
+
+Earlier drafts kept the thread coordinator (with its policy in a skill) and the core architecture as separate options. Once the factory takes only the mechanism, they differ only in scope, so they are M1 and M2 here.
 
 ## Findings
 
@@ -28,18 +51,17 @@ Each claim is marked:
   - No REST write endpoint is documented or reported. Commenting goes through GraphQL `addDiscussionComment` with the App's Discussions permission **[docs]**. A REST write was not probed **[unverified]**.
   - The `discussion` and `discussion_comment` webhooks and Actions triggers are in public preview **[docs]**.
   - Issues work over REST and already reach the factory through `relay.yml` **[code]**.
-  - GraphQL itself is not the blocker. The App's token can call it **[docs]**, and t03's `moveBranch` already uses `updateRefs` for compare-and-swap (`changes.ts:188-192` on t14) **[code]**. That call has not run against the live API, because these sessions block GraphQL **[run]**.
+  - GraphQL itself is not the blocker. The App's token can call it **[docs]**, and t03's `moveBranch` already uses `updateRefs` for compare-and-swap (`changes.ts:191-193` on t14) **[code]**. That call has not run against the live API, because these sessions block GraphQL **[run]**.
 - **Edited comments.**
   - Today a command is read from the webhook payload, never re-fetched, and edits are ignored (`triage/webhook.ts:64-70`, `review/webhook.ts:88-91`) **[code]**.
   - REST returns a comment's `updated_at` but no edit history **[docs]**.
-  - A many-turn thread therefore needs a rule: an approval counts only if, when it is acted on, re-reading the comment by id shows it unedited.
 - **A safe approval** is `/approve <sha>` with four conditions:
   1. the comment is re-read by id at execution time and is unedited;
   2. its author passes `hasWriteAccess` live (`github.ts:150-166`, as triage and review already do for reruns) **[code]**;
   3. the SHA equals the board branch's head at that moment;
-  4. every later write is pinned to a SHA, as `pulls.merge({ sha })` already is (`review/workflow.ts:353-357`) **[code]**.
+  4. every later write is pinned to a SHA, as `pulls.merge({ sha })` already is (`review/workflow.ts:356`) **[code]**.
 
-  Every option except B can do this. Nothing in it needs a conversation.
+  Any option with code-checked approvals can do this, and none of it needs a conversation. In B, a typed `/approve` is only a record unless code checks it.
 
 ### 2. Cloudflare
 
@@ -51,134 +73,180 @@ Each claim is marked:
   - Think truncates old tool output by default. Summarizing compaction (`onCompaction`, `compactAfter`) is opt-in **[docs]**.
   - The factory uses neither, and wipes the conversation at the start of every run (`resetConversation()`, `sandbox-agent.ts:487`) **[code]**.
   - It also passes no session affinity, so it probably misses Workers AI prompt caching (`sandbox-agent.ts:138-145`) **[docs; effect unverified]**.
-  - A thread of about 20 human turns comes to roughly 200 model calls at about 50k input tokens each, or about 10M input tokens **[estimate]**.
-  - Rebuilding the context each turn does not by itself keep it small. The coordinator still has to read the thread, and the thread grows. What keeps it small is reading only comments by live-checked writers, plus a decision summary kept in the board files **[proposed]**. Any option with a thread pays this: A, T and C alike.
-- **The dispatcher maps directly.** The board becomes the Durable Object's state or a branch, each task becomes a Workflow instance, and approvals become events. `QueuedSandboxAgent`'s rule of one active run and one pending run per object is the concurrency model to reuse (`run-queue.ts:43-55` on t14) **[code]**.
+  - A long-lived coordinator over about 20 human turns comes to roughly 200 model calls at about 50k input tokens each, or about 10M input tokens **[estimate]**.
+  - Rebuilding the context each turn does not by itself keep it small, because the thread grows. Two things keep it small **[proposed]**:
+    - reading only comments by live-checked writers;
+    - keeping a decision summary in the board files.
+
+    Every option with a thread pays this cost.
+- **The dispatcher maps directly.**
+  - The board becomes the Durable Object's state or a branch, each task becomes a Workflow instance, and approvals become events.
+  - `QueuedSandboxAgent`'s rule of one active run and one pending run per object (`run-queue.ts:38`, `:97-102` on t14) is the concurrency model to reuse **[code]**.
 - **Parallelism needs an object per task.** One object holds one sandbox, so parallel tasks need one object each **[inferred]**.
 
 ### 3. Safety
 
-- **The code gates hold whatever a skill says.**
-  - `mergeDecision()` refuses any App pull request except a triage fix from `factory/triage-<n>` with only the App's commits (`review/pr.ts:139-151` on t12) **[code]**.
+- **The rules that must hold go in code.**
+  - That covers who may approve, the DAG and file-area checks, the caps, the floor and merges.
+  - A coordinator's prompt or skill shapes how it talks and plans. Under M it holds none of those rules.
   - A skill is read from the default branch, and `.agents/` never auto-merges **[code]**.
-  - So a skill cannot steer a merge. Putting the coordinator's policy in a skill weakens nothing the code holds today.
-- **A skill is the wrong place for anything that must hold.** That covers who may approve, the DAG and file-area checks, the caps, and the floor. A skill only asks the model. In option T these must stay in code, as A's `validate-plan` puts them.
+- **Today an agent can steer a merge of the gate itself.**
+  - `mergeDecision()` makes an App pull request eligible only as a triage fix from `factory/triage-<n>` with only the App's commits (`review/pr.ts:139-151` on t12) **[code]**.
+  - `apps/factory/src/` is barred only for bump-deps (`.agents/policy.json`'s `bump_deps_forbidden` on t14) **[code]**.
+  - A triage fix may change factory source, `mergeDecision()` included, and still auto-merge after an approving review.
+  - The extra triage-fix bar, `isSensitivePath`, covers only package manifests, `pnpm-*`, `.pnpmfile.*`, `.npmrc` and build configs (`protected.ts:36-37`, `:68`, `:134-137` on t14) **[code; not tested]**.
+  - So issue text, through a triage agent and an approving review agent, can change the gate that judges later pull requests. Every option that adds App pull requests inherits this, and a coordinator that starts triage-style fixes widens it.
+  - self-development.md's floor, under which a person merges every change to factory source, is a proposal that would close it.
 - **A long thread is a larger injection surface.**
   - Today untrusted issue text lives for one run and is wiped.
-  - A many-turn coordinator keeps other commenters' text in its context. Compaction can also turn injected text into "facts" in a summary **[inferred]**.
+  - A long-lived coordinator keeps other commenters' text in its context. Compaction can also turn injected text into "facts" in a summary **[inferred]**.
   - This is manageable only if:
     - the coordinator's outputs are proposals, meaning board commits and questions;
     - approvals are checked in code;
-    - the coordinator reads other people's comments only as quoted, untrusted data, never as turns of the conversation.
-- **Factory source is not on the floor for triage today.**
-  - `apps/factory/src/` is barred only for bump-deps (`.agents/policy.json`'s `bump_deps_forbidden` on t14) **[code]**.
-  - A triage fix may change it, the merge gate included, and still auto-merge after an approving review. The extra triage-fix bar, `isSensitivePath`, covers only `package.json`, `pnpm-*`, `cloudflare.config.ts` and `vite.config.ts` (`protected.ts:26-27` on t12) **[code; not tested]**.
-  - self-development.md's floor, under which a person merges every change to factory source, is a proposal. Every option that builds on it depends on that proposal landing.
-- **One gap the foundation leaves.** At merge, review checks the fixed `TRIAGE_FORBIDDEN_PREFIXES`, not t14's per-repository `triage_forbidden` policy (`review/report.ts:85` on t14) **[code]**. This matters to every option that adds App pull requests.
+    - other people's comments are read only as quoted, untrusted data.
+- **A merge-time policy gap.**
+  - At merge, review checks the fixed `TRIAGE_FORBIDDEN_PREFIXES`, not t14's per-repository `triage_forbidden` policy (`review/report.ts:85` on t14) **[code]**.
+  - This matters to every option that adds App pull requests.
+- **No staging deploy or rollback.**
+  - A merge to `main` deploys to production with secrets **[code: deploy.yml]**.
+  - decisions.md lists a staging deploy with a smoke test and rollback as not done **[run]**.
+  - More automated merges raise the cost of a bad one.
 
 ### 4. What this run showed **[run]**
 
+- **Size and time.**
+  - 18 implementation tasks took 13 reviews, 41 fix tasks and 41 fix reviews, plus a restack.
+  - The board ran from 15:52 on 12-03 to 01:35 on 12-04, about 9.7 hours. About 5 of them were spent waiting for the user, by the gaps between board entries **[approximate]**.
 - **Decisions.**
-  - The user made 4 at setup and about 23 mid-run. Most mid-run decisions answered review findings, and many came from churn in the review-and-fix loop.
-  - The run hardened safety-critical code, so this mix may not be typical of feature work.
-- **Churn.**
-  - 16 tNN tasks (11 code, 3 docs, 2 not started) took 11 reviews, 31 fix tasks and 31 fix reviews, plus a restack.
-  - t03 took 7 fix tasks and t12 took 5. Five layers hit the two-round cap.
-  - The run took about 5 hours, about 3 of them waiting on the user.
+  - The user made 4 decisions at setup and about 24 mid-run.
+  - About 14 were picks from lettered options, mostly answers to review findings.
+  - About 10 were prose, and they include every decision that set direction:
+    - "Claude code cloud env style, different repos can have different env"
+    - "Fix all bugs they found"
+    - "I am really like the shape like or coordinator skills…"
+    - "Verify first, I'm not sure if it is a good solution"
+    - "I guess it is no longer as a skill, and become the design…"
+
+    These counts are approximate.
+- **Churn was the largest cost.**
+  - t03's branch took 7 fix tasks and t12's took 5.
+  - Several layers hit the two-round cap.
+  - What ended the churn each time was a person choosing a structural fix over another patch, such as "Bar all factory source" and "defuse everything".
 - **Session limits.**
-  - The auto-mode check denied force-pushes twice, despite a standing approval. The user then chose "one restack at the end", which needed a separate session and a separate approval of 8 pushes.
-  - Relayed approvals cannot open PRs.
-  - These limits belong to Claude Code sessions. They would vanish under the App's token in A, T and C.
-  - In B they are settings, not fixed: the force-push denials came from the auto-mode permission check, which a permission rule can change **[unverified for this case]**. The PR relay limit held even with an allow rule (tested 2026-12-01, per the coordinating skill).
+  - The auto-mode check denied force-pushes twice despite a standing approval. That led to "one restack at the end", with its own session and an approval of 8 pushes.
+  - Relayed approvals could not open PRs.
+  - These come from Claude Code sessions, not from the mechanism, and they vanish under the App's token in A and M.
+  - In B the force-push denial is a permission setting that may be changed **[unverified]**. The PR relay limit held even with an allow rule (tested 2026-12-01, per the coordinating skill).
 - **What follows.**
-  - Mid-run decisions were frequent, but most were picks from lettered options, which A's `/answer <qid> <letter>` captures with an exact quote.
-  - So this run does not show that prose turns are needed. It shows only that questions arrive mid-run, which every option handles.
-  - Whether feature work needs prose is untested. §7's experiment measures it.
+  - Lettered questions fit decisions within a plan.
+  - Prose clusters at direction-setting, which is the coordinator's job.
+  - The user was the bottleneck for about half the wall-clock time, which is B's main risk.
 
-### 5. Option C: what carries over
+### 5. M2: what carries over
 
-The answer comes from the code on t14 and t12 **[code]**.
+From the code on t14 and t12 **[code]**:
 
 - **Reused as-is:**
-  - t03's change pipeline: `policyViolations` takes any predicate, and `commitChanges`, `moveBranch` and `branchState` take any branch;
-  - `SandboxAgent.prepare()` options and `QueuedSandboxAgent<T>` from t06;
+  - t03's change pipeline: `policyViolations` takes any predicate, and `commitChanges`, `moveBranch` and `branchState` take any branch.
+  - `SandboxAgent.prepare()` options and `QueuedSandboxAgent<T>`, from t06.
   - t09's environments, keyed per agent class, so each new worker class builds its own snapshot.
 - **Renamed:** t14's policy keys and predicates are named after agents: `bump_deps_forbidden`, `triage_forbidden`, `bumpDepsForbidden` and `triageForbidden`.
 - **Rewritten:** the merge gate.
-  - `Eligibility` is `"maintainer" | "triage-fix"`, keyed to branch names.
-  - In code, a new variant is small: a type member, a branch pattern in `branches.ts`, and its rules in `mergeDecision()`.
-  - The risk is in the rules, not the size. The two bullets below name it.
-- **The risky guarantee.** bump-deps' bar is enforced only inside its own Workflow, before it auto-merges (`bump-deps/workflow.ts:63-65,130,144,311`), and review skips that branch by name (`review/pr.ts:59`). A generic worker would bypass the bar unless the bar moves into the gate as a per-task-type eligibility **[inferred]**.
-- **The risky widening.** Turning eligibility into "any App PR from a planned task" would drop the `isSensitivePath` bar that only triage fixes get (`review/report.ts:115-121`). It must keep "derived from untrusted text ⇒ triage-fix rules" **[inferred]**.
-- **Size.**
-  - The agents' `workflow.ts` files are 340 lines (bump-deps, Stack A), 606 (triage, Stack A) and 582 (review, Stack B).
-  - The shared modules on Stack A total about 3,600 lines.
-- **A one-step migration.** It would rewrite the three agents, the gate and the policy format together, on top of 11 unmerged foundation branches. Staging is easy instead, because the gate fails closed for unknown App branches: a new Workflow cannot merge by accident.
+  - `Eligibility` is `"maintainer" | "triage-fix"`, keyed to branch names (`review/report.ts:59` on t14).
+  - A new variant is small in code: a type member, a branch pattern in `branches.ts`, and its rules in `mergeDecision()`.
+  - The risk is in the rules, as the next two points show.
+- **The risky guarantee.**
+  - bump-deps' bar is enforced only inside its own Workflow, before it auto-merges (`bump-deps/workflow.ts:63-65`, `:130`, `:144`, `:311` on t14).
+  - Review skips that branch by name (`review/pr.ts:85` on t14, `:59` on t12).
+  - A generic worker would bypass the bar unless the bar moves into the gate as a per-task-type eligibility **[inferred]**.
+- **The risky widening.**
+  - Turning eligibility into "any App PR from a planned task" would drop the `isSensitivePath` bar that only triage fixes get (`review/report.ts:92-93` on t14, `:116` on t12).
+  - It must keep a rule: a change derived from untrusted text gets the triage-fix rules **[inferred]**.
+- **Size:**
+  - The agents' `workflow.ts` files are 340 lines (bump-deps), 629 (triage) and 378 (review) on t14; review's is 582 on t12.
+  - Against main, Stack A adds 5,505 lines and Stack B adds 1,675.
+- **Staging:** the gate fails closed for unknown App branches, so a new Workflow cannot merge by accident. M1 can run next to the current agents, and M2 can fold them in one at a time.
 
 ### 6. What limits every option
 
-- **On oxc-factory itself, hand merges cap the gain.**
-  - Under self-development.md's floor (§3), every task that changes factory source is `human: true`, so a maintainer reviews and merges it.
-  - A, T and C change where questions are asked and who starts tasks. None of them removes those merges.
-  - For the factory building itself, the bottleneck is human review and merge, not coordination. A, T and C pay off mainly on other repositories, once off-floor tasks can auto-merge (self-development.md phase 4).
+- **Who merges on oxc-factory depends on the floor, which is undecided.**
+  - In B, a writer's own pull request is eligible to auto-merge after an approving review (the `maintainer` eligibility) **[code]**. This run labeled its PRs `review: skip` by choice.
+  - Under self-development.md's floor, every A or M task that changes factory source is merged by a person. Coordination then speeds up planning and questions, but not landing.
+  - Without the floor, A or M tasks could auto-merge factory source after review. That faster path is the exposure §3 describes.
+- **Churn is not solved by any option.**
+  - All of them cap fix rounds and ask a person after the cap.
+  - None reduces how often a fix brings a new finding. In this run, a person choosing a structural fix did that.
+  - Under A and M, the cap's question could offer "replace the approach" as a standing option. This is untested.
 - **Effort has one data point.**
-  - This run built about 6,800 added lines across both stacks (+5,108 on A, +1,659 on B) in about 5 hours of wall-clock time, about 3 of them waiting on the user **[run]**.
-  - Agent time per line does not carry over to design work or live tests. The estimates below are guesses **[estimate]**.
+  - This run produced about 7,200 added lines over about 9.7 hours, about half of it waiting for the user **[run]**.
+  - Agent time per line does not carry over to design work or live tests. The effort figures below are guesses **[estimate]**.
 
-### 7. A cheap test before building
+### 7. A check while building
 
-Run the next real direction in B, but put its questions and approvals on a GitHub issue instead of in sessions, in the form A would use: lettered questions, with `/answer` and `/approve <sha>` typed by hand. Measure:
+Run the next real direction on a GitHub issue, coordinated as in B, with questions and approvals posted there. Count:
 
-- how many questions need prose rather than a letter;
-- how many comments come from people other than the writers;
-- the time from a PR being ready to its hand merge;
-- how many decisions arrive mid-run.
+- free-text replies against picks from offered options;
+- overrides of the offered options;
+- directions raised unprompted;
+- comments from people other than the writers;
+- the time from a PR being ready to its merge;
+- the time spent waiting for a person.
 
-It costs one direction's normal work plus the issue posts, and it decides between A, T and C on evidence rather than on this run.
+One direction is a small sample. Use it to correct M1's design, not to decide whether to build it.
 
 ## Comparison
 
-|                                                         | A. Pipeline                        | B. Humans coordinate                                        | T. Thread coordinator                                         | C. Coordination as core                                                         |
-| ------------------------------------------------------- | ---------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Mid-run questions (this run: about 23, mostly lettered) | Lettered `/answer`, exact quotes   | Full conversation                                           | Prose turns                                                   | As T                                                                            |
-| Approval tied to exact items                            | A SHA, checked live in code        | An exact plan, approved in a session; relays can't open PRs | As A, if kept in code                                         | As A                                                                            |
-| Force-push limits                                       | Gone (App token)                   | A permission setting [unverified]                           | Gone                                                          | Gone                                                                            |
-| Injection exposure                                      | One run, then wiped                | The user filters it                                         | Grows with the thread, unless only writers' comments are read | As T for threads; as today for bump-deps and triage                             |
-| Cost per turn                                           | Board plus new comments            | The user's sessions                                         | As A with writers-only reads; grows without them [estimate]   | As T                                                                            |
-| Guarantees at risk                                      | Depends on the floor proposal (§3) | None                                                        | As A, if policy stays in code                                 | bump-deps' bar and the triage-fix rules, when the gate gets new variants (§5)   |
-| Hand merges on oxc-factory                              | Every factory-source task          | Every PR                                                    | Every factory-source task                                     | Every factory-source task                                                       |
-| Effort to a useful v1 [estimate]                        | Weeks (t15 phases 1–2)             | About none                                                  | A plus a coordinator                                          | A plus moving bump-deps' bar into the gate, and folding agents in one at a time |
-| Main risk                                               | Too rigid if questions need prose  | The user is the bottleneck                                  | Long-context drift and cost                                   | Weakening a gate during the change                                              |
+|                                                        | A. Pipeline                     | B. Humans coordinate                         | M1. Mechanism, directions               | M2. Mechanism as core                                                                   |
+| ------------------------------------------------------ | ------------------------------- | -------------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------- |
+| Direction-setting prose (this run: about 10 decisions) | Poor: commands only             | Good: full conversation                      | Good: prose turns                       | Good: as M1                                                                             |
+| Lettered decisions within a plan (about 14)            | Good: `/answer`, exact quotes   | Good                                         | Good: proposes lettered questions       | Good: as M1                                                                             |
+| Approval tied to exact items                           | A SHA, checked live in code     | An exact plan, approved in a session         | As A                                    | As A                                                                                    |
+| Waiting for a person (this run: about half the time)   | Asynchronous, on the issue      | The user's sessions                          | Asynchronous, on the issue              | Asynchronous, on the issue                                                              |
+| Session limits (force-push, PR relay)                  | Gone                            | Remain; force-push is a setting [unverified] | Gone                                    | Gone                                                                                    |
+| Injection exposure                                     | One run, then wiped             | The user filters it                          | Bounded by writers-only reads           | As M1 for threads; as today for bump-deps and triage                                    |
+| Guarantees at risk                                     | The floor decision (§3)         | None new                                     | The floor decision                      | The floor decision, and bump-deps' bar and the triage-fix rules in the gate change (§5) |
+| Effort to a useful v1 [estimate]                       | Weeks (t15 phases 1–2)          | None                                         | A plus a coordinator                    | M1 plus moving bump-deps' bar into the gate and folding in each agent                   |
+| Main risk                                              | Too rigid for direction-setting | The user is the bottleneck                   | Drift and cost if reads are not bounded | Weakening a gate during the change                                                      |
 
 ## Recommendation
 
-**Keep B for now, run one direction as a test (§7), and decide between A, T and C from its numbers.**
+**Build M, staged: M1 first, then M2 one agent at a time. Decide the floor before any of it, and keep B until M1 works.**
 
-1. **Now:**
-   - Keep B and land the foundation (t08), since every other option builds on it.
-   - Fix the merge-time policy gap (§3) as its own task, whatever option is chosen.
-   - Decide the floor proposal on its own (§3). Today a triage fix can auto-merge changes to factory source, the merge gate included.
-2. **Next:** run the next real direction as §7's test.
-3. **For oxc-factory itself:** build no coordinator yet. Hand merges cap the gain (§6).
-4. **Then choose by the test:**
-   - **A's code core** if most questions fit lettered options: the direction issue, `validate-plan`, a board branch, `/approve <sha>` with the four checks in §1, file-area allowlists and capped fix rounds.
-   - **The same core with a thin coordinator in front** if many questions need prose. The coordinator reads only writers' comments and the board, answers in prose, and proposes board commits and lettered questions. It never approves, merges or decides a cap. Its skill holds how it talks and plans; code holds what must be true.
-   - **C, staged,** once a second repository or more task types make the duplicated pipelines cost more than the gate change:
-     1. give each task type its own eligibility;
-     2. move bump-deps' bar into the gate;
-     3. fold bump-deps (one-task boards) and triage in one at a time, next to the current agents, with review kept as the judge.
+1. **Before building:**
+   - Decide the floor (§3, §6). Today a triage fix can auto-merge a change to the merge gate. Either adopt self-development.md's floor or state why not.
+   - Fix the merge-time policy gap (§3).
+   - Land the foundation (t08).
+2. **M1:**
+   - A's code core:
+     - the direction issue;
+     - `validate-plan`;
+     - a board branch;
+     - `/approve <sha>` with §1's four checks;
+     - file-area allowlists;
+     - capped fix rounds.
+   - A coordinator per issue thread in front of it:
+     - It reads only writers' comments, the board and its decision summary.
+     - It answers in prose and proposes board commits and lettered questions.
+     - It never approves, merges or decides a cap.
+   - Run it next to the current agents. Use §7's check on the first direction to correct it.
+3. **M2:**
+   1. Give each task type its own eligibility in `mergeDecision()`.
+   2. Move bump-deps' bar into the gate.
+   3. Fold in bump-deps (one-task boards), then triage, one at a time, with review kept as the judge.
+4. **Before many automated merges:** add a staging deploy with a smoke test and rollback.
 
 **Reasons:**
 
-- This run shows frequent mid-run questions, not a need for prose (§4).
-- On oxc-factory, every factory-source change still needs a hand merge in A, T and C (§6). So building those mainly pays off on other repositories.
-- Every guarantee that matters can stay in code (§3), so the choice can wait for evidence without risk.
-- The test costs one direction's normal work (§7). Building first costs weeks on a guess.
+- Direction-setting came in prose in this run (§4). That is the coordinator's job, and A's commands fit it poorly.
+- The user was the bottleneck for about half the run (§4). B keeps that, and M moves the waiting onto the issue, where it is asynchronous.
+- The mechanism's rules can all live in code (§3). The coordinator only proposes.
+- Staging keeps each gate change small and separate (§5). A single migration would change the three agents, the gate and the policy format at once, on unmerged branches.
+- The floor decides who merges and how exposed the gate is (§3, §6), so it comes first.
 
 **When this would be wrong:**
 
-- Directions are already queued and the user's time is the bottleneck now. Then build A's core straight away; it is needed under every outcome but B.
-- Directions are rare, a few a quarter. Then stop after the test: B is enough.
-- The factory soon serves many repositories or agent types. Then C's staged steps should start before the test ends.
-- `updateRefs` fails against the live API. Then A, T and C need another compare-and-swap before they can move branches safely.
+- Directions are rare, a few a quarter. Then B is enough and M1 is wasted effort.
+- The floor is adopted, and hand merges turn out to dominate the time a direction takes. Then M speeds up only planning, and A's plain commands may be enough.
+- §7's check shows little prose and few mid-run decisions on feature work. Then A without a coordinator is enough.
+- `updateRefs` fails against the live API. Then A and M need another compare-and-swap before they can move branches safely.
 - Think's compaction proves cheap and reliable on real threads. Then a long-lived coordinator is simpler than writers-only reads with a summary in the board.
