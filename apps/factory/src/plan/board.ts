@@ -1,0 +1,444 @@
+/**
+ * A plan's board: what the planner returns (`planOutputSchema`), the checks it must pass
+ * (`validatePlan()`), and `board.json`, the file the factory commits to `factory/plan-<n>`.
+ * Pure, so it is unit-tested. The planner never sets who builds or merges a task; the factory
+ * does, from the repository's policy.
+ */
+import { z } from "zod";
+import { normalizePath, patternError, touchesPattern, type RepoPolicy } from "../policy.ts";
+import { TRIAGE_FORBIDDEN_PREFIXES } from "../protected.ts";
+
+/** Most tasks in a plan. */
+export const MAX_TASKS = 12;
+/** Most file patterns in one task's area. */
+export const MAX_TASK_PATTERNS = 20;
+/** Most questions in a plan. */
+export const MAX_QUESTIONS = 5;
+/** The plan's size cap, as JSON, in UTF-8 bytes. */
+export const MAX_PLAN_BYTES = 64 * 1024;
+/** Most errors `validatePlan()` lists, so a broken plan's comment stays readable. */
+const MAX_ERRORS = 30;
+
+/** The letters a question's options take, in order. */
+const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
+type OptionLetter = (typeof OPTION_LETTERS)[number];
+
+/**
+ * What the planner returns. Loose on purpose: a plan that breaks a limit comes back from
+ * `validatePlan()` with every error, which the planner gets one chance to fix, instead of failing
+ * the prompt step.
+ */
+export const planOutputSchema = z.object({
+  summary: z.string().describe("Markdown, at most 2000 characters: the plan in a paragraph or two"),
+  tasks: z
+    .array(
+      z.object({
+        id: z.string().describe("t01, t02, ... in order"),
+        title: z.string().describe("At most 100 characters: what the task delivers"),
+        depends_on: z
+          .array(z.string())
+          .describe("Ids of the tasks that must land before this one starts"),
+        files: z
+          .array(z.string())
+          .describe(
+            "The task's file area: 1 to 20 path patterns, relative to the repository root. A directory ends in `/`; `*` and `?` match within a segment, and `**` (a whole segment) any number of segments",
+          ),
+        brief: z
+          .string()
+          .describe("Markdown, at most 4000 characters: the problem, and what to read first"),
+        done: z
+          .array(z.string())
+          .describe("1 to 8 checkable conditions, each at most 300 characters"),
+        size: z
+          .enum(["S", "M", "L"])
+          .describe("S: under an hour; M: a few hours; L: a day or more"),
+      }),
+    )
+    .describe(`1 to ${MAX_TASKS} tasks`),
+  questions: z
+    .array(
+      z.object({
+        id: z.string().describe("q1, q2, ... in order"),
+        text: z.string().describe("At most 1000 characters: the decision a maintainer must make"),
+        options: z
+          .array(z.string())
+          .describe("2 to 4 options, each at most 300 characters; they are lettered a, b, c, d"),
+        recommended: z.enum(OPTION_LETTERS).describe("The letter of the option you recommend"),
+      }),
+    )
+    .describe(`At most ${MAX_QUESTIONS} questions that block the plan; empty if none`),
+  out_of_scope: z
+    .array(z.string())
+    .describe("At most 10 items, each at most 300 characters: what the plan leaves out"),
+});
+
+export type PlanOutput = z.infer<typeof planOutputSchema>;
+
+/** A task on the board: the planner's, plus who builds and merges it, set by the factory. */
+export interface BoardTask {
+  id: string;
+  title: string;
+  depends_on: string[];
+  files: string[];
+  brief: string;
+  done: string[];
+  size: "S" | "M" | "L";
+  /** `person` when the area may touch a path the factory never pushes (`buildBy()`). */
+  build: "factory" | "person";
+  /** Always `person` in M1: no merge rule for planned tasks exists yet. */
+  merge: "person";
+}
+
+export interface BoardQuestion {
+  id: string;
+  text: string;
+  options: Partial<Record<OptionLetter, string>>;
+  recommended: OptionLetter;
+}
+
+/** A plan that passed `validatePlan()`, as the board holds it. */
+export interface ValidPlan {
+  summary: string;
+  questions: BoardQuestion[];
+  out_of_scope: string[];
+  tasks: BoardTask[];
+}
+
+/** The direction issue a plan was made from, pinned by a hash of its title and body. */
+export interface DirectionPin {
+  title: string;
+  /** SHA-256, in hex, of `directionText()`. */
+  sha256: string;
+  updated_at: string;
+}
+
+/** `board.json`. */
+export interface Board extends ValidPlan {
+  version: 1;
+  repo: string;
+  issue: number;
+  direction: DirectionPin;
+  /** The default branch's head the planner read. */
+  base_sha: string;
+  plan_run: string;
+  planned_at: string;
+}
+
+/** The board's file, alone in each revision's tree. */
+export const BOARD_FILE = "board.json";
+/** The approval's file, added on top of the approved board. */
+export const APPROVAL_FILE = "approval.json";
+
+/** `approval.json`. */
+export interface ApprovalRecord {
+  approved_sha: string;
+  by: string;
+  comment_id: number;
+  comment_url: string;
+  at: string;
+}
+
+/** What is hashed to pin a direction: its title and body, unambiguously joined. */
+export function directionText(title: string, body: string): string {
+  return JSON.stringify([title, body]);
+}
+
+export type PlanCheck = { ok: true; plan: ValidPlan } | { ok: false; errors: string[] };
+
+const strictText = (max: number) => z.string().trim().min(1).max(max);
+
+const strictPlan = z.object({
+  summary: strictText(2000),
+  tasks: z
+    .array(
+      z.object({
+        id: z.string().regex(/^t\d{2}$/, "must be t followed by two digits"),
+        title: strictText(100),
+        depends_on: z.array(z.string()).max(MAX_TASKS),
+        files: z.array(z.string().min(1).max(200)).min(1).max(MAX_TASK_PATTERNS),
+        brief: strictText(4000),
+        done: z.array(strictText(300)).min(1).max(8),
+        size: z.enum(["S", "M", "L"]),
+      }),
+    )
+    .min(1)
+    .max(MAX_TASKS),
+  questions: z
+    .array(
+      z.object({
+        id: z.string().regex(/^q\d$/, "must be q followed by one digit"),
+        text: strictText(1000),
+        options: z.array(strictText(300)).min(2).max(OPTION_LETTERS.length),
+        recommended: z.enum(OPTION_LETTERS),
+      }),
+    )
+    .max(MAX_QUESTIONS),
+  out_of_scope: z.array(strictText(300)).max(10),
+});
+
+/** A pattern's text up to its first wildcard, normalized as the bars compare paths. */
+function literalPrefix(pattern: string): string {
+  const normalized = normalizePath(pattern);
+  const wildcard = normalized.search(/[*?]/);
+  return wildcard === -1 ? normalized : normalized.slice(0, wildcard);
+}
+
+/**
+ * Whether two path patterns may name a common path: the literal prefix of one, up to its first
+ * wildcard, is a prefix of the other's or equal to it. Compared as text, not by segment, so
+ * `docs` overlaps `docs-old/`. This over-approximates, which is the safe side.
+ */
+export function mayOverlap(a: string, b: string): boolean {
+  const x = literalPrefix(a);
+  const y = literalPrefix(b);
+  return x.startsWith(y) || y.startsWith(x);
+}
+
+/**
+ * Whether a task whose area is `area` may write under `pattern`: the two may overlap
+ * (`mayOverlap`), or a symbolic link at the area's literal path could reach it
+ * (`touchesPattern` with `link`), since an implementer can write a link anywhere in its area.
+ */
+export function areaTouches(area: string, pattern: string): boolean {
+  if (mayOverlap(area, pattern)) return true;
+  const literal = literalPrefix(area).replace(/\/+$/, "");
+  return literal !== "" && touchesPattern(literal, pattern, true);
+}
+
+/**
+ * Who builds a task with these file patterns: a person when any of them may touch a path the
+ * factory never pushes, the floor's `TRIAGE_FORBIDDEN_PREFIXES` or the policy's
+ * `triage_forbidden` (a workflow on a pushed branch runs with the repository's secrets).
+ */
+export function buildBy(files: readonly string[], policy: RepoPolicy): BoardTask["build"] {
+  const barred = [...TRIAGE_FORBIDDEN_PREFIXES, ...policy.triage_forbidden];
+  return files.some((area) => barred.some((pattern) => areaTouches(area, pattern)))
+    ? "person"
+    : "factory";
+}
+
+/** For each task, every task it depends on, directly or not; null if there is a cycle. */
+function dependencyClosure(tasks: readonly { id: string; depends_on: string[] }[]) {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const closure = new Map<string, Set<string>>();
+  const visiting = new Set<string>();
+  const visit = (id: string): Set<string> | null => {
+    const done = closure.get(id);
+    if (done) return done;
+    if (visiting.has(id)) return null;
+    visiting.add(id);
+    const all = new Set<string>();
+    for (const dep of byId.get(id)?.depends_on ?? []) {
+      if (!byId.has(dep)) continue;
+      const sub = visit(dep);
+      if (!sub) return null;
+      all.add(dep);
+      for (const item of sub) all.add(item);
+    }
+    visiting.delete(id);
+    closure.set(id, all);
+    return all;
+  };
+  for (const task of tasks) if (!visit(task.id)) return null;
+  return closure;
+}
+
+/**
+ * Checks a plan and sets each task's `build` and `merge`. Fails closed, listing every error it
+ * finds (up to a cap):
+ * - the shape and limits of `strictPlan`, and at most `MAX_PLAN_BYTES` of JSON;
+ * - task and question ids are unique, every `depends_on` names another task, and the
+ *   dependencies have no cycle;
+ * - every pattern is valid by `.agents/policy.json`'s rules;
+ * - a question's recommendation is one of its options;
+ * - two tasks where neither depends on the other, even indirectly, have no patterns that may
+ *   overlap (`mayOverlap`), so tasks that may run at once never share a file.
+ */
+export function validatePlan(input: unknown, policy: RepoPolicy): PlanCheck {
+  const bytes = new TextEncoder().encode(JSON.stringify(input) ?? "").length;
+  if (bytes > MAX_PLAN_BYTES) {
+    return { ok: false, errors: [`the plan is ${bytes} bytes of JSON, over ${MAX_PLAN_BYTES}`] };
+  }
+  const parsed = strictPlan.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues
+        .slice(0, MAX_ERRORS)
+        .map((issue) => `${issue.path.join(".") || "(plan)"}: ${issue.message}`),
+    };
+  }
+  const plan = parsed.data;
+  const errors: string[] = [];
+
+  const ids = new Set<string>();
+  for (const task of plan.tasks) {
+    if (ids.has(task.id)) errors.push(`${task.id}: the id is used twice`);
+    ids.add(task.id);
+  }
+  for (const task of plan.tasks) {
+    const seen = new Set<string>();
+    for (const dep of task.depends_on) {
+      if (dep === task.id) errors.push(`${task.id}: depends on itself`);
+      else if (!ids.has(dep)) errors.push(`${task.id}: depends on ${dep}, which is not a task`);
+      else if (seen.has(dep)) errors.push(`${task.id}: lists ${dep} twice in depends_on`);
+      seen.add(dep);
+    }
+    for (const file of task.files) {
+      const error = patternError(file);
+      if (error) errors.push(`${task.id}: the pattern ${JSON.stringify(file)} ${error}`);
+    }
+  }
+  const questionIds = new Set<string>();
+  for (const question of plan.questions) {
+    if (questionIds.has(question.id)) errors.push(`${question.id}: the id is used twice`);
+    questionIds.add(question.id);
+    if (OPTION_LETTERS.indexOf(question.recommended) >= question.options.length) {
+      errors.push(`${question.id}: recommends ${question.recommended}, which is not an option`);
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors: errors.slice(0, MAX_ERRORS) };
+
+  const closure = dependencyClosure(plan.tasks);
+  if (!closure) return { ok: false, errors: ["the tasks' dependencies have a cycle"] };
+  for (const [i, a] of plan.tasks.entries()) {
+    for (const b of plan.tasks.slice(i + 1)) {
+      if (closure.get(a.id)!.has(b.id) || closure.get(b.id)!.has(a.id)) continue;
+      const pair = a.files.flatMap((x) =>
+        b.files.filter((y) => mayOverlap(x, y)).map((y) => [x, y]),
+      );
+      if (pair.length > 0) {
+        const [x, y] = pair[0]!;
+        errors.push(
+          `${a.id} and ${b.id} may run at once, but their areas may overlap (${JSON.stringify(x)} and ${JSON.stringify(y)}); make one depend on the other, or split the areas`,
+        );
+      }
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors: errors.slice(0, MAX_ERRORS) };
+
+  return {
+    ok: true,
+    plan: {
+      summary: plan.summary,
+      questions: plan.questions.map((question) => ({
+        id: question.id,
+        text: question.text,
+        options: Object.fromEntries(
+          question.options.map((option, index) => [OPTION_LETTERS[index]!, option]),
+        ),
+        recommended: question.recommended,
+      })),
+      out_of_scope: plan.out_of_scope,
+      tasks: plan.tasks.map((task) => ({
+        ...task,
+        build: buildBy(task.files, policy),
+        merge: "person",
+      })),
+    },
+  };
+}
+
+const boardMeta = z.object({
+  version: z.literal(1),
+  repo: z.string(),
+  issue: z.number().int(),
+  direction: z.object({
+    title: z.string(),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    updated_at: z.string(),
+  }),
+  base_sha: z.string().regex(/^[0-9a-f]{40}$/),
+  plan_run: z.string(),
+  planned_at: z.string(),
+  summary: z.unknown(),
+  questions: z.array(
+    z.object({
+      id: z.unknown(),
+      text: z.unknown(),
+      options: z.record(z.string(), z.unknown()),
+      recommended: z.unknown(),
+    }),
+  ),
+  out_of_scope: z.unknown(),
+  tasks: z.array(z.object({ build: z.unknown(), merge: z.unknown() }).catchall(z.unknown())),
+});
+
+export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: string[] };
+
+/**
+ * Checks a committed `board.json`, for an approval: it parses, names `repo` and `issue`, passes
+ * `validatePlan()` against `policy` (the default branch's now), and records the `build` and
+ * `merge` that check sets today, so a board the policy has since changed is never approved.
+ */
+export function checkBoard(
+  text: string,
+  expected: { repo: string; issue: number },
+  policy: RepoPolicy,
+): BoardCheck {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, errors: [`${BOARD_FILE} is not JSON: ${String(error)}`] };
+  }
+  const meta = boardMeta.safeParse(json);
+  if (!meta.success) {
+    return {
+      ok: false,
+      errors: meta.error.issues
+        .slice(0, MAX_ERRORS)
+        .map((issue) => `${BOARD_FILE}: ${issue.path.join(".") || "(root)"}: ${issue.message}`),
+    };
+  }
+  const board = meta.data;
+  if (board.repo.toLowerCase() !== expected.repo.toLowerCase() || board.issue !== expected.issue) {
+    return { ok: false, errors: [`${BOARD_FILE} is for ${board.repo}#${board.issue}`] };
+  }
+  const questions = [];
+  for (const question of board.questions) {
+    const letters = Object.keys(question.options);
+    if (letters.some((letter, index) => letter !== OPTION_LETTERS[index])) {
+      return { ok: false, errors: [`${BOARD_FILE}: question options must be lettered a, b, ...`] };
+    }
+    questions.push({ ...question, options: Object.values(question.options) });
+  }
+  const tasks = board.tasks.map(({ build: _build, merge: _merge, ...task }) => task);
+  const checked = validatePlan(
+    { summary: board.summary, tasks, questions, out_of_scope: board.out_of_scope },
+    policy,
+  );
+  if (!checked.ok) return checked;
+  const errors: string[] = [];
+  for (const [index, task] of checked.plan.tasks.entries()) {
+    const recorded = board.tasks[index]!;
+    if (recorded.build !== task.build || recorded.merge !== task.merge) {
+      errors.push(
+        `${task.id}: the board says build ${String(recorded.build)}, merge ${String(recorded.merge)}, but the policy now gives build ${task.build}, merge ${task.merge}`,
+      );
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  const {
+    version,
+    repo,
+    issue,
+    direction,
+    base_sha: baseSha,
+    plan_run: planRun,
+    planned_at: plannedAt,
+  } = board;
+  return {
+    ok: true,
+    board: {
+      version,
+      repo,
+      issue,
+      direction,
+      base_sha: baseSha,
+      plan_run: planRun,
+      planned_at: plannedAt,
+      ...checked.plan,
+    },
+  };
+}
