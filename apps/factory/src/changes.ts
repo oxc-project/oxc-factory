@@ -201,6 +201,157 @@ export async function moveBranch(
   );
 }
 
+/** A commit as GitHub lists it: its author's and committer's accounts, null when none match. */
+export interface ListedCommit {
+  sha: string;
+  author: { login?: string } | null;
+  committer: { login?: string } | null;
+  commit: { verification?: { verified: boolean } | null };
+}
+
+/** The account GitHub names as the committer of the commits it creates and signs itself. */
+export const GITHUB_COMMITTER = "web-flow";
+
+/**
+ * Whether the App made `commit` through the API: authored by `botLogin`, committed and signed
+ * by GitHub. Authorship alone is not enough, because anyone can amend or rebase a commit and
+ * keep its author; the committer then becomes them, and the signature is theirs or none.
+ */
+export function isAppCommit(commit: ListedCommit, botLogin: string): boolean {
+  return (
+    commit.author?.login === botLogin &&
+    commit.committer?.login === GITHUB_COMMITTER &&
+    commit.commit.verification?.verified === true
+  );
+}
+
+/**
+ * The commits on a branch that the App did not make (`isAppCommit`), given the commits it holds
+ * that the default branch does not (`listed`, of `total`). Commits GitHub did not list count as
+ * foreign, so a branch too long to read is never overwritten.
+ */
+export function foreignCommits(
+  listed: readonly ListedCommit[],
+  total: number,
+  botLogin: string,
+): string[] {
+  const foreign = listed
+    .filter((commit) => !isAppCommit(commit, botLogin))
+    .map((commit) => commit.sha);
+  if (total > listed.length) foreign.push(`${total - listed.length} commits not listed`);
+  return foreign;
+}
+
+/** A branch as the factory found it before force-updating it. */
+export interface BranchState {
+  /** The commit the branch points at, or null if there is no such branch. */
+  tip: string | null;
+  /** Its commits that are not on the base branch, that the App did not make, and that no merged
+   * pull request took. */
+  foreign: string[];
+}
+
+/**
+ * Reads `branch`: where it points, and its commits that are not on `base`, that the App
+ * (`botLogin`) did not make, and that no merged pull request from it took (`unmergedSince`).
+ * Check this before moving the branch (`moveBranch`, from `tip`).
+ */
+export async function branchState(
+  github: Octokit,
+  ref: RepoRef,
+  options: { branch: string; base: string; botLogin: string },
+): Promise<BranchState> {
+  let tip: string;
+  try {
+    const { data } = await github.rest.git.getRef({ ...ref, ref: `heads/${options.branch}` });
+    tip = data.object.sha;
+  } catch (error) {
+    // 404: no such branch.
+    if (httpStatus(error) === 404) return { tip: null, foreign: [] };
+    throw error;
+  }
+  let foreign: string[];
+  try {
+    const { data } = await github.rest.repos.compareCommitsWithBasehead({
+      ...ref,
+      basehead: `${options.base}...${tip}`,
+      per_page: 100,
+    });
+    foreign = foreignCommits(data.commits, data.total_commits, options.botLogin);
+  } catch (error) {
+    // The branch exists, so a 404 means it shares no history with `base`: nothing on it is
+    // known to be the App's.
+    if (httpStatus(error) === 404) {
+      return { tip, foreign: [`${tip} (no history in common with ${options.base})`] };
+    }
+    throw error;
+  }
+  if (foreign.length === 0) return { tip, foreign };
+  return { tip, foreign: await unmergedSince(github, ref, { ...options, tip, foreign }) };
+}
+
+/**
+ * `foreign` without the commits a pull request from `branch` into `base` already merged.
+ * A squash or rebase merge leaves the branch's own commits off `base`, so a maintainer's
+ * commit on a merged fix branch would otherwise block the issue's next fix for good. Only
+ * the commits pushed after the latest merged head (`head.sha` when it merged) still count.
+ */
+async function unmergedSince(
+  github: Octokit,
+  ref: RepoRef,
+  options: { branch: string; base: string; botLogin: string; tip: string; foreign: string[] },
+): Promise<string[]> {
+  const { data: closed } = await github.rest.pulls.list({
+    ...ref,
+    state: "closed",
+    head: `${ref.owner}:${options.branch}`,
+    base: options.base,
+    sort: "updated",
+    direction: "desc",
+    per_page: 100,
+  });
+  const merged = closed
+    .filter((pr) => pr.merged_at !== null)
+    .sort((a, b) => Date.parse(b.merged_at ?? "") - Date.parse(a.merged_at ?? ""))[0];
+  if (!merged) return options.foreign;
+  if (merged.head.sha === options.tip) return [];
+  try {
+    const { data } = await github.rest.repos.compareCommitsWithBasehead({
+      ...ref,
+      basehead: `${merged.head.sha}...${options.tip}`,
+      per_page: 100,
+    });
+    return withoutMerged(options.foreign, data.commits, data.total_commits, options.botLogin);
+  } catch (error) {
+    // 404: the merged head is gone (garbage-collected after a force-push); nothing is known.
+    if (httpStatus(error) === 404) return options.foreign;
+    throw error;
+  }
+}
+
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * What remains of `foreign` (from `branchState`) once a merged pull request took its head's
+ * commits: the commits of `sinceMerge`, those the branch holds that the merged head did not
+ * (`total` in all), that the App did not make and that `foreign` lists. When `foreign` also
+ * counts unlisted commits, every commit of `sinceMerge` the App did not make stays, listed or
+ * not. When GitHub did not list every commit since the merge, nothing is dropped.
+ */
+export function withoutMerged(
+  foreign: readonly string[],
+  sinceMerge: readonly ListedCommit[],
+  total: number,
+  botLogin: string,
+): string[] {
+  if (total > sinceMerge.length) return [...foreign];
+  const partial = foreign.some((entry) => !COMMIT_SHA.test(entry));
+  const listed = new Set(foreign);
+  return sinceMerge
+    .filter((commit) => !isAppCommit(commit, botLogin) && (partial || listed.has(commit.sha)))
+    .map((commit) => commit.sha);
+}
+
 /** Where `branch` points, or null if there is no such branch. */
 export async function branchTip(
   github: Octokit,

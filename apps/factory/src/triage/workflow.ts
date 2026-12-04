@@ -2,6 +2,15 @@ import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflo
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { reviewAgent } from "../agents.ts";
 import { triageFixBranch } from "../branches.ts";
+import {
+  alreadyOnBranch,
+  branchState,
+  commitChanges,
+  describeChanges,
+  moveBranch,
+  openOrUpdatePullRequest,
+  restoreBranch,
+} from "../changes.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import {
   appCredentials,
@@ -9,7 +18,6 @@ import {
   fileAt,
   hasWriteAccess,
   parseRepo,
-  toPluginFiles,
   upsertMarkedComment,
   type AppCredentials,
   type RepoRef,
@@ -58,6 +66,12 @@ export type TriageResult =
       owners: string[];
       comment: string;
     };
+
+/**
+ * A fix that leaves nothing to change on the default branch. It is discarded like any other, and
+ * an earlier run's pull request for the issue is closed (`#closeStalePullRequest`).
+ */
+type UpToDate = { status: "up-to-date"; reason: string };
 
 type VerifyResult = { ok: true } | { ok: false; outcome: FixOutcome };
 
@@ -300,8 +314,11 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<FixOutcome> {
-    // Investigation leaves scratch files behind; none of them belong in the fix.
-    await step.do("reset-workspace", { timeout: "20 minutes" }, () => this.agent.resetWorkspace());
+    // Investigation leaves scratch files behind, and may have checked out another commit (a
+    // bisect); the fix starts from the cloned commit, as its prompt says.
+    await step.do("reset-workspace", { timeout: "20 minutes" }, () =>
+      this.agent.resetWorkspace(headSha),
+    );
 
     const report = await step.prompt("fix", {
       prompt: fixPrompt(headSha, investigation),
@@ -312,48 +329,90 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // Do not take the agent's word for it.
     const verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
       log("fix-report", { runId, ...report });
-      return this.#verify(report, runId);
+      return this.#verify(report, headSha, runId);
     });
-    if (!verified.ok) return verified.outcome;
+    const result = verified.ok
+      ? await this.#pullRequest(issue, investigation, report, headSha, runId, step)
+      : verified.outcome;
+    if (result.status === "up-to-date") {
+      await this.#closeStalePullRequest(issue.number, runId, step);
+      return { status: "discarded", reason: result.reason };
+    }
+    if (result.status === "pr-opened") await this.#requestReview(result.number, runId, step);
+    return result;
+  }
 
-    const outcome = await step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome> => {
+  /** Commits a verified fix on `headSha` and opens its pull request. */
+  async #pullRequest(
+    issue: IssueContext,
+    investigation: Investigation,
+    report: FixReport,
+    headSha: string,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<FixOutcome | UpToDate> {
+    return step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome | UpToDate> => {
+      // Checked again here because verification itself can move HEAD.
+      const moved = await this.#movedHead(headSha, runId);
+      if (moved) return moved;
       // Read and commit in one step so file contents never land in persisted step output.
-      const files = await readChanges(this.agent);
+      const files = await readChanges(this.agent, headSha);
       const paths = files.map((file) => file.path);
-      log("changed-files", {
-        runId,
-        files: files.map((f) => (f.contentBase64 === null ? `D ${f.path}` : f.path)),
-      });
+      log("changed-files", { runId, files: describeChanges(files) });
       // Checked again here because verification itself can change files.
       const forbidden = forbiddenChange(paths, runId);
       if (forbidden) return forbidden;
+      // Nothing to commit is the agent failing to fix a bug it just reproduced, not the default
+      // branch having the fix: only `alreadyOnBranch` below says that.
       if (files.length === 0) return { status: "discarded", reason: "it changed no files." };
 
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const repo = this.#repo;
       const branch = triageFixBranch(issue.number);
-      // `update: true` force-pushes the branch; never overwrite someone's commits on it.
+      const { data: repository } = await github.rest.repos.get(repo);
+      const base = repository.default_branch;
+      // A person's open pull request from the branch is theirs, whatever commits it holds:
+      // taking it over would retitle it and merge the App's fix under their authorship.
       const { data: open } = await github.rest.pulls.list({
         ...repo,
         state: "open",
         head: `${repo.owner}:${branch}`,
       });
-      for (const existing of open) {
-        const commits = await github.paginate(github.rest.pulls.listCommits, {
-          ...repo,
-          pull_number: existing.number,
-          per_page: 100,
-        });
-        if (commits.some((commit) => commit.author?.login !== botLogin)) {
-          log("fix-branch-has-other-commits", { runId, pr: existing.html_url });
-          return { status: "human-pr", url: existing.html_url };
-        }
+      const theirs = open.find((pull) => pull.user?.login !== botLogin);
+      if (theirs) {
+        log("fix-branch-has-other-pr", { runId, branch, url: theirs.html_url });
+        return { status: "human-pr", url: theirs.html_url };
+      }
+      // The branch is force-updated below; never drop someone's commits on it, whether or not
+      // a pull request is open for it.
+      const { tip, foreign: others } = await branchState(github, repo, { branch, base, botLogin });
+      if (others.length > 0) {
+        // The App's open pull request, else the branch itself: a closed or merged one never
+        // holds the commits that block it.
+        const url =
+          open[0]?.html_url ?? `https://github.com/${repo.owner}/${repo.repo}/tree/${branch}`;
+        log("fix-branch-has-other-commits", { runId, branch, url, commits: others });
+        return { status: "human-pr", url };
       }
 
       const title = prTitle(report, issue.title, issue.number);
-      const response = await github.createPullRequest({
-        ...repo,
+      // Built on the cloned commit, so main's newer commits are merged, never reverted.
+      const commit = await commitChanges(github, repo, {
+        base: headSha,
+        files,
+        message: `${title}\n\nAutomated by the oxc-factory triage agent (${runId}) for #${issue.number}.`,
+      });
+      if (!commit) return { status: "discarded", reason: "GitHub saw no changes in it." };
+      if (await alreadyOnBranch(github, repo, base, commit.entries)) {
+        log("already-on-default-branch", { runId, branch: base });
+        return { status: "up-to-date", reason: `${inlineCode(base)} already has the same change.` };
+      }
+      const branchRef = { repositoryId: repository.node_id, branch };
+      // Moves the branch only from the tip read above, so a push since then fails the step and
+      // its retry finds that push; and only if no one else has a pull request open from it.
+      const outcome = await openOrUpdatePullRequest(github, repo, {
         head: branch,
+        base,
         title,
         body: renderPrBody({
           runId,
@@ -365,19 +424,84 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
           paths,
           sensitive: paths.filter(isSensitivePath),
         }),
-        update: true,
-        changes: {
-          files: toPluginFiles(files),
-          commit: `${title}\n\nAutomated by the oxc-factory triage agent (${runId}) for #${issue.number}.`,
+        botLogin,
+        moveHead: async () => {
+          if (tip !== commit.sha) {
+            await moveBranch(github, { ...branchRef, from: tip, to: commit.sha });
+          }
+          return { from: tip, to: commit.sha };
+        },
+        restoreHead: async (move) => {
+          try {
+            const restore = await restoreBranch(github, repo, { ...branchRef, move });
+            log("branch-restore", { runId, ...move, restore });
+            return restore;
+          } catch (error) {
+            log(
+              "branch-restore",
+              { runId, ...move, restore: "failed", ...describeError(error) },
+              "error",
+            );
+            throw error;
+          }
         },
       });
-      if (!response) return { status: "discarded", reason: "GitHub saw no changes in it." };
-      const { number, html_url } = response.data;
-      log("pull-request", { runId, number, url: html_url });
+      if (outcome.status === "human-pr") {
+        const { url, restore } = outcome;
+        log("fix-branch-has-other-pr", { runId, branch, url, restore }, restore ? "warn" : "info");
+        return { status: "human-pr", url };
+      }
+      const { number, html_url } = outcome;
+      log("pull-request", { runId, number, url: html_url, commit: commit.sha });
       return { status: "pr-opened", number, url: html_url };
     });
-    if (outcome.status === "pr-opened") await this.#requestReview(outcome.number, runId, step);
-    return outcome;
+  }
+
+  /**
+   * Closes the issue's open fix pull request when a new run finds the default branch already
+   * has the fix. Only the App's own pull request, at the branch tip it read, and only when no
+   * one else's commits or pull request are on the branch. A failure here leaves the pull request
+   * open and does not fail the triage.
+   */
+  async #closeStalePullRequest(
+    issue: number,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<void> {
+    await step
+      .do("close-stale-pr", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const repo = this.#repo;
+        const branch = triageFixBranch(issue);
+        const { data: repository } = await github.rest.repos.get(repo);
+        const base = repository.default_branch;
+        const { tip, foreign } = await branchState(github, repo, { branch, base, botLogin });
+        // No branch, or a person's work on it: theirs to close.
+        if (tip === null || foreign.length > 0) return;
+        const { data: open } = await github.rest.pulls.list({
+          ...repo,
+          state: "open",
+          head: `${repo.owner}:${branch}`,
+        });
+        if (open.some((pull) => pull.user?.login !== botLogin)) return;
+        for (const stale of open) {
+          // Pushed to since `tip` was read: someone's work, so theirs to close.
+          if (stale.head.sha !== tip) {
+            log("stale-pr-moved", { runId, pr: stale.html_url, tip, head: stale.head.sha }, "warn");
+            continue;
+          }
+          await github.rest.issues.createComment({
+            ...repo,
+            issue_number: stale.number,
+            body: `A new triage run of #${issue} found that ${inlineCode(base)} already has this fix. Closing.`,
+          });
+          await github.rest.pulls.update({ ...repo, pull_number: stale.number, state: "closed" });
+          log("stale-pr-closed", { runId, pr: stale.html_url });
+        }
+      })
+      .catch(() => {
+        // The step's own error is recorded with the run; the triage carries on.
+      });
   }
 
   /**
@@ -405,14 +529,30 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       });
   }
 
-  async #verify(report: FixReport, runId: string): Promise<VerifyResult> {
+  /**
+   * The outcome for a fix whose workspace HEAD is no longer `headSha` or a descendant of it, or
+   * null if it is: the diff against `headSha` would then revert or re-add others' commits.
+   */
+  async #movedHead(headSha: string, runId: string): Promise<FixOutcome | null> {
+    if (await this.agent.headDescendsFrom(headSha)) return null;
+    log("fix-moved-head", { runId, headSha }, "error");
+    return {
+      status: "discarded",
+      reason: `it moved the workspace off ${inlineCode(headSha)}, the commit it was to fix.`,
+    };
+  }
+
+  async #verify(report: FixReport, headSha: string, runId: string): Promise<VerifyResult> {
     if (!report.fixed) {
       return {
         ok: false,
         outcome: { status: "not-fixed", reason: report.reason.trim() || "no reason given." },
       };
     }
-    const paths = (await this.agent.changedPaths()).map((entry) => entry.path);
+    // First, so a diff from another commit is reported as that, not as what it touches.
+    const moved = await this.#movedHead(headSha, runId);
+    if (moved) return { ok: false, outcome: moved };
+    const paths = (await this.agent.changedPaths(headSha)).map((entry) => entry.path);
     if (paths.length === 0) {
       return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
     }

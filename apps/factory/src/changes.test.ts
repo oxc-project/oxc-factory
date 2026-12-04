@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  branchState,
   choosePullRequest,
   describeChanges,
   fileMode,
+  foreignCommits,
   forceBranch,
   isUnsupportedModeError,
   NO_REF,
@@ -14,6 +16,7 @@ import {
   restorePlan,
   type RestoreOutcome,
   treeEntries,
+  withoutMerged,
 } from "./changes.ts";
 import type { FileChange, Octokit } from "./github.ts";
 import { isBumpDepsForbiddenPath } from "./protected.ts";
@@ -87,6 +90,156 @@ describe("change pipeline", () => {
       "D .agents/skills/bump-deps/SKILL.md",
       "D old.sh",
     ]);
+  });
+
+  it("finds the commits on a branch that the App did not make", () => {
+    const bot = "factory[bot]";
+    const signed = { verification: { verified: true } };
+    const mine = {
+      sha: "a",
+      author: { login: bot },
+      committer: { login: "web-flow" },
+      commit: signed,
+    };
+    expect(foreignCommits([mine], 1, bot)).toEqual([]);
+    expect(
+      foreignCommits(
+        [
+          mine,
+          { ...mine, sha: "b", author: { login: "someone" } },
+          { ...mine, sha: "c", author: null },
+          // Amended or rebased by someone else, who kept the App as the author.
+          { ...mine, sha: "d", committer: { login: "someone" } },
+          { ...mine, sha: "e", commit: { verification: { verified: false } } },
+          { ...mine, sha: "f", commit: {} },
+        ],
+        6,
+        bot,
+      ),
+    ).toEqual(["b", "c", "d", "e", "f"]);
+    // Commits GitHub did not list are never assumed to be the App's.
+    expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
+  });
+
+  describe("branchState", () => {
+    const repo = { owner: "o", repo: "r" };
+    const options = { branch: "factory/triage-1", base: "main", botLogin: "factory[bot]" };
+    const notFound = () => Promise.reject(Object.assign(new Error("Not Found"), { status: 404 }));
+    // Only the calls branchState makes; anything else fails the test.
+    const github = (
+      getRef: () => Promise<unknown>,
+      compare: (args: { basehead: string }) => Promise<unknown>,
+      list: () => Promise<unknown> = () => Promise.reject(new Error("pulls.list called")),
+    ) =>
+      ({
+        rest: { git: { getRef }, repos: { compareCommitsWithBasehead: compare }, pulls: { list } },
+      }) as unknown as Octokit;
+
+    it("finds no commits on a branch that does not exist", async () => {
+      const compare = () => Promise.reject(new Error("compare called"));
+      expect(await branchState(github(notFound, compare), repo, options)).toEqual({
+        tip: null,
+        foreign: [],
+      });
+    });
+
+    it("counts a branch with no history in common with the base as foreign", async () => {
+      const tip = "c".repeat(40);
+      const getRef = () => Promise.resolve({ data: { object: { sha: tip } } });
+      expect(await branchState(github(getRef, notFound), repo, options)).toEqual({
+        tip,
+        foreign: [`${tip} (no history in common with main)`],
+      });
+    });
+
+    describe("after a squash merge, branch kept", () => {
+      const [merged, fixup, later] = ["a", "b", "d"].map((c) => c.repeat(40));
+      const person = (sha: string) => ({
+        sha,
+        author: { login: "maintainer" },
+        committer: { login: "maintainer" },
+        commit: { verification: { verified: false } },
+      });
+      const getRef = (tip: string) => () => Promise.resolve({ data: { object: { sha: tip } } });
+      // `main...tip` holds every commit of the branch; `merged...tip` only the later ones.
+      const compare = ({ basehead }: { basehead: string }) =>
+        Promise.resolve({
+          data: basehead.startsWith("main...")
+            ? { commits: [person(fixup), person(later)], total_commits: 2 }
+            : { commits: [person(later)], total_commits: 1 },
+        });
+      const list = () =>
+        Promise.resolve({
+          data: [
+            { merged_at: null, head: { sha: later } },
+            { merged_at: "2026-12-01T00:00:00Z", head: { sha: fixup } },
+          ],
+        });
+
+      it("drops the commits the merged pull request took", async () => {
+        expect(await branchState(github(getRef(fixup), compare, list), repo, options)).toEqual({
+          tip: fixup,
+          foreign: [],
+        });
+      });
+
+      it("keeps the commits pushed after the merge", async () => {
+        expect(await branchState(github(getRef(later), compare, list), repo, options)).toEqual({
+          tip: later,
+          foreign: [later],
+        });
+      });
+
+      it("keeps every commit when the merged head is gone", async () => {
+        const gone = ({ basehead }: { basehead: string }) =>
+          basehead.startsWith("main...") ? compare({ basehead }) : notFound();
+        expect(await branchState(github(getRef(later), gone, list), repo, options)).toEqual({
+          tip: later,
+          foreign: [fixup, later],
+        });
+      });
+
+      it("drops unlisted commits when the branch is the merged head", async () => {
+        const long = () =>
+          Promise.resolve({ data: { commits: [person(fixup)], total_commits: 150 } });
+        expect(await branchState(github(getRef(fixup), long, list), repo, options)).toEqual({
+          tip: fixup,
+          foreign: [],
+        });
+      });
+
+      it("keeps every commit when nothing from the branch merged", async () => {
+        const none = () => Promise.resolve({ data: [{ merged_at: null, head: { sha: fixup } }] });
+        expect(await branchState(github(getRef(later), compare, none), repo, options)).toEqual({
+          tip: later,
+          foreign: [fixup, later],
+        });
+      });
+    });
+  });
+
+  it("drops only merged commits, and nothing when the list since the merge is partial", () => {
+    const bot = "factory[bot]";
+    const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40));
+    const person = (sha: string) => ({
+      sha,
+      author: { login: "maintainer" },
+      committer: { login: "maintainer" },
+      commit: {},
+    });
+    const app = {
+      sha: c,
+      author: { login: bot },
+      committer: { login: "web-flow" },
+      commit: { verification: { verified: true } },
+    };
+    expect(withoutMerged([a, b], [person(b)], 1, bot)).toEqual([b]);
+    expect(withoutMerged([a, b], [person(b)], 2, bot)).toEqual([a, b]);
+    // Commits beyond the first listing: those since the merge stay unless the App made them,
+    // and the rest went in with the merge.
+    const unlisted = [a, "3 commits not listed"];
+    expect(withoutMerged(unlisted, [person(b), app], 2, bot)).toEqual([b]);
+    expect(withoutMerged(unlisted, [], 0, bot)).toEqual([]);
   });
 });
 

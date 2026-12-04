@@ -517,13 +517,37 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   /**
-   * Puts the workspace back to the cloned commit with fresh dependencies, discarding every
+   * Puts the workspace back to commit `sha` (the `headSha` prepare() returned), detached, with
+   * fresh dependencies, wherever the agent moved HEAD (a checkout, a bisect). Discards every
    * change and untracked file, ignored ones included (`node_modules` is reinstalled instead).
    */
-  async resetWorkspace(): Promise<void> {
-    this.#assertOk("git reset", await this.#exec(["git", "reset", "--hard", "HEAD"]));
+  async resetWorkspace(sha: string): Promise<void> {
+    if (!FULL_SHA.test(sha)) throw new Error(`Invalid commit ${sha}`);
+    this.#assertOk("git reset", await this.#exec(["git", "reset", "--hard", "--quiet"]));
+    // Ends a bisect the agent left running (a no-op when there is none). `HEAD` keeps it from
+    // checking out the commit the bisect started from; the checkout below moves HEAD anyway.
+    this.#assertOk("git bisect reset", await this.#exec(["git", "bisect", "reset", "HEAD"]));
+    this.#assertOk(
+      "git checkout",
+      await this.#exec(["git", "checkout", "--quiet", "--force", "--detach", sha]),
+    );
     this.#assertOk("git clean", await this.#exec(["git", "clean", "-ffdx", "-e", "node_modules"]));
+    const head = await this.#revParse("HEAD");
+    if (head !== sha) throw new Error(`The workspace is at ${head}, not ${sha}.`);
     this.#assertOk("vp install", await this.#exec(["vp", "install"], { timeoutSeconds: 900 }));
+  }
+
+  /**
+   * Whether HEAD is commit `sha` or a descendant of it. A diff against `sha` (`changedFiles`)
+   * is the agent's change only then; from anywhere else it also reverts or re-adds commits.
+   */
+  async headDescendsFrom(sha: string): Promise<boolean> {
+    if (!FULL_SHA.test(sha)) throw new Error(`Invalid commit ${sha}`);
+    const result = await this.#exec(["git", "merge-base", "--is-ancestor", sha, "HEAD"]);
+    // 1: not an ancestor. Anything else is an error.
+    if (result.exitCode === 1) return false;
+    this.#assertOk("git merge-base", result);
+    return true;
   }
 
   /** Forgets the model conversation, so a new run starts without an earlier run's turns. */

@@ -1,12 +1,11 @@
 /**
  * GitHub access for the factory's workflows: Octokit authenticated as the GitHub App's
- * installation, with `octokit-plugin-create-pull-request` for commit-and-PR in one call.
+ * installation. Commits go through `src/changes.ts`.
  */
 import { App, Octokit as OctokitCore } from "octokit";
-import { DELETE_FILE, createPullRequest } from "octokit-plugin-create-pull-request";
 import type { FileMode } from "./tools.ts";
 
-export const Octokit = OctokitCore.plugin(createPullRequest).defaults({
+export const Octokit = OctokitCore.defaults({
   userAgent: "oxc-factory",
 });
 export type Octokit = InstanceType<typeof Octokit>;
@@ -46,8 +45,8 @@ export async function connectApp(
 ): Promise<{ github: Octokit; botLogin: string }> {
   const app = new App({ appId: creds.appId, privateKey: creds.privateKey, Octokit });
   const { data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref);
-  // App builds installation clients from the `Octokit` class passed above, plugin included;
-  // its return type just doesn't carry the plugin.
+  // App builds installation clients from the `Octokit` class passed above, defaults included;
+  // its return type just doesn't say so.
   const github = (await app.getInstallationOctokit(installation.id)) as Octokit;
   return { github, botLogin: `${installation.app_slug}[bot]` };
 }
@@ -114,21 +113,6 @@ export interface FileChange {
 /** Decodes base64, as the sandbox and the contents API send files, to UTF-8 text. */
 export function decodeBase64Utf8(base64: string): string {
   return new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
-}
-
-/**
- * Converts sandbox changes to the plugin's `files` map. The plugin writes whole files onto the
- * branch's current head and drops modes; bump-deps commits through `src/changes.ts` instead.
- */
-export function toPluginFiles(files: FileChange[]) {
-  return Object.fromEntries(
-    files.map(({ path, contentBase64 }) => [
-      path,
-      contentBase64 === null
-        ? DELETE_FILE
-        : { content: contentBase64, encoding: "base64" as const },
-    ]),
-  );
 }
 
 /** The HTTP status of an Octokit request error, if it has one. */
