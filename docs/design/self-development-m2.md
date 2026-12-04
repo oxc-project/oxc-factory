@@ -4,7 +4,7 @@ Status: approved on 2026-12-04 with the recommendations in §11, plus answering 
 
 M1 (#44, `docs/design/self-development-m1.md`) plans a direction issue onto a board on `factory/plan-<n>` and records a writer's approval in `approval.json`. M2 builds that board: an implementer per task, on its own branch, held to the task's `files` by code, reviewed by the review agent, with capped fix rounds and the status on the board and the issue. A person merges, unless the repository's policy opts a path in.
 
-Code references are to #44's head (48ea700), under `apps/factory/src/` unless another path is given. M2 starts only after #44 is merged and M1's live test passes (§9).
+Code references are to #44's head (48ea700), under `apps/factory/src/` unless another path is given. M2 is built now, stacked on #44; the §9 live checks run after the merges, and M2 code that depends on one of them fails closed if it does not hold.
 
 ## 1. Shape
 
