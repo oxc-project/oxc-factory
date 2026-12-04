@@ -1,0 +1,29 @@
+{
+  "task": "rf17g",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "35ff1300b0eafae4d34f82073797618b71d23910",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "reviewed": "15681a9..35ff130 (one commit: 'Refuse triage merges on an incomplete file list'); code-review skill at high effort plus a manual read",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (Vite+ 1.8.0, pnpm 12.25.1, pnpm install --frozen-lockfile)",
+    "result": "pass at 35ff130: 17 test files, 245 tests passed, vp run 6/6 successful"
+  },
+  "summary": {
+    "verdict": "All four rf17e findings are fixed and tested, and AGENTS.md's security rules are kept. Nothing here is worse than main at a9013cd: every new check fails closed. One pre-existing gap undercuts t17's goal and is worth a line in the PR (known gap 1). The rest are nits.",
+    "rf17e findings": "must-fix-1 fixed: policyRefusal refuses listed >= 3000 or listed != changed_files, in #post (workflow.ts:244) and #policyAtMerge (workflow.ts:384), with a test. nit-1 fixed: duplicateKey (policy.ts:128) is correct for valid JSON, including escapes, nesting, and strings in arrays. nit-2 fixed: 'tsconfig.json' matches only the root file (touchesPattern is segment-prefix), and apps/factory/tsconfig.json has no extends, so the two entries cover the factory build. nit-3 fixed: the comment leaves out '/review' only for final refusals.",
+    "1 (must-fix by severity, pre-existing, not worse than main)": "apps/factory/src/review/report.ts:128 (mergeDecision) uses isSensitivePath, which has no TEST_FILE (protected.ts:44, :147). A triage fix that adds a test file outside apps/factory/src/ (for example apps/website/src/x.test.ts) auto-merges. deploy.yml:38 then runs `vp run ready`, so its tests run before the factory builds and deploys from the same checkout. Such a test can rewrite apps/factory/src on disk and change the merge gate that ships. So AGENTS.md's new claim (line 104), 'no triage fix can change the merge gate and merge itself', overstates. Main at a9013cd has the same isSensitivePath gate, so this is not a regression. Suggested fix: in mergeDecision, refuse test files for triage fixes too, by using protected.ts's policy-aware check (the :121-132 branch that adds BUILD_CONFIG and TEST_FILE when tests_and_build_configs_run_at_deploy is set, which this repository sets). Or add '**/*.test.*' and '**/*.spec.*' to triage_human_merge. Then soften the AGENTS.md sentence.",
+    "2 (nit, pre-existing)": "apps/factory/src/review/report.ts:119: the TRIAGE_FORBIDDEN_PREFIXES check for maintainer pull requests still trusts a file list capped at 3000. A maintainer pull request with more than 3000 files could hide a .github/ change past the cap. The new test (report.test.ts, 'A maintainer's pull request does not read it') locks this in. Only a maintainer can trigger it. Suggested fix: run the fileCount check before the forbidden-prefix filter for every eligibility.",
+    "3 (nit, pre-existing)": "apps/factory/src/review/pr.ts:169: the triage-fix eligibility check gets its commits from pulls.listCommits, which stops at 250, and trusts that list as complete. Only a branch holding more than 250 commits could hide another author's commit, which the force-updated factory/triage-<n> branch makes unlikely. Suggested fix: refuse when commits.length != the pull request's `commits` count or reaches 250.",
+    "4 (nit, new, fails closed)": "apps/factory/src/review/workflow.ts:244: GitHub computes changed_files from pulls.get asynchronously. Right after the triage workflow opens a pull request and requests review, it can disagree with listFiles. The fix is then refused with no retry hint in the review, and stays unmerged until someone comments /review. Suggested fix: re-read pulls.get once before refusing on a mismatch under the cap.",
+    "5 (nit, new)": "apps/factory/src/review/report.ts:155: when listed > changed, the reason reads 'GitHub listed 3 of the 2 files', and report.test.ts locks that wording in. Suggested fix: 'GitHub listed 3 files, but the pull request reports 2'.",
+    "6 (nit, new)": "apps/factory/src/review/report.ts:297: renderNotMergedComment's doc says a policyRefusal leaves the pull request to a person. Only refusals with final set do: file-count, invalid-policy and unknown-mode refusals keep the retry hint. Suggested fix: reword the doc to 'a refusal marked final'.",
+    "7 (nit, new)": "apps/factory/src/policy.ts:139: the exported duplicateKey loops forever on an unterminated string, because text[end] stays undefined. parsePolicy is safe because it calls JSON.parse first. Suggested fix: bound the loop with end < text.length, or stop exporting the function.",
+    "8 (nit, docs)": "README.md (policy section, around :162) does not say that a repeated key makes policy.json invalid. That now fails bump-deps and blocks triage merges for a repository whose policy repeats a key. Suggested fix: one sentence in that paragraph.",
+    "also noted": "apps/website/tsconfig.json and apps/factory/scripts/tsconfig.json are not in triage_human_merge. Neither builds the factory Worker, so this is not a defect for t17's goal."
+  },
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; decisions.md's fix (git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp) worked.",
+    "Known gap 1 is pre-existing (same gate on main), so under the ship rule it is not sent to the user. It does defeat the purpose of the triage_human_merge round (f17e/f17g), so the report session may want to point it out."
+  ]
+}
