@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { absolutize, fence, inlineCode, neutralize } from "./markdown.ts";
+import { absolutize, agentMarkdown, blobLink, fence, inlineCode, neutralize } from "./markdown.ts";
 
 describe("absolutize", () => {
   it("rewrites relative repository paths to the commit's blob URL", () => {
@@ -89,6 +89,85 @@ describe("neutralize", () => {
     expect(text).not.toContain("<!--");
     expect(neutralize("email a@b.c")).not.toMatch(/@[A-Za-z0-9]/);
   });
+
+  // GitHub's own pattern, loosened: a keyword, an optional colon, and an issue reference.
+  const closes =
+    /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\W*\s+\W*(?:#|gh-|[\w.-]+\/[\w.-]+#|https?:)/i;
+
+  it("defuses closing keywords before issue references", () => {
+    for (const text of [
+      "Closes #12",
+      "This fixes #3 too.",
+      "fixed: #4",
+      "RESOLVES oxc-project/oxc#5",
+      "resolved GH-6",
+      "close https://github.com/o/r/issues/7",
+      "Fixes [#8](https://github.com/o/r/issues/8)",
+      "**Fixes** #9",
+    ]) {
+      expect(text).toMatch(closes);
+      expect(neutralize(text)).not.toMatch(closes);
+    }
+  });
+
+  it("leaves closing keywords alone in prose", () => {
+    for (const text of ["It fixes the crash.", "Closes the file handle.", "prefix #1", "fix#1"]) {
+      expect(neutralize(text)).toBe(text);
+    }
+  });
+
+  it("defuses code too", () => {
+    // A known cosmetic limit: committing this suggestion would commit the zero-width spaces.
+    expect(neutralize("Use `@param`:\n```suggestion\n/** @param x */ // fixes #12\n```")).toBe(
+      "Use `@\u200bparam`:\n```suggestion\n/** @\u200bparam x */ // f\u200bixes #12\n```",
+    );
+    expect(neutralize("`<!-- marker -->`")).not.toContain("<!--");
+  });
+
+  it("defuses text that GitHub may read as code or as prose", () => {
+    for (const text of [
+      "Use `@x fixes #1`.",
+      "Commit this:\n```suggestion\n@x fixes #1\n```\nThen run it.",
+      "Also:\n~~~\nclose(@x) fixes #1\n~~~",
+      "Unterminated:\n````\n@x fixes #1",
+      "```\n@x fixes #1\n```",
+      "x\n```\na\n   ```\n@x fixes #1\n```",
+      "`a\nb` @x fixes #1 `c`",
+      "a ```\n\n@x fixes #1 ```",
+      "\\`@x fixes #1`",
+      '<span title="`">@x fixes #1`</span>',
+      "[a](/x '`') @x fixes #1 `",
+      "see http://a.b/` @x fixes #1 `",
+      "| `a | @x fixes #1 | b` |",
+      "x\n~~~\n```\n~~~\n@x fixes #1\n```",
+      "Intro\n- item\n  ```\n@x fixes #1\n  ```",
+      "x `\r\r@x fixes #1\r`",
+      "x\r```\ra\r```\r@x fixes #1\r```",
+      // An indented or first-line tilde fence hides a backtick fence that opens nothing.
+      "x\n ~~~\n```\n~~~\n@x fixes #1\n```",
+      "~~~\n```\n~~~\n@x fixes #1\n```",
+    ]) {
+      for (const posted of [text, `- **Blocking** a.ts: ${text}`]) {
+        const out = neutralize(posted);
+        expect(out, posted).not.toMatch(/@[A-Za-z0-9]/);
+        expect(out, posted).not.toMatch(/\bfixes #1/);
+      }
+    }
+  });
+});
+
+describe("agentMarkdown", () => {
+  it("keeps a relative link to a scoped package working", () => {
+    expect(agentMarkdown("See [x](packages/@scope/x) @y.", "o/r", "abc")).toBe(
+      "See [x](https://github.com/o/r/blob/abc/packages/%40scope/x) @\u200by.",
+    );
+  });
+
+  it("does not throw on a lone surrogate", () => {
+    expect(agentMarkdown("[x](a\ud800.ts)", "o/r", "abc")).toBe(
+      "[x](https://github.com/o/r/blob/abc/a%EF%BF%BD.ts)",
+    );
+  });
 });
 
 describe("fence", () => {
@@ -100,7 +179,55 @@ describe("fence", () => {
 });
 
 describe("inlineCode", () => {
-  it("cannot be closed by the coded text", () => {
-    expect(inlineCode("a`b``c")).toBe("`abc`");
+  it("cannot be closed by the coded text, which keeps its backticks", () => {
+    expect(inlineCode("a`b``c")).toBe("```a`b``c```");
+    expect(inlineCode("echo `x`")).toBe("`` echo `x` ``");
+    expect(inlineCode(" a ")).toBe("`  a  `");
+    expect(inlineCode("")).toBe("` `");
+  });
+
+  it("cannot break out of its line, and keeps its other whitespace", () => {
+    expect(inlineCode("a.ts\n\n# Heading\r\n@org/team")).toBe("`a.ts  # Heading @org/team`");
+    expect(inlineCode("a  b.sh")).toBe("`a  b.sh`");
+  });
+
+  it("defuses HTML comments", () => {
+    expect(inlineCode("<!-- marker -->")).not.toContain("<!--");
+    expect(fence("<!-- marker -->")).not.toContain("<!--");
+  });
+});
+
+describe("blobLink", () => {
+  it("links a path, at a line, at the commit", () => {
+    expect(blobLink("o/r", "abc", "./src/a b.ts", 3)).toBe(
+      "[`src/a b.ts:3`](https://github.com/o/r/blob/abc/src/a%20b.ts#L3)",
+    );
+    expect(blobLink("o/r", "abc", "src/a.ts")).toBe(
+      "[`src/a.ts`](https://github.com/o/r/blob/abc/src/a.ts)",
+    );
+  });
+
+  it("cannot end the link target early or leave a mention behind it", () => {
+    const link = blobLink("o/r", "abc", "x)@org/team", 1);
+    expect(link).toBe("[`x)@org/team:1`](https://github.com/o/r/blob/abc/x%29%40org/team#L1)");
+    // Outside the code span and the target, nothing is left.
+    expect(link.replace(/^\[`[^`]*`\]\([^()\s]*\)$/, "")).toBe("");
+  });
+
+  it("keeps a path with line breaks on one line", () => {
+    expect(blobLink("o/r", "abc", "a\n- b`.ts")).toBe(
+      "[``a - b`.ts``](https://github.com/o/r/blob/abc/a%0A-%20b%60.ts)",
+    );
+  });
+
+  it("does not link a path out of the repository", () => {
+    expect(blobLink("o/r", "abc", "../../../../evil/repo", 2)).toBe("`../../../../evil/repo:2`");
+    expect(blobLink("o/r", "abc", "a/./b")).toBe("`a/./b`");
+  });
+
+  it("does not throw on a lone surrogate", () => {
+    expect(blobLink("o/r", "abc", "a\ud800.ts")).toBe(
+      "[`a\ufffd.ts`](https://github.com/o/r/blob/abc/a%EF%BF%BD.ts)",
+    );
   });
 });

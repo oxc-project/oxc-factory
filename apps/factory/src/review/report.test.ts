@@ -16,6 +16,7 @@ import {
   type Eligibility,
   type Finding,
   LIST_FILES_LIMIT,
+  type MergeDecision,
   type MergeInput,
   type Review,
 } from "./report.ts";
@@ -315,6 +316,7 @@ describe("placeFindings", () => {
     const { inline, general } = placeFindings(
       [
         { path: "./src/a.ts", line: 11, severity: "blocking", body: "Ask @alice." },
+        { path: "/src/a.ts", line: 10, severity: "question", body: "Rooted." },
         { path: "src/a.ts", line: 30, severity: "suggestion", body: "Outside the diff." },
         { path: "src/a.ts", line: 0, severity: "question", body: "Whole file." },
         { path: "src/b.ts", line: 10, severity: "suggestion", body: "Not in the diff." },
@@ -325,6 +327,7 @@ describe("placeFindings", () => {
     );
     expect(inline).toEqual([
       { path: "src/a.ts", line: 11, side: "RIGHT", body: "**Blocking**: Ask @​alice." },
+      { path: "src/a.ts", line: 10, side: "RIGHT", body: "**Question**: Rooted." },
     ]);
     expect(general.map((finding) => finding.body)).toEqual([
       "Outside the diff.",
@@ -358,8 +361,48 @@ describe("renderReviewBody", () => {
     expect(body).toContain("@​alice");
     expect(body).not.toContain("<!-- marker");
     expect(body).toContain("I won't merge this: the review did not approve.");
-    expect(body).toContain("- `vp 'run' ready`");
+    expect(body).toContain("- ``vp `run` ready``");
     expect(body.startsWith("<!-- oxc-factory:review run=review-15-actions-1 -->")).toBe(true);
+  });
+});
+
+describe("paths in the review body", () => {
+  function render(path: string, decision: MergeDecision = { merge: true }): string {
+    return renderReviewBody({
+      runId: "r",
+      repo: "o/r",
+      headSha: SHA,
+      verdict: "comment",
+      review: review({ checks: [] }),
+      general: [{ path, line: 1, severity: "question", body: "Why?" }],
+      decision,
+    });
+  }
+
+  it("cannot end a finding's link early and mention a team", () => {
+    const body = render("x)@org/team");
+    expect(body).toContain(
+      `[\`x)@org/team:1\`](https://github.com/o/r/blob/${SHA}/x%29%40org/team#L1)`,
+    );
+  });
+
+  it("keeps a finding's path with line breaks on its line", () => {
+    const body = render("a.ts\n\n@org/team");
+    expect(body).toContain("- **Question** [`a.ts  @org/team:1`](");
+    expect(body.split("\n").some((line) => line.startsWith("@org"))).toBe(false);
+  });
+
+  it("keeps changed paths with line breaks inside the merge reason's code spans", () => {
+    const decision = mergeDecision(input({ paths: [".github/x\n\n@org/team Closes #1"] }));
+    expect(decision).toEqual({
+      merge: false,
+      reason: "it changes `.github/x  @org/team Closes #1`, which only a maintainer merges",
+    });
+    const body = render("a.ts", decision);
+    expect(body).toContain(
+      "I won't merge this: it changes `.github/x  @\u200borg/team C\u200bloses #1`",
+    );
+    expect(body.split("\n").some((line) => line.startsWith("@org"))).toBe(false);
   });
 });
 

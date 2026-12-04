@@ -1,14 +1,53 @@
 /**
- * Text the agents wrote, made safe to post on GitHub. Every agent-written string reaches
- * GitHub through `neutralize()`.
+ * Text the agents wrote, made safe to post on GitHub. Agent-written text reaches GitHub only
+ * through these helpers:
+ *
+ * - prose through `neutralize()`, or `agentMarkdown()` where relative links should resolve;
+ * - paths and other code through `inlineCode()` or `fence()`;
+ * - links to repository files through `blobLink()`.
  */
 
+/** A zero-width space: it breaks GitHub's patterns without changing what readers see. */
+const ZWSP = "\u200b";
+
 /**
- * Makes agent-written text safe to post: `@name` does not notify anyone, and `<!--` cannot
- * open an HTML comment (which could forge the factory's markers or hide text).
+ * GitHub's closing keywords followed by an issue reference (`#12`, `GH-12`, `owner/repo#12`,
+ * or an issue URL), with markdown emphasis or a link bracket in between.
+ */
+const CLOSING_KEYWORD =
+  /(?<!\w)(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?=[*_~]*:?[*_~]*\s+[[(*_~]*(?:#\d|gh-\d|[\w.-]+\/[\w.-]+#\d|https?:\/\/))/gi;
+
+/**
+ * Makes agent-written text safe to post:
+ *
+ * - `@name` does not notify anyone;
+ * - `<!--` cannot open an HTML comment, which could forge the factory's markers or hide text;
+ * - a closing keyword (`Closes #12`) cannot close an issue when a pull request merges.
+ *
+ * Code is defused too: telling code from prose the way GitHub does is a whole CommonMark parser,
+ * and a mistake there would let a mention or a closing keyword through. The cost is cosmetic: a
+ * mention or closing keyword in code gets a zero-width space, which copying the code, or
+ * committing a suggestion, picks up.
  */
 export function neutralize(text: string): string {
-  return text.replaceAll(/@(?=[A-Za-z0-9])/g, "@​").replaceAll("<!--", "<​!--");
+  return defuseComments(
+    text
+      .replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`)
+      .replaceAll(CLOSING_KEYWORD, (keyword) => `${keyword[0]}${ZWSP}${keyword.slice(1)}`),
+  );
+}
+
+function defuseComments(text: string): string {
+  return text.replaceAll("<!--", `<${ZWSP}!--`);
+}
+
+/**
+ * Agent-written markdown as posted on `repo`: relative repository links made absolute at `sha`
+ * (see `absolutize()`), then `neutralize()`d. In that order, `neutralize()` meets the `@` of a
+ * relative `packages/@scope/x` already percent-encoded, and cannot break the link.
+ */
+export function agentMarkdown(text: string, repo: string, sha: string): string {
+  return neutralize(absolutize(text, repo, sha));
 }
 
 /**
@@ -70,20 +109,72 @@ function codeEnd(text: string, i: number): number {
   return i + ticks;
 }
 
-/** The absolute URL for a link target, or `target` unchanged if it is not a relative path. */
+/**
+ * The absolute URL for a link target, or `target` unchanged if it is not a relative path. Its
+ * `@` is percent-encoded, so `neutralize()` leaves the URL intact.
+ */
 function absolute(target: string, repo: string, sha: string): string {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#|<)/i.test(target)) return target;
-  return `https://github.com/${repo}/blob/${sha}/${encodeURI(target.replace(/^(?:\.?\/)+/, ""))}`;
+  const path = encodeURI(repoPath(target).toWellFormed()).replaceAll("@", "%40");
+  return `https://github.com/${repo}/blob/${sha}/${path}`;
 }
 
-/** Inline code around `text`, which loses its backticks so it cannot close the span. */
+/** `path` relative to the repository root: without leading `./` or `/`. */
+export function repoPath(path: string): string {
+  return path.replace(/^(?:\.?\/)+/, "");
+}
+
+/**
+ * Inline code around `text` on one line, with every other character shown as written. Its
+ * backtick fence is longer than any run in `text`, so `text` cannot close the span. Its line
+ * breaks become spaces, so it cannot end the paragraph and start a block of its own. Only
+ * `<!--` is defused: mentions and issue references do nothing in a span `text` cannot close.
+ */
 export function inlineCode(text: string): string {
-  return `\`${text.replaceAll("`", "")}\``;
+  // No code span is empty, so empty text gets a space, which a span of spaces keeps.
+  const flat = defuseComments(text.replaceAll(/\r\n?|\n/g, " ")) || " ";
+  const ticks = "`".repeat(longestRun(flat) + 1);
+  // GitHub strips one space from each end when both ends have one, and a backtick at an end
+  // would join the fence, so pad with a space then.
+  const pad = /^`|`$|^ .*[^ ].* $/.test(flat) ? " " : "";
+  return `${ticks}${pad}${flat}${pad}${ticks}`;
 }
 
-/** A code block around `text` that `text` cannot close, whatever backticks it contains. */
+/** The length of the longest backtick run in `text`. */
+function longestRun(text: string): number {
+  return Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
+}
+
+/**
+ * A link to `path` (at `line`, if positive) in `repo` at `sha`, labeled with the path as inline
+ * code. Each path segment is percent-encoded, `(`, `)` and `@` included, so a path such as
+ * `x)@org/team` cannot end the link target early and leave a mention behind it. A path with a
+ * `.` or `..` segment gets the label alone: browsers resolve those segments even when they are
+ * percent-encoded, so `../../evil/repo` would link out of the repository under a label that
+ * looks like a file in it.
+ */
+export function blobLink(repo: string, sha: string, path: string, line = 0): string {
+  const clean = repoPath(path).toWellFormed();
+  const label = inlineCode(line > 0 ? `${clean}:${line}` : clean);
+  const segments = clean.split("/");
+  if (segments.some((segment) => segment === "." || segment === "..")) return label;
+  const encoded = segments
+    .map((segment) =>
+      encodeURIComponent(segment).replaceAll(
+        /[!'()*]/g,
+        (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+      ),
+    )
+    .join("/");
+  const anchor = line > 0 ? `#L${line}` : "";
+  return `[${label}](https://github.com/${repo}/blob/${sha}/${encoded}${anchor})`;
+}
+
+/**
+ * A code block around `text` that `text` cannot close, whatever backticks it contains. Like
+ * `inlineCode()`, it defuses only `<!--`.
+ */
 export function fence(text: string, lang = ""): string {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
-  const ticks = "`".repeat(Math.max(3, longest + 1));
-  return `${ticks}${lang}\n${text.trimEnd()}\n${ticks}`;
+  const ticks = "`".repeat(Math.max(3, longestRun(text) + 1));
+  return `${ticks}${lang}\n${defuseComments(text.trimEnd())}\n${ticks}`;
 }

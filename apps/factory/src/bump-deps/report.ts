@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { inlineCode, neutralize } from "../markdown.ts";
 
 /** Structured result the agent returns at the end of its turn. */
 export const reportSchema = z.object({
@@ -32,8 +33,14 @@ export const reportSchema = z.object({
 
 export type Report = z.infer<typeof reportSchema>;
 
+/** Agent text as a table cell: one line, with its pipes escaped. */
 function cell(text: string): string {
-  return text.replaceAll("|", "\\|").replaceAll("\n", " ").trim() || "—";
+  return text.replaceAll("|", "\\|").replaceAll(/\s+/g, " ").trim() || "—";
+}
+
+/** Agent prose as a table cell, neutralized once it is one line, as GitHub will parse it. */
+function proseCell(text: string): string {
+  return neutralize(cell(text));
 }
 
 export function prTitle(report: Report): string {
@@ -52,7 +59,7 @@ export function renderPrBody(report: Report, runId: string): string {
     lines.push("| Kind | Name | From | To | Notes |", "| --- | --- | --- | --- | --- |");
     for (const dep of report.upgraded) {
       lines.push(
-        `| ${cell(dep.kind)} | \`${cell(dep.name)}\` | ${cell(dep.from)} | ${cell(dep.to)} | ${cell(dep.notes)} |`,
+        `| ${proseCell(dep.kind)} | ${inlineCode(cell(dep.name))} | ${proseCell(dep.from)} | ${proseCell(dep.to)} | ${proseCell(dep.notes)} |`,
       );
     }
   }
@@ -67,13 +74,13 @@ export function renderPrBody(report: Report, runId: string): string {
     );
     for (const dep of report.skipped) {
       lines.push(
-        `| ${cell(dep.kind)} | \`${cell(dep.name)}\` | ${cell(dep.latest)} | ${cell(dep.reason)} |`,
+        `| ${proseCell(dep.kind)} | ${inlineCode(cell(dep.name))} | ${proseCell(dep.latest)} | ${proseCell(dep.reason)} |`,
       );
     }
   }
 
   if (report.codeChanges.trim()) {
-    lines.push("", "### Code changes", "", report.codeChanges.trim());
+    lines.push("", "### Code changes", "", neutralize(report.codeChanges.trim()));
   }
 
   lines.push(

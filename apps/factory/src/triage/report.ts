@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { absolutize, fence, inlineCode, neutralize } from "../markdown.ts";
+import { agentMarkdown, fence, inlineCode, neutralize } from "../markdown.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -146,8 +146,7 @@ export interface CommentInput {
 
 export function renderComment(input: CommentInput): string {
   const { investigation: inv, fix } = input;
-  // Agent-written markdown as posted: mention-safe, and relative repository links absolute.
-  const agentText = (text: string) => absolutize(neutralize(text), input.repo, input.headSha);
+  const agentText = (text: string) => agentMarkdown(text, input.repo, input.headSha);
   const lines: string[] = [commentMarker(input.runId)];
   lines.push(`### Triage: ${HEADLINES[input.state]}`, "", agentText(inv.summary.trim()), "");
   const finding = isFeature(inv)
@@ -165,7 +164,7 @@ export function renderComment(input: CommentInput): string {
       "",
       "<details><summary>Output</summary>",
       "",
-      fence(neutralize(inv.reproduction.evidence), "text"),
+      fence(inv.reproduction.evidence, "text"),
       "",
       "</details>",
     );
@@ -256,7 +255,9 @@ export interface PrBodyInput {
 }
 
 export function renderPrBody(input: PrBodyInput): string {
-  const agentText = (text: string) => absolutize(neutralize(text), input.repo, input.headSha);
+  // `neutralize()` defuses closing keywords in the agent's text, so this line is the only one
+  // that closes an issue on merge.
+  const agentText = (text: string) => agentMarkdown(text, input.repo, input.headSha);
   const lines: string[] = [
     `Fixes #${input.issue}.`,
     "",
@@ -271,7 +272,7 @@ export function renderPrBody(input: PrBodyInput): string {
   }
   lines.push("", "### Tests", "");
   if (input.fix.tests.length === 0) lines.push("_None reported._");
-  for (const test of input.fix.tests) lines.push(`- ${inlineCode(neutralize(test))}`);
+  for (const test of input.fix.tests) lines.push(`- ${inlineCode(test)}`);
   lines.push("", "### Files", "");
   for (const path of input.paths) lines.push(`- ${inlineCode(path)}`);
   if (input.sensitive.length > 0) {
