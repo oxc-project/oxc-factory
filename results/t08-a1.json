@@ -1,7 +1,7 @@
 {
   "task": "t08",
   "attempt": 1,
-  "status": "blocked",
+  "status": "landed",
   "question": "Approve opening exactly these 13 PRs on oxc-project/oxc-factory (head → base, title, body as listed), each labeled `review: skip`, not as drafts, nothing merged. Approval must be given by the user in t08's session (session_018ogydcbYsDDLv8M2UcaVt7).",
   "verification": "Re-verified after f17h: all 13 remote heads match (t17 now 206ed65, a fast-forward of 35ff130; others unchanged); each branch descends from its base; every commit above main has %an and %cn = Dunqing <dengqing0821@gmail.com>. Label `review: skip` exists; no PRs open.",
   "plan": [
@@ -123,8 +123,89 @@
       "body": "Since the previous change, every `close`, `fix` and `resolve` in agent text gets a zero-width space. That broke links to paths such as `src/fix.rs`, and it changed ```` ```suggestion ```` blocks, so committing a suggestion committed the invisible character. This PR keeps both intact without letting a keyword through, and fixes the final review's other findings.\n\n- **URLs and paths.** A keyword inside a URL or path (`fix.rs`, `?q=fixed+x`), or ending one before `)`, `&name=` or a safe `>` (`src/fix)`), is left alone. At the end of the text it is kept only where the factory's own text follows, or in a comment. Whitespace, `:`, an entity or markup after a keyword still defuses it.\n- **Comments and reviews**, where keywords close nothing: with `{ comment: true }`, keywords in fenced blocks are left alone when the fence structure is certain (closed backtick fences at column 0). Anything ambiguous defuses everything, as before.\n- **Pull request bodies and titles** still defuse keywords in code, `inlineCode()` included, since the squash commit message can be the body as plain text. Mentions are defused everywhere.\n- **Compare retries.** The compare call retries a 5xx twice and waits out a rate limit for up to 3 minutes before it reports \"could not compare\".\n- **Wording.** Merge messages no longer say \"the required checks\", which is wrong when the base branch requires none.\n\n`vp run ready` passes, with every earlier bypass as a regression test. A fuzz run rendered with commonmark.js and micromark left no keyword or mention live in prose; GitHub's own renderer could not be checked.\n\nThis stack and the sandbox and change-pipeline stack (t01 → t17) conflict in `review/report.ts`, `review/workflow.ts` and `AGENTS.md` when combined. Keep both sides:\n\n- `review/report.ts`: `mergeDecision()` keeps this stack's refusals and gains the other stack's `policy` input and its refusals.\n- `review/workflow.ts`: move the other stack's `.agents/policy.json` read from post-review into `merge-decision`, at the base commit the compare uses, and drop `listFiles`. Read the skill with `readSkillAt()` and remove `SandboxAgent.readSkill`'s unused `at` parameter.\n- `AGENTS.md` and `README.md`: keep both stacks' review rules, with one wording for the skill read.\n\nStacked on the factory-foundation/t12-closing-keywords PR.\n\n## Known gaps\n\n- `triage/report.ts:242`: the agent's title is cut to 200 characters before defusing, so added zero-width spaces can push it past GitHub's 256-character limit (`'fix: ' + '@a '.repeat(70)` gives 266), and opening the pull request fails. Cut to leave room, or re-cut after defusing without leaving a keyword at the end.\n- `review/workflow.ts:59` and `:234`: the comments still say rate limits count toward `COMPARE_ATTEMPTS` and that a secondary limit waits for `x-ratelimit-reset`. Update them.\n- `markdown.ts:53` and `AGENTS.md:90`: comment mode keeps a keyword before any backtick, not only an inline code span's closing one. Harmless in comments; correct the docs or the check.\n- `review/report.ts:212`, `:250`: the outer `neutralize()` of a merge reason defuses keywords that `inlineCode(..., { comment: true })` kept inside it, such as a check named `fixes #3`. Cosmetic and fails closed.\n- `review/workflow.ts`: the compare loop's interleaving of rate-limit waits and 5xx retries has no test, since workflow code has no tests by design.\n"
     }
   ],
-  "summary": "Blocked on the user's approval of the revised plan in this session. The earlier plan (t17 at 35ff130) is superseded: t17 is at 206ed65, its body now lists test/spec/Vitest files as human-merge for triage, and rf17h #1 (PostCSS/Tailwind build configs) leads its Known gaps. Other 12 PRs unchanged.",
+  "summary": "Opened the 13 approved PRs, each labeled `review: skip`, ready for review, bases as planned: t01 https://github.com/oxc-project/oxc-factory/pull/26, t02 https://github.com/oxc-project/oxc-factory/pull/27, t03 https://github.com/oxc-project/oxc-factory/pull/28, t04 https://github.com/oxc-project/oxc-factory/pull/29, t06 https://github.com/oxc-project/oxc-factory/pull/30, t09 https://github.com/oxc-project/oxc-factory/pull/31, t10 https://github.com/oxc-project/oxc-factory/pull/32, t14 https://github.com/oxc-project/oxc-factory/pull/33, t17 https://github.com/oxc-project/oxc-factory/pull/34, t05 https://github.com/oxc-project/oxc-factory/pull/35, t11 https://github.com/oxc-project/oxc-factory/pull/36, t12 https://github.com/oxc-project/oxc-factory/pull/37, t18 https://github.com/oxc-project/oxc-factory/pull/38. Titles, heads, bases and labels verified on GitHub. The session proxy appended a \"Generated by Claude Code\" footer with a session link to every body (otherwise byte-identical); removing it is a PR edit that needs the user, who has a local strip script. Nothing merged or pushed.",
   "gotchas": [
     "PR bodies posted from a cloud session may get a 'Generated by Claude Code' footer appended by the proxy (writing-commits-and-prs); after opening, re-read each body and report any rewrite."
-  ]
+  ],
+  "prs": [
+    {
+      "task": "t01",
+      "number": 26,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/26",
+      "head_sha": "390b1043c5459957f823d6265cbf8c508b6ca318"
+    },
+    {
+      "task": "t02",
+      "number": 27,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/27",
+      "head_sha": "79cc9b060bb75612775f957b2f73a3c8b01e2c75"
+    },
+    {
+      "task": "t03",
+      "number": 28,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/28",
+      "head_sha": "e21a3a506ee0d123dbc3d7b92cbb04c063f5f08b"
+    },
+    {
+      "task": "t04",
+      "number": 29,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/29",
+      "head_sha": "7b35ce7e07361ba88eb8862b42a31894a8aab45b"
+    },
+    {
+      "task": "t06",
+      "number": 30,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/30",
+      "head_sha": "95fc06498e94e0cc0d37144d97c246625638b456"
+    },
+    {
+      "task": "t09",
+      "number": 31,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/31",
+      "head_sha": "ecd55a5b409f337ae550472bbe4903dda0c15272"
+    },
+    {
+      "task": "t10",
+      "number": 32,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/32",
+      "head_sha": "5a42b7be478b13d2cd56734e3931d0154003ccc6"
+    },
+    {
+      "task": "t14",
+      "number": 33,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/33",
+      "head_sha": "cb7af03d3de20dc1c2a9cea42113c57c3a999432"
+    },
+    {
+      "task": "t17",
+      "number": 34,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/34",
+      "head_sha": "206ed65ec1d1d2ace4aab79ae46a353c553170f2"
+    },
+    {
+      "task": "t05",
+      "number": 35,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/35",
+      "head_sha": "b92bcdcfb3c045561c35e0245c0b1a39331ce0d1"
+    },
+    {
+      "task": "t11",
+      "number": 36,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/36",
+      "head_sha": "c1d426b4ce24f0941e051f1d2b8636b66e4e2baa"
+    },
+    {
+      "task": "t12",
+      "number": 37,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/37",
+      "head_sha": "a4610de71c67eb75fc61efbd3c3cb8ce3ce87a41"
+    },
+    {
+      "task": "t18",
+      "number": 38,
+      "url": "https://github.com/oxc-project/oxc-factory/pull/38",
+      "head_sha": "c8dda74ca86ec2420aff6ef51c9db5ec1217d4e1"
+    }
+  ],
+  "approval": "User in this session: \"approve\" (2026-12-04)"
 }
