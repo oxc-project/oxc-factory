@@ -1,0 +1,33 @@
+{
+  "task": "rfm1",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "6405faaf8f72e799554efe5eb8458f125c869fc5",
+  "reviewed": "43289ca..6405faa on factory-m1/m1-status-schedule (one commit)",
+  "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) at 6405faa in a clean worktree: exit 0, 27 files / 439 tests pass, 0 errors, 1 pre-existing lint warning.",
+  "summary": "fm1 fixes all five rm1 findings correctly. A resume no longer closes out person tasks; the first advance records the approval as handled; each resume is recorded in handled_resume and applies once; carryStatus adds one budget when it is spent; the spec text on plan: building is fixed. No gate is loosened: the close-out is a new, narrower signal (closedOut, writer-attributed, honored only once dependencies are merged), resume still cannot touch person tasks, and live check 7 fails safe (a skipped resume, never a double one). Two nits remain, both about ordering of writer signals that the pure function cannot see: a resume added after a stop is consumed by that stop when one advance reads both, and closedOut is checked against the status after this advance, not the one the writer saw. Spec §3/§5/§9 and AGENTS.md are in step.",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/plan/schedule.ts:225",
+      "summary": "A stop read in the same advance as a resume always wins and consumes the resume (handled_resume is set), even when the writer added plan: approved after plan: stop. stop is a boolean, so the function cannot tell the order.",
+      "failure_scenario": "Board building. A writer adds plan: stop, then changes their mind and adds plan: approved while an advance is running (the queue holds one pending run, so the pending advance reads both labels). That advance stops the board, removes plan: stop, and records the approval as handled; the board stays stopped with a 'stopped' notice, and the writer must remove and re-add plan: approved. Fail-safe (it stops), but the writer's latest intent is dropped silently. The test 'lets a stop win over a resume in the same read, and consumes the resume' pins this behavior.",
+      "suggested_fix": "Give BoardFacts.stop the event id of the writer-added plan: stop (number | null). In nextActions, apply the resume only when it is newer than the stop; when the stop is newer, stop and consume the resume as now. Add a test for each order. Row 3 already reads both from the issue events."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/plan/schedule.ts:309",
+      "summary": "closedOut is honored when the task is unblocked in the status after this advance (including dependencies merged and person tasks closed out in this same call, via the fixed-point loop), while spec §3 says the done box is shown only once dependencies are merged and a tick before then is ignored. The pure function also has no way to tell a tick on the current board revision from one left on an earlier render.",
+      "failure_scenario": "Board t01 -> p (person) -> g. If row 3 derives closedOut from the comment's ticked boxes (level state) and a box for p was ever rendered or ticked before t01's merge reached status (or survives a re-plan in which p's work changed and was reset to person-builds by carryStatus), then the advance that observes t01 merged also closes out p and starts g, though the writer never ticked a box shown for the current state. The test 'closes out a person's task a writer closed out, once its dependencies are merged' (late case) and the chain test assert exactly this same-advance close-out.",
+      "suggested_fix": "Check unblocked() against the input status (the one the rendered comment showed), not s, and drop the fixed-point loop (a chain closes out one layer per advance, as the boxes appear). Have row 3 pass closedOut only from tick events made after the status commit that rendered the box (or render the box with the status's board_sha and ignore ticks for another one), and note this in §3/§9.6."
+    }
+  ],
+  "rm1_findings_checked": "must-fix schedule.ts:210: fixed (status null => no resume; handled_resume set). must-fix schedule.ts:225: fixed (resume branch no longer touches person-builds; close-out only via closedOut). nit-bug schedule.ts:337: fixed (handled_resume recorded, changed true on a no-op resume, parseStatus checks the field). nit status.ts:258: fixed (carryStatus adds budgetMs when sandbox_ms >= budget_ms, matching the resume's max(budget, sandbox) + budget). noting-only: spec text fixed.",
+  "notes": [
+    "A carried status (after a re-plan) passes handled_resume over, so the re-plan's new approval is applied on the carried status's first advance as a resume rather than as 'the approval'. It is harmless today (carryStatus resets every non-merged task and starts building, so there is nothing to restart or unstop), but row 3 should call nextActions on a carried status knowing that; the person-builds notice is also emitted only when status is null, so a carried board does not name its person tasks again (pre-existing, not fm1's)."
+  ],
+  "gotchas": [
+    "setup-repo was not needed: a fresh worktree at the reviewed SHA with pnpm@12.25.1 global (installed from /) and pnpm install --frozen-lockfile, then vp run -r typegen, ran the gate in a few minutes."
+  ],
+  "wip_branch": null
+}
