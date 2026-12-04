@@ -1,0 +1,33 @@
+{
+  "task": "f17d",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "92ced3798871bfe427f754f7dd22656b2509dcff",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "base": "bca08ed (fast-forward: 1 commit, Dunqing/Dunqing, %an/%cn checked before push; no rebase, no force-push)",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (pnpm 12.25.1, pnpm install --frozen-lockfile)",
+    "result": "pass at 92ced37: 17 test files, 238 tests (bca08ed: 231), build ok; 1 known lint warning, unused 'merged' at apps/factory/src/changes.test.ts:296 (pre-existing)"
+  },
+  "summary": {
+    "canonical form (user's A)": "fixed 92ced37: readYaml in apps/factory/src/manifests.ts refuses a changed pnpm-lock.yaml or pnpm-workspace.yaml before parsing unless it is canonical (checkCanonicalForm: no lone \\r, BOM, U+FFFD or lone surrogate, tab, NEL/U+2028/U+2029, other C0/C1 control character, or line starting with %). Then, on the AST and before toJS, it refuses directives, merge keys (plain, quoted, or Symbol(<<)), anchors, aliases, tags and non-scalar keys, in both the lockfile and the workspace checks. bump-deps/workflow.ts decodes manifests with the new decodeManifest (TextDecoder with ignoreBOM: true), because decodeBase64Utf8 silently strips a leading BOM; invalid UTF-8 becomes U+FFFD, which is refused.",
+    "rf17c #1": "fixed 92ced37: both CR-comment is-odd swap variants and the pnpm-workspace.yaml virtualStoreDir case are tests ('canonical form' describe), refused with the line of the lone \\r.",
+    "rf17c #2": "fixed 92ced37: %YAML 1.1 + nested merge (Symbol(<<)) case is a test, refused as a directive before parsing; a %TAG workspace case too. isMergeKey also matches Symbol(<<) and readYaml refuses explicit/non-1.2 directives and custom tags on the AST (defence in depth; not reachable past the byte check, so not separately tested).",
+    "real pnpm update --latest": "added 92ced37: fixtures in apps/factory/src/fixtures/pnpm-update-latest/ (*.txt so oxfmt and pnpm ignore them): pnpm 12.25.1 `pnpm update -r --latest --lockfile-only` on a copy of this repo's manifests (1,370-line lockfile diff, workspace catalog bumps, packageManager 12.25.1 -> 12.26.0 in devEngines). checkManifestChange returns [] for all three; must-pass test.",
+    "rf17c #3": "fixed 92ced37: the AST checks run before toJS; a lockfile with 200 aliases now returns the anchor/alias refusal (test). toJS errors are caught and reported as 'does not parse as YAML'.",
+    "rf17c #4": "fixed 92ced37: checkLockfileKeys allows a key that any old document had (test with the key moving from document 0 to 1).",
+    "rf17c #5": "fixed 92ced37: the real lockfile is also checked against an empty before (no old keys), asserting no top-level-key problem.",
+    "rf17c #6": "fixed 92ced37: the top-level key check now runs on the parsed values after the AST check has refused non-scalar keys, so one is reported once (test).",
+    "rf17c #7": "fixed 92ced37: checkLockfileChange parses each side once and passes the documents to checkImporterPackages, checkDependencyAliases and checkResolutions.",
+    "docs": "92ced37: README.md and AGENTS.md describe the canonical-form rule and decodeManifest."
+  },
+  "gotchas": [
+    "decodeBase64Utf8 (github.ts) uses a default TextDecoder, which strips a leading BOM, so a BOM can only be refused if the bytes are decoded with ignoreBOM: true; hence decodeManifest. github.ts itself is unchanged.",
+    "A pnpm-workspace.yaml with duplicate keys now reports 'does not parse as YAML' rather than 'is not a YAML mapping' (still refused); the test was updated.",
+    "Only the new side is held to the canonical form. A base-commit file that is not canonical makes every bump of it fail closed (to a human).",
+    "Importer entries are still keyed by document index, so a pnpm 10 -> 12 lockfile migration (one document to two) reports every importer as changed. Not in rf17c's findings; fails closed.",
+    "oxlint's no-control-regex needs a disable comment on the control-character pattern.",
+    "setup-repo still fails (pnpm 10 vs the pnpm 12 lockfile); git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile works."
+  ],
+  "wip_branch": "wip/factory-foundation-f17d"
+}
