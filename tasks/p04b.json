@@ -6,12 +6,12 @@
   ],
   "files": [],
   "brief": "Update PR #44's body to f04c's version (results/f04c-a1.json), with rf04c's findings (results/rf04c-a1.json) under Known gaps with file:line and the suggested fix, alongside the earlier Known gaps that still apply. Per writing-commits-and-prs, no AI disclosure line. Write status \"blocked\" with the exact final body for the user's approval in this session; after approval, edit the body with gh api (REST) and read it back. If the proxy added its footer back, give the user a local `gh pr edit 44 --repo oxc-project/oxc-factory --body-file` command, as p04 did (results/p04-a2.json). Separately, you may draft a short reply to Boshen's review 6185609586 saying what changed: the user approves its exact text as its own item; never post it otherwise. Never push or merge anything.",
-  "status": "blocked",
-  "attempts": 1,
+  "status": "landed",
+  "attempts": 2,
   "model": null,
   "session": "session_018ogydZe6pp4bF2beGsqb4Z",
   "wip_branch": null,
   "approval": null,
-  "blocked_by": "awaiting the user's approval of #44 body, optional title, optional reply in p04b's own session",
+  "blocked_by": null,
   "archived": false
 }

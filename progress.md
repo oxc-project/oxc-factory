@@ -52,3 +52,9 @@
 - 2026-12-04 08:40Z: rf04c landed (no must-fix; 2 nit-bugs: labeler attribution has no cross-check against the webhook sender, so a lagging events API can credit a non-writer's re-added label to an earlier writer (direction.ts:127, agent.ts:50); a terminated plan run blocks approvals until a re-plan (workflow.ts:442); 3 nits; 3 noting-only). Per the user's decision these become Known gaps; attribution nit-bug flagged to the report session 08:40Z. p04b claimed.
 - 2026-12-04 08:41Z: started p04b (session_018ogydZe6pp4bF2beGsqb4Z). Running: p04b. Check trig_01GMdQDrd1V3YrqCiDMkqCkt pending.
 - 2026-12-04 08:44Z: p04b blocked: items in results/p04b-a1.json (#44 body; optional title "Plan direction issues with plan: labels (self-development M1)"; optional reply to review 6185609586, with footer). User approves each in session_018ogydZe6pp4bF2beGsqb4Z. SENT to report session 08:44Z. Nothing running.
+- 2026-12-04 08:56Z: p04b landed: #44 body replaced and title changed to "Plan direction issues with plan: labels (self-development M1)" (verified via gh api; head 48ea700; proxy footer back on the body). Reply to Boshen not posted: the user will reply themselves. Run finished again; check trig_01GMdQDrd1V3YrqCiDMkqCkt deleted. Final report SENT to report session 08:56Z.
+
+## Measure addendum (labels round, 08:24Z-08:56Z)
+
+- Workers: f04c $6.16/271k, rf04c $1.84/170k, p04b $1.76/159k. Run total now about $37.97 over 19 workers.
+- Dispatcher: $10.95, context 342k of 784k threshold.
