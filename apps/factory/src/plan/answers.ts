@@ -169,8 +169,11 @@ export interface Resolved {
   answers: BoardAnswer[];
   /** Whether any answer changed. */
   changed: boolean;
-  /** Why answers were ignored, in the factory's own words plus ids the factory checked. */
-  notes: string[];
+  /**
+   * Why answers were ignored, in the factory's own words plus ids the factory checked, each with
+   * the comment it is about (null for the tick edit).
+   */
+  notes: { comment: number | null; text: string }[];
 }
 
 /**
@@ -194,13 +197,14 @@ export function resolveAnswers(input: {
 }): Resolved {
   const { tip, questions, edit, comments } = input;
   const answers = input.answers.map((answer) => ({ ...answer }));
-  const notes: string[] = [];
+  const notes: Resolved["notes"] = [];
+  const note = (text: string, comment: number | null = null) => notes.push({ comment, text });
   let changed = false;
   const indexOf = (id: string) => questions.findIndex((question) => question.id === id);
 
   if (edit) {
     if (edit.revision !== tip) {
-      notes.push(
+      note(
         `The boxes ticked by ${edit.sender} were on a revision of the board that is no longer the latest (${edit.revision ?? "unknown"}); tick them again`,
       );
     } else {
@@ -212,22 +216,22 @@ export function resolveAnswers(input: {
         const index = indexOf(id);
         const question = questions[index];
         if (!question) {
-          notes.push(`The board asks no question ${id}`);
+          note(`The board asks no question ${id}`);
           continue;
         }
         if (choices.length > 1) {
-          notes.push(`${id}: more than one box was ticked at once; tick one`);
+          note(`${id}: more than one box was ticked at once; tick one`);
           continue;
         }
         const choice = choices[0]!;
         if (choice === "other") {
-          notes.push(
+          note(
             `${id}: Other needs text; quote-reply the line ${questionLine(id)} and write the answer below the quote`,
           );
           continue;
         }
         if (question.options[choice] === undefined) {
-          notes.push(`${id}: there is no option ${choice}`);
+          note(`${id}: there is no option ${choice}`);
           continue;
         }
         const current = answers[index]!;
@@ -252,20 +256,20 @@ export function resolveAnswers(input: {
       const where = `${quote.question} (comment ${comment.id} by ${comment.author})`;
       const index = indexOf(quote.question);
       if (index === -1) {
-        notes.push(`${where}: the board asks no such question`);
+        note(`${where}: the board asks no such question`, comment.id);
         continue;
       }
       const current = answers[index]!;
       if (!(Date.parse(comment.createdAt) > Date.parse(current.asked_at))) {
-        notes.push(`${where}: the question was asked again since; answer it again`);
+        note(`${where}: the question was asked again since; answer it again`, comment.id);
         continue;
       }
       if (quote.text === "") {
-        notes.push(`${where}: no answer below the quote`);
+        note(`${where}: no answer below the quote`, comment.id);
         continue;
       }
       if (quote.text.length > MAX_ANSWER_CHARS) {
-        notes.push(`${where}: the answer is over ${MAX_ANSWER_CHARS} characters`);
+        note(`${where}: the answer is over ${MAX_ANSWER_CHARS} characters`, comment.id);
         continue;
       }
       answers[index] = {

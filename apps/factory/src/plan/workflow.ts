@@ -744,13 +744,19 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         edit: edit && writer ? { ...edit, sender } : null,
         comments: quotes,
       });
-      notes.push(...resolved.notes);
+      // A tick's notes, and those of the trigger's own comment; older comments were noted by
+      // the run their own trigger started.
+      notes.push(
+        ...resolved.notes
+          .filter((note) => note.comment === null || note.comment === trigger.comment)
+          .map((note) => note.text),
+      );
       log("answers-resolved", {
         runId,
         tip,
         changed: resolved.changed,
         quotes: quotes.map((quote) => quote.id),
-        notes,
+        notes: resolved.notes,
       });
       if (!resolved.changed) {
         return { kind: "unchanged" as const, tip, board, approval, notes, rerender: edit !== null };

@@ -71,6 +71,11 @@ export interface PlanTrigger {
    * board revision the comment showed before it, from the event's `changes`, and when.
    */
   edit?: { comment: number; revision: string | null; ticks: Tick[]; at: string };
+  /**
+   * An `answer` trigger from a new comment: its id. The run reads every unread quote-reply, but
+   * notes only this comment's ignored answers, so an older one is not noted again on every run.
+   */
+  comment?: number;
 }
 
 /** The trigger kinds a label's addition starts. */
@@ -163,7 +168,7 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
   const base = { issue: issue.number, kind: "answer" as const, deliveryId, sender };
   if (action === "created") {
     if (!hasQuoteAnswer(comment.body ?? "")) return { ignore: "comment quotes no question" };
-    return { trigger: base };
+    return { trigger: comment.id === undefined ? base : { ...base, comment: comment.id } };
   }
   if (!isBot(comment.user) || comment.id === undefined) {
     return { ignore: "edit of a comment that is not the factory's" };

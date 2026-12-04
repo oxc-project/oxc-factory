@@ -193,7 +193,7 @@ describe("routeAnswer", () => {
   it("turns a quote-reply of a question into an answer trigger", () => {
     const reply = comment("created", "> Question q1: Which?\n\nNeither: do z.", { author: "bob" });
     expect(route("issue_comment", reply, REPO, DELIVERY)).toEqual({
-      trigger: { issue: 42, kind: "answer", deliveryId: DELIVERY, sender: "bob" },
+      trigger: { issue: 42, kind: "answer", deliveryId: DELIVERY, sender: "bob", comment: 7 },
     });
   });
 

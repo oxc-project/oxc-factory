@@ -123,7 +123,9 @@ describe("resolveAnswers", () => {
   it("ignores stale, unknown, doubled and Other ticks, with a note each", () => {
     const stale = resolve({ edit: edit([{ question: "q1", choice: "a" }], "b".repeat(40)) });
     expect(stale.changed).toBe(false);
-    expect(stale.notes).toEqual([expect.stringContaining("no longer the latest")]);
+    expect(stale.notes).toEqual([
+      { comment: null, text: expect.stringContaining("no longer the latest") },
+    ]);
     const result = resolve({
       edit: edit([
         { question: "q3", choice: "a" },
@@ -134,13 +136,13 @@ describe("resolveAnswers", () => {
     });
     expect(result.changed).toBe(false);
     expect(result.answers).toEqual(START);
-    expect(result.notes).toEqual([
+    expect(result.notes.map((note) => note.text)).toEqual([
       "The board asks no question q3",
       "q1: more than one box was ticked at once; tick one",
       expect.stringContaining("q2: Other needs text; quote-reply the line Question q2:"),
     ]);
     expect(resolve({ edit: edit([{ question: "q1", choice: "c" }]) }).notes).toEqual([
-      "q1: there is no option c",
+      { comment: null, text: "q1: there is no option c" },
     ]);
   });
 
@@ -169,7 +171,8 @@ describe("resolveAnswers", () => {
       ],
     });
     expect(result.changed).toBe(false);
-    expect(result.notes).toEqual([
+    expect(result.notes.map((note) => note.comment)).toEqual([10, 11, 12, 13]);
+    expect(result.notes.map((note) => note.text)).toEqual([
       "q9 (comment 10 by carol): the board asks no such question",
       "q1 (comment 11 by carol): the question was asked again since; answer it again",
       "q1 (comment 12 by carol): no answer below the quote",
