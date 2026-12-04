@@ -229,9 +229,8 @@ describe("touchesPattern", () => {
 describe("withinPattern", () => {
   it("allows a path a pattern names, or one inside a directory it names", () => {
     expect(withinPattern("README.md", "README.md")).toBe(true);
-    expect(withinPattern("readme.md", "README.md")).toBe(true);
+    expect(withinPattern("./README.md", "README.md")).toBe(true);
     expect(withinPattern("docs/a/b.md", "docs/")).toBe(true);
-    expect(withinPattern("docs/a/b.md", "docs")).toBe(true);
     expect(withinPattern("docs", "docs/")).toBe(true);
     expect(withinPattern("docs/a/b.md", "docs/**/*.md")).toBe(true);
     expect(withinPattern("apps/web/docs/a.ts", "apps/*/docs/")).toBe(true);
@@ -244,7 +243,16 @@ describe("withinPattern", () => {
     expect(withinPattern("src/a.ts", "README.md")).toBe(false);
   });
 
-  it("does not read a glob without a trailing slash as a directory", () => {
+  it("matches case-sensitively", () => {
+    expect(withinPattern("readme.md", "README.md")).toBe(false);
+    expect(withinPattern("Docs/a.md", "docs/")).toBe(false);
+    expect(withinPattern("DOCS/A.MD", "docs/**/*.md")).toBe(false);
+  });
+
+  it("reads only an entry with a trailing slash as a directory", () => {
+    expect(withinPattern("README.md/a.test.ts", "README.md")).toBe(false);
+    expect(withinPattern("docs/a/b.md", "docs")).toBe(false);
+    expect(withinPattern("docs", "docs")).toBe(true);
     expect(withinPattern("x.md/a.test.ts", "**/*.md")).toBe(false);
     expect(withinPattern("docs/a.md/b.test.ts", "docs/**/*.md")).toBe(false);
     expect(withinPattern("apps/web/docs/a.ts", "apps/*/docs")).toBe(false);
