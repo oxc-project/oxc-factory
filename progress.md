@@ -96,3 +96,4 @@
 - 2026-12-04 11:31Z: rm1 landed (2 must-fix: a resume, including the first advance, closes out person tasks; 1 nit-bug: resume not recorded; 1 nit; 1 noting-only). Added fm1 (claimed) + rfm1; m2 depends on them.
 - 2026-12-04 11:32Z: started fm1 (session_018ogydcp1DMWA7xr92U3j3q). Running: fm1. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
 - 2026-12-04 11:34Z: the user wrote in this dispatcher session: "Fix them" (about rm1's findings). fm1 already covers both must-fixes and the nit-bug and is working; no board change.
+- 2026-12-04 11:36Z: user picked "m1's PR after its fixes (Recommended)" for "Submit"; added pm1 (depends on rfm1), pm2 brief adjusted.
