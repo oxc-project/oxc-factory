@@ -10,9 +10,9 @@
     "rfm1b"
   ],
   "files": [],
-  "brief": "PR task for m1 (decisions.md: the user's \"Submit\" choice). Once m1's review rounds have landed, read the final tip of factory-m1/m1-status-schedule and results m1-a1, rm1-a1, fm1-a1, rfm1-a1 (and fm1b/rfm1b if they exist). Write the PR title and body per writing-commits-and-prs, no AI disclosure line, starting from the latest plan draft (fm1's), with live checks and remaining findings under Known gaps with file:line and the suggested fix. Base factory-m1/m0-questions (PR #45); recheck open PRs with gh api first. Then write status \"blocked\" with the exact plan: base, head and SHA, title, full body, label `review: skip`, and adding it to GitHub stack #46 (gh stack, REST build) on top of #45. The user approves it in this session. After approval: open it as a draft like #45 with gh api (REST), add the label, add it to stack #46, read the body back; if the proxy added its footer, give the user the local `gh pr edit` command, as p04 did. Report the PR number and URL. Never push or merge anything.",
-  "status": "todo",
-  "attempts": 0,
+  "brief": "PR task for m1 (decisions.md: the user's \"Submit\" choice). Once m1's review rounds have landed, read the final tip of factory-m1/m1-status-schedule and results m1-a1, rm1-a1, fm1-a1, rfm1-a1 (and fm1b/rfm1b if they exist). Write the PR title and body per writing-commits-and-prs, no AI disclosure line, starting from the latest plan draft (fm1's), with live checks and remaining findings under Known gaps with file:line and the suggested fix. Base factory-m1/m0-questions (PR #45); recheck open PRs with gh api first. Then write status \"blocked\" with the exact plan: base, head and SHA, title, full body, label `review: skip`, and adding it to GitHub stack #46 (gh stack, REST build) on top of #45. The user approves it in this session. After approval: open it as a draft like #45 with gh api (REST), add the label, add it to stack #46, read the body back; if the proxy added its footer, give the user the local `gh pr edit` command, as p04 did. Report the PR number and URL. Never push or merge anything. m1's final tip is 8d60b51 (after fm1, fm1b).",
+  "status": "running",
+  "attempts": 1,
   "model": null,
   "session": null,
   "wip_branch": null,

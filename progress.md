@@ -103,3 +103,4 @@
 - 2026-12-04 11:40Z: started fm1b (session_018ogydbjan5A3qWG5HDy25m). Running: fm1b. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
 - 2026-12-04 11:42Z: fm1b landed 8d60b51 (1 ff commit on 6405faa, Dunqing/Dunqing; gate passed, worker-reported; nit-bug and nit fixed). rfm1b claimed.
 - 2026-12-04 11:43Z: started rfm1b (session_018ogydbqZSharXL6o6LW2dx). Running: rfm1b. Next: pm1 and m2. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
+- 2026-12-04 11:44Z: rfm1b landed (no must-fix/nit-bug; 1 nit test gap, 2 noting-only row-3 contract notes, added to m3 brief). m1 final tip 8d60b51. Claimed pm1 and m2.
