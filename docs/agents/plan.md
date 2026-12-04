@@ -12,7 +12,7 @@ When someone who can push comments exactly `/plan` on an open issue:
 
 To approve, someone who can push comments `/approve <full commit SHA>` from the status comment. The factory checks that the SHA is the branch's tip, that every commit on the branch is its own, that the board still passes its checks against the default branch's policy, and that the issue's title and body have not changed since the plan. Then it commits `approval.json` on top, and says who approved what. To change a plan, comment what should change, then `/plan` again; the new revision needs a new approval. To drop it, close the issue.
 
-The `/plan` and `/approve` runs of an issue share one queue, so they never overlap. `POST /plan` with `{"issue": <number>}` starts a plan run by hand.
+The `/plan` and `/approve` runs of an issue share one queue, so they never overlap. While a run is active, the queue keeps one more: a newer `/plan` or `/approve` replaces the waiting one, and nothing is posted about the one replaced, so comment again if it still applies. `POST /plan` with `{"issue": <number>}` starts a plan run by hand.
 
 ## Using it on a repository
 

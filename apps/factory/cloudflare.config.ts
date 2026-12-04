@@ -60,9 +60,10 @@ export default defineConfig({
         concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
+      // Like triage, so an approval (no sandbox) waits behind at most one other issue's plan run.
       PlanWorkflow: exports.workflow({
         name: "plan",
-        concurrency: { limit: 1 },
+        concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
     },
