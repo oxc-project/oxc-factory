@@ -278,6 +278,13 @@ describe("pull request", () => {
       "fix: Crash on empty input (#7)",
     );
     expect(prTitle({ ...fixReport, title: "" }, "fix: crash", 7)).toBe("fix: crash (#7)");
+    // A keyword kept because `/abc` followed it is defused once the cut leaves it last.
+    const long = `fix: ${"a".repeat(183)} x.com/fixes/abc`;
+    expect(Array.from(long.slice(0, 200)).length).toBe(200);
+    expect(long.slice(0, 200).endsWith("x.com/fixes")).toBe(true);
+    expect(prTitle({ ...fixReport, title: long }, "x", 7)).toBe(
+      `fix: ${"a".repeat(183)} x.com/f\u200bixes`,
+    );
     expect(prTitle({ ...fixReport, title: "" }, "Fix(x): crash", 7)).toBe("fix: crash (#7)");
     const fallback = (issueTitle: string) => prTitle({ ...fixReport, title: "" }, issueTitle, 7);
     for (const issueTitle of [
