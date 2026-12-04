@@ -1,0 +1,50 @@
+{
+  "task": "rm2",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "e74a04642b806b75d4a91755f9a42d43c4c74e31",
+  "reviewed": "8d60b51..e74a046 on factory-m1/m2-status-json",
+  "gate": "Read-only review of the diff against docs/design/self-development-m2.md §3/§8 row 2, decisions.md (M2 entries) and AGENTS.md Rules; read the M1 callers in plan/workflow.ts (approve, answer and plan runs). No local gate: node_modules is not installed in this session (setup-repo failed at start), and m2-a1's own `vp run ready` at e74a046 was not re-run since no finding needed one to confirm.",
+  "summary": "No must-fix. The layer stays in scope (branch.ts, board.ts, AGENTS.md, spec §3), wires nothing in, and fails closed: readApprovedBoard() refuses non-App history, a malformed approval, an approved sha not below the tip, and any tree drift (approvedTreeProblem); checkApprovedBoard() re-runs checkBoard() against the live policy, refuses replan and a mismatched approval, and parseStatus(); writeStatus() validates before writing and goes through writeRevision()'s CAS. m2's deviations are reasonable: MAX_REVISIONS 500 with paging (needed, every status change is a commit), checkApprovedBoard() as a separate function (keeps M1's unapproved-board callers unchanged), and the in-between-commits gap is App-only and correctly listed as a Known gap. The §9.2 live check (updateRefs CAS) is listed. Three small nit-bugs and two notes for row 3 below.",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/plan/branch.ts:384",
+      "summary": "writeStatus() checks `status` with parseStatus() against the caller-supplied `board`, which is never tied to `read.board`/`read.boardBlob`. The commit keeps the approved board blob, but the status is validated against whatever Board the caller passes.",
+      "failure_scenario": "Row 3 passes a Board from a different read (e.g. a stale one from an earlier step, or one re-planned in memory) whose task ids match but whose deps/kinds differ; parseStatus() accepts a status that does not fit the committed board.json, and the next checkApprovedBoard() then refuses the board, stopping the build until someone fixes status.json by hand.",
+      "suggested_fix": "Take the board from the read itself: parse `options.read.board` inside writeStatus() (or accept the `ApprovedBoardCheck` ok-result from checkApprovedBoard() over that same read instead of a free `board`), so the status is always checked against the blob it is committed beside."
+    },
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/plan/branch.ts:282",
+      "summary": "statusText() is deterministic only for objects built with the same key order; JSON.stringify follows insertion order, so two equal statuses built differently (spreads in carryStatus()/nextActions()) give different blobs, defeating the retry idempotence writeStatus() relies on.",
+      "failure_scenario": "A writeStatus() step moves the branch, then times out; the retry rebuilds the same status with a different key order, so isOwnRevision() sees a different tree and a second, duplicate status commit is written on top of the first (harmless content-wise but burns revisions toward MAX_REVISIONS and breaks the 'a retry writes no other' claim).",
+      "suggested_fix": "Serialize the zod-parsed value: in writeStatus(), stringify `checked.status` (parseStatus()'s output, whose keys follow the schema's order) rather than `options.status`, or canonicalize keys in statusText(); add a test with two key orders."
+    },
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/plan/branch.ts:91",
+      "summary": "readHistory() reports `complete: false` for a history of exactly MAX_REVISIONS (500) commits: the loop stops at 500 without reading a further page, so boardHistoryProblem() refuses it as 'more than 500 revisions'. Same off-by-one existed at 100 before, but it now decides when a building board dies.",
+      "failure_scenario": "A board reaches exactly 500 revisions; every read refuses it as too long although it is complete, and the scheduler stops it one commit earlier than the cap says.",
+      "suggested_fix": "Request one more commit than the cap (e.g. read pages until length > MAX_REVISIONS or a short page), and treat exactly MAX_REVISIONS as complete; or document the cap as 'fewer than 500'."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/branch.ts:27",
+      "summary": "MAX_REVISIONS = 500 fails closed, but it is a hard liveness limit: a long build (12 tasks × several state changes, fix rounds, sandbox_ms updates) can approach it, and at the cap the board is refused for good, with no recovery path. Every read also costs up to 5 listCommits calls.",
+      "failure_scenario": "Row 3 writes status.json on every advance including sandbox_ms bookkeeping; a 12-task board with retries and fix rounds crosses 500 and stops as 'not the factory's own'-style problem rather than a clear budget stop.",
+      "suggested_fix": "For row 3: write status only on a real change (compare statusText() with the tip's blob before writing), and give the over-cap case its own clear notice; consider whether the board-history check needs to read below the approval commit at all once approved."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/workflow.ts:400",
+      "summary": "Outside this range but next to it: M1's plan and answer runs write re-plan revisions with `board.json` alone, so on an approved, building board they drop approval.json and status.json; readApprovedBoard() then reads 'unapproved' (fails closed). The answer run also still reads approval.json with a bare `JSON.parse(...) as ApprovalRecord` (workflow.ts:745) instead of the new parseApproval(), and the approve run's `current.approved` treats a tip with status.json as 'already approved', which is where §3's resume handling has to hook in.",
+      "failure_scenario": "Row 3 wires the scheduler but leaves these paths as they are: an answer after approval silently discards the build status instead of going through carryStatus(), and a resume `plan: approved` is skipped as already approved.",
+      "suggested_fix": "Row 3: route re-plans on approved boards through carryStatus()/replanRefusal(), switch workflow.ts:745 to parseApproval() (fail closed on null), and handle resume in the approve run per §3 (handled_resume)."
+    }
+  ],
+  "gotchas": [
+    "setup-repo for oxc-factory failed at session start (see /tmp/refresh-oxc-factory.log), so no node_modules; this review did not re-run the gate."
+  ],
+  "wip_branch": null
+}
