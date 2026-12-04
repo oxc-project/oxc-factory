@@ -47,6 +47,5 @@
   "wip_branch": null,
   "approval": null,
   "blocked_by": "the user's approval of the revised 13-PR plan in session_018ogydcbYsDDLv8M2UcaVt7",
-  "archived": false,
-  "hold": "HOLD: the user's correction (02:50) conflicts with f17h already on t17 (206ed65); open nothing until the report session sends the exact plan."
+  "archived": false
 }
