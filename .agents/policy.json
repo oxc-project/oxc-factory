@@ -1,6 +1,6 @@
 {
   "bump_deps_forbidden": ["apps/factory/src/"],
   "triage_forbidden": [],
-  "triage_human_merge": ["apps/factory/src/"],
+  "triage_human_merge": ["apps/factory/src/", "apps/factory/tsconfig.json", "tsconfig.json"],
   "tests_and_build_configs_run_at_deploy": true
 }

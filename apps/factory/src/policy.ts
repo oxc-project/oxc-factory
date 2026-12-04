@@ -107,6 +107,8 @@ export function parsePolicy(text: string): ParsedPolicy {
   } catch (error) {
     return { ok: false, error: `not JSON: ${String(error)}` };
   }
+  const duplicate = duplicateKey(text);
+  if (duplicate !== null) return { ok: false, error: `duplicate key ${JSON.stringify(duplicate)}` };
   const parsed = policySchema.safeParse(json);
   if (!parsed.success) {
     return {
@@ -117,6 +119,35 @@ export function parsePolicy(text: string): ParsedPolicy {
     };
   }
   return { ok: true, policy: parsed.data };
+}
+
+/**
+ * The first key that an object in `text`, which must be valid JSON, repeats, or null. JSON.parse
+ * keeps the last one, so `{"a": ["x"], "a": []}` would silently drop the first list.
+ */
+export function duplicateKey(text: string): string | null {
+  const stack: { keys: Set<string> | null; expectKey: boolean }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const top = stack.at(-1);
+    if (char === "{") stack.push({ keys: new Set(), expectKey: true });
+    else if (char === "[") stack.push({ keys: null, expectKey: false });
+    else if (char === "}" || char === "]") stack.pop();
+    else if (char === "," && top?.keys) top.expectKey = true;
+    else if (char === '"') {
+      let end = i + 1;
+      while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      if (top?.keys && top.expectKey) {
+        // Decoded, so `"a"` and `"\u0061"` are the same key.
+        const key = JSON.parse(text.slice(i, end + 1)) as string;
+        if (top.keys.has(key)) return key;
+        top.keys.add(key);
+        top.expectKey = false;
+      }
+      i = end;
+    }
+  }
+  return null;
 }
 
 /**

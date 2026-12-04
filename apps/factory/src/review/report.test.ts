@@ -14,6 +14,7 @@ import {
   reviewEvent,
   type Eligibility,
   type Finding,
+  LIST_FILES_LIMIT,
   type MergeInput,
   type Review,
 } from "./report.ts";
@@ -42,6 +43,7 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     skipped: false,
     policy: { ok: true, policy: NO_POLICY },
     links: new Set(),
+    fileCount: { listed: 1, changed: 1 },
     ...overrides,
   };
 }
@@ -113,6 +115,7 @@ describe("mergeDecision", () => {
       merge: false,
       reason:
         "this triage fix changes `infra/deploy.sh`, which the repository's policy forbids a triage fix",
+      final: true,
     });
     // A symbolic link at `app` makes `app/src/` a path the glob forbids; a file there does not.
     const globbed = { ok: true as const, policy: { ...NO_POLICY, triage_forbidden: ["*/src/"] } };
@@ -121,6 +124,7 @@ describe("mergeDecision", () => {
       merge: false,
       reason:
         "this triage fix changes `app`, a symbolic link or other non-file, which can stand in for a path the repository's policy forbids a triage fix",
+      final: true,
     });
     expect(mergeDecision(input(fix))).toEqual({ merge: true });
     // Modes unread: every path may be a symbolic link.
@@ -128,6 +132,8 @@ describe("mergeDecision", () => {
       merge: false,
       reason: expect.stringContaining("`app`, `README.md`, each of which may be"),
     });
+    // That may change on another run, so it is not final.
+    expect(mergeDecision(input({ ...fix, links: null }))).not.toHaveProperty("final");
     expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths: ["docs/a.md"], policy }))).toEqual(
       { merge: true },
     );
@@ -143,7 +149,14 @@ describe("mergeDecision", () => {
       merge: false,
       reason:
         "this triage fix changes `apps/factory/src/review/report.ts`, which the repository's policy (`triage_human_merge`) leaves to a person, so a person must merge this pull request",
+      final: true,
     });
+    // So do the TypeScript configurations that steer how that code compiles.
+    for (const config of ["apps/factory/tsconfig.json", "tsconfig.json"]) {
+      expect(
+        mergeDecision(input({ eligibility: TRIAGE_FIX, paths: [config], policy })),
+      ).toMatchObject({ merge: false, final: true });
+    }
     // A fix outside those paths merges as before.
     const outside = ["apps/website/src/routes/index.tsx", "docs/a.md"];
     expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths: outside, policy }))).toEqual({
@@ -171,6 +184,28 @@ describe("mergeDecision", () => {
         reason: expect.stringContaining("`.agents/policy.json`"),
       });
     }
+  });
+
+  it("never merges a triage fix whose file list may be incomplete", () => {
+    const fix = { eligibility: TRIAGE_FIX, paths: ["docs/a.md"] };
+    expect(mergeDecision(input({ ...fix, fileCount: { listed: 1, changed: 1 } }))).toEqual({
+      merge: true,
+    });
+    // GitHub stops listing at 3000 files, so a path past that, under the policy, goes unseen.
+    for (const fileCount of [
+      { listed: LIST_FILES_LIMIT, changed: LIST_FILES_LIMIT + 1 },
+      { listed: LIST_FILES_LIMIT, changed: LIST_FILES_LIMIT },
+      { listed: 2, changed: 3 },
+      { listed: 3, changed: 2 },
+    ]) {
+      expect(mergeDecision(input({ ...fix, fileCount }))).toEqual({
+        merge: false,
+        reason: `GitHub listed ${fileCount.listed} of the ${fileCount.changed} files this triage fix changes, so the factory cannot check them all`,
+      });
+    }
+    // A maintainer's pull request does not read it.
+    const fileCount = { listed: LIST_FILES_LIMIT, changed: LIST_FILES_LIMIT + 1 };
+    expect(mergeDecision(input({ paths: ["docs/a.md"], fileCount }))).toEqual({ merge: true });
   });
 
   it("never merges a draft or a skipped pull request", () => {
@@ -288,11 +323,20 @@ describe("renderReviewBody", () => {
 
 describe("renderNotMergedComment", () => {
   it("carries the run's merge marker and neutralizes the reason", () => {
-    const comment = renderNotMergedComment("review-15-actions-1", SHA, "blocked by @alice");
+    const comment = renderNotMergedComment("review-15-actions-1", SHA, "blocked by @alice", true);
     expect(comment.startsWith("<!-- oxc-factory:review-merge run=review-15-actions-1 -->\n")).toBe(
       true,
     );
     expect(comment).toContain(`at ${SHA.slice(0, 7)} but did not merge it: blocked by @​alice.`);
+  });
+
+  it("offers /review only when another run could merge it", () => {
+    expect(renderNotMergedComment("r", SHA, "the checks failed", true)).toMatch(
+      /failed\. Comment `\/review` to try again\.$/,
+    );
+    expect(renderNotMergedComment("r", SHA, "a person must merge it", false)).toMatch(
+      /a person must merge it\.$/,
+    );
   });
 });
 

@@ -72,13 +72,26 @@ export interface MergeInput {
    * as one. Only a triage fix needs it.
    */
   links: ReadonlySet<string> | null;
+  /**
+   * How many files `pulls.listFiles` listed (`listed`) and how many the pull request says it
+   * changes (`changed_files`). Only a triage fix needs it: its `paths` are checked against the
+   * policy, so they must be every path it changes.
+   */
+  fileCount: { listed: number; changed: number };
 }
+
+/** The most files `pulls.listFiles` lists for one pull request. */
+export const LIST_FILES_LIMIT = 3000;
 
 export type Eligibility =
   | { eligible: true; as: "maintainer" | "triage-fix" }
   | { eligible: false; reason: string };
 
-export type MergeDecision = { merge: true } | { merge: false; reason: string };
+/**
+ * `final` marks a refusal that another review cannot change: the policy leaves the pull request
+ * to a person.
+ */
+export type MergeDecision = { merge: true } | { merge: false; reason: string; final?: true };
 
 function listPaths(paths: readonly string[]): string {
   const shown = paths.slice(0, 5).map(inlineCode);
@@ -126,14 +139,22 @@ export function mergeDecision(input: MergeInput): MergeDecision {
 
 /**
  * Why the repository's policy (`policy`, read at the base commit) refuses to merge a triage fix
- * that changes `paths`, or null if it allows it. It refuses an invalid or unread policy, a path
+ * that changes `paths`, or null if it allows it. It refuses a file list that may be incomplete
+ * (`fileCount`: GitHub lists at most `LIST_FILES_LIMIT` files), an invalid or unread policy, a path
  * the policy forbids a triage fix or leaves to a person to merge, and a symbolic link (`links`)
  * that can stand in for one, as `touchesPattern` explains. The merge step checks it again
  * against the newest base commit.
  */
 export function policyRefusal(
-  input: Pick<MergeInput, "paths" | "policy" | "links">,
+  input: Pick<MergeInput, "paths" | "policy" | "links" | "fileCount">,
 ): MergeDecision | null {
+  const { listed, changed } = input.fileCount;
+  if (listed >= LIST_FILES_LIMIT || listed !== changed) {
+    return {
+      merge: false,
+      reason: `GitHub listed ${listed} of the ${changed} files this triage fix changes, so the factory cannot check them all`,
+    };
+  }
   if (!input.policy?.ok) {
     const state = input.policy ? "is invalid" : "could not be read";
     return { merge: false, reason: `the base commit's ${inlineCode(POLICY_PATH)} ${state}` };
@@ -166,6 +187,7 @@ function matchRefusal(
     return {
       merge: false,
       reason: `this triage fix changes ${listPaths(direct)}, which ${what}`,
+      final: true,
     };
   }
   const links = input.links;
@@ -180,6 +202,7 @@ function matchRefusal(
     return {
       merge: false,
       reason: `this triage fix changes ${listPaths(linked)}, ${kind}, which can stand in for a path ${what}`,
+      ...(links === null ? {} : { final: true as const }),
     };
   }
   return null;
@@ -269,9 +292,18 @@ export function mergeMarker(runId: string): string {
   return `<!-- oxc-factory:review-merge run=${runId} -->`;
 }
 
-/** The comment when a run promised to merge and then did not. */
-export function renderNotMergedComment(runId: string, headSha: string, reason: string): string {
-  return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason)}. Comment \`/review\` to try again.`;
+/**
+ * The comment when a run promised to merge and then did not. `retry` says whether another
+ * `/review` could merge it; a policy refusal (`policyRefusal`) leaves it to a person.
+ */
+export function renderNotMergedComment(
+  runId: string,
+  headSha: string,
+  reason: string,
+  retry: boolean,
+): string {
+  const next = retry ? " Comment `/review` to try again." : "";
+  return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason)}.${next}`;
 }
 
 const HEADLINES: Record<Verdict, string> = {

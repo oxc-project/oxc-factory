@@ -46,7 +46,8 @@ const MERGE_WAIT_MINUTES = 30;
 export type MergeOutcome =
   | { status: "merged"; sha: string }
   /** Something stopped the merge; the run says why on the pull request. */
-  | { status: "not-merged"; reason: string }
+  /** `final` when another `/review` cannot merge it either (`MergeDecision`'s `final`). */
+  | { status: "not-merged"; reason: string; final?: true }
   /** Someone pushed, closed it, made it a draft or labeled it `review: skip`: no comment. */
   | { status: "stopped"; reason: string };
 
@@ -240,6 +241,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       skipped: hasLabel(labelNames(current.labels), SKIP_LABEL),
       policy,
       links,
+      fileCount: { listed: files.length, changed: current.changed_files },
     });
 
     const marker = reviewMarker(runId);
@@ -340,7 +342,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     };
 
     if (outcome.status === "not-merged") {
-      const reason = outcome.reason;
+      const { reason, final = false } = outcome;
       await step.do("report-not-merged", GITHUB_RETRY, async () => {
         const { github, botLogin } = await connectApp(this.#creds, ref);
         const url = await upsertMarkedComment(
@@ -349,7 +351,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           pr.number,
           botLogin,
           mergeMarker(runId),
-          renderNotMergedComment(runId, pr.headSha, reason),
+          renderNotMergedComment(runId, pr.headSha, reason, !final),
         );
         log("merge-skipped", { runId, reason, comment: url });
       });
@@ -365,6 +367,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     github: Octokit,
     pr: PullRequestContext,
     baseRef: string,
+    changedFiles: number,
     runId: string,
   ): Promise<MergeOutcome | null> {
     const ref = this.#repo;
@@ -378,10 +381,11 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const paths = changedPaths(files.map(toChangedFile));
     const policy = await readPolicyFile(github, ref, baseSha, runId);
     const links = await nonFilePaths(github, ref, [pr.headSha, baseSha], paths);
-    const refused = policyRefusal({ paths, policy, links });
+    const fileCount = { listed: files.length, changed: changedFiles };
+    const refused = policyRefusal({ paths, policy, links, fileCount });
     if (!refused || refused.merge) return null;
     log("merge-policy-refused", { runId, base: baseSha, reason: refused.reason }, "warn");
-    return { status: "not-merged", reason: refused.reason };
+    return { status: "not-merged", reason: refused.reason, ...(refused.final && { final: true }) };
   }
 
   async #squash(pr: PullRequestContext, runId: string, step: ThinkWorkflowStep) {
@@ -394,7 +398,13 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       if (pr.eligibility.eligible && pr.eligibility.as === "triage-fix") {
         // The policy may have changed on the default branch while the checks ran: check the
         // fix against the policy it is about to be merged under.
-        const refused = await this.#policyAtMerge(github, pr, current.base.ref, runId);
+        const refused = await this.#policyAtMerge(
+          github,
+          pr,
+          current.base.ref,
+          current.changed_files,
+          runId,
+        );
         if (refused) return refused;
       }
       try {
