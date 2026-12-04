@@ -36,13 +36,13 @@ A `fix` trigger runs the same steps with `prepare` checking out the pull request
 
 ## 3. Status, ordering and caps
 
-**Status lives on the board branch, in `status.json`** beside `board.json` and `approval.json`, one commit per change, written only by the scheduler with `writeRevision()` (compare-and-swap). `boardHistoryProblem()` already requires every commit to be the App's; `checkBoard()` learns that `board.json` must be unchanged since the approved commit. Per task: `state` (`waiting`, `building`, `in-review`, `fixing`, `ready`, `merged`, `failed`, `needs-person`, `person-builds`), `attempt`, `fix_rounds`, `pr`, `head`, `reason`. Alternative: Durable Object storage only (cheaper writes, but not visible on GitHub and lost with the object).
+**Status lives on the board branch, in `status.json`** beside `board.json` and `approval.json`, one commit per change, written only by the scheduler with `writeRevision()` (compare-and-swap). `boardHistoryProblem()` already requires every commit to be the App's; `checkBoard()` learns that `board.json` must be unchanged since the approved commit. Per task: `state` (`waiting`, `building`, `in-review`, `fixing`, `ready`, `merged`, `failed`, `needs-person`, `person-builds`), `attempt`, `failures` (counted against the retry cap; a resume leaves room for one more), `fix_rounds`, `fix_cause` (`review` or `conflict`, while `fixing`, so a resent trigger keeps it), `pr`, `head`, `reason`. Per board: `board_sha` (the approved commit it tracks), `state` (`building`, `stopped`, `done`), `stopped` (`person` or `budget`), `sandbox_ms` and `budget_ms`. `parseStatus()` refuses a status that does not fit its board (`plan/status.ts`). Alternative: Durable Object storage only (cheaper writes, but not visible on GitHub and lost with the object).
 
 **Status on the issue:** the M1 status comment gains a state column per task, re-rendered from `status.json` on every change (`plan/report.ts`). A short comment goes out only for events a writer must act on: a task needs a person, a pull request is ready to merge, the board is done or stopped. The factory sets `plan: building` while tasks run and removes it when the board is done.
 
 **Ordering: a task starts when every task it depends on is merged.** No stacks in M2: the default merge is a person's, so a stack would pile up unmerged pull requests on each other, and a merged base that changes under a stacked branch needs a rebase the factory cannot yet review. A person's merge of a `factory/build-*` pull request reaches the scheduler as a `pull_request.closed` webhook, which `plan/webhook.ts` routes to `advance` by branch name. Alternative: stack a dependent on its dependency's branch (faster for chains; needs rebase-and-re-review on every base change, left for M3).
 
-**Tasks marked `build: "person"`** are `person-builds`: the scheduler comments once naming them, and treats one as merged when a writer closes it out by adding `plan: approved` again after merging their own pull request. (M3 may link a person's pull request to a task.)
+**Tasks marked `build: "person"`** are `person-builds`: the scheduler comments once naming them, and treats one as merged when a writer closes it out by adding `plan: approved` again after merging their own pull request. Since that label also resumes, a resume closes out only the person's tasks whose dependencies are all merged, the ones the board was waiting on. (M3 may link a person's pull request to a task.)
 
 **Caps** (constants in `plan/schedule.ts`, unit-tested):
 
@@ -59,7 +59,7 @@ Token caps stay for M3: the Think agent reports no token count to the Workflow t
 
 **Stop and resume:** a writer adds `plan: stop`; the scheduler starts nothing new and removes the label after recording `stopped`. Adding `plan: approved` again resumes, re-dispatching `failed` tasks once more and treating a stop by budget as lifted for one more budget. Open pull requests are never closed by a stop.
 
-**Re-planning:** `plan: run` on a board with a task `building`, `in-review` or `fixing` is refused with a comment ("add `plan: stop` first"). A new revision keeps the status of tasks that are `merged` and whose `id`, `files`, `brief` and `done` are unchanged; every other task starts over, and the new revision needs a new approval.
+**Re-planning:** `plan: run` on a board with a task `building`, `in-review` or `fixing` is refused with a comment ("add `plan: stop` first"); once the board is stopped, only a task still `building` or `fixing` refuses it, since a stop lets a running attempt finish and leaves pull requests in review open (`replanRefusal()`). A new revision keeps the status of tasks that are `merged` and whose `id`, `files`, `brief` and `done` are unchanged; every other task starts over, and the new revision needs a new approval.
 
 **Done:** every task `merged` (or `person-builds` closed out). The scheduler comments, removes `plan: building`, and leaves the issue open for a writer to close. The board branch is kept; deleting plan branches when the issue closes is a separate small change (M1 left it for M2, §8 there).
 
@@ -79,6 +79,7 @@ Alternatives: reuse `auto_merge["triage-fix"]` (one list, but a planned task is 
 - A failed or timed-out build step fails the attempt. The scheduler retries once, from the default branch's newest head, then marks the task `failed` with the run link. Area and policy violations, and an invalid policy, are not retried.
 - A pull request with conflicts (`mergeable: false` on the scheduler's read): the scheduler starts a `build` from the new head on the same branch, counted as a fix round. Someone else's commit on the branch (`branchState()`) makes the task `needs-person`; the factory never force-moves it.
 - A closed, unmerged build pull request: the task is `needs-person`; a writer resumes it with `plan: approved` (one new attempt).
+- A run the status says is running but the scheduler cannot find has its trigger sent again, so a lost trigger only delays the task; the builder names each trigger by task, attempt and fix round, so a repeat of one that arrived starts nothing new.
 - A step that fails to write `status.json` (compare-and-swap lost) is retried by the Workflow; the next advance recomputes. Nothing is decided from a stale read: each advance reads the tip it writes on.
 - Every run logs through `log()`: `build-start`, `build-verified`, `build-pr`, `advance`, `task-state`, `board-done`, `run-end`.
 
