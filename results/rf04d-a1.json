@@ -1,0 +1,48 @@
+{
+  "status": "landed",
+  "sha": "3a68712",
+  "reviewed": "48ea700..3a68712",
+  "gate": "vp test run src/plan src/triage/webhook.test.ts src/run-queue at 3a68712 (pnpm 12.25.1, frozen install, clean worktree): 8 files, 75 tests passed. The full vp run ready was not rerun: f04d-a1 reports it passing at the same SHA, and this review changed no code.",
+  "summary": "3a68712 fixes both of rf04c's nit-bugs and two of its three nits, with no must-fix. Plan labels now follow main's `triage: implement` (e8b17da checkApprover): route() takes the webhook sender as labeler, the queue checks them live with the existing metadata token, and checkLabeler refuses unless the events' last adder is that sender and they pass hasWriteAccess. The issues:read token is gone, and AGENTS.md lists two token exceptions again. Unlike main, a mismatch is refused with a comment and the label removed rather than skipped silently, which is stricter and fine. planningAt() now asks the Workflows API about a run with no recorded end, the same way run-queue's #runState does, and fails closed on unknown statuses and read errors. Both listed deviations are acceptable. Findings: one narrow nit-bug in deviation 1 (a board whose commit predates the label but whose ref moved after it becomes approvable once that run is terminated), and two doc/consistency nits.",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "location": "apps/factory/src/plan/agent.ts:44-55 (planningAt) with apps/factory/src/plan/workflow.ts:463 and apps/factory/src/plan/branch.ts:164-171",
+      "issue": "Deviation 1. committedBefore() compares the tip commit's committer date, which publish-board sets at createCommit (branch.ts:164), not when moveBranch (branch.ts:171) makes it the tip. Before f04d, an unended run always blocked, so the gap between the two calls did not matter. Now a terminated run stops counting as in progress, so the commit time alone decides.",
+      "failure_scenario": "A plan run creates board commit B1 at 10:00:00, and a writer adds `plan: approved` at 10:00:01, while the issue still shows B0. moveBranch makes B1 the tip at 10:00:02. The run then hangs in a later step (status, comment) and an operator terminates it. The queued approval run sees no run in progress (terminated) and B1 committed before the label, so it records an approval of B1, which the approver never saw. The window is about a second, and it needs a terminated run.",
+      "suggested_fix": "Record the published board SHA and the time in the plan agent's storage inside publish-board, after moveBranch (for example planPublished(runId, sha)), and refuse an approval whose tip was published at or after the label's time, whether or not the run ended. Otherwise list it as a Known gap at agent.ts:44."
+    },
+    {
+      "severity": "nit",
+      "location": "docs/design/self-development-m1.md:131",
+      "issue": "The spec's §4 load-approval step still says 'the person its events name as the last to add it passes hasWriteAccess'. f04d updated §1's Who line and §6, but not this step, which leaves out the sender cross-check.",
+      "failure_scenario": "Someone reading §4 alone could reintroduce crediting the events' last adder without comparing against the sender, which is the bug rf04c found.",
+      "suggested_fix": "Reword it to: 'the issue's events name the webhook's sender as the label's last adder, and they pass hasWriteAccess live (checkLabeler())'."
+    },
+    {
+      "severity": "nit",
+      "location": "apps/factory/src/plan/planning.ts:35-44 (runEnded) and apps/factory/src/run-queue.ts:25 (ACTIVE_STATUSES)",
+      "issue": "There are now two definitions of a run's lifecycle. run-queue counts only its ACTIVE set as active, and anything else as finished. runEnded counts only complete, errored and terminated as ended, and anything else as running. Each fails closed for its own purpose, but a status Cloudflare adds later would be read in opposite ways.",
+      "failure_scenario": "No failure today. A new Workflows status, for example 'unknown' as the API already returns for some instances, would let the queue start the next run while approvals stay blocked by that same run.",
+      "suggested_fix": "Export a single status classification from one module (for example, active, ended or unknown) and use it in both places. Otherwise, add a comment in each place pointing to the other."
+    },
+    {
+      "severity": "noting-only",
+      "location": "apps/factory/src/plan/direction.ts:114-116 (labelProblem) and apps/factory/src/plan/webhook.ts:110",
+      "issue": "This checks out against main's checkApprover. The sender comes from payload.sender, bot senders are ignored, the comparison ignores case, and a trigger with no labeler is refused, never credited. The queue's planAuthority plus decide() test (webhook.test.ts:106) now covers the non-writer slot path, as rf04c asked. One trade-off follows: when the events lag the webhook, a writer's own label is now refused and removed with a comment, instead of being credited to an earlier adder. f04d already lists this as a Known gap (direction.ts:115, retry the events read).",
+      "failure_scenario": "A writer adds `plan: run` while the events API lags, and it is removed with a comment. They add it again.",
+      "suggested_fix": "None beyond the existing Known gap."
+    },
+    {
+      "severity": "noting-only",
+      "location": "results/f04d-a1.json deviations",
+      "issue": "Deviation 1, a terminated run that ended after the label no longer blocks: acceptable. committedBefore still guards boards published after the label, apart from the narrow window in the nit-bug above. Deviation 2, a trigger with no labeler is unverified in the queue and refused by the run: acceptable and fail closed. Triggers queued before the deploy carried an events-read labeler that the run now compares against the events anyway. rf04c's approval-during-re-plan nit stays a Known gap (workflow.ts:360). That is reasonable, since this is the last round.",
+      "failure_scenario": "None beyond the findings above.",
+      "suggested_fix": "None."
+    }
+  ],
+  "gotchas": [
+    "setup-repo failed again (ERR_PNPM_BROKEN_LOCKFILE); in a clean worktree, npm i -g pnpm@12.25.1 then pnpm install --frozen-lockfile works."
+  ],
+  "wip_branch": null
+}
