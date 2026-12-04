@@ -9,28 +9,28 @@
   "findings": [
     {
       "severity": "nit-bug",
-      "file": "apps/factory/src/plan/branch.ts:384",
+      "file": "apps/factory/src/plan/branch.ts:385",
       "summary": "writeStatus() checks `status` with parseStatus() against the caller-supplied `board`, which is never tied to `read.board`/`read.boardBlob`. The commit keeps the approved board blob, but the status is validated against whatever Board the caller passes.",
       "failure_scenario": "Row 3 passes a Board from a different read (e.g. a stale one from an earlier step, or one re-planned in memory) whose task ids match but whose deps/kinds differ; parseStatus() accepts a status that does not fit the committed board.json, and the next checkApprovedBoard() then refuses the board, stopping the build until someone fixes status.json by hand.",
       "suggested_fix": "Take the board from the read itself: parse `options.read.board` inside writeStatus() (or accept the `ApprovedBoardCheck` ok-result from checkApprovedBoard() over that same read instead of a free `board`), so the status is always checked against the blob it is committed beside."
     },
     {
       "severity": "nit-bug",
-      "file": "apps/factory/src/plan/branch.ts:282",
+      "file": "apps/factory/src/plan/branch.ts:281",
       "summary": "statusText() is deterministic only for objects built with the same key order; JSON.stringify follows insertion order, so two equal statuses built differently (spreads in carryStatus()/nextActions()) give different blobs, defeating the retry idempotence writeStatus() relies on.",
       "failure_scenario": "A writeStatus() step moves the branch, then times out; the retry rebuilds the same status with a different key order, so isOwnRevision() sees a different tree and a second, duplicate status commit is written on top of the first (harmless content-wise but burns revisions toward MAX_REVISIONS and breaks the 'a retry writes no other' claim).",
       "suggested_fix": "Serialize the zod-parsed value: in writeStatus(), stringify `checked.status` (parseStatus()'s output, whose keys follow the schema's order) rather than `options.status`, or canonicalize keys in statusText(); add a test with two key orders."
     },
     {
       "severity": "nit-bug",
-      "file": "apps/factory/src/plan/branch.ts:91",
+      "file": "apps/factory/src/plan/branch.ts:95",
       "summary": "readHistory() reports `complete: false` for a history of exactly MAX_REVISIONS (500) commits: the loop stops at 500 without reading a further page, so boardHistoryProblem() refuses it as 'more than 500 revisions'. Same off-by-one existed at 100 before, but it now decides when a building board dies.",
       "failure_scenario": "A board reaches exactly 500 revisions; every read refuses it as too long although it is complete, and the scheduler stops it one commit earlier than the cap says.",
       "suggested_fix": "Request one more commit than the cap (e.g. read pages until length > MAX_REVISIONS or a short page), and treat exactly MAX_REVISIONS as complete; or document the cap as 'fewer than 500'."
     },
     {
       "severity": "noting-only",
-      "file": "apps/factory/src/plan/branch.ts:27",
+      "file": "apps/factory/src/plan/branch.ts:29",
       "summary": "MAX_REVISIONS = 500 fails closed, but it is a hard liveness limit: a long build (12 tasks × several state changes, fix rounds, sandbox_ms updates) can approach it, and at the cap the board is refused for good, with no recovery path. Every read also costs up to 5 listCommits calls.",
       "failure_scenario": "Row 3 writes status.json on every advance including sandbox_ms bookkeeping; a 12-task board with retries and fix rounds crosses 500 and stops as 'not the factory's own'-style problem rather than a clear budget stop.",
       "suggested_fix": "For row 3: write status only on a real change (compare statusText() with the tip's blob before writing), and give the over-cap case its own clear notice; consider whether the board-history check needs to read below the approval commit at all once approved."
