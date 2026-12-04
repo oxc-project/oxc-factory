@@ -244,6 +244,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const compared = await step.do("compare", GITHUB_RETRY, async (): Promise<Compared> => {
       const { github } = await connectApp(this.#creds, this.#repo);
       let waited = 0;
+      // Server errors only: a rate-limit wait is bounded by its budget, not by these attempts.
+      let serverErrors = 0;
       for (let attempt = 1; ; attempt++) {
         try {
           const { data: comparison } = await github.rest.repos.compareCommits({
@@ -267,9 +269,12 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
             await new Promise((resolve) => setTimeout(resolve, wait));
             continue;
           }
-          if (attempt < COMPARE_ATTEMPTS && isTransient(error)) {
+          if (serverErrors + 1 < COMPARE_ATTEMPTS && isTransient(error)) {
+            serverErrors++;
             log("compare-retry", { runId, attempt, ...describeError(error) }, "warn");
-            await new Promise((resolve) => setTimeout(resolve, COMPARE_RETRY_DELAY_MS * attempt));
+            await new Promise((resolve) =>
+              setTimeout(resolve, COMPARE_RETRY_DELAY_MS * serverErrors),
+            );
             continue;
           }
           return { files: [], complete: false, error: describeError(error).message };
