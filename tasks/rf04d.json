@@ -1,0 +1,17 @@
+{
+  "id": "rf04d",
+  "title": "Review of f04d on #44",
+  "depends_on": [
+    "f04d"
+  ],
+  "files": [],
+  "brief": "Read-only review of f04d: only the commits f04d added on factory-m1/t04-plan-agent on top of 48ea700, against rf04c's two nit-bugs and three nits (results/rf04c-a1.json), decisions.md, and AGENTS.md's Rules (fail closed; live write-access checks; the labeler cross-checked against the webhook sender as main's `triage: implement` does; at most two scoped tokens). Write findings to results/rf04d-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way. There is no further fix round: findings become Known gaps in #44.",
+  "status": "todo",
+  "attempts": 0,
+  "model": null,
+  "session": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

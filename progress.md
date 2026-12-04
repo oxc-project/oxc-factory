@@ -59,3 +59,4 @@
 - Workers: f04c $6.16/271k, rf04c $1.84/170k, p04b $1.76/159k. Run total now about $37.97 over 19 workers.
 - Dispatcher: $10.95, context 342k of 784k threshold.
 - 2026-12-04 09:05Z: p04b worker relayed the user's words in its session: "Can we start next?" No tasks remain; forwarded to the report session 09:05Z to scope. No board changes.
+- 2026-12-04 09:07Z: report session: user picked "Fix #44 + M2 spec (Recommended)" (decisions.md). Added f04d (claimed), rf04d, p04c, t05 (claimed).

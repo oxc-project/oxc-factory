@@ -1,0 +1,17 @@
+{
+  "id": "p04c",
+  "title": "Update #44's body after f04d",
+  "depends_on": [
+    "rf04d"
+  ],
+  "files": [],
+  "brief": "Update PR #44's body: drop the Known gaps f04d fixed (results/f04d-a1.json) and add rf04d's findings (results/rf04d-a1.json) with file:line and the suggested fix; keep the rest of the current body (read it with gh api, without the proxy footer). Per writing-commits-and-prs, no AI disclosure line. Write status \"blocked\" with the exact final body for the user's approval in this session; after approval, edit the body with gh api (REST) and read it back. If the proxy added its footer back, give the user a local `gh pr edit 44 --repo oxc-project/oxc-factory --body-file` command, as p04b did. No reply or comment drafts. Never push or merge anything.",
+  "status": "todo",
+  "attempts": 0,
+  "model": null,
+  "session": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
