@@ -259,21 +259,37 @@ describe("checkBoard", () => {
     // An option the question does not offer.
     expect(
       mutate((json) =>
-        Object.assign(json.answers[0], { kind: "option", option: "c", by: "a", at: "t" }),
+        Object.assign(json.answers[0], {
+          kind: "option",
+          option: "c",
+          by: "a",
+          at: "2026-12-04T01:00:00Z",
+        }),
       ),
     ).toBe(false);
     expect(
       mutate((json) =>
-        Object.assign(json.answers[0], { kind: "option", option: "b", by: "a", at: "t" }),
+        Object.assign(json.answers[0], {
+          kind: "option",
+          option: "b",
+          by: "a",
+          at: "2026-12-04T01:00:00Z",
+        }),
       ),
     ).toBe(true);
     // Other needs text, a writer and the comment.
-    const other = { kind: "other", option: null, by: "a", at: "t", comment: 5 };
+    const other = { kind: "other", option: null, by: "a", at: "2026-12-04T01:00:00Z", comment: 5 };
     expect(mutate((json) => Object.assign(json.answers[0], other, { text: "Do x" }))).toBe(true);
     expect(mutate((json) => Object.assign(json.answers[0], other, { text: " " }))).toBe(false);
     expect(
       mutate((json) => Object.assign(json.answers[0], other, { text: "x".repeat(2001) })),
     ).toBe(false);
     expect(mutate((json) => (json.answers[0].question = "q2"))).toBe(false);
+    // An answer without a time.
+    expect(
+      mutate((json) =>
+        Object.assign(json.answers[0], { kind: "option", option: "b", by: "a", at: "" }),
+      ),
+    ).toBe(false);
   });
 });
