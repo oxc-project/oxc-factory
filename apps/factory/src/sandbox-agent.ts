@@ -11,12 +11,14 @@ import {
   resolveWorkspacePath,
   truncateHead,
   truncateTail,
+  withTimeout,
 } from "./tools.ts";
 import { fileMode } from "./changes.ts";
 import type { FileChange } from "./github.ts";
 import { LOG_OUTPUT_CHARS, log } from "./log.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
+import { DestroyTracker, SandboxGenerations, StaleAttempt } from "./sandbox-generation.ts";
 import {
   chooseEnvironmentStart,
   environmentKey,
@@ -149,18 +151,12 @@ class Deadline {
   }
 }
 
-/** Rejects if `promise` does not settle within `ms`. It is not cancelled. */
-async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} took over ${ms / 1000} seconds`)), ms);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
+/**
+ * Time limit for waiting on container destroys before a sandbox start. A destroy that has not
+ * settled by then fails the start, so one that never settles cannot hold every later attempt in
+ * this Durable Object until its step times out.
+ */
+const DESTROY_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** Durations of `prepare()`'s phases in milliseconds, summed per phase, for the log. */
 class Phases {
@@ -244,9 +240,17 @@ export abstract class SandboxAgent extends Think<Env> {
   #sandboxEnv: Record<string, string> | undefined;
   /** The run this sandbox served before the current `prepare()`, for the discard log. */
   #previousRunId: string | undefined;
+  /** Which `prepare()` attempt may use the sandbox; see `src/sandbox-generation.ts`. */
+  readonly #generations: SandboxGenerations;
+  /**
+   * The container destroys this Durable Object has in flight. A destroy cannot be called back, so
+   * a newer attempt waits for one a stale attempt started before it starts its own container.
+   */
+  readonly #destroys = new DestroyTracker();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.#generations = new SandboxGenerations(ctx.storage.kv);
     const container = ctx.container;
     if (container?.running) {
       void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
@@ -335,18 +339,29 @@ export abstract class SandboxAgent extends Think<Env> {
    * Starts a fresh sandbox for a new run from `source`. A sandbox still running from an earlier
    * run or attempt is destroyed first, never reused: processes it left running (a pull request's
    * install script, say) could read the clone token from the next clone, and could end up in a
-   * snapshot. Only `prepare()` starts the sandbox; see `#runningContainer()`.
+   * snapshot. Only `prepare()` starts the sandbox; see `#runningContainer()`. A stale `attempt`
+   * starts nothing, so it cannot destroy a newer attempt's sandbox.
    */
-  async #startSandbox(source: SandboxSource, kind: "tools" | "environment"): Promise<void> {
+  async #startSandbox(
+    source: SandboxSource,
+    kind: "tools" | "environment",
+    attempt: number,
+  ): Promise<void> {
     const container = this.ctx.container;
     if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
+    this.#generations.assertCurrent(attempt, "sandbox start");
     if (container.running) {
       log(
         "sandbox-discarded",
         { runId: await this.#currentRunId(), previousRunId: this.#previousRunId },
         "warn",
       );
-      await container.destroy();
+      this.#generations.assertCurrent(attempt, "sandbox start");
+      await withTimeout(
+        this.#destroyContainer(container),
+        DESTROY_TIMEOUT_MS,
+        "Destroying the previous sandbox",
+      );
       // destroy() stops the container immediately, but `running` may lag behind it; monitor()
       // settles once it has exited (rejecting if it exited with an error, which is expected).
       // Bound the wait, so a container that never exits fails here fast, not at the step timeout.
@@ -355,6 +370,13 @@ export abstract class SandboxAgent extends Think<Env> {
       }
       if (container.running) throw new Error("The previous sandbox is still running.");
     }
+    // A destroy that a stale attempt started before this attempt claimed its generation could
+    // still tear down the container started below; let it finish first.
+    await this.#destroys.settled(DESTROY_TIMEOUT_MS);
+    if (container.running) throw new Error("The previous sandbox is still running.");
+    // `start()` is synchronous, so nothing can claim a newer generation or start a destroy
+    // between this check and it.
+    this.#generations.assertCurrent(attempt, "sandbox start");
     const snapshot = source.from === "snapshot" ? source.snapshot : undefined;
     // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
     container.start({
@@ -378,15 +400,21 @@ export abstract class SandboxAgent extends Think<Env> {
    * `chooseSandboxSource()` allows, otherwise from the image, saving a new tools snapshot right
    * after the bootstrap. Returns when the tools it has were installed.
    */
-  async #startTools(phases: Phases, deadline?: Deadline): Promise<{ toolsCreatedAt: number }> {
+  async #startTools(
+    phases: Phases,
+    attempt: number,
+    deadline?: Deadline,
+  ): Promise<{ toolsCreatedAt: number }> {
     const registry = snapshotRegistry(this.env);
     const key = await snapshotKey();
     const bootstrapTimeout = () => deadline?.seconds(BOOTSTRAP_TIMEOUT_S) ?? BOOTSTRAP_TIMEOUT_S;
     let source = chooseSandboxSource(await registry.get(this.snapshotName), key, Date.now());
-    await phases.time("start", () => this.#startSandbox(source, "tools"));
+    await phases.time("start", () => this.#startSandbox(source, "tools", attempt));
     try {
-      await phases.time("bootstrap", () => this.#bootstrap(bootstrapTimeout()));
+      await phases.time("bootstrap", () => this.#bootstrap(attempt, bootstrapTimeout()));
     } catch (error) {
+      // A newer attempt destroying this sandbox is no reason to drop the snapshot.
+      this.#generations.assertCurrent(attempt, "snapshot-restore fallback");
       if (source.from !== "snapshot") throw error;
       const restored = source.snapshot;
       // The snapshot expired or does not restore; rebuild from the image.
@@ -396,8 +424,8 @@ export abstract class SandboxAgent extends Think<Env> {
         "warn",
       );
       source = { from: "image" };
-      await phases.time("start", () => this.#startSandbox(source, "tools"));
-      await phases.time("bootstrap", () => this.#bootstrap(bootstrapTimeout()));
+      await phases.time("start", () => this.#startSandbox(source, "tools", attempt));
+      await phases.time("bootstrap", () => this.#bootstrap(attempt, bootstrapTimeout()));
       // Only now blame the snapshot: had the image failed too, the error was not the
       // snapshot's (a network error, say), and the class-wide snapshot stays. A transient
       // restore error that cleared before the image attempt still drops a good snapshot; we
@@ -414,10 +442,14 @@ export abstract class SandboxAgent extends Think<Env> {
           this.#saveSnapshot(
             this.snapshotName,
             { key },
+            attempt,
             Math.min(SNAPSHOT_TIMEOUT_MS, deadline?.remainingMs() ?? SNAPSHOT_TIMEOUT_MS),
           ),
         )
         .catch(async (error: unknown) => {
+          if (error instanceof StaleAttempt) throw error;
+          // A newer attempt destroying this sandbox fails the snapshot with a container error.
+          this.#generations.assertCurrent(attempt, "snapshot");
           // A missing cache only makes the next run slower; do not fail this one.
           log(
             "snapshot-save-failed",
@@ -449,19 +481,31 @@ export abstract class SandboxAgent extends Think<Env> {
    * a sandbox that `prepare()` just started, before any untrusted code ran in it: right after the
    * bootstrap of an image start (`shouldSaveSnapshot()`), or right after the repository's setup
    * ran on the default branch. Bounded by `timeoutMs`, so a slow snapshot fails here instead of
-   * using up the prepare step.
+   * using up the prepare step. A stale `attempt` neither takes nor stores one.
    */
   async #saveSnapshot(
     name: string,
     fields: Pick<StoredSnapshot, "key" | "toolsCreatedAt">,
+    attempt: number,
     timeoutMs = SNAPSHOT_TIMEOUT_MS,
   ): Promise<StoredSnapshot> {
     const started = Date.now();
+    const container = this.#runningContainer();
+    this.#generations.assertCurrent(attempt, "snapshot");
     const snapshot = await withTimeout(
-      this.#runningContainer().snapshotContainer({ name }),
+      container.snapshotContainer({ name }),
       timeoutMs,
       "Container snapshot",
     );
+    if (this.#generations.current() !== attempt) {
+      // The Container binding cannot delete a snapshot; an unregistered one expires on its own.
+      log("snapshot-orphaned", {
+        runId: await this.#currentRunId(),
+        name,
+        snapshotId: snapshot.id,
+      });
+      this.#generations.assertCurrent(attempt, "snapshot");
+    }
     const stored: StoredSnapshot = {
       id: snapshot.id,
       ...fields,
@@ -494,9 +538,10 @@ export abstract class SandboxAgent extends Think<Env> {
   /**
    * Sets the `env` every later command gets: the repository environment's from its setup on,
    * and none for the bootstrap, the tools snapshot, or a run whose environment was skipped or
-   * failed.
+   * failed. A stale `attempt` sets nothing, so it cannot change a newer attempt's `env`.
    */
-  async #setSandboxEnv(env: Record<string, string>): Promise<void> {
+  async #setSandboxEnv(env: Record<string, string>, attempt: number): Promise<void> {
+    this.#generations.assertCurrent(attempt, "sandbox env");
     this.#sandboxEnv = env;
     await this.ctx.storage.put("sandboxEnv", env);
   }
@@ -504,6 +549,11 @@ export abstract class SandboxAgent extends Think<Env> {
   async #exec(
     argv: string[],
     options: {
+      /**
+       * The `prepare()` attempt running the command. A stale one fails without touching the
+       * container, and never sees the output of a command that ran into a newer attempt's start.
+       */
+      attempt?: number;
       cwd?: string;
       /** Extra environment for this command only. Never logged. */
       env?: Record<string, string>;
@@ -518,19 +568,24 @@ export abstract class SandboxAgent extends Think<Env> {
     } = {},
   ): Promise<CommandResult> {
     const started = Date.now();
+    const action = argv.slice(0, 2).join(" ");
     const container = this.#runningContainer();
+    // The repository's `env` is validated to never name a SANDBOX_ENV variable or GIT_*.
+    const env = {
+      ...(options.withoutRepoEnv ? {} : await this.#currentSandboxEnv()),
+      ...SANDBOX_ENV,
+      ...options.env,
+    };
+    this.#generations.assertCurrent(options.attempt, action);
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
     const cwd = options.cwd ?? WORKSPACE;
     const timeout = String(options.timeoutSeconds ?? COMMAND_TIMEOUT_S);
+    // Checked again right before the synchronous `exec()` call, after the last await.
+    this.#generations.assertCurrent(options.attempt, action);
     // `timeout` stops the command and every process it started.
     const process = await container.exec(["timeout", "--kill-after=5", timeout, ...argv], {
       cwd,
-      // The repository's `env` is validated to never name a SANDBOX_ENV variable or GIT_*.
-      env: {
-        ...(options.withoutRepoEnv ? {} : await this.#currentSandboxEnv()),
-        ...SANDBOX_ENV,
-        ...options.env,
-      },
+      env,
       stdin: options.stdin === undefined ? undefined : new Blob([options.stdin]).stream(),
     });
     const output = await process.output();
@@ -557,6 +612,8 @@ export abstract class SandboxAgent extends Think<Env> {
       },
       result.exitCode === 0 ? "info" : "warn",
     );
+    // A newer attempt may have destroyed the container under this command; drop its result.
+    this.#generations.assertCurrent(options.attempt, action);
     return result;
   }
 
@@ -581,10 +638,10 @@ export abstract class SandboxAgent extends Think<Env> {
     }
   }
 
-  async #bootstrap(timeoutSeconds = BOOTSTRAP_TIMEOUT_S): Promise<void> {
+  async #bootstrap(attempt: number, timeoutSeconds = BOOTSTRAP_TIMEOUT_S): Promise<void> {
     this.#assertOk(
       "bootstrap",
-      await this.#exec(["sh", "-c", BOOTSTRAP_SCRIPT], { cwd: "/", timeoutSeconds }),
+      await this.#exec(["sh", "-c", BOOTSTRAP_SCRIPT], { attempt, cwd: "/", timeoutSeconds }),
     );
   }
 
@@ -604,6 +661,9 @@ export abstract class SandboxAgent extends Think<Env> {
    * repository's `env` (`TOKEN_GIT`, `TOKEN_GIT_ENV`). A restored environment's setup ran as
    * root and could still have changed git or its TLS stack; that is accepted, since the token
    * only reads this repository and the workflow revokes it after this returns.
+   *
+   * Each call claims a new generation before anything else, which makes any earlier call that is
+   * still running (a Workflows attempt that timed out) fail at its next sandbox operation.
    */
   async prepare(
     repo: string,
@@ -611,12 +671,13 @@ export abstract class SandboxAgent extends Think<Env> {
     cloneToken?: string,
     options: PrepareOptions = {},
   ): Promise<Prepared> {
+    const attempt = this.#generations.claim();
     this.#previousRunId = await this.#currentRunId();
     this.#runId = runId;
     await this.ctx.storage.put("runId", runId);
     const request = options.environment;
     // The repository's env applies from its setup on (`#startEnvironment()`), never earlier.
-    await this.#setSandboxEnv({});
+    await this.#setSandboxEnv({}, attempt);
     const phases = new Phases();
     const auth: Record<string, string> = cloneToken
       ? {
@@ -628,16 +689,19 @@ export abstract class SandboxAgent extends Think<Env> {
     const gitEnv = { ...TOKEN_GIT_ENV, ...auth };
 
     const environment = request
-      ? await this.#startEnvironment(repo, request, gitEnv, phases)
+      ? await this.#startEnvironment(repo, request, gitEnv, phases, attempt)
       : "none";
     if (request && (environment === "restored" || environment === "built")) {
       // The snapshot holds the default branch at `request.commit`; move it to the branch's head.
       await phases.time("fetch", () =>
-        this.#moveToBranchHead(request.defaultBranch, options.history ?? false, gitEnv),
+        this.#moveToBranchHead(request.defaultBranch, options.history ?? false, gitEnv, attempt),
       );
     } else {
-      await this.#startTools(phases);
-      this.#assertOk("clean workspace", await this.#exec(["rm", "-rf", WORKSPACE], { cwd: "/" }));
+      await this.#startTools(phases, attempt);
+      this.#assertOk(
+        "clean workspace",
+        await this.#exec(["rm", "-rf", WORKSPACE], { attempt, cwd: "/" }),
+      );
       const clone = await phases.time("clone", () =>
         this.#exec(
           [
@@ -648,14 +712,14 @@ export abstract class SandboxAgent extends Think<Env> {
             `https://github.com/${repo}.git`,
             WORKSPACE,
           ],
-          { cwd: "/", env: gitEnv, withoutRepoEnv: true, timeoutSeconds: FETCH_TIMEOUT_S },
+          { attempt, cwd: "/", env: gitEnv, withoutRepoEnv: true, timeoutSeconds: FETCH_TIMEOUT_S },
         ),
       );
       this.#assertOk("git clone", clone);
     }
     // Automatic repacking can stall a single `git blame` for many minutes.
-    this.#assertOk("git config", await this.#exec(["git", "config", "gc.auto", "0"]));
-    const baseSha = await this.#revParse("HEAD");
+    this.#assertOk("git config", await this.#exec(["git", "config", "gc.auto", "0"], { attempt }));
+    const baseSha = await this.#revParse("HEAD", attempt);
     if (options.pullRequest) {
       const { number, sha } = options.pullRequest;
       if (!Number.isInteger(number) || number < 1 || !FULL_SHA.test(sha)) {
@@ -666,25 +730,25 @@ export abstract class SandboxAgent extends Think<Env> {
       const fetch = await phases.time("fetch", () =>
         this.#exec(
           [...TOKEN_GIT, "fetch", "--no-tags", "origin", `+refs/pull/${number}/head:${ref}`],
-          { env: gitEnv, withoutRepoEnv: true, timeoutSeconds: FETCH_TIMEOUT_S },
+          { attempt, env: gitEnv, withoutRepoEnv: true, timeoutSeconds: FETCH_TIMEOUT_S },
         ),
       );
       this.#assertOk("git fetch", fetch);
-      const fetched = await this.#revParse(ref);
+      const fetched = await this.#revParse(ref, attempt);
       if (fetched !== sha) {
         throw new Error(`Pull request #${number} is now at ${fetched}, not ${sha}.`);
       }
       this.#assertOk(
         "git checkout",
-        await this.#exec(["git", "checkout", "--quiet", "--detach", sha]),
+        await this.#exec(["git", "checkout", "--quiet", "--detach", sha], { attempt }),
       );
     }
     const install = await phases.time("install", () =>
-      this.#exec(["vp", "install"], { timeoutSeconds: 900 }),
+      this.#exec(["vp", "install"], { attempt, timeoutSeconds: 900 }),
     );
     this.#assertOk("vp install", install);
     log("prepare-phases", { runId, environment, ...phases.durations });
-    return { headSha: await this.#revParse("HEAD"), baseSha };
+    return { headSha: await this.#revParse("HEAD", attempt), baseSha };
   }
 
   /**
@@ -699,6 +763,7 @@ export abstract class SandboxAgent extends Think<Env> {
     request: EnvironmentRequest,
     gitEnv: Record<string, string>,
     phases: Phases,
+    attempt: number,
   ): Promise<"restored" | "built" | "skipped" | "failed"> {
     const runId = await this.#currentRunId();
     const registry = snapshotRegistry(this.env);
@@ -726,10 +791,14 @@ export abstract class SandboxAgent extends Think<Env> {
     } else {
       const deadline = new Deadline(ENVIRONMENT_BUILD_MS);
       try {
-        snapshot = await this.#buildEnvironment(repo, request, name, key, gitEnv, phases, deadline);
+        snapshot = await this.#buildEnvironment(repo, request, name, key, gitEnv, phases, {
+          attempt,
+          deadline,
+        });
       } catch (error) {
-        await this.destroySandbox();
-        await this.#setSandboxEnv({});
+        this.#generations.assertCurrent(attempt, "environment-build-failed");
+        await this.#destroy(attempt);
+        await this.#setSandboxEnv({}, attempt);
         log(
           "environment-build-failed",
           {
@@ -747,16 +816,17 @@ export abstract class SandboxAgent extends Think<Env> {
     }
     try {
       await phases.time("restore", () =>
-        this.#startSandbox({ from: "snapshot", snapshot }, "environment"),
+        this.#startSandbox({ from: "snapshot", snapshot }, "environment", attempt),
       );
-      await phases.time("bootstrap", () => this.#bootstrap());
-      const head = await this.#revParse("HEAD");
+      await phases.time("bootstrap", () => this.#bootstrap(attempt));
+      const head = await this.#revParse("HEAD", attempt);
       if (head !== request.commit && start.action === "build") {
         throw new Error(`The environment snapshot is at ${head}, not ${request.commit}.`);
       }
     } catch (error) {
+      this.#generations.assertCurrent(attempt, "environment-restore-failed");
       await registry.deleteIf(name, snapshot.id);
-      await this.destroySandbox();
+      await this.#destroy(attempt);
       log(
         "environment-restore-failed",
         {
@@ -777,7 +847,7 @@ export abstract class SandboxAgent extends Think<Env> {
         log("environment-failure-not-cleared", { runId, name, error: String(error) }, "warn");
       });
     }
-    await this.#setSandboxEnv(request.environment.env ?? {});
+    await this.#setSandboxEnv(request.environment.env ?? {}, attempt);
     log("environment", { runId, name, key, action: start.action, snapshotId: snapshot.id });
     return start.action === "build" ? "built" : "restored";
   }
@@ -799,26 +869,32 @@ export abstract class SandboxAgent extends Think<Env> {
     key: string,
     gitEnv: Record<string, string>,
     phases: Phases,
-    deadline: Deadline,
+    { attempt, deadline }: { attempt: number; deadline: Deadline },
   ): Promise<StoredSnapshot> {
     if (!FULL_SHA.test(request.commit)) throw new Error(`Invalid commit ${request.commit}`);
     // The tools are bootstrapped and snapshotted without the repository's env.
-    const { toolsCreatedAt } = await this.#startTools(phases, deadline);
+    const { toolsCreatedAt } = await this.#startTools(phases, attempt, deadline);
     await phases.time("clone", async () => {
-      this.#assertOk("clean workspace", await this.#exec(["rm", "-rf", WORKSPACE], { cwd: "/" }));
+      this.#assertOk(
+        "clean workspace",
+        await this.#exec(["rm", "-rf", WORKSPACE], { attempt, cwd: "/" }),
+      );
       this.#assertOk(
         "git init",
-        await this.#exec(["git", "init", "--quiet", WORKSPACE], { cwd: "/" }),
+        await this.#exec(["git", "init", "--quiet", WORKSPACE], { attempt, cwd: "/" }),
       );
       this.#assertOk(
         "git remote",
-        await this.#exec(["git", "remote", "add", "origin", `https://github.com/${repo}.git`]),
+        await this.#exec(["git", "remote", "add", "origin", `https://github.com/${repo}.git`], {
+          attempt,
+        }),
       );
       this.#assertOk(
         "git fetch",
         await this.#exec(
           [...TOKEN_GIT, "fetch", "--depth=1", "--no-tags", "origin", request.commit],
           {
+            attempt,
             env: gitEnv,
             withoutRepoEnv: true,
             timeoutSeconds: deadline.seconds(FETCH_TIMEOUT_S),
@@ -827,15 +903,16 @@ export abstract class SandboxAgent extends Think<Env> {
       );
       this.#assertOk(
         "git checkout",
-        await this.#exec(["git", "checkout", "--quiet", "--detach", request.commit]),
+        await this.#exec(["git", "checkout", "--quiet", "--detach", request.commit], { attempt }),
       );
     });
-    await this.#setSandboxEnv(request.environment.env ?? {});
+    await this.#setSandboxEnv(request.environment.env ?? {}, attempt);
     // Leave the snapshot time to run.
     const setupLimitS = deadline.seconds(Number.MAX_SAFE_INTEGER, SNAPSHOT_RESERVE_MS);
     const setupStarted = Date.now();
     const setup = await phases.time("setup", () =>
       this.#exec(["bash", "-e", "-c", request.environment.setup], {
+        attempt,
         timeoutSeconds: setupLimitS,
         source: "environment-setup",
       }),
@@ -850,15 +927,16 @@ export abstract class SandboxAgent extends Think<Env> {
         `setup ${timedOut ? "ran out of time" : `failed with exit code ${setup.exitCode}`}\n${truncateTail(setup.stdout + setup.stderr, 4000)}`,
       );
     }
-    await this.#cleanGitDir();
+    await this.#cleanGitDir(attempt);
     const stored = await phases.time("envSnapshot", () =>
       this.#saveSnapshot(
         name,
         { key, toolsCreatedAt },
+        attempt,
         Math.min(SNAPSHOT_TIMEOUT_MS, deadline.remainingMs()),
       ),
     );
-    await this.destroySandbox();
+    await this.#destroy(attempt);
     return stored;
   }
 
@@ -868,9 +946,9 @@ export abstract class SandboxAgent extends Think<Env> {
    * from a `prepare` script or an `http.proxy`) and every hook. Throws, so nothing is
    * snapshotted, if `.git` is not a plain directory or the config still holds other keys.
    */
-  async #cleanGitDir(): Promise<void> {
+  async #cleanGitDir(attempt: number): Promise<void> {
     // System tools by absolute path and a fixed PATH: the setup could write to $VP_HOME/bin.
-    const system = { env: TOKEN_GIT_ENV, withoutRepoEnv: true };
+    const system = { attempt, env: TOKEN_GIT_ENV, withoutRepoEnv: true };
     this.#assertOk(
       "check .git",
       await this.#exec(
@@ -919,8 +997,9 @@ export abstract class SandboxAgent extends Think<Env> {
     branch: string,
     history: boolean,
     gitEnv: Record<string, string>,
+    attempt: number,
   ): Promise<void> {
-    const shallow = await this.#exec(["git", "rev-parse", "--is-shallow-repository"]);
+    const shallow = await this.#exec(["git", "rev-parse", "--is-shallow-repository"], { attempt });
     this.#assertOk("git rev-parse", shallow);
     const depth = history
       ? shallow.stdout.trim() === "true"
@@ -932,18 +1011,22 @@ export abstract class SandboxAgent extends Think<Env> {
       "git fetch",
       await this.#exec(
         [...TOKEN_GIT, "fetch", ...depth, "--no-tags", "origin", `+refs/heads/${branch}:${remote}`],
-        { env: gitEnv, withoutRepoEnv: true, timeoutSeconds: FETCH_TIMEOUT_S },
+        { attempt, env: gitEnv, withoutRepoEnv: true, timeoutSeconds: FETCH_TIMEOUT_S },
       ),
     );
     this.#assertOk(
       "git checkout",
-      await this.#exec(["git", "checkout", "--quiet", "--force", "-B", branch, remote]),
+      await this.#exec(["git", "checkout", "--quiet", "--force", "-B", branch, remote], {
+        attempt,
+      }),
     );
-    this.#assertOk("git clean", await this.#exec(["git", "clean", "-ffd", "--quiet"]));
+    this.#assertOk("git clean", await this.#exec(["git", "clean", "-ffd", "--quiet"], { attempt }));
   }
 
-  async #revParse(rev: string): Promise<string> {
-    const result = await this.#exec(["git", "rev-parse", "--verify", `${rev}^{commit}`]);
+  async #revParse(rev: string, attempt?: number): Promise<string> {
+    const result = await this.#exec(["git", "rev-parse", "--verify", `${rev}^{commit}`], {
+      attempt,
+    });
     this.#assertOk("git rev-parse", result);
     return result.stdout.trim();
   }
@@ -1058,8 +1141,23 @@ export abstract class SandboxAgent extends Think<Env> {
     return files;
   }
 
+  /**
+   * Destroys the sandbox; the cleanup step. It claims a generation first, so a timed-out
+   * `prepare()` attempt whose RPC is still running cannot start a sandbox after cleanup.
+   */
   async destroySandbox(): Promise<void> {
+    await this.#destroy(this.#generations.claim());
+  }
+
+  /** Destroys the sandbox, unless `attempt` is a stale `prepare()` attempt. */
+  async #destroy(attempt: number): Promise<void> {
     const container = this.ctx.container;
-    if (container?.running) await container.destroy();
+    this.#generations.assertCurrent(attempt, "sandbox destroy");
+    if (container?.running) await this.#destroyContainer(container);
+  }
+
+  /** Destroys `container`, tracked in `#destroys`. Call it right after a generation check. */
+  #destroyContainer(container: Container): Promise<void> {
+    return this.#destroys.track(container.destroy());
   }
 }
