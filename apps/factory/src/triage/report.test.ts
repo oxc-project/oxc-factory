@@ -260,9 +260,56 @@ describe("renderComment for feature requests", () => {
 describe("pull request", () => {
   it("falls back to a title from the issue", () => {
     expect(prTitle(fixReport, "x", 7)).toBe("fix(factory): keep the last line in truncateTail");
+    for (const [title, expected] of [
+      ["fix(linter,parser): crash", "fix(linter,parser): crash"],
+      ["fix(@oxc-project/types): wrong", "fix(@\u200boxc-project/types): wrong"],
+      ["fix(parser): panic on empty input", "fix(parser): panic on empty input"],
+      ["fix(parser): Panic: on empty input", "fix(parser): Panic: on empty input"],
+      ["fix(parser): don't panic", "fix(parser): don't panic"],
+      ["fix: crash.", "fix: crash."],
+      ["fix: [linter] crash", "f\u200bix: [linter] crash"],
+      ["fix: o/r&#x23;7 crash", "f\u200bix: o/r&#x23;7 crash"],
+    ]) {
+      expect(prTitle({ ...fixReport, title }, "x", 7)).toBe(expected);
+    }
     expect(prTitle({ ...fixReport, title: " " }, "Crash  on\nempty input", 7)).toBe(
       "fix: Crash on empty input (#7)",
     );
+    expect(prTitle({ ...fixReport, title: "" }, "fix: crash", 7)).toBe("fix: crash (#7)");
+    expect(prTitle({ ...fixReport, title: "" }, "Fix(x): crash", 7)).toBe("fix: crash (#7)");
+    const fallback = (issueTitle: string) => prTitle({ ...fixReport, title: "" }, issueTitle, 7);
+    for (const issueTitle of [
+      "no-foo false positive",
+      "crash in #9",
+      "Crash on C# input",
+      "can't parse",
+      "Panic: x",
+    ]) {
+      expect(fallback(issueTitle)).toBe(`fix: ${issueTitle} (#7)`);
+    }
+    for (const [issueTitle, subject] of [
+      ["#9 crashes", "#9 crashes"],
+      ["fix: #9", "#9"],
+      ["GH-9 crashes", "GH-9 crashes"],
+      ["o/r#9 crashes", "o/r#9 crashes"],
+      ["https://github.com/o/r/issues/9", "https://github.com/o/r/issues/9"],
+      ["&num;9 crashes", "&num;9 crashes"],
+      ["o/r&#x23;9 crashes", "o/r&#x23;9 crashes"],
+      ["github.com/o/r/Issues/9", "github.com/o/r/Issues/9"],
+      ["[linter] crash", "[linter] crash"],
+      ["C# crash", "C# crash"],
+    ]) {
+      expect(fallback(issueTitle)).toBe(`fix: \u200b${subject} (#7)`);
+    }
+    expect(fallback("fix: fix(x): crash")).toBe("fix: crash (#7)");
+    expect(fallback("fix:")).toBe("fix: issue #7");
+    expect(fallback("fix(x):  ")).toBe("fix: issue #7");
+    expect(fallback("fixes #3 sometimes")).toBe("fix: f\u200bixes #3 sometimes (#7)");
+    // Truncation counts code points, so it never leaves half a surrogate pair.
+    expect(prTitle({ ...fixReport, title: `fix: crash ${"x".repeat(188)}😀😀` }, "x", 7)).toBe(
+      `fix: crash ${"x".repeat(188)}😀`,
+    );
+    expect(fallback(`crash ${"x".repeat(143)}😀😀`)).toBe(`fix: crash ${"x".repeat(143)}😀 (#7)`);
   });
 
   it("links the issue and warns about sensitive files", () => {
@@ -294,6 +341,22 @@ describe("pull request", () => {
     const closes = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[\w.-]+\/[\w.-]+)?#\d+/gi;
     expect(body.match(closes)).toEqual(["Fixes #7"]);
     expect(prTitle({ ...fixReport, title: "fix: closes #3" }, "x", 7)).not.toMatch(closes);
+    const titled = (title: string) => prTitle({ ...fixReport, title }, "x", 7);
+    for (const title of ["fix: &num;7", "fix: [x][1]\n\n[1]: https://github.com/o/r/issues/7"]) {
+      expect(titled(title)).toMatch(/^f\u200bix: /);
+    }
+    const startsWithFix = renderPrBody({
+      runId: "r",
+      issue: 7,
+      repo: "o/r",
+      headSha: "0123456789abcdef",
+      investigation: investigation({ rootCause: "fix: &num;12" }),
+      fix: { ...fixReport, summary: "fix: crash" },
+      paths: [],
+      sensitive: [],
+    });
+    expect(startsWithFix).toContain("f\u200bix: crash");
+    expect(startsWithFix).toContain("f\u200bix: &num;12");
   });
 
   it("keeps changed paths with line breaks inside their code spans", () => {

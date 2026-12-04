@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { agentMarkdown, fence, inlineCode, neutralize } from "../markdown.ts";
+import {
+  agentMarkdown,
+  fence,
+  inlineCode,
+  neutralizeTitle,
+  neutralizeAfterKeyword,
+} from "../markdown.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -234,9 +240,21 @@ function renderOwners(owners: OwnerOutcome | null): string {
 
 /** The pull request title: the agent's conventional-commit title, or one from the issue. */
 export function prTitle(fix: FixReport, issueTitle: string, issue: number): string {
-  const title = neutralize(fix.title.replaceAll(/\s+/g, " ").trim());
-  if (title) return title.slice(0, 200);
-  return `fix: ${neutralize(issueTitle.replaceAll(/\s+/g, " ").trim()).slice(0, 150)} (#${issue})`;
+  const title = neutralizeTitle(fix.title.replaceAll(/\s+/g, " ").trim());
+  if (title) return truncate(title, 200);
+  // An issue titled `fix: crash` would otherwise give `fix: fix: crash`.
+  const subject = issueTitle
+    .replaceAll(/\s+/g, " ")
+    .trim()
+    .replace(/^(?:fix(?:\([^()]*\))?!?:\s*)+/i, "");
+  if (!subject) return `fix: issue #${issue}`;
+  // The literal `fix: ` stays the type; a leading reference in the subject is defused instead.
+  return `fix: ${neutralizeAfterKeyword(truncate(subject, 150))} (#${issue})`;
+}
+
+/** The first `max` code points of `text`, so a cut never splits a surrogate pair. */
+function truncate(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join("");
 }
 
 export interface PrBodyInput {

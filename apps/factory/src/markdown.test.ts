@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
-import { absolutize, agentMarkdown, blobLink, fence, inlineCode, neutralize } from "./markdown.ts";
+import {
+  absolutize,
+  agentMarkdown,
+  blobLink,
+  fence,
+  inlineCode,
+  neutralize,
+  neutralizeAfterKeyword,
+  neutralizeTitle,
+} from "./markdown.ts";
 
 describe("absolutize", () => {
   it("rewrites relative repository paths to the commit's blob URL", () => {
@@ -90,28 +99,62 @@ describe("neutralize", () => {
     expect(neutralize("email a@b.c")).not.toMatch(/@[A-Za-z0-9]/);
   });
 
-  // GitHub's own pattern, loosened: a keyword, an optional colon, and an issue reference.
-  const closes =
-    /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\W*\s+\W*(?:#|gh-|[\w.-]+\/[\w.-]+#|https?:)/i;
-
-  it("defuses closing keywords before issue references", () => {
+  it("defuses every closing keyword, whatever follows it", () => {
     for (const text of [
       "Closes #12",
       "This fixes #3 too.",
       "fixed: #4",
       "RESOLVES oxc-project/oxc#5",
+      "Resolve oxc-project/oxc#5 and #6",
       "resolved GH-6",
       "close https://github.com/o/r/issues/7",
+      "Fixes <https://github.com/o/r/issues/7>",
+      "Fixes www.github.com/o/r/issues/7",
+      "Fixes \\#7",
+      'Fixes "#7"',
       "Fixes [#8](https://github.com/o/r/issues/8)",
       "**Fixes** #9",
+      "__Fixes__ #9",
+      "fix#1",
+      "It fixes the crash.",
+      "Closed the file handle.",
+      "auto-fix: x",
+      "\u00e9fixes #7",
+      "\u4e2dFixes #7",
+      "\u017ffixes #7",
+      "\u212Aclose #7",
     ]) {
-      expect(text).toMatch(closes);
-      expect(neutralize(text)).not.toMatch(closes);
+      const safe = neutralize(text);
+      expect(safe).not.toMatch(/close|fix|resolve/i);
+      expect(safe.replaceAll("\u200b", "")).toBe(text);
     }
   });
 
-  it("leaves closing keywords alone in prose", () => {
-    for (const text of ["It fixes the crash.", "Closes the file handle.", "prefix #1", "fix#1"]) {
+  it("defuses a conventional-commit fix type outside a title", () => {
+    for (const text of [
+      "fix: typo",
+      "fix(parser): crash",
+      "fix: &num;7",
+      "fix: [x][1]\n\n[1]: https://github.com/o/r/issues/7",
+      "fix: <a\nhref=https://github.com/o/r/issues/7>x</a>",
+    ]) {
+      expect(neutralize(text)).toMatch(/^f\u200bix/);
+    }
+  });
+
+  it("defuses the fi ligature", () => {
+    expect(neutralize("\ufb01xes #7")).toBe("\ufb01\u200bxes #7");
+  });
+
+  it("leaves longer words that contain a closing keyword alone", () => {
+    for (const text of [
+      "prefix #1",
+      "a fixture",
+      "enclosed #2",
+      "the closet",
+      "a resolver",
+      "Fixups",
+    ]) {
       expect(neutralize(text)).toBe(text);
     }
   });
@@ -167,6 +210,135 @@ describe("agentMarkdown", () => {
     expect(agentMarkdown("[x](a\ud800.ts)", "o/r", "abc")).toBe(
       "[x](https://github.com/o/r/blob/abc/a%EF%BF%BD.ts)",
     );
+  });
+});
+
+describe("neutralizeTitle", () => {
+  it("leaves a title's conventional-commit fix type alone", () => {
+    for (const text of [
+      "fix: typo",
+      "fix(factory): keep the last line",
+      "fix(a/b)!: drop x",
+      "fix(linter,parser): crash",
+      "fix(c#): crash",
+      "fix: no-foo false positive",
+      "fix: 2024 regression",
+      "fix: crash",
+      "fix(parser): panic on empty input",
+      "fix(Issues): crash",
+      "fix(parser): don't panic",
+      "fix: can't parse",
+      "fix: crash.",
+      "fix: crash, again",
+      "fix: crash; again",
+      "fix(parser): Panic: on empty input",
+      "fix: don't.",
+    ]) {
+      expect(neutralizeTitle(text)).toBe(text);
+    }
+    expect(neutralizeTitle("fix(@oxc-project/types): wrong")).toBe(
+      "fix(@\u200boxc-project/types): wrong",
+    );
+    expect(neutralizeTitle("fix: a and fixes #7")).toBe("fix: a and f\u200bixes #7");
+  });
+
+  it("defuses a fix type that a reference or markup follows", () => {
+    for (const text of [
+      "fix: #7",
+      "fix: GH-7",
+      "fix: o/r#7",
+      "fix: `#7`",
+      "fix: https://github.com/o/r/issues/7",
+      "fix: github.com/o/r/pull/7",
+      "fix: &num;7",
+      "fix: <a href=x>",
+      "fix: [x][1]",
+      "fix: [x](https://github.com/o/r/issues/7)",
+      "fix: [x][1]\n\n[1]: https://github.com/o/r/issues/7",
+      "fix(x): #7",
+      "fix(#7): word",
+      "fix(o/r#7): word",
+      "fix(a b): word",
+      "fix(&num;7): word",
+      "fix(GH-7): word",
+      "fix(www.github.com/o/r/issues/7): word",
+      "fix(https://github.com/o/r/issues/7): word",
+      "fix(github.com/o/r/pull/7): word",
+      "fix: www.github.com/o/r/issues/7",
+      "fix: (#7)",
+      "fix:  #7",
+      "fix: o/r&#x23;7 crash",
+      "fix: o/r&num;7 crash",
+      "fix: GH&#x2D;7",
+      "fix: x&num;7",
+      "fix: github.com/o/r/Issues/7",
+      "fix: GITHUB.COM/O/R/PULL/7",
+      "fix(github.com/o/r/Issues/7): word",
+      "fix(GITHUB.COM/O/R/PULL/7): word",
+      "fix(gh-7): word",
+      "fix: word\r[1]: https://github.com/o/r/issues/7",
+      "fix: word\u2028[1]: https://github.com/o/r/issues/7",
+      "fix: [linter] crash",
+      "fix: `no-foo` false positive",
+      'fix: "x" is undefined',
+      "fix: GH-7.",
+      "fix: crash.#7",
+      "fix: crash:#7",
+      "fix: x'#7",
+      "fix: crash..",
+      "fix: 'x",
+      "fix: x'",
+      "fix: x''y",
+      "fix: a:b",
+      "fix: crash.\r[1]: https://github.com/o/r/issues/7",
+      "fix: 1.2 regression",
+      "fix: I/O error on Windows",
+      "fix(parser): src/foo.ts panics",
+      "fix:",
+      "fix: ",
+      "Fixes: crash",
+      "x fix: typo",
+    ]) {
+      const safe = neutralizeTitle(text);
+      expect(safe).not.toMatch(/fix/i);
+      expect(safe.replaceAll("\u200b", "")).toBe(text);
+    }
+  });
+});
+
+describe("neutralizeAfterKeyword", () => {
+  it("defuses anything but a plain first word", () => {
+    for (const text of [
+      "#9 crashes",
+      "GH-9 crashes",
+      "o/r#9",
+      "https://github.com/o/r/issues/9",
+      "&num;9 crashes",
+      "<a href=x>",
+      "[x][1] crashes",
+      "o/r&#x23;9 crashes",
+      "GH&#x2D;9",
+      "github.com/o/r/Issues/9",
+      "word\r[1]: https://github.com/o/r/issues/9",
+      "[linter] crash",
+      "C# crash",
+      "GH-9.",
+      "crash.#9",
+      "x'#9",
+    ]) {
+      expect(neutralizeAfterKeyword(text)).toBe(`\u200b${text}`);
+    }
+    for (const text of [
+      "crash in #9",
+      "no-foo crashes",
+      "crash",
+      "can't parse",
+      "Panic: x",
+      "crash.",
+    ]) {
+      expect(neutralizeAfterKeyword(text)).toBe(text);
+    }
+    expect(neutralizeAfterKeyword("fixes #3")).toBe("f\u200bixes #3");
   });
 });
 
