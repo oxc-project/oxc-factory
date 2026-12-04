@@ -1,0 +1,27 @@
+{
+  "id": "fm3b",
+  "title": "Fix round 2 for m3: failure notice overwritten by reconcile, on-hold refusal wording",
+  "depends_on": [
+    "rfm3"
+  ],
+  "files": [
+    "apps/factory/src/plan/workflow.ts",
+    "apps/factory/src/plan/webhook.ts",
+    "apps/factory/src/plan/advance.ts",
+    "apps/factory/src/plan/report.ts",
+    "apps/factory/src/index.ts",
+    "AGENTS.md",
+    "README.md",
+    "docs/design/self-development-m2.md"
+  ],
+  "branch": "factory-m1/m3-scheduler",
+  "brief": "Fix round 2 (last) for m3 (decisions.md: fix rounds). Check out factory-m1/m3-scheduler at d1c49e0 and add fast-forward commits only; never rebase. Fix the nit-bug and the nit in results/rfm3-a1.json, following its suggested fixes: (1) workflow.ts:311 with reconcile in finally, a failed answer run or re-plan on an approved board has its status-comment failure notice overwritten by the reconcile re-render; (2) workflow.ts:638 the on-hold refusal tells the writer to add a label already on the issue while events lag. Add tests. The noting-only item needs no change. Never loosen a security rule; fail closed. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Run `vp check --fix`, then the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. Report the new tip sha and branch, live checks, and an updated PR body draft in plan. Skills: writing-commits-and-prs.",
+  "status": "running",
+  "attempts": 1,
+  "model": null,
+  "session": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

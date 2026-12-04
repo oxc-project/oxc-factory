@@ -5,7 +5,9 @@
     "m3",
     "rm3",
     "fm3",
-    "rfm3"
+    "rfm3",
+    "fm3b",
+    "rfm3b"
   ],
   "files": [
     "apps/factory/src/build/",

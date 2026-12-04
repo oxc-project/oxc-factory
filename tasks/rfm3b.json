@@ -1,0 +1,17 @@
+{
+  "id": "rfm3b",
+  "title": "Review of fix round 2 (fm3b) on m3",
+  "depends_on": [
+    "fm3b"
+  ],
+  "files": [],
+  "brief": "Read-only review of fm3b: only the commits fm3b added on factory-m1/m3-scheduler on top of d1c49e0 (the tip is in results/fm3b-a1.json), checked against the settled findings in results/rm3-a1.json and results/rfm3-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m3. This is the last round: findings become Known gaps in the PR. Write findings to results/rfm3b-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status landed either way.",
+  "status": "todo",
+  "attempts": 0,
+  "model": null,
+  "session": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

@@ -6,7 +6,7 @@
   ],
   "files": [],
   "brief": "Read-only review of fm3: only the commits fm3 added on factory-m1/m3-scheduler on top of 74ead74 (74ead74..d1c49e0), checked against the settled findings in results/rm3-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m3. Write findings to results/rfm3-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydYm9T3KRnRk6o6uzsP",
