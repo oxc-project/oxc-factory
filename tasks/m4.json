@@ -3,7 +3,9 @@
   "title": "M2 row 4: builder (BuildAgent, BuildWorkflow, area check, buildBranch())",
   "depends_on": [
     "m3",
-    "rm3"
+    "rm3",
+    "fm3",
+    "rfm3"
   ],
   "files": [
     "apps/factory/src/build/",
