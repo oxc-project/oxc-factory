@@ -98,3 +98,4 @@
 - 2026-12-04 11:34Z: the user wrote in this dispatcher session: "Fix them" (about rm1's findings). fm1 already covers both must-fixes and the nit-bug and is working; no board change.
 - 2026-12-04 11:36Z: user picked "m1's PR after its fixes (Recommended)" for "Submit"; added pm1 (depends on rfm1), pm2 brief adjusted.
 - 2026-12-04 11:37Z: fm1 landed 6405faa (1 ff commit on 43289ca, Dunqing/Dunqing; gate passed, worker-reported; both must-fixes, nit-bug, nit fixed; new writer-ticked close-out, spec live check 7). rfm1 claimed.
+- 2026-12-04 11:38Z: started rfm1 (session_018ogydatDv5AmiCFmtKLWAW). Running: rfm1. Next: pm1 and m2 after rfm1. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
