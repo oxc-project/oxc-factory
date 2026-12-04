@@ -25,7 +25,12 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import { checkManifestChange, isManifestPath, patchedDependencyPaths } from "../manifests.ts";
+import {
+  checkManifestChange,
+  decodeManifest,
+  isManifestPath,
+  patchedDependencyPaths,
+} from "../manifests.ts";
 import type { RepoPolicy } from "../policy.ts";
 import {
   bumpDepsForbidden,
@@ -127,7 +132,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         reject(`${file.path}: becomes mode ${file.mode}, not a regular file`);
       }
       const before = await fileAt(github, this.#repo, file.path, headSha);
-      const after = file.contentBase64 === null ? null : decodeBase64Utf8(file.contentBase64);
+      const after = file.contentBase64 === null ? null : decodeManifest(file.contentBase64);
       problems.push(...checkManifestChange(file.path, before, after));
     }
     if (problems.length > 0) {

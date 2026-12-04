@@ -161,6 +161,99 @@ function parseWorkspace(text: string): unknown {
 }
 
 /**
+ * Decodes a manifest the agent wrote. Unlike `decodeBase64Utf8`, it keeps a byte order mark, and
+ * bytes that are not UTF-8 become U+FFFD, so `checkCanonicalForm` sees and refuses both.
+ */
+export function decodeManifest(base64: string): string {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes);
+}
+
+/**
+ * What the canonical form of pnpm-lock.yaml and pnpm-workspace.yaml may not hold, and why. pnpm
+ * 12 reads them with saphyr, a YAML 1.2 parser that differs from the `yaml` package here on line
+ * breaks: saphyr ends a line at a lone `\r`, where `yaml` runs a `#` comment on to the next `\n`,
+ * so a lone `\r` can hide a key from these checks that pnpm reads. pnpm writes UTF-8 with `\n`
+ * line breaks, no BOM, no tabs or other control characters, and no directives.
+ */
+const NON_CANONICAL: [RegExp, string][] = [
+  [/\r(?!\n)/, "a carriage return that does not end a line"],
+  [/\uFEFF/, "a byte order mark"],
+  [/\uFFFD|[\uD800-\uDFFF]/u, "bytes that are not UTF-8"],
+  [/\t/, "a tab"],
+  [/[\u0085\u2028\u2029]/, "a Unicode line or paragraph separator"],
+  // oxlint-disable-next-line no-control-regex -- control characters are what it refuses.
+  [/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u0084\u0086-\u009F]/, "a control character"],
+  [/^%/m, "a YAML directive (%)"],
+];
+
+/**
+ * pnpm-lock.yaml and pnpm-workspace.yaml: anything but the canonical form above is refused
+ * before it is parsed, since pnpm and the checks here could read it differently.
+ */
+function checkCanonicalForm(path: string, text: string): string[] {
+  const problems: string[] = [];
+  for (const [pattern, what] of NON_CANONICAL) {
+    const match = pattern.exec(text);
+    if (match) {
+      const line = text.slice(0, match.index).split("\n").length;
+      problems.push(`${path}:${line}: has ${what}, which pnpm does not write`);
+    }
+  }
+  return problems;
+}
+
+/** A `<<` key, plain or quoted, or the `Symbol(<<)` that YAML 1.1 resolves it to. */
+function isMergeKey(value: unknown): boolean {
+  return value === "<<" || (typeof value === "symbol" && value.description === "<<");
+}
+
+/**
+ * Parses YAML that bump-deps changed, in its canonical form only: `checkCanonicalForm` first,
+ * then the YAML syntax pnpm never writes and could read differently from the checks here. pnpm
+ * applies merge keys (`<<:`), which the YAML 1.2 parse here keeps as a plain `<<` key, so a merge
+ * could swap a dependency or hide a whole section from the checks. So no directive, merge key,
+ * anchor, alias, tag or non-scalar key. Only then does it build the documents' values.
+ */
+function readYaml(path: string, text: string): { documents: unknown[] } | { problems: string[] } {
+  const form = checkCanonicalForm(path, text);
+  if (form.length > 0) return { problems: form };
+  const documents = parseAllDocuments(text);
+  if (!Array.isArray(documents) || documents.some((doc) => doc.errors.length > 0)) {
+    return { problems: [`${path} does not parse as YAML`] };
+  }
+  const problems = new Set<string>();
+  for (const document of documents) {
+    const { yaml, tags } = document.directives ?? { yaml: { explicit: false, version: "1.2" } };
+    if (
+      yaml.explicit ||
+      yaml.version !== "1.2" ||
+      Object.keys(tags ?? {}).some((t) => t !== "!!")
+    ) {
+      problems.add(`${path}: has a YAML directive`);
+    }
+    visit(document, (_key, node) => {
+      if (isAlias(node)) problems.add(`${path}: uses a YAML alias (*${node.source})`);
+      else if (isPair(node)) {
+        if (!isScalar(node.key)) problems.add(`${path}: has a mapping key that is not a scalar`);
+        else if (isMergeKey(node.key.value)) problems.add(`${path}: uses a YAML merge key (<<)`);
+      } else if (isNode(node) && node.anchor) {
+        problems.add(`${path}: uses a YAML anchor (&${node.anchor})`);
+      }
+      if (isNode(node) && !isAlias(node) && node.tag) {
+        problems.add(`${path}: uses a YAML tag (${node.tag})`);
+      }
+    });
+  }
+  if (problems.size > 0) return { problems: [...problems] };
+  try {
+    return { documents: documents.map((doc) => doc.toJS() as unknown) };
+  } catch {
+    return { problems: [`${path} does not parse as YAML`] };
+  }
+}
+
+/**
  * package.json: only the dependency maps (`checkSpecifiers`), `pnpm.overrides`, `engines`, the
  * version in `packageManager`, and the versions in `devEngines` may change. Everything else,
  * `scripts`, `pnpm.patchedDependencies` and `workspaces` included, must stay as it is.
@@ -234,7 +327,7 @@ function checkVersionsOnly(where: string, before: Json | undefined, after: Json 
 /**
  * pnpm-workspace.yaml: only `catalog`, `catalogs` and `overrides` entries may change, each to a
  * registry version. `packages`, `patchedDependencies`, `allowBuilds` and every other setting must
- * stay as they are.
+ * stay as they are. The new file must be in the canonical form `readYaml` accepts.
  */
 export function checkWorkspaceChange(
   path: string,
@@ -243,9 +336,13 @@ export function checkWorkspaceChange(
 ): string[] {
   if (before === null) return [`${path} is a new pnpm-workspace.yaml`];
   if (after === null) return [`${path} is deleted`];
+  const read = readYaml(path, after);
+  if ("problems" in read) return read.problems;
   const oldMap = parseWorkspace(before);
-  const newMap = parseWorkspace(after);
-  if (!isObject(oldMap) || !isObject(newMap)) return [`${path} is not a YAML mapping`];
+  const newMap = read.documents.length === 0 ? {} : read.documents[0];
+  if (read.documents.length > 1 || !isObject(oldMap) || !isObject(newMap)) {
+    return [`${path} is not a YAML mapping`];
+  }
   const problems: string[] = [];
   for (const key of new Set([...Object.keys(oldMap), ...Object.keys(newMap)])) {
     if (deepEqual(oldMap[key], newMap[key])) continue;
@@ -287,8 +384,11 @@ function indentOf(line: string): number {
 }
 
 /**
- * pnpm-lock.yaml: no line the bump adds may resolve a package outside the registry. Lines that
- * were already there (an existing workspace link, say) stay allowed.
+ * pnpm-lock.yaml: the new lockfile must be in the canonical form `readYaml` accepts, with only the
+ * top-level keys pnpm writes (`checkLockfileKeys`). No line the bump adds may resolve a package
+ * outside the registry; lines that were already there (an existing workspace link, say) stay
+ * allowed. Then the parsed lockfile is checked: `checkImporterPackages`,
+ * `checkDependencyAliases` and `checkResolutions`.
  */
 export function checkLockfileChange(
   path: string,
@@ -297,6 +397,13 @@ export function checkLockfileChange(
 ): string[] {
   if (before === null) return [`${path} is a new lockfile`];
   if (after === null) return [`${path} is deleted`];
+  const read = readYaml(path, after);
+  if ("problems" in read) return read.problems;
+  if (!read.documents.every(isObject)) return [`${path} does not parse as YAML`];
+  const newDocs = read.documents;
+  const oldDocs = parseLockfile(before);
+  const keys = checkLockfileKeys(path, oldDocs, newDocs);
+  if (keys.length > 0) return keys;
   const old = new Set(before.split("\n").map((line) => line.trim()));
   const problems: string[] = [];
   let freeTextIndent = -1;
@@ -314,16 +421,25 @@ export function checkLockfileChange(
       problems.push(`${path}: adds ${show(trimmed)}, which is not a registry version`);
     }
   }
-  problems.push(...checkImporterPackages(path, before, after));
+  problems.push(...checkImporterPackages(path, oldDocs, newDocs));
+  problems.push(...checkDependencyAliases(path, oldDocs, newDocs));
+  problems.push(...checkResolutions(path, oldDocs, newDocs));
   return problems;
 }
 
-/** Every YAML document in a lockfile (pnpm 12 writes two), or null if one does not parse. */
-function parseLockfile(text: string): JsonObject[] | null {
-  const documents = parseAllDocuments(text);
-  if (!Array.isArray(documents) || documents.some((doc) => doc.errors.length > 0)) return null;
-  const parsed = documents.map((doc) => doc.toJS() as unknown);
-  return parsed.every(isObject) ? parsed : null;
+/**
+ * Every YAML document in the old lockfile (pnpm 12 writes two), or none if one does not parse.
+ * It comes from the commit the pull request is built on, so it is not held to `readYaml`.
+ */
+function parseLockfile(text: string): JsonObject[] {
+  try {
+    const documents = parseAllDocuments(text);
+    if (!Array.isArray(documents) || documents.some((doc) => doc.errors.length > 0)) return [];
+    const parsed = documents.map((doc) => doc.toJS() as unknown);
+    return parsed.every(isObject) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 /** The top-level keys of a pnpm 9.0 lockfile document. */
@@ -343,38 +459,16 @@ const LOCKFILE_KEYS = new Set([
 ]);
 
 /**
- * pnpm-lock.yaml: YAML that pnpm and this checker could read differently. pnpm applies merge keys
- * (`<<:`), which the YAML 1.2 parse here keeps as a plain `<<` key, so a merge could swap a
- * dependency or hide a whole section from the checks. pnpm never writes merge keys, anchors,
- * aliases or tags, so the new lockfile may hold none of them, and no key pnpm does not write at
- * its top level unless the old lockfile's document had it.
+ * pnpm-lock.yaml: no top-level key pnpm does not write, unless a document of the old lockfile
+ * already had it (pnpm 10 writes one document, pnpm 12 two, so documents are not matched up).
  */
-function checkLockfileSyntax(path: string, before: string, after: string): string[] {
-  const oldKeys = (parseLockfile(before) ?? []).map((doc) => new Set(Object.keys(doc)));
+function checkLockfileKeys(path: string, oldDocs: JsonObject[], newDocs: JsonObject[]): string[] {
+  const oldKeys = new Set(oldDocs.flatMap((doc) => Object.keys(doc)));
   const problems = new Set<string>();
-  for (const [index, document] of parseAllDocuments(after).entries()) {
-    if (!("contents" in document)) continue;
-    visit(document, (_key, node) => {
-      if (isAlias(node)) problems.add(`${path}: uses a YAML alias (*${node.source})`);
-      else if (isPair(node)) {
-        if (!isScalar(node.key)) problems.add(`${path}: has a mapping key that is not a scalar`);
-        else if (node.key.value === "<<") problems.add(`${path}: uses a YAML merge key (<<)`);
-      } else if (isNode(node) && node.anchor) {
-        problems.add(`${path}: uses a YAML anchor (&${node.anchor})`);
-      }
-      if (isNode(node) && !isAlias(node) && node.tag) {
-        problems.add(`${path}: uses a YAML tag (${node.tag})`);
-      }
-    });
-    const contents = document.contents;
-    if (!contents || !("items" in contents)) continue;
-    for (const item of contents.items) {
-      const key = isPair(item) && isScalar(item.key) ? item.key.value : null;
-      if (typeof key === "string" && (LOCKFILE_KEYS.has(key) || oldKeys[index]?.has(key))) continue;
-      if (key === "<<") continue;
-      problems.add(
-        `${path}: has the top-level key ${show(String(key))}, which pnpm does not write`,
-      );
+  for (const doc of newDocs) {
+    for (const key of Object.keys(doc)) {
+      if (LOCKFILE_KEYS.has(key) || oldKeys.has(key)) continue;
+      problems.add(`${path}: has the top-level key ${show(key)}, which pnpm does not write`);
     }
   }
   return [...problems];
@@ -441,13 +535,9 @@ function* importerEntries(docs: JsonObject[]): Generator<[string, string, Json, 
  * to another package (`version: evil@1.0.0`) under a name the manifest still lists. A lockfile or
  * entry the check cannot read is refused.
  */
-function checkImporterPackages(path: string, before: string, after: string): string[] {
-  const newDocs = parseLockfile(after);
-  if (newDocs === null) return [`${path} does not parse as YAML`];
-  const syntax = checkLockfileSyntax(path, before, after);
-  if (syntax.length > 0) return syntax;
+function checkImporterPackages(path: string, oldDocs: JsonObject[], newDocs: JsonObject[]) {
   const oldEntries = new Map<string, [string | null, Json]>();
-  for (const [id, key, entry, doc] of importerEntries(parseLockfile(before) ?? [])) {
+  for (const [id, key, entry, doc] of importerEntries(oldDocs)) {
     const specifier = isObject(entry) ? entry.specifier : undefined;
     oldEntries.set(id, [expectedPackage(doc, key, specifier), entry]);
   }
@@ -469,9 +559,6 @@ function checkImporterPackages(path: string, before: string, after: string): str
       problems.push(`${where} resolves ${show(entry.version)}, a different package than before`);
     }
   }
-  const oldDocs = parseLockfile(before) ?? [];
-  problems.push(...checkDependencyAliases(path, oldDocs, newDocs));
-  problems.push(...checkResolutions(path, oldDocs, newDocs));
   return problems;
 }
 

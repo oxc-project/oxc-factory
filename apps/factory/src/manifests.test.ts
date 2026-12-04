@@ -2,12 +2,19 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
+import updatedPackage from "./fixtures/pnpm-update-latest/package.after.txt?raw";
+import oldPackage from "./fixtures/pnpm-update-latest/package.before.txt?raw";
+import updatedLockfile from "./fixtures/pnpm-update-latest/pnpm-lock.after.txt?raw";
+import oldLockfile from "./fixtures/pnpm-update-latest/pnpm-lock.before.txt?raw";
+import updatedWorkspace from "./fixtures/pnpm-update-latest/pnpm-workspace.after.txt?raw";
+import oldWorkspace from "./fixtures/pnpm-update-latest/pnpm-workspace.before.txt?raw";
 import realLockfile from "../../../pnpm-lock.yaml?raw";
 import {
   checkLockfileChange,
   checkManifestChange,
   checkPackageJsonChange,
   checkWorkspaceChange,
+  decodeManifest,
   isManifestPath,
   patchedDependencyPaths,
 } from "./manifests.ts";
@@ -218,9 +225,12 @@ describe("pnpm-workspace.yaml", () => {
 
   it("refuses YAML that does not parse to a mapping, duplicate keys included", () => {
     expect(workspaceChange(`${WORKSPACE}packages:\n  - evil\n`)).toEqual([
+      "pnpm-workspace.yaml does not parse as YAML",
+    ]);
+    expect(workspaceChange("- a\n")).toEqual(["pnpm-workspace.yaml is not a YAML mapping"]);
+    expect(workspaceChange(`${WORKSPACE}---\n${WORKSPACE}`)).toEqual([
       "pnpm-workspace.yaml is not a YAML mapping",
     ]);
-    expect(workspaceChange("- a\n")).toHaveLength(1);
     expect(checkWorkspaceChange("pnpm-workspace.yaml", null, WORKSPACE)).toHaveLength(1);
     expect(checkWorkspaceChange("pnpm-workspace.yaml", WORKSPACE, null)).toHaveLength(1);
   });
@@ -271,6 +281,39 @@ snapshots:
 `;
 
 const lockChange = (after: string) => checkLockfileChange("pnpm-lock.yaml", LOCKFILE, after);
+
+/** rf17b's project: is-odd@3.0.1, whose is-number@6.0.0 the attacks below swap for is-even. */
+const IS_ODD = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      is-odd:
+        specifier: 3.0.1
+        version: 3.0.1
+
+packages:
+
+  is-even@1.0.0:
+    resolution: {integrity: sha512-even==}
+
+  is-number@6.0.0:
+    resolution: {integrity: sha512-number==}
+
+  is-odd@3.0.1:
+    resolution: {integrity: sha512-odd==}
+
+snapshots:
+
+  is-even@1.0.0: {}
+
+  is-number@6.0.0: {}
+
+  is-odd@3.0.1:
+    dependencies:
+      is-number: 6.0.0
+`;
 
 describe("pnpm-lock.yaml", () => {
   it("allows registry resolutions and keeps lines that were already there", () => {
@@ -419,43 +462,12 @@ describe("pnpm-lock.yaml", () => {
 
   it("refuses YAML merge keys, anchors, aliases and tags", () => {
     // rf17b's reproduction: pnpm 12 applies the merge and installs is-even as is-odd's is-number.
-    const isOdd = `lockfileVersion: '9.0'
-
-importers:
-
-  .:
-    dependencies:
-      is-odd:
-        specifier: 3.0.1
-        version: 3.0.1
-
-packages:
-
-  is-even@1.0.0:
-    resolution: {integrity: sha512-even==}
-
-  is-number@6.0.0:
-    resolution: {integrity: sha512-number==}
-
-  is-odd@3.0.1:
-    resolution: {integrity: sha512-odd==}
-
-snapshots:
-
-  is-even@1.0.0: {}
-
-  is-number@6.0.0: {}
-
-  is-odd@3.0.1:
-    dependencies:
-      is-number: 6.0.0
-`;
-    const merged = isOdd.replace(
+    const merged = IS_ODD.replace(
       "  is-odd@3.0.1:\n    dependencies:\n      is-number: 6.0.0\n",
       "  is-odd@3.0.1:\n    <<: {dependencies: {is-number: is-even@1.0.0}}\n",
     );
-    expect(checkLockfileChange("pnpm-lock.yaml", isOdd, isOdd)).toEqual([]);
-    expect(checkLockfileChange("pnpm-lock.yaml", isOdd, merged)).toEqual([
+    expect(checkLockfileChange("pnpm-lock.yaml", IS_ODD, IS_ODD)).toEqual([]);
+    expect(checkLockfileChange("pnpm-lock.yaml", IS_ODD, merged)).toEqual([
       "pnpm-lock.yaml: uses a YAML merge key (<<)",
     ]);
     // A top-level merge hides whole sections from the checks.
@@ -492,13 +504,39 @@ snapshots:
     expect(lockChange(`${LOCKFILE}\nextra: {}\n`)).toEqual([
       'pnpm-lock.yaml: has the top-level key "extra", which pnpm does not write',
     ]);
-    // Unless the old lockfile had it.
+    // Unless the old lockfile had it, in any document.
     const withExtra = `${LOCKFILE}\nextra: {}\n`;
     expect(checkLockfileChange("pnpm-lock.yaml", withExtra, withExtra)).toEqual([]);
+    expect(
+      checkLockfileChange(
+        "pnpm-lock.yaml",
+        `extra: {}\n---\n${LOCKFILE}`,
+        `lockfileVersion: '9.0'\n---\n${withExtra}`,
+      ),
+    ).toEqual([]);
+    // A key that is not a scalar is reported once.
+    expect(lockChange(`${LOCKFILE}? [a]\n: 1\n`)).toEqual([
+      "pnpm-lock.yaml: has a mapping key that is not a scalar",
+    ]);
+  });
+
+  it("refuses many aliases before building the lockfile's values", () => {
+    const aliases = Array.from({ length: 200 }, (_, i) => `  a${i}: *x\n`).join("");
+    expect(lockChange(`${LOCKFILE}extra: &x [1]\nmore:\n${aliases}`)).toEqual([
+      "pnpm-lock.yaml: uses a YAML anchor (&x)",
+      "pnpm-lock.yaml: uses a YAML alias (*x)",
+    ]);
   });
 
   it("accepts the repository's own lockfile", () => {
     expect(checkLockfileChange("pnpm-lock.yaml", realLockfile, realLockfile)).toEqual([]);
+    // With no old top-level keys to allow, every key must be one pnpm writes. (Every entry is new
+    // then, so the other checks have plenty to say.)
+    expect(
+      checkLockfileChange("pnpm-lock.yaml", "", realLockfile).filter((p) =>
+        p.includes("top-level"),
+      ),
+    ).toEqual([]);
     expect(
       checkLockfileChange("pnpm-lock.yaml", realLockfile, `${realLockfile}<<: {snapshots: {}}\n`),
     ).toEqual(["pnpm-lock.yaml: uses a YAML merge key (<<)"]);
@@ -507,6 +545,106 @@ snapshots:
   it("refuses new and deleted lockfiles", () => {
     expect(checkLockfileChange("pnpm-lock.yaml", null, LOCKFILE)).toHaveLength(1);
     expect(checkLockfileChange("pnpm-lock.yaml", LOCKFILE, null)).toHaveLength(1);
+  });
+});
+
+describe("canonical form", () => {
+  // pnpm 12 reads these files with saphyr, which ends a line at a lone `\r`; the `yaml` package
+  // runs a comment on to the next `\n`. rf17c reproduced each swap below with pnpm 12.25.1.
+  const CR =
+    "pnpm-lock.yaml:29: has a carriage return that does not end a line, which pnpm does not write";
+
+  it("refuses a lone carriage return that hides a dependency swap", () => {
+    const snapshot = "  is-odd@3.0.1:\n    dependencies:\n      is-number: 6.0.0\n";
+    expect(
+      checkLockfileChange(
+        "pnpm-lock.yaml",
+        IS_ODD,
+        IS_ODD.replace(
+          snapshot,
+          "  is-odd@3.0.1:\n    # x\r    dependencies:\r      is-number: is-even@1.0.0\n",
+        ),
+      ),
+    ).toEqual([CR]);
+    // The visible dependency stays; the hidden optional one wins.
+    expect(
+      checkLockfileChange(
+        "pnpm-lock.yaml",
+        IS_ODD,
+        IS_ODD.replace(
+          snapshot,
+          `${snapshot}    # x\r    optionalDependencies:\r      is-number: is-even@1.0.0\n`,
+        ),
+      ),
+    ).toEqual([CR.replace(":29:", ":31:")]);
+  });
+
+  it("refuses a lone carriage return that hides a workspace setting", () => {
+    expect(
+      checkWorkspaceChange(
+        "pnpm-workspace.yaml",
+        "packages:\n  - .\n",
+        "packages:\n  - .\n# x\rvirtualStoreDir: .evil-store\n",
+      ),
+    ).toEqual([
+      "pnpm-workspace.yaml:3: has a carriage return that does not end a line, which pnpm does not write",
+    ]);
+  });
+
+  it("refuses YAML directives, so a YAML 1.1 merge key never parses", () => {
+    // Under %YAML 1.1 the `yaml` package resolves `<<` to Symbol(<<) and applies the merge.
+    const merged = IS_ODD.replace(
+      "  is-odd@3.0.1:\n    dependencies:\n      is-number: 6.0.0\n",
+      "  is-odd@3.0.1:\n    <<: {dependencies: {is-number: is-even@1.0.0}}\n",
+    );
+    expect(checkLockfileChange("pnpm-lock.yaml", IS_ODD, `%YAML 1.1\n---\n${merged}`)).toEqual([
+      "pnpm-lock.yaml:1: has a YAML directive (%), which pnpm does not write",
+    ]);
+    expect(
+      checkWorkspaceChange(
+        "pnpm-workspace.yaml",
+        "packages: []\n",
+        "%TAG !e! tag:x,2000:\n---\npackages: []\n",
+      ),
+    ).toEqual(["pnpm-workspace.yaml:1: has a YAML directive (%), which pnpm does not write"]);
+  });
+
+  it("refuses a byte order mark, bytes that are not UTF-8, tabs and other control characters", () => {
+    const at = (after: string) => checkLockfileChange("pnpm-lock.yaml", IS_ODD, after);
+    const what = (problems: string[]) =>
+      problems.map((p) => p.replace(/^[^ ]+ has | which.*$/g, ""));
+    // decodeManifest keeps a BOM and turns bytes that are not UTF-8 into U+FFFD.
+    expect(what(at(decodeManifest(btoa(`\xEF\xBB\xBF${IS_ODD}`))))).toEqual(["a byte order mark,"]);
+    expect(what(at(decodeManifest(btoa(`${IS_ODD}# \xFF\n`))))).toEqual([
+      "bytes that are not UTF-8,",
+    ]);
+    expect(what(at(`${IS_ODD}# \uD800\n`))).toEqual(["bytes that are not UTF-8,"]);
+    expect(what(at(IS_ODD.replace("is-number: 6.0.0", "is-number:\t6.0.0")))).toEqual(["a tab,"]);
+    for (const separator of ["\u0085", "\u2028", "\u2029"]) {
+      expect(what(at(`${IS_ODD}# x${separator}y: 1\n`))).toEqual([
+        "a Unicode line or paragraph separator,",
+      ]);
+    }
+    for (const control of ["\u0000", "\u0001", "\u000B", "\u000C", "\u001B", "\u007F", "\u009B"]) {
+      expect(what(at(`${IS_ODD}# ${control}\n`))).toEqual(["a control character,"]);
+    }
+    expect(
+      checkWorkspaceChange("pnpm-workspace.yaml", "packages: []\n", "packages:\t[]\n"),
+    ).toEqual(["pnpm-workspace.yaml:1: has a tab, which pnpm does not write"]);
+  });
+
+  it("accepts \\n and \\r\\n line endings", () => {
+    expect(checkLockfileChange("pnpm-lock.yaml", IS_ODD, IS_ODD.replaceAll("\n", "\r\n"))).toEqual(
+      [],
+    );
+    expect(decodeManifest(btoa(IS_ODD))).toBe(IS_ODD);
+  });
+
+  it("accepts a real pnpm update --latest", () => {
+    // pnpm 12.25.1's `pnpm update -r --latest --lockfile-only` on a copy of this repository.
+    expect(checkManifestChange("package.json", oldPackage, updatedPackage)).toEqual([]);
+    expect(checkManifestChange("pnpm-workspace.yaml", oldWorkspace, updatedWorkspace)).toEqual([]);
+    expect(checkManifestChange("pnpm-lock.yaml", oldLockfile, updatedLockfile)).toEqual([]);
   });
 });
 
