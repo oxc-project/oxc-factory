@@ -12,3 +12,4 @@
 - 2026-12-04 07:00Z: started f01 (session_018ogydbNv5JrtfQZfrcKSvb). Running: f01. Waiting: rf01, t02, r02, t04, r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
 - 2026-12-04 07:01Z: recorded decision: plan-branch cleanup left for M2 (user: "Ok"). No task changes. Running: f01.
 - 2026-12-04 07:03Z: f01 landed 08c608a on factory-m1/t01-build-config-postcss (1 ff commit on 56e8724, Dunqing/Dunqing; gate passed, worker-reported). rf01 claimed.
+- 2026-12-04 07:03Z: started rf01 (session_018ogydcLoMec5ibv6ZqcaFE). Running: rf01. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.

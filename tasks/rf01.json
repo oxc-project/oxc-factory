@@ -8,7 +8,7 @@
   "brief": "Read-only review of f01: only the commits f01 added on factory-m1/t01-build-config-postcss on top of 56e8724, checked against the settled findings in results/r01-a1.json (were they fixed correctly; did the fix add a bug). Do not re-review the rest of t01. Write findings to results/rf01-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydcLoMec5ibv6ZqcaFE",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
