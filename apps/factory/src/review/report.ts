@@ -105,7 +105,7 @@ export type Eligibility =
 export type MergeDecision = { merge: true } | { merge: false; reason: string; final?: true };
 
 function listPaths(paths: readonly string[]): string {
-  const shown = paths.slice(0, 5).map((path) => inlineCode(path));
+  const shown = paths.slice(0, 5).map((path) => inlineCode(path, { comment: true }));
   return paths.length > 5 ? `${shown.join(", ")} and ${paths.length - 5} more` : shown.join(", ");
 }
 
@@ -326,7 +326,7 @@ export function renderNotMergedComment(
   retry: boolean,
 ): string {
   const next = retry ? " Comment `/review` to try again." : "";
-  return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason, { ownTextAfter: true })}.${next}`;
+  return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason, { comment: true, ownTextAfter: true })}.${next}`;
 }
 
 const HEADLINES: Record<Verdict, string> = {
@@ -364,7 +364,7 @@ export function renderReviewBody(input: ReviewBodyInput): string {
   lines.push(
     input.decision.merge
       ? "**Merge:** I'll merge this once its checks pass (the ones the base branch requires, or every check if it requires none), if no one pushes to it first."
-      : `**Merge:** I won't merge this: ${neutralize(input.decision.reason, { ownTextAfter: true })}.`,
+      : `**Merge:** I won't merge this: ${neutralize(input.decision.reason, { comment: true, ownTextAfter: true })}.`,
   );
   if (input.general.length > 0) {
     lines.push("", "#### Findings", "");
