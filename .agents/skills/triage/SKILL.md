@@ -9,9 +9,9 @@ oxc-factory is a Vite+ monorepo of Cloudflare Workers (pnpm workspace under `app
 
 ## Kinds
 
-- **bug**: the code does something other than what it, `README.md`, or `AGENTS.md` says it does.
+- **bug**: the code does something other than what it, `README.md`, `docs/agents/`, or `AGENTS.md` says it does.
 - **feature**: a request for new behavior, a new agent, or support for another repository.
-- **docs**: `README.md`, `AGENTS.md`, a skill, or a code comment is wrong or missing.
+- **docs**: `README.md`, `docs/agents/`, `AGENTS.md`, a skill, or a code comment is wrong or missing.
 - **question**: how to set up, deploy, or use the factory.
 - **duplicate**: an open issue already reports it. Set `duplicateOf`.
 - **invalid**: spam, or nothing a change here could address.

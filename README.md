@@ -8,11 +8,11 @@ An autonomous software factory for open source projects: AI agents that do a pro
 
 ## What it does
 
-| Agent                   | Runs when                                            | What it does                                                                                                                                       |
-| ----------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [bump-deps](#bump-deps) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request that merges itself once CI passes.                           |
-| [triage](#triage)       | An issue is opened or reopened                       | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request, assigns it to its code owner, and implements it once they approve. |
-| [review](#review)       | A pull request is opened, pushed to, or marked ready | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                                                    |
+| Agent                                 | Runs when                                            | What it does                                                                                                                                       |
+| ------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [bump-deps](docs/agents/bump-deps.md) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request that merges itself once CI passes.                           |
+| [triage](docs/agents/triage.md)       | An issue is opened or reopened                       | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request, assigns it to its code owner, and implements it once they approve. |
+| [review](docs/agents/review.md)       | A pull request is opened, pushed to, or marked ready | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                                                    |
 
 Each agent follows a skill that the repository commits, `.agents/skills/<agent>/SKILL.md`, in the [Agent Skills](https://agentskills.io) format. The skill says what to do on that repository. The factory enforces the rules that hold on every repository:
 
@@ -23,161 +23,7 @@ Each agent follows a skill that the repository commits, `.agents/skills/<agent>/
 
 The model is GLM-5.3 on Workers AI, called through AI Gateway.
 
-## bump-deps
-
-Keeps a repository's dependencies and toolchain up to date. Each run:
-
-1. Clones the repository into a fresh sandbox and runs `vp install`.
-2. Reads the repository's [policy](#repository-policy), if it has one, and the skill, [`.agents/skills/bump-deps/SKILL.md`](.agents/skills/bump-deps/SKILL.md). Without a skill, or with an invalid policy, the run fails.
-3. Runs the agent, which follows the skill: it checks every source of versions the skill lists, reads release notes before major upgrades, and fixes breaking changes until `vp run ready` passes. It skips what it cannot land, with a reason.
-4. Runs `vp run ready` again and commits the changes on top of the commit it cloned, with their file modes and symbolic links, so commits that reached `main` meanwhile are merged, never reverted. It points the `factory/bump-deps` branch at that commit and opens or updates its own pull request with the agent's report: what was upgraded, what was skipped, and why. If the branch holds a commit the factory did not write (a merge of `main` that GitHub made, as "Update branch" does, does not count when it provably holds only what its parents hold), or someone else has a pull request open from it, it leaves the branch and their pull request alone and ends the run, linking the pull request open from the branch if there is one; if theirs was opened while the branch moved, it tries to move the branch back first, or to delete it if the run created it, which closes their pull request. That restore is best effort: it leaves a branch someone pushed to or deleted since, and the run's `run-end` log records what happened in its `restore` field.
-5. Turns on auto-merge, so GitHub merges the pull request once the required `ci` check passes. If nothing changed, or `main` already has the changes, it opens nothing and closes its own stale bump-deps pull request instead, unless someone else committed to its branch.
-
-Its pull request merges without review, so the factory limits what it commits, whatever the agent or the skill says. A change outside these rules fails the run and waits for a human:
-
-- Under `.github/`, the only change is a re-pinned action: an existing `uses:` line moved to the commit that its `# <tag>` comment names in the action's own repository, because those workflows run with deploy secrets once the pull request merges.
-- Nothing under `.agents/` (the skills and the policy) or `.vite-hooks/`.
-- No `.npmrc`, `.pnpmfile.*`, patch file (`*.patch`, anything in a `patches/` directory, or a file `patchedDependencies` names) or `package.yaml`, `package.yml` or `package.json5` project manifest, at any depth: they decide what gets installed and what runs.
-- Nothing the repository's [policy](#repository-policy) forbids. This repository's forbids the factory's own source, `apps/factory/src/`, since every module there runs in the same Worker as the merge gate, and every `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file and test file (`*.test.*`, `*.spec.*`), since the deploy runs the tests before it builds the Worker.
-- A file written at a parent directory's path, such as `.agents` or `apps/factory`, counts as a change to everything below it.
-- In `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`, only registry versions: each dependency, catalog or override it adds or changes must be a version from the registry, never a `link:`, `file:`, `workspace:`, git or URL specifier, and never a different package under the same name (an `npm:` alias may only keep its target); the lockfile may gain no entry resolved outside the registry (a package entry it adds or changes resolves by its integrity alone), no importer (workspace project) may be added or removed, each importer entry must still resolve the package it did before, and each dependency of an installed package must resolve the package it names, unless the lockfile already aliased that name to that package. A changed `pnpm-lock.yaml` or `pnpm-workspace.yaml` must be in the form pnpm writes, or it is refused before it is parsed: UTF-8 with no byte order mark, `\n` or `\r\n` line breaks, no lone `\r`, tab, other control character or Unicode line separator, and no YAML directive, merge key (`<<`), anchor, alias or tag. pnpm's YAML parser could read any of these differently from the check. A changed lockfile also may have no top-level key pnpm does not write. `scripts`, workspace `packages`, `patchedDependencies` and every other setting stay as they are; only the versions in `engines`, `packageManager` and `devEngines` may change.
-
-It checks these before verification and again before committing, and checks the changes against the commit it cloned, read from GitHub, not against the sandbox's Git history, which the agent can rewrite.
-
-This repository's skill upgrades npm packages (prerelease tracks included), pnpm, the minimum Node.js version, and SHA-pinned GitHub Actions.
-
-### Using it on a repository
-
-1. Commit a skill at `.agents/skills/bump-deps/SKILL.md` that says where the repository keeps versions, what may be upgraded and how far, and how to verify the result. [This repository's skill](.agents/skills/bump-deps/SKILL.md) is an example.
-2. Set `TARGET_REPO` in `apps/factory/cloudflare.config.ts`.
-
-Whatever the skill says, the agent never weakens checks, changes CI configuration beyond version pins, edits lockfiles by hand, or edits the skill.
-
-## triage
-
-Triages a repository's issues. When an issue is opened or reopened:
-
-1. It re-reads the issue. It stops if the issue is closed or labeled `triage: skip`, and otherwise labels it `triage: in progress`.
-2. It clones the repository with its history, and reads the skill, [`.agents/skills/triage/SKILL.md`](.agents/skills/triage/SKILL.md). Without one, the run fails.
-3. The agent investigates:
-   - a **bug**: it tries to reproduce it in the sandbox and finds the root cause;
-   - a **feature request**: it judges the request against the skill, and recommends accepting, declining or discussing it;
-   - anything else: it classifies the issue, or asks the reporter what it needs to know.
-4. For a reproduced bug with a confident root cause, the agent fixes it, with a regression test, in a clean workspace reset to the commit it cloned. The factory runs `vp run ready` and discards a fix that fails, that touches `.github/`, `.agents/`, `.vite-hooks/` or a path the repository's [policy](#repository-policy) forbids, or that the agent built on another commit. When `main` already has the same change, it also closes an earlier run's pull request for the issue, unless someone else committed to its branch or opened a pull request from it. Otherwise it commits the fix on top of the commit it cloned, as bump-deps does, points `factory/triage-<number>` at it, opens or updates a pull request that says `Fixes #<number>`, and hands it to the [review](#review) agent. If that branch holds a commit the factory did not write, or someone else's open pull request, it leaves the branch alone and says so on the issue.
-5. For a feature request, it assigns the issue to the code owners of the files the feature would change, from `CODEOWNERS` on the default branch, if they can push. The owners decide; the recommendation is only advice. It leaves an issue that already has an assignee alone.
-6. When an assignee approves a feature request by labeling it `triage: implement`, a new run implements it. The factory checks, live, that the label is still there and that whoever last added it is assigned to the issue and can push. The agent builds the feature in a clean workspace, with tests, following the issue, the earlier triage and what the approver wrote on the issue (its body if they opened it, and their comments), which wins where they disagree. Write the design in a comment before adding the label. The factory runs `vp run ready`, discards a change that fails or touches `.github/`, `.agents/` or `.vite-hooks/` (the agent lists what a maintainer must add there), and opens a pull request from `factory/feature-<number>` that says `Closes #<number>`. It asks the approver to review it and hands it to the [review](#review) agent, which reviews it but never merges it: the code owner does. The run removes `triage: implement` when it ends, so adding it again retries.
-7. It posts one comment with what it found, and sets one state label.
-
-| State label                                            | Meaning                                                                                                         |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `triage: in progress`                                  | A run is working on the issue.                                                                                  |
-| `triage: fix proposed`                                 | The bug is reproduced, and a fix pull request is open.                                                          |
-| `triage: feature proposed`                             | The feature was approved, and a pull request implementing it is open.                                           |
-| `triage: confirmed`                                    | The bug is reproduced, without a fix.                                                                           |
-| `triage: not reproduced`                               | The agent followed the report, and the bug did not happen.                                                      |
-| `triage: needs info`                                   | The comment asks the reporter questions. Their reply reruns triage.                                             |
-| `triage: accept`, `triage: decline`, `triage: discuss` | The recommendation for a feature request. Its code owner decides.                                               |
-| `triage: done`                                         | Triaged, with nothing more to do, such as a question or a duplicate.                                            |
-| `triage: failed`                                       | The run failed.                                                                                                 |
-| `triage: implement`                                    | Set by an assignee who can push, to approve a feature request. The factory implements it and removes the label. |
-| `triage: skip`                                         | Set by a maintainer to keep the factory off the issue.                                                          |
-
-It also adds the skill's classification labels, such as `bug` or `enhancement`, but only labels the repository already has.
-
-Triage runs again on a `/triage` comment from someone who can push to the repository, on an assignee's `triage: implement`, and on the author's reply while the issue is labeled `triage: needs info`. It ignores other comments, bots (the factory included) and pull requests. Each issue's runs queue, so one runs at a time and the newest request waits its turn, though a `/triage` from someone who cannot push is dropped rather than queued, so it never takes or displaces a queued run. Who can push is checked live, and if GitHub cannot answer, the delivery fails instead of being dropped. A queued run whose start fails stays queued and is tried again. At most two issues are triaged at once.
-
-### Using it on a repository
-
-1. Commit a skill at `.agents/skills/triage/SKILL.md`. [This repository's skill](.agents/skills/triage/SKILL.md) is an example.
-2. Commit a [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) file, in `.github/`, the root or `docs/`, so that feature requests reach their owners. Only users are assigned, not teams. [This repository's](.github/CODEOWNERS) is an example.
-3. Set `TRIAGE_REPO` in `apps/factory/cloudflare.config.ts`.
-4. Add the [Factory relay workflow](.github/workflows/relay.yml), so the repository's issue events reach the factory (step 4 of [Deploy](#deploy)).
-
-## review
-
-Reviews a repository's pull requests, and merges the ones it approves when it may. When a pull request is opened, reopened, marked ready for review, or pushed to:
-
-1. It re-reads the pull request. It stops if the pull request is closed, a draft, labeled `review: skip`, bump-deps' own, or not into the default branch.
-2. It checks out exactly the commit it read, and reads the skill, [`.agents/skills/review/SKILL.md`](.agents/skills/review/SKILL.md), from the base commit through the GitHub API, so a pull request cannot change what its reviewer is told, even from code that runs in the sandbox. Without one, the run fails.
-3. The agent reviews the change. It returns a verdict (approve, request changes, or comment), a summary, findings on specific lines, and the checks it ran. An approval with a blocking finding counts as a request for changes.
-4. It decides whether to merge, from the files that commit changes against the base commit, then posts a GitHub review on that commit, with the decision in it, with findings as inline comments where the diff shows their lines. On the factory's own pull requests, GitHub allows only a comment.
-5. If the factory may merge, it waits up to 30 minutes for the required checks, then squash-merges exactly the reviewed commit. A failing optional check does not stop it. If the base branch requires no status checks, read live from its branch protection and rulesets, it waits instead for every check run and commit status on the reviewed commit to pass, because GitHub would otherwise let it merge with checks pending or failing. A failed check is waited out in case it is re-run, and a commit with no checks yet gets a few minutes for its first one. A push, a close, a retarget to another base branch, a draft or `review: skip` stops it, up to the merge itself, and a push starts a new review. If it said it would merge and could not, it says why on the pull request: a retarget, merge conflicts, a branch that must be brought up to date, a required check or branch rule still unmet after 30 minutes, a check that had not passed when the base branch requires none, checks it cannot read, or GitHub refusing the merge. A retarget before the review is posted makes the review say it will not merge. On a base branch that requires no status checks, auto-merge needs the App's read access to Checks and Commit statuses: without it, the factory never merges and says so.
-
-The factory, not the agent, decides whether to merge. It merges only when all of these hold:
-
-- the review approves;
-- the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is the triage agent's fix, from `factory/triage-<number>`, with only the factory's own commits. A feature the triage agent implemented, from `factory/feature-<number>`, is never merged by the factory;
-- GitHub listed every file it changes (the compare API lists at most 300, and a comparison GitHub cannot make counts as unlisted), so the rules below see them all;
-- it changes nothing under `.github/`, `.agents/` or `.vite-hooks/`;
-- for a triage fix, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, and nothing the repository's [policy](#repository-policy) at the base commit forbids a triage fix or leaves to a person to merge; an invalid policy merges no triage fix.
-
-Everything else gets the review and waits for a maintainer. The factory reviews outside contributors' pull requests but never merges them.
-
-A `/review` comment from a maintainer reruns it. Runs queue per pull request, as triage's do, and at most two pull requests are reviewed at once.
-
-### Using it on a repository
-
-1. Commit a skill at `.agents/skills/review/SKILL.md`. [This repository's skill](.agents/skills/review/SKILL.md) is an example.
-2. Set `REVIEW_REPO` in `apps/factory/cloudflare.config.ts`.
-3. Add the [Factory relay workflow](.github/workflows/relay.yml), as for triage. It forwards `pull_request_target` events, which run with the repository's secrets even for pull requests from forks, so it never checks out their code.
-4. Make the default branch require the checks that must pass before anything merges. Without required checks, the review agent waits for every check on the reviewed commit instead.
-
-## Repository environments
-
-A repository can define its sandbox environment, so runs skip most of their setup. Commit `.agents/environment.json`:
-
-```json
-{
-  "setup": "vp install --frozen-lockfile",
-  "env": { "NODE_OPTIONS": "--max-old-space-size=4096" },
-  "cache_key_files": ["package.json", "pnpm-workspace.yaml"]
-}
-```
-
-- `setup` is a bash script, run with `set -e` in the workspace.
-- `env` holds non-secret variables for the setup and every later command in the sandbox. Names the factory sets (`PATH`, `CI`, `GIT_*`, ...) and names that look like credentials are refused.
-- `cache_key_files` lists the files the setup's result depends on, besides the common lockfiles, which always count.
-
-The factory reads the file from the default branch's head through the GitHub API, never from a pull request, so a pull request cannot change the environment it is reviewed in. The first run clones that commit into a fresh sandbox, runs `setup`, and snapshots the sandbox. Later runs of the same agent on the repository restore the snapshot, fetch the default branch's head (and the pull request's, for review), and run `vp install`, which then installs only what changed.
-
-The snapshot is rebuilt when the setup, `env`, a cache key file's contents or the sandbox tools change, and weekly. Building it, the setup included, must finish within 8 minutes. If the build fails or runs out of time, the run goes on with a fresh clone, as without the file (`env` included), and the build is not retried for an hour unless its inputs change, or for a day once it failed twice in a row; a build that succeeds resets the count. An invalid file is ignored and logged as `environment-invalid`, and a file that cannot be read as `environment-read-failed`. Each run logs its prepare phases' durations as `prepare-phases`.
-
-The setup is trusted like the default branch it comes from. It runs as root, so it, or a dependency it installs, can change anything in the snapshot, including git and its TLS stack, `/etc/ld.so.preload`, `/etc/hosts` and PATH. Later runs restore that snapshot and fetch into it with a token that can only read that repository and is revoked when the prepare step ends, so a compromised setup can at most read the same repository during that step. This is the same trust a Claude Code cloud environment gives its setup script. A repository whose default branch is not trusted should not define an environment.
-
-A restored run keeps the files the setup left that git ignores, as a CI cache would: installed dependencies and build caches, but also build outputs from the snapshot's older commit, which stay stale unless the run's own scripts rebuild them. A setup should install, not build. Git config and hooks the setup added (a `core.hooksPath` from a `prepare` script, say) are removed before the snapshot.
-
-The file is under `.agents/`, which neither triage nor bump-deps may change.
-
-## Repository policy
-
-A repository can forbid the agents more paths than the factory always does. Commit `.agents/policy.json`:
-
-```json
-{
-  "bump_deps_forbidden": ["apps/factory/src/"],
-  "triage_forbidden": ["deploy/", "**/*.snap"],
-  "triage_human_merge": [
-    "apps/factory/src/",
-    "apps/factory/tsconfig.json",
-    "tsconfig.json",
-    "**/*.test.*",
-    "**/*.spec.*",
-    "**/vitest.config.*",
-    "**/vitest.workspace.*"
-  ],
-  "tests_and_build_configs_run_at_deploy": true
-}
-```
-
-- `bump_deps_forbidden` lists paths bump-deps may not change, and `triage_forbidden` paths a triage fix may not change. bump-deps may not change either list's paths, since its pull request merges without review. An entry is a path prefix (a directory with or without its trailing `/`, or a file), or a glob, where `*` and `?` match within one directory and a `**` segment matches any number of them. Matching ignores case. A file or symbolic link written at a parent directory of an entry's literal part (`crates` for `crates/*/src/`) counts as a change to it, and so does a symbolic link at a parent of anything the entry could match up to its first `**` (`crates/oxc`), since the link can make a new match; a regular file there cannot.
-- `triage_human_merge` lists paths a triage fix may change, but only a person may merge: the fix still runs, is verified and opens its pull request, and the review agent still reviews it, but never merges it and says which paths a person must merge it for. It uses the same syntax, and counts symbolic links the same way. bump-deps is not affected. This repository lists `apps/factory/src/`, the factory's own code, merge gate included, since what merges there deploys with secrets, the two `tsconfig.json` files that steer how that code compiles, and every test file and Vitest config at any depth, since the deploy runs the tests in the checkout it then builds the factory from.
-- `tests_and_build_configs_run_at_deploy` says that the repository's tests and build configs run where its deploy credentials are, as this repository's do: its deploy runs the tests before it builds, in the same checkout. bump-deps then may not change any test file (`*.test.*`, `*.spec.*`) or `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, at any depth.
-
-Every field is optional, and other fields are refused. The file is at most 16 KB, with at most 100 entries per list.
-
-The policy only adds to the floor the factory enforces on every repository, which no policy can lift: the `.github/` rules (re-pinned actions only for bump-deps, nothing for triage), `.agents/` and `.vite-hooks/`, bump-deps' package manager rules (registry versions only; no `.npmrc`, `.pnpmfile.*`, patches, `patchedDependencies`, YAML or JSON5 project manifests, or added or removed lockfile importers), and the review agent's merge rules. A repository without the file gets that floor alone.
-
-The factory reads the file through the GitHub API at the default branch's commit the run cloned, never from the sandbox or a pull request, and logs it as `policy-read`. bump-deps reads it before the agent runs, triage before it writes a fix. An invalid file, anything at that path that is not a file (a directory, say), or an `.agents` that is not a directory (a symbolic link or submodule), is logged as `policy-invalid` and never treated as no policy, so a mistake never lowers the protection the repository asked for: bump-deps fails, and triage still posts its investigation but tries no fix, says why, and ends with `policyInvalid` in its `run-end` log; deleting the file is a commit to the default branch, which no agent can make, since the file is under `.agents/`. The review agent reads it at the pull request's base commit when it reviews a triage fix, and again at the default branch's newest commit just before it merges one, and merges none that changes a path `triage_forbidden` or `triage_human_merge` names (symbolic links counted as above, by their modes in the Git trees), or while the file is invalid. Nor does it merge a triage fix when GitHub's file list may be incomplete: when it lists a different number of files than the pull request's `changed_files`, or reaches its 3000-file cap.
+How each agent works, and how to use it on a repository, is in [`docs/agents/`](docs/agents/).
 
 ## Running and inspecting
 
@@ -298,7 +144,7 @@ website Worker ─► Cloudflare API (read-only) ─► Workflows, Workers Logs
 - **[Agents SDK](https://developers.cloudflare.com/agents/) and [Think](https://developers.cloudflare.com/agents/harnesses/think/):** the three agents are Think agents with a shared `SandboxAgent` base. Think runs the model loop, the tool calls (`run_command`, `write_file`, `fetch_url`), and the structured-output turns that return the agents' reports.
 - **[Workflows](https://developers.cloudflare.com/workflows/):** each run is a `ThinkWorkflow`. Its steps are durable and retried on their own, so a restarted run resumes where it stopped, and `step.prompt` runs an agent turn as a step and checks its output against a schema. bump-deps runs one at a time, triage and review two each, and runs are kept for 30 days. Run ids make repeats harmless: a re-delivered cron joins that day's `bump-<date>` run, and a triage or review id includes the webhook delivery id, so a redelivery is a duplicate.
 - **[Containers](https://developers.cloudflare.com/containers/):** the sandboxes (`factory-bump-deps-sandbox`, `factory-triage-sandbox` and `factory-review-sandbox`, instance type `standard-2`), from the Cloudflare-managed `cloudflare/debian-trixie` image, so there is no Dockerfile. Only a run's prepare step starts one. It stops after 30 idle minutes, and the run destroys it at cleanup.
-- **Container snapshots:** every run starts a fresh sandbox, destroying any left running. When it starts from the image, after installing git, libatomic1 and Vite+, the prepare step snapshots the sandbox before cloning, so the snapshot holds tools only. Later runs of the same agent, on any issue or pull request, restore it and skip the installs. It is keyed on the image and the install script, retaken weekly, and rebuilt if a restore fails. A repository with an [environment](#repository-environments) gets a second snapshot per agent, taken right after its setup ran on the default branch, before any pull request or agent code runs; the clone token is never in it.
+- **Container snapshots:** every run starts a fresh sandbox, destroying any left running. When it starts from the image, after installing git, libatomic1 and Vite+, the prepare step snapshots the sandbox before cloning, so the snapshot holds tools only. Later runs of the same agent, on any issue or pull request, restore it and skip the installs. It is keyed on the image and the install script, retaken weekly, and rebuilt if a restore fails. A repository with an [environment](docs/agents/environments.md) gets a second snapshot per agent, taken right after its setup ran on the default branch, before any pull request or agent code runs; the clone token is never in it.
 - **[Workers AI](https://developers.cloudflare.com/workers-ai/) and [AI Gateway](https://developers.cloudflare.com/ai-gateway/):** the model is GLM-5.3 (`@cf/zai-org/glm-5.3`), called over HTTPS through the AI Gateway account's `default` gateway. That account may differ from the one the Workers run in.
 - **[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/):** the factory writes structured events (`log(event, fields)`) tagged with the run id, and the website and `scripts/logs.ts` read them back per run.
 - **[Secrets](https://developers.cloudflare.com/workers/configuration/secrets/):** listed under [Configuration](#configuration). GitHub credentials are used only inside Workflow steps, and the AI Gateway token only for model calls. None reaches the sandbox or the agent's tools.
@@ -312,6 +158,7 @@ The repository:
 - `apps/factory`: the agents, deployed as the `factory` Worker.
 - `apps/website`: the website, a TanStack Start app deployed as the `oxc-factory` Worker. Its pages are generic over the agent list in `apps/website/src/agents.ts`, so a new agent needs only an entry there.
 - `.agents/skills/`: the skills the agents follow on this repository.
+- [`docs/agents/`](docs/agents/): how each agent works, and the repository environment and policy files.
 - [`AGENTS.md`](AGENTS.md): the code map, and the rules for changing the code.
 
 Commands:
