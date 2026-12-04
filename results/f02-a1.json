@@ -1,0 +1,19 @@
+{
+  "status": "landed",
+  "sha": "9c522a3",
+  "branch": "factory-m1/t02-auto-merge-allowlist",
+  "gate": "pass: node_modules/.bin/vp run ready on the final tree (c9d2c99 + 9c522a3 contents), exit 0; 19 test files / 325 tests passed; 1 lint warning already there (changes.test.ts, outside this task)",
+  "summary": "Two fast-forward commits on d08df20. c9d2c99: withinPattern treats only an entry ending in `/` as a directory (r02's suggested fix) and matches case-sensitively (it no longer uses normalizePath's lowercasing; only a leading `./` or `/` is trimmed). New tests: `README.md/a.test.ts`, `docs/a.md/b.test.ts`, `readme.md` and `docs/a.ts` are refused under this repository's policy while README.md and docs/**/*.md files are allowed; `docs` no longer allows `docs/a/b.md`; case tests. README and AGENTS.md wording updated. .agents/policy.json unchanged (its entries are a file and a glob, both still right). 9c522a3: review/pr.ts and review/webhook.ts skip reasons now say the factory does not review bump-deps' pull request instead of claiming it merges on its own.",
+  "findings": [
+    {"finding": "nit-bug apps/factory/src/policy.ts:265 file entry read as a directory", "outcome": "fixed", "sha": "c9d2c99"},
+    {"finding": "nit apps/factory/src/review/pr.ts:60 and review/webhook.ts:84 bump-deps wording (the brief said triage/webhook.ts; the string is in review/webhook.ts)", "outcome": "fixed", "sha": "9c522a3"},
+    {"finding": "nit apps/factory/src/policy.ts:265 case-insensitive allowlist matching", "outcome": "fixed", "sha": "c9d2c99", "note": "fails closed: a path differing only in case from a listed entry now waits for a person"},
+    {"finding": "noting-only policy.ts:72 triage_human_merge refused", "outcome": "no change; for the PR notes"},
+    {"finding": "noting-only bump-deps/workflow.ts:86 disableAutoMerge via GraphQL untested live", "outcome": "no change; for the PR notes"}
+  ],
+  "gotchas": [
+    "2026-12-04: setup-repo again failed with ERR_PNPM_BROKEN_LOCKFILE; git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile fixed it.",
+    "apps/factory/src/branches.ts:6 still says bump-deps' pull request 'merges on its own once the required checks pass'; outside this task's files, left as is (a doc comment only)."
+  ],
+  "wip_branch": null
+}
