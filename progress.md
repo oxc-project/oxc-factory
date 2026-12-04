@@ -92,3 +92,4 @@
 - 2026-12-04 11:21Z: rfm0b landed (1 nit-bug: once 20 writers quote-replied, any new author stops the scan; 2 noting-only). Last round for m0: findings become #45 Known gaps (not worse than main: the feature is new). m0 final tip eb1dce8. m1 claimed.
 - 2026-12-04 11:22Z: started m1 (session_018ogydY8gUgeuVmeRaZfnKy, from eb1dce8). Running: m1. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
 - 2026-12-04 11:28Z: m1 landed 43289ca on factory-m1/m1-status-schedule (1 commit on eb1dce8, Dunqing/Dunqing; gate passed, worker-reported; pure layer, 7 deviations written into the spec). rm1 claimed.
+- 2026-12-04 11:29Z: started rm1 (session_018ogydYPFaCctgp5CsyYcxv). Running: rm1. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
