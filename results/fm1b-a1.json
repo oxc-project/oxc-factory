@@ -1,0 +1,38 @@
+{
+ "task": "fm1b",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "8d60b51",
+ "branch": "factory-m1/m1-status-schedule",
+ "base": "6405faa",
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) exit 0 on the tree committed as 8d60b51: 27 files / 440 tests pass, builds pass, 0 errors, 1 pre-existing lint warning.",
+ "summary": "One fast-forward commit on 6405faa. BoardFacts.stop is now number | \"unknown\" | null (the event id of the writer-added plan: stop). Of a stop and a resume read together, the later wins: a newer resume lifts/keeps building and removes the stop label without a stopped notice; a newer or unknown-order stop consumes the resume as before. Close-outs are now checked against the input status (the one whose comment showed the box), with the fixed-point loop dropped, so a chain closes out one layer per advance and nothing closes out on the first advance. Spec §3/§5/§9.7 and AGENTS.md updated.",
+ "findings": [
+  {
+   "finding": "nit-bug schedule.ts:225 (a stop always wins over a resume in the same read)",
+   "outcome": "fixed",
+   "sha": "8d60b51",
+   "test": "lets a newer stop win over a resume in the same read, and consumes the resume (event id and \"unknown\"); lets a newer resume win over a stop in the same read, and removes the stop"
+  },
+  {
+   "finding": "nit schedule.ts:309 (closedOut against the post-advance status; ticks from an earlier render)",
+   "outcome": "fixed in the pure function (unblocked() checks the input status; no fixed-point loop; status null closes out nothing); the earlier-render part needs row 3's input, so spec §3 now says the advance passes only ticks made after the passed-in status's comment was rendered",
+   "sha": "8d60b51",
+   "test": "closes out a person's task a writer closed out, once its dependencies are merged (tick waits one advance); closes out a chain of person tasks one layer per advance, in any board order"
+  }
+ ],
+ "live_checks": [
+  "None in this layer. Row 3 must pass stop as the newest writer-added plan: stop event id (\"unknown\" when the label is on but no such event is found), and closedOut only from ticks after the rendering of the status passed in. §9.7 now also covers ordering a stop against a resume: if event ids did not increase with time, a resume could override a stop added after it (not fail-safe), so that check matters more now."
+ ],
+ "gotchas": [
+  "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; the decisions.md fix worked.",
+  "Interface change for row 3: BoardFacts.stop is number | \"unknown\" | null (was boolean). remove-stop-label is also emitted when a newer resume overrides the stop; a stop added between the read and the removal would be dropped by that removal (pre-existing race, row 3's to handle, e.g. by re-reading events before removing)."
+ ],
+ "wip_branch": null,
+ "plan": {
+  "base": "factory-m1/m0-questions",
+  "head": "factory-m1/m1-status-schedule @ 8d60b51",
+  "title": "Add the plan board's build status and the scheduler's nextActions()",
+  "body": "Row 1 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #45.\n\nAdds the two pure modules the scheduler will run on. Nothing calls them yet; the advance run that gathers the facts and does the actions comes in row 3.\n\n- `plan/status.ts`: `status.json`, the build status that will sit beside `board.json` on `factory/plan-<n>`. `parseStatus()` checks it against its board and refuses anything that does not fit (wrong board, tasks missing or reordered, a state the task cannot be in, counts over the caps). `carryStatus()` keeps a task `merged` across a re-plan only when its id, files, brief, done conditions and builder are unchanged, and adds a budget when the old one is spent. `replanRefusal()` names the tasks that refuse `plan: run`.\n- `plan/schedule.ts`: the caps (3 tasks running per board, 1 retry, 2 fix rounds, 2 h / 1 h steps, 12 sandbox-hours per board) and `nextActions()`. From the board, its status and what the scheduler read live, it returns the new status, the builds and fix rounds to start, and the notices for the issue. A task starts once everything it depends on is merged; `plan: stop` starts nothing new; `plan: approved` again resumes, and of a stop and a resume read together the later one wins (a stop whose order is unknown wins); adds a budget after a budget stop and retries failed tasks once. Each resume is recorded (`handled_resume`), so it applies once, and the approval itself resumes nothing. A person's task is merged only when a writer closes it out after its dependencies merge, checked against the status whose comment showed the box, never by a resume. It is level-triggered, so the same facts twice change nothing, and a run it cannot find gets its trigger sent again.\n\nThe spec's §3 and §5 now list the status fields and these choices.\n\n`vp run ready` passes; `schedule.test.ts` covers ordering, the caps, retries, fix rounds, stop, resume, close-out, budget, carry-over and `parseStatus()`.\n\n## Live checks\n\nNone in this layer. Row 3 relies on labeler attribution from issue events (§9.4) for stop, resume and close-out, on a tick in the status comment reaching it as `issue_comment.edited` (§9.6), and on issue event ids increasing with time, which also orders a stop and a resume read together (§9.7); row 2 relies on the `updateRefs` compare-and-swap (§9.2) for writing `status.json`."
+ }
+}
