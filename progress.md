@@ -22,3 +22,4 @@
 - 2026-12-04 07:14Z: r02 landed (1 nit-bug: policy.ts:265 wildcard-free entry acts as a directory, README.md allows README.md/x; 2 nits; 2 noting-only). Added f02 (claimed) + rf02; t04 now depends on f02, rf02.
 - 2026-12-04 07:14Z: started f02 (session_018ogydYAU8XmzRaC4T5mLvJ). Running: f02. Waiting: rf02, t04, r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
 - 2026-12-04 07:16Z: f02 landed 9c522a3 (2 ff commits c9d2c99, 9c522a3 on d08df20, Dunqing/Dunqing; gate passed, worker-reported; nit-bug and both nits fixed). rf02 claimed.
+- 2026-12-04 07:16Z: started rf02 (session_018ogydYmBgeTscFaxg9j6yo). Running: rf02. Waiting: t04, r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
