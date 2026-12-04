@@ -1,0 +1,36 @@
+{
+  "status": "landed",
+  "sha": "2e247c4",
+  "branch": "factory-m1/t04-plan-agent",
+  "reviewed_range": "4f5d314..2e247c4",
+  "gate": "pass: `node_modules/.bin/vp test run src/plan` in apps/factory at 2e247c4 (pnpm 12.25.1, frozen install): 5 files / 42 tests. The full `vp run ready` was not rerun; f04 reported it passing at 2e247c4 (368 tests) and nothing changed since. Nothing deployed or run against GitHub.",
+  "summary": "All six r04 findings that asked for a change are fixed correctly, and no fix loosens a gate. relay.yml adds only `/plan` and `/approve` to the non-PR issue_comment clause (Actions' contains() is case-insensitive, matching APPROVE's /i); it still checks out nothing and puts no event text in a command, and plan's route() and the run's live checks still decide. publish-board's retry now writes the same tree (planned_at from its own step, the board otherwise built from persisted step results), and isOwnRevision() keeps a tip only when it is that tree on the tip load-direction read, which is stricter than the old tree-only check; record's retry uses the same function with unchanged meaning. renderStatus escapes `<` in every agent-text path that sits in markdown and fences prose that has a fence-like line, so the `</details>` count and the `/approve` block hold. Concurrency 2 and the README/spec edits are accurate. No must-fix or nit-bug findings.",
+  "findings": [
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/report.ts:89",
+      "summary": "In the `<summary>` line, cell() output sits in a raw HTML block, where markdown escapes are not processed: a `|` in a task id or title shows as `\\|`, and neutralize()'s backslash escapes show literally. Pre-existing (not added by f04); the new `&lt;` renders correctly there.",
+      "failure_scenario": "A task titled `a | b` shows as `a \\| b` in its collapsed heading.",
+      "suggested_fix": "Optional: render the summary text with a variant of cell() that skips the pipe escape, or leave as a cosmetic gap."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/branch.ts:155",
+      "summary": "isOwnRevision() relies on the retried step serializing the board byte-for-byte as before. It does today (planned_at, plan, direction.pin and headSha all come from persisted step results, whose key order JSON keeps); a future field computed inside publish-board would silently bring back the second revision.",
+      "failure_scenario": "Someone adds e.g. a timestamp or a freshly read value to the board inside publish-board; a retry after the move commits a second revision again.",
+      "suggested_fix": "None now; the comment on the planned-at step already says why it is separate."
+    }
+  ],
+  "r04_findings_checked": {
+    ".github/workflows/relay.yml:32 (must-fix)": "fixed 5e6c17f; AGENTS.md relay rule and the relay's header comment updated; no gate loosened",
+    "apps/factory/src/plan/workflow.ts:262 (nit-bug)": "fixed 231ee5d; first-revision retry (parent null, parentless tip) and later-revision retry both covered by isOwnRevision tests",
+    "apps/factory/src/plan/webhook.ts:80 (nit)": "documented in README dc07d1f; behavior unchanged, in Known gaps",
+    "apps/factory/src/plan/report.ts:29 (nit)": "fixed c6e49e7",
+    "apps/factory/cloudflare.config.ts:63 (nit)": "fixed dc07d1f",
+    "docs/design/self-development-m1.md:5 (nit)": "fixed 2e247c4"
+  },
+  "gotchas": [
+    "setup-repo failed again at session start; `npm i -g pnpm@12.25.1` then `pnpm install --frozen-lockfile` in a worktree worked (decisions.md fix)."
+  ],
+  "wip_branch": null
+}
