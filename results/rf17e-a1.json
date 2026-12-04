@@ -1,0 +1,24 @@
+{
+  "task": "rf17e",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "461fea3fe7c5c4b04f0b632d19a6aecfd83bf5b6",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "reviewed": "92ced37..461fea3 (one commit: 'Leave triage fixes to the factory's code for a person to merge')",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (pnpm 12.25.1, pnpm install --frozen-lockfile)",
+    "result": "pass at 461fea3: 17 test files, 240 tests passed, vp run 6/6 successful"
+  },
+  "summary": {
+    "verdict": "The decision logic is right and tested, but one structural path lets a triage fix that changes apps/factory/src auto-merge. 1 must-fix, 3 nits.",
+    "must-fix-1": "apps/factory/src/review/workflow.ts:223 and :373 (#post and #policyAtMerge) build `paths` from pulls.listFiles, which GitHub caps at 3000 files, and nothing compares the count with the pull request's `changed_files`. A triage fix that changes more than 3000 files (for example 3000 filler files under `aaa/` plus one edit to apps/factory/src/review/report.ts) gets a list without the apps/factory/src path. policyRefusal() then sees nothing to refuse, and the fix merges after an approval and green checks. The triage side does not catch this: readChanges (steps.ts:106) and forbiddenChange check only triage_forbidden and the floor, by design, so this list is the only gate on triage_human_merge. The same gap lets isSensitivePath files (package.json, pnpm-*, vite/cloudflare configs) through, so it predates f17e (from t17), but f17e makes this list the only check on the factory's own code. The code already handles this cap for the compare API (changes.ts:320 COMPARE_FILE_LIMIT). Fix: refuse a triage fix, in both places, when files.length !== current.changed_files or files.length >= 3000, and add a unit test. Not run live: pushing 3000+ files through the triage commit path and the review agent approving it are not exercised. No step limits the file count, and the gates are meant to hold whatever the verdict.",
+    "checked-ok": "Probed mergeDecision with the real policy.json and with other policies: a direct edit, a case change (APPS/Factory/SRC/x.ts), the directory itself as a file (apps/factory/src), a symlink at apps/factory or apps, a rename (changedPaths keeps previous_filename), a deletion (listFiles lists removed files), and links=null (unread modes) are all refused. A file mode change is refused because listFiles lists mode-only changes and nonFilePaths reads modes from both trees; this was not checked against live GitHub. Policies whose key is a string, null, [\"\"], or that have unknown keys or __proto__ are invalid, and the fix does not merge. An unread or missing policy does not merge. The fix cannot edit the policy that judges it: the policy is read at the base commit and again at the merge-time base tip, and .agents/ is in the floor. bump-deps does not read the key, and maintainer PRs skip policyRefusal; both are tested. The tests cover the reason text, a fix outside the paths, a symlink, and a maintainer PR. AGENTS.md's security rules are kept.",
+    "nit-1": "apps/factory/src/policy.ts:99 parsePolicy uses JSON.parse, so a duplicate key is last-wins: {\"triage_human_merge\": [\"apps/factory/src/\"], \"triage_human_merge\": []} parses as valid with no human-merge paths, and a triage fix to apps/factory/src merges (probed). A triage fix cannot write the base policy because .agents/ is in the floor, so only a maintainer's edit can cause this. It would be a silent footgun, not an attack path.",
+    "nit-2": "Outside the factory's src: apps/factory/tsconfig.json (and the root tsconfig.json) are neither sensitive nor under triage_human_merge, so a triage fix to them can still auto-merge (probed: merge true). Vite's transform reads some tsconfig compilerOptions, so this may change how the deployed Worker is compiled. Unverified whether any option this build honors changes behavior. Consider adding apps/factory/tsconfig.json to this repository's triage_human_merge, a policy-only change.",
+    "nit-3": "apps/factory/src/review/report.ts: the not-merged comment still ends 'Comment `/review` to try again.', which cannot help after a triage_human_merge refusal (f17e noted this too)."
+  },
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; decisions.md's fix (git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile) worked.",
+    "f17e's leftover branches wip/factory-foundation-f17e-x and wip/factory-foundation-f17e still need deleting (see results/f17e-a1.json)."
+  ]
+}
