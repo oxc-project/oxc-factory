@@ -13,7 +13,7 @@ import { normalizePath, touchesPattern, type RepoPolicy } from "./policy.ts";
  * on a line that already existed, with the same prefix and the same action. The workflow then
  * checks that `<tag>` is a tag of `owner/repo` pointing at exactly that SHA (see `ActionPin`).
  * Everywhere else, bump-deps is barred from `BUMP_DEPS_FORBIDDEN_PREFIXES`, from package manager
- * hooks and patch files (`PACKAGE_SOURCE`), from what the repository's policy names
+ * hooks, patch files and YAML or JSON5 project manifests (`PACKAGE_SOURCE`), from what the repository's policy names
  * (`bumpDepsForbidden`), and from any change to package manager files but registry versions
  * (`src/manifests.ts`).
  */
@@ -48,10 +48,13 @@ const TEST_FILE = /(?:^|\/)[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$/;
  * - pnpm's install hooks (`.pnpmfile.cjs`, `.pnpmfile.mjs`) and `.npmrc`, which can redirect
  *   where packages come from;
  * - patch files, which pnpm applies to installed packages (`.patch`, or anything in a `patches/`
- *   directory; the workflow also bars the files `patchedDependencies` names).
+ *   directory; the workflow also bars the files `patchedDependencies` names);
+ * - project manifests pnpm reads in place of package.json (`package.yaml`, `package.json5`, and
+ *   `package.yml` to be safe), which `src/manifests.ts` does not check: a new one is a new
+ *   workspace project whose lifecycle scripts a frozen install runs.
  */
 const PACKAGE_SOURCE =
-  /(?:^|\/)(?:\.pnpmfile\.[cm]?js|\.npmrc|[^/]+\.patch)$|(?:^|\/)patches(?:\/|$)/;
+  /(?:^|\/)(?:\.pnpmfile\.[cm]?js|\.npmrc|[^/]+\.patch|package\.(?:ya?ml|json5))$|(?:^|\/)patches(?:\/|$)/;
 
 /**
  * bump-deps: its pull request merges without review, so it never changes what a triage fix

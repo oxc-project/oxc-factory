@@ -132,7 +132,8 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         reject(`${file.path}: becomes mode ${file.mode}, not a regular file`);
       }
       const before = await fileAt(github, this.#repo, file.path, headSha);
-      const after = file.contentBase64 === null ? null : decodeManifest(file.contentBase64);
+      const after =
+        file.contentBase64 === null ? null : decodeManifest(file.path, file.contentBase64);
       problems.push(...checkManifestChange(file.path, before, after));
     }
     if (problems.length > 0) {

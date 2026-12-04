@@ -160,13 +160,19 @@ function parseWorkspace(text: string): unknown {
   }
 }
 
+/** The files held to the canonical form (`checkCanonicalForm`). */
+const CANONICAL_FILES = new Set(["pnpm-workspace.yaml", "pnpm-lock.yaml"]);
+
 /**
- * Decodes a manifest the agent wrote. Unlike `decodeBase64Utf8`, it keeps a byte order mark, and
- * bytes that are not UTF-8 become U+FFFD, so `checkCanonicalForm` sees and refuses both.
+ * Decodes a manifest at `path` the agent wrote; bytes that are not UTF-8 become U+FFFD. For the
+ * files held to the canonical form it keeps a byte order mark, unlike `decodeBase64Utf8`, so
+ * `checkCanonicalForm` sees and refuses it. A package.json loses it, as the old content read
+ * with `decodeBase64Utf8` does, since `JSON.parse` refuses one.
  */
-export function decodeManifest(base64: string): string {
+export function decodeManifest(path: string, base64: string): string {
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes);
+  const ignoreBOM = CANONICAL_FILES.has(basename(path));
+  return new TextDecoder("utf-8", { fatal: false, ignoreBOM }).decode(bytes);
 }
 
 /**
@@ -387,7 +393,7 @@ function indentOf(line: string): number {
  * pnpm-lock.yaml: the new lockfile must be in the canonical form `readYaml` accepts, with only the
  * top-level keys pnpm writes (`checkLockfileKeys`). No line the bump adds may resolve a package
  * outside the registry; lines that were already there (an existing workspace link, say) stay
- * allowed. Then the parsed lockfile is checked: `checkImporterPackages`,
+ * allowed. Then the parsed lockfile is checked: `checkImporterSet`, `checkImporterPackages`,
  * `checkDependencyAliases` and `checkResolutions`.
  */
 export function checkLockfileChange(
@@ -421,6 +427,7 @@ export function checkLockfileChange(
       problems.push(`${path}: adds ${show(trimmed)}, which is not a registry version`);
     }
   }
+  problems.push(...checkImporterSet(path, oldDocs, newDocs));
   problems.push(...checkImporterPackages(path, oldDocs, newDocs));
   problems.push(...checkDependencyAliases(path, oldDocs, newDocs));
   problems.push(...checkResolutions(path, oldDocs, newDocs));
@@ -526,6 +533,29 @@ function* importerEntries(docs: JsonObject[]): Generator<[string, string, Json, 
       }
     }
   }
+}
+
+/**
+ * pnpm-lock.yaml: each document lists the same importers (workspace projects) as the old one at
+ * its index. A new importer is a new workspace project, whose own lifecycle scripts a frozen
+ * install runs, and an importer needs no entries, so `checkImporterPackages` alone would not see
+ * one (`apps/evil: {}`). A gone one is a project the bump dropped.
+ */
+function checkImporterSet(path: string, oldDocs: JsonObject[], newDocs: JsonObject[]): string[] {
+  const importers = (doc: JsonObject | undefined) =>
+    doc && isObject(doc.importers) ? Object.keys(doc.importers) : [];
+  const problems: string[] = [];
+  for (let index = 0; index < Math.max(oldDocs.length, newDocs.length); index++) {
+    const before = new Set(importers(oldDocs[index]));
+    const after = new Set(importers(newDocs[index]));
+    for (const importer of after) {
+      if (!before.has(importer)) problems.push(`${path}: adds the importer ${show(importer)}`);
+    }
+    for (const importer of before) {
+      if (!after.has(importer)) problems.push(`${path}: removes the importer ${show(importer)}`);
+    }
+  }
+  return problems;
 }
 
 /**

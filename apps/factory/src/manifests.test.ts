@@ -152,6 +152,17 @@ describe("package.json", () => {
     ).toEqual(["apps/factory/package.json: changes pnpm settings other than overrides"]);
   });
 
+  it("reads a package.json that starts with a byte order mark", () => {
+    const bom = (text: string) => btoa(`\xEF\xBB\xBF${text}`);
+    const before = decodeManifest("package.json", bom(json(PACKAGE)));
+    const after = decodeManifest(
+      "apps/factory/package.json",
+      bom(json({ ...PACKAGE, dependencies: { ...PACKAGE.dependencies, zod: "^4.7.0" } })),
+    );
+    expect(after.startsWith("{")).toBe(true);
+    expect(checkPackageJsonChange("package.json", before, after)).toEqual([]);
+  });
+
   it("refuses new, deleted and unparsable package.json files", () => {
     expect(checkPackageJsonChange("apps/evil/package.json", null, "{}")).toHaveLength(1);
     expect(checkPackageJsonChange("package.json", "{}", null)).toHaveLength(1);
@@ -373,6 +384,32 @@ describe("pnpm-lock.yaml", () => {
         ),
       ),
     ).toHaveLength(1);
+  });
+
+  it("refuses an added or removed importer", () => {
+    // rf17d: a new project needs only this line, and a frozen install runs its postinstall.
+    expect(lockChange(LOCKFILE.replace("\npackages:\n", "  apps/evil: {}\n\npackages:\n"))).toEqual(
+      ['pnpm-lock.yaml: adds the importer "apps/evil"'],
+    );
+    expect(lockChange(LOCKFILE.replace("\npackages:\n", "  apps/evil:\n\npackages:\n"))).toEqual([
+      'pnpm-lock.yaml: adds the importer "apps/evil"',
+    ]);
+    expect(
+      checkLockfileChange(
+        "pnpm-lock.yaml",
+        LOCKFILE.replace("\npackages:\n", "  apps/old: {}\n\npackages:\n"),
+        LOCKFILE,
+      ),
+    ).toEqual(['pnpm-lock.yaml: removes the importer "apps/old"']);
+    // pnpm 12 writes two documents; each keeps its own importers.
+    const twoDocs = `${IS_ODD}---\n${LOCKFILE}`;
+    expect(
+      checkLockfileChange(
+        "pnpm-lock.yaml",
+        twoDocs,
+        `${IS_ODD.replace("\npackages:\n", "  apps/evil: {}\n\npackages:\n")}---\n${LOCKFILE}`,
+      ),
+    ).toEqual(['pnpm-lock.yaml: adds the importer "apps/evil"']);
   });
 
   it("allows an aliased importer moved to a new version of the same package", () => {
@@ -614,8 +651,10 @@ describe("canonical form", () => {
     const what = (problems: string[]) =>
       problems.map((p) => p.replace(/^[^ ]+ has | which.*$/g, ""));
     // decodeManifest keeps a BOM and turns bytes that are not UTF-8 into U+FFFD.
-    expect(what(at(decodeManifest(btoa(`\xEF\xBB\xBF${IS_ODD}`))))).toEqual(["a byte order mark,"]);
-    expect(what(at(decodeManifest(btoa(`${IS_ODD}# \xFF\n`))))).toEqual([
+    expect(what(at(decodeManifest("pnpm-lock.yaml", btoa(`\xEF\xBB\xBF${IS_ODD}`))))).toEqual([
+      "a byte order mark,",
+    ]);
+    expect(what(at(decodeManifest("pnpm-lock.yaml", btoa(`${IS_ODD}# \xFF\n`))))).toEqual([
       "bytes that are not UTF-8,",
     ]);
     expect(what(at(`${IS_ODD}# \uD800\n`))).toEqual(["bytes that are not UTF-8,"]);
@@ -637,7 +676,7 @@ describe("canonical form", () => {
     expect(checkLockfileChange("pnpm-lock.yaml", IS_ODD, IS_ODD.replaceAll("\n", "\r\n"))).toEqual(
       [],
     );
-    expect(decodeManifest(btoa(IS_ODD))).toBe(IS_ODD);
+    expect(decodeManifest("pnpm-lock.yaml", btoa(IS_ODD))).toBe(IS_ODD);
   });
 
   it("accepts a real pnpm update --latest", () => {

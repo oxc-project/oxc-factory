@@ -236,6 +236,11 @@ describe("repository policy", () => {
     expect(floor(".npmrc")).toBe(true);
     expect(floor("packages/a/.pnpmfile.cjs")).toBe(true);
     expect(floor("patches/a.patch")).toBe(true);
+    // rf17d: pnpm reads these as project manifests, and runs a new project's postinstall.
+    for (const path of ["apps/evil/package.yaml", "package.json5", "a/b/Package.YML"]) {
+      expect([path, floor(path)]).toEqual([path, true]);
+    }
+    expect(floor("apps/factory/package.json")).toBe(false);
     // The pin rule, not this bar, decides `.github/`.
     expect(floor(".github/workflows/ci.yml")).toBe(false);
     expect(floor("apps/factory/src/protected.ts")).toBe(false);
