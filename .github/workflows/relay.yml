@@ -1,9 +1,10 @@
 name: Factory relay
 
 # Forwards issue and pull request events to the factory's `POST /webhook`, signed with the
-# webhook secret the way a GitHub App delivery is: `plan: run` and `plan: approved` added to an
-# issue, a tick in a plan's status comment and a quote-reply of a plan's question go to the plan
-# agent, other issue events to triage, pull requests to review.
+# webhook secret the way a GitHub App delivery is: `plan: run`, `plan: approved` and `plan: stop`
+# added to an issue, a tick in a plan's status comment, a quote-reply of a plan's question and a
+# build branch's pull request closing go to the plan agent, other issue events to triage, other
+# pull requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
@@ -18,7 +19,7 @@ on:
   issue_comment:
     types: [created, edited]
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, closed]
 
 permissions: {}
 
@@ -29,8 +30,12 @@ jobs:
       github.event.sender.type != 'Bot' &&
       ((github.event_name == 'issues' &&
       (github.event.action != 'labeled' || github.event.label.name == 'triage: implement' ||
-      github.event.label.name == 'plan: run' || github.event.label.name == 'plan: approved')) ||
-      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+      github.event.label.name == 'plan: run' || github.event.label.name == 'plan: approved' ||
+      github.event.label.name == 'plan: stop')) ||
+      (github.event_name == 'pull_request_target' && github.event.action != 'closed' &&
+      !github.event.pull_request.draft) ||
+      (github.event_name == 'pull_request_target' && github.event.action == 'closed' &&
+      startsWith(github.event.pull_request.head.ref, 'factory/build-')) ||
       (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
       contains(join(github.event.issue.labels.*.name, ','), 'plan:') &&
       ((github.event.action == 'edited' && github.event.comment.user.type == 'Bot') ||
