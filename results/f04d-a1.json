@@ -1,0 +1,46 @@
+{
+  "status": "landed",
+  "sha": "3a68712",
+  "branch": "factory-m1/t04-plan-agent",
+  "base": "48ea700",
+  "gate": "pass: node_modules/.bin/vp run ready (pnpm 12.25.1, frozen install, typegen first) at 3a68712: vp check 0 errors, 1 pre-existing warning; 25 test files / 377 tests; all builds. Plain fast-forward push 48ea700..3a68712.",
+  "summary": "One commit, 3a68712. (a) Plan labels now follow triage: implement: route() puts the webhook sender in the trigger as labeler, the queue checks them live with its existing metadata token (planAuthority), and the run's checkLabeler refuses unless the issue's events name that sender as the label's last adder and they pass hasWriteAccess; events naming someone else or no one are refused, never credited. PlanAgent.enqueue()'s override and the issues:read token are gone (ReadPermissions back to contents/metadata), so AGENTS.md lists two token exceptions again. (b) planningAt() asks the Workflows API about a recorded run with no end: a terminal status (complete, errored, terminated; runEnded()) or a not-found instance no longer counts as in progress; any other status, or a status read error (thrown, the step retries), still blocks. committedBefore still guards a board such a run published. Docs: AGENTS.md, README, the M1 spec.",
+  "findings": [
+    {
+      "finding": "nit-bug: labeler from the last labeled event without a sender cross-check (direction.ts:127, agent.ts:50)",
+      "outcome": "fixed in 3a68712",
+      "tests": "labelProblem and checkLabeler tests for events naming someone else, a missing sender, and a non-writer sender; route test asserts the sender becomes labeler"
+    },
+    {
+      "finding": "nit: widened scoped token issues:read (github.ts:71, agent.ts:38-41)",
+      "outcome": "fixed in 3a68712: token and the enqueue override removed; AGENTS.md Security back to two exceptions, the queue's write-access token now named for plan labels too"
+    },
+    {
+      "finding": "nit: test 'starts nothing for a plan: label…' overstates (direction.test.ts:132)",
+      "outcome": "fixed in 3a68712: renamed to 'refuses …', and a new webhook.test.ts test asserts via planAuthority + decide() that a non-writer's label never takes or displaces the pending slot"
+    },
+    {
+      "finding": "nit-bug: terminated plan run blocks approvals (workflow.ts:442, planning.ts:18)",
+      "outcome": "fixed in 3a68712 (agent.ts planningAt, planning.ts runEnded)",
+      "tests": "runEnded unit tests; planningAt's Durable Object path itself has no unit test (it needs the Agents SDK), only its pure parts"
+    },
+    {
+      "finding": "nit: approval added during a re-plan dropped silently (workflow.ts:358-360)",
+      "outcome": "won't fix this round: not cheap (needs the approve run to reason about a removed label's event against plan run times); kept as a Known gap at workflow.ts:360"
+    },
+    {
+      "finding": "noting-only: direction form triaged first; relay if; f04c deviations 3-6",
+      "outcome": "no change needed"
+    }
+  ],
+  "deviations": [
+    "A terminated run that ended after the label was added no longer blocks that approval (its end time is unknown); the tip must still be committed before the label, so nothing it published after the label is approvable.",
+    "A trigger with no labeler (one queued before this deploy, or a payload without sender) is unverified in the queue and refused by the run."
+  ],
+  "gotchas": [
+    "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; the decisions.md fix worked.",
+    "The repo's pre-commit hook runs vp check --fix, so a gate started before committing can fail on formatting the hook then fixes; rerun the gate on the committed tree."
+  ],
+  "wip_branch": "wip/factory-m1-f04d (holds 3a68712, same as the PR tip; can be deleted)",
+  "known_gaps": "### Known gaps\n\n- `apps/factory/src/plan/webhook.ts:75`: both labels share the issue's one pending slot, so a newer one silently replaces a waiting one, and the replaced label stays on the issue (documented in README). Fix: comment and remove the label when a pending trigger is displaced.\n- `apps/factory/src/plan/direction.ts:115`: if GitHub's events API lags the webhook, the events do not yet name the sender, so the run refuses the label and removes it; the writer adds it again. Fix: retry the events read briefly before refusing.\n- `apps/factory/src/plan/agent.ts:26`: the in-progress check compares the plan agent's clock with GitHub's event time, so a label added within clock skew of a run's start or end may be judged wrongly. Fix: record run start and end from GitHub times.\n- `apps/factory/src/plan/workflow.ts:360`: `plan: approved` added while a plan run is active is removed by that run's labels step, so the queued approval run skips without a comment. The new status comment and `plan: ready` do show the board as unapproved. Fix: when the label is gone and a plan run started after its event, post the refusal anyway.\n- `apps/factory/src/plan/workflow.ts:125`: a failed plan run's status comment drops the board SHA and approval instructions for the last good board, which is still approvable. Fix (M2): keep them.\n- `apps/factory/src/plan/workflow.ts:484`: the direction hash is checked in check-board, seconds before record writes the approval. Fix: repeat the check inside record.\n- `apps/factory/src/plan/report.ts:89`: the `<summary>` line is raw HTML, so a `|` in a task title shows as `\\|`. Fix: skip the pipe escape there.\n- `apps/factory/src/plan/branch.ts:159`: `isOwnRevision()` relies on a retried publish serializing the board identically; a field computed inside publish-board would bring back duplicate revisions. Fix: compute new fields in an earlier step.\n"
+}
