@@ -1,0 +1,52 @@
+{
+  "task": "fm0b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "eb1dce88a1eab2498f079e5d9904a9dc25fd5428",
+  "branch": "factory-m1/m0-questions",
+  "range": "e99d549..eb1dce8",
+  "gate": "vp run ready (node_modules/.bin/vp, pnpm 12.25.1, after vp run -r typegen) on eb1dce8: exit 0, 26 test files / 410 tests pass, 0 errors, 1 pre-existing lint warning (changes.test.ts unused 'merged').",
+  "commits": [
+    "fea7273 Keep people who cannot push from using up the quote-reply check cap",
+    "eb1dce8 Say to plan again when an approval finds a failed run's status comment"
+  ],
+  "summary": "The quote-reply scan is now the pure, tested quoteReplies() in answers.ts. Only authors who pass hasWriteAccess count toward MAX_QUOTE_WRITERS (20); non-writers are checked once and skipped, so they no longer use up the cap or hold read-through back within a run. A separate MAX_QUOTE_CHECKS (200 distinct authors per run) bounds the API calls; past either cap the scan stops before that comment and approval refuses (fail closed, as before). The approval check now refuses with 'add `plan: run`' when the live status comment is missing or shows no revision (a failed run's). AGENTS.md and spec \u00a77a updated.",
+  "findings": [
+    {
+      "finding": "nit-bug: outsiders can block approval via the MAX_AUTHORS cap",
+      "outcome": "fixed fea7273",
+      "note": "Writers-only cap plus a 200-check budget. Not literally unbounded: 201+ distinct non-writer accounts quote-replying since the last recorded answers still refuse approval (fail closed). A truly unbounded fix would need repos.listCollaborators(permission: push), rejected because a list that leaves out a writer (visibility, affiliation) would let approval skip that writer's answer, loosening the gate; it would also be a new live dependency."
+    },
+    {
+      "finding": "nit: failed-run status gives an inapplicable remedy",
+      "outcome": "fixed eb1dce8",
+      "note": "Refusal names the reasons and says to add `plan: run`, then the approval label again."
+    },
+    {
+      "finding": "noting-only: duplicate box reads unticked on both sides",
+      "outcome": "no change"
+    },
+    {
+      "finding": "noting-only: check reads comments at run time, not label time",
+      "outcome": "no change"
+    }
+  ],
+  "live_checks": [
+    "A tick in the App's comment sends issue_comment.edited with sender = the person who ticked and changes.body.from = the previous body (spec \u00a79 item 6). Undocumented; if it fails, no tick is recorded (route ignores edits without changes; fail closed).",
+    "updateRefs compare-and-swap (moveBranch), used by record-answers like every board revision (\u00a79 item 2).",
+    "The App's comment user.type is 'Bot' in the relay payload (relay if) and comment.user.login == botLogin live (run check)."
+  ],
+  "gotchas": [
+    "setup-repo failed at session start; npm i -g pnpm@12.25.1 from /, pnpm install --frozen-lockfile in a fresh worktree, then vp run -r typegen worked first time.",
+    "Read-through still persists only when an answer run records a change, so non-writer quote-replies are re-checked by each run (one call each, up to 200); they no longer block."
+  ],
+  "wip_branch": null,
+  "plan": {
+    "base": "factory-m1/t04-plan-agent",
+    "head": "factory-m1/m0-questions",
+    "sha": "eb1dce88a1eab2498f079e5d9904a9dc25fd5428",
+    "label": "review: skip",
+    "title": "Answer a plan's questions by ticking an option or quote-replying",
+    "body": "Stacked on #44. First of the M2 stack: it adds the M2 spec (`docs/design/self-development-m2.md`) and lets maintainers answer a plan's questions on the issue, so `plan: approved` approves the answers along with the tasks. Before this, the only way to answer was a free-form comment followed by `plan: run`, and the board did not record the answer.\n\nThe status comment now shows each question as a `Question qN:` line, with one checkbox per option and one for Other. The planner's recommendation starts ticked. A maintainer who can push answers in one of two ways:\n\n- **Tick another box.** The relay now forwards `issue_comment.edited`. The factory compares the event's old and new comment bodies to find which box was ticked, and records it as that sender's answer.\n- **Quote-reply a question line** and write the answer below the quote. This is recorded as an Other answer. One comment can answer several questions.\n\nEach answer run commits the answers to the board as their own revision, with `replan: true`, then plans again in the same run. The planner sees the answers on the previous board as data. A question that comes back unchanged keeps its answer; one that changed is asked again. An approval refuses a board that is still waiting for its re-plan.\n\nSome answers are not recorded, and the factory says so on the issue: a tick on an outdated revision, a tick of Other with no text, two boxes ticked at once, a quote of a question that changed since, an empty or overlong answer, or any answer after approval. People without push access are ignored. GitHub lets the Moderate role edit, and so tick in, the App's comment, so an ignored tick is undone the next time the comment is rendered from the board.\n\n`plan: approved` approves only a board that holds every answer given before the label. The relay delivers each event on its own, so the label can arrive before a tick made just before it, or displace its queued run. The approval is refused, with a note to wait for the answer run and add the label again, while the status comment's boxes differ from the board's answers (whoever ticked them) or a maintainer's quote-reply is not recorded yet. Only quote-reply authors who can push count toward the 20 authors a run checks, so people who cannot push cannot block an approval by quoting questions; at most 200 authors are checked per run. After a failed run, whose status comment shows no plan, the refusal says to add `plan: run` instead.\n\nUnit tests cover parsing ticks and quotes, resolving and carrying answers, rendering, routing and the board checks; `vp run ready` passes.\n\nLive checks this relies on, run after merge:\n- A tick sends `issue_comment.edited` with the person who ticked as `sender` and the old body in `changes.body.from` (spec \u00a79, item 6). The docs do not say this.\n- The board branch's `updateRefs` compare-and-swap (\u00a79, item 2), which records answers like other revisions.\n- The relay forwards an edit only when the payload's `comment.user.type` is `Bot` for the App's status comment. If GitHub reports it otherwise, no tick is forwarded.\n\nKnown limitation: the queue keeps one pending run, so a tick whose trigger a newer one replaces is not recorded. The re-render shows it unticked, so it can be ticked again. Quote-replies are never lost, because each run reads every unread one.\n"
+  }
+}
