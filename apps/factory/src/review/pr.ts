@@ -57,7 +57,7 @@ export async function loadPullRequest(
   if (hasLabel(labels, SKIP_LABEL)) return { skip: `the pull request is labeled ${SKIP_LABEL}` };
   const sameRepo = pr.head.repo?.full_name.toLowerCase() === pr.base.repo.full_name.toLowerCase();
   if (sameRepo && pr.head.ref === BUMP_DEPS_BRANCH) {
-    return { skip: "it is bump-deps' pull request, which merges on its own" };
+    return { skip: "it is bump-deps' pull request, which the factory does not review" };
   }
   if (pr.base.ref !== pr.base.repo.default_branch) {
     return { skip: `it targets ${pr.base.ref}, not ${pr.base.repo.default_branch}` };
