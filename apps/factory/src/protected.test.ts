@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import policyText from "../../../.agents/policy.json?raw";
 import { NO_POLICY, parsePolicy, type RepoPolicy } from "./policy.ts";
 import {
+  BUILD_CONFIG_NAMES,
   bumpDepsForbidden,
   isProtectedPath,
   isSamePath,
@@ -149,6 +150,13 @@ describe("protected paths", () => {
       "src/tailwind.css",
     ]) {
       expect([path, isSensitivePath(path)]).toEqual([path, false]);
+    }
+  });
+
+  it("names in BUILD_CONFIG_NAMES only build configs BUILD_CONFIG matches", () => {
+    for (const name of BUILD_CONFIG_NAMES) {
+      const matches = ["ts", "json"].some((ext) => isSensitivePath(name.replace("*", ext)));
+      expect([name, matches]).toEqual([name, true]);
     }
   });
 

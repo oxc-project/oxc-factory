@@ -40,6 +40,22 @@ const BUILD_CONFIG =
   /(?:^|\/)(?:(?:vite|vitest|cloudflare|postcss|tailwind)\.config\.[cm]?[jt]s|vitest\.workspace\.(?:[cm]?[jt]s|json)|wrangler\.(?:json|jsonc|toml)|\.postcssrc(?:\.(?:json|ya?ml|[cm]?[jt]s))?)$/;
 
 /**
+ * The build configs `BUILD_CONFIG` matches, as names for the agent's prompt. `protected.test.ts`
+ * checks that each one matches `BUILD_CONFIG`, so a name added there must be added here.
+ */
+export const BUILD_CONFIG_NAMES = [
+  "vite.config.*",
+  "vitest.config.*",
+  "vitest.workspace.*",
+  "cloudflare.config.*",
+  "wrangler.*",
+  "postcss.config.*",
+  ".postcssrc",
+  ".postcssrc.*",
+  "tailwind.config.*",
+] as const;
+
+/**
  * Every file Vitest would run as a test, at any depth: where a repository's deploy runs the tests
  * before it builds, in the same checkout, a test could rewrite the source that ships.
  */
