@@ -88,3 +88,4 @@
 - 2026-12-04 11:15Z: rfm0 landed (1 nit-bug: outsiders can block approval via the MAX_AUTHORS cap; 1 nit; 2 noting-only). Added fm0b (claimed) + rfm0b, the last round for m0; m1 depends on them.
 - 2026-12-04 11:16Z: started fm0b (session_018ogydZMoY77ZXMdLULR6XN). Running: fm0b. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
 - 2026-12-04 11:19Z: fm0b landed eb1dce8 (2 ff commits on e99d549, Dunqing/Dunqing; gate passed, worker-reported). rfm0b claimed.
+- 2026-12-04 11:20Z: started rfm0b (session_018ogydY7ey9rv7udHXfd8dM). Running: rfm0b. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
