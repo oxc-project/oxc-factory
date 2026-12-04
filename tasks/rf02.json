@@ -7,7 +7,7 @@
   "files": [],
   "brief": "Read-only review of f02: only the commits f02 added on factory-m1/t02-auto-merge-allowlist on top of d08df20 (d08df20..9c522a3), checked against the settled findings in results/r02-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of t02. Write findings to results/rf02-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way.",
   "model": null,
-  "status": "running",
+  "status": "landed",
   "session": "session_018ogydYmBgeTscFaxg9j6yo",
   "attempts": 1,
   "wip_branch": null,
