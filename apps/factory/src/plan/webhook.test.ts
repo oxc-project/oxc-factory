@@ -311,7 +311,7 @@ describe("close-out boxes", () => {
     };
   }
 
-  it("turns a tick of a close-out box into a close-out advance, trusted as its sender", () => {
+  it("turns a tick of a close-out box into a close-out advance, which never displaces a run", () => {
     const routed = route("issue_comment", edit(status, ticked), REPO, DELIVERY);
     expect(routed).toEqual({
       trigger: {
@@ -324,7 +324,20 @@ describe("close-out boxes", () => {
       },
     });
     const trigger = (routed as { trigger: PlanTrigger }).trigger;
-    expect(planAuthority(trigger)).toEqual({ kind: "writer", login: "bob" });
+    const authority = planAuthority(trigger).kind;
+    expect(authority).toBe("unverified");
+    // A writer's pending `plan: run` stays; the run it starts ends by advancing the board.
+    const pending = { active: "plan-42-a", pending: "plan-42-c" };
+    expect(decide(pending, planRunId(trigger), authority)).toEqual({ action: "keep-pending" });
+    expect(decide({ active: null, pending: "plan-42-c" }, planRunId(trigger), authority)).toEqual({
+      action: "start-pending",
+      queueAfter: true,
+    });
+    // It may take an empty slot behind the active run.
+    expect(decide({ active: "plan-42-a", pending: null }, planRunId(trigger), authority)).toEqual({
+      action: "queue",
+      replaces: null,
+    });
   });
 
   it("keeps an edit that also ticks an answer an answer", () => {

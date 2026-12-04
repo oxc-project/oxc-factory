@@ -205,6 +205,39 @@ export function replanBlockers(statusText: string): string[] | null {
   return replanRefusal(parsed.data as unknown as BuildStatus);
 }
 
+/**
+ * Whether `plan: run` may re-plan an approved board whose status is `statusText`:
+ * - `ok`: it may;
+ * - `unreadable`: the text is not a status, so a run may be in flight;
+ * - `blocked`: `tasks` still run (`replanBlockers()`) on a board that is `stopped` or building,
+ *   or is `onHold`.
+ *
+ * A board on hold (it fails the factory's checks now) keeps a status no advance can change, since
+ * `writeStatus()` never writes one beside it, so its tasks would show as running for good. Once a
+ * writer's `plan: stop` is on the issue (`stop`, from `stopFact()`, is an event id), its re-plan
+ * is allowed whatever the status says: it writes an unapproved revision, so nothing new starts
+ * until a writer approves it. An `"unknown"` stop does not count, since no writer is known to
+ * have added it.
+ */
+export type ReplanCheck =
+  | { kind: "ok" }
+  | { kind: "unreadable" }
+  | { kind: "blocked"; tasks: string[]; stopped: boolean; onHold: boolean };
+
+export function replanCheck(
+  statusText: string,
+  onHold: boolean,
+  stop: number | "unknown" | null,
+): ReplanCheck {
+  if (onHold && typeof stop === "number") return { kind: "ok" };
+  const tasks = replanBlockers(statusText);
+  if (tasks === null) return { kind: "unreadable" };
+  if (tasks.length === 0) return { kind: "ok" };
+  // `replanBlockers()` parsed it, so it is a JSON object with a state.
+  const stopped = (JSON.parse(statusText) as { state: string }).state === "stopped";
+  return { kind: "blocked", tasks, stopped, onHold };
+}
+
 const looseTask = z.object({
   id: z.string(),
   depends_on: z.array(z.string()),
