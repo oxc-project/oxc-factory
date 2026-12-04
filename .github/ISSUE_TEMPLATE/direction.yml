@@ -1,0 +1,37 @@
+name: Direction
+description: A larger goal for the factory to plan. A maintainer comments /plan to start the planner.
+labels: [direction]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A direction is a goal larger than one issue. After you open it, a maintainer comments `/plan`, and the plan agent posts a task board for a maintainer to approve. Nothing is built from it yet.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should be true when this is done, and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints
+      description: Rules the work must keep, such as compatibility, security rules, or files not to touch.
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Checkable conditions, one per line.
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What this direction does not cover.
+  - type: input
+    id: design
+    attributes:
+      label: Design doc
+      description: Optional. A path in the repository or a link.
