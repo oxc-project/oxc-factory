@@ -20,6 +20,10 @@ const reviewSandbox = defineContainer({
   name: "factory-review-sandbox",
   schedulingPolicy: "durable-object",
 });
+const planSandbox = defineContainer({
+  name: "factory-plan-sandbox",
+  schedulingPolicy: "durable-object",
+});
 
 const RETENTION = { successRetention: "30 days", errorRetention: "30 days" } as const;
 
@@ -37,6 +41,7 @@ export default defineConfig({
       BumpAgent: exports.durableObject({ storage: "sqlite", container: bumpSandbox }),
       TriageAgent: exports.durableObject({ storage: "sqlite", container: triageSandbox }),
       ReviewAgent: exports.durableObject({ storage: "sqlite", container: reviewSandbox }),
+      PlanAgent: exports.durableObject({ storage: "sqlite", container: planSandbox }),
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
       // The Workflow names are what the website and `scripts/logs.ts` look runs up by.
       BumpDepsWorkflow: exports.workflow({
@@ -55,6 +60,11 @@ export default defineConfig({
         concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
+      PlanWorkflow: exports.workflow({
+        name: "plan",
+        concurrency: { limit: 1 },
+        defaultRetention: RETENTION,
+      }),
     },
     env: {
       // Agent bindings are named after their class (BumpAgent → BUMP_AGENT): the Agents SDK
@@ -62,6 +72,7 @@ export default defineConfig({
       BUMP_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BumpAgent" }),
       TRIAGE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "TriageAgent" }),
       REVIEW_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ReviewAgent" }),
+      PLAN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "PlanAgent" }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
       BUMP_WORKFLOW: bindings.workflow({
         name: "bump-deps",
@@ -78,27 +89,37 @@ export default defineConfig({
         worker: WORKER,
         exportName: "ReviewWorkflow",
       }),
+      PLAN_WORKFLOW: bindings.workflow({
+        name: "plan",
+        worker: WORKER,
+        exportName: "PlanWorkflow",
+      }),
       /** The repository bump-deps keeps up to date. */
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
       /** The repository whose issues triage handles; webhooks from other repositories are ignored. */
       TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
       /** The repository whose pull requests review reviews and merges. */
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
+      /**
+       * The repository whose direction issues the plan agent plans (`/plan`, `/approve`); webhooks
+       * from other repositories are ignored.
+       */
+      PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
       // Secrets carry the same name as the GitHub Actions secrets they come from; see the
       // Configuration section of README.md.
       /** Cloudflare account that owns the AI Gateway; not necessarily the one this Worker runs in. */
       AI_GATEWAY_ACCOUNT_ID: bindings.secret(),
       /** API token for the gateway account, with Workers AI Read. */
       AI_GATEWAY_API_TOKEN: bindings.secret(),
-      /** The GitHub App installed on TARGET_REPO, TRIAGE_REPO and REVIEW_REPO. */
+      /** The GitHub App installed on TARGET_REPO, TRIAGE_REPO, REVIEW_REPO and PLAN_REPO. */
       FACTORY_APP_ID: bindings.secret(),
       /** The App's key as PKCS#8 PEM; the Deploy workflow converts GitHub's PKCS#1 `.pem`. */
       FACTORY_APP_PRIVATE_KEY: bindings.secret(),
       /** Verifies every delivery to `POST /webhook`, which the Factory relay workflow signs with it. */
       FACTORY_WEBHOOK_SECRET: bindings.secret(),
-      /** Bearer token for `POST /run` and `POST /triage`, which start runs by hand. */
+      /** Bearer token for `POST /run`, `POST /triage` and `POST /plan`, which start runs by hand. */
       FACTORY_RUN_TOKEN: bindings.secret(),
     },
   },
-  containers: [bumpSandbox, triageSandbox, reviewSandbox],
+  containers: [bumpSandbox, triageSandbox, reviewSandbox, planSandbox],
 });

@@ -1,0 +1,505 @@
+import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
+import type { AgentWorkflowEvent } from "agents/workflows";
+import { branchTip } from "../changes.ts";
+import {
+  appCredentials,
+  connectApp,
+  parseRepo,
+  upsertMarkedComment,
+  type AppCredentials,
+  type RepoRef,
+} from "../github.ts";
+import { describeError, log } from "../log.ts";
+import { POLICY_PATH } from "../policy.ts";
+import {
+  CLEANUP_STEP,
+  GITHUB_RETRY,
+  PREPARE_STEP,
+  prepareSandbox,
+  readPolicyFile,
+  readSkillAt,
+} from "../steps.ts";
+import type { PlanAgent } from "./agent.ts";
+import {
+  APPROVAL_FILE,
+  BOARD_FILE,
+  checkBoard,
+  planOutputSchema,
+  validatePlan,
+  type ApprovalRecord,
+  type Board,
+  type PlanOutput,
+  type ValidPlan,
+} from "./board.ts";
+import { planBranch, readBoardBranch, treeFiles, writeRevision } from "./branch.ts";
+import { checkCommand, directionHash, loadDirection } from "./direction.ts";
+import { SKILL_PATH, fixPlanPrompt, planPrompt } from "./prompt.ts";
+import {
+  renderApproved,
+  renderPlanInvalid,
+  renderPlanReady,
+  renderRefused,
+  renderStatus,
+  renderStatusFailed,
+  runMarker,
+  statusMarker,
+} from "./report.ts";
+import type { PlanTrigger } from "./webhook.ts";
+
+export type PlanResult =
+  | { status: "skipped"; reason: string }
+  | { status: "published"; sha: string; tasks: number; comment: string }
+  | { status: "plan-invalid"; errors: string[]; comment: string }
+  | { status: "refused"; reason: string; comment: string }
+  | { status: "approved"; sha: string; by: string; commit: string; comment: string }
+  | { status: "approval-refused"; reason: string; comment: string };
+
+/** The status comment's URL on `issue`, or null if there is none yet. */
+async function findStatus(
+  github: Awaited<ReturnType<typeof connectApp>>["github"],
+  ref: RepoRef,
+  issue: number,
+  botLogin: string,
+): Promise<string | null> {
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...ref,
+    issue_number: issue,
+    per_page: 100,
+  });
+  const marker = statusMarker(issue);
+  return (
+    comments.find((comment) => comment.user?.login === botLogin && comment.body?.includes(marker))
+      ?.html_url ?? null
+  );
+}
+
+/**
+ * One run of a direction issue's plan agent. A `plan` (or `manual`) run reads the direction and
+ * the code, has the planner write a plan, checks it (`validatePlan()`), and commits it to the
+ * board branch; an `approve` run checks the board a writer named and records the approval on
+ * it. The agent never writes to GitHub; every write happens in a step here.
+ */
+export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
+  get #repo(): RepoRef {
+    return parseRepo(this.env.PLAN_REPO);
+  }
+
+  get #creds(): AppCredentials {
+    return appCredentials(this.env);
+  }
+
+  override async run(
+    event: AgentWorkflowEvent<PlanTrigger>,
+    step: ThinkWorkflowStep,
+  ): Promise<PlanResult> {
+    const trigger = event.payload;
+    const runId = event.instanceId;
+    let result: PlanResult;
+    try {
+      result =
+        trigger.kind === "approve"
+          ? await this.#approve(trigger, runId, step)
+          : await this.#plan(trigger, runId, step);
+    } catch (error) {
+      // Code outside steps reruns on every replay, and the steps below replay the run.
+      await step
+        .do("record-failure", async () => {
+          log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+        })
+        .catch(() => {
+          // Best effort; the run's own error is the one to report.
+        });
+      if (trigger.kind !== "approve") {
+        try {
+          await step.do("mark-failed", GITHUB_RETRY, async () => {
+            const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+            await upsertMarkedComment(
+              github,
+              this.#repo,
+              trigger.issue,
+              botLogin,
+              statusMarker(trigger.issue),
+              renderStatusFailed(trigger.issue, runId),
+            );
+          });
+        } catch {
+          // Best effort; the run's own error is the one to report.
+        }
+      }
+      throw error;
+    } finally {
+      // An approval never starts the sandbox; only a plan run cleans it up.
+      if (trigger.kind !== "approve") {
+        await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
+      }
+    }
+    // After cleanup, so the issue's next queued run never meets this run's sandbox.
+    await step.reportComplete(result);
+    return result;
+  }
+
+  /** Posts (or, on a retried step, updates) this run's own short comment. */
+  async #comment(step: ThinkWorkflowStep, runId: string, issue: number, body: string) {
+    return step.do("comment", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const url = await upsertMarkedComment(
+        github,
+        this.#repo,
+        issue,
+        botLogin,
+        runMarker(runId),
+        body,
+      );
+      log("comment", { runId, url });
+      return url;
+    });
+  }
+
+  async #plan(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
+    const repo = this.env.PLAN_REPO;
+    const branch = planBranch(trigger.issue);
+
+    const loaded = await step.do("load-direction", GITHUB_RETRY, async () => {
+      log("plan-start", { runId, repo, trigger });
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const command = await checkCommand(github, this.#repo, trigger);
+      if ("skip" in command) {
+        log("run-end", { runId, status: "skipped", reason: command.skip });
+        return command;
+      }
+      const direction = await loadDirection(github, this.#repo, trigger.issue);
+      if ("skip" in direction) {
+        log("run-end", { runId, status: "skipped", reason: direction.skip });
+        return direction;
+      }
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const problem = current.tip !== null && current.problem !== null ? current.problem : null;
+      const previousBoard = current.tip !== null && current.problem === null ? current.board : null;
+      log("direction-loaded", {
+        runId,
+        issue: direction.url,
+        comments: direction.comments.length,
+        sha256: direction.pin.sha256,
+        boardTip: current.tip,
+        boardProblem: problem ?? undefined,
+      });
+      return { direction, previousBoard, problem };
+    });
+    if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
+    const { direction, previousBoard } = loaded;
+    if (loaded.problem !== null)
+      return this.#refusePlan(step, runId, trigger.issue, loaded.problem);
+
+    // Earlier runs are on the issue as comments and on the board branch; this run starts a fresh
+    // conversation. A step, so a replay never clears a prompt this run already submitted.
+    await step.do("reset-conversation", () => this.agent.resetConversation());
+
+    const { headSha } = await step.do("prepare", PREPARE_STEP, () =>
+      prepareSandbox(this.agent, this.#creds, repo, runId),
+    );
+
+    const policy = await step.do("read-policy", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      return readPolicyFile(github, this.#repo, headSha, runId);
+    });
+    if (!policy.ok) {
+      return this.#refusePlan(
+        step,
+        runId,
+        trigger.issue,
+        `\`${POLICY_PATH}\` on the default branch is invalid, and the board's checks depend on it; fix it, then \`/plan\` again`,
+      );
+    }
+
+    const skill = await step.do("read-skill", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const content = await readSkillAt(github, this.#repo, headSha, SKILL_PATH);
+      log("skill", { runId, path: SKILL_PATH, at: headSha, content });
+      return content;
+    });
+
+    const output = await step.prompt("plan", {
+      prompt: planPrompt({ repo, headSha, skill, direction, previousBoard }),
+      output: planOutputSchema,
+      timeout: "60 minutes",
+    });
+    const first = await step.do("validate-plan", async () => {
+      const checked = validatePlan(output, policy.policy);
+      log("plan", { runId, ...output, valid: checked.ok });
+      if (!checked.ok) log("plan-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
+      return checked;
+    });
+    let plan: ValidPlan;
+    if (first.ok) {
+      plan = first.plan;
+    } else {
+      const fixed: PlanOutput = await step.prompt("fix-plan", {
+        prompt: fixPlanPrompt(first.errors),
+        output: planOutputSchema,
+        timeout: "20 minutes",
+      });
+      const second = await step.do("validate-fixed-plan", async () => {
+        const checked = validatePlan(fixed, policy.policy);
+        log("plan", { runId, ...fixed, valid: checked.ok, attempt: 2 });
+        if (!checked.ok) log("plan-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
+        return checked;
+      });
+      if (!second.ok) {
+        const comment = await this.#comment(
+          step,
+          runId,
+          trigger.issue,
+          renderPlanInvalid(runId, second.errors),
+        );
+        await step.do("record-end", async () => {
+          log("run-end", { runId, status: "plan-invalid", errors: second.errors });
+        });
+        return { status: "plan-invalid", errors: second.errors, comment };
+      }
+      plan = second.plan;
+    }
+
+    const published = await step.do("publish-board", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      // Read again: the branch may have changed since load-direction.
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip !== null && current.problem !== null) {
+        return { ok: false as const, refused: current.problem as string };
+      }
+      const board: Board = {
+        version: 1,
+        repo,
+        issue: trigger.issue,
+        direction: direction.pin,
+        base_sha: headSha,
+        plan_run: runId,
+        // A step's result is persisted, so a replay keeps this time.
+        planned_at: new Date().toISOString(),
+        ...plan,
+      };
+      const { data: repository } = await github.rest.repos.get(this.#repo);
+      const sha = await writeRevision(github, this.#repo, {
+        repositoryId: repository.node_id,
+        issue: trigger.issue,
+        from: current.tip,
+        files: { [BOARD_FILE]: `${JSON.stringify(board, null, 2)}\n` },
+        message: `Plan #${trigger.issue}\n\nRun ${runId}, from ${headSha}.`,
+      });
+      log("board-published", { runId, branch, sha, from: current.tip, tasks: plan.tasks.length });
+      return { ok: true as const, sha, board };
+    });
+    if (!published.ok) {
+      return this.#refusePlan(step, runId, trigger.issue, published.refused);
+    }
+
+    const status = await step.do("status", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      return upsertMarkedComment(
+        github,
+        this.#repo,
+        trigger.issue,
+        botLogin,
+        statusMarker(trigger.issue),
+        renderStatus({ repo, board: published.board, sha: published.sha, branch, approval: null }),
+      );
+    });
+    const comment = await this.#comment(
+      step,
+      runId,
+      trigger.issue,
+      renderPlanReady(runId, repo, published.sha, status),
+    );
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "published", sha: published.sha, comment });
+    });
+    return { status: "published", sha: published.sha, tasks: plan.tasks.length, comment };
+  }
+
+  /** Ends a plan run that may not write the board, saying why on the issue. */
+  async #refusePlan(
+    step: ThinkWorkflowStep,
+    runId: string,
+    issue: number,
+    reason: string,
+  ): Promise<PlanResult> {
+    const comment = await this.#comment(
+      step,
+      runId,
+      issue,
+      renderRefused({
+        runId,
+        what: "Planning",
+        reason: `\`${planBranch(issue)}\` cannot be written (${reason})`,
+      }),
+    );
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "refused", reason });
+    });
+    return { status: "refused", reason, comment };
+  }
+
+  async #approve(
+    trigger: PlanTrigger,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<PlanResult> {
+    const repo = this.env.PLAN_REPO;
+    const branch = planBranch(trigger.issue);
+    const sha = trigger.sha ?? "";
+
+    const loaded = await step.do("load-approval", GITHUB_RETRY, async () => {
+      log("approve-start", { runId, repo, trigger });
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const command = await checkCommand(github, this.#repo, trigger);
+      if ("skip" in command) {
+        log("run-end", { runId, status: "skipped", reason: command.skip });
+        return command;
+      }
+      const { data: issue } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: trigger.issue,
+      });
+      if (issue.pull_request || issue.state !== "open") {
+        log("run-end", { runId, status: "skipped", reason: "the issue is not an open issue" });
+        return { skip: "the issue is not an open issue" };
+      }
+      return { by: command.comment!.author, comment: command.comment! };
+    });
+    if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
+
+    const checked = await step.do("check-board", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const refuse = (reason: string, details: string[] = []) => {
+        log("approval-refused", { runId, sha, reason, details });
+        return { refused: reason, details };
+      };
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip === null) return refuse(`\`${branch}\` does not exist`);
+      if (current.problem !== null) return refuse(`\`${branch}\` is not the factory's own`);
+      if (current.tip !== sha) {
+        return refuse(`${sha} is not the tip of \`${branch}\`, which is ${current.tip}`);
+      }
+      if (current.approved) return refuse(`${sha} is already approved`);
+      const files = await treeFiles(github, this.#repo, sha);
+      if (files.size !== 1 || !files.has(BOARD_FILE) || current.board === null) {
+        return refuse(`${sha} is not a board revision`);
+      }
+      const defaultBranch = (await github.rest.repos.get(this.#repo)).data.default_branch;
+      const head = await branchTip(github, this.#repo, defaultBranch);
+      if (head === null) throw new Error(`The default branch ${defaultBranch} is missing`);
+      const policy = await readPolicyFile(github, this.#repo, head, runId);
+      if (!policy.ok) return refuse(`\`${POLICY_PATH}\` on the default branch is invalid`);
+      const board = checkBoard(current.board, { repo, issue: trigger.issue }, policy.policy);
+      if (!board.ok)
+        return refuse("the board does not pass the factory's checks now", board.errors);
+      const { data: issue } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: trigger.issue,
+      });
+      const hash = await directionHash(issue.title, issue.body ?? "");
+      if (hash !== board.board.direction.sha256) {
+        return refuse("the issue's title or body changed since it was planned; `/plan` again");
+      }
+      return { board: board.board, boardBlob: files.get(BOARD_FILE)! };
+    });
+    if ("refused" in checked) {
+      const status = await step.do("find-status", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        return findStatus(github, this.#repo, trigger.issue, botLogin);
+      });
+      const comment = await this.#comment(
+        step,
+        runId,
+        trigger.issue,
+        renderRefused({
+          runId,
+          what: "Approval",
+          reason: checked.refused,
+          details: checked.details,
+          statusUrl: status,
+        }),
+      );
+      await step.do("record-end", async () => {
+        log("run-end", { runId, status: "approval-refused", reason: checked.refused });
+      });
+      return { status: "approval-refused", reason: checked.refused, comment };
+    }
+
+    const record: ApprovalRecord = {
+      approved_sha: sha,
+      by: loaded.by,
+      comment_id: trigger.commentId!,
+      comment_url: loaded.comment.url,
+      // The comment's time, not the step's, so a retried step writes the same tree.
+      at: loaded.comment.createdAt,
+    };
+    const commit = await step.do("record", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip === null || current.problem !== null) {
+        throw new Error(`${branch} changed while the approval was recorded`);
+      }
+      const approvalText = `${JSON.stringify(record, null, 2)}\n`;
+      const files = { [BOARD_FILE]: { sha: checked.boardBlob }, [APPROVAL_FILE]: approvalText };
+      let tip: string;
+      if (current.tip === sha) {
+        tip = await writeRevision(github, this.#repo, {
+          repositoryId: (await github.rest.repos.get(this.#repo)).data.node_id,
+          issue: trigger.issue,
+          from: sha,
+          files,
+          message: `Approve the plan for #${trigger.issue}\n\nApproved by ${loaded.by} at ${sha}.`,
+        });
+      } else {
+        // A retry after the move: only this very approval commit may be there.
+        const { data: tipCommit } = await github.rest.git.getCommit({
+          ...this.#repo,
+          commit_sha: current.tip,
+        });
+        const { data: tree } = await github.rest.git.createTree({
+          ...this.#repo,
+          tree: [
+            { path: BOARD_FILE, mode: "100644", type: "blob", sha: checked.boardBlob },
+            { path: APPROVAL_FILE, mode: "100644", type: "blob", content: approvalText },
+          ],
+        });
+        const mine =
+          tipCommit.parents.length === 1 &&
+          tipCommit.parents[0]!.sha === sha &&
+          tipCommit.tree.sha === tree.sha;
+        if (!mine) throw new Error(`${branch} moved from ${sha} before the approval was recorded`);
+        tip = current.tip;
+      }
+      log("approval-recorded", { runId, branch, sha, by: loaded.by, commit: tip });
+      return tip;
+    });
+
+    const status = await step.do("status", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      return upsertMarkedComment(
+        github,
+        this.#repo,
+        trigger.issue,
+        botLogin,
+        statusMarker(trigger.issue),
+        renderStatus({
+          repo,
+          board: checked.board,
+          sha,
+          branch,
+          approval: { by: loaded.by, sha, commit, commentUrl: loaded.comment.url },
+        }),
+      );
+    });
+    const comment = await this.#comment(
+      step,
+      runId,
+      trigger.issue,
+      renderApproved(runId, repo, loaded.by, sha, status),
+    );
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "approved", sha, by: loaded.by, commit });
+    });
+    return { status: "approved", sha, by: loaded.by, commit, comment };
+  }
+}

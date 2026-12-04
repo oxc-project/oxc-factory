@@ -16,8 +16,10 @@ import {
   Octokit,
   connectApp,
   createReadToken,
+  decodeBase64Utf8,
   entryAt,
   fileAt,
+  httpStatus,
   parseRepo,
   type AppCredentials,
   type FileChange,
@@ -211,4 +213,56 @@ async function blobShas(
     }
     return entries;
   });
+}
+
+/**
+ * The skill at `path` at commit `sha`, through the contents API, for an agent that must not
+ * read it from its sandbox (the review agent, whose sandbox runs the pull request's code, and the
+ * plan agent). Fails without retrying, naming
+ * the cause, when it is missing, is not a regular file (the API resolves a symlink only to a
+ * file in the repository), is over the API's 1 MB inline limit, or is empty.
+ */
+export async function readSkillAt(
+  github: Octokit,
+  ref: RepoRef,
+  sha: string,
+  path: string,
+): Promise<string> {
+  const tooLarge = `${path} is over 1 MB, too large for the GitHub contents API.`;
+  let data;
+  try {
+    ({ data } = await github.rest.repos.getContent({ ...ref, path, ref: sha }));
+  } catch (error) {
+    if (httpStatus(error) === 404) {
+      throw new NonRetryableError(
+        `${path} not found in the repository. Commit a skill there that tells the agent what to do.`,
+      );
+    }
+    // Over 1 MB, the default media type may answer 403 with the error code `too_large`.
+    if (httpStatus(error) === 403 && responseText(error).includes("too_large")) {
+      throw new NonRetryableError(tooLarge);
+    }
+    throw error;
+  }
+  if (Array.isArray(data) || data.type !== "file") {
+    const kind = Array.isArray(data) ? "a directory" : `a ${data.type}`;
+    throw new NonRetryableError(
+      `${path} is ${kind}, not a file. Commit the skill as a regular file.`,
+    );
+  }
+  if (data.encoding !== "base64") throw new NonRetryableError(tooLarge);
+  const content = decodeBase64Utf8(data.content);
+  if (content.trim() === "") {
+    throw new NonRetryableError(
+      `${path} is empty. Commit a skill there that tells the agent what to do.`,
+    );
+  }
+  return content;
+}
+
+/** The body of a failed request's response, as text, or "" when it has none. */
+function responseText(error: unknown): string {
+  const data = (error as { response?: { data?: unknown } }).response?.data;
+  if (data === undefined) return "";
+  return typeof data === "string" ? data : JSON.stringify(data);
 }

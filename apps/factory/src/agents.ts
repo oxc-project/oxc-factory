@@ -4,6 +4,7 @@
  */
 import { getAgentByName } from "agents";
 import type { BumpAgent } from "./bump-deps/agent.ts";
+import type { PlanAgent } from "./plan/agent.ts";
 import type { ReviewAgent } from "./review/agent.ts";
 import type { TriageAgent } from "./triage/agent.ts";
 
@@ -23,4 +24,10 @@ export function triageAgent(env: Env, issue: number) {
 export function reviewAgent(env: Env, pr: number) {
   const namespace = env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>;
   return getAgentByName<Env, ReviewAgent>(namespace, `${env.REVIEW_REPO}#${pr}`);
+}
+
+/** One plan agent (conversation, sandbox, and run queue) per direction issue. */
+export function planAgent(env: Env, issue: number) {
+  const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return getAgentByName<Env, PlanAgent>(namespace, `${env.PLAN_REPO}#${issue}`);
 }
