@@ -14,6 +14,8 @@
     "setup-repo failed; decisions.md's pnpm 12.25.1 fix worked.",
     "The user switched to talking to this worker directly (relayed by the report session) and accepted the evaluation with 'Ok fine' after the Discussions REST correction.",
     "The auto-mode check denied a write probe (POST) of the Discussions REST API; REST discussion writes remain unverified.",
-    "Found while revising: a triage fix can auto-merge changes to apps/factory/src (the merge gate included) today; only bump-deps is barred from it (code read on t12/t14, not tested)."
-  ]
+    "Found while revising: a triage fix can auto-merge changes to apps/factory/src (the merge gate included) today; only bump-deps is barred from it (code read on t12/t14, not tested).",
+    "At the user's direct request and approval of the exact text, opened issue #25 summarizing the evaluation (self-development from a GitHub issue; compared with #24). Checked: GitHub's stacks REST API accepts App installation tokens (public preview); GraphQL updateRefs for App tokens is undocumented and needs one live call after deploy."
+  ],
+  "issue": "https://github.com/oxc-project/oxc-factory/issues/25"
 }
