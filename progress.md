@@ -116,3 +116,4 @@
 - 2026-12-04 11:57Z: rfm2 landed (no must-fix/nit-bug; 1 noting-only added to m3 brief). m2 final tip d38d5e0. m3 claimed.
 - 2026-12-04 11:58Z: started m3 (session_018ogydcUu1sEiYPMryxLkkb, from d38d5e0). Running: m3. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
 - 2026-12-04 11:59Z: dispatcher context 553k/784k; SENT "rotate" to the report session 11:59Z. Passes continue until board.json names a successor.
+- 2026-12-04 11:58Z: dispatcher session_018ogydZZLaXJwuyvo3zgBdX succeeds session_018ogydYQnbHRFeHyd7Xj2LG. Deleting the predecessor's check trig_01C8vJDAfrHV6nfpRGaYBwWG was refused by the permission check; left in place (it fires into the predecessor, which forwards). Own check trig_01SH5LH8yijrkcvc8Rimnpzb at 13:13Z. Running: m3 (working). Blocked: none. Predecessor to archive once idle 30 min.
