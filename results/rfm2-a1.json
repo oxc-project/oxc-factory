@@ -1,0 +1,22 @@
+{
+  "task": "rfm2",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "d38d5e0d64bd964b0c83dee37f38e5efe073ef6e",
+  "reviewed": "e74a046..d38d5e0 on factory-m1/m2-status-json (one commit)",
+  "gate": "Read-only review of the diff (branch.ts, branch.test.ts, AGENTS.md, spec §3) against rm2-a1's three nit-bugs, checkApprovedBoard()/checkBoard() in board.ts at d38d5e0, and AGENTS.md Rules. Gate not re-run: setup-repo failed at session start (no node_modules); fm2 reports `vp run ready` exit 0 at d38d5e0 and no finding needed a run to confirm.",
+  "summary": "No must-fix, no nit-bug. All three rm2 nit-bugs are fixed correctly and nothing is loosened. writeStatus() now validates with checkApprovedBoard() over read.board/read.approval (the blobs it commits beside), which also re-runs checkBoard() vs the live policy and the approval match: strictly tighter than before (repo compared case-insensitively, so `${owner}/${repo}` is fine). statusText() sorts keys recursively (arrays keep order), so a retried write gives the same tree and isOwnRevision() holds. readHistory() now reads until a short page or past the cap: 500 is complete (one extra listCommits), 501+ truncates to 500 with complete false, and the moved-while-read check still runs on both exits. Tests cover each case. One noting-only item for row 3.",
+  "findings": [
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/branch.ts:402",
+      "summary": "writeStatus() now refuses any status write when the approved board fails checkBoard() against the default branch's policy now, including a write meant to record that the build stopped.",
+      "failure_scenario": "After approval, a policy change on main forbids a path a planned task touches; row 3 tries to write status 'stopped: policy' and writeStatus() throws, so status.json never says why the board stopped (the board still fails closed, since readApprovedBoard()+checkApprovedBoard() refuse it too).",
+      "suggested_fix": "Row 3: when checkApprovedBoard() fails on read, report the reason on the issue (status comment) rather than trying to record it in status.json; no change to writeStatus() needed."
+    }
+  ],
+  "gotchas": [
+    "setup-repo for oxc-factory failed at session start again (see /tmp/refresh-oxc-factory.log); this review did not re-run the gate."
+  ],
+  "wip_branch": null
+}
