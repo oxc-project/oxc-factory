@@ -23,6 +23,7 @@ describe("parsePolicy", () => {
       policy: {
         bump_deps_forbidden: ["src/"],
         triage_forbidden: [],
+        triage_human_merge: [],
         tests_and_build_configs_run_at_deploy: true,
       },
     });
@@ -54,6 +55,10 @@ describe("parsePolicy", () => {
         false,
       ]);
     }
+    expect(parsePolicy(JSON.stringify({ triage_human_merge: ["../src"] }))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("triage_human_merge"),
+    });
     expect(
       parsePolicy(JSON.stringify({ triage_forbidden: Array.from({ length: 101 }, () => "a") })),
     ).toMatchObject({ ok: false });

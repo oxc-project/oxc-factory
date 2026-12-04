@@ -1,7 +1,13 @@
 import { z } from "zod";
 import { absolutize, inlineCode, neutralize } from "../markdown.ts";
 import { POLICY_PATH, type ParsedPolicy } from "../policy.ts";
-import { isSensitivePath, isTriageForbiddenPath, triageForbidden } from "../protected.ts";
+import {
+  isSensitivePath,
+  isTriageForbiddenPath,
+  triageForbidden,
+  triageHumanMerge,
+  type PathChange,
+} from "../protected.ts";
 
 /** What the agent returns after reviewing. Every field is required; see the sentinels. */
 export const reviewSchema = z.object({
@@ -89,7 +95,8 @@ function listPaths(paths: readonly string[]): string {
  *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines;
  * - a triage fix, written from an untrusted issue, also never changes a file that runs in CI
  *   or at deploy time (`isSensitivePath`), nor a path the base commit's policy forbids a triage
- *   fix (`triageForbidden`), and never merges when that policy is invalid or unread.
+ *   fix (`triageForbidden`) or leaves to a person to merge (`triageHumanMerge`), and never
+ *   merges when that policy is invalid or unread.
  */
 export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.verdict !== "approve") return { merge: false, reason: "the review did not approve" };
@@ -118,10 +125,11 @@ export function mergeDecision(input: MergeInput): MergeDecision {
 }
 
 /**
- * Why the repository's policy (`policy`, read at the base commit) refuses a triage fix that
- * changes `paths`, or null if it allows it. It refuses an invalid or unread policy, a path the
- * policy forbids a triage fix, and a symbolic link (`links`) that can stand in for one, as
- * `touchesPattern` explains. The merge step checks it again against the newest base commit.
+ * Why the repository's policy (`policy`, read at the base commit) refuses to merge a triage fix
+ * that changes `paths`, or null if it allows it. It refuses an invalid or unread policy, a path
+ * the policy forbids a triage fix or leaves to a person to merge, and a symbolic link (`links`)
+ * that can stand in for one, as `touchesPattern` explains. The merge step checks it again
+ * against the newest base commit.
  */
 export function policyRefusal(
   input: Pick<MergeInput, "paths" | "policy" | "links">,
@@ -130,26 +138,48 @@ export function policyRefusal(
     const state = input.policy ? "is invalid" : "could not be read";
     return { merge: false, reason: `the base commit's ${inlineCode(POLICY_PATH)} ${state}` };
   }
-  const forbid = triageForbidden(input.policy.policy);
-  const forbidden = input.paths.filter((path) => forbid({ path, link: false }));
-  if (forbidden.length > 0) {
+  return (
+    matchRefusal(
+      input,
+      triageForbidden(input.policy.policy),
+      "the repository's policy forbids a triage fix",
+    ) ??
+    matchRefusal(
+      input,
+      triageHumanMerge(input.policy.policy),
+      "the repository's policy (`triage_human_merge`) leaves to a person, so a person must merge this pull request",
+    )
+  );
+}
+
+/**
+ * The refusal for the paths `matches` matches, directly or as a symbolic link (`links`) that can
+ * stand in for a match; `what` names what the match means.
+ */
+function matchRefusal(
+  input: Pick<MergeInput, "paths" | "links">,
+  matches: (change: PathChange) => boolean,
+  what: string,
+): MergeDecision | null {
+  const direct = input.paths.filter((path) => matches({ path, link: false }));
+  if (direct.length > 0) {
     return {
       merge: false,
-      reason: `this triage fix changes ${listPaths(forbidden)}, which the repository's policy forbids a triage fix`,
+      reason: `this triage fix changes ${listPaths(direct)}, which ${what}`,
     };
   }
   const links = input.links;
   const linked = input.paths.filter(
-    (path) => (links === null || links.has(path)) && forbid({ path, link: true }),
+    (path) => (links === null || links.has(path)) && matches({ path, link: true }),
   );
   if (linked.length > 0) {
-    const what =
+    const kind =
       links === null
         ? "each of which may be a symbolic link (the factory could not read their modes)"
         : "a symbolic link or other non-file";
     return {
       merge: false,
-      reason: `this triage fix changes ${listPaths(linked)}, ${what}, which can stand in for a path the repository's policy forbids a triage fix`,
+      reason: `this triage fix changes ${listPaths(linked)}, ${kind}, which can stand in for a path ${what}`,
     };
   }
   return null;
