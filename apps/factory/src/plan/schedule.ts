@@ -1,0 +1,355 @@
+/**
+ * The scheduler's decision (`docs/design/self-development-m2.md` §3, §5): `nextActions()` takes an
+ * approved board, its `status.json` and what the scheduler just read from GitHub, and returns the
+ * new status and what to do: builds and fix rounds to start, notices for the issue, and labels.
+ * Pure and level-triggered: it recomputes from the facts every time, so a lost or repeated advance
+ * only delays work, and the caps below are enforced here. The scheduler (the plan agent's
+ * `advance` run) gathers the facts and does the actions in steps.
+ */
+import type { Board } from "./board.ts";
+import {
+  RUNNING_STATES,
+  initialStatus,
+  type BuildStatus,
+  type StopReason,
+  type TaskStatus,
+} from "./status.ts";
+
+/** Tasks building or fixing at once, per board; others wait. */
+export const MAX_RUNNING_TASKS = 3;
+/** Automatic retries of a failed build attempt, before the task is `failed`. */
+export const MAX_RETRIES = 1;
+/** Fix rounds per task (review findings or a conflict), before it needs a person. */
+export const MAX_FIX_ROUNDS = 2;
+/** The implement step of a build attempt; past it, the attempt fails. */
+export const BUILD_STEP_MS = 2 * 60 * 60 * 1000;
+/** The fix step of a fix round; past it, the round fails. */
+export const FIX_STEP_MS = 60 * 60 * 1000;
+/** Sandbox time a board may spend (build and fix steps) before it stops; a resume adds as much. */
+export const BOARD_BUDGET_MS = 12 * 60 * 60 * 1000;
+
+/** The caps `parseStatus()` checks a status against. */
+export const STATUS_CAPS = { retries: MAX_RETRIES, fixRounds: MAX_FIX_ROUNDS } as const;
+
+/**
+ * The outcome of the task's current run: the build attempt `attempt`, or, in `fixing`, fix round
+ * `fix_rounds` of it. `none` means no such run is known (its trigger may have been lost); `ms` is
+ * the sandbox time its build or fix step took. A failure with `retry: false` is one a retry cannot
+ * change: an area or policy violation, or an invalid policy.
+ */
+export type RunOutcome =
+  | { kind: "none" }
+  | { kind: "running" }
+  | { kind: "succeeded"; ms: number }
+  | { kind: "failed"; ms: number; retry: boolean };
+
+/** The task's pull request from `factory/build-<n>-<id>`, read live. */
+export interface PullFacts {
+  number: number;
+  state: "open" | "closed" | "merged";
+  head: string;
+  /** GitHub's `mergeable`; `null` while it computes it. */
+  mergeable: boolean | null;
+  /** Whether its branch holds a commit that is not the App's (`branchState()`). */
+  othersCommits: boolean;
+}
+
+/** The review agent's recorded verdict on the pull request's head (`PullFacts.head`). */
+export type ReviewVerdict = "none" | "pending" | "approve" | "blocking";
+
+export interface TaskFacts {
+  run: RunOutcome;
+  pr: PullFacts | null;
+  review: ReviewVerdict;
+}
+
+/**
+ * What the scheduler read. `stop` and `resume` are `plan: stop` and `plan: approved` added by a
+ * writer since the status was written, attributed from the issue's events as M1 does. A task the
+ * map leaves out has no run, pull request or review; a read that fails must fail the step, never
+ * leave a task out.
+ */
+export interface BoardFacts {
+  stop: boolean;
+  resume: boolean;
+  tasks: Readonly<Record<string, TaskFacts>>;
+}
+
+/** Something a writer must see on the issue, posted as a short comment. */
+export type Notice =
+  | { kind: "person-builds"; tasks: string[] }
+  | { kind: "needs-person"; task: string; reason: string }
+  | { kind: "failed"; task: string; reason: string }
+  | { kind: "ready"; task: string; pr: number }
+  | { kind: "stopped"; reason: StopReason }
+  | { kind: "done" };
+
+export type Action =
+  /** Start build attempt `attempt` from the default branch's head; a repeat starts nothing new. */
+  | { kind: "build"; task: string; attempt: number }
+  /** Start fix round `round` on the task's pull request, at `head`. */
+  | {
+      kind: "fix";
+      task: string;
+      attempt: number;
+      round: number;
+      cause: "review" | "conflict";
+      pr: number;
+      head: string;
+    }
+  | { kind: "notify"; notice: Notice }
+  /** Remove `plan: stop`, once the stop it asked for is recorded. */
+  | { kind: "remove-stop-label" };
+
+export interface Schedule {
+  status: BuildStatus;
+  actions: Action[];
+  /** Whether the issue should carry `plan: building`. */
+  buildingLabel: boolean;
+  /** Whether `status` differs from the status passed in, so it needs a new revision. */
+  changed: boolean;
+}
+
+const NO_FACTS: TaskFacts = { run: { kind: "none" }, pr: null, review: "none" };
+
+/** Whether every task `task` depends on is merged. */
+function unblocked(board: Board, status: BuildStatus, id: string): boolean {
+  const task = board.tasks.find((t) => t.id === id)!;
+  return task.depends_on.every((dep) => status.tasks.find((t) => t.id === dep)?.state === "merged");
+}
+
+function toPerson(task: TaskStatus, reason: string, notices: Notice[]): void {
+  task.state = "needs-person";
+  task.reason = reason;
+  notices.push({ kind: "needs-person", task: task.id, reason });
+}
+
+/**
+ * Applies what the pull request shows to a task that has one (`in-review` or `ready`). Returns
+ * the fix the task wants, if any; the dispatch phase decides whether it starts now.
+ */
+function observePull(
+  task: TaskStatus,
+  pr: PullFacts | null,
+  review: ReviewVerdict,
+  notices: Notice[],
+): "review" | "conflict" | null {
+  if (!pr || pr.number !== task.pr) {
+    toPerson(task, "its pull request is gone", notices);
+    return null;
+  }
+  if (pr.state === "merged") {
+    task.state = "merged";
+    task.head = pr.head;
+    return null;
+  }
+  if (pr.state === "closed") {
+    toPerson(task, "its pull request was closed without merging", notices);
+    return null;
+  }
+  if (pr.othersCommits) {
+    toPerson(task, "someone else committed to its branch", notices);
+    return null;
+  }
+  task.head = pr.head;
+  const cause = pr.mergeable === false ? "conflict" : review === "blocking" ? "review" : null;
+  if (cause) {
+    if (task.fix_rounds >= MAX_FIX_ROUNDS) {
+      toPerson(
+        task,
+        cause === "conflict"
+          ? `its pull request conflicts, and its ${MAX_FIX_ROUNDS} fix rounds are used`
+          : `the review still blocks it after ${MAX_FIX_ROUNDS} fix rounds`,
+        notices,
+      );
+      return null;
+    }
+    task.state = "in-review";
+    return cause;
+  }
+  if (review === "approve") {
+    if (task.state !== "ready") notices.push({ kind: "ready", task: task.id, pr: pr.number });
+    task.state = "ready";
+  } else {
+    task.state = "in-review";
+  }
+  return null;
+}
+
+/**
+ * The scheduler's next step for an approved board. `status` is the board's `status.json`, already
+ * checked by `parseStatus()`, or `null` before the first advance, which starts from
+ * `initialStatus()` and names the tasks a person builds.
+ *
+ * In order: a resume (`plan: approved` again) lifts a stop, adds one budget after a budget stop,
+ * gives each `failed` task one more attempt, restarts a `needs-person` task whose pull request is
+ * closed or gone, and closes out a person's task whose dependencies are merged. A stop (`plan:
+ * stop`, which wins over a resume) starts nothing new; running attempts finish and open pull
+ * requests stay. Then each task's run and pull request are observed, the board is done when every
+ * task is merged, and stops when its sandbox time reaches the budget. Only then, while the board
+ * builds, are fix rounds and builds started, in board order, up to `MAX_RUNNING_TASKS` running;
+ * a task starts once every task it depends on is merged.
+ */
+export function nextActions(
+  board: Board,
+  status: BuildStatus | null,
+  facts: BoardFacts,
+  boardSha: string,
+): Schedule {
+  const notices: Notice[] = [];
+  const actions: Action[] = [];
+  const s: BuildStatus = status
+    ? structuredClone(status)
+    : initialStatus(board, boardSha, BOARD_BUDGET_MS);
+  if (!status) {
+    const people = s.tasks.filter((t) => t.state === "person-builds").map((t) => t.id);
+    if (people.length > 0) notices.push({ kind: "person-builds", tasks: people });
+  }
+  const factsOf = (id: string): TaskFacts => facts.tasks[id] ?? NO_FACTS;
+
+  if (s.state !== "done" && facts.resume && !facts.stop) {
+    if (s.state === "stopped") {
+      if (s.stopped === "budget")
+        s.budget_ms = Math.max(s.budget_ms, s.sandbox_ms) + BOARD_BUDGET_MS;
+      s.state = "building";
+      s.stopped = null;
+    }
+    for (const task of s.tasks) {
+      const pr = factsOf(task.id).pr;
+      const restart =
+        task.state === "failed" ||
+        (task.state === "needs-person" && (!pr || pr.number !== task.pr || pr.state === "closed"));
+      if (restart) {
+        Object.assign(task, { state: "waiting", failures: MAX_RETRIES, fix_rounds: 0 });
+        Object.assign(task, { pr: null, head: null, reason: null });
+      } else if (task.state === "person-builds" && unblocked(board, s, task.id)) {
+        task.state = "merged";
+      }
+    }
+  }
+  if (facts.stop) {
+    if (s.state === "building") {
+      s.state = "stopped";
+      s.stopped = "person";
+      notices.push({ kind: "stopped", reason: "person" });
+    }
+    actions.push({ kind: "remove-stop-label" });
+  }
+
+  const wantsFix = new Map<string, "review" | "conflict">();
+  for (const task of s.tasks) {
+    const { run, pr, review } = factsOf(task.id);
+    if (RUNNING_STATES.includes(task.state)) {
+      if (run.kind === "none" || run.kind === "running") continue;
+      s.sandbox_ms += run.ms;
+      const fixing = task.state === "fixing";
+      task.fix_cause = null;
+      if (run.kind === "failed") {
+        if (fixing) {
+          toPerson(task, `fix round ${task.fix_rounds} failed`, notices);
+        } else {
+          task.failures += 1;
+          if (run.retry && task.failures <= MAX_RETRIES) {
+            Object.assign(task, { state: "waiting", pr: null, head: null });
+          } else {
+            const reason = run.retry
+              ? `build attempt ${task.attempt} failed, with no retries left`
+              : `build attempt ${task.attempt} failed in a way a retry cannot change`;
+            task.state = "failed";
+            task.reason = reason;
+            notices.push({ kind: "failed", task: task.id, reason });
+          }
+        }
+        continue;
+      }
+      if (!pr || pr.state !== "open" || (fixing && pr.number !== task.pr)) {
+        toPerson(
+          task,
+          fixing
+            ? "its fix round ended without its pull request open"
+            : "its build opened no pull request",
+          notices,
+        );
+        continue;
+      }
+      task.state = "in-review";
+      task.pr = pr.number;
+      task.head = pr.head;
+    }
+    if (task.state === "in-review" || task.state === "ready") {
+      const cause = observePull(task, pr, review, notices);
+      if (cause) wantsFix.set(task.id, cause);
+    } else if (
+      task.state === "needs-person" &&
+      pr &&
+      pr.number === task.pr &&
+      pr.state === "merged"
+    ) {
+      task.state = "merged";
+      task.head = pr.head;
+      task.reason = null;
+    }
+  }
+
+  if (s.state !== "done" && s.tasks.every((t) => t.state === "merged")) {
+    s.state = "done";
+    s.stopped = null;
+    notices.push({ kind: "done" });
+  }
+  if (s.state === "building" && s.sandbox_ms >= s.budget_ms) {
+    s.state = "stopped";
+    s.stopped = "budget";
+    notices.push({ kind: "stopped", reason: "budget" });
+  }
+
+  if (s.state === "building") {
+    let running = s.tasks.filter((t) => RUNNING_STATES.includes(t.state)).length;
+    for (const task of s.tasks) {
+      const run = factsOf(task.id).run;
+      if (RUNNING_STATES.includes(task.state) && run.kind === "none") {
+        // A run the scheduler started but cannot find: send its trigger again. The trigger is named
+        // by its attempt and round, so a repeat of one that did arrive starts nothing new.
+        actions.push(dispatch(task));
+        continue;
+      }
+      if (running >= MAX_RUNNING_TASKS) continue;
+      const cause = wantsFix.get(task.id);
+      if (cause) {
+        task.state = "fixing";
+        task.fix_rounds += 1;
+        task.fix_cause = cause;
+        actions.push(dispatch(task));
+        running += 1;
+      } else if (task.state === "waiting" && unblocked(board, s, task.id)) {
+        task.state = "building";
+        task.attempt += 1;
+        actions.push(dispatch(task));
+        running += 1;
+      }
+    }
+  }
+
+  actions.push(...notices.map((notice): Action => ({ kind: "notify", notice })));
+  return {
+    status: s,
+    actions,
+    buildingLabel: s.state === "building",
+    changed: JSON.stringify(s) !== JSON.stringify(status),
+  };
+}
+
+/** The trigger that starts (or restarts) the task's current run. */
+function dispatch(task: TaskStatus): Action {
+  if (task.state === "fixing") {
+    return {
+      kind: "fix",
+      task: task.id,
+      attempt: task.attempt,
+      round: task.fix_rounds,
+      cause: task.fix_cause!,
+      pr: task.pr!,
+      head: task.head!,
+    };
+  }
+  return { kind: "build", task: task.id, attempt: task.attempt };
+}
