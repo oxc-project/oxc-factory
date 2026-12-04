@@ -1,0 +1,22 @@
+{
+  "task": "f18c",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "c8dda74",
+  "branch": "factory-foundation/t18-review-fixes-b",
+  "commits": {
+    "c09c183": "rf18b #1",
+    "bea54b3": "rf18b #2, #4",
+    "78d0fce": "rf18b #3",
+    "c8dda74": "rf18b #5"
+  },
+  "gate": "pass: node_modules/.bin/vp run ready (pnpm 12.25.1, frozen lockfile) at c8dda74: check clean (65 files), 11 files / 141 tests passed, 6/6 tasks successful; tree clean",
+  "identity": "45a6155..c8dda74: all Dunqing/Dunqing; pushed by fast-forward",
+  "summary": "1 (must-fix) fixed in c09c183: prTitle() truncates the agent title to 200 code points before neutralizeTitle(), as the fallback already did; test: a title whose cut ends at 'x.com/fixes' (followed by '/abc' before the cut) now gets 'x.com/f\\u200bixes'. 2 fixed in bea54b3: rateLimitWaitMs() uses x-ratelimit-reset only when x-ratelimit-remaining is '0'; a secondary limit waits 60 s whatever the reset says. 4 fixed in the same commit: retry-after must be positive to be used; retry-after: 0 falls through to the primary reset (remaining '0') or the 60 s fallback. Tests cover far and near resets with requests left, retry-after: 0 with and without remaining '0', and a past reset (1 s floor kept). 3 fixed in 78d0fce: the compare loop counts server errors in their own counter (serverErrors) for COMPARE_ATTEMPTS and the backoff, so rate-limit waits (bounded by COMPARE_RATE_LIMIT_BUDGET_MS) no longer use up the 5xx retries; no unit test (workflow code, not a pure module). 5 fixed in c8dda74: in comment mode endsToken() keeps a keyword ending a URL/path at the end of the text (as ownTextAfter) or right before a backtick closing its inline code; non-comment callers still fail closed. The merge reasons (retargetedReason, check-name reasons in merge.ts, listPaths in review/report.ts), which only the not-merged comment and the review body show, now use inlineCode(..., { comment: true }), and those two render sites pass { comment: true, ownTextAfter: true }, so 'release/fix' stays intact (test). Keywords followed by whitespace or a reference are still defused in comments (tests). AGENTS.md's markdown rule updated. No security rule, credential, step, mergeDecision gate or mention defusal changed.",
+  "gotchas": [
+    "setup-repo failed again (ERR_PNPM_BROKEN_LOCKFILE); npm i -g pnpm@12.25.1 + pnpm install --frozen-lockfile + node_modules/.bin/vp worked.",
+    "mergeDecision's reason now holds the raw (comment-mode) inline code; it is defused when rendered, by neutralize() at review/report.ts:212 and :250. A future caller showing a MergeDecision reason outside a comment must neutralize it without { comment: true }.",
+    "A test array of mixed header objects needed 'as Array<Record<string, string>>' to pass vp check's type check."
+  ],
+  "wip_branch": "wip/factory-foundation-f18c"
+}
