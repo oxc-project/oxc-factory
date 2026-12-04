@@ -1,0 +1,30 @@
+{
+ "status": "blocked",
+ "blocked_by": "user approval in p04b's session (session_018ogydZe6pp4bF2beGsqb4Z) of each item's exact text, separately",
+ "pr": 44,
+ "head_sha_checked": "48ea700a373c80a490b34af0d7f85bbb2da88bc8",
+ "plan": {
+  "items": [
+   {
+    "id": "body",
+    "action": "PATCH repos/oxc-project/oxc-factory/pulls/44 body (REST)",
+    "body": "A maintainer can now hand the factory a direction issue, a goal larger than one issue, and get back a task board to approve; nothing is built yet. This is M1 of self-development (#25), specified in `docs/design/self-development-m1.md`.\n\nWhen a writer adds `plan: run`, the factory removes it (re-adding re-plans), runs the planner, commits `board.json` to the orphan branch `factory/plan-<n>`, labels the issue `plan: ready`, and posts the tasks, questions and board SHA. Adding `plan: approved` approves the latest revision committed before the label. It is refused with a comment if the tip is newer, a plan run was in progress, a commit is not the App's, the board fails `validatePlan()` against today's policy, or the issue changed. A new board removes `plan: approved`.\n\nThe labeler comes from the issue's events and is checked live for write access in the queue and the run, since the triage role can label without pushing. The queue reads the events with a new token, metadata and issues read only, revoked after use. The issue form applies no labels (GitHub applies them for any author). Triage skips issues with a `plan:` label.\n\n`validatePlan()` checks ids, acyclic dependencies, patterns, caps (12 tasks, 5 questions, 64 KB) and that concurrent tasks cannot overlap; tasks touching `.github/`, `.agents/`, `.vite-hooks/` or `triage_forbidden` are built by a person, and every task is merged by one.\n\n`vp run ready` passes, including a test that a `plan:` label added by someone without write access is refused. Nothing was deployed or run end to end. After merge and deploy:\n\n1. Create `plan: run` and add it as a writer to a test issue; check the labels, one parentless App commit on `factory/plan-N` (the first live `moveBranch()` compare-and-swap) and the status comment.\n2. Add `plan: approved`; check `approval.json`. Also try it during a plan run, after editing the issue, and as a triage-role user.\n3. Confirm GitHub refuses a pull request from `factory/plan-N` to `main`.\n\n### Known gaps\n\nPaths are under `apps/factory/src/` unless shown otherwise.\n\n- `plan/direction.ts:127`, `plan/agent.ts:50`: the labeler is the events' last adder, not checked against the webhook's sender, so while the events API lags, a non-writer's re-added label counts as an earlier writer's. Fix: as `triage: implement` does, require the sender, which also drops the queue's `issues: read` token.\n- `plan/webhook.ts:76`: a newer label silently replaces a waiting one in the issue's one pending slot, leaving its label on. Fix: comment and remove it.\n- `plan/planning.ts:18`: a terminated plan run counts as in progress until the next one, blocking approvals. Fix: treat it as ended when the queue has no active run.\n- `plan/workflow.ts:358`: `plan: approved` added during a re-plan is removed by that run, and the approval run skips without a comment. Fix: post the refusal.\n- `plan/agent.ts:81`: the in-progress check compares the agent's clock with GitHub's event time, so skew can misjudge a label added near a run's edge. Fix: record GitHub times.\n- `plan/workflow.ts:125`: a failed plan run's comment drops the last good board's SHA, which is still approvable. Fix (M2): keep it.\n- `plan/workflow.ts:484`: the issue hash is checked a step before record. Fix: recheck in record.\n- `plan/report.ts:89`: a `|` in a task title shows as `\\|` in the raw HTML `<summary>`. Fix: skip the pipe escape there.\n- `plan/branch.ts:159`: `isOwnRevision()` needs a retried publish to serialize identically. Fix: compute new fields before publish-board.\n- `.github/ISSUE_TEMPLATE/direction.yml`: a form issue is triaged until a writer adds `plan: run`, and again if the first plan run fails. Fix: set a `plan:` marker when removing `plan: run`, or document it.\n\nStacked on #42 (`factory-m1/t02-auto-merge-allowlist`), which is stacked on #41.\n"
+   },
+   {
+    "id": "title",
+    "optional": true,
+    "note": "Outside the brief, but the current title names /plan and /approve; writing-commits-and-prs says to refresh stale titles. f04c proposed a 92-character title; this is shorter.",
+    "current": "Plan direction issues on /plan and record /approve (self-development M1)",
+    "title": "Plan direction issues with plan: labels (self-development M1)"
+   },
+   {
+    "id": "reply",
+    "optional": true,
+    "action": "POST repos/oxc-project/oxc-factory/issues/44/comments, answering review 6185609586",
+    "body": "Switched to labels in 48ea700: a writer adds `plan: run` to plan (adding it again re-plans) and `plan: approved` to approve the latest board; the factory sets `plan: ready` and removes the trigger labels. The `/plan` and `/approve` commands and `POST /plan` are gone. The labeler is read from the issue's events and checked live for write access, and the direction issue form applies no labels.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_\n"
+   }
+  ]
+ },
+ "notes": "Body is f04c's draft with rf04c's findings merged into Known gaps (the events-lag gap at direction.ts:128 folded into rf04c's sender cross-check finding, which also covers the avoidable issues:read token; the test-name nit led to rewording the verification sentence to 'refused'). Line numbers re-read at 48ea700. check-pr-body.py: no errors, 600 prose words (warning), mostly the required Known gaps. Paths in Known gaps are shortened under an 'apps/factory/src/' note. The proxy will likely append its footer to the body, as in p04-a2; if so, the user gets a local gh pr edit --body-file command. The reply ends with the footer the session's GitHub-comment rule requires.",
+ "wip_branch": null
+}
