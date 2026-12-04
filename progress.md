@@ -126,3 +126,4 @@
 - 2026-12-04 12:21Z: rfm3 landed (all 3 rm3 nit-bugs fixed; 1 new latent nit-bug: reconcile in finally overwrites a failed run's status notice, workflow.ts:311; 1 nit: on-hold refusal wording, workflow.ts:638; 1 noting-only). Added fm3b (claimed) + rfm3b, the last round for m3; m4 and pm2 depend on them.
 - 2026-12-04 12:21Z: started fm3b (session_018ogydbX5D8M7vPKSToBRPE). Running: fm3b. Check trig_01SH5LH8yijrkcvc8Rimnpzb at 13:13Z.
 - 2026-12-04 12:24Z: fm3b landed b78a52f (1 ff commit on d1c49e0, Dunqing/Dunqing; gate passed, worker-reported; nit-bug and nit fixed). rfm3b claimed.
+- 2026-12-04 12:24Z: started rfm3b (session_018ogydZnVr62fMLTfinjesW). Running: rfm3b. Next: m4. Check trig_01SH5LH8yijrkcvc8Rimnpzb at 13:13Z.
