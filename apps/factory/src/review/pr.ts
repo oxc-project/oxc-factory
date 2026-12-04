@@ -229,22 +229,32 @@ export function isTransient(error: unknown): boolean {
 const MIN_RATE_LIMIT_WAIT_MS = 1_000;
 
 /**
- * How long to wait, in milliseconds, before retrying a rate-limited GitHub call at `now`: until
- * `retry-after` seconds have passed, or else until the `x-ratelimit-reset` epoch second, or else
- * a minute, as GitHub's documentation advises for a secondary rate limit with neither header.
- * It is at least `MIN_RATE_LIMIT_WAIT_MS`, so `retry-after: 0`, or a reset already past (a
- * skewed clock), cannot retry back to back.
+ * How long to wait, in milliseconds, before retrying a rate-limited GitHub call at `now`:
+ *
+ * - until a positive `retry-after` has passed;
+ * - else, for the primary rate limit (`x-ratelimit-remaining: 0`), until the
+ *   `x-ratelimit-reset` epoch second. GitHub sends that header on every response, so on a
+ *   secondary limit it says when the primary one resets, not when to retry;
+ * - else a minute, as GitHub's documentation advises for a secondary rate limit, which a
+ *   `retry-after: 0` is too: retrying it at once would spend the budget in requests.
+ *
+ * It is at least `MIN_RATE_LIMIT_WAIT_MS`, so a reset already past (a skewed clock) cannot
+ * retry back to back.
  */
 export function rateLimitWaitMs(error: unknown, now: number): number {
   const headers =
     (error as { response?: { headers?: Record<string, string | number | undefined> } }).response
       ?.headers ?? {};
   const retryAfter = Number(headers["retry-after"]);
-  if (headers["retry-after"] !== undefined && Number.isFinite(retryAfter)) {
+  if (headers["retry-after"] !== undefined && Number.isFinite(retryAfter) && retryAfter > 0) {
     return Math.max(MIN_RATE_LIMIT_WAIT_MS, retryAfter * 1000);
   }
   const reset = Number(headers["x-ratelimit-reset"]);
-  if (headers["x-ratelimit-reset"] !== undefined && Number.isFinite(reset)) {
+  if (
+    String(headers["x-ratelimit-remaining"]) === "0" &&
+    headers["x-ratelimit-reset"] !== undefined &&
+    Number.isFinite(reset)
+  ) {
     return Math.max(MIN_RATE_LIMIT_WAIT_MS, reset * 1000 - now);
   }
   return 60_000;
