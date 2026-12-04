@@ -1,0 +1,40 @@
+{
+  "task": "rfm1b",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "8d60b51",
+  "reviewed": "6405faa..8d60b51 on factory-m1/m1-status-schedule (one commit, 8d60b51, author and committer Dunqing)",
+  "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, `pnpm install --frozen-lockfile` then `vp run -r typegen`) at 8d60b51 in a clean worktree: exit 0, 27 files / 440 tests pass, builds pass, 0 errors, 1 pre-existing lint warning.",
+  "summary": "fm1b fixes both rfm1 findings correctly, and neither fix loosens a gate. Stop vs resume: the later by event id wins, an unknown-order stop wins, and a stop with no resume at all still wins, so the change only lets a writer's newer plan: approved override their older plan: stop, which is what rfm1 asked for. The fail-safe now depends on event ids increasing with time, which spec §9.7 now lists as a live check. Close-outs are checked against the input status with no fixed-point loop and nothing on the first advance, so a tick counts only for a box the rendered comment showed. Spec §3/§5/§9.7 and AGENTS.md are in step. No must-fix or nit-bug remains. One test gap (nit) and two row-3 contract notes (noting-only).",
+  "rfm1_findings_checked": "nit-bug schedule.ts:225: fixed (stop: number | \"unknown\" | null; schedule.ts:233-236 orders it against facts.resume; tests for both orders and for \"unknown\"). nit schedule.ts:309: fixed in the pure function (schedule.ts:319-331: unblocked(board, status, ...) on the input status, no loop, skipped when status is null). The earlier-render half is now row 3's contract (BoardFacts doc and spec §3), as rfm1 suggested.",
+  "findings": [
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/plan/schedule.test.ts:267",
+      "summary": "No test covers the branch the comment at schedule.ts:232 calls out: a stop older than a resume that is already handled (stop 4, resume 5, handled_resume 5). It should remove the stop label without stopping or resuming. Both new tests use handled_resume 2, so the resume is always fresh.",
+      "failure_scenario": "A later refactor computes `stop` only when `resume` is true (for example `stop = facts.stop !== null && !(resume && facts.stop < facts.resume)`). Then a lingering old plan: stop label (its earlier removal failed) stops a building board whose approval came after it. No test fails.",
+      "suggested_fix": "Add a case: status building with handled_resume 5, facts { stop: 4, resume: 5 }. Expect state building, no stopped notice, actions [\"remove-stop-label\"], handled_resume 5."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/schedule.ts:69",
+      "summary": "The BoardFacts doc says `stop` is the newest writer-added plan: stop event, or \"unknown\" when the events do not show which. It does not say what row 3 passes when the label is on but only a non-writer (triage role) added it. If row 3 maps that to \"unknown\", a triage-role user can stop a board and consume a writer's pending resume.",
+      "failure_scenario": "A triager adds plan: stop. Row 3 cannot find a writer's add and passes \"unknown\". The stop wins over a newer writer plan: approved read in the same advance, and that resume is consumed. This fails safe (it only stops), but it attributes a stop to a non-writer, unlike every other plan: label.",
+      "suggested_fix": "In row 3 (and this doc), pass a stop only for a writer's add. If the newest add is a non-writer's, use the newest writer add's id if there is one, else null plus a label removal with a note. Keep \"unknown\" for an unreadable or incomplete event list only."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/schedule.ts:76",
+      "summary": "Under the new closedOut contract (only ticks made after the passed-in status's comment was rendered), a tick made between one render and the next advance's render is dropped. The next render rewrites the comment from the status and unticks the box, so the writer must tick again.",
+      "failure_scenario": "Advance A reads the comment, a writer ticks p's box, then A writes status S2 and re-renders. The tick is now older than S2's render, so advance B gets no closedOut for p, and the box shows unticked. Safe and visible, but surprising to the writer.",
+      "suggested_fix": "Row 3: before re-rendering, re-read the comment and carry over ticks on boxes that are still shown (attributed and checked live), or post a short note when a tick is dropped. Spec §3 already says a stale tick is undone by the re-render; mention this race there."
+    }
+  ],
+  "notes": [
+    "remove-stop-label is now also emitted when a newer resume overrides the stop, so the race fm1b noted (a stop added between the read and the removal is dropped) applies to one more path. Row 3 should re-read the events before removing the label, or remove it only when the newest stop event is still the one it read."
+  ],
+  "gotchas": [
+    "setup-repo was not needed: a fresh worktree at the reviewed SHA, pnpm@12.25.1 installed globally from /, `pnpm install --frozen-lockfile` and `vp run -r typegen` ran the gate in a few minutes."
+  ],
+  "wip_branch": null
+}
