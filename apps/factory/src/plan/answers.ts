@@ -17,6 +17,7 @@ import {
   type BoardQuestion,
   type OptionLetter,
 } from "./board.ts";
+import { isBot } from "../webhook.ts";
 
 /** What a box answers: one of the question's letters, or Other. */
 export type Choice = OptionLetter | "other";
@@ -154,6 +155,61 @@ export interface AnswerComment {
   author: string;
   createdAt: string;
   body: string;
+}
+
+/** Most quote-reply authors one run finds can push; more is a sign of something unusual. */
+export const MAX_QUOTE_WRITERS = 20;
+/**
+ * Most distinct quote-reply authors one run checks for push access. Only this bounds what
+ * people who cannot push can make a run spend: each costs one check and then counts for
+ * nothing, so they cannot use up `MAX_QUOTE_WRITERS`.
+ */
+export const MAX_QUOTE_CHECKS = 200;
+
+/** A comment as `issues.listComments` gives it. */
+export interface QuoteListedComment {
+  id: number;
+  user?: { login: string; type?: string } | null;
+  body?: string | null;
+  created_at: string;
+}
+
+/**
+ * The quote-replies (`hasQuoteAnswer()`) after comment `after` whose author can push
+ * (`canPush`, called once per author). Only authors who can push count toward
+ * `MAX_QUOTE_WRITERS`; every checked author counts toward `MAX_QUOTE_CHECKS`. `readThrough` is
+ * the last comment read in full: it stops before the first quote-reply whose author a cap left
+ * unchecked, so a later run reads it again, and `unchecked` says one was. A comment by someone
+ * who cannot push is read and skipped, so it never holds `readThrough` back.
+ */
+export async function quoteReplies(
+  comments: readonly QuoteListedComment[],
+  after: number,
+  canPush: (login: string) => Promise<boolean>,
+): Promise<{ quotes: AnswerComment[]; readThrough: number; unchecked: boolean }> {
+  const checked = new Map<string, boolean>();
+  let writers = 0;
+  const quotes: AnswerComment[] = [];
+  let readThrough = after;
+  for (const comment of [...comments].sort((a, b) => a.id - b.id)) {
+    if (comment.id <= after) continue;
+    const login = comment.user?.login;
+    const body = comment.body ?? "";
+    if (login !== undefined && !isBot(comment.user ?? undefined) && hasQuoteAnswer(body)) {
+      let ok = checked.get(login);
+      if (ok === undefined) {
+        if (writers >= MAX_QUOTE_WRITERS || checked.size >= MAX_QUOTE_CHECKS) {
+          return { quotes, readThrough, unchecked: true };
+        }
+        ok = await canPush(login);
+        checked.set(login, ok);
+        if (ok) writers++;
+      }
+      if (ok) quotes.push({ id: comment.id, author: login, createdAt: comment.created_at, body });
+    }
+    readThrough = comment.id;
+  }
+  return { quotes, readThrough, unchecked: false };
 }
 
 /** An edit of the status comment that ticked boxes. */
@@ -382,7 +438,9 @@ export function pendingAnswers(input: {
     }
   }
   if (input.unchecked) {
-    reasons.push("more people quote-replied a question than one run checks for push access");
+    reasons.push(
+      `more than ${MAX_QUOTE_WRITERS} people who can push, or ${MAX_QUOTE_CHECKS} people in all, quote-replied a question since the answers were last recorded, more than one run checks`,
+    );
   }
   return reasons;
 }

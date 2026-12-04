@@ -34,10 +34,12 @@ import {
   type ValidPlan,
 } from "./board.ts";
 import {
-  hasQuoteAnswer,
+  MAX_QUOTE_CHECKS,
+  MAX_QUOTE_WRITERS,
   carryAnswers,
   pendingAnswers,
   previousAnswers,
+  quoteReplies,
   resolveAnswers,
   type AnswerComment,
 } from "./answers.ts";
@@ -50,7 +52,6 @@ import {
   writeRevision,
 } from "./branch.ts";
 import {
-  MAX_AUTHORS,
   checkLabeler,
   directionHash,
   loadDirection,
@@ -71,7 +72,7 @@ import {
 } from "./report.ts";
 import { committedBefore } from "./planning.ts";
 import { PLAN_LABELS, triggerLabel, type LabelTrigger, type PlanTrigger } from "./webhook.ts";
-import { isBot, labelNames } from "../webhook.ts";
+import { labelNames } from "../webhook.ts";
 
 export type PlanResult =
   | { status: "skipped"; reason: string }
@@ -86,49 +87,14 @@ type Comments = Awaited<
   ReturnType<Awaited<ReturnType<typeof connectApp>>["github"]["rest"]["issues"]["listComments"]>
 >["data"];
 
-/**
- * The quote-replies (`hasQuoteAnswer()`) after comment `after` whose author can push, checked
- * live for at most `MAX_AUTHORS` authors. `readThrough` is the last comment read in full: it
- * stops before the first quote-reply whose author was left unchecked, so a later run reads it
- * again, and `unchecked` says one was.
- */
-async function readQuoteReplies(
+/** `quoteReplies()` over `comments`, each author checked live with `hasWriteAccess`. */
+function readQuoteReplies(
   github: Awaited<ReturnType<typeof connectApp>>["github"],
   ref: RepoRef,
   comments: Comments,
   after: number,
 ): Promise<{ quotes: AnswerComment[]; readThrough: number; unchecked: boolean }> {
-  const canPush = new Map<string, boolean>();
-  const quotes: AnswerComment[] = [];
-  let readThrough = after;
-  let unchecked = false;
-  for (const comment of [...comments].sort((a, b) => a.id - b.id)) {
-    if (comment.id <= after) continue;
-    const login = comment.user?.login;
-    const quoting =
-      login !== undefined &&
-      !isBot(comment.user ?? undefined) &&
-      hasQuoteAnswer(comment.body ?? "");
-    if (quoting) {
-      let ok = canPush.get(login);
-      if (ok === undefined && canPush.size >= MAX_AUTHORS) unchecked = true;
-      if (unchecked) break;
-      if (ok === undefined) {
-        ok = await hasWriteAccess(github, ref, login);
-        canPush.set(login, ok);
-      }
-      if (ok) {
-        quotes.push({
-          id: comment.id,
-          author: login,
-          createdAt: comment.created_at,
-          body: comment.body ?? "",
-        });
-      }
-    }
-    readThrough = comment.id;
-  }
-  return { quotes, readThrough, unchecked };
+  return quoteReplies(comments, after, (login) => hasWriteAccess(github, ref, login));
 }
 
 /** The status comment's URL on `issue`, or null if there is none yet. */
@@ -794,7 +760,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       );
       if (unchecked) {
         notes.push(
-          `More than ${MAX_AUTHORS} people quote-replied a question since the answers were last recorded, so later quote-replies are not read yet; delete the ones that are not answers`,
+          `More than ${MAX_QUOTE_WRITERS} people who can push, or ${MAX_QUOTE_CHECKS} people in all, quote-replied a question since the answers were last recorded, so later quote-replies are not read yet; delete the ones that are not answers`,
         );
       }
       if (approval) {
