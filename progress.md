@@ -75,3 +75,4 @@
 - Workers: f04d $2.28/171k, t05 $1.84/159k, rf04d $1.05/143k, p04c $1.26/152k. Run total now about $44.40 over 23 workers.
 - Dispatcher: $14.31, context 394k of 784k threshold.
 - 2026-12-04 10:06Z: recorded M2 rollout decision (all human steps manual at first; widen auto_merge planned-task path by path; plan: approved stays human; triage adding plan: run deferred). No task changes.
+- 2026-12-04 10:48Z: recorded decision on answering plan questions (ticked options + quote-reply custom input, M2 first PR). No task changes.
