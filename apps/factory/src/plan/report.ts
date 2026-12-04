@@ -5,8 +5,9 @@
 import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { questionLine, revisionMarker } from "./answers.ts";
 import { BOARD_FILE, type Board, type BoardAnswer } from "./board.ts";
+import type { ReplanCheck } from "./advance.ts";
 import type { Notice } from "./schedule.ts";
-import type { BuildStatus, TaskStatus } from "./status.ts";
+import { STATUS_FILE, type BuildStatus, type TaskStatus } from "./status.ts";
 import { PLAN_LABELS, doneLabel, statusMarker, statusRevisionMarker } from "./webhook.ts";
 
 export { statusMarker };
@@ -260,6 +261,29 @@ export function renderStatusFailed(issue: number, runId: string): string {
   ].join("\n");
 }
 
+/**
+ * Where a failed plan or answer run says it failed, and what it says. The run's reconcile step
+ * runs first, and an advance that rendered the build status (`statusRendered`) owns the status
+ * comment: the notice then goes in the run's own comment, so neither overwrites the other.
+ * Otherwise it replaces the status comment, as before the board was approved.
+ */
+export function failureNotice(
+  issue: number,
+  runId: string,
+  statusRendered: boolean,
+): { marker: string; body: string } {
+  if (!statusRendered) {
+    return { marker: statusMarker(issue), body: renderStatusFailed(issue, runId) };
+  }
+  return {
+    marker: runMarker(runId),
+    body: [
+      runMarker(runId),
+      `This plan run failed: see the run log (\`${runId}\`). The build status above is unchanged. Add \`${PLAN_LABELS.run.name}\` to try again.`,
+    ].join("\n"),
+  };
+}
+
 /** The short comment of a run that published a board. */
 export function renderPlanReady(runId: string, repo: string, sha: string, statusUrl: string) {
   return [
@@ -386,4 +410,33 @@ export function renderNotices(
     "",
     ...notices.map((notice) => noticeLine(repo, notice)),
   ].join("\n");
+}
+
+/**
+ * Why `plan: run` may not re-plan an approved board (`replanCheck()`), or null when it may.
+ * `stopOnIssue` says whether the issue carries `plan: stop`: on hold, a stop the events do not
+ * attribute to a writer yet (or one only people who cannot push added) does not unblock the
+ * re-plan, and asking for a label that is already there would mislead.
+ */
+export function replanRefusalReason(check: ReplanCheck, stopOnIssue: boolean): string | null {
+  const stop = PLAN_LABELS.stop.name;
+  const run = PLAN_LABELS.run.name;
+  switch (check.kind) {
+    case "ok":
+      return null;
+    case "unreadable":
+      return `the approved board's \`${STATUS_FILE}\` cannot be read, so a task may still be running`;
+    case "blocked": {
+      const tasks = check.tasks.join(", ");
+      if (check.onHold) {
+        const remedy = stopOnIssue
+          ? `\`${stop}\` is on the issue, but its events do not yet show someone with write access adding it; a writer must add it, or add \`${run}\` again shortly`
+          : `add \`${stop}\` first, then \`${run}\` again`;
+        return `building is on hold and the approved board's status still shows ${tasks} running; ${remedy}`;
+      }
+      return check.stopped
+        ? `the approved board is stopped, but ${tasks} still run; add \`${run}\` again once they end`
+        : `the approved board is building ${tasks}; add \`${stop}\` first, then \`${run}\` again once they end`;
+    }
+  }
 }

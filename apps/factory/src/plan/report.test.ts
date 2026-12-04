@@ -5,6 +5,7 @@ import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
 import { doneBoxes, doneLabel, shownStatus } from "./webhook.ts";
 import {
+  failureNotice,
   problemMarker,
   renderNotices,
   renderProblem,
@@ -14,6 +15,7 @@ import {
   renderRefused,
   renderStatus,
   renderStatusFailed,
+  replanRefusalReason,
   runMarker,
   statusMarker,
 } from "./report.ts";
@@ -348,5 +350,57 @@ describe("renderProblem and renderNotices", () => {
     expect(body).not.toContain("@alice");
     expect(body).not.toMatch(/fixes #3/);
     expect(body).toContain("every task is merged");
+  });
+});
+
+// rfm3: the reconcile step runs before mark-failed, and re-renders the status comment of an
+// approved board, so a failed run's notice must not go there.
+describe("failureNotice", () => {
+  it("replaces the status comment when the reconcile did not render the build status", () => {
+    const notice = failureNotice(42, "run-1", false);
+    expect(notice.marker).toBe(statusMarker(42));
+    expect(notice.body).toBe(renderStatusFailed(42, "run-1"));
+  });
+
+  it("goes in the run's own comment once the reconcile rendered the build status", () => {
+    const notice = failureNotice(42, "run-1", true);
+    expect(notice.marker).toBe(runMarker("run-1"));
+    expect(notice.body.startsWith(runMarker("run-1"))).toBe(true);
+    expect(notice.body).not.toContain(statusMarker(42));
+    expect(notice.body).toContain("`run-1`");
+    expect(notice.body).toContain("`plan: run`");
+  });
+});
+
+describe("replanRefusalReason", () => {
+  const blocked = { kind: "blocked" as const, tasks: ["t02", "t03"], stopped: false };
+
+  it("allows a re-plan the check allows", () => {
+    expect(replanRefusalReason({ kind: "ok" }, false)).toBe(null);
+  });
+
+  it("asks for plan: stop on hold only when the issue does not carry it", () => {
+    const reason = replanRefusalReason({ ...blocked, onHold: true }, false)!;
+    expect(reason).toContain("on hold");
+    expect(reason).toContain("add `plan: stop` first");
+  });
+
+  // rfm3: the events can lag the label, or only people who cannot push added it.
+  it("says why a plan: stop already on the issue does not count yet", () => {
+    const reason = replanRefusalReason({ ...blocked, onHold: true }, true)!;
+    expect(reason).not.toContain("add `plan: stop` first");
+    expect(reason).toContain("`plan: stop` is on the issue");
+    expect(reason).toContain("write access");
+    expect(reason).toContain("add `plan: run` again shortly");
+  });
+
+  it("keeps the wording of a board that is not on hold", () => {
+    expect(replanRefusalReason({ ...blocked, onHold: false }, true)).toBe(
+      "the approved board is building t02, t03; add `plan: stop` first, then `plan: run` again once they end",
+    );
+    expect(replanRefusalReason({ ...blocked, stopped: true, onHold: false }, true)).toBe(
+      "the approved board is stopped, but t02, t03 still run; add `plan: run` again once they end",
+    );
+    expect(replanRefusalReason({ kind: "unreadable" }, false)).toContain("`status.json`");
   });
 });

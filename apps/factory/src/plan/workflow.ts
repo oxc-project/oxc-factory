@@ -90,8 +90,9 @@ import {
   renderProblem,
   renderRefused,
   renderStatus,
-  renderStatusFailed,
+  failureNotice,
   problemMarker,
+  replanRefusalReason,
   runMarker,
   statusMarker,
   type RecordedApproval,
@@ -262,6 +263,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const trigger = event.payload;
     const runId = event.instanceId;
     let result: PlanResult;
+    let failed = false;
     try {
       result =
         trigger.kind === "advance"
@@ -272,6 +274,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               ? await this.#approve(trigger as LabelTrigger, runId, step)
               : await this.#plan(trigger as LabelTrigger, runId, step);
     } catch (error) {
+      failed = true;
       // Code outside steps reruns on every replay, and the steps below replay the run.
       await step
         .do("record-failure", async () => {
@@ -280,24 +283,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         .catch(() => {
           // Best effort; the run's own error is the one to report.
         });
-      // An approval or an advance never renders a plan, so it leaves the status comment as is.
-      if (trigger.kind === "plan" || trigger.kind === "answer") {
-        try {
-          await step.do("mark-failed", GITHUB_RETRY, async () => {
-            const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-            await upsertMarkedComment(
-              github,
-              this.#repo,
-              trigger.issue,
-              botLogin,
-              statusMarker(trigger.issue),
-              renderStatusFailed(trigger.issue, runId),
-            );
-          });
-        } catch {
-          // Best effort; the run's own error is the one to report.
-        }
-      }
       throw error;
     } finally {
       // An approval or an advance never starts the sandbox; only a plan run cleans it up.
@@ -308,7 +293,29 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // Every run ends by advancing the board (the reconcile step), a failed one too, so an
       // advance the queue dropped behind this run loses nothing. After cleanup: it holds no
       // sandbox. It never throws, so a failed run's own error is the one reported.
-      if (trigger.kind !== "advance") await this.#reconcile(step, runId, trigger);
+      const reconciled =
+        trigger.kind === "advance" ? null : await this.#reconcile(step, runId, trigger);
+      // After the reconcile, so its re-render of the status comment cannot hide the notice
+      // (`failureNotice()`). An approval or an advance never renders a plan, so it leaves the
+      // status comment as is.
+      if (failed && (trigger.kind === "plan" || trigger.kind === "answer")) {
+        const notice = failureNotice(trigger.issue, runId, reconciled?.status === "advanced");
+        try {
+          await step.do("mark-failed", GITHUB_RETRY, async () => {
+            const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+            await upsertMarkedComment(
+              github,
+              this.#repo,
+              trigger.issue,
+              botLogin,
+              notice.marker,
+              notice.body,
+            );
+          });
+        } catch {
+          // Best effort; the run's own error is the one to report.
+        }
+      }
     }
     // After cleanup, so the issue's next queued run never meets this run's sandbox.
     await step.reportComplete(result);
@@ -612,6 +619,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         STATUS_CAPS,
       ).ok;
     let stop: number | "unknown" | null = null;
+    let stopOnIssue = false;
     if (onHold) {
       const { data: issueData } = await github.rest.issues.get({
         ...this.#repo,
@@ -622,26 +630,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         issue_number: issue,
         per_page: 100,
       })) as ListedEvent[];
-      stop = await stopFact(events, labelNames(issueData.labels), (login) =>
-        hasWriteAccess(github, this.#repo, login),
-      );
+      const labels = labelNames(issueData.labels);
+      stopOnIssue = labels.some((label) => label.toLowerCase() === PLAN_LABELS.stop.name);
+      stop = await stopFact(events, labels, (login) => hasWriteAccess(github, this.#repo, login));
     }
-    const check = replanCheck(read.status, onHold, stop);
-    switch (check.kind) {
-      case "ok":
-        return null;
-      case "unreadable":
-        return `the approved board's \`${STATUS_FILE}\` cannot be read, so a task may still be running`;
-      case "blocked": {
-        const tasks = check.tasks.join(", ");
-        if (check.onHold) {
-          return `building is on hold and the approved board's status still shows ${tasks} running; add \`${PLAN_LABELS.stop.name}\` first, then \`${PLAN_LABELS.run.name}\` again`;
-        }
-        return check.stopped
-          ? `the approved board is stopped, but ${tasks} still run; add \`${PLAN_LABELS.run.name}\` again once they end`
-          : `the approved board is building ${tasks}; add \`${PLAN_LABELS.stop.name}\` first, then \`${PLAN_LABELS.run.name}\` again once they end`;
-      }
-    }
+    return replanRefusalReason(replanCheck(read.status, onHold, stop), stopOnIssue);
   }
 
   /** Ends a plan run that may not write the board, saying why on the issue. */
@@ -1163,9 +1156,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * The run's own result stands whatever this does; a failure is logged, and the next trigger
    * advances again.
    */
-  async #reconcile(step: ThinkWorkflowStep, runId: string, trigger: PlanTrigger): Promise<void> {
+  async #reconcile(
+    step: ThinkWorkflowStep,
+    runId: string,
+    trigger: PlanTrigger,
+  ): Promise<PlanResult | null> {
     try {
-      await this.#advance(step, runId, { issue: trigger.issue, kind: "advance", deliveryId: "" });
+      return await this.#advance(step, runId, {
+        issue: trigger.issue,
+        kind: "advance",
+        deliveryId: "",
+      });
     } catch (error) {
       await step
         .do("record-reconcile-failure", async () => {
@@ -1174,6 +1175,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         .catch(() => {
           // Best effort.
         });
+      return null;
     }
   }
 
