@@ -1,0 +1,15 @@
+{
+  "id": "rf04",
+  "title": "Review of fix round 1 (f04) on t04",
+  "depends_on": ["f04"],
+  "files": [],
+  "brief": "Read-only review of f04: only the commits f04 added on factory-m1/t04-plan-agent on top of 4f5d314, checked against the settled findings in results/r04-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate, especially in .github/workflows/relay.yml). Do not re-review the rest of t04. Write findings to results/rf04-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

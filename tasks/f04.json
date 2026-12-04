@@ -1,0 +1,25 @@
+{
+  "id": "f04",
+  "title": "Fix round 1 for t04: relay /plan and /approve; idempotent publish-board",
+  "depends_on": [
+    "r04"
+  ],
+  "files": [
+    ".github/workflows/relay.yml",
+    "apps/factory/src/plan/",
+    "apps/factory/cloudflare.config.ts",
+    "docs/design/self-development-m1.md",
+    "AGENTS.md",
+    "README.md"
+  ],
+  "branch": "factory-m1/t04-plan-agent",
+  "brief": "Fix round 1 for t04 (decisions.md: fix rounds). Check out factory-m1/t04-plan-agent at 4f5d314 and add fast-forward commits only. Fix every must-fix and nit-bug finding in results/r04-a1.json: (1) must-fix .github/workflows/relay.yml:32: the relay's `if` drops `/plan` and `/approve` comments, so M1 cannot start from a comment; follow r04's suggested fix, keep the `if` skipping only events every route() ignores, update the comment above it and AGENTS.md's relay rule, and add the comment path to t04's e2e steps; (2) nit-bug apps/factory/src/plan/workflow.ts:262: publish-board is not idempotent across a step retry after a successful moveBranch(); follow r04's suggested fix (stable planned_at, tree comparison against the expected parent) and add a unit test for the retry case where the logic is pure. The four nits (webhook.ts:80 shared pending slot, report.ts:29 HTML escaping in the status comment, cloudflare.config.ts:63 concurrency, the spec's two broken links) are optional: fix each only if it stays a small, fail-closed change within these files (report.ts escaping is the most valuable), else mark won't-fix with the reason so it goes to the PR's Known gaps. Noting-only items need no change. Never loosen a security rule. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Rerun the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1; run `vp run -r typegen` first in a fresh checkout). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull too; never push main; plain fast-forward git push only. Report the new tip sha and branch, and an updated PR body draft if the fixes change it. Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": "session_018ogydZbbG3QFQgMhDykzHD",
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
