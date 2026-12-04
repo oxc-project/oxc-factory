@@ -67,6 +67,7 @@ import {
   planBranch,
   readApprovedBoard,
   readBoardBranch,
+  readHistory,
   treeFiles,
   writeRevision,
   writeStatus,
@@ -142,54 +143,68 @@ type Advanced =
       stop: number | "unknown" | null;
     };
 
-/** Most commits an advance walks back to find the status a re-planned board carries. */
-const MAX_CARRY_WALK = 50;
+/** The blob SHA of each regular file at the root of tree `tree`. */
+async function rootFiles(
+  github: Octokit,
+  ref: RepoRef,
+  tree: string,
+): Promise<Map<string, string>> {
+  const { data } = await github.rest.git.getTree({ ...ref, tree_sha: tree });
+  const files = new Map<string, string>();
+  for (const entry of data.tree) {
+    if (entry.type === "blob" && entry.mode === "100644" && entry.path && entry.sha) {
+      files.set(entry.path, entry.sha);
+    }
+  }
+  return files;
+}
 
 /**
- * The status of the newest approved board before `approvedSha` on its board branch, whose
- * history `readApprovedBoard()` checked is the App's own: the status a re-plan carries
- * (`carriedStatus()`). Null when no earlier revision holds one.
+ * The status of the newest approved board before `approvedSha` on the board branch at `tip`,
+ * whose history `readApprovedBoard()` checked is the App's own and complete: the status a
+ * re-plan carries (`carriedStatus()`). Null when no earlier revision holds one. Reads one tree per
+ * earlier revision, once per approval: the first advance writes the carried status.
  */
 async function previousStatus(
   github: Octokit,
   ref: RepoRef,
+  issue: number,
+  tip: string,
   approvedSha: string,
 ): Promise<{ found: { board: Board; status: BuildStatus } | null } | { problem: string }> {
-  let sha = approvedSha;
-  for (let walked = 0; walked < MAX_CARRY_WALK; walked++) {
-    const { data: commit } = await github.rest.git.getCommit({ ...ref, commit_sha: sha });
-    const parent = commit.parents[0]?.sha;
-    if (parent === undefined) return { found: null };
-    const files = await treeFiles(github, ref, parent);
+  const { commits, complete } = await readHistory(github, ref, issue, tip);
+  const index = commits.findIndex((commit) => commit.sha === approvedSha);
+  if (!complete || index < 0) return { problem: `the history below ${approvedSha} cannot be read` };
+  for (const commit of commits.slice(index + 1)) {
+    const tree = (commit.commit as { tree?: { sha?: string } }).tree?.sha;
+    const files = tree
+      ? await rootFiles(github, ref, tree)
+      : await treeFiles(github, ref, commit.sha);
     const statusBlob = files.get(STATUS_FILE);
-    if (statusBlob !== undefined) {
-      const approvalBlob = files.get(APPROVAL_FILE);
-      const boardBlob = files.get(BOARD_FILE);
-      const approval =
-        approvalBlob === undefined
-          ? null
-          : parseApproval(await blobText(github, ref, approvalBlob));
-      const board =
-        boardBlob === undefined ? null : previousBoard(await blobText(github, ref, boardBlob));
-      if (approval === null || board === null) {
-        return { problem: `the earlier approved board at ${parent} cannot be read` };
-      }
-      const status = parseStatus(
-        await blobText(github, ref, statusBlob),
-        board,
-        approval.approved_sha,
-        STATUS_CAPS,
-      );
-      if (!status.ok) {
-        return {
-          problem: `the status of the earlier approved board at ${parent} cannot be carried (${status.errors.join("; ")})`,
-        };
-      }
-      return { found: { board, status: status.status } };
+    if (statusBlob === undefined) continue;
+    const approvalBlob = files.get(APPROVAL_FILE);
+    const boardBlob = files.get(BOARD_FILE);
+    const approval =
+      approvalBlob === undefined ? null : parseApproval(await blobText(github, ref, approvalBlob));
+    const board =
+      boardBlob === undefined ? null : previousBoard(await blobText(github, ref, boardBlob));
+    if (approval === null || board === null) {
+      return { problem: `the earlier approved board at ${commit.sha} cannot be read` };
     }
-    sha = parent;
+    const status = parseStatus(
+      await blobText(github, ref, statusBlob),
+      board,
+      approval.approved_sha,
+      STATUS_CAPS,
+    );
+    if (!status.ok) {
+      return {
+        problem: `the status of the earlier approved board at ${commit.sha} cannot be carried (${status.errors.join("; ")})`,
+      };
+    }
+    return { found: { board, status: status.status } };
   }
-  return { problem: `no earlier status within ${MAX_CARRY_WALK} revisions of ${approvedSha}` };
+  return { found: null };
 }
 
 type Comments = Awaited<
@@ -1186,7 +1201,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       let status = checked.status;
       let carried = false;
       if (status === null) {
-        const previous = await previousStatus(github, this.#repo, read.approvedSha);
+        const previous = await previousStatus(
+          github,
+          this.#repo,
+          issue,
+          read.tip,
+          read.approvedSha,
+        );
         if ("problem" in previous) return problem(previous.problem);
         if (previous.found !== null) {
           status = carriedStatus(previous.found, board, read.approvedSha, approval.event_id);
