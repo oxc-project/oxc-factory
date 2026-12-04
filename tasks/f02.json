@@ -1,7 +1,9 @@
 {
   "id": "f02",
   "title": "Fix round 1 for t02: allowlist file entries match only that file",
-  "depends_on": ["r02"],
+  "depends_on": [
+    "r02"
+  ],
   "files": [
     "apps/factory/src/policy.ts",
     "apps/factory/src/policy.test.ts",
@@ -17,7 +19,7 @@
   "brief": "Fix round 1 for t02 (decisions.md: fix rounds). Check out factory-m1/t02-auto-merge-allowlist at d08df20 and add fast-forward commits only. Fix every must-fix and nit-bug finding in results/r02-a1.json: the one nit-bug is apps/factory/src/policy.ts:265, where withinPattern treats a wildcard-free entry without a trailing `/` as a directory, so `README.md` also allows `README.md/x.test.ts`; follow r02's suggested fix (only a trailing `/` names a directory), adjust .agents/policy.json if needed, add a test that `README.md/a.test.ts` is refused under this repository's policy, and update README/AGENTS.md wording. The two nits (review/pr.ts:60 and triage/webhook.ts:84 bump-deps wording; case-insensitive allowlist matching) are optional: fix them only if each stays a small, fail-closed change within these files, else mark won't-fix with the reason so they go to the PR's Known gaps. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Rerun the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull too; never push main; plain fast-forward git push only. Report the new tip sha and branch. Skills: writing-commits-and-prs.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydYAU8XmzRaC4T5mLvJ",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
