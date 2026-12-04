@@ -1,0 +1,224 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  boxes,
+  carryAnswers,
+  hasQuoteAnswer,
+  previousAnswers,
+  quoteAnswers,
+  recommendedAnswers,
+  resolveAnswers,
+  shownRevision,
+  tickChanges,
+  revisionMarker,
+  type AnswerComment,
+  type TickEdit,
+} from "./answers.ts";
+import type { BoardQuestion } from "./board.ts";
+
+const TIP = "a".repeat(40);
+const ASKED = "2026-12-04T00:00:00Z";
+const QUESTIONS: BoardQuestion[] = [
+  { id: "q1", text: "Which way?", options: { a: "this", b: "that" }, recommended: "b" },
+  { id: "q2", text: "How?", options: { a: "fast", b: "slow", c: "both" }, recommended: "a" },
+];
+const START = recommendedAnswers(QUESTIONS, ASKED);
+
+function edit(ticks: TickEdit["ticks"], revision: string | null = TIP): TickEdit {
+  return { revision, sender: "bob", at: "2026-12-04T01:00:00Z", ticks };
+}
+
+function quote(id: number, body: string, createdAt = "2026-12-04T02:00:00Z"): AnswerComment {
+  return { id, author: "carol", createdAt, body };
+}
+
+function resolve(input: { edit?: TickEdit; comments?: AnswerComment[] }) {
+  return resolveAnswers({
+    tip: TIP,
+    questions: QUESTIONS,
+    answers: START,
+    edit: input.edit ?? null,
+    comments: input.comments ?? [],
+  });
+}
+
+describe("the status comment's boxes", () => {
+  it("finds the revision only when it is there once", () => {
+    expect(shownRevision(`x\n${revisionMarker(TIP)}\n`)).toBe(TIP);
+    expect(shownRevision("x")).toBeNull();
+    expect(shownRevision(`${revisionMarker(TIP)}${revisionMarker("b".repeat(40))}`)).toBeNull();
+  });
+
+  it("reads each box, and counts a box listed twice as unticked", () => {
+    const body = "- [x] **q1 a.** x\n* [X] **q2 other.** y\n- [ ] **q1 b.** z\nQuestion q1: x";
+    expect([...boxes(body)]).toEqual([
+      ["q1 a", true],
+      ["q2 other", true],
+      ["q1 b", false],
+    ]);
+    expect(boxes("- [x] **q1 a.** x\n- [x] **q1 a.** forged").get("q1 a")).toBe(false);
+  });
+
+  it("lists the boxes an edit ticked, not those it unticked or left", () => {
+    const from = "- [ ] **q1 a.** x\n- [x] **q1 b.** y\n- [ ] **q2 c.** z";
+    const to = "- [x] **q1 a.** x\n- [ ] **q1 b.** y\n- [x] **q2 c.** z";
+    expect(tickChanges(from, to)).toEqual([
+      { question: "q1", choice: "a" },
+      { question: "q2", choice: "c" },
+    ]);
+    expect(tickChanges(to, from)).toEqual([{ question: "q1", choice: "b" }]);
+    expect(tickChanges(from, from)).toEqual([]);
+  });
+});
+
+describe("quote-replies", () => {
+  it("take the comment's own lines after each quoted question line", () => {
+    const body = [
+      "> Question q1: Which way?",
+      "> - [ ] **q1 a.** this",
+      "",
+      "Neither: do x.",
+      "Really.",
+      "",
+      "> **Question q2:** How?",
+      "Slowly",
+    ].join("\n");
+    expect(hasQuoteAnswer(body)).toBe(true);
+    expect(quoteAnswers(body)).toEqual([
+      { question: "q1", text: "Neither: do x.\nReally." },
+      { question: "q2", text: "Slowly" },
+    ]);
+  });
+
+  it("need a quoted question line", () => {
+    expect(hasQuoteAnswer("Question q1: x")).toBe(false);
+    expect(hasQuoteAnswer("> Question: x")).toBe(false);
+    expect(quoteAnswers("text before\n> Question q3: x")).toEqual([{ question: "q3", text: "" }]);
+  });
+});
+
+describe("resolveAnswers", () => {
+  it("records a writer's tick of another option", () => {
+    const result = resolve({ edit: edit([{ question: "q1", choice: "a" }]) });
+    expect(result.changed).toBe(true);
+    expect(result.notes).toEqual([]);
+    expect(result.answers[0]).toEqual({
+      question: "q1",
+      asked_at: ASKED,
+      kind: "option",
+      option: "a",
+      text: null,
+      by: "bob",
+      at: "2026-12-04T01:00:00Z",
+      comment: null,
+    });
+    expect(result.answers[1]).toEqual(START[1]);
+  });
+
+  it("records a tick of the recommendation as a person's answer", () => {
+    const result = resolve({ edit: edit([{ question: "q1", choice: "b" }]) });
+    expect(result.changed).toBe(true);
+    expect(result.answers[0]).toMatchObject({ kind: "option", option: "b", by: "bob" });
+  });
+
+  it("ignores stale, unknown, doubled and Other ticks, with a note each", () => {
+    const stale = resolve({ edit: edit([{ question: "q1", choice: "a" }], "b".repeat(40)) });
+    expect(stale.changed).toBe(false);
+    expect(stale.notes).toEqual([expect.stringContaining("no longer the latest")]);
+    const result = resolve({
+      edit: edit([
+        { question: "q3", choice: "a" },
+        { question: "q1", choice: "a" },
+        { question: "q1", choice: "b" },
+        { question: "q2", choice: "other" },
+      ]),
+    });
+    expect(result.changed).toBe(false);
+    expect(result.answers).toEqual(START);
+    expect(result.notes).toEqual([
+      "The board asks no question q3",
+      "q1: more than one box was ticked at once; tick one",
+      expect.stringContaining("q2: Other needs text; quote-reply the line Question q2:"),
+    ]);
+    expect(resolve({ edit: edit([{ question: "q1", choice: "c" }]) }).notes).toEqual([
+      "q1: there is no option c",
+    ]);
+  });
+
+  it("records quote-replies as Other, several per comment, the later one winning", () => {
+    const result = resolve({
+      comments: [
+        quote(12, "> Question q1: x\nLater answer", "2026-12-04T03:00:00Z"),
+        quote(10, "> Question q1: x\nFirst\n> Question q2: y\nBoth, slowly"),
+      ],
+    });
+    expect(result.changed).toBe(true);
+    expect(result.answers.map((answer) => [answer.kind, answer.text, answer.comment])).toEqual([
+      ["other", "Later answer", 12],
+      ["other", "Both, slowly", 10],
+    ]);
+    expect(result.answers[0]).toMatchObject({ by: "carol", option: null });
+  });
+
+  it("ignores quotes of unknown or re-asked questions, empty ones and long ones", () => {
+    const result = resolve({
+      comments: [
+        quote(10, "> Question q9: x\nhi"),
+        quote(11, "> Question q1: x\nToo early", ASKED),
+        quote(12, "> Question q1: x\n"),
+        quote(13, `> Question q2: x\n${"y".repeat(2001)}`),
+      ],
+    });
+    expect(result.changed).toBe(false);
+    expect(result.notes).toEqual([
+      "q9 (comment 10 by carol): the board asks no such question",
+      "q1 (comment 11 by carol): the question was asked again since; answer it again",
+      "q1 (comment 12 by carol): no answer below the quote",
+      "q2 (comment 13 by carol): the answer is over 2000 characters",
+    ]);
+  });
+
+  it("lets a tick replace an Other answer", () => {
+    const other = resolve({ comments: [quote(10, "> Question q1: x\nMine")] }).answers;
+    const result = resolveAnswers({
+      tip: TIP,
+      questions: QUESTIONS,
+      answers: other,
+      edit: edit([{ question: "q1", choice: "b" }]),
+      comments: [],
+    });
+    expect(result.answers[0]).toMatchObject({ kind: "option", option: "b", text: null });
+  });
+});
+
+describe("carryAnswers", () => {
+  const answered = resolve({ edit: edit([{ question: "q1", choice: "a" }]) }).answers;
+
+  it("keeps the answer of a question asked again in the same words", () => {
+    const later = "2026-12-05T00:00:00Z";
+    expect(carryAnswers({ questions: QUESTIONS, answers: answered }, QUESTIONS, later)).toEqual(
+      answered,
+    );
+  });
+
+  it("asks a changed or new question again, from the recommendation", () => {
+    const later = "2026-12-05T00:00:00Z";
+    const changed: BoardQuestion[] = [
+      { ...QUESTIONS[0]!, text: "Which way, really?" },
+      { id: "q3", text: "New?", options: { a: "y", b: "n" }, recommended: "a" },
+    ];
+    expect(carryAnswers({ questions: QUESTIONS, answers: answered }, changed, later)).toEqual(
+      recommendedAnswers(changed, later),
+    );
+    expect(carryAnswers(null, QUESTIONS, later)).toEqual(recommendedAnswers(QUESTIONS, later));
+  });
+});
+
+describe("previousAnswers", () => {
+  it("reads a board's questions, answers and comment mark, or null", () => {
+    const text = JSON.stringify({ questions: QUESTIONS, answers: START, answers_read_through: 9 });
+    expect(previousAnswers(text)).toEqual({ questions: QUESTIONS, answers: START, readThrough: 9 });
+    expect(previousAnswers(null)).toBeNull();
+    expect(previousAnswers("{")).toBeNull();
+    expect(previousAnswers(JSON.stringify({ questions: QUESTIONS }))).toBeNull();
+  });
+});

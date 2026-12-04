@@ -4,6 +4,7 @@ import { branchTip } from "../changes.ts";
 import {
   appCredentials,
   connectApp,
+  hasWriteAccess,
   parseRepo,
   removeLabels,
   upsertMarkedComment,
@@ -32,10 +33,32 @@ import {
   type PlanOutput,
   type ValidPlan,
 } from "./board.ts";
-import { isOwnRevision, planBranch, readBoardBranch, treeFiles, writeRevision } from "./branch.ts";
-import { checkLabeler, directionHash, loadDirection } from "./direction.ts";
+import {
+  hasQuoteAnswer,
+  carryAnswers,
+  previousAnswers,
+  resolveAnswers,
+  type AnswerComment,
+} from "./answers.ts";
+import {
+  blobText,
+  isOwnRevision,
+  planBranch,
+  readBoardBranch,
+  treeFiles,
+  writeRevision,
+} from "./branch.ts";
+import {
+  MAX_AUTHORS,
+  checkLabeler,
+  directionHash,
+  loadDirection,
+  readDirection,
+  type Direction,
+} from "./direction.ts";
 import { SKILL_PATH, fixPlanPrompt, planPrompt } from "./prompt.ts";
 import {
+  renderAnswerNotes,
   renderApproved,
   renderPlanInvalid,
   renderPlanReady,
@@ -46,11 +69,12 @@ import {
   statusMarker,
 } from "./report.ts";
 import { committedBefore } from "./planning.ts";
-import { PLAN_LABELS, triggerLabel, type PlanTrigger } from "./webhook.ts";
-import { labelNames } from "../webhook.ts";
+import { PLAN_LABELS, triggerLabel, type LabelTrigger, type PlanTrigger } from "./webhook.ts";
+import { isBot, labelNames } from "../webhook.ts";
 
 export type PlanResult =
   | { status: "skipped"; reason: string }
+  | { status: "answers-ignored"; notes: string[]; comment: string | null }
   | { status: "published"; sha: string; tasks: number; comment: string }
   | { status: "plan-invalid"; errors: string[]; comment: string }
   | { status: "refused"; reason: string; comment: string }
@@ -100,9 +124,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     let result: PlanResult;
     try {
       result =
-        trigger.kind === "approve"
-          ? await this.#approve(trigger, runId, step)
-          : await this.#plan(trigger, runId, step);
+        trigger.kind === "answer"
+          ? await this.#answer(trigger, runId, step)
+          : trigger.kind === "approve"
+            ? await this.#approve(trigger as LabelTrigger, runId, step)
+            : await this.#plan(trigger as LabelTrigger, runId, step);
     } catch (error) {
       // Code outside steps reruns on every replay, and the steps below replay the run.
       await step
@@ -166,7 +192,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   async #refuseLabel(
     step: ThinkWorkflowStep,
     runId: string,
-    trigger: PlanTrigger,
+    trigger: LabelTrigger,
     reason: string,
     details: string[] = [],
   ): Promise<PlanResult> {
@@ -197,12 +223,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     return { status: "label-refused", reason, comment };
   }
 
-  async #plan(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
-    const repo = this.env.PLAN_REPO;
-    const branch = planBranch(trigger.issue);
-
+  async #plan(trigger: LabelTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
     const loaded = await step.do("load-direction", GITHUB_RETRY, async () => {
-      log("plan-start", { runId, repo, trigger });
+      log("plan-start", { runId, repo: this.env.PLAN_REPO, trigger });
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const loadedDirection = await loadDirection(github, this.#repo, trigger);
       if ("skip" in loadedDirection) {
@@ -227,7 +250,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     if ("refuse" in loaded) return this.#refuseLabel(step, runId, trigger, loaded.refuse);
-    const { direction, previousBoard } = loaded;
     // Removed once the labeler is checked, so adding it again plans again.
     await step.do("remove-run-label", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
@@ -236,7 +258,28 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     await step.do("plan-started", () => this.agent.planStarted(runId));
     if (loaded.problem !== null)
       return this.#refusePlan(step, runId, trigger.issue, loaded.problem);
+    return this.#planFrom(step, runId, trigger.issue, {
+      direction: loaded.direction,
+      previousBoard: loaded.previousBoard,
+      boardTip: loaded.boardTip,
+    });
+  }
 
+  /**
+   * Plans the direction in a fresh conversation and sandbox, checks the plan, and publishes it
+   * as a new revision on top of `boardTip` (the tip read before), with the previous board's
+   * answers carried to the questions it asks again in the same words (`carryAnswers()`).
+   */
+  async #planFrom(
+    step: ThinkWorkflowStep,
+    runId: string,
+    issue: number,
+    loaded: { direction: Direction; previousBoard: string | null; boardTip: string | null },
+  ): Promise<PlanResult> {
+    const repo = this.env.PLAN_REPO;
+    const branch = planBranch(issue);
+    const trigger = { issue };
+    const { direction, previousBoard } = loaded;
     // Earlier runs are on the issue as comments and on the board branch; this run starts a fresh
     // conversation. A step, so a replay never clears a prompt this run already submitted.
     await step.do("reset-conversation", () => this.agent.resetConversation());
@@ -315,6 +358,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if (current.tip !== null && current.problem !== null) {
         return { ok: false as const, refused: current.problem as string };
       }
+      const previous = previousAnswers(previousBoard);
       const board: Board = {
         version: 1,
         repo,
@@ -324,6 +368,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         plan_run: runId,
         planned_at: plannedAt,
         ...plan,
+        answers: carryAnswers(previous, plan.questions, plannedAt),
+        replan: false,
+        answers_read_through: previous?.readThrough ?? 0,
       };
       const { data: repository } = await github.rest.repos.get(this.#repo);
       const sha = await writeRevision(github, this.#repo, {
@@ -400,7 +447,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   async #approve(
-    trigger: PlanTrigger,
+    trigger: LabelTrigger,
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<PlanResult> {
@@ -477,6 +524,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const board = checkBoard(current.board, { repo, issue: trigger.issue }, policy.policy);
       if (!board.ok)
         return refuse("the board does not pass the factory's checks now", board.errors);
+      if (board.board.replan) {
+        return refuse(
+          `answers were recorded on ${sha} after its tasks were planned, and the re-plan has not published; add \`${PLAN_LABELS.run.name}\` to plan again`,
+        );
+      }
       const { data: issue } = await github.rest.issues.get({
         ...this.#repo,
         issue_number: trigger.issue,
@@ -576,5 +628,239 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       log("run-end", { runId, status: "approved", sha, by: loaded.by, commit });
     });
     return { status: "approved", sha, by: loaded.by, commit, comment };
+  }
+
+  /**
+   * An answer run: records the answers writers gave since the board's last revision, the boxes
+   * the trigger's edit ticked in the status comment and the comments that quote-reply a question
+   * (`resolveAnswers()`), in a revision of its own (`replan: true`), then plans again with them
+   * (`#planFrom`). Answers that change nothing, or that may not be recorded, end the run with a
+   * note, and the status comment is rendered from the board again, which undoes stray ticks.
+   */
+  async #answer(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
+    const repo = this.env.PLAN_REPO;
+    const branch = planBranch(trigger.issue);
+
+    const loaded = await step.do("load-answers", GITHUB_RETRY, async () => {
+      log("answer-start", { runId, repo, trigger });
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const skip = (reason: string) => {
+        log("run-end", { runId, status: "skipped", reason });
+        return { kind: "skip" as const, skip: reason };
+      };
+      const { data: issue } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: trigger.issue,
+      });
+      if (issue.pull_request || issue.state !== "open") return skip("the issue is not open");
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip === null || current.problem !== null || current.board === null) {
+        return skip(`\`${branch}\` holds no board of the factory's`);
+      }
+      const tip = current.tip;
+      const edit = trigger.edit ?? null;
+      if (edit) {
+        // The edited comment must be the App's own status comment, as GitHub has it now.
+        const { data: comment } = await github.rest.issues.getComment({
+          ...this.#repo,
+          comment_id: edit.comment,
+        });
+        if (
+          comment.user?.login !== botLogin ||
+          !comment.body?.includes(statusMarker(trigger.issue)) ||
+          !comment.issue_url.endsWith(`/issues/${trigger.issue}`)
+        ) {
+          return skip(`comment ${edit.comment} is not the plan's status comment`);
+        }
+      }
+      const defaultBranch = (await github.rest.repos.get(this.#repo)).data.default_branch;
+      const head = await branchTip(github, this.#repo, defaultBranch);
+      if (head === null) throw new Error(`The default branch ${defaultBranch} is missing`);
+      const policy = await readPolicyFile(github, this.#repo, head, runId);
+      if (!policy.ok) return skip(`\`${POLICY_PATH}\` on the default branch is invalid`);
+      const checked = checkBoard(current.board, { repo, issue: trigger.issue }, policy.policy);
+      if (!checked.ok) return skip(`the board at ${tip} does not pass the factory's checks`);
+      const board = checked.board;
+      let approval = null;
+      if (current.approved) {
+        const files = await treeFiles(github, this.#repo, tip);
+        const record = JSON.parse(
+          await blobText(github, this.#repo, files.get(APPROVAL_FILE)!),
+        ) as ApprovalRecord;
+        approval = { by: record.by, sha: record.approved_sha, commit: tip, at: record.at };
+      }
+      const notes: string[] = [];
+
+      // Ticks count only from someone who can push, checked live; anyone else's are undone.
+      const sender = trigger.sender ?? "";
+      const writer = sender !== "" && (await hasWriteAccess(github, this.#repo, sender));
+      if (edit && !writer) {
+        log("answer-ignored", { runId, reason: "the sender cannot push", sender });
+      }
+
+      // Quote-replies since the last read, by people who can push.
+      const comments = await github.paginate(github.rest.issues.listComments, {
+        ...this.#repo,
+        issue_number: trigger.issue,
+        per_page: 100,
+      });
+      const canPush = new Map<string, boolean>();
+      const quotes: AnswerComment[] = [];
+      let readThrough = board.answers_read_through;
+      for (const comment of comments) {
+        if (comment.id <= board.answers_read_through) continue;
+        readThrough = Math.max(readThrough, comment.id);
+        const login = comment.user?.login;
+        if (!login || isBot(comment.user ?? undefined) || !hasQuoteAnswer(comment.body ?? "")) {
+          continue;
+        }
+        let ok = canPush.get(login);
+        if (ok === undefined) {
+          if (canPush.size >= MAX_AUTHORS) continue;
+          ok = await hasWriteAccess(github, this.#repo, login);
+          canPush.set(login, ok);
+        }
+        if (!ok) continue;
+        quotes.push({
+          id: comment.id,
+          author: login,
+          createdAt: comment.created_at,
+          body: comment.body ?? "",
+        });
+      }
+      if (approval) {
+        if ((edit && writer) || quotes.length > 0) {
+          notes.push(
+            `The plan is approved at ${approval.sha}; answers given since are not recorded`,
+          );
+        }
+        log("answers-resolved", { runId, tip, approved: true, notes });
+        return { kind: "unchanged" as const, tip, board, approval, notes, rerender: edit !== null };
+      }
+      const resolved = resolveAnswers({
+        tip,
+        questions: board.questions,
+        answers: board.answers,
+        edit: edit && writer ? { ...edit, sender } : null,
+        comments: quotes,
+      });
+      notes.push(...resolved.notes);
+      log("answers-resolved", {
+        runId,
+        tip,
+        changed: resolved.changed,
+        quotes: quotes.map((quote) => quote.id),
+        notes,
+      });
+      if (!resolved.changed) {
+        return { kind: "unchanged" as const, tip, board, approval, notes, rerender: edit !== null };
+      }
+      return {
+        kind: "record" as const,
+        tip,
+        board: {
+          ...board,
+          answers: resolved.answers,
+          replan: true,
+          answers_read_through: readThrough,
+        },
+        notes,
+        direction: await readDirection(github, this.#repo, issue),
+      };
+    });
+    if (loaded.kind === "skip") return { status: "skipped", reason: loaded.skip };
+
+    const notesComment =
+      loaded.notes.length > 0
+        ? await step.do("answer-notes", GITHUB_RETRY, async () => {
+            const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+            const marker = runMarker(`${runId}-answers`);
+            return upsertMarkedComment(
+              github,
+              this.#repo,
+              trigger.issue,
+              botLogin,
+              marker,
+              renderAnswerNotes(marker, loaded.notes),
+            );
+          })
+        : null;
+
+    if (loaded.kind === "unchanged") {
+      if (loaded.rerender) {
+        // Undoes ticks the board does not record.
+        await step.do("status", GITHUB_RETRY, async () => {
+          const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+          await upsertMarkedComment(
+            github,
+            this.#repo,
+            trigger.issue,
+            botLogin,
+            statusMarker(trigger.issue),
+            renderStatus({
+              repo,
+              board: loaded.board,
+              sha: loaded.approval?.sha ?? loaded.tip,
+              branch,
+              approval: loaded.approval,
+            }),
+          );
+        });
+      }
+      await step.do("record-end", async () => {
+        log("run-end", { runId, status: "answers-ignored", notes: loaded.notes });
+      });
+      return { status: "answers-ignored", notes: loaded.notes, comment: notesComment };
+    }
+
+    // From here on an approval waits for this run's board.
+    await step.do("plan-started", () => this.agent.planStarted(runId));
+    const boardText = `${JSON.stringify(loaded.board, null, 2)}\n`;
+    const recorded = await step.do("record-answers", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip === null || current.problem !== null) {
+        throw new Error(`${branch} changed while the answers were recorded`);
+      }
+      if (current.tip !== loaded.tip) {
+        // Only this step's own revision, from an earlier attempt, may be on top of the board
+        // the answers were resolved against (`writeRevision` keeps it).
+        const { data: tipCommit } = await github.rest.git.getCommit({
+          ...this.#repo,
+          commit_sha: current.tip,
+        });
+        const parents = tipCommit.parents.map((commit) => commit.sha);
+        if (parents.length !== 1 || parents[0] !== loaded.tip) {
+          throw new Error(`${branch} moved from ${loaded.tip} before the answers were recorded`);
+        }
+      }
+      const { data: repository } = await github.rest.repos.get(this.#repo);
+      const sha = await writeRevision(github, this.#repo, {
+        repositoryId: repository.node_id,
+        issue: trigger.issue,
+        from: current.tip,
+        parent: loaded.tip,
+        files: { [BOARD_FILE]: boardText },
+        message: `Record answers for #${trigger.issue}\n\nRun ${runId}.`,
+      });
+      log("answers-recorded", { runId, branch, sha, answers: loaded.board.answers });
+      return sha;
+    });
+    await step.do("status-answers", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      await upsertMarkedComment(
+        github,
+        this.#repo,
+        trigger.issue,
+        botLogin,
+        statusMarker(trigger.issue),
+        renderStatus({ repo, board: loaded.board, sha: recorded, branch, approval: null }),
+      );
+    });
+    return this.#planFrom(step, runId, trigger.issue, {
+      direction: loaded.direction,
+      previousBoard: boardText,
+      boardTip: recorded,
+    });
   }
 }

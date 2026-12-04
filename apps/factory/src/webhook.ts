@@ -60,7 +60,9 @@ export interface WebhookPayload {
     /** Present when the issue is a pull request. */
     pull_request?: unknown;
   };
-  comment?: { body?: string; user?: User };
+  comment?: { id?: number; body?: string; user?: User; updated_at?: string };
+  /** What an `edited` event changed: the comment's body before the edit. */
+  changes?: { body?: { from?: string } };
   /** The label added or removed, for `issues.labeled` and `issues.unlabeled`. */
   label?: { name?: string };
   /** Pull request events. */
