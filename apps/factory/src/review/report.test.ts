@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { changedPaths } from "./merge.ts";
+import { changedPaths, retargetedReason } from "./merge.ts";
 import { headControlledByAuthor, type PullRequestContext } from "./pr.ts";
 import { escapeWrapperTags, renderFiles, renderPullRequest } from "./prompt.ts";
 import {
@@ -275,7 +275,8 @@ describe("paths in the review body", () => {
     const decision = mergeDecision(input({ paths: [".github/x\n\n@org/team Closes #1"] }));
     expect(decision).toEqual({
       merge: false,
-      reason: "it changes `.github/x  @org/team C\u200bloses #1`, which only a maintainer merges",
+      // Only comments show the reason, and they defuse it as they render it.
+      reason: "it changes `.github/x  @org/team Closes #1`, which only a maintainer merges",
     });
     const body = render("a.ts", decision);
     expect(body).toContain(
@@ -292,6 +293,13 @@ describe("renderNotMergedComment", () => {
       true,
     );
     expect(comment).toContain(`at ${SHA.slice(0, 7)} but did not merge it: blocked by @​alice.`);
+  });
+
+  it("keeps a branch name that ends in a closing keyword intact", () => {
+    const reason = retargetedReason("release/fix");
+    expect(renderNotMergedComment("review-15-actions-1", SHA, reason)).toContain(
+      "its base branch changed to `release/fix` after the review read the old one.",
+    );
   });
 });
 

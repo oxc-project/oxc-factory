@@ -196,10 +196,21 @@ describe("neutralize", () => {
     for (const text of ["https://x.com/a/fix", "<https://x.com/a/fixes>", "1.0/fixes"]) {
       expect(neutralize(text, { ownTextAfter: true }), text).toBe(text);
       expect(neutralize(text, { comment: true, ownTextAfter: true }), text).toBe(text);
+      // In a comment nothing closes, so the URL keeps working.
+      expect(neutralize(text, { comment: true }), text).toBe(text);
       // Whatever comes next may be agent text, such as a table's next cell.
       expect(neutralize(text), text).not.toMatch(/\bfix/);
-      expect(neutralize(text, { comment: true }), text).not.toMatch(/\bfix/);
     }
+    // In a comment, also before the backtick that closes the path's inline code; elsewhere, or
+    // with a space or a reference after the keyword, it is defused.
+    expect(neutralize("changed to `release/fix` after", { comment: true })).toBe(
+      "changed to `release/fix` after",
+    );
+    expect(neutralize("changed to `release/fix` after")).toBe(
+      "changed to `release/f\u200bix` after",
+    );
+    expect(neutralize("see release/fix #7", { comment: true })).toBe("see release/f\u200bix #7");
+    expect(neutralize("fix`", { comment: true })).toBe("f\u200bix`");
     // Rendering drops the closing backticks, so the caller's next text follows the keyword.
     expect(inlineCode("crates/x/src/fix")).toBe("`crates/x/src/f\u200bix`");
   });

@@ -99,7 +99,7 @@ export function stopReason(
 
 /** Why a pull request retargeted to `baseRef` after the review read its base is not merged. */
 export function retargetedReason(baseRef: string): string {
-  return `its base branch changed to ${inlineCode(baseRef)} after the review read the old one`;
+  return `its base branch changed to ${inlineCode(baseRef, { comment: true })} after the review read the old one`;
 }
 
 export type Readiness =
@@ -298,10 +298,10 @@ export function waitedReason(
   check?: WaitedCheck,
 ): string {
   if (check?.failed) {
-    return `the check ${inlineCode(check.name)} failed and had not passed on a re-run after ${minutes} minutes, and the base branch requires no status checks`;
+    return `the check ${inlineCode(check.name, { comment: true })} failed and had not passed on a re-run after ${minutes} minutes, and the base branch requires no status checks`;
   }
   if (check) {
-    return `the check ${inlineCode(check.name)} had not completed after ${minutes} minutes, and the base branch requires no status checks`;
+    return `the check ${inlineCode(check.name, { comment: true })} had not completed after ${minutes} minutes, and the base branch requires no status checks`;
   }
   switch (mergeableState) {
     case "blocked":

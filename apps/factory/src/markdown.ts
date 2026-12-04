@@ -49,6 +49,8 @@ const TOKEN_BEFORE_END = /[/?=#.]/;
  * or anchor, so it cannot close an issue (see `TOKEN_BEFORE_END`). After it may come:
  *
  * - the end of the text, only if `ownTextAfter` (see `NeutralizeOptions.ownTextAfter`);
+ * - in a comment (`NeutralizeOptions.comment`), where nothing closes, the end of the text, or
+ *   a backtick that ends the inline code around the URL or path (`` `release/fix` ``);
  * - `)`, which renders as itself, or ends a link destination that renders as no text;
  * - another query parameter, `&name=`, which no entity matches: an entity ends with `;`;
  * - `>`, then a letter, a digit, one of `)` `.` `,` `;` `?` `'` `"` `/` `-`, spaces and a
@@ -58,10 +60,12 @@ const TOKEN_BEFORE_END = /[/?=#.]/;
  *
  * Never whitespace, `:`, an entity or markup right after the keyword.
  */
-function endsToken(text: string, start: number, end: number, ownTextAfter: boolean): boolean {
+function endsToken(text: string, start: number, end: number, keep: EndKeep): boolean {
   if (!TOKEN_BEFORE_END.test(text[start - 1] ?? "")) return false;
+  const ownTextAfter = keep.ownTextAfter || keep.comment;
   const after = text.slice(end);
   if (after === "") return ownTextAfter;
+  if (keep.comment && after.startsWith("`")) return true;
   if (after.startsWith(")") || /^&[A-Za-z0-9_-]+=/.test(after)) return true;
   if (!after.startsWith(">")) return false;
   const rest = after.slice(1);
@@ -70,6 +74,12 @@ function endsToken(text: string, start: number, end: number, ownTextAfter: boole
     /^[A-Za-z0-9).,;?'"/-]/.test(rest) ||
     (/^[ \t]/.test(rest) && SAFE_DESCRIPTION.test(rest.trimStart()))
   );
+}
+
+/** Which ends `endsToken()` accepts besides those it always does. */
+interface EndKeep {
+  ownTextAfter: boolean;
+  comment: boolean;
 }
 
 /**
@@ -102,7 +112,9 @@ export interface NeutralizeOptions {
   /**
    * The text is posted as an issue comment, a review or a review comment, where a closing
    * keyword closes nothing: closing keywords in fenced code blocks, ```` ```suggestion ````
-   * blocks included, are then left alone, and `inlineCode()` leaves them alone too. Mentions are
+   * blocks included, are then left alone, and `inlineCode()` leaves them alone too. So is one
+   * that ends a URL or path at the end of the text or of an inline code span, as if
+   * `ownTextAfter` were set (see `endsToken()`). Mentions are
    * still defused, in code too, so an `@param` or `@scope/x` in a block, and in a suggestion
    * committed from it, keeps its zero-width space. Leave it unset for a pull request body: its
    * squash commit message can be the body as plain text, where a fence is no code.
@@ -148,7 +160,8 @@ export interface NeutralizeOptions {
  */
 export function neutralize(text: string, options: NeutralizeOptions = {}): string {
   const code = options.comment ? (fencedBlocks(text, options.startsLine ?? false) ?? []) : [];
-  const keywords = defuseKeywords(text, options.ownTextAfter ?? false, (offset) =>
+  const end = { ownTextAfter: options.ownTextAfter ?? false, comment: options.comment ?? false };
+  const keywords = defuseKeywords(text, end, (offset) =>
     code.some(([start, end]) => start <= offset && offset < end),
   );
   return defuseComments(keywords.replaceAll(/@(?=[A-Za-z0-9])/g, `@${ZWSP}`));
@@ -161,13 +174,13 @@ export function neutralize(text: string, options: NeutralizeOptions = {}): strin
  */
 function defuseKeywords(
   text: string,
-  ownTextAfter: boolean,
+  end: EndKeep,
   keep: (offset: number) => boolean = () => false,
 ): string {
   return text.replaceAll(CLOSING_KEYWORD, (keyword, offset: number) =>
     ASCII_WORD_CHAR.test(text[offset - 1] ?? "") ||
     IN_TOKEN.test(text.slice(offset + keyword.length, offset + keyword.length + 2)) ||
-    endsToken(text, offset, offset + keyword.length, ownTextAfter) ||
+    endsToken(text, offset, offset + keyword.length, end) ||
     keep(offset)
       ? keyword
       : `${keyword[0]}${ZWSP}${keyword.slice(1)}`,
@@ -355,7 +368,10 @@ export function repoPath(path: string): string {
 export function inlineCode(text: string, options: NeutralizeOptions = {}): string {
   const line = text.replaceAll(/\r\n?|\n/g, " ");
   // No code span is empty, so empty text gets a space, which a span of spaces keeps.
-  const flat = defuseComments(options.comment ? line : defuseKeywords(line, false)) || " ";
+  const flat =
+    defuseComments(
+      options.comment ? line : defuseKeywords(line, { ownTextAfter: false, comment: false }),
+    ) || " ";
   const ticks = "`".repeat(longestRun(flat) + 1);
   // GitHub strips one space from each end when both ends have one, and a backtick at an end
   // would join the fence, so pad with a space then.
