@@ -1,0 +1,21 @@
+{
+  "id": "f01",
+  "title": "Fix round 1 for t01: bump-deps prompt lists the new build configs",
+  "depends_on": ["r01"],
+  "files": [
+    "apps/factory/src/bump-deps/prompt.ts",
+    "apps/factory/src/bump-deps/prompt.test.ts",
+    "apps/factory/src/protected.ts",
+    "apps/factory/src/protected.test.ts"
+  ],
+  "branch": "factory-m1/t01-build-config-postcss",
+  "brief": "Fix round 1 for t01 (decisions.md: fix rounds). Check out factory-m1/t01-build-config-postcss at 56e8724 and add fast-forward commits only. Fix every must-fix and nit-bug finding in results/r01-a1.json: the one nit-bug is apps/factory/src/bump-deps/prompt.ts:80, where policyRules() lists only vite/vitest/cloudflare/wrangler configs and misses postcss.config.*, .postcssrc, .postcssrc.* and tailwind.config.*. Prefer deriving the prompt text and the BUILD_CONFIG matcher from one list in protected.ts so they cannot drift, if that stays small; otherwise append the names matching README/AGENTS.md wording. The noting-only finding needs no change. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Rerun the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull too; never push main; plain fast-forward git push only. Report the new tip sha and branch. Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

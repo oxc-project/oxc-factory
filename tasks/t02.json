@@ -2,7 +2,9 @@
   "id": "t02",
   "title": "Opt-in auto-merge allowlist in .agents/policy.json",
   "depends_on": [
-    "r01"
+    "r01",
+    "f01",
+    "rf01"
   ],
   "files": [
     "apps/factory/src/policy.ts",
