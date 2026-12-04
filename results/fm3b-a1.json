@@ -1,0 +1,40 @@
+{
+ "task": "fm3b",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "b78a52f",
+ "branch": "factory-m1/m3-scheduler",
+ "base": "d1c49e0",
+ "gate": "`vp check --fix`, then `vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) exit 0 on the tree committed as b78a52f: 28 files / 498 tests pass, builds pass, 0 errors, 1 pre-existing lint warning (changes.test.ts:296).",
+ "findings": [
+  {
+   "file": "apps/factory/src/plan/workflow.ts:311",
+   "outcome": "fixed",
+   "sha": "b78a52f",
+   "note": "mark-failed now runs in finally after cleanup and the reconcile. failureNotice() (report.ts, tested) picks the target: when the reconcile returned 'advanced' (it rendered the build status), the notice goes in the run's own comment (runMarker); otherwise it replaces the status comment as before. #reconcile() returns the advance's result, or null on failure."
+  },
+  {
+   "file": "apps/factory/src/plan/workflow.ts:638",
+   "outcome": "fixed",
+   "sha": "b78a52f",
+   "note": "The refusal wording moved into replanRefusalReason(check, stopOnIssue) (report.ts, tested). On hold with plan: stop already on the issue but stopFact() not a writer's event id ('unknown' or non-writers only), it says the stop isn't attributed to someone with write access yet, and that a writer must add it or add plan: run again shortly. Other wordings unchanged; no gate changed."
+  },
+  {
+   "file": "apps/factory/src/plan/advance.ts:232",
+   "outcome": "won't-fix",
+   "note": "Noting-only; no change needed, per the task."
+  }
+ ],
+ "summary": "One fast-forward commit, b78a52f, on d1c49e0, fixing rfm3's nit-bug and nit. (1) A failed plan/answer run's notice now follows the reconcile and goes in the run's own comment when the reconcile rendered the build status, so neither overwrites the other. (2) The on-hold re-plan refusal no longer asks for a plan: stop that is already on the issue. Tests added to report.test.ts; AGENTS.md and the M2 spec §2 re-planning paragraph updated; README unchanged.",
+ "gotchas": [
+  "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; `git checkout pnpm-lock.yaml` then `npx -y pnpm@12.25.1 -C <checkout> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked.",
+  "If the reconcile throws after advance-status rendered (e.g. in advance-notices), #reconcile() returns null and the failure notice goes to the status comment, replacing the build status until the next advance. Fails visible; noted for rfm3b."
+ ],
+ "wip_branch": null,
+ "plan": {
+  "base": "factory-m1/m2-status-json",
+  "head": "factory-m1/m3-scheduler @ b78a52f",
+  "title": "Advance an approved plan board from GitHub on every plan run",
+  "body": "Row 3 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #NN (row 2).\n\nThe plan agent becomes the board's scheduler. An advance run reads the approved board, its `status.json` and what each task's run and pull request show now, asks `nextActions()` what to do, writes the new status by compare-and-swap, and acts on it. Nothing builds yet: until rows 4 and 7 wire the build agent, `#builder()` returns null and the advance records and starts nothing, so an approved board is never shown building what nothing builds.\n\n- **Triggers.** `plan: stop` added by a writer, a closed pull request from `factory/build-<n>-<task>` (`routeBuildClosed()`, tried before review's route), and a tick of a person's task's close-out box in the status comment each start an `advance`. Every plan, approval and answer run, a failed one too, ends with the same steps (the reconcile step), so an advance the queue drops behind a pending run loses nothing. An approval of an already approved board is how a resume reaches the scheduler.\n- **Facts, checked live** (`plan/advance.ts`). Only a writer's `plan: stop` or `plan: approved` counts, from the issue's events; a stop added only by people who cannot push stops nothing, and one whose adder the events do not show stops the board. A close-out counts only from a sender who can push, on the comment that showed the status the advance passes in (the comment now carries that status's tip). Like every advance, the queue never lets it displace a pending run. `plan: stop` is removed only when no one added it again while the advance ran.\n- **On hold.** A board that fails `readApprovedBoard()` or `checkApprovedBoard()` against today's policy starts nothing, loses `plan: building`, and gets one comment saying why, since `writeStatus()` never writes a status beside it.\n- **Re-plans.** `plan: run` on an approved board with a status is refused while `replanRefusal()` names a task (\"add `plan: stop` first\", or, on hold with the label already there but not yet attributed to a writer, to add `plan: run` again shortly), or when the status cannot be read. A board on hold keeps a status nothing can update, so once a writer's `plan: stop` is on the issue its re-plan is allowed (`replanCheck()`), as the on-hold comment advises. The new revision's approval carries the newest earlier status found on the board branch (`carriedStatus()`), with the approval itself as the handled resume.\n- **M1 fixes.** The answer run parses `approval.json` with `parseApproval()`, names the approval commit rather than the tip, and keeps the build status when it re-renders the comment. A failed advance or approval no longer overwrites the status comment, and a failed plan or answer run on an approved board posts its failure in its own comment, so the build status the reconcile step renders stays.\n- **Status comment.** It gains a State column (state, attempt, pull request, reason), the board's state and sandbox time, how to stop and resume, and the close-out boxes of person tasks whose dependencies are merged. Notices go in one short comment per advance.\n\nThe relay forwards `plan: stop` and closed pull requests from `factory/build-` branches. AGENTS.md and the spec describe the scheduler; README is unchanged, since nothing users see changes until the builder is wired.\n\n`vp run ready` passes; new tests cover the facts, the routes, the close-out boxes and the status column.\n\n## Live checks\n\n- §9.2: status writes rely on `moveBranch()`'s GraphQL `updateRefs` compare-and-swap refusing a stale `beforeOid`.\n- §9.4: stops and resumes are attributed from issue events and checked with `hasWriteAccess`, and a close-out's sender is checked live by the run.\n- §9.6: a close-out tick is read from `issue_comment.edited`, with the ticking person as `sender` and the old body in `changes.body.from`.\n- §9.7: a resume applies only when its `plan: approved` event id is newer than `handled_resume`, and a stop and a resume read together are ordered by event id.\n- The relay skips events a bot sends, so a pull request the factory merges itself never starts an advance from here; row 5 advances on its own merges.\n\n## Known gaps\n\n- A close-out tick made while another advance rewrites the status, or while a run is pending, counts for nothing (the next render undoes it); the person ticks again.\n- If an advance's write step retries after its write landed, it recomputes from its own status and the notices of the first attempt are not posted."
+ }
+}
