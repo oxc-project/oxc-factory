@@ -1,0 +1,74 @@
+{
+  "task": "rm0",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "e20645c0852db9cbb538f1a0454657df707bd499",
+  "branch": "factory-m1/m0-questions",
+  "range": "3a68712..e20645c",
+  "gate": "vp run ready at e20645c in a detached worktree (pnpm 12.25.1 installed globally, pnpm install --frozen-lockfile, node_modules/.bin/vp): exit 0, 26 test files / 400 tests pass, 0 errors, 1 pre-existing lint warning.",
+  "summary": "m0 matches decisions.md's 'answering plan questions' entry: ticks and quote-replies are recorded only from live hasWriteAccess writers, the edited comment is checked live as the App's status comment, ticks count only against the board tip, answer text reaches the planner as data and GitHub through neutralize() on one line, approval refuses replan:true, and checkBoard requires one well-formed answer per question. Routing (plan route first, triage skips plan: issues) and the relay if stay consistent with both route()s. One must-fix: `plan: approved` can approve a board that does not hold answers a writer gave before the label (relay delivery order, or the approve trigger displacing a pending answer trigger), silently or with a misleading note, which breaks 'plan: approved accepts the ticked answers' and, from m3 on, starts a build on the wrong answer. The rest are nit-bugs and nits. m0's deviations are acceptable as listed.",
+  "findings": [
+    {
+      "severity": "must-fix",
+      "where": "apps/factory/src/plan/workflow.ts:449 (#approve check-board, next to the replan refusal at :527)",
+      "summary": "Approval does not check that every answer given before the label is recorded on the board it approves. It checks only that no plan run was in progress at the label time and that the tip predates the label.",
+      "failure_scenario": "A writer ticks q1 b and adds `plan: approved` seconds later. (1) The relay runs each event as its own Actions job, so the label delivery can reach the Worker first; the idle queue starts the approve run, which approves the old board with q1 = recommended (a). The answer run then says 'The plan is approved at <sha>; answers given since are not recorded', which is wrong, since the tick came before the approval. (2) While another run is active, the tick's answer trigger is pending, and the approve trigger (a trusted writer) displaces it under decide(); nothing is noted. The approve run renders the status comment from the board, so the tick is undone without a word. Either way the approved plan carries an answer the approver did not choose, and from m3 on, approval starts the build.",
+      "suggested_fix": "Fail closed in check-board: read the live status comment and refuse if its ticked boxes differ from board.answers (by question and letter, through boxes()), and refuse if any comment newer than answers_read_through by a writer quotes a question line (hasQuoteAnswer + hasWriteAccess). Say in the refusal to wait for the answer run and add the label again. Add a unit-testable helper (for example pendingAnswers(statusBody, board, comments)). Optionally also make the answer-after-approval note say 'not recorded on the approved board' instead of 'given since'."
+    },
+    {
+      "severity": "nit-bug",
+      "where": "apps/factory/src/plan/workflow.ts:712-719",
+      "summary": "readThrough moves past every listed comment, including quote-replies skipped because MAX_AUTHORS (20) distinct authors were already checked. Non-writers count toward the cap.",
+      "failure_scenario": "Twenty outsiders each post a comment with '> Question q1' (each starts or tries an answer run; non-writers are only filtered after the cap check). A writer's real quote-reply after them is skipped for the cap, but readThrough is persisted past it with the next recorded revision, so it is never read again, with no note.",
+      "suggested_fix": "Stop advancing readThrough at the first comment left unread because of the cap (cap the read, not the write access check), or count only writers toward the cap and note when it is hit."
+    },
+    {
+      "severity": "nit-bug",
+      "where": "AGENTS.md:159; docs/design/self-development-m2.md:108-109 (§7a)",
+      "summary": "The docs say a non-writer's tick is always undone by a re-render. That holds only when the queue starts its trigger. decide() drops a writer-authority trigger whose sender fails canPush whenever a run is active or pending ('keep-pending').",
+      "failure_scenario": "A Moderate-role user without push ticks q2 c while a plan run is active after that run's last status write, or while a run is pending. The trigger is dropped and no run re-renders, so the comment shows c ticked until some later run renders it. A writer reading the comment may approve thinking c was chosen; the must-fix above makes that approval go through.",
+      "suggested_fix": "Either document that the undo happens at the next status render, or have the must-fix's approval check compare the live comment's boxes with the board, which covers this case too. Optionally give an edit trigger from a non-writer an 'unverified' authority, so it takes an empty pending slot and re-renders."
+    },
+    {
+      "severity": "nit",
+      "where": "apps/factory/src/plan/webhook.ts:190",
+      "summary": "`at: comment.updated_at ?? \"\"` can record an option answer with at = \"\". answerErrors() accepts it because it checks only `at !== null`, and boardMeta does not check that `at` is a time (it does for asked_at).",
+      "failure_scenario": "A relayed payload without comment.updated_at records `\"at\": \"\"` on the board; the status renders 'answered by x' with no time, and the board passes checkBoard.",
+      "suggested_fix": "Ignore the edit in routeAnswer when updated_at is missing, or use the run's step time. Refine `at` like asked_at in boardMeta."
+    },
+    {
+      "severity": "nit",
+      "where": "docs/design/self-development-m2.md:7",
+      "summary": "The spec still says 'M2 starts only after #44 is merged and M1's live test passes (§9)'. That contradicts decisions.md 'Build M2 now' and the status line m0 changed on line 3.",
+      "failure_scenario": "A reader of the stacked PRs sees the spec say M2 must not start yet.",
+      "suggested_fix": "Say that M2 is built stacked on #44 and that its §9 live checks run after the merges, with code that depends on them failing closed."
+    },
+    {
+      "severity": "nit",
+      "where": "results/m0-a1.json plan.body (PR body draft)",
+      "summary": "The PR body lists two live checks. It leaves out the third from m0's own live_checks: the relay `if` forwards an edit only when comment.user.type == 'Bot' for the App's status comment.",
+      "failure_scenario": "If the relay payload reports the App's comment user differently, no tick is ever forwarded (fail closed), and the post-merge live test does not name the cause.",
+      "suggested_fix": "Add it to the PR body's live-check list (pm2 can do that when it opens the PR)."
+    },
+    {
+      "severity": "noting-only",
+      "where": "apps/factory/src/plan/answers.ts:76-101",
+      "summary": "Any writer comment that quotes a question line counts as an Other answer, including a clarifying question ('> Question q1: ...\\nWhat does b mean?') and a reply that quotes someone else's quote-reply (nested '> >' matches). Each one starts a full re-plan with a sandbox. This follows the decision as written; it is noted for the skill and the status text."
+    },
+    {
+      "severity": "noting-only",
+      "where": "apps/factory/src/plan/answers.ts:49-57",
+      "summary": "Planner prose (summary, briefs) can repeat a real box line, and boxes() then reads that question's box as unticked in both bodies, so ticks on it are never recorded and nothing is noted. Quote-replies still work. This fails closed; m0 listed it."
+    }
+  ],
+  "deviations_judged": [
+    "Spec commit beyond 'a short section' (status line, §10, §9 item 6): acceptable, and it matches decisions.md; line 7 is left stale (nit above).",
+    "direction.ts, prompt.ts and src/webhook.ts outside the file list: needed and minimal (readDirection split out, prompt rule for answers, payload type).",
+    "board.json stays version 1 with new required fields: acceptable while M1 is unmerged. If #44 deploys before m0, its boards fail checkBoard after m0: approval is refused and answer runs skip until `plan: run`. This fails closed.",
+    "Interim replan:true revision: acceptable. Approval refuses it, and the planningAt check catches an approval during the re-plan."
+  ],
+  "gotchas": [
+    "setup-repo still fails with ERR_PNPM_BROKEN_LOCKFILE. `npx pnpm@12.25.1` inside the repo fails on devEngines (EBADDEVENGINES). `npm i -g pnpm@12.25.1` run from outside the repo, then `pnpm install --frozen-lockfile` in the worktree, works."
+  ],
+  "wip_branch": null
+}
