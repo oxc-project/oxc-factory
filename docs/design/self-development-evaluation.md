@@ -246,6 +246,56 @@ self-development.md defers stacks to a later phase because of this run's force-p
 - **More rework.** A fix low in a stack touches every layer above it, with rebases, gate reruns and possible conflicts. The base-only check limits re-reviews, and the depth cap limits the rest.
 - **Hand merges still set the pace on factory code.** A maintainer merges a ready stack in order, instead of waiting between layers.
 
+### 9. A status comment on each direction
+
+People should see what the factory is doing on a direction without opening the website or its logs. The factory keeps one comment on the direction issue and edits it whenever something happens **[proposed]**.
+
+**What exists:**
+
+- `upsertMarkedComment()` finds the App's own comment that holds a hidden marker and edits it, or creates it if there is none (`github.ts:241-270` on t14) **[code]**.
+- Review already uses it, with markers like `<!-- oxc-factory:review run=… -->` (`review/report.ts:179-185` on t14) **[code]**.
+- `neutralize()` keeps agent text from opening an HTML comment, so it cannot forge a marker (`markdown.ts:7-11` on t14) **[code]**.
+
+**What the comment shows:**
+
+```markdown
+<!-- oxc-factory:direction issue=42 -->
+
+**Plan** `a1b2c3d`, approved by a writer · **State** building · updated 2026-12-05 10:14 UTC
+
+- [x] t01 Add the policy schema — merged #51
+- [ ] t02 Read the policy at merge — PR #52, review round 2 of 2
+- [ ] t03 Self-improve report — waiting on t02
+- [ ] t04 Docs — waiting on t02, t03
+
+**Waiting for a person:** t02's review found a bypass after round 2. Keep, trim or replace? Answer with `/answer q3 <letter>`.
+
+<details><summary>History (latest 20)</summary>
+
+- 10:14 t02 fix round 2 pushed `9f8e7d6`; review requested
+- 09:52 t01 merged by a maintainer as `4c5d6e7`
+- …
+
+</details>
+```
+
+**Rules:**
+
+- **The board is the record, and the comment is a view of it.**
+  - The comment is rendered from the board every time, never parsed.
+  - A box ticked by hand, or an edit to the comment by a writer, changes nothing. The next update overwrites it.
+- **One writer.** Only the coordinator's Durable Object updates the comment. Task Workflows report to it, as this run's workers wrote result files for the dispatcher. Two writers editing the same comment would lose updates **[inferred]**.
+- **Update at state changes only:** a plan published or approved, a task started, a PR opened, a review verdict, a fix round, a merge, a question, a finish or a failure. Not at every step.
+- **The history stays short.**
+  - The comment keeps the last 20 events.
+  - The full history goes to a `progress.md` on the board branch, linked from the comment, like this run's.
+  - A comment body is limited to about 65k characters **[unverified]**.
+- **Questions also get a new comment.** Editing a comment does not notify subscribers, but a new comment does **[unverified]**. So a question that needs a person is posted as its own comment and linked from the status comment.
+- **Agent text goes through `neutralize()`,** as every agent's does today. Task titles and question text are agent-written.
+- **Pinning the comment** to the top of the issue is optional. GitHub sends `issue_comment` events for pinned and unpinned comments **[docs]**, but whether an App can pin through REST is **[unverified]**.
+
+**Considered and not chosen:** one sub-issue per task. GitHub shows progress for sub-issues natively, and the REST API supports them **[unverified]**. But each task would become its own issue, with notifications and triage noise, and triage would have to ignore them. The comment keeps the direction in one thread.
+
 ## Comparison
 
 |                                                        | A. Pipeline                     | B. Humans coordinate                         | M1. Mechanism, directions               | M2. Mechanism as core                                                                |
@@ -282,6 +332,7 @@ self-development.md defers stacks to a later phase because of this run's force-p
      - It reads only writers' comments, the board and its decision summary.
      - It answers in prose and proposes board commits and lettered questions.
      - It never approves, merges or decides a cap.
+   - One status comment per direction, rendered from the board at each state change (§9).
    - Large directions run as stacks (§8): capped depth, rebases in code, a base-only check before re-review, and bottom-up merges.
    - Run it next to the current agents. Use §7's check on the first direction to correct it.
 3. **M2:**
