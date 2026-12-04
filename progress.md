@@ -10,3 +10,4 @@
 - 2026-12-04 06:57Z: report session: user approved the M1 spec ("Approve as recommended (Recommended)"), recorded in decisions.md; t03 landed 9731c9e. t04 brief rewritten per the report session, depends_on t03,r02, now todo; r04 todo. Running: r01.
 - 2026-12-04 06:59Z: r01 landed (1 nit-bug: bump-deps/prompt.ts:80 misses the new configs; 1 noting-only). r01 result commit 93dfedb has committer "Claude" (pull --rebase without GIT_COMMITTER_*), board branch only; left as is. Added f01 (claimed) + rf01; t02 now depends on f01, rf01. Committer note SENT to report session 06:59Z.
 - 2026-12-04 07:00Z: started f01 (session_018ogydbNv5JrtfQZfrcKSvb). Running: f01. Waiting: rf01, t02, r02, t04, r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
+- 2026-12-04 07:01Z: recorded decision: plan-branch cleanup left for M2 (user: "Ok"). No task changes. Running: f01.
