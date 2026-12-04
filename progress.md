@@ -16,3 +16,4 @@
 - 2026-12-04 07:05Z: rf01 landed (1 nit only: protected.ts:43 doc comment), so no f01b; t01 review rounds done at 08c608a. Added p01; claimed t02 (from 08c608a) and p01.
 - 2026-12-04 07:06Z: started t02 (session_018ogydaoqz4NwNXkiWYxvQo, from 08c608a) and p01 (session_018ogydZ5SHmQZvGP77dQbpK). Running: t02, p01. Waiting: r02, t04, r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
 - 2026-12-04 07:08Z: p01 blocked: PR plan base main, head factory-m1/t01-build-config-postcss @ 08c608a, title "Count PostCSS and Tailwind configs as build configs", label review: skip (body in results/p01-a1.json); user approves in session_018ogydZ5SHmQZvGP77dQbpK. SENT to report session 07:08Z. Running: t02.
+- 2026-12-04 07:10Z: t02 landed d08df20 on factory-m1/t02-auto-merge-allowlist (1 commit on 08c608a, Dunqing/Dunqing; gate passed, worker-reported). r02 claimed.
