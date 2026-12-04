@@ -13,7 +13,7 @@
   ],
   "branch": "factory-m1/m2-status-json",
   "brief": "Fix round 1 for m2 (decisions.md: fix rounds). Check out factory-m1/m2-status-json at e74a046 and add fast-forward commits only; never rebase. Fix the three nit-bugs in results/rm2-a1.json, following its suggested fixes: (1) branch.ts:385 writeStatus() validates status against a caller-supplied board not tied to read.board/read.boardBlob; (2) branch.ts:281 statusText() depends on key insertion order (serialize canonically, e.g. sorted keys or a fixed field order); (3) branch.ts:95 readHistory() reports incomplete for exactly MAX_REVISIONS commits. Add tests. Noting-only items need no change here (the workflow.ts one is for m3). Never loosen a security rule. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Rerun the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. Report the new tip sha and branch, live checks, and an updated PR body draft. Skills: writing-commits-and-prs.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydYrd7Nhmww44Lx34Ti",
