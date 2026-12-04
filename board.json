@@ -3,10 +3,18 @@
   "repo": "oxc-project/oxc-factory",
   "board_branch": "coord/factory-m1",
   "limit": 4,
-  "dispatcher": null,
+  "dispatcher": "session_018ogydYQnbHRFeHyd7Xj2LG",
   "pending_check": null,
   "report_session": "session_018ogydZuEASM2Bd7uvHEoM3",
-  "queue_order": ["t03", "t01", "r01", "t02", "r02", "t04", "r04"],
+  "queue_order": [
+    "t03",
+    "t01",
+    "r01",
+    "t02",
+    "r02",
+    "t04",
+    "r04"
+  ],
   "baseline": null,
   "standing_approvals": [
     {
