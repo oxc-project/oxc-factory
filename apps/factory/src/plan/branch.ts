@@ -1,21 +1,34 @@
 /**
  * The board branch, `factory/plan-<n>`: a history of board revisions only. Each revision is a
- * commit whose tree holds `board.json` alone (plus `approval.json` once approved); the first has
- * no parent, and each later one has the previous tip as its only parent. With no `.github/` in
+ * commit whose tree holds `board.json` alone (plus `approval.json` once approved, and
+ * `status.json` once the scheduler tracks the approved board's build); the first has no parent, and each later one has the previous tip as its only parent. With no `.github/` in
  * any tree, a push to it runs no workflow, and with no history in common with the default branch,
  * no pull request can merge it.
  */
 import { branchTip, isAppCommit, moveBranch, type ListedCommit } from "../changes.ts";
 import { decodeBase64Utf8, type Octokit, type RepoRef } from "../github.ts";
-import { APPROVAL_FILE, BOARD_FILE } from "./board.ts";
+import {
+  APPROVAL_FILE,
+  BOARD_FILE,
+  parseApproval,
+  type ApprovalRecord,
+  type Board,
+} from "./board.ts";
+import { STATUS_CAPS } from "./schedule.ts";
+import { STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
 
 /** The board branch of direction issue `issue`. */
 export function planBranch(issue: number): string {
   return `factory/plan-${issue}`;
 }
 
-/** Most revisions read from a board branch; a longer history is refused, not partly trusted. */
-export const MAX_REVISIONS = 100;
+/**
+ * Most revisions read from a board branch; a longer history is refused, not partly trusted. The
+ * scheduler commits every change to `status.json`, so a board that builds needs room for many.
+ */
+export const MAX_REVISIONS = 500;
+/** Commits per page of the history. */
+const HISTORY_PAGE = 100;
 
 /**
  * Why the board branch's history, as GitHub lists it from the tip (`commits`, newest first), is
@@ -69,6 +82,35 @@ export type BoardBranch =
   | { tip: string; problem: null; board: string | null; approved: boolean };
 
 /**
+ * Reads the board branch's history from `tip`, newest first, up to `MAX_REVISIONS`, and whether
+ * that is all of it.
+ */
+async function readHistory(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  tip: string,
+): Promise<{ commits: ListedCommit[]; complete: boolean }> {
+  const commits: ListedCommit[] = [];
+  for (let page = 1; commits.length < MAX_REVISIONS; page++) {
+    const { data } = await github.rest.repos.listCommits({
+      ...ref,
+      sha: tip,
+      per_page: HISTORY_PAGE,
+      page,
+    });
+    commits.push(...data);
+    if (data.length < HISTORY_PAGE) {
+      // The list starts at the tip only if no push came between the two reads.
+      if (commits[0]?.sha !== tip) throw new Error(`${planBranch(issue)} moved while it was read`);
+      return { commits, complete: true };
+    }
+  }
+  if (commits[0]?.sha !== tip) throw new Error(`${planBranch(issue)} moved while it was read`);
+  return { commits, complete: false };
+}
+
+/**
  * Reads the board branch: its tip, whether its history is the App's own
  * (`boardHistoryProblem`), and the `board.json` at the tip.
  */
@@ -78,24 +120,166 @@ export async function readBoardBranch(
   issue: number,
   botLogin: string,
 ): Promise<BoardBranch> {
-  const tip = await branchTip(github, ref, planBranch(issue));
-  if (tip === null) return { tip: null };
-  const { data: commits } = await github.rest.repos.listCommits({
-    ...ref,
-    sha: tip,
-    per_page: MAX_REVISIONS,
-  });
-  // The list starts at the tip only if no push came between the two reads.
-  if (commits[0]?.sha !== tip) throw new Error(`${planBranch(issue)} moved while it was read`);
-  const problem = boardHistoryProblem(commits, botLogin, commits.length < MAX_REVISIONS);
-  if (problem) return { tip, problem };
-  const files = await treeFiles(github, ref, tip);
+  const read = await readCheckedBranch(github, ref, issue, botLogin);
+  if (read.tip === null || read.problem !== null) return read;
+  const { tip, files } = read;
   return {
     tip,
     problem: null,
     board: files.has(BOARD_FILE) ? await blobText(github, ref, files.get(BOARD_FILE)!) : null,
     approved: files.has(APPROVAL_FILE),
   };
+}
+
+/** The tip, its App-only history (newest first) and the files at the tip, or why not. */
+async function readCheckedBranch(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  botLogin: string,
+): Promise<
+  | { tip: null }
+  | { tip: string; problem: string }
+  | { tip: string; problem: null; history: string[]; files: Map<string, string> }
+> {
+  const tip = await branchTip(github, ref, planBranch(issue));
+  if (tip === null) return { tip: null };
+  const { commits, complete } = await readHistory(github, ref, issue, tip);
+  const problem = boardHistoryProblem(commits, botLogin, complete);
+  if (problem) return { tip, problem };
+  return {
+    tip,
+    problem: null,
+    history: commits.map((commit) => commit.sha),
+    files: await treeFiles(github, ref, tip),
+  };
+}
+
+/**
+ * The commit that recorded the approval of `approvedSha`: its child in the board branch's linear
+ * history (`history`, newest first, checked by `boardHistoryProblem()`), or null if `approvedSha`
+ * is not in it or is the tip.
+ */
+export function approvalCommitOf(history: readonly string[], approvedSha: string): string | null {
+  const index = history.indexOf(approvedSha);
+  return index > 0 ? history[index - 1]! : null;
+}
+
+/**
+ * Why the trees of an approved board branch (files name → blob SHA, from `treeFiles()`) do not
+ * show `board.json` unchanged since its approval, or null if they do: the approved commit holds
+ * `board.json` alone, the approval commit on top of it the same `board.json` and `approval.json`,
+ * and the tip those same two blobs, plus `status.json` once the scheduler wrote one, and nothing
+ * else.
+ */
+export function approvedTreeProblem(trees: {
+  approved: ReadonlyMap<string, string>;
+  approval: ReadonlyMap<string, string>;
+  tip: ReadonlyMap<string, string>;
+}): string | null {
+  const names = (files: ReadonlyMap<string, string>) => [...files.keys()].sort().join(", ");
+  const board = trees.approved.get(BOARD_FILE);
+  if (trees.approved.size !== 1 || board === undefined) {
+    return `the approved commit holds ${names(trees.approved)}, not ${BOARD_FILE} alone`;
+  }
+  const approval = trees.approval.get(APPROVAL_FILE);
+  if (trees.approval.size !== 2 || approval === undefined) {
+    return `the approval commit holds ${names(trees.approval)}, not ${BOARD_FILE} and ${APPROVAL_FILE}`;
+  }
+  if (trees.approval.get(BOARD_FILE) !== board) {
+    return `the approval commit changed ${BOARD_FILE}`;
+  }
+  for (const [name, blob] of trees.tip) {
+    if (name === BOARD_FILE && blob !== board) return `${BOARD_FILE} changed since its approval`;
+    if (name === APPROVAL_FILE && blob !== approval) {
+      return `${APPROVAL_FILE} changed since it was recorded`;
+    }
+    if (name !== BOARD_FILE && name !== APPROVAL_FILE && name !== STATUS_FILE) {
+      return `the tip holds ${name}, which the factory never writes`;
+    }
+  }
+  if (!trees.tip.has(BOARD_FILE) || !trees.tip.has(APPROVAL_FILE)) {
+    return `the tip holds ${names(trees.tip)}, without the approved board`;
+  }
+  return null;
+}
+
+/** An approved board branch as GitHub has it now, with its files' text, unchecked. */
+export interface ApprovedBranch {
+  tip: string;
+  /** The approved board revision: `approval.json`'s `approved_sha`. */
+  approvedSha: string;
+  /** The commit that recorded the approval, on top of `approvedSha`. */
+  approvalCommit: string;
+  board: string;
+  approval: string;
+  status: string | null;
+  boardBlob: string;
+  approvalBlob: string;
+}
+
+export type ApprovedBranchRead =
+  | { kind: "missing" }
+  | { kind: "problem"; tip: string; problem: string }
+  | { kind: "unapproved"; tip: string }
+  | ({ kind: "approved" } & ApprovedBranch);
+
+/**
+ * Reads an approved board branch for the scheduler or a builder: the App's own history
+ * (`boardHistoryProblem()`), the approval at the tip, and the trees of the approved commit, the
+ * approval commit and the tip, which must show `board.json` and `approval.json` unchanged since
+ * the approval (`approvedTreeProblem()`). Commits between the approval commit and the tip are the
+ * App's, but only the tip's content is read and used. The caller checks the text with
+ * `checkApprovedBoard()`.
+ */
+export async function readApprovedBoard(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  botLogin: string,
+): Promise<ApprovedBranchRead> {
+  const read = await readCheckedBranch(github, ref, issue, botLogin);
+  if (read.tip === null) return { kind: "missing" };
+  const { tip } = read;
+  if (read.problem !== null) return { kind: "problem", tip, problem: read.problem };
+  const approvalBlob = read.files.get(APPROVAL_FILE);
+  if (approvalBlob === undefined) return { kind: "unapproved", tip };
+  const approval = await blobText(github, ref, approvalBlob);
+  const record: ApprovalRecord | null = parseApproval(approval);
+  if (record === null)
+    return { kind: "problem", tip, problem: `${APPROVAL_FILE} is not well-formed` };
+  const approvalCommit = approvalCommitOf(read.history, record.approved_sha);
+  if (approvalCommit === null) {
+    return {
+      kind: "problem",
+      tip,
+      problem: `${record.approved_sha}, the approved commit, is not below the tip`,
+    };
+  }
+  const problem = approvedTreeProblem({
+    approved: await treeFiles(github, ref, record.approved_sha),
+    approval: await treeFiles(github, ref, approvalCommit),
+    tip: read.files,
+  });
+  if (problem) return { kind: "problem", tip, problem };
+  const boardBlob = read.files.get(BOARD_FILE)!;
+  const statusBlob = read.files.get(STATUS_FILE);
+  return {
+    kind: "approved",
+    tip,
+    approvedSha: record.approved_sha,
+    approvalCommit,
+    board: await blobText(github, ref, boardBlob),
+    approval,
+    status: statusBlob === undefined ? null : await blobText(github, ref, statusBlob),
+    boardBlob,
+    approvalBlob,
+  };
+}
+
+/** `status.json`'s text: the same status always gives the same blob, so a retry writes no other. */
+export function statusText(status: BuildStatus): string {
+  return `${JSON.stringify(status, null, 2)}\n`;
 }
 
 /** The blob SHA of each regular file at the root of `commit`'s tree. */
@@ -175,4 +359,43 @@ export async function writeRevision(
     to: commit.sha,
   });
   return commit.sha;
+}
+
+/**
+ * Writes `status` as the approved board's `status.json`, on top of `read.tip` by compare-and-swap
+ * (`writeRevision()`), keeping the approved `board.json` and `approval.json` blobs as they are.
+ * `parent` is the tip the step meant to write on, read before any attempt, so a retry after the
+ * move keeps its own commit. A status that does not track `read.approvedSha` or does not fit
+ * `board` (`parseStatus()`) is refused before anything is written. Returns the branch's new tip.
+ */
+export async function writeStatus(
+  github: Octokit,
+  ref: RepoRef,
+  options: {
+    repositoryId: string;
+    issue: number;
+    read: ApprovedBranch;
+    parent: string;
+    board: Board;
+    status: BuildStatus;
+    message: string;
+  },
+): Promise<string> {
+  const text = statusText(options.status);
+  const checked = parseStatus(text, options.board, options.read.approvedSha, STATUS_CAPS);
+  if (!checked.ok) {
+    throw new Error(`Refusing to write ${STATUS_FILE}: ${checked.errors.join("; ")}`);
+  }
+  return writeRevision(github, ref, {
+    repositoryId: options.repositoryId,
+    issue: options.issue,
+    from: options.read.tip,
+    parent: options.parent,
+    files: {
+      [BOARD_FILE]: { sha: options.read.boardBlob },
+      [APPROVAL_FILE]: { sha: options.read.approvalBlob },
+      [STATUS_FILE]: text,
+    },
+    message: options.message,
+  });
 }

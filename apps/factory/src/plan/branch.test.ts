@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import { GITHUB_COMMITTER, type ListedCommit } from "../changes.ts";
-import { boardHistoryProblem, isOwnRevision, planBranch } from "./branch.ts";
+import {
+  approvalCommitOf,
+  approvedTreeProblem,
+  boardHistoryProblem,
+  isOwnRevision,
+  planBranch,
+  statusText,
+} from "./branch.ts";
+import type { BuildStatus } from "./status.ts";
 
 const BOT = "oxc-captain[bot]";
 
@@ -91,5 +99,79 @@ describe("isOwnRevision", () => {
     expect(isOwnRevision({ parents: [parent, parent], tree }, { parent, tree })).toBe(false);
     expect(isOwnRevision({ parents: [], tree }, { parent, tree })).toBe(false);
     expect(isOwnRevision({ parents: [parent], tree }, { parent: null, tree })).toBe(false);
+  });
+});
+
+describe("approvalCommitOf", () => {
+  it("finds the approved commit's child in the history", () => {
+    expect(approvalCommitOf(["d", "c", "b", "a"], "b")).toBe("c");
+    expect(approvalCommitOf(["c", "b"], "b")).toBe("c");
+  });
+
+  it("finds none for the tip or a commit not in the history", () => {
+    expect(approvalCommitOf(["c", "b"], "c")).toBeNull();
+    expect(approvalCommitOf(["c", "b"], "x")).toBeNull();
+  });
+});
+
+describe("approvedTreeProblem", () => {
+  const files = (entries: Record<string, string>) => new Map(Object.entries(entries));
+  const approved = files({ "board.json": "B" });
+  const approval = files({ "board.json": "B", "approval.json": "A" });
+
+  it("accepts the approval commit as the tip, and a tip with the scheduler's status", () => {
+    expect(approvedTreeProblem({ approved, approval, tip: approval })).toBeNull();
+    const tip = files({ "board.json": "B", "approval.json": "A", "status.json": "S" });
+    expect(approvedTreeProblem({ approved, approval, tip })).toBeNull();
+  });
+
+  it("refuses a board or approval changed since the approval", () => {
+    const board = files({ "board.json": "B2", "approval.json": "A", "status.json": "S" });
+    expect(approvedTreeProblem({ approved, approval, tip: board })).toContain("board.json changed");
+    const record = files({ "board.json": "B", "approval.json": "A2" });
+    expect(approvedTreeProblem({ approved, approval, tip: record })).toContain(
+      "approval.json changed",
+    );
+    const replanned = files({ "board.json": "B", "approval.json": "A2" });
+    expect(approvedTreeProblem({ approved, approval: replanned, tip: replanned })).toBeNull();
+    const moved = files({ "board.json": "B2", "approval.json": "A" });
+    expect(approvedTreeProblem({ approved, approval: moved, tip: moved })).toContain(
+      "the approval commit changed board.json",
+    );
+  });
+
+  it("refuses trees the factory does not write", () => {
+    const extra = files({ "board.json": "B", "approval.json": "A", "README.md": "R" });
+    expect(approvedTreeProblem({ approved, approval, tip: extra })).toContain("README.md");
+    const gone = files({ "board.json": "B", "status.json": "S" });
+    expect(approvedTreeProblem({ approved, approval, tip: gone })).toContain("without");
+    expect(approvedTreeProblem({ approved: approval, approval, tip: approval })).toContain(
+      "the approved commit holds",
+    );
+    const noRecord = files({ "board.json": "B", "status.json": "S" });
+    expect(approvedTreeProblem({ approved, approval: noRecord, tip: approval })).toContain(
+      "the approval commit holds",
+    );
+    // A tree entry that is not a regular file is listed under a name the factory never writes.
+    const link = files({ "board.json": "B", "approval.json": "A", "(blob status.json)": "" });
+    expect(approvedTreeProblem({ approved, approval, tip: link })).toContain("never writes");
+  });
+});
+
+describe("statusText", () => {
+  it("writes the same text for the same status, ending in a newline", () => {
+    const status: BuildStatus = {
+      version: 1,
+      board_sha: "a".repeat(40),
+      state: "building",
+      stopped: null,
+      sandbox_ms: 0,
+      budget_ms: 1,
+      handled_resume: null,
+      tasks: [],
+    };
+    expect(statusText(status)).toBe(statusText(structuredClone(status)));
+    expect(statusText(status).endsWith("}\n")).toBe(true);
+    expect(JSON.parse(statusText(status))).toEqual(status);
   });
 });
