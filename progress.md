@@ -118,3 +118,4 @@
 - 2026-12-04 11:59Z: dispatcher context 553k/784k; SENT "rotate" to the report session 11:59Z. Passes continue until board.json names a successor.
 - 2026-12-04 11:58Z: dispatcher session_018ogydZZLaXJwuyvo3zgBdX succeeds session_018ogydYQnbHRFeHyd7Xj2LG. Deleting the predecessor's check trig_01C8vJDAfrHV6nfpRGaYBwWG was refused by the permission check; left in place (it fires into the predecessor, which forwards). Own check trig_01SH5LH8yijrkcvc8Rimnpzb at 13:13Z. Running: m3 (working). Blocked: none. Predecessor to archive once idle 30 min. Takeover + trigger note SENT to report session 11:58Z.
 - 2026-12-04 12:09Z: m3 landed 74ead74 on factory-m1/m3-scheduler (1 commit on d38d5e0, Dunqing/Dunqing; gate passed, worker-reported; forwarded by the predecessor). Row 4/5 gotchas added to m4/m5 briefs. rm3 claimed.
+- 2026-12-04 12:10Z: started rm3 (session_018ogydYdrAdXZzH7n8yL79P). Running: rm3. Check trig_01SH5LH8yijrkcvc8Rimnpzb at 13:13Z.
