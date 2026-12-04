@@ -5,3 +5,4 @@
 - 2026-12-04 06:49Z: report session: stack-b-merge done, user said "All merged"; main 4fcdb47 has #27, #35-#38 (verified via gh api). t01 claimed; r01/t02/r02 back to todo.
 - 2026-12-04 06:49Z: started t01 (session_018ogydcYq9R52zqDSYhvHCu). Running: t03, t01. Blocked: t04 (spec approval), r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
 - 2026-12-04 06:52Z: t03 blocked (spec docs/design/self-development-m1.md @ 9731c9e on wip/factory-m1-t03, Dunqing/Dunqing). Open questions: orphan board branch; approvers any writer; /approve full SHA; triage skips `direction`; caps 12 tasks/5 questions; M1 plan-only. SENT to report session 06:52Z. Running: t01. Blocked: t03 (spec approval), t04, r04.
+- 2026-12-04 06:54Z: t01 landed 56e8724 on factory-m1/t01-build-config-postcss (Dunqing/Dunqing, 3 ahead of main 4fcdb47; gate vp run ready passed, worker-reported). r01 claimed.
