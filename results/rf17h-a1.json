@@ -1,0 +1,24 @@
+{
+  "task": "rf17h",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "206ed65ec1d1d2ace4aab79ae46a353c553170f2",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "reviewed": "35ff130..206ed65 (one commit: 'Leave triage fixes to test files and Vitest configs to a person'). Manual high-effort read of the 35-line policy/docs/test diff, plus a live probe of build-time files outside the new globs. The code-review skill was not run: the diff has no code, and the probe below covered what it would check.",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (Vite+ 1.8.0, pnpm 12.25.1, pnpm install --frozen-lockfile)",
+    "result": "pass at 206ed65: 17 test files, 245 tests passed, vp run 6/6 successful; pnpm-lock.yaml unchanged"
+  },
+  "summary": {
+    "verdict": "rf17g #1 is fixed as the user approved, and the fix fails closed. .agents/policy.json's triage_human_merge now lists **/*.test.*, **/*.spec.*, **/vitest.config.* and **/vitest.workspace.*. No matcher change. The test reads the real policy file (report.test.ts:3, ?raw) and covers root, nested and odd-extension cases, plus a non-test docs file that still merges. AGENTS.md's security rules are kept. Nothing here is worse than main at a9013cd. One pre-existing gap remains: a triage fix can still add a build-time file that runs at deploy and auto-merge (finding 1). The rest are nits.",
+    "1 (must-fix by severity; pre-existing, not worse than main)": "A PostCSS config is a build-time file that a triage fix can add and still auto-merge. Reproduced at 206ed65: I added apps/website/postcss.config.mjs, which writes a marker file. `vp build` in apps/website executed it, because apps/website/src/routes/__root.tsx:4 imports ../styles.css, so Vite loads the PostCSS config. Neither isSensitivePath (apps/factory/src/protected.ts:37-38 BUILD_CONFIG, :72 SENSITIVE_FILE) nor the policy's triage_human_merge matches postcss.config.* or .postcssrc*, so mergeDecision (apps/factory/src/review/report.ts:126-136) merges it after an approving review. The website file and a CSS import are both mergeable. In deploy.yml:38 (`vp run ready`), the website build runs after `cf build` of apps/factory, in the same job. So the config can rewrite apps/factory/.cloudflare/output, which 'Deploy factory' uploads with --prebuilt together with FACTORY_APP_PRIVATE_KEY and the other Worker secrets. A detached process could also read the deploy steps' environment. That defeats triage_human_merge's purpose. Main at a9013cd has the same gap (its SENSITIVE_FILE lists only package.json, pnpm-*, cloudflare.config.ts and vite.config.ts), so it is not a regression. Suggested fix: add postcss.config.[cm]?[jt]s, .postcssrc(.json|.ya?ml|.[cm]?[jt]s)? and tailwind.config.* to BUILD_CONFIG (protected.ts:37), so every repository gets them, with a test. Longer term, the planned opt-in auto_merge allowlist closes this class.",
+    "2 (nit, wording)": "AGENTS.md:104 is accurate as worded ('add or change a test or Vitest config'). But 'keep it in step when tests or configs that run at deploy move elsewhere' implies the deny-list already covers every deploy-time file, and finding 1 shows it does not. Suggested fix: say plainly that other build-time files (PostCSS configs, finding 1) are a known gap until the allowlist lands.",
+    "3 (nit, not a defect; noting only)": "rf17g #1's premise is stronger than the repository today: Vitest runs only apps/factory/src/**/*.test.ts (apps/factory/vite.config.ts:10), apps/website has no test script, and the root package has none, so docs/x.test.ts or apps/website/src/x.test.ts would not run at deploy now. The new globs are still right as defense in depth: they keep a later vitest.config or include change from turning such a file into code that runs.",
+    "4 (unverified, lower)": "apps/website/tsr.config.json (the TanStack Router generator's config) is JSON and not executed, but it can redirect where the generator reads routes and writes the route tree during the website build. I did not test whether it can write outside apps/website. Suggested fix: add it to BUILD_CONFIG with finding 1, since the cost is a person merging the rare fix that touches it.",
+    "checked and clear": "A nested .oxlintrc.json with jsPlugins under apps/website/src was not loaded by `vp check` (probe: no marker written). The globs fail closed: they also match non-JS files such as x.test.md, and a symbolic link cannot reach a Vitest-included path, because apps/factory/src/ and its parents are covered by the prefix entry. There are no vi.mock calls, so a __mocks__ directory is never used."
+  },
+  "gotchas": [
+    "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's pnpm 12.25.1 fix worked unchanged.",
+    "The probe files (apps/website/postcss.config.mjs, apps/website/src/lintx/) were removed; the checkout is clean at 206ed65."
+  ]
+}
