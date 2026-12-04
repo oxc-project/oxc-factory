@@ -56,7 +56,7 @@ function board(tasks: BoardTask[]): Board {
   };
 }
 
-const QUIET: BoardFacts = { stop: false, resume: null, closedOut: [], tasks: {} };
+const QUIET: BoardFacts = { stop: null, resume: null, closedOut: [], tasks: {} };
 
 function facts(tasks: Record<string, Partial<TaskFacts>>, extra: Partial<BoardFacts> = {}) {
   const full: Record<string, TaskFacts> = {};
@@ -241,7 +241,7 @@ describe("nextActions", () => {
     const status = withTask(b, "t01", { state: "building", attempt: 1 });
     const stop = facts(
       { t01: { run: { kind: "succeeded", ms: 1 }, pr: openPr(), review: "blocking" } },
-      { stop: true },
+      { stop: 3 },
     );
     const next = nextActions(b, status, stop, SHA);
     expect(next.status).toMatchObject({ state: "stopped", stopped: "person" });
@@ -251,19 +251,29 @@ describe("nextActions", () => {
     expect(check(b, next.status)).toMatchObject({ ok: true });
   });
 
-  it("lets a stop win over a resume in the same read, and consumes the resume", () => {
+  it("lets a newer stop win over a resume in the same read, and consumes the resume", () => {
     const b = board([task("t01")]);
-    const status = {
-      ...initialStatus(b, SHA, BOARD_BUDGET_MS),
-      state: "stopped" as const,
-      stopped: "person" as const,
-    };
-    const next = nextActions(b, status, { ...QUIET, stop: true, resume: 5 }, SHA);
-    expect(next.status).toMatchObject({ state: "stopped", handled_resume: 5 });
-    expect(kinds(next.actions)).toEqual(["remove-stop-label"]);
-    const later = nextActions(b, next.status, { ...QUIET, resume: 5 }, SHA);
-    expect(later.status.state).toBe("stopped");
-    expect(later.changed).toBe(false);
+    const status = { ...initialStatus(b, SHA, BOARD_BUDGET_MS), handled_resume: 2 };
+    for (const stop of [6, "unknown"] as const) {
+      const next = nextActions(b, status, { ...QUIET, stop, resume: 5 }, SHA);
+      expect(next.status).toMatchObject({ state: "stopped", stopped: "person", handled_resume: 5 });
+      expect(kinds(next.actions)).toEqual(["remove-stop-label", "notify stopped"]);
+      const later = nextActions(b, next.status, { ...QUIET, resume: 5 }, SHA);
+      expect(later.status.state).toBe("stopped");
+      expect(later.changed).toBe(false);
+    }
+  });
+
+  it("lets a newer resume win over a stop in the same read, and removes the stop", () => {
+    const b = board([task("t01")]);
+    const status = { ...initialStatus(b, SHA, BOARD_BUDGET_MS), handled_resume: 2 };
+    const next = nextActions(b, status, { ...QUIET, stop: 4, resume: 5 }, SHA);
+    expect(next.status).toMatchObject({ state: "building", stopped: null, handled_resume: 5 });
+    expect(kinds(next.actions)).toEqual(["remove-stop-label", "build t01#1"]);
+    const stopped = { ...status, state: "stopped" as const, stopped: "person" as const };
+    const resumed = nextActions(b, stopped, { ...QUIET, stop: 4, resume: 5 }, SHA);
+    expect(resumed.status).toMatchObject({ state: "building", stopped: null, handled_resume: 5 });
+    expect(kinds(resumed.actions)).toEqual(["remove-stop-label", "build t01#1"]);
   });
 
   it("stops at the budget, and a resume grants one more budget", () => {
@@ -351,16 +361,24 @@ describe("nextActions", () => {
       facts({ t01: { pr: openPr({ state: "merged" }) } }, closed),
       SHA,
     );
-    expect(late.status.tasks.map((t) => t.state)).toEqual(["merged", "merged", "building"]);
-    expect(kinds(late.actions)).toEqual(["build g#1"]);
-    expect(check(b, late.status)).toMatchObject({ ok: true });
+    // The comment that showed p's box was rendered before t01 merged, so the tick waits.
+    expect(late.status.tasks.map((t) => t.state)).toEqual(["merged", "person-builds", "waiting"]);
+    const shown = nextActions(b, late.status, facts({}, closed), SHA);
+    expect(shown.status.tasks.map((t) => t.state)).toEqual(["merged", "merged", "building"]);
+    expect(kinds(shown.actions)).toEqual(["build g#1"]);
+    expect(check(b, shown.status)).toMatchObject({ ok: true });
   });
 
-  it("closes out a chain of person tasks listed before what they depend on", () => {
+  it("closes out a chain of person tasks one layer per advance, in any board order", () => {
     const b = board([task("p2", ["p1"], { build: "person" }), task("p1", [], { build: "person" })]);
-    const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
-    const next = nextActions(b, status, { ...QUIET, closedOut: ["p2", "p1"] }, SHA);
-    expect(next.status.state).toBe("done");
+    const both = { ...QUIET, closedOut: ["p2", "p1"] };
+    expect(nextActions(b, null, both, SHA).status.tasks.map((t) => t.state)).toEqual([
+      "person-builds",
+      "person-builds",
+    ]);
+    const first = nextActions(b, initialStatus(b, SHA, BOARD_BUDGET_MS), both, SHA);
+    expect(first.status.tasks.map((t) => t.state)).toEqual(["person-builds", "merged"]);
+    expect(nextActions(b, first.status, both, SHA).status.state).toBe("done");
   });
 
   it("records a resume that changes nothing, so a later failure is not restarted by it", () => {
