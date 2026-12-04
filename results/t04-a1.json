@@ -1,0 +1,40 @@
+{
+  "status": "landed",
+  "sha": "4f5d314748ca85bc189e40b609a65c39c7f5b05e",
+  "branch": "factory-m1/t04-plan-agent",
+  "base": "9c522a3 (factory-m1/t02-auto-merge-allowlist, t02's final tip)",
+  "gate": "pass: `node_modules/.bin/vp run ready` (pnpm 12.25.1) at 4f5d314: typegen, vp check, 24 test files / 365 tests, both builds. Each commit passed the pre-commit vp check.",
+  "summary": "Built self-development M1 per the approved spec (9731c9e) in five commits on 9c522a3: e69e5af routing (/plan, /approve <40 hex>; triage skips direction issues and plan commands) with the spec file; b4e5093 board schema, validatePlan() and checkBoard(); b8caced orphan board branch factory/plan-<n> (history check, compare-and-swap writes); 77c6e21 PlanAgent, PlanWorkflow (plan and approve runs), prompts, status comment, readSkillAt() moved to steps.ts, wiring (PLAN_AGENT, PLAN_WORKFLOW, PLAN_REPO, factory-plan-sandbox, POST /plan); 4f5d314 plan skill, direction issue form, website entry, README and AGENTS.md. Not deployed or run end to end.",
+  "deviations": [
+    "index.ts and cloudflare.config.ts wiring moved from commits 1 and 5 into commit 4 (agent), because PlanAgent and the Env bindings exist only from there; every commit typechecks this way.",
+    "Planner output schema (planOutputSchema) is loose; the caps and regexes are enforced in validatePlan() instead, so a plan that breaks a limit reaches the fix-plan round instead of failing step.prompt's schema check.",
+    "Questions: the planner returns options as an array (lettered a-d by the factory); board.json keeps the spec's {a:..., b:...} object.",
+    "Status comment: task files are listed in each task's <details> block, not in the table, since a `|` in a pattern would break the table cell.",
+    "apps/factory/src/policy.ts (outside the task's file list): `patternError()` is now exported, for validatePlan()'s 'every pattern parses with policy.ts's rules'.",
+    "apps/factory/src/review/workflow.ts and .github/ISSUE_TEMPLATE/direction.yml are outside the task's file list but in the spec's commit table; both were changed/added as the spec says.",
+    "A plan-invalid run and a refused plan post a separate run comment and leave the status comment (and its /approve line for the last good board) unchanged; a run that errors overwrites the status comment with 'failed', as the spec says.",
+    "approval.json's `at` is the /approve comment's created_at, not the step time, so a retried record step writes the identical tree and can recognize its own commit.",
+    "The approver's login is shown in inline code, not as an @mention, so the status comment pings no one.",
+    "docs/design/self-development-m1.md's Status line was updated to 'approved and built'; the spec links to self-development.md and self-development-evaluation.md, which are not on this branch."
+  ],
+  "gotchas": [
+    "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; the decisions.md fix (git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile) worked.",
+    "The pre-commit vp check fails with 'Cannot find name TextEncoder' until `vp run -r typegen` has generated the Worker types in a fresh checkout.",
+    "Modules that import cloudflare:workflows (NonRetryableError) cannot be imported by unit tests in Node; keep pure plan modules free of it (branch.ts was changed for this)."
+  ],
+  "e2e_after_merge": [
+    "Deploy (merge to main), then open a test issue in oxc-project/oxc-factory and comment `/plan` as a writer, or `POST /plan` with {\"issue\": N} and the FACTORY_RUN_TOKEN bearer.",
+    "Watch: `vpx cf workflows instances get <id> --workflow-name plan`; log: `vpx apps/factory/scripts/logs.ts <id>`.",
+    "Check: the issue gets the `direction` label, factory/plan-N exists with one parentless App commit holding board.json, the status comment shows the board and `/approve <sha>`; this is the first live run of moveBranch()'s GraphQL updateRefs compare-and-swap.",
+    "Comment `/approve <sha>` as a writer; check approval.json is committed on top and the status comment names the approver. Try a short SHA, a stale SHA and an edited issue body to see the refusals.",
+    "Confirm GitHub refuses a pull request from factory/plan-N to main."
+  ],
+  "wip_branch": "wip/factory-m1-t04",
+  "plan": {
+    "title": "Plan direction issues on /plan and record /approve (self-development M1)",
+    "base": "factory-m1/t02-auto-merge-allowlist (or main once t02 merges)",
+    "head": "factory-m1/t04-plan-agent at 4f5d314748ca85bc189e40b609a65c39c7f5b05e",
+    "label": "review: skip",
+    "body": "A maintainer can now hand the factory a direction issue, a goal larger than one issue, and get back a plan to approve. This is M1 of self-development as specified in `docs/design/self-development-m1.md`, which this PR adds: a planner writes a task board, a maintainer approves it, and nothing is built yet.\n\nA `/plan` comment by someone who can push labels the issue `direction`, has the planner read the code and the skill at `.agents/skills/plan/SKILL.md`, and commits `board.json` to `factory/plan-<n>`, an orphan branch holding only board revisions. A status comment shows the tasks, questions and the exact `/approve <full SHA>` line. An `/approve` is recorded as `approval.json` on top of the board only if the SHA is the branch tip, every commit on the branch is the App's, the board still passes `validatePlan()` against today's policy, and the issue's title and body still hash to what was planned.\n\nThe factory, not the planner, decides the rest. `validatePlan()` checks ids, dependencies (no cycle), patterns (the policy's syntax), caps (12 tasks, 5 questions, 64 KB), and that two tasks that may run at once have areas that cannot overlap, compared by literal prefix, which over-approximates. It marks a task as built by a person when its area may touch `.github/`, `.agents/`, `.vite-hooks/` or `triage_forbidden`, and as merged by a person always. The commenter is checked live in the queue and again in the run, after re-reading the comment by id. Triage now skips `direction` issues and comments starting with `/plan` or `/approve`.\n\nWhere this differs from the spec: `index.ts` and `cloudflare.config.ts` land in the agent commit rather than the routing and docs commits, so every commit typechecks; the planner's output schema is loose and `validatePlan()` enforces the limits, so a broken plan gets its one fix round instead of failing the prompt step; task files are listed under each task rather than in the table, so a `|` in a pattern cannot break it; `policy.ts` exports `patternError()`.\n\n`vp run ready` passes, with unit tests for routing, `validatePlan()`, `checkBoard()`, the branch history check, the comment checks and rendering. Nothing ran against GitHub: after merge and deploy, open a test direction, comment `/plan` (or `POST /plan`), then `/approve <sha>`, and confirm the board branch, the status comment, and that `moveBranch()`'s GraphQL compare-and-swap works live, since it has never run there. Also confirm that GitHub refuses a pull request from `factory/plan-<n>` to `main`.\n\nAI disclosure: written with Claude Code (Claude Opus 5.5; reasoning effort not recorded).\n"
+  }
+}
