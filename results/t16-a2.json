@@ -1,6 +1,6 @@
 {
   "status": "landed",
-  "sha": "bb3e86b",
+  "sha": "aa19125",
   "branch": "wip/factory-foundation-t13",
   "path": "docs/design/self-development-evaluation.md",
   "summary": [
@@ -8,7 +8,7 @@
     "Options: A (t15 command pipeline), B (humans coordinate from sessions), M (the coordination mechanism in code, not the skills' exact rules): M1 directions only next to current agents, M2 bump-deps/triage/review as task types. The thread-coordinator and core-architecture options merged into M after the user's reframing.",
     "Findings: use an issue, not a Discussion (undocumented REST reads, GraphQL writes); Workflows wait a year for approvals; bound coordinator context with writers-only reads plus a board summary; every direction-setting decision in this run was prose (~10 of ~24 mid-run), and the user was the bottleneck ~5 of ~9.7 h.",
     "Safety: today a triage fix can auto-merge a change to apps/factory/src, mergeDecision() included (code read, not tested); review checks fixed TRIAGE_FORBIDDEN_PREFIXES, not t14's policy, at merge; no staging deploy or rollback. M2's risk is bump-deps' bar living outside the gate and keeping triage-fix rules in new eligibilities.",
-    "Recommendation: make App auto-merge opt-in per path in .agents/policy.json (user's decision, 2026-12-04: 'A'; empty by default, oxc-factory leaves apps/factory/src off), fix the policy gap, land t08; build M1 (A's code core plus a writers-only coordinator per issue thread), then M2 one agent at a time; keep B until M1 works; add staging before many automated merges."
+    "Recommendation: make App auto-merge opt-in per path in .agents/policy.json (user's decision, 2026-12-04: 'A'; empty by default, oxc-factory leaves apps/factory/src off), fix the policy gap, land t08; build M1 (A's code core plus a writers-only coordinator per issue thread), then M2 one agent at a time; keep B until M1 works; add staging before many automated merges. Large directions run as stacks (section 8, at the user's request): capped depth, rebases in code, a base-only check before re-review, bottom-up merges, instructions read from the default branch."
   ],
   "gotchas": [
     "setup-repo failed; decisions.md's pnpm 12.25.1 fix worked.",
