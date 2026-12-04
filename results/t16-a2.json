@@ -1,14 +1,14 @@
 {
   "status": "landed",
-  "sha": "61f9fc4",
+  "sha": "8f4736e",
   "branch": "wip/factory-foundation-t13",
   "path": "docs/design/self-development-evaluation.md",
   "summary": [
     "Added docs/design/self-development-evaluation.md on wip/factory-foundation-t13 (fast-forward 455ef61 -> ... -> 9294d79, Dunqing/Dunqing; docs only, vp check passed, CI not run). self-development.md unchanged. Two review rounds at the user's request; citations pinned to t14 cb7af03 and t12 a4610de, board numbers as of 2026-12-04 01:35 UTC.",
     "Options: A (t15 command pipeline), B (humans coordinate from sessions), M (the coordination mechanism in code, not the skills' exact rules): M1 directions only next to current agents, M2 bump-deps/triage/review as task types. The thread-coordinator and core-architecture options merged into M after the user's reframing.",
     "Findings: use an issue, not a Discussion (undocumented REST reads, GraphQL writes); Workflows wait a year for approvals; bound coordinator context with writers-only reads plus a board summary; every direction-setting decision in this run was prose (~10 of ~24 mid-run), and the user was the bottleneck ~5 of ~9.7 h.",
-    "Safety: today a triage fix can auto-merge a change to apps/factory/src, mergeDecision() included (code read, not tested); review checks fixed TRIAGE_FORBIDDEN_PREFIXES, not t14's policy, at merge; no staging deploy or rollback. M2's risk is bump-deps' bar living outside the gate and keeping triage-fix rules in new eligibilities.",
-    "Recommendation: make App auto-merge opt-in per path in .agents/policy.json (user's decision, 2026-12-04: 'A'; empty by default, oxc-factory leaves apps/factory/src off), fix the policy gap, land t08; build M1 (A's code core plus a writers-only coordinator per issue thread), then M2 one agent at a time; keep B until M1 works; add staging before many automated merges. Large directions run as stacks (section 8, at the user's request): capped depth, rebases in code, a base-only check before re-review, bottom-up merges, instructions read from the default branch. Each direction gets one status comment (section 9, at the user's request): a checklist and recent history rendered from the board by the coordinator at state changes, built on the existing upsertMarkedComment()."
+    "Safety: on main, a triage fix can auto-merge a change to apps/factory/src, mergeDecision() included; t17 (35ff130, unmerged) closes it for this repo with triage_human_merge and fixes the merge-time policy check. No staging deploy or rollback. M2's risk is bump-deps' bar living outside the gate and keeping triage-fix rules in new eligibilities.",
+    "Recommendation: land the foundation with t17, switch App auto-merge to opt-in per path (user's 'A', the next run's direction); build M1 (A's code core with a planned-task eligibility, a writers-only coordinator per issue thread, stacks per section 8, a status comment per section 9), then M2 one agent at a time; keep B until M1 works; add staging before many automated merges."
   ],
   "gotchas": [
     "setup-repo failed; decisions.md's pnpm 12.25.1 fix worked.",
