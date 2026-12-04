@@ -1,0 +1,31 @@
+{
+ "task": "rfm3b",
+ "attempt": 1,
+ "status": "landed",
+ "reviewed": {
+  "branch": "factory-m1/m3-scheduler",
+  "range": "d1c49e0..b78a52f",
+  "sha": "b78a52f"
+ },
+ "gate": "Smoke only (fm3b ran the full `vp run ready` at b78a52f): `vp test run src/plan/` in apps/factory at b78a52f, 9 files / 172 tests pass, after `pnpm@12.25.1 install --frozen-lockfile` and `vp run -r typegen`.",
+ "findings": [
+  {
+   "severity": "nit",
+   "file": "apps/factory/src/plan/report.ts:432",
+   "summary": "When `plan: stop` is on the issue but only people who cannot push added it (stopFact() returns null, not \"unknown\"), the on-hold refusal still says the events do not 'yet' show a writer and offers 'add `plan: run` again shortly'. Retrying will not help in that case; only a writer adding the stop will.",
+   "failure_scenario": "Someone with the triage role adds `plan: stop` to a board on hold, then a writer adds `plan: run`. The refusal suggests retrying shortly; the writer retries, and it is refused again with the same text until a writer adds the stop themselves.",
+   "suggested_fix": "Pass stopFact()'s result (or a flag for \"unknown\" vs null) to replanRefusalReason(): for \"unknown\" keep the 'again shortly' wording, for null say that only people without write access added `plan: stop` and a writer must add it."
+  },
+  {
+   "severity": "noting-only",
+   "file": "apps/factory/src/plan/workflow.ts:302",
+   "summary": "failureNotice() goes to the run's own comment only when the reconcile returned 'advanced'. On every other outcome of an approved board (the advance step failing after retries, an on-hold 'problem', or a throw after advance-status as fm3b noted) the notice replaces the status comment, so the last rendered build status disappears until the next advance. This matches the behaviour before fm3 and keeps the failure visible, which was rfm3's concern, so it loosens no gate.",
+   "failure_scenario": "Once a builder is wired: an answer run on a building board fails, and the reconcile's advance step also fails (a GitHub outage). The status comment shows the failure notice instead of the task table until the next trigger advances. Nothing starts or stops because of it.",
+   "suggested_fix": "None needed now. Optionally decide the target by whether the board is approved with a status (e.g. have #reconcile() report that) rather than by whether this advance rendered, so a failed run on an approved board always uses its own comment."
+  }
+ ],
+ "summary": "One commit, b78a52f, on d1c49e0. Both rfm3 findings are fixed correctly and no gate changed. (1) mark-failed now runs in finally after cleanup and the reconcile, only for failed plan/answer runs; the run still rethrows its own error, and failureNotice() posts in the run's own comment (runMarker) when the reconcile rendered the build status, else replaces the status comment as before. #reconcile() returns the advance result or null and still never throws. (2) The on-hold refusal wording moved to replanRefusalReason(); stopOnIssue uses the same case-insensitive label match as stopFact(), and replanCheck() is unchanged, so only a writer's stop event unblocks a re-plan. Non-on-hold wordings are byte-identical (tested). One wording nit for a stop added only by non-writers, and one noting-only on which comment a failure notice lands in when the reconcile did not render. No must-fix, no nit-bug.",
+ "gotchas": [
+  "The plan tests ran in a worktree at b78a52f; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp worked without touching pnpm-lock.yaml this time."
+ ]
+}
