@@ -1,0 +1,193 @@
+/**
+ * What the plan agent posts on the direction issue. Rendered from the board every time, never
+ * parsed back. Agent text reaches GitHub only through `src/markdown.ts`.
+ */
+import { fence, inlineCode, neutralize } from "../markdown.ts";
+import { BOARD_FILE, type Board } from "./board.ts";
+import { APPROVE_COMMAND } from "./webhook.ts";
+
+/** Marks the one status comment of a direction, which every run updates. */
+export function statusMarker(issue: number): string {
+  return `<!-- oxc-factory:direction issue=${issue} -->`;
+}
+
+/** Marks a run's own short comment, so a retried step updates it instead of posting again. */
+export function runMarker(runId: string): string {
+  return `<!-- oxc-factory:plan run=${runId} -->`;
+}
+
+/** An approval, as the factory recorded it: the login comes from the live check. */
+export interface RecordedApproval {
+  by: string;
+  sha: string;
+  /** The approval commit on the board branch. */
+  commit: string;
+  commentUrl: string;
+}
+
+/** Agent text in a table cell: one line, neutralized, its pipes escaped. */
+function cell(text: string): string {
+  return neutralize(text.replaceAll(/\s+/g, " ").trim()).replaceAll("|", "\\|");
+}
+
+/** Agent prose on its own lines, in a comment. */
+function prose(text: string): string {
+  return neutralize(text.trim(), { comment: true, startsLine: true });
+}
+
+/** Agent text after a list marker or a label on the same line. */
+function inline(text: string): string {
+  return neutralize(text.replaceAll(/\s+/g, " ").trim(), { comment: true });
+}
+
+function commitLink(repo: string, sha: string): string {
+  return `[\`${sha.slice(0, 12)}\`](https://github.com/${repo}/commit/${sha})`;
+}
+
+/**
+ * The status comment: the board at `sha`, with the `/approve` line to copy, or the approval.
+ * `repo` and `sha` come from the factory, not the agent.
+ */
+export function renderStatus(input: {
+  repo: string;
+  board: Board;
+  sha: string;
+  branch: string;
+  approval: RecordedApproval | null;
+}): string {
+  const { repo, board, sha, branch, approval } = input;
+  const lines = [statusMarker(board.issue), "### Plan", "", prose(board.summary), ""];
+  lines.push(
+    "| Task | Title | Depends on | Size | Build | Merge |",
+    "| --- | --- | --- | --- | --- | --- |",
+  );
+  for (const task of board.tasks) {
+    const deps = task.depends_on.length > 0 ? task.depends_on.map(cell).join(", ") : "-";
+    lines.push(
+      `| ${cell(task.id)} | ${cell(task.title)} | ${deps} | ${task.size} | ${task.build} | ${task.merge} |`,
+    );
+  }
+  lines.push("");
+  for (const task of board.tasks) {
+    lines.push(
+      "<details>",
+      `<summary>${cell(task.id)}: ${cell(task.title)}</summary>`,
+      "",
+      `**Files:** ${task.files.map((file) => inlineCode(file, { comment: true })).join(", ")}`,
+      "",
+      prose(task.brief),
+      "",
+      "**Done when:**",
+      "",
+      ...task.done.map((done) => `- ${inline(done)}`),
+      "",
+      "</details>",
+      "",
+    );
+  }
+  if (board.questions.length > 0) {
+    lines.push("#### Questions", "");
+    for (const question of board.questions) {
+      lines.push(`- **${cell(question.id)}.** ${inline(question.text)}`);
+      for (const [letter, option] of Object.entries(question.options)) {
+        const recommended = letter === question.recommended ? " (recommended)" : "";
+        lines.push(`  - ${letter}) ${inline(option)}${recommended}`);
+      }
+    }
+    lines.push(
+      "",
+      `Answer in a comment, then comment \`/plan\` to revise the plan. Only comments by people who can push reach the planner.`,
+      "",
+    );
+  }
+  if (board.out_of_scope.length > 0) {
+    lines.push(
+      "#### Out of scope",
+      "",
+      ...board.out_of_scope.map((item) => `- ${inline(item)}`),
+      "",
+    );
+  }
+  const boardLink = `[\`${BOARD_FILE}\`](https://github.com/${repo}/blob/${sha}/${BOARD_FILE})`;
+  lines.push(`Board: ${boardLink} at ${commitLink(repo, sha)} on \`${branch}\`.`, "");
+  if (approval) {
+    lines.push(
+      `**Approved** by ${inlineCode(approval.by)} at ${commitLink(repo, approval.sha)} ([comment](${approval.commentUrl}), recorded in ${commitLink(repo, approval.commit)}). Nothing is built yet: a later version of the factory builds approved plans.`,
+    );
+  } else {
+    lines.push(
+      "To approve this plan, someone who can push comments exactly:",
+      "",
+      "```",
+      `${APPROVE_COMMAND} ${sha}`,
+      "```",
+      "",
+      "To change it, comment what should change, then `/plan`. Nothing is built yet.",
+    );
+  }
+  return lines.join("\n");
+}
+
+/** The status comment of a run that failed. */
+export function renderStatusFailed(issue: number, runId: string): string {
+  return [
+    statusMarker(issue),
+    "### Plan",
+    "",
+    `The last plan run failed: see the run log (\`${runId}\`). Comment \`/plan\` to try again.`,
+  ].join("\n");
+}
+
+/** The short comment of a run that published a board. */
+export function renderPlanReady(runId: string, repo: string, sha: string, statusUrl: string) {
+  return [
+    runMarker(runId),
+    `Plan ready: ${commitLink(repo, sha)}. See [the plan](${statusUrl}) to review and approve it.`,
+  ].join("\n");
+}
+
+/**
+ * The comment of a run whose plan failed `validatePlan()` twice. The errors quote the agent's
+ * plan, so they go in a code block, where nothing notifies or closes.
+ */
+export function renderPlanInvalid(runId: string, errors: readonly string[]): string {
+  return [
+    runMarker(runId),
+    "The planner's plan failed the factory's checks twice, so nothing was published:",
+    "",
+    fence(errors.join("\n")),
+    "",
+    "Comment what should change, then `/plan` to try again.",
+  ].join("\n");
+}
+
+/**
+ * The comment of a run that refused to plan or to approve. `reason` is the factory's own text;
+ * `details` may quote the board, so they go in a code block.
+ */
+export function renderRefused(input: {
+  runId: string;
+  what: string;
+  reason: string;
+  details?: readonly string[];
+  statusUrl?: string | null;
+}): string {
+  const link = input.statusUrl ? ` See [the plan](${input.statusUrl}).` : "";
+  const lines = [runMarker(input.runId), `${input.what} refused: ${input.reason}.${link}`];
+  if (input.details && input.details.length > 0) lines.push("", fence(input.details.join("\n")));
+  return lines.join("\n");
+}
+
+/** The comment of an approval the factory recorded. */
+export function renderApproved(
+  runId: string,
+  repo: string,
+  by: string,
+  sha: string,
+  statusUrl: string,
+) {
+  return [
+    runMarker(runId),
+    `Approved by ${inlineCode(by)}: ${commitLink(repo, sha)}. See [the plan](${statusUrl}).`,
+  ].join("\n");
+}
