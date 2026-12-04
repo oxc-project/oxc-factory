@@ -1,0 +1,69 @@
+{
+  "status": "landed",
+  "sha": "48ea700",
+  "reviewed": "2e247c4..48ea700",
+  "gate": "vp test run src/plan src/triage/webhook.test.ts at 48ea700 (pnpm 12.25.1, frozen install): 7 files, 58 tests passed. The full vp run ready was not rerun: f04c-a1 reports it passing at the same SHA, and this review changed no code.",
+  "summary": "48ea700 does what the user chose, and no must-fix finding came up. `plan: run` and `plan: approved` route from issues.labeled. The labeler comes from the issue events and is checked live with hasWriteAccess in the queue and in the run. A label the run refuses is removed, with a comment. The issue form applies no labels, and triage skips any `plan:` label. The widened token (issues: read) stays within the rules: read-only, one repository, held in the Durable Object, revoked after one read, and listed in AGENTS.md. It could be dropped by following main`s `triage: implement` pattern: the payload sender checked live, then cross-checked against the events in the run. That pattern would also fix the main finding: with no sender cross-check, a lagging events API can attribute a non-writer`s re-added label to an earlier writer. Two smaller nit-bugs: a terminated plan run blocks approvals until someone re-plans, and an approval added during a re-plan is dropped silently. These are Known gaps for #44.",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "location": "apps/factory/src/plan/direction.ts:127 (checkLabeler) and apps/factory/src/plan/agent.ts:50 (PlanAgent.enqueue)",
+      "issue": "The labeler is the actor of the last `labeled` event for that label, with no cross-check against the delivery that triggered the run. main's `triage: implement` (triage/issue.ts checkApprover) carries the webhook sender as the trigger's login and refuses unless the events' last adder is that same login.",
+      "failure_scenario": "A writer added `plan: run` earlier, and it was removed. A triage-role user, who cannot push, adds it again while GitHub's issue events API still lags the webhook. Both enqueue and checkLabeler see the writer's old event, so the trigger is trusted and the plan run proceeds under the writer's name. For `plan: approved`, committedBefore() against the old event's time blocks most such cases, but not all of them: for example, an approval first refused because the direction hash changed, after which the body is reverted.",
+      "suggested_fix": "Route like triage: implement. Put the payload sender in the trigger as the queue's writer login, and in checkLabeler refuse (or retry the events read) unless the events' last adder equals that login. This also covers the events-lag Known gap at direction.ts:128."
+    },
+    {
+      "severity": "nit",
+      "location": "apps/factory/src/github.ts:71, apps/factory/src/plan/agent.ts:38-41",
+      "issue": "Deviation 1, the widened scoped token (issues: read), judged acceptable but avoidable. It is read-only, scoped to the one repository, held only in the Durable Object, revoked after one read and documented in AGENTS.md Security, so it stays inside the rules. Each delivery now creates two scoped tokens, though: this one, plus the queue's metadata token for hasWriteAccess. With main's pattern (the sender login from the payload, checked live by the queue and cross-checked against the events in the run, as in the finding above), the queue needs no events read and the third token can go.",
+      "failure_scenario": "No security failure. It adds token-creation API calls, and one more exception to the credentials rule, which future changes have to keep in step.",
+      "suggested_fix": "Drop the events read from PlanAgent.enqueue and the `issues` key from ReadPermissions, and adopt the sender-plus-cross-check pattern. Otherwise keep it as is: it is within policy."
+    },
+    {
+      "severity": "nit",
+      "location": "apps/factory/src/plan/direction.test.ts:132",
+      "issue": "The required test, 'starts nothing for a plan: label added by someone who cannot push', checks only that checkLabeler() returns `refuse`. When the queue is idle, decide() starts any trigger, so a non-writer's label does start a workflow run. That run refuses, posts a comment and removes the label. No plan, approval or sandbox results, which meets the clarification in substance, but the test name overstates it and no test covers the queue or enqueue path.",
+      "failure_scenario": "A triage-role user adds and re-adds `plan: run`. Each add starts a short run and posts a new refusal comment (runMarker is per run), which is minor noise from trusted members.",
+      "suggested_fix": "Rename the test to 'refuses ...', or also assert, through planAuthority plus decide(), that a non-writer's trigger never takes or displaces the pending slot."
+    },
+    {
+      "severity": "nit-bug",
+      "location": "apps/factory/src/plan/workflow.ts:442 and apps/factory/src/plan/planning.ts:18",
+      "issue": "Deviation 2: a plan run that never records its end, because it was terminated, counts as in progress forever. Every later approval is refused with 'add it again once the run has posted its result', which never happens. The only way out is a new `plan: run`, and the message does not say so.",
+      "failure_scenario": "An operator terminates a stuck plan run with `cf workflows instances terminate`. The board's tip is a good board, and every `plan: approved` is refused until someone re-plans.",
+      "suggested_fix": "When the recorded run is not active in the queue (this.agent's active run id differs), treat it as ended. Or say in the refusal to add `plan: run` if no run is active."
+    },
+    {
+      "severity": "nit",
+      "location": "apps/factory/src/plan/workflow.ts:358-360",
+      "issue": "If `plan: approved` is added while a plan run is active, that run's labels step removes the label before the queued approval run starts. The approval run then skips silently (label gone) instead of refusing with a comment as the spec describes ('refused if newer').",
+      "failure_scenario": "A writer approves while a re-plan is in flight, and the approval disappears without a comment. The new status comment and `plan: ready` do show the board as unapproved.",
+      "suggested_fix": "In the approve run, when the label is gone and a plan run started after the label's event, post the refusal anyway. Or accept it and mention it in the README."
+    },
+    {
+      "severity": "noting-only",
+      "location": ".github/ISSUE_TEMPLATE/direction.yml, apps/factory/src/triage/webhook.ts:79",
+      "issue": "Clarification checks pass. direction.yml applies no labels. The labeler's write access is checked live (hasWriteAccess) on the login taken from the issue events, both in the queue and in the run. Triage skips any `plan:` label, so no label from the form lets an issue opt out of triage. One consequence: a direction issue opened from the form is triaged on `issues.opened` (it may be classified, assigned to code owners or labeled) until a writer adds `plan: run`, and a triage run may still be active when the plan run starts. If the first plan run fails before publishing, the issue has no `plan:` label left (`plan: run` is removed at the start), so a later `/triage`, or the author's needs-info reply, triages it again.",
+      "failure_scenario": "Triage investigates a direction issue as a feature request and assigns code owners before a writer adds `plan: run`.",
+      "suggested_fix": "Document it in docs/agents and the spec: the direction form is triaged first. Optionally, have the plan run add `plan: ready`, or another factory-set `plan:` marker, when it removes `plan: run`, so a failed first run keeps triage off."
+    },
+    {
+      "severity": "noting-only",
+      "location": ".github/workflows/relay.yml:29-31",
+      "issue": "The relay `if` forwards `issues.labeled` only for `triage: implement`, `plan: run` and `plan: approved`. Actions' `==` ignores case, matching route()'s case-insensitive compare, and dropping the `/plan` and `/approve` comment clauses is safe because no route acts on them any more. This is consistent with the AGENTS.md rule.",
+      "failure_scenario": "None found.",
+      "suggested_fix": "None."
+    },
+    {
+      "severity": "noting-only",
+      "location": "results/f04c-a1.json deviations 3-6",
+      "issue": "Judged acceptable. When the tip is already approved, the run skips and leaves the label, which matches the state. The approval.json shape { approved_sha, by, event_id, at } is deterministic on retry because `at` is the event time. The issue form change follows the clarification. Refusing and removing a non-writer's label is consistent with fail closed.",
+      "failure_scenario": "None.",
+      "suggested_fix": "None."
+    }
+  ],
+  "gotchas": [
+    "setup-repo fails with ERR_PNPM_BROKEN_LOCKFILE, as decisions.md records; in a clean worktree, pnpm@12.25.1 with pnpm install --frozen-lockfile works."
+  ],
+  "wip_branch": null
+}
