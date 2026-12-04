@@ -1,0 +1,78 @@
+{
+  "status": "landed",
+  "sha": "4f5d314748ca85bc189e40b609a65c39c7f5b05e",
+  "branch": "factory-m1/t04-plan-agent",
+  "reviewed_range": "9c522a3..4f5d314",
+  "gate": "pass: `node_modules/.bin/vp run ready` (pnpm 12.25.1, after the decisions.md lockfile fix) at 4f5d314: typegen, vp check (0 errors, 1 warning), 24 test files / 365 tests, both builds. Nothing deployed or run against GitHub.",
+  "summary": "The plan agent matches the approved spec closely and keeps the security rules: commands are re-read by id and the author checked live (queue and run), only writers' comments reach the prompt, wrapped as data, the agent holds no credentials, every write is a Workflow step, board writes are compare-and-swap on an App-only orphan history, and approvals check tip SHA, history, checkBoard() against today's policy and the direction hash. One must-fix: .github/workflows/relay.yml was not updated, so its `if` drops every `/plan` and `/approve` comment and M1 cannot start from a comment in this repository (POST /plan, the only e2e path t04 could think of besides comments, hides it). The rest are nits. All ten listed deviations are acceptable; none loosens a rule.",
+  "findings": [
+    {
+      "severity": "must-fix",
+      "file": ".github/workflows/relay.yml:32",
+      "summary": "The relay's `if` forwards a non-PR issue_comment only when the body contains `/triage` or it is the author's reply on a `triage: needs info` issue, so `/plan` and `/approve <sha>` comments never reach POST /webhook. AGENTS.md's rule is that the `if` may only skip events every route() always ignores; plan's route() now handles these.",
+      "failure_scenario": "After merge and deploy, a writer comments `/plan` on an issue in oxc-project/oxc-factory: the relay job is skipped, no plan run starts, and the same for `/approve <sha>`. Only POST /plan works, so the e2e step that uses POST /plan passes while the comment path is dead.",
+      "suggested_fix": "In the `!github.event.issue.pull_request && (...)` clause add `contains(github.event.comment.body, '/plan') || contains(github.event.comment.body, '/approve')`, update the comment above the `if` and AGENTS.md's relay rule (\"both route()s\" → every route(), including plan's), and add the comment path to t04's e2e list. relay.yml is outside t04's file list but the feature needs it."
+    },
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/plan/workflow.ts:262",
+      "summary": "publish-board is not idempotent across a step retry: if moveBranch() succeeded but the step failed before returning, the retry re-reads the branch (tip = the commit just written), builds a new board with a new `planned_at`, and commits a second revision on top. The comment at :276 claims a replay keeps the time, which holds for replay but not retry.",
+      "failure_scenario": "A transient error after the GraphQL updateRefs (e.g. the log or response) leaves two identical-content revisions with different planned_at on factory/plan-N; the status comment names the second. Harmless, but noisy history and an extra commit.",
+      "suggested_fix": "Compute planned_at (and the board) in an earlier step or from the run's start, and have writeRevision() compare the tip's tree with the new one when the tip's parent is `current.tip` from load-direction, as the approval's record step already does for its retry."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/plan/webhook.ts:80",
+      "summary": "Both trigger kinds share the issue's one pending slot, and a newer trusted trigger displaces the pending one (decide()). A writer's `/approve` silently drops a pending `/plan`, and vice versa, with nothing posted on the issue.",
+      "failure_scenario": "While a plan run is active, writer A comments `/plan` (pending); writer B comments `/approve <current tip>` (displaces it). The active run publishes a new tip, the approval is refused as stale, and A's `/plan` is gone without a word.",
+      "suggested_fix": "Accept for M1 but document it in the plan Rules/README, or log and comment when a pending plan trigger is displaced."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/plan/report.ts:29",
+      "summary": "neutralize() defuses `<!--`, mentions and closing keywords but not HTML tags, and agent text is placed inside `<details>`/`<summary>`. A title or brief containing `</details>`, `<summary>` or an unclosed code fence can restructure the status comment, e.g. push the factory's `/approve` line into a code block or make planner text look like the factory's own lines (a fake \"Approved by\").",
+      "failure_scenario": "A prompt-injected brief ends with an unclosed ``` fence: the rest of the status comment, including the factory's approve instructions, renders as code. Cannot cause a wrong approval (the SHA must be the tip and checkBoard() re-validates), so display only.",
+      "suggested_fix": "Escape `<` and `>` in cell() and inline() (and close any open fence in prose()), or render briefs with fence()."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/cloudflare.config.ts:63",
+      "summary": "PlanWorkflow has `concurrency: { limit: 1 }` across all issues, so an approval (seconds, no sandbox) waits behind any other issue's plan run, which can take 60 + 20 minutes plus prepare.",
+      "failure_scenario": "A `/approve` on issue A sits queued for over an hour while issue B is being planned.",
+      "suggested_fix": "Raise the limit to 2 like triage, or note it in README."
+    },
+    {
+      "severity": "nit",
+      "file": "docs/design/self-development-m1.md:5",
+      "summary": "The spec links to self-development.md and self-development-evaluation.md, which are not on the branch (or main), so the PR adds two broken links.",
+      "failure_scenario": "A reader of the merged spec follows the links and gets 404s.",
+      "suggested_fix": "Drop the links or name the issues (#25) they summarize."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/workflow.ts:112",
+      "summary": "A failed plan run overwrites the status comment with 'failed', removing the `/approve` line for the last good board, which is still on the branch and approvable. This is what the spec says; an approve run's failure correctly leaves it alone (an unlisted but sensible deviation).",
+      "failure_scenario": "A writer re-plans, the run errors, and the previous board can only be approved by reading its SHA off the branch.",
+      "suggested_fix": "None needed for M1; M2 could keep the last board in the failed status."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/workflow.ts:370",
+      "summary": "check-board and record are separate steps, so the direction hash and the policy are checked a moment before the approval is recorded; record re-checks only the branch. The window is seconds and the spec places the checks in check-board.",
+      "failure_scenario": "The issue body is edited between the two steps; the approval is recorded against the old text.",
+      "suggested_fix": "Optional: repeat the hash check inside record."
+    },
+    {
+      "severity": "noting-only",
+      "file": ".github/ISSUE_TEMPLATE/direction.yml:3",
+      "summary": "The form applies `direction` for anyone, and triage skips `direction` issues, so any issue author can opt their own issue out of triage. Not a security issue (it only removes automation), and it is what the spec asked for.",
+      "failure_scenario": "An outsider files a bug through the Direction form; triage never investigates it until someone removes the label.",
+      "suggested_fix": "None for M1."
+    }
+  ],
+  "deviations_judged": "All ten acceptable: wiring moved into commit 4 so each commit typechecks; loose planOutputSchema with validatePlan() as the real gate (still fail closed, re-run by checkBoard() on approval); options as an array lettered by the factory; files in <details>; patternError() exported unchanged; review/workflow.ts and direction.yml as the spec's table says (readSkillAt moved with a path parameter, same behavior); separate refusal comments; approval `at` from the comment for idempotent retries; login in inline code; spec Status line. Missing from the list: relay.yml (the must-fix) and that an approve failure leaves the status comment unchanged.",
+  "gotchas": [
+    "The worktree's first `pnpm install` failed with ERR_PNPM_BROKEN_LOCKFILE because the global pnpm was 10.28.0; `npm i -g pnpm@12.25.1` fixed it without touching the lockfile."
+  ],
+  "wip_branch": null
+}
