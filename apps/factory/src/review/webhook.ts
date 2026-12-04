@@ -81,7 +81,8 @@ export function route(
     if (pr.draft) return { ignore: "pull request is a draft" };
     if (hasLabel(labelNames(pr.labels ?? []), SKIP_LABEL))
       return { ignore: `labeled ${SKIP_LABEL}` };
-    if (pr.head?.ref === BUMP_DEPS_BRANCH) return { ignore: "bump-deps merges its own" };
+    if (pr.head?.ref === BUMP_DEPS_BRANCH)
+      return { ignore: "bump-deps' pull request, which the factory does not review" };
     return { trigger: { pr: pr.number, kind, deliveryId } };
   }
 
