@@ -1,0 +1,24 @@
+{
+  "status": "landed",
+  "sha": "9c522a3",
+  "gate": "read-only review of d08df20..9c522a3 (git diff; code reading of withinPattern, matchesWhole, segmentRegex, patternError and autoMergeAllows' callers in protected.ts, review/report.ts and bump-deps/workflow.ts; repo-wide grep for the old wording). Tests not rerun: f02-a1 reports vp run ready passing on 9c522a3 and no finding needed a run.",
+  "summary": "Both settled findings are fixed as suggested, and neither fix loosens a gate. withinPattern now treats only an entry ending in `/` as a directory and matches case-sensitively (only a leading `./` or `/` is trimmed). Both changes only narrow what the allowlist accepts, and the deny-list bars (touchesPattern, still case-insensitive) run first. The new tests pin `README.md/a.test.ts`, `docs/a.md/b.test.ts`, `readme.md` and `docs/a.ts` as refused under this repository's own policy. README and AGENTS.md match the code. The skip reasons in review/pr.ts and review/webhook.ts are reworded. No must-fix or nit-bug findings.",
+  "findings": [
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/branches.ts:6",
+      "summary": "The doc comment still says bump-deps' pull request 'merges on its own once the required checks pass'. f02 left it because the file was outside its scope; it is the last copy of the wording 9c522a3 removed elsewhere.",
+      "failure_scenario": "No runtime effect. A reader of branches.ts believes bump-deps PRs auto-merge here, while `auto_merge[\"bump-deps\"]` is empty, so a person merges every one of them.",
+      "suggested_fix": "Reword it to e.g. 'Its pull request merges on its own only when every changed path is within the policy's auto_merge[\"bump-deps\"]', or fix it in the PR as a known gap."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/policy.ts:266",
+      "summary": "There is a behavior change for other repositories' policies: a wildcard-free entry without a trailing `/` (e.g. `docs`) used to allow everything under that directory, and now matches only a file of that name, case-sensitively. This fails closed: such fixes wait for a person. `auto_merge` is new in this stack, so no deployed policy relies on the old reading. Mention it in the PR's notes next to the triage_human_merge refusal."
+    }
+  ],
+  "gotchas": [
+    "setup-repo failed at session start again (the board's ERR_PNPM_BROKEN_LOCKFILE gotcha, likely); this review needed no node_modules, so it was not repaired."
+  ],
+  "wip_branch": null
+}
