@@ -1,0 +1,15 @@
+{
+  "id": "f17h",
+  "title": "Human-merge test and build-time files for triage (user-approved)",
+  "depends_on": [],
+  "files": [],
+  "brief": "User-approved round (decisions.md: \"ok to fix\" for the test-file gap; the ship rule otherwise stands). Read decisions.md and results/rf17g-a1.json (finding 1). On factory-foundation/t17-review-fixes-a (now 35ff130):\n- Policy-only change: add to this repository's .agents/policy.json `triage_human_merge` every file that runs at test or build time: test and spec files at any depth, in every extension RUNS_AT_BUILD matches (`*.test.*` / `*.spec.*` with [cm]?[jt]sx?), plus `**/vitest.config.*`, `**/vitest.workspace.*`, and any `__tests__/` or `test/` setup files Vitest picks up in this repo.\n- Use the glob syntax t14 supports. If t14's globs can't express it, extend only the policy matcher, minimally and with tests.\n- Add a unit test: a triage fix adding `docs/x.test.ts` or `src/foo.spec.js` is not auto-merged.\n- Soften AGENTS.md's 'no triage fix can change the merge gate and merge itself' claim to what is now true.\nFollow decisions.md's \"Standing rule for review findings\" as amended by \"One restack at the end\". For each finding, report one of: fixed (SHA), refuted (with evidence), or won't-fix (with a reason). Skip findings the reviewer marked \"noting only\" or not a defect, and findings already given to their own task (r01 #1 → t10, r02 #1 → t11, r05 #1 → t12).\nOnly add commits to the named branch and push by fast-forward (plain `git push`). Never rebase, never force-push, and never touch another layer's branch: the restack task rebases the stacks at the end. Rerun the gate on the branch. Check %an/%cn before pushing, and report the new head as \"sha\". Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "running",
+  "session": null,
+  "attempts": 1,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
