@@ -25,19 +25,33 @@ export interface RecordedApproval {
   commentUrl: string;
 }
 
-/** Agent text in a table cell: one line, neutralized, its pipes escaped. */
+/**
+ * `<` as an entity, so agent text cannot open or close the HTML around it (`</details>`,
+ * `<summary>`) and restructure the comment. A `<` in inline code shows as `&lt;`.
+ */
+function noHtml(text: string): string {
+  return text.replaceAll("<", "&lt;");
+}
+
+/** Agent text in a table cell: one line, neutralized, its pipes and `<` escaped. */
 function cell(text: string): string {
-  return neutralize(text.replaceAll(/\s+/g, " ").trim()).replaceAll("|", "\\|");
+  return noHtml(neutralize(text.replaceAll(/\s+/g, " ").trim()).replaceAll("|", "\\|"));
 }
 
-/** Agent prose on its own lines, in a comment. */
+/**
+ * Agent prose on its own lines, in a comment. Prose with a fence-like line is shown as a code
+ * block it cannot close, since an unclosed fence would turn the factory's own lines below it,
+ * the `/approve` line included, into code.
+ */
 function prose(text: string): string {
-  return neutralize(text.trim(), { comment: true, startsLine: true });
+  const trimmed = text.trim();
+  if (/^[ \t]*(```|~~~)/m.test(trimmed)) return fence(trimmed);
+  return noHtml(neutralize(trimmed, { comment: true, startsLine: true }));
 }
 
-/** Agent text after a list marker or a label on the same line. */
+/** Agent text after a list marker or a label on the same line, its `<` escaped. */
 function inline(text: string): string {
-  return neutralize(text.replaceAll(/\s+/g, " ").trim(), { comment: true });
+  return noHtml(neutralize(text.replaceAll(/\s+/g, " ").trim(), { comment: true }));
 }
 
 function commitLink(repo: string, sha: string): string {

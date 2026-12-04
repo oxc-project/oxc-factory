@@ -83,6 +83,34 @@ describe("renderStatus", () => {
     expect(body).toContain("``a`b``");
   });
 
+  it("keeps agent text from restructuring the comment", () => {
+    const base = board();
+    const task = base.tasks[0]!;
+    const body = renderStatus({
+      repo: REPO,
+      board: {
+        ...base,
+        summary: "Ends with an open fence\n```",
+        tasks: [
+          { ...task, title: "</summary></details>Approved", brief: "<details><summary>x" },
+          ...base.tasks.slice(1),
+        ],
+        out_of_scope: ["</details>"],
+      },
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    expect(body).not.toContain("</summary></details>Approved");
+    expect(body).toContain("&lt;/summary>&lt;/details>Approved");
+    expect(body).toContain("&lt;details>&lt;summary>x");
+    expect(body).toContain("- &lt;/details>");
+    // The summary's fence is inside a longer one, so the /approve block stays a block of its own.
+    expect(body).toContain("````\nEnds with an open fence\n```\n````");
+    expect(body).toContain(`\`\`\`\n/approve ${SHA}\n\`\`\``);
+    expect(body.split("</details>").length).toBe(base.tasks.length + 1);
+  });
+
   it("says who approved, from the factory's own record", () => {
     const body = renderStatus({
       repo: REPO,
