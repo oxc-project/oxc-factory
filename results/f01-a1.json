@@ -1,0 +1,16 @@
+{
+  "status": "landed",
+  "sha": "08c608a",
+  "branch": "factory-m1/t01-build-config-postcss",
+  "gate": "pass: node_modules/.bin/vp run ready on 08c608a, exit 0, 19 test files / 316 tests passed; 1 lint warning that was already there (unused 'merged' in apps/factory/src/changes.test.ts:296, outside this task's files)",
+  "summary": "One fast-forward commit on 56e8724. protected.ts exports BUILD_CONFIG_NAMES (vite/vitest/cloudflare/postcss/tailwind configs, vitest.workspace.*, wrangler.*, .postcssrc, .postcssrc.*), placed next to BUILD_CONFIG. policyRules() in bump-deps/prompt.ts builds its build-config rule from that list, so the prompt now names the PostCSS and Tailwind configs. A new protected.test.ts case checks that every listed name, with * replaced by ts or json, matches BUILD_CONFIG (through isSensitivePath). So a name in the list that the regex stops matching fails the test. A regex alternative missing from the list is still caught only by review. Deriving the regex from the list was not small, so I didn't.",
+  "findings": [
+    {"file": "apps/factory/src/bump-deps/prompt.ts:80", "severity": "nit-bug", "outcome": "fixed in 08c608a"},
+    {"file": "apps/factory/src/protected.ts:39", "severity": "noting-only", "outcome": "won't-fix: noting-only, no change requested; a candidate for the PR's Known gaps (local PostCSS plugin files, Tailwind v4 @config/@plugin)"}
+  ],
+  "gotchas": [
+    "2026-12-04: setup-repo again left no node_modules; npm i -g pnpm@12.25.1 && pnpm install --frozen-lockfile fixed it.",
+    "The repo's pre-commit hook runs vp check --fix."
+  ],
+  "wip_branch": null
+}
