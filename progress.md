@@ -60,3 +60,4 @@
 - Dispatcher: $10.95, context 342k of 784k threshold.
 - 2026-12-04 09:05Z: p04b worker relayed the user's words in its session: "Can we start next?" No tasks remain; forwarded to the report session 09:05Z to scope. No board changes.
 - 2026-12-04 09:07Z: report session: user picked "Fix #44 + M2 spec (Recommended)" (decisions.md). Added f04d (claimed), rf04d, p04c, t05 (claimed).
+- 2026-12-04 09:08Z: started f04d (session_018ogydaTfnV5ZWvRCxwosYB) and t05 (session_018ogydZhMY5WJY3dDPeUKx1). Running: f04d, t05. Waiting: rf04d, p04c. Check trig_01DKJardL8ULq2X1uAV53CCc at 10:22Z.
