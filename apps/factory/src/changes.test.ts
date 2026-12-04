@@ -19,7 +19,8 @@ import {
   withoutMerged,
 } from "./changes.ts";
 import type { FileChange, Octokit } from "./github.ts";
-import { isBumpDepsForbiddenPath } from "./protected.ts";
+import { NO_POLICY } from "./policy.ts";
+import { bumpDepsForbidden } from "./protected.ts";
 
 const files: FileChange[] = [
   { path: "package.json", contentBase64: "e30K", mode: "100644" },
@@ -76,10 +77,16 @@ describe("change pipeline", () => {
   });
 
   it("lists the paths a policy rejects, deletions included", () => {
-    expect(policyViolations(files, isBumpDepsForbiddenPath)).toEqual([
+    expect(policyViolations(files, bumpDepsForbidden(NO_POLICY))).toEqual([
       "D .agents/skills/bump-deps/SKILL.md",
     ]);
-    expect(policyViolations(files.slice(0, 3), isBumpDepsForbiddenPath)).toEqual([]);
+    expect(policyViolations(files.slice(0, 3), bumpDepsForbidden(NO_POLICY))).toEqual([]);
+  });
+
+  it("checks a policy glob's parents only for symbolic links", () => {
+    // `link` is a symbolic link, which could stand in for a directory holding `link/src/`.
+    const policy = { ...NO_POLICY, bump_deps_forbidden: ["*/src/"] };
+    expect(policyViolations(files.slice(0, 3), bumpDepsForbidden(policy))).toEqual(["link"]);
   });
 
   it("describes changes for the log", () => {

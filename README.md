@@ -26,7 +26,7 @@ The model is GLM-5.3 on Workers AI, called through AI Gateway.
 Keeps a repository's dependencies and toolchain up to date. Each run:
 
 1. Clones the repository into a fresh sandbox and runs `vp install`.
-2. Reads the skill, [`.agents/skills/bump-deps/SKILL.md`](.agents/skills/bump-deps/SKILL.md). Without one, the run fails.
+2. Reads the repository's [policy](#repository-policy), if it has one, and the skill, [`.agents/skills/bump-deps/SKILL.md`](.agents/skills/bump-deps/SKILL.md). Without a skill, or with an invalid policy, the run fails.
 3. Runs the agent, which follows the skill: it checks every source of versions the skill lists, reads release notes before major upgrades, and fixes breaking changes until `vp run ready` passes. It skips what it cannot land, with a reason.
 4. Runs `vp run ready` again and commits the changes on top of the commit it cloned, with their file modes and symbolic links, so commits that reached `main` meanwhile are merged, never reverted. It points the `factory/bump-deps` branch at that commit and opens or updates its own pull request with the agent's report: what was upgraded, what was skipped, and why. If someone else has a pull request open from that branch, it leaves the branch and their pull request alone and ends the run; if theirs was opened while the branch moved, it tries to move the branch back first, or to delete it if the run created it, which closes their pull request. That restore is best effort: it leaves a branch someone pushed to or deleted since, and the run's `run-end` log records what happened in its `restore` field.
 5. Turns on auto-merge, so GitHub merges the pull request once the required `ci` check passes. If nothing changed, or `main` already has the changes, it opens nothing and closes its own stale bump-deps pull request instead.
@@ -34,9 +34,10 @@ Keeps a repository's dependencies and toolchain up to date. Each run:
 Its pull request merges without review, so the factory limits what it commits, whatever the agent or the skill says. A change outside these rules fails the run and waits for a human:
 
 - Under `.github/`, the only change is a re-pinned action: an existing `uses:` line moved to the commit that its `# <tag>` comment names in the action's own repository, because those workflows run with deploy secrets once the pull request merges.
-- Nothing under `.agents/` (the skills) or `.vite-hooks/`.
-- Nothing in the factory's own source, `apps/factory/src/`: every module there runs in the same Worker as the merge gate.
-- Nothing that runs when the repository is installed, tested or built, at any depth: no `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file, no test file (`*.test.*`, `*.spec.*`), since the deploy runs the tests before it builds the Worker, and no `.npmrc`, `.pnpmfile.*` or patch file (`*.patch`, anything in a `patches/` directory, or a file `patchedDependencies` names). A file written at a parent directory's path, such as `.agents` or `apps/factory`, counts as a change to everything below it.
+- Nothing under `.agents/` (the skills and the policy) or `.vite-hooks/`.
+- No `.npmrc`, `.pnpmfile.*` or patch file (`*.patch`, anything in a `patches/` directory, or a file `patchedDependencies` names), at any depth: they decide what gets installed.
+- Nothing the repository's [policy](#repository-policy) forbids. This repository's forbids the factory's own source, `apps/factory/src/`, since every module there runs in the same Worker as the merge gate, and every `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file and test file (`*.test.*`, `*.spec.*`), since the deploy runs the tests before it builds the Worker.
+- A file written at a parent directory's path, such as `.agents` or `apps/factory`, counts as a change to everything below it.
 - In `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`, only registry versions: each dependency, catalog or override it adds or changes must be a version from the registry, never a `link:`, `file:`, `workspace:`, git or URL specifier, and the lockfile may gain no entry resolved outside the registry. `scripts`, workspace `packages`, `patchedDependencies` and every other setting stay as they are; only the versions in `engines`, `packageManager` and `devEngines` may change.
 
 It checks these before verification and again before committing, and checks the changes against the commit it cloned, read from GitHub, not against the sandbox's Git history, which the agent can rewrite.
@@ -60,7 +61,7 @@ Triages a repository's issues. When an issue is opened or reopened:
    - a **bug**: it tries to reproduce it in the sandbox and finds the root cause;
    - a **feature request**: it judges the request against the skill, and recommends accepting, declining or discussing it;
    - anything else: it classifies the issue, or asks the reporter what it needs to know.
-4. For a reproduced bug with a confident root cause, the agent fixes it, with a regression test, in a clean workspace reset to the commit it cloned. The factory runs `vp run ready` and discards a fix that fails, that touches `.github/`, `.agents/` or `.vite-hooks/`, or that the agent built on another commit. When `main` already has the same change, it also closes an earlier run's pull request for the issue, unless someone else committed to its branch or opened a pull request from it. Otherwise it commits the fix on top of the commit it cloned, as bump-deps does, points `factory/triage-<number>` at it, opens or updates a pull request that says `Fixes #<number>`, and hands it to the [review](#review) agent. If that branch holds a commit the factory did not write, or someone else's open pull request, it leaves the branch alone and says so on the issue.
+4. For a reproduced bug with a confident root cause, the agent fixes it, with a regression test, in a clean workspace reset to the commit it cloned. The factory runs `vp run ready` and discards a fix that fails, that touches `.github/`, `.agents/`, `.vite-hooks/` or a path the repository's [policy](#repository-policy) forbids, or that the agent built on another commit. When `main` already has the same change, it also closes an earlier run's pull request for the issue, unless someone else committed to its branch or opened a pull request from it. Otherwise it commits the fix on top of the commit it cloned, as bump-deps does, points `factory/triage-<number>` at it, opens or updates a pull request that says `Fixes #<number>`, and hands it to the [review](#review) agent. If that branch holds a commit the factory did not write, or someone else's open pull request, it leaves the branch alone and says so on the issue.
 5. For a feature request, it assigns the issue to the code owners of the files the feature would change, from `CODEOWNERS` on the default branch, if they can push. The owners decide; the recommendation is only advice. It leaves an issue that already has an assignee alone.
 6. It posts one comment with what it found, and sets one state label.
 
@@ -140,6 +141,27 @@ The setup is trusted like the default branch it comes from. It runs as root, so 
 A restored run keeps the files the setup left that git ignores, as a CI cache would: installed dependencies and build caches, but also build outputs from the snapshot's older commit, which stay stale unless the run's own scripts rebuild them. A setup should install, not build. Git config and hooks the setup added (a `core.hooksPath` from a `prepare` script, say) are removed before the snapshot.
 
 The file is under `.agents/`, which neither triage nor bump-deps may change.
+
+## Repository policy
+
+A repository can forbid the agents more paths than the factory always does. Commit `.agents/policy.json`:
+
+```json
+{
+  "bump_deps_forbidden": ["apps/factory/src/"],
+  "triage_forbidden": ["deploy/", "**/*.snap"],
+  "tests_and_build_configs_run_at_deploy": true
+}
+```
+
+- `bump_deps_forbidden` lists paths bump-deps may not change, and `triage_forbidden` paths a triage fix may not change. bump-deps may not change either list's paths, since its pull request merges without review. An entry is a path prefix (a directory with or without its trailing `/`, or a file), or a glob, where `*` and `?` match within one directory and a `**` segment matches any number of them. Matching ignores case. A file or symbolic link written at a parent directory of an entry's literal part (`crates` for `crates/*/src/`) counts as a change to it, and so does a symbolic link at a parent of anything the entry could match up to its first `**` (`crates/oxc`), since the link can make a new match; a regular file there cannot.
+- `tests_and_build_configs_run_at_deploy` says that the repository's tests and build configs run where its deploy credentials are, as this repository's do: its deploy runs the tests before it builds, in the same checkout. bump-deps then may not change any test file (`*.test.*`, `*.spec.*`) or `vite.config.*`, `cloudflare.config.*` or `wrangler.*` file, at any depth.
+
+Every field is optional, and other fields are refused. The file is at most 16 KB, with at most 100 entries per list.
+
+The policy only adds to the floor the factory enforces on every repository, which no policy can lift: the `.github/` rules (re-pinned actions only for bump-deps, nothing for triage), `.agents/` and `.vite-hooks/`, bump-deps' package manager rules (registry versions only; no `.npmrc`, `.pnpmfile.*`, patches or `patchedDependencies`), and the review agent's merge rules. A repository without the file gets that floor alone.
+
+The factory reads the file through the GitHub API at the default branch's commit the run cloned, never from the sandbox or a pull request, and logs it as `policy-read`. bump-deps reads it before the agent runs, triage before it writes a fix. An invalid file, anything at that path that is not a file (a directory, say), or an `.agents` that is not a directory (a symbolic link or submodule), is logged as `policy-invalid` and never treated as no policy, so a mistake never lowers the protection the repository asked for: bump-deps fails, and triage still posts its investigation but tries no fix, says why, and ends with `policyInvalid` in its `run-end` log; deleting the file is a commit to the default branch, which no agent can make, since the file is under `.agents/`. The review agent's merge rules do not read the policy.
 
 ## Running and inspecting
 

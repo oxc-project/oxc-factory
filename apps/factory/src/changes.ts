@@ -14,6 +14,7 @@
  * (rewriting its Git objects, say) can only leave a file out, which leaves it as on GitHub.
  */
 import { httpStatus, type FileChange, type Octokit, type RepoRef } from "./github.ts";
+import { isLinkChange, type PathChange } from "./protected.ts";
 import type { FileMode, RawDiffEntry } from "./tools.ts";
 
 const FILE_MODES: ReadonlySet<string> = new Set(["100644", "100755", "120000"]);
@@ -50,10 +51,10 @@ export function isUnsupportedModeError(error: unknown): boolean {
 /** The paths in `files` that `forbidden` rejects, with `D ` before deleted ones. */
 export function policyViolations(
   files: readonly FileChange[],
-  forbidden: (path: string) => boolean,
+  forbidden: (change: PathChange) => boolean,
 ): string[] {
   return files
-    .filter((file) => forbidden(file.path))
+    .filter((file) => forbidden({ path: file.path, link: isLinkChange(file.mode) }))
     .map((file) => (file.contentBase64 === null ? `D ${file.path}` : file.path));
 }
 

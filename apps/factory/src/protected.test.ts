@@ -1,11 +1,34 @@
+/// <reference types="vite/client" />
 import { describe, expect, it } from "vite-plus/test";
+import policyText from "../../../.agents/policy.json?raw";
+import { NO_POLICY, parsePolicy, type RepoPolicy } from "./policy.ts";
 import {
-  isBumpDepsForbiddenPath,
+  bumpDepsForbidden,
   isProtectedPath,
   isSamePath,
   isSensitivePath,
   isTriageForbiddenPath,
+  triageForbidden,
+  type PathChange,
 } from "./protected.ts";
+
+/** This repository's own policy, as `.agents/policy.json` declares it. */
+function ownPolicy(): RepoPolicy {
+  const parsed = parsePolicy(policyText);
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.policy;
+}
+
+/** A bar on changed paths, applied to a regular file at `path`, or with `link` a symbolic link. */
+function byPath(
+  forbidden: (change: PathChange) => boolean,
+  link = false,
+): (path: string) => boolean {
+  return (path) => forbidden({ path, link });
+}
+
+/** bump-deps' bar on this repository, which the tests below pin to the old hard-coded one. */
+const isBumpDepsForbiddenPath = byPath(bumpDepsForbidden(ownPolicy()));
 
 describe("protected paths", () => {
   it("forbids CI, skills and Git hooks in triage fixes", () => {
@@ -112,5 +135,140 @@ describe("protected paths", () => {
   it("compares paths the way the bars do", () => {
     expect(isSamePath("./Patches/A.diff", ["patches/a.diff"])).toBe(true);
     expect(isSamePath("patches/a.diff", ["patches/b.diff"])).toBe(false);
+  });
+});
+
+/** bump-deps' bar as `src/protected.ts` hard-coded it before `.agents/policy.json` (5a42b7b). */
+function legacyBumpDepsForbidden(path: string): boolean {
+  const normalized = path
+    .replace(/^(?:\.\/)+/, "")
+    .replace(/^\/+/, "")
+    .toLowerCase();
+  const touches = (prefix: string) => {
+    const name = prefix.replace(/\/+$/, "");
+    return (
+      normalized === name || normalized.startsWith(`${name}/`) || name.startsWith(`${normalized}/`)
+    );
+  };
+  return (
+    [".agents/", ".vite-hooks/", "apps/factory/src/"].some(touches) ||
+    /(?:^|\/)(?:(?:vite|cloudflare)\.config\.[cm]?[jt]s|wrangler\.(?:json|jsonc|toml))$/.test(
+      normalized,
+    ) ||
+    /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|\.pnpmfile\.[cm]?js|\.npmrc|[^/]+\.patch)$|(?:^|\/)patches(?:\/|$)/.test(
+      normalized,
+    )
+  );
+}
+
+/**
+ * Changed paths as git reports them. A path with a trailing slash, which git never reports, is
+ * left out: the old bar let `apps/` through, the new one refuses it.
+ */
+const CORPUS = [
+  ".agents",
+  ".agents/policy.json",
+  ".agents/skills/bump-deps/SKILL.md",
+  ".github",
+  ".github/workflows/ci.yml",
+  ".GitHub/CODEOWNERS",
+  ".npmrc",
+  ".pnpmfile.cjs",
+  ".vite-hooks/pre-commit",
+  "./Apps/Factory/src/changes.ts",
+  "/apps/factory/src/x.ts",
+  "Apps",
+  "apps",
+  "apps/factory",
+  "apps/factory/cloudflare.config.ts",
+  "apps/factory/fix.patch",
+  "apps/factory/package.json",
+  "apps/factory/scripts/logs.ts",
+  "apps/factory/scripts/x.test.ts",
+  "apps/factory/src",
+  "apps/factory/src/",
+  "apps/factory/src/a.test.ts/index.ts",
+  "apps/factory/src/review/report.ts",
+  "apps/factory/srcx/a.ts",
+  "apps/factory/vite.config.js",
+  "apps/factory/wrangler.jsonc",
+  "apps/website/.npmrc",
+  "apps/website/src/a.spec.tsx",
+  "apps/website/src/agents.ts",
+  "apps/website/src/testing.ts",
+  "apps/website/vite.config.ts",
+  "apps/website/Wrangler.toml",
+  "c.spec.cjs",
+  "docs/patches.md",
+  "docs/test.md",
+  "docs/wrangler.md",
+  "package.json",
+  "patches",
+  "patches/octokit@5.0.5.patch",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "README.md",
+  "vite.config.ts",
+  "vite.config.ts.md",
+];
+
+describe("repository policy", () => {
+  it("keeps this repository's protection exactly what it was before the policy file", () => {
+    for (const link of [false, true]) {
+      const bump = byPath(bumpDepsForbidden(ownPolicy()), link);
+      const triage = byPath(triageForbidden(ownPolicy()), link);
+      for (const path of CORPUS) {
+        expect([path, link, bump(path)]).toEqual([path, link, legacyBumpDepsForbidden(path)]);
+        expect([path, link, triage(path)]).toEqual([path, link, isTriageForbiddenPath(path)]);
+      }
+    }
+  });
+
+  it("holds every other repository to the floor only", () => {
+    const floor = byPath(bumpDepsForbidden(NO_POLICY));
+    expect(floor(".agents/skills/bump-deps/SKILL.md")).toBe(true);
+    expect(floor(".vite-hooks/pre-commit")).toBe(true);
+    expect(floor(".npmrc")).toBe(true);
+    expect(floor("packages/a/.pnpmfile.cjs")).toBe(true);
+    expect(floor("patches/a.patch")).toBe(true);
+    // The pin rule, not this bar, decides `.github/`.
+    expect(floor(".github/workflows/ci.yml")).toBe(false);
+    expect(floor("apps/factory/src/protected.ts")).toBe(false);
+    expect(floor("vite.config.ts")).toBe(false);
+    expect(floor("packages/x/src/a.test.ts")).toBe(false);
+    expect(floor("crates/oxc/src/lib.rs")).toBe(false);
+    expect(byPath(triageForbidden(NO_POLICY))(".agents/policy.json")).toBe(true);
+    expect(byPath(triageForbidden(NO_POLICY))("apps/factory/src/x.ts")).toBe(false);
+  });
+
+  it("adds a repository's paths to the floor, never removes any", () => {
+    const policy: RepoPolicy = {
+      bump_deps_forbidden: ["crates/*/src/**/*.rs"],
+      triage_forbidden: ["deploy/", ".github/workflows/release.yml"],
+      tests_and_build_configs_run_at_deploy: false,
+    };
+    const bump = byPath(bumpDepsForbidden(policy));
+    const triage = byPath(triageForbidden(policy));
+    expect(bump("crates/oxc/src/lib.rs")).toBe(true);
+    expect(bump("crates/oxc/Cargo.toml")).toBe(false);
+    // bump-deps is barred from what a triage fix may not change, too.
+    expect(bump("deploy/run.sh")).toBe(true);
+    expect(bump(".github/workflows/release.yml")).toBe(true);
+    expect(bump(".github/workflows/ci.yml")).toBe(false);
+    expect(bump(".agents/policy.json")).toBe(true);
+    expect(triage("deploy/run.sh")).toBe(true);
+    expect(triage("crates/oxc/src/lib.rs")).toBe(false);
+    expect(triage(".github/workflows/ci.yml")).toBe(true);
+  });
+
+  it("bars root files from a wildcard pattern only when they are symbolic links", () => {
+    const policy: RepoPolicy = { ...NO_POLICY, triage_forbidden: ["*/src/", "*/tests/**"] };
+    for (const path of ["package.json", "pnpm-lock.yaml", "README.md"]) {
+      expect([path, byPath(bumpDepsForbidden(policy))(path)]).toEqual([path, false]);
+      expect([path, byPath(triageForbidden(policy))(path)]).toEqual([path, false]);
+      expect([path, byPath(bumpDepsForbidden(policy), true)(path)]).toEqual([path, true]);
+      expect([path, byPath(triageForbidden(policy), true)(path)]).toEqual([path, true]);
+    }
+    expect(byPath(bumpDepsForbidden(policy))("web/src/index.ts")).toBe(true);
   });
 });

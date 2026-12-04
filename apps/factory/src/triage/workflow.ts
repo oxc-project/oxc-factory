@@ -24,9 +24,17 @@ import {
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
 import { inlineCode } from "../markdown.ts";
-import { isSensitivePath, isTriageForbiddenPath } from "../protected.ts";
+import { POLICY_PATH, type RepoPolicy } from "../policy.ts";
+import { isLinkChange, isSensitivePath, triageForbidden, type PathChange } from "../protected.ts";
 import type { Trigger as ReviewTrigger } from "../review/webhook.ts";
-import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox, readChanges } from "../steps.ts";
+import {
+  CLEANUP_STEP,
+  GITHUB_RETRY,
+  PREPARE_STEP,
+  prepareSandbox,
+  readChanges,
+  readPolicyFile,
+} from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import type { IssueContext } from "./context.ts";
 import { loadIssue, setState } from "./issue.ts";
@@ -41,6 +49,7 @@ import {
   commentMarker,
   fixSchema,
   investigationSchema,
+  isPolicyInvalid,
   noFixReason,
   prTitle,
   renderComment,
@@ -61,6 +70,8 @@ export type TriageResult =
       kind: Investigation["kind"];
       reproduction: Investigation["reproduction"]["status"];
       fix: FixOutcome["status"];
+      /** Whether the fix was not attempted because the repository's policy file is invalid. */
+      policyInvalid: boolean;
       pr: string | null;
       /** Who the run assigned the issue to, for a feature request. */
       owners: string[];
@@ -82,11 +93,16 @@ const MAX_FEATURE_PATHS = 50;
 const MAX_OWNER_CHECKS = 10;
 
 /**
- * The outcome for a fix that changes paths no triage fix may change (see src/protected.ts), or
- * null if it changes none. A hard rule, independent of the prompt and the skill.
+ * The outcome for a fix that changes paths no triage fix may change (see src/protected.ts and
+ * the repository's `.agents/policy.json`), or null if it changes none. A hard rule, independent
+ * of the prompt and the skill.
  */
-function forbiddenChange(paths: readonly string[], runId: string): FixOutcome | null {
-  const forbidden = paths.filter(isTriageForbiddenPath);
+function forbiddenChange(
+  changes: readonly PathChange[],
+  policy: RepoPolicy,
+  runId: string,
+): FixOutcome | null {
+  const forbidden = changes.filter(triageForbidden(policy)).map((change) => change.path);
   if (forbidden.length === 0) return null;
   log("protected-change-rejected", { runId, paths: forbidden }, "error");
   return {
@@ -245,7 +261,12 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         });
       }
       log("labels", { runId, state: STATE_LABELS[state].name, added });
-      log("run-end", { runId, status: state, fix: fix.status });
+      log("run-end", {
+        runId,
+        status: state,
+        fix: fix.status,
+        policyInvalid: isPolicyInvalid(fix),
+      });
     });
 
     return {
@@ -254,6 +275,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       kind: investigation.kind,
       reproduction: investigation.reproduction.status,
       fix: fix.status,
+      policyInvalid: isPolicyInvalid(fix),
       pr: fix.status === "pr-opened" ? fix.url : null,
       owners: owners?.status === "assigned" ? owners.owners : [],
       comment,
@@ -320,6 +342,22 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<FixOutcome> {
+    // From GitHub at the cloned commit, before the agent writes the fix; see readPolicyFile().
+    const read = await step.do("read-policy", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      return readPolicyFile(github, this.#repo, headSha, runId);
+    });
+    // An invalid policy stops the fix, never the run: the investigation is still posted. The
+    // error itself stays in the `policy-invalid` log, since it can quote the file.
+    if (!read.ok) {
+      return {
+        status: "not-attempted",
+        policyInvalid: true,
+        reason: `the repository's ${inlineCode(POLICY_PATH)} at ${headSha.slice(0, 7)} is invalid, so the factory cannot tell which paths a fix may change; fix it on the default branch`,
+      };
+    }
+    const policy = read.policy;
+
     // Investigation leaves scratch files behind, and may have checked out another commit (a
     // bisect); the fix starts from the cloned commit, as its prompt says.
     await step.do("reset-workspace", { timeout: "20 minutes" }, () =>
@@ -335,10 +373,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // Do not take the agent's word for it.
     const verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
       log("fix-report", { runId, ...report });
-      return this.#verify(report, headSha, runId);
+      return this.#verify(report, policy, headSha, runId);
     });
     const result = verified.ok
-      ? await this.#pullRequest(issue, investigation, report, headSha, runId, step)
+      ? await this.#pullRequest(issue, investigation, report, policy, headSha, runId, step)
       : verified.outcome;
     if (result.status === "up-to-date") {
       await this.#closeStalePullRequest(issue.number, runId, step);
@@ -353,6 +391,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     issue: IssueContext,
     investigation: Investigation,
     report: FixReport,
+    policy: RepoPolicy,
     headSha: string,
     runId: string,
     step: ThinkWorkflowStep,
@@ -366,7 +405,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const paths = files.map((file) => file.path);
       log("changed-files", { runId, files: describeChanges(files) });
       // Checked again here because verification itself can change files.
-      const forbidden = forbiddenChange(paths, runId);
+      const changes = files.map((file) => ({ path: file.path, link: isLinkChange(file.mode) }));
+      const forbidden = forbiddenChange(changes, policy, runId);
       if (forbidden) return forbidden;
       // Nothing to commit is the agent failing to fix a bug it just reproduced, not the default
       // branch having the fix: only `alreadyOnBranch` below says that.
@@ -548,7 +588,12 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     };
   }
 
-  async #verify(report: FixReport, headSha: string, runId: string): Promise<VerifyResult> {
+  async #verify(
+    report: FixReport,
+    policy: RepoPolicy,
+    headSha: string,
+    runId: string,
+  ): Promise<VerifyResult> {
     if (!report.fixed) {
       return {
         ok: false,
@@ -558,11 +603,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // First, so a diff from another commit is reported as that, not as what it touches.
     const moved = await this.#movedHead(headSha, runId);
     if (moved) return { ok: false, outcome: moved };
-    const paths = (await this.agent.changedPaths(headSha)).map((entry) => entry.path);
-    if (paths.length === 0) {
+    const changes = (await this.agent.changedPaths(headSha)).map((entry) => ({
+      path: entry.path,
+      link: isLinkChange(entry.oldMode, entry.newMode),
+    }));
+    if (changes.length === 0) {
       return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
     }
-    const forbidden = forbiddenChange(paths, runId);
+    const forbidden = forbiddenChange(changes, policy, runId);
     if (forbidden) return { ok: false, outcome: forbidden };
     const result = await this.agent.verify();
     log(

@@ -1,5 +1,9 @@
+import { normalizePath, touchesPattern, type RepoPolicy } from "./policy.ts";
+
 /**
- * The factory's hard rules for what it commits, independent of the prompt and the skill.
+ * The factory's hard rules for what it commits, independent of the prompt and the skill. They are
+ * the floor for every repository: a repository's `.agents/policy.json` (`src/policy.ts`) can add
+ * paths to them, never remove any.
  *
  * bump-deps: `.github/` workflows run with deploy secrets once a pull request auto-merges, so
  * the only change the factory commits there is a GitHub Action's pinned version:
@@ -8,9 +12,10 @@
  *
  * on a line that already existed, with the same prefix and the same action. The workflow then
  * checks that `<tag>` is a tag of `owner/repo` pointing at exactly that SHA (see `ActionPin`).
- * Everywhere else, bump-deps is barred from `BUMP_DEPS_FORBIDDEN_PREFIXES`, from every build
- * config, test file, package manager hook and patch file (`isBumpDepsForbiddenPath`), and from
- * any change to package manager files but registry versions (`src/manifests.ts`).
+ * Everywhere else, bump-deps is barred from `BUMP_DEPS_FORBIDDEN_PREFIXES`, from package manager
+ * hooks and patch files (`PACKAGE_SOURCE`), from what the repository's policy names
+ * (`bumpDepsForbidden`), and from any change to package manager files but registry versions
+ * (`src/manifests.ts`).
  */
 
 export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
@@ -18,16 +23,9 @@ export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
 /**
  * Triage: a fix written from an issue (untrusted text) never touches these. Workflows pushed
  * to a branch in the repository run with its secrets before anyone reviews the pull request,
- * skills steer the agents, and Git hooks run on maintainers' machines.
+ * skills and the policy steer the agents, and Git hooks run on maintainers' machines.
  */
 export const TRIAGE_FORBIDDEN_PREFIXES = [".github/", ".agents/", ".vite-hooks/"] as const;
-
-/**
- * The factory Worker's source, in this repository. Every module bundled into the Worker runs in
- * the same isolate as the merge gate, so any of them can change what the gate sees (by wrapping
- * `fetch` or patching built-ins at load time), and a list of "safety files" always misses one.
- */
-export const FACTORY_SOURCE_PREFIX = "apps/factory/src/";
 
 /**
  * Every Vite, Cloudflare and Wrangler config, at any depth: they decide what is built, bundled
@@ -39,26 +37,29 @@ const BUILD_CONFIG =
   /(?:^|\/)(?:(?:vite|cloudflare)\.config\.[cm]?[jt]s|wrangler\.(?:json|jsonc|toml))$/;
 
 /**
- * Files that run code when the repository is installed, tested or built, at any depth:
- * - every file Vitest would run as a test: the deploy runs the tests before it builds the Worker,
- *   in the same checkout, so a test could rewrite the source that ships;
+ * Every file Vitest would run as a test, at any depth: where a repository's deploy runs the tests
+ * before it builds, in the same checkout, a test could rewrite the source that ships.
+ */
+const TEST_FILE = /(?:^|\/)[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+/**
+ * Files that decide what gets installed, at any depth, in every repository:
  * - pnpm's install hooks (`.pnpmfile.cjs`, `.pnpmfile.mjs`) and `.npmrc`, which can redirect
  *   where packages come from;
  * - patch files, which pnpm applies to installed packages (`.patch`, or anything in a `patches/`
  *   directory; the workflow also bars the files `patchedDependencies` names).
  */
-const RUNS_AT_BUILD =
-  /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|\.pnpmfile\.[cm]?js|\.npmrc|[^/]+\.patch)$|(?:^|\/)patches(?:\/|$)/;
+const PACKAGE_SOURCE =
+  /(?:^|\/)(?:\.pnpmfile\.[cm]?js|\.npmrc|[^/]+\.patch)$|(?:^|\/)patches(?:\/|$)/;
 
 /**
  * bump-deps: its pull request merges without review, so it never changes what a triage fix
- * may not, except `.github/`, where it may only re-pin actions (`checkActionPinChange`), nor
- * the factory's source. A bump that needs one fails and waits for a human.
+ * may not, except `.github/`, where it may only re-pin actions (`checkActionPinChange`). A bump
+ * that needs one fails and waits for a human.
  */
-export const BUMP_DEPS_FORBIDDEN_PREFIXES = [
-  ...TRIAGE_FORBIDDEN_PREFIXES.filter((prefix) => prefix !== ".github/"),
-  FACTORY_SOURCE_PREFIX,
-] as const;
+export const BUMP_DEPS_FORBIDDEN_PREFIXES = TRIAGE_FORBIDDEN_PREFIXES.filter(
+  (prefix) => prefix !== ".github/",
+);
 
 /**
  * Files a reviewer should look at twice in a triage fix: they run in CI or at deploy time,
@@ -66,47 +67,61 @@ export const BUMP_DEPS_FORBIDDEN_PREFIXES = [
  */
 const SENSITIVE_FILE = /(?:^|\/)(?:package\.json|pnpm-[^/]*|\.pnpmfile\.[cm]?js|\.npmrc)$/;
 
-function normalizePath(path: string): string {
-  return path
-    .replace(/^(?:\.\/)+/, "")
-    .replace(/^\/+/, "")
-    .toLowerCase();
-}
-
-/**
- * Whether a change at `path` (normalized) can change what is at `prefix`: `path` is the prefix
- * itself (with or without its trailing slash), inside it, or one of its parent directories. A
- * file or symbolic link written at `.github`, or at `apps`, replaces everything below it.
- */
-function touches(path: string, prefix: string): boolean {
-  const name = prefix.replace(/\/+$/, "");
-  return path === name || path.startsWith(`${name}/`) || name.startsWith(`${path}/`);
-}
-
 /** Whether `path` is under a protected prefix. Case-insensitive, to be safe. */
 export function isProtectedPath(path: string): boolean {
-  const normalized = normalizePath(path);
-  return PROTECTED_PATH_PREFIXES.some((prefix) => touches(normalized, prefix));
+  return PROTECTED_PATH_PREFIXES.some((prefix) => touchesPattern(path, prefix, true));
 }
 
-/** Whether a triage fix may not change `path`. Case-insensitive, to be safe. */
+/** Whether a triage fix may not change `path`, on any repository: the floor. */
 export function isTriageForbiddenPath(path: string): boolean {
-  const normalized = normalizePath(path);
-  return TRIAGE_FORBIDDEN_PREFIXES.some((prefix) => touches(normalized, prefix));
+  return TRIAGE_FORBIDDEN_PREFIXES.some((prefix) => touchesPattern(path, prefix, true));
 }
 
 /**
- * Whether bump-deps may not change `path`: under `BUMP_DEPS_FORBIDDEN_PREFIXES`, a build config
- * (`BUILD_CONFIG`), or a file that runs at install, test or build time (`RUNS_AT_BUILD`).
+ * Whether a change with these Git modes (old and new, or the one `FileChange` keeps) writes or
+ * removes a symbolic link, which matters to the policy's globs (`touchesPattern`).
+ */
+export function isLinkChange(...modes: (string | null)[]): boolean {
+  return modes.includes("120000");
+}
+
+/** A changed path, and whether the change writes or removes a symbolic link (`isLinkChange`). */
+export interface PathChange {
+  path: string;
+  link: boolean;
+}
+
+/**
+ * Whether a triage fix may not make `change`, on the repository with `policy`: the floor
+ * (`isTriageForbiddenPath`) and the policy's `triage_forbidden`. Case-insensitive, to be safe.
+ */
+export function triageForbidden(policy: RepoPolicy): (change: PathChange) => boolean {
+  return ({ path, link }) =>
+    isTriageForbiddenPath(path) ||
+    policy.triage_forbidden.some((pattern) => touchesPattern(path, pattern, link));
+}
+
+/**
+ * Whether bump-deps may not make `change`, on the repository with `policy`:
+ * - the floor: `BUMP_DEPS_FORBIDDEN_PREFIXES` and the package manager files in `PACKAGE_SOURCE`;
+ * - the policy's `bump_deps_forbidden` and `triage_forbidden`;
+ * - with `tests_and_build_configs_run_at_deploy`, every build config (`BUILD_CONFIG`) and test
+ *   file (`TEST_FILE`).
  * Case-insensitive, to be safe.
  */
-export function isBumpDepsForbiddenPath(path: string): boolean {
-  const normalized = normalizePath(path);
-  return (
-    BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => touches(normalized, prefix)) ||
-    BUILD_CONFIG.test(normalized) ||
-    RUNS_AT_BUILD.test(normalized)
-  );
+export function bumpDepsForbidden(policy: RepoPolicy): (change: PathChange) => boolean {
+  return ({ path, link }) => {
+    const normalized = normalizePath(path);
+    return (
+      BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => touchesPattern(normalized, prefix, true)) ||
+      PACKAGE_SOURCE.test(normalized) ||
+      (policy.tests_and_build_configs_run_at_deploy &&
+        (BUILD_CONFIG.test(normalized) || TEST_FILE.test(normalized))) ||
+      [...policy.bump_deps_forbidden, ...policy.triage_forbidden].some((pattern) =>
+        touchesPattern(normalized, pattern, link),
+      )
+    );
+  };
 }
 
 /** Whether `path` is one of `paths`, compared the way the bars compare paths. */
