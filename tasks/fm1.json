@@ -13,7 +13,7 @@
   ],
   "branch": "factory-m1/m1-status-schedule",
   "brief": "Fix round 1 for m1 (decisions.md: fix rounds). Check out factory-m1/m1-status-schedule at 43289ca and add fast-forward commits only; never rebase. Fix every must-fix and nit-bug finding in results/rm1-a1.json, following its suggested fixes: (1) must-fix schedule.ts:210: the first advance (status null) applies a resume and closes out person tasks at approval time; (2) must-fix schedule.ts:225: any resume closes out every person-builds task whose dependencies are merged, so dependents build without the person's work. Both come from m1's deviation 3; a person task must be closed out only by evidence the person's work is done (for example its own merge, per the spec), never by a resume alone; fix the spec §3 text to match; (3) nit-bug schedule.ts:337: a resume is not recorded in status.json, so it re-applies on later advances. Also fix the status.ts:258 nit (carried budget after a budget stop) if cheap. Add tests for each. Never loosen a security rule. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Rerun the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. Report the new tip sha and branch, live checks, and an updated PR body draft. Skills: writing-commits-and-prs.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydcp1DMWA7xr92U3j3q",
