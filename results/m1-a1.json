@@ -1,0 +1,34 @@
+{
+  "task": "m1",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "43289caa060fa2a73763b7c93c8b1ff22c7fa453",
+  "branch": "factory-m1/m1-status-schedule",
+  "base": "eb1dce8 (factory-m1/m0-questions, m0's final tip)",
+  "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) green at 81a9af1, whose tree equals 43289ca (the squash): 27 files / 434 tests pass, builds pass; 0 errors, 1 lint warning that predates this layer (unused `merged` in changes.test.ts:296).",
+  "summary": "Adds plan/status.ts (status.json's shape; parseStatus() checks it against its board and fails closed; initialStatus(); carryStatus() keeps only merged tasks whose id, files, brief, done and builder are unchanged, and carries time spent and budget; replanRefusal()) and plan/schedule.ts (the caps as constants, and nextActions(board, status, facts, boardSha), a pure, level-triggered decision returning the new status, build/fix actions, notices, whether plan: stop is removed, and whether plan: building should be set). 24 unit tests in schedule.test.ts. Nothing is wired in yet; row 3's advance run gathers BoardFacts and does the actions. AGENTS.md's code map and spec \u00a73/\u00a75 updated; README unchanged (no behavior yet).",
+  "deviations": [
+    "status.json has more fields than \u00a73 lists: per task `failures` (retry count apart from the monotonic `attempt`, which names triggers) and `fix_cause` (so a resent fix trigger keeps review vs conflict); per board `board_sha`, `state`, `stopped`, `sandbox_ms`, `budget_ms`. The spec's \u00a73 now lists them.",
+    "BOARD_BUDGET_MS lives in schedule.ts with the other caps; initialStatus() takes the budget as an argument so status.ts does not import schedule.ts (no import cycle). BUILD_STEP_MS / FIX_STEP_MS are defined but only row 4/6 use them; the buildSandbox max_instances (6) is config, left for row 7.",
+    "Interpretation: plan: approved both resumes and closes out person tasks, so a resume closes out only person-builds tasks whose dependencies are all merged. Written into spec \u00a73.",
+    "Interpretation: once the board is stopped, replanRefusal() blocks only building/fixing tasks (a stop leaves in-review PRs open, so the spec's 'add plan: stop first' could otherwise never succeed). Written into spec \u00a73.",
+    "Added: a task the status says is building/fixing whose run the facts report as `none` gets its trigger re-sent (same attempt and round), so a lost trigger only delays it. Row 4 must name build triggers by task, attempt and round so a repeat is dropped. Written into spec \u00a75.",
+    "Resume restarts a needs-person task only when its PR is closed or gone, with fix_rounds reset for the new PR; one with an open PR stays needs-person until a person merges it (then merged).",
+    "A stop wins over a resume seen in the same read (fail-safe: start nothing)."
+  ],
+  "live_checks": [
+    "None directly: the layer is pure. It assumes row 3 attributes plan: stop / plan: approved from issue events (\u00a79.4) before setting BoardFacts.stop/resume, and that row 2 writes status.json only by the updateRefs compare-and-swap (\u00a79.2)."
+  ],
+  "gotchas": [
+    "setup-repo failed at session start with ERR_PNPM_BROKEN_LOCKFILE again; the decisions.md fix (checkout lockfile, pnpm@12.25.1 global from /, pnpm install --frozen-lockfile) worked.",
+    "In a fresh checkout the pre-commit `vp check --fix` fails with TS2304 on structuredClone until `vp run -r typegen` has run.",
+    "wip/factory-m1-m1 stays at 81a9af1 (the pre-squash WIP; same tree as 43289ca); a fast-forward push of the squash was rejected, as expected. List it for cleanup."
+  ],
+  "wip_branch": "wip/factory-m1-m1",
+  "plan": {
+    "base": "factory-m1/m0-questions",
+    "head": "factory-m1/m1-status-schedule @ 43289ca",
+    "title": "Add the plan board's build status and the scheduler's nextActions()",
+    "body": "Row 1 of the M2 spec (`docs/design/self-development-m2.md` \u00a78). Stacked on #45.\n\nAdds the two pure modules the scheduler will run on. Nothing calls them yet; the advance run that gathers the facts and does the actions comes in row 3.\n\n- `plan/status.ts`: `status.json`, the build status that will sit beside `board.json` on `factory/plan-<n>`. `parseStatus()` checks it against its board and refuses anything that does not fit (wrong board, tasks missing or reordered, a state the task cannot be in, counts over the caps). `carryStatus()` keeps a task `merged` across a re-plan only when its id, files, brief, done conditions and builder are unchanged. `replanRefusal()` names the tasks that refuse `plan: run`.\n- `plan/schedule.ts`: the caps (3 tasks running per board, 1 retry, 2 fix rounds, 2 h / 1 h steps, 12 sandbox-hours per board) and `nextActions()`. From the board, its status and what the scheduler read live, it returns the new status, the builds and fix rounds to start, and the notices for the issue. A task starts once everything it depends on is merged; `plan: stop` starts nothing new and wins over a resume; `plan: approved` again resumes, adds a budget after a budget stop, retries failed tasks once and closes out a person's task whose dependencies are merged. It is level-triggered, so the same facts twice change nothing, and a run it cannot find gets its trigger sent again.\n\nThe spec's \u00a73 and \u00a75 now list the status fields and these choices.\n\n`vp run ready` passes; `schedule.test.ts` covers ordering, the caps, retries, fix rounds, stop, resume, budget, carry-over and `parseStatus()`.\n\n## Live checks\n\nNone in this layer. Row 3 relies on labeler attribution from issue events (\u00a79.4) for stop and resume, and row 2 on the `updateRefs` compare-and-swap (\u00a79.2) for writing `status.json`."
+  }
+}
