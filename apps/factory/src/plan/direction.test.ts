@@ -49,18 +49,29 @@ describe("lastLabeled", () => {
 describe("labelProblem", () => {
   const by = { actor: "bob", bot: false, at: "2026-12-04T00:00:00Z", eventId: 1 };
 
-  it("accepts a label the issue has, added by a person", () => {
-    expect(labelProblem(["plan: run"], by, { kind: "plan" })).toBeNull();
-    expect(labelProblem(["Plan: Approved"], by, { kind: "approve" })).toBeNull();
+  it("accepts a label the issue has, last added by the webhook's sender", () => {
+    expect(labelProblem(["plan: run"], by, { kind: "plan", labeler: "bob" })).toBeNull();
+    expect(labelProblem(["Plan: Approved"], by, { kind: "approve", labeler: "BOB" })).toBeNull();
+  });
+
+  it("refuses a label the events credit to someone other than the sender", () => {
+    expect(labelProblem(["plan: run"], by, { kind: "plan", labeler: "tess" })).toContain("tess");
+    expect(labelProblem(["plan: run"], by, { kind: "plan" })).toContain("do not show");
   });
 
   it("refuses a label that is gone, unattributed or a bot's", () => {
-    expect(labelProblem(["plan: ready"], by, { kind: "approve" })).toContain("no longer labeled");
-    expect(labelProblem(["plan: run"], null, { kind: "plan" })).toContain("do not show");
-    expect(labelProblem(["plan: run"], { ...by, actor: "" }, { kind: "plan" })).toContain(
+    expect(labelProblem(["plan: ready"], by, { kind: "approve", labeler: "bob" })).toContain(
+      "no longer labeled",
+    );
+    expect(labelProblem(["plan: run"], null, { kind: "plan", labeler: "bob" })).toContain(
       "do not show",
     );
-    expect(labelProblem(["plan: run"], { ...by, bot: true }, { kind: "plan" })).toContain("bot");
+    expect(
+      labelProblem(["plan: run"], { ...by, actor: "" }, { kind: "plan", labeler: "bob" }),
+    ).toContain("do not show");
+    expect(
+      labelProblem(["plan: run"], { ...by, bot: true }, { kind: "plan", labeler: "bob" }),
+    ).toContain("bot");
   });
 });
 
@@ -129,18 +140,28 @@ describe("checkLabeler", () => {
       },
     }) as unknown as Octokit;
 
-  it("starts nothing for a plan: label added by someone who cannot push", async () => {
+  it("refuses a plan: label added by someone who cannot push", async () => {
     // The triage role can add labels; GitHub reports it as read.
     for (const kind of ["plan", "approve"] as const) {
       const label = kind === "plan" ? "plan: run" : "plan: approved";
-      const trigger = { issue: 42, kind, deliveryId: "d" };
+      const trigger = { issue: 42, kind, deliveryId: "d", labeler: "tess" };
       const result = await checkLabeler(github("tess", "read"), ref, trigger, [label]);
       expect(result).toHaveProperty("refuse");
     }
   });
 
+  it("refuses when the events name someone other than the webhook's sender", async () => {
+    // The events lag the webhook: they still show a writer's earlier addition, while the
+    // sender, who cannot push, added the label again. The writer is never credited.
+    for (const labeler of ["tess", undefined]) {
+      const trigger = { issue: 42, kind: "approve" as const, deliveryId: "d", labeler };
+      const result = await checkLabeler(github("bob", "write"), ref, trigger, ["plan: approved"]);
+      expect(result).toHaveProperty("refuse");
+    }
+  });
+
   it("accepts a labeler who can push", async () => {
-    const trigger = { issue: 42, kind: "plan" as const, deliveryId: "d" };
+    const trigger = { issue: 42, kind: "plan" as const, deliveryId: "d", labeler: "Bob" };
     const result = await checkLabeler(github("bob", "write"), ref, trigger, ["plan: run"]);
     expect(result).toEqual({
       labeled: { actor: "bob", bot: false, at: "2026-12-04T00:00:00Z", eventId: 1 },

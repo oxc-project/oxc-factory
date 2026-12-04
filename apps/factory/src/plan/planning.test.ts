@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { committedBefore, inProgressAt } from "./planning.ts";
+import { committedBefore, inProgressAt, runEnded } from "./planning.ts";
 
 describe("inProgressAt", () => {
   const run = { runId: "plan-1-d", startedAt: "2026-12-04T10:00:00Z" };
@@ -29,5 +29,17 @@ describe("committedBefore", () => {
     expect(committedBefore("2026-12-04T10:00:00Z", "2026-12-04T10:00:00Z")).toBe(false);
     expect(committedBefore("2026-12-04T10:00:01Z", "2026-12-04T10:00:00Z")).toBe(false);
     expect(committedBefore("2026-12-04T10:00:00Z", "not a time")).toBe(false);
+  });
+});
+
+describe("runEnded", () => {
+  it("ends a terminated run, so it no longer blocks approvals", () => {
+    for (const status of ["complete", "errored", "terminated"]) expect(runEnded(status)).toBe(true);
+  });
+
+  it("counts every other status, known or not, as running", () => {
+    for (const status of ["queued", "running", "paused", "waiting", "waitingForPause", "unknown"]) {
+      expect(runEnded(status)).toBe(false);
+    }
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { decide } from "../run-queue-decision.ts";
 import type { WebhookPayload } from "../webhook.ts";
 import {
   isPlanLabel,
@@ -44,12 +45,12 @@ describe("isPlanLabel", () => {
 });
 
 describe("route", () => {
-  it("turns plan: run and plan: approved into triggers, without trusting the sender", () => {
+  it("turns plan: run and plan: approved into triggers, with the sender as labeler", () => {
     expect(route("issues", labeled("plan: run"), REPO, DELIVERY)).toEqual({
-      trigger: { issue: 42, kind: "plan", deliveryId: DELIVERY },
+      trigger: { issue: 42, kind: "plan", deliveryId: DELIVERY, labeler: "bob" },
     });
     expect(route("issues", labeled("Plan: Approved"), REPO, DELIVERY)).toEqual({
-      trigger: { issue: 42, kind: "approve", deliveryId: DELIVERY },
+      trigger: { issue: 42, kind: "approve", deliveryId: DELIVERY, labeler: "bob" },
     });
   });
 
@@ -92,7 +93,7 @@ describe("planRunId", () => {
 });
 
 describe("planAuthority", () => {
-  it("checks the labeler the issue's events named, and trusts no trigger without one", () => {
+  it("checks the sender live, and trusts no trigger without one", () => {
     const base: PlanTrigger = { issue: 42, kind: "plan", deliveryId: DELIVERY };
     expect(planAuthority({ ...base, labeler: "bob" })).toEqual({ kind: "writer", login: "bob" });
     expect(planAuthority({ ...base, kind: "approve", labeler: "bob" })).toEqual({
@@ -100,6 +101,20 @@ describe("planAuthority", () => {
       login: "bob",
     });
     expect(planAuthority(base)).toEqual({ kind: "unverified" });
+  });
+
+  it("never lets a labeler who cannot push take or displace the pending slot", () => {
+    const authority = planAuthority({
+      issue: 42,
+      kind: "approve",
+      deliveryId: DELIVERY,
+      labeler: "tess",
+    }).kind;
+    const busy = { active: "plan-42-a", pending: null };
+    expect(decide(busy, "approve-42-b", authority)).toEqual({ action: "check" });
+    expect(decide(busy, "approve-42-b", authority, false)).toEqual({ action: "keep-pending" });
+    const pending = { active: "plan-42-a", pending: "plan-42-c" };
+    expect(decide(pending, "approve-42-b", authority, false)).toEqual({ action: "keep-pending" });
   });
 });
 
