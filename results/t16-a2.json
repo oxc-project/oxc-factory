@@ -1,14 +1,14 @@
 {
   "status": "landed",
-  "sha": "eb16822",
+  "sha": "9294d79",
   "branch": "wip/factory-foundation-t13",
   "path": "docs/design/self-development-evaluation.md",
   "summary": [
-    "Added docs/design/self-development-evaluation.md on wip/factory-foundation-t13 (fast-forward 455ef61 -> 8d908ff -> d7f2c57 -> eb16822, Dunqing/Dunqing; docs only, vp check passed, CI not run). self-development.md unchanged.",
-    "Compares A (t15 /plan pipeline), B (humans coordinate from sessions), T (thread coordinator, policy in a skill) and C (coordination model as the factory's core, agents as task types), with claims marked code/docs/run/estimate/unverified.",
-    "Findings: use an issue, not a Discussion (Discussions have undocumented REST reads, writes need GraphQL); Workflows can wait a year for approvals; a long thread grows cost (~10M input tokens/20 turns, estimate) and injection surface; a skill cannot steer merges, but rules that must hold stay in code.",
-    "Option C: t03, t06, t09 carry over; t14's policy keys are per agent; the merge gate's Eligibility must be rewritten, and bump-deps' bar sits outside the gate. Gap: review checks fixed TRIAGE_FORBIDDEN_PREFIXES, not t14's policy, at merge.",
-    "Recommendation (revised after the user asked for a review): keep B, land the foundation, fix the merge-time policy gap, and run the next direction on a GitHub issue as a measured test; then choose A's code core, A plus a writers-only coordinator, or staged C from its numbers. On oxc-factory every factory-source change still needs a hand merge in A, T and C, so they pay off mainly on other repos."
+    "Added docs/design/self-development-evaluation.md on wip/factory-foundation-t13 (fast-forward 455ef61 -> ... -> 9294d79, Dunqing/Dunqing; docs only, vp check passed, CI not run). self-development.md unchanged. Two review rounds at the user's request; citations pinned to t14 cb7af03 and t12 a4610de, board numbers as of 2026-12-04 01:35 UTC.",
+    "Options: A (t15 command pipeline), B (humans coordinate from sessions), M (the coordination mechanism in code, not the skills' exact rules): M1 directions only next to current agents, M2 bump-deps/triage/review as task types. The thread-coordinator and core-architecture options merged into M after the user's reframing.",
+    "Findings: use an issue, not a Discussion (undocumented REST reads, GraphQL writes); Workflows wait a year for approvals; bound coordinator context with writers-only reads plus a board summary; every direction-setting decision in this run was prose (~10 of ~24 mid-run), and the user was the bottleneck ~5 of ~9.7 h.",
+    "Safety: today a triage fix can auto-merge a change to apps/factory/src, mergeDecision() included (code read, not tested); review checks fixed TRIAGE_FORBIDDEN_PREFIXES, not t14's policy, at merge; no staging deploy or rollback. M2's risk is bump-deps' bar living outside the gate and keeping triage-fix rules in new eligibilities.",
+    "Recommendation: decide the floor first, fix the policy gap, land t08; build M1 (A's code core plus a writers-only coordinator per issue thread), then M2 one agent at a time; keep B until M1 works; add staging before many automated merges. Wrong if directions are rare, hand merges dominate under the floor, or feature work shows little prose."
   ],
   "gotchas": [
     "setup-repo failed; decisions.md's pnpm 12.25.1 fix worked.",
