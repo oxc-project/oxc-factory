@@ -1,0 +1,48 @@
+{
+  "task": "rfm0",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "e99d549de3fafcfd4995d5ef97450fcb14e4695e",
+  "branch": "factory-m1/m0-questions",
+  "range": "e20645c..e99d549",
+  "gate": "Read the diff of c48f591, 58334d8, e99d549 against rm0's findings. In a detached worktree at e99d549 (pnpm 12.25.1 global, pnpm install --frozen-lockfile): `vp test run src/plan` in apps/factory: 7 files / 79 tests pass. Full `vp run ready` not rerun (fm0 reports it green at this tip; nothing outside plan/ and docs changed).",
+  "summary": "All six settled rm0 findings are fixed as fm0 reports, and no gate is loosened: pendingAnswers() only adds refusals to the approve check-board, after the existing replan/planningAt/committedBefore/direction checks; it catches both races from the must-fix (label delivered before the tick, approve trigger displacing the answer trigger), since the live comment still shows the unrecorded tick. readQuoteReplies() now stops read-through before the first cap-skipped quote-reply instead of passing it. Edits without updated_at are ignored and `at` must parse as a time. No must-fix. Two new nits about liveness, both fail closed: outsiders can now block approval through the author cap, and after a failed plan/answer run the approval refusal gives a remedy that does not apply.",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "where": "apps/factory/src/plan/workflow.ts:114 (readQuoteReplies), used by the approve check at :604-616; answers.ts:385",
+      "summary": "Anyone who can comment can now block approval. The cap counts every distinct quoting author after answers_read_through, writers or not, and approval refuses while any author is left unchecked. answers_read_through moves only when an answer run records a change, so non-writer quote-replies pile up across the issue's life.",
+      "failure_scenario": "On a public repository, 21 accounts each post a comment containing '> Question q1'. Every `plan: approved` is then refused ('more people quote-replied a question than one run checks for push access'), and writers' quote-replies after them are not recorded, until a maintainer finds and deletes those comments. The approval refusal does not say to delete them (only the answer run's note does).",
+      "suggested_fix": "Spend write-access checks only where they matter: run resolveAnswers() on all quote-replies first and check live only the authors of comments that would change an answer (dropping each non-writer and re-resolving), or read the push set once with repos.listCollaborators({permission: 'push'}) per run instead of per-author checks, which removes the cap. At minimum, add 'delete the quote-replies that are not answers' to the approval refusal when `unchecked`."
+    },
+    {
+      "severity": "nit",
+      "where": "apps/factory/src/plan/workflow.ts:620 with :191-203 (mark-failed) and answers.ts:355",
+      "summary": "When any plan or answer run fails, mark-failed replaces the status comment with renderStatusFailed(), which has no revision marker and no boxes. An approval of the still-valid tip is then refused ('the status comment shows no revision') with a remedy, 'wait for the factory's answer run ... set the boxes back', that cannot work: only `plan: run` restores the comment. Before fm0 the label approved the tip.",
+      "failure_scenario": "A writer ticks b; the answer run hits a transient error before record-answers and is marked failed. The writer adds `plan: approved` and is told to wait for an answer run or fix the boxes; there are no boxes, and no answer run will come.",
+      "suggested_fix": "Fail closed as now, but when the live comment shows no revision (or is missing), refuse with 'the status comment does not show the plan (the last run failed?); add `plan: run` to plan again' instead of the answers remedy."
+    },
+    {
+      "severity": "noting-only",
+      "where": "apps/factory/src/plan/answers.ts:56 (boxes) via pendingAnswers()",
+      "summary": "rm0's duplicate-box note now reaches approval: a key the rendered comment lists twice reads unticked on both sides, so a tick on it neither records an answer nor blocks approval; the approved board can differ from what the comment visibly ticks for that question. Requires planner text that reproduces a box line past neutralize(); fail-closed for recording, not for approval. Left as noted by fm0 ('compares with the render')."
+    },
+    {
+      "severity": "noting-only",
+      "where": "apps/factory/src/plan/workflow.ts:594-623",
+      "summary": "The check reads comments and the status comment at run time, not at label time, so a tick or writer quote-reply made after the label also refuses the approval. This fails closed and matches the refusal text; noted so the docs' 'given before the label' is read as 'at least'."
+    }
+  ],
+  "rm0_findings_checked": [
+    "must-fix approval misses earlier answers: fixed (58334d8), both races covered; stray non-writer ticks also block.",
+    "nit-bug readThrough past cap-skipped replies: fixed (58334d8); see new nit-bug on the cap's cost.",
+    "nit-bug docs on undoing non-writer ticks: fixed (AGENTS.md:159, spec §7a).",
+    "nit empty `at`: fixed (c48f591, routeAnswer ignores, boardMeta refines; tests added).",
+    "nit spec line 7: fixed (e99d549).",
+    "nit PR body live check: fixed in fm0's plan.body."
+  ],
+  "gotchas": [
+    "setup-repo was not needed: `npm i -g pnpm@12.25.1` run from /, then `pnpm install --frozen-lockfile` in a fresh worktree, worked first time."
+  ],
+  "wip_branch": null
+}
