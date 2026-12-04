@@ -41,6 +41,7 @@ import {
   previousAnswers,
   quoteReplies,
   resolveAnswers,
+  shownRevision,
   type AnswerComment,
 } from "./answers.ts";
 import {
@@ -581,6 +582,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         quotes: replies.quotes,
         unchecked: replies.unchecked,
       });
+      // A failed run's status comment shows no revision and no boxes, so only a new plan run
+      // brings them back.
+      if (live === undefined || shownRevision(live.body ?? "") === null) {
+        return refuse(
+          `the status comment does not show the plan (did the last run fail?); add \`${PLAN_LABELS.run.name}\` to plan again, then add \`${label}\``,
+          pending,
+        );
+      }
       if (pending.length > 0) {
         return refuse(
           `answers given on the issue are not all recorded on ${sha}; wait for the factory's answer run to post; if none comes (a tick by someone who cannot push, or one whose run was dropped), set the boxes back to the board's answers, or untick and tick a box again to answer it; then add \`${label}\` again`,
