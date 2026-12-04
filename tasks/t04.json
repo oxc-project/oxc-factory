@@ -5,14 +5,27 @@
     "t03",
     "r02"
   ],
-  "files": [],
-  "brief": "Placeholder: the report session fills in this brief (branch factory-m1/t04-<slug> from t02's final tip, files, done condition) from t03's spec once the user approves it. Do not start while this text is here.",
+  "files": [
+    "apps/factory/src/plan/",
+    "apps/factory/src/index.ts",
+    "apps/factory/src/agents.ts",
+    "apps/factory/src/steps.ts",
+    "apps/factory/src/triage/webhook.ts",
+    "apps/factory/cloudflare.config.ts",
+    "apps/website/src/agents.ts",
+    ".agents/skills/plan/",
+    "docs/design/self-development-m1.md",
+    "AGENTS.md",
+    "README.md"
+  ],
+  "brief": "Build self-development M1 exactly as the approved spec says: docs/design/self-development-m1.md at 9731c9e on origin/wip/factory-m1-t03. Also read decisions.md: the user approved the spec with every recommendation, which are the orphan board branch factory/plan-<n>, any writer may /approve, full SHA only, triage skips `direction` issues, caps of 12 tasks and 5 questions, and plan-only (§8's later work stays out). Create factory-m1/t04-plan-agent from t02's final tip (factory-m1/t02-auto-merge-allowlist; check tasks/t02.json and any f02 results for the tip). Make the spec's five commits (S, M, M, L, M) in its order, with the spec file itself (`git checkout 9731c9e -- docs/design/self-development-m1.md`) in the first one, so the PR carries its design. If the code contradicts the spec, follow AGENTS.md's Rules, never loosen a security rule, and list each deviation with its reason in the result. Wire the new Workflow, Durable Object and container class in cloudflare.config.ts, and update README's Configuration section if a binding or secret is added. Add a website registry entry, a .agents/skills/plan/SKILL.md for this repository, and update AGENTS.md's code map and Rules (a plan section like triage's). Add unit tests for validatePlan(), the approve checks, routing and any other pure logic. You can't deploy or run it end to end; say so in the result, and list the e2e steps to run after merge (POST /plan, /plan and /approve comments). Gate: `vp run ready` with node_modules/.bin/vp, pnpm 12.25.1. Commit as the user, never push to main, and after the first push only fast-forward pushes. Report sha, branch, gate, deviations and a \"plan\" field with the PR title and body draft per writing-commits-and-prs. Skills: writing-commits-and-prs.",
   "model": null,
-  "status": "blocked",
+  "status": "todo",
   "session": null,
   "attempts": 0,
   "wip_branch": null,
   "approval": null,
-  "blocked_by": "t03's spec awaits the user's approval; the report session rewrites this brief.",
-  "archived": false
+  "blocked_by": null,
+  "archived": false,
+  "branch": "factory-m1/t04-plan-agent"
 }

@@ -7,3 +7,4 @@
 - 2026-12-04 06:52Z: t03 blocked (spec docs/design/self-development-m1.md @ 9731c9e on wip/factory-m1-t03, Dunqing/Dunqing). Open questions: orphan board branch; approvers any writer; /approve full SHA; triage skips `direction`; caps 12 tasks/5 questions; M1 plan-only. SENT to report session 06:52Z. Running: t01. Blocked: t03 (spec approval), t04, r04.
 - 2026-12-04 06:54Z: t01 landed 56e8724 on factory-m1/t01-build-config-postcss (Dunqing/Dunqing, 3 ahead of main 4fcdb47; gate vp run ready passed, worker-reported). r01 claimed.
 - 2026-12-04 06:55Z: started r01 (session_018ogydZthuUrq4dy2A9AVP1). Running: r01. Blocked: t03 (spec approval), t04, r04. Check trig_012P44HUG8jiFvz3sb6xVHYw pending.
+- 2026-12-04 06:57Z: report session: user approved the M1 spec ("Approve as recommended (Recommended)"), recorded in decisions.md; t03 landed 9731c9e. t04 brief rewritten per the report session, depends_on t03,r02, now todo; r04 todo. Running: r01.
