@@ -1,0 +1,24 @@
+{
+  "task": "f17c",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "bca08ed5b4b92cd87d71482c1916467ed8d6a2cd",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "base": "eda2a3e (fast-forward: 1 commit, Dunqing/Dunqing, %an/%cn checked before push; no rebase, no force-push)",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (pnpm 12.25.1, pnpm install --frozen-lockfile)",
+    "result": "pass at bca08ed: 17 test files, 231 tests (eda2a3e: 228), build ok; 1 known lint warning, unused 'merged' at apps/factory/src/changes.test.ts:296 (pre-existing)"
+  },
+  "summary": {
+    "rf17b #1": "fixed bca08ed: checkLockfileSyntax in apps/factory/src/manifests.ts walks the new lockfile's YAML AST before any section is read and refuses any `<<` key (plain or quoted, at any depth), anchor, alias, explicit tag (which also covers `!!merge`), non-scalar mapping key, and any top-level key outside pnpm's lockfile format (lockfileVersion, settings, catalogs, overrides, packageExtensionsChecksum, ignoredOptionalDependencies, pnpmfileChecksum, patchedDependencies, importers, packages, snapshots, time) unless the same document of the old lockfile already had it. If it finds any, checkLockfileChange returns only those problems (fail closed). Tests: rf17b's reproduction (is-odd@3.0.1 snapshot with `<<: {dependencies: {is-number: is-even@1.0.0}}`), top-level `<<:` hiding importers and snapshots, a quoted '<<' key, anchor+alias, a !!str tag, a complex key, an unknown top-level key (and the same key allowed when the old lockfile had it), and the repository's real pnpm-lock.yaml: unchanged passes; with `<<: {snapshots: {}}` appended it is refused. README and AGENTS.md describe the rule.",
+    "rf17b #2": "skipped: marked noting only."
+  },
+  "gotchas": [
+    "pnpm 12.25.1 is a native (Rust) binary; I took the root key list from its strings and pnpm's v9 lockfile format, so an older or future root key that this repo's lockfile lacks would fail a bump closed (it goes to a human).",
+    "apps/factory tests cannot import node:fs (tsconfig types: []); read repository files with a `?raw` import and `/// <reference types=\"vite/client\" />`, as protected.test.ts does.",
+    "pnpm-workspace.yaml is parsed the same way, but a `<<` there already fails closed: it appears as a new, changed setting, which checkWorkspaceChange refuses. Not changed.",
+    "setup-repo still fails (pnpm 10 vs the pnpm 12 lockfile); git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile works.",
+    "My first wip push happened before the commit (the pre-commit hook refused it), so wip/factory-foundation-f17c briefly pointed at eda2a3e; it now fast-forwards to bca08ed."
+  ],
+  "wip_branch": "wip/factory-foundation-f17c"
+}
