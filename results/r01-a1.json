@@ -1,0 +1,27 @@
+{
+  "status": "landed",
+  "sha": "56e87245e8027c58aa4b8766022f38b88348c1c9",
+  "gate": "pass: node_modules/.bin/vp run ready on 56e8724, 6/6 tasks, 19 test files / 315 tests passed",
+  "summary": "Reviewed 56e8724 (one commit on main 85c4f00, which contains Stack B 4fcdb47; the brief named 4fcdb47 as the base). The new BUILD_CONFIG alternatives match exactly the postcss-load-config searchPlaces bundled in vite-plus-core 8.3.8001 (node.js ~9120: .postcssrc, .postcssrc.{json,yaml,yml,ts,cts,mts,js,cjs,mjs}, postcss.config.{ts,cts,mts,js,cjs,mjs}; package.json's postcss key is already sensitive and limited to registry versions for bump-deps). Matching is case-insensitive through normalizePath, anchored at a path segment, and only widens the sensitive/forbidden sets, so it fails closed and loosens nothing. Tests cover each name through both gates plus near misses, README and AGENTS.md are in step. One copy of the list was missed: the bump-deps prompt.",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/bump-deps/prompt.ts:80",
+      "summary": "policyRules() still tells the agent the build configs are vite.config.*, vitest.config.*, vitest.workspace.*, cloudflare.config.* and wrangler.* only; the PostCSS and Tailwind names BUILD_CONFIG now forbids are missing.",
+      "failure_scenario": "On a repository with tests_and_build_configs_run_at_deploy, an upgrade (e.g. tailwindcss or autoprefixer) where the agent edits postcss.config.mjs or tailwind.config.ts to adapt: the prompt doesn't say it is forbidden, so the agent keeps the edit and the whole run fails in verify / pull-request instead of reverting it and reporting the upgrade as skipped. Enforcement is unaffected (code still refuses), so this is a wasted run, not a gate bypass.",
+      "suggested_fix": "Append `postcss.config.*`, `.postcssrc`, `.postcssrc.*` and `tailwind.config.*` to that rule string, matching the README and AGENTS.md wording; ideally derive both from one list so they can't drift again."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/protected.ts:39",
+      "summary": "A PostCSS config can require local plugin files with arbitrary names (e.g. require('./css/my-plugin.js')), and Tailwind v4 loads JS from any CSS file through @config / @plugin. Neither is reachable today: no repository file references a local plugin, and the website uses no Tailwind or PostCSS. Name-based matching can't cover these; worth a line in the Known gaps if the website ever adopts them.",
+      "failure_scenario": "Only if a future config already references a local plugin file: a triage fix that edits that file (not config-named) would run code in the deploy's website build and could auto-merge.",
+      "suggested_fix": "None now; if Tailwind v4 or a local PostCSS plugin is adopted, add those paths to triage_human_merge in .agents/policy.json."
+    }
+  ],
+  "gotchas": [
+    "2026-12-04: setup-repo failed again (node_modules absent); npm i -g pnpm@12.25.1 && pnpm install --frozen-lockfile fixed it.",
+    "The brief named 4fcdb47 as t01's base; the branch is actually on main 85c4f00, which contains it."
+  ],
+  "wip_branch": null
+}
