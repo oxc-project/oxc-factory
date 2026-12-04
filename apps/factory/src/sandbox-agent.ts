@@ -14,6 +14,7 @@ import {
 import type { FileChange } from "./github.ts";
 import { LOG_OUTPUT_CHARS, log } from "./log.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
+import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
 
 /** GLM-5.3 on Workers AI, called through AI Gateway. */
 export const MODEL = "@cf/zai-org/glm-5.3";
@@ -29,6 +30,8 @@ const SANDBOX_IMAGE = "cloudflare/debian-trixie";
 const SANDBOX_INSTANCE = "standard-2";
 /** Default per-command limit for agent commands, in seconds. */
 const COMMAND_TIMEOUT_S = 600;
+/** How long to wait for a destroyed sandbox to exit before failing the prepare step. */
+const DESTROY_WAIT_MS = 5_000;
 /** Where the standalone Vite+ CLI is installed in the sandbox. */
 const VP_HOME = "/opt/vite-plus";
 /**
@@ -65,8 +68,6 @@ const BOOTSTRAP_SCRIPT = [
   "vp node --version",
 ].join("\n");
 
-/** Retake the snapshot weekly, so the tools in it stay current. */
-const SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Bump to invalidate stored snapshots when what goes into them changes outside the hash. */
 const SNAPSHOT_VERSION = 2;
 
@@ -214,17 +215,41 @@ export abstract class SandboxAgent extends Think<Env> {
   // Sandbox helpers. Public methods are called over RPC by the Workflows.
 
   /**
-   * Starts the sandbox for a new run: from the stored snapshot when it matches the current
-   * image and bootstrap, otherwise from the image. Returns the snapshot it restored, if any.
+   * Starts a fresh sandbox for a new run: from the stored snapshot when `chooseSandboxSource()`
+   * allows, otherwise from the image. Returns what it started from.
+   *
+   * A sandbox still running from an earlier run or attempt is destroyed first, never reused:
+   * processes it left running (a pull request's install script, say) could read the clone
+   * token from the next clone, and could end up in the snapshot.
    * Only `prepare()` starts the sandbox; see `#runningContainer()`.
    */
-  async #startSandbox(options: { ignoreSnapshot?: boolean } = {}): Promise<StoredSnapshot | null> {
+  async #startSandbox(
+    options: { ignoreSnapshot?: boolean; previousRunId?: string } = {},
+  ): Promise<SandboxSource> {
     const container = this.ctx.container;
     if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
-    if (container.running) return null;
-    const stored = await snapshotRegistry(this.env).get(this.snapshotName);
-    const snapshot =
-      !options.ignoreSnapshot && stored?.key === (await snapshotKey()) ? stored : null;
+    if (container.running) {
+      log(
+        "sandbox-discarded",
+        { runId: await this.#currentRunId(), previousRunId: options.previousRunId },
+        "warn",
+      );
+      await container.destroy();
+      // destroy() stops the container immediately, but `running` may lag behind it; monitor()
+      // settles once it has exited (rejecting if it exited with an error, which is expected).
+      // Bound the wait, so a container that never exits fails here fast, not at the step timeout.
+      if (container.running) {
+        await Promise.race([container.monitor().catch(() => {}), scheduler.wait(DESTROY_WAIT_MS)]);
+      }
+      if (container.running) throw new Error("The previous sandbox is still running.");
+    }
+    const source = chooseSandboxSource(
+      await snapshotRegistry(this.env).get(this.snapshotName),
+      await snapshotKey(),
+      Date.now(),
+      options,
+    );
+    const snapshot = source.from === "snapshot" ? source.snapshot : undefined;
     // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
     container.start({
       ...(snapshot ? { containerSnapshot: { id: snapshot.id } } : { image: SANDBOX_IMAGE }),
@@ -236,11 +261,11 @@ export abstract class SandboxAgent extends Think<Env> {
     });
     log("sandbox-start", {
       runId: await this.#currentRunId(),
-      source: snapshot ? "snapshot" : "image",
+      source: source.from,
       snapshotId: snapshot?.id,
       snapshotAgeMs: snapshot ? Date.now() - snapshot.createdAt : undefined,
     });
-    return snapshot;
+    return source;
   }
 
   /**
@@ -258,7 +283,11 @@ export abstract class SandboxAgent extends Think<Env> {
     return container;
   }
 
-  /** Snapshots the bootstrapped sandbox, for the next run to restore. */
+  /**
+   * Snapshots the sandbox for the next run to restore. Call it only on a sandbox that
+   * `prepare()` just started from the image and bootstrapped (`shouldSaveSnapshot()`), before
+   * anything else runs in it.
+   */
   async #saveSnapshot(): Promise<void> {
     const started = Date.now();
     const snapshot = await this.#runningContainer().snapshotContainer({
@@ -378,26 +407,34 @@ export abstract class SandboxAgent extends Think<Env> {
     cloneToken?: string,
     options: PrepareOptions = {},
   ): Promise<Prepared> {
+    const previousRunId = await this.#currentRunId();
     this.#runId = runId;
     await this.ctx.storage.put("runId", runId);
-    let restored = await this.#startSandbox();
+    let source = await this.#startSandbox({ previousRunId });
     try {
       await this.#bootstrap();
     } catch (error) {
-      if (!restored) throw error;
+      if (source.from !== "snapshot") throw error;
+      const restored = source.snapshot;
       // The snapshot expired or does not restore; rebuild from the image.
       log(
         "snapshot-restore-failed",
         { runId, snapshotId: restored.id, error: String(error) },
         "warn",
       );
-      await snapshotRegistry(this.env).deleteIf(this.snapshotName, restored.id);
       await this.destroySandbox();
-      restored = await this.#startSandbox({ ignoreSnapshot: true });
+      source = await this.#startSandbox({ ignoreSnapshot: true });
       await this.#bootstrap();
+      // Only now blame the snapshot: had the image failed too, the error was not the
+      // snapshot's (a network error, say), and the class-wide snapshot stays. A transient
+      // restore error that cleared before the image attempt still drops a good snapshot; we
+      // accept that, since nothing tells it apart from a broken snapshot, and keeping a broken
+      // one would cost every run a failed restore. The image start below saves a replacement,
+      // so only a failed save leaves the next run without one, and that run is just slower.
+      await snapshotRegistry(this.env).deleteIf(this.snapshotName, restored.id);
     }
     // Snapshot the tools only, before any repository files exist, so restores start clean.
-    if (!restored || Date.now() - restored.createdAt > SNAPSHOT_MAX_AGE_MS) {
+    if (shouldSaveSnapshot(source)) {
       await this.#saveSnapshot().catch((error: unknown) => {
         // A missing cache only makes the next run slower; do not fail this one.
         log("snapshot-save-failed", { runId, error: String(error) }, "warn");
@@ -458,8 +495,12 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   /**
-   * A skill the repository commits, by path: from the workspace, or from commit `at` (so a
-   * pull request under review cannot rewrite its reviewer's skill). Throws if it is missing.
+   * A skill the repository commits, by path: from the workspace, or from commit `at`. Throws if
+   * it is missing.
+   *
+   * Reading at a commit does not protect a reviewer's skill from the pull request under review:
+   * `prepare()` has already run its install scripts in the sandbox, and they can rewrite `.git`.
+   * Read such a skill outside the sandbox instead.
    */
   async readSkill(path: string, at?: string): Promise<string> {
     if (at !== undefined && !FULL_SHA.test(at)) throw new Error(`Invalid commit ${at}`);
