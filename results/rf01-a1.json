@@ -1,0 +1,20 @@
+{
+  "status": "landed",
+  "sha": "08c608a",
+  "gate": "pass: node_modules/.bin/vp run ready on 08c608a, exit 0, 19 test files / 316 tests passed; 1 lint warning already there (outside this task's files)",
+  "summary": "Reviewed f01's one commit, 08c608a (56e8724..08c608a, authored and committed by Dunqing). r01's nit-bug at bump-deps/prompt.ts:80 is fixed: policyRules() builds its build-config rule from the new BUILD_CONFIG_NAMES, which lists all nine name groups BUILD_CONFIG matches (Vite, Vitest, Vitest workspace, Cloudflare, Wrangler, postcss.config.*, .postcssrc, .postcssrc.*, tailwind.config.*). The rendered rule now matches the README and AGENTS.md wording. The new test checks that each listed name, with * replaced by ts or json, matches BUILD_CONFIG; every entry passes, wrangler.* through json. The import adds no cycle (protected.ts imports only policy.ts), and nothing in the enforcement path changed, so no gate loosens. r01's noting-only item was left as a Known-gaps candidate, as asked. One nit, on the doc comment.",
+  "findings": [
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/protected.ts:43",
+      "summary": "The doc comment reads 'protected.test.ts checks that each one matches BUILD_CONFIG, so a name added there must be added here'. The test only checks the list against the regex; it does not check the regex against the list, so 'so' suggests a check that doesn't exist. f01's own summary says so.",
+      "failure_scenario": "Someone adds an alternative to BUILD_CONFIG, such as a new config name, and trusts the comment that the test will catch the gap. The test stays green, and the prompt again omits a name the code refuses. That is the same wasted-run (not bypass) outcome as r01's finding.",
+      "suggested_fix": "Reword to: 'protected.test.ts checks that each name here matches BUILD_CONFIG; it cannot check the reverse, so add a name here whenever you add an alternative there.' Or add a test of known-config sample paths that each must be covered by some BUILD_CONFIG_NAMES glob."
+    }
+  ],
+  "gotchas": [
+    "2026-12-04: setup-repo again left no node_modules; npm i -g pnpm@12.25.1 && pnpm install --frozen-lockfile fixed it.",
+    "git fetch with two refspecs leaves the first (main) in FETCH_HEAD; diff against an explicit ref."
+  ],
+  "wip_branch": null
+}
