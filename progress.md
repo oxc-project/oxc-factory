@@ -113,3 +113,4 @@
 - 2026-12-04 11:52Z: started fm2 (session_018ogydYrd7Nhmww44Lx34Ti). Running: fm2. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
 - 2026-12-04 11:55Z: fm2 landed d38d5e0 (1 ff commit on e74a046, Dunqing/Dunqing; gate passed, worker-reported; 3 nit-bugs fixed). rfm2 claimed.
 - 2026-12-04 11:56Z: started rfm2 (session_018ogydc1obUry5BrcyBfN1J). Running: rfm2. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
+- 2026-12-04 11:57Z: rfm2 landed (no must-fix/nit-bug; 1 noting-only added to m3 brief). m2 final tip d38d5e0. m3 claimed.
