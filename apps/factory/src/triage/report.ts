@@ -238,8 +238,9 @@ function renderOwners(owners: OwnerOutcome | null): string {
 
 /** The pull request title: the agent's conventional-commit title, or one from the issue. */
 export function prTitle(fix: FixReport, issueTitle: string, issue: number): string {
-  const title = neutralizeTitle(fix.title.replaceAll(/\s+/g, " ").trim());
-  if (title) return truncate(title, 200);
+  // Cut before defusing: a keyword kept because text followed it must not end up at the cut.
+  const title = neutralizeTitle(truncate(fix.title.replaceAll(/\s+/g, " ").trim(), 200));
+  if (title) return title;
   // An issue titled `fix: crash` would otherwise give `fix: fix: crash`.
   const subject = issueTitle
     .replaceAll(/\s+/g, " ")
