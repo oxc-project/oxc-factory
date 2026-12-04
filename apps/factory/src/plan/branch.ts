@@ -7,15 +7,16 @@
  */
 import { branchTip, isAppCommit, moveBranch, type ListedCommit } from "../changes.ts";
 import { decodeBase64Utf8, type Octokit, type RepoRef } from "../github.ts";
+import type { RepoPolicy } from "../policy.ts";
 import {
   APPROVAL_FILE,
   BOARD_FILE,
+  checkApprovedBoard,
   parseApproval,
   type ApprovalRecord,
-  type Board,
 } from "./board.ts";
 import { STATUS_CAPS } from "./schedule.ts";
-import { STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
+import { STATUS_FILE, type BuildStatus } from "./status.ts";
 
 /** The board branch of direction issue `issue`. */
 export function planBranch(issue: number): string {
@@ -83,16 +84,17 @@ export type BoardBranch =
 
 /**
  * Reads the board branch's history from `tip`, newest first, up to `MAX_REVISIONS`, and whether
- * that is all of it.
+ * that is all of it. It reads until a short page or past the cap, so a history of exactly
+ * `MAX_REVISIONS` commits is complete.
  */
-async function readHistory(
+export async function readHistory(
   github: Octokit,
   ref: RepoRef,
   issue: number,
   tip: string,
 ): Promise<{ commits: ListedCommit[]; complete: boolean }> {
   const commits: ListedCommit[] = [];
-  for (let page = 1; commits.length < MAX_REVISIONS; page++) {
+  for (let page = 1; ; page++) {
     const { data } = await github.rest.repos.listCommits({
       ...ref,
       sha: tip,
@@ -100,14 +102,13 @@ async function readHistory(
       page,
     });
     commits.push(...data);
-    if (data.length < HISTORY_PAGE) {
+    const complete = commits.length <= MAX_REVISIONS;
+    if (!complete || data.length < HISTORY_PAGE) {
       // The list starts at the tip only if no push came between the two reads.
       if (commits[0]?.sha !== tip) throw new Error(`${planBranch(issue)} moved while it was read`);
-      return { commits, complete: true };
+      return { commits: commits.slice(0, MAX_REVISIONS), complete };
     }
   }
-  if (commits[0]?.sha !== tip) throw new Error(`${planBranch(issue)} moved while it was read`);
-  return { commits, complete: false };
 }
 
 /**
@@ -277,9 +278,23 @@ export async function readApprovedBoard(
   };
 }
 
-/** `status.json`'s text: the same status always gives the same blob, so a retry writes no other. */
+/** `value` with every object's keys sorted, so equal values serialize alike. */
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedKeys);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, sortedKeys((value as Record<string, unknown>)[key])]),
+  );
+}
+
+/**
+ * `status.json`'s text, with every object's keys sorted: equal statuses always give the same
+ * blob, however they were built, so a retry writes no other.
+ */
 export function statusText(status: BuildStatus): string {
-  return `${JSON.stringify(status, null, 2)}\n`;
+  return `${JSON.stringify(sortedKeys(status), null, 2)}\n`;
 }
 
 /** The blob SHA of each regular file at the root of `commit`'s tree. */
@@ -365,8 +380,10 @@ export async function writeRevision(
  * Writes `status` as the approved board's `status.json`, on top of `read.tip` by compare-and-swap
  * (`writeRevision()`), keeping the approved `board.json` and `approval.json` blobs as they are.
  * `parent` is the tip the step meant to write on, read before any attempt, so a retry after the
- * move keeps its own commit. A status that does not track `read.approvedSha` or does not fit
- * `board` (`parseStatus()`) is refused before anything is written. Returns the branch's new tip.
+ * move keeps its own commit. The status is checked with the files it is committed beside, as the
+ * next read will check it: `checkApprovedBoard()` over `read`'s own `board.json` and
+ * `approval.json`, against `policy` (the default branch's now). A status that fails is refused
+ * before anything is written. Returns the branch's new tip.
  */
 export async function writeStatus(
   github: Octokit,
@@ -376,13 +393,22 @@ export async function writeStatus(
     issue: number;
     read: ApprovedBranch;
     parent: string;
-    board: Board;
+    policy: RepoPolicy;
     status: BuildStatus;
     message: string;
   },
 ): Promise<string> {
   const text = statusText(options.status);
-  const checked = parseStatus(text, options.board, options.read.approvedSha, STATUS_CAPS);
+  const checked = checkApprovedBoard(
+    { board: options.read.board, approval: options.read.approval, status: text },
+    {
+      repo: `${ref.owner}/${ref.repo}`,
+      issue: options.issue,
+      approvedSha: options.read.approvedSha,
+    },
+    options.policy,
+    STATUS_CAPS,
+  );
   if (!checked.ok) {
     throw new Error(`Refusing to write ${STATUS_FILE}: ${checked.errors.join("; ")}`);
   }
