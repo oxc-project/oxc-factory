@@ -1,0 +1,27 @@
+{
+  "task": "f17e",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "461fea3fe7c5c4b04f0b632d19a6aecfd83bf5b6",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "base": "92ced37 (fast-forward: 1 commit, Dunqing/Dunqing, %an/%cn checked before push; no rebase)",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (Vite+ 1.8.0, pnpm 12.25.1, pnpm install --frozen-lockfile)",
+    "result": "pass at 461fea3: 17 test files, 240 tests, build 6/6; 1 known lint warning (unused 'merged' in apps/factory/src/changes.test.ts, pre-existing)"
+  },
+  "summary": {
+    "policy-key": "fixed 461fea3: new optional `triage_human_merge` list in policy.ts (same pattern schema, validation and 100-entry cap as the other lists; NO_POLICY gets []). protected.ts adds triageHumanMerge(policy), matching with touchesPattern like triageForbidden.",
+    "merge-gate": "fixed 461fea3: policyRefusal() (used by mergeDecision in post-review and by #policyAtMerge before pulls.merge, both reading the base commit's policy through the GitHub API) now also refuses a triage fix touching a triage_human_merge path, directly or by a symbolic link that can stand in for one (shared matchRefusal helper; triage_forbidden's reasons unchanged). Reason: 'this triage fix changes `<paths>`, which the repository's policy (`triage_human_merge`) leaves to a person, so a person must merge this pull request'. An invalid/unread policy still refuses. Triage verify and pull-request steps are untouched, so the fix still runs, verifies and opens its PR. bump-deps does not read the key.",
+    "this-repo": "fixed 461fea3: .agents/policy.json sets \"triage_human_merge\": [\"apps/factory/src/\"].",
+    "tests": "review/report.test.ts: with this repository's real policy.json, a triage fix touching apps/factory/src is not merged (exact reason), one outside merges, a symlink at apps/factory is refused, a maintainer PR merges. protected.test.ts: triageHumanMerge matching incl. symlink parent, and triageForbidden/bumpDepsForbidden ignore the key (bump-deps unaffected). policy.test.ts: parse default and invalid-pattern refusal.",
+    "docs": "README: policy example, a triage_human_merge bullet, the merge list and the read-at-merge paragraph. AGENTS.md: a triage rule and the review merge list. The triage PR body's merge sentence now mentions paths the policy leaves to a person."
+  },
+  "gotchas": [
+    "My mistake: a command also pushed 461fea3 to a NEW branch wip/factory-foundation-f17e-x (git push -f to a ref that did not exist, so nothing was overwritten). It is outside this task's branch set; please delete it (remote branch deletion needs the user's confirmation, so I left it).",
+    "wip/factory-foundation-f17e holds a WIP stash commit (0c01e28) that is not an ancestor of 461fea3, so it was not advanced (no force-push). Delete it with the other wip branches.",
+    "The not-merged comment still ends 'Comment `/review` to try again.', which does not help for a triage_human_merge refusal; left as is.",
+    "Restack conflicts as in f17's gotchas: policyRefusal and the new matchRefusal move with mergeDecision to review/merge.ts on Stack B; README's policy section and AGENTS.md's review merge list changed again.",
+    "setup-repo still fails (pnpm 10 vs the pnpm 12 lockfile); git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile works."
+  ],
+  "wip_branch": "wip/factory-foundation-f17e"
+}
