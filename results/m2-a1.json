@@ -1,0 +1,30 @@
+{
+ "task": "m2",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "e74a04642b806b75d4a91755f9a42d43c4c74e31",
+ "branch": "factory-m1/m2-status-json",
+ "base": "8d60b51 (factory-m1/m1-status-schedule, m1's final tip after fm1b)",
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) exit 0 at e74a046: 27 files / 451 tests pass, builds pass, 0 errors, 1 pre-existing lint warning.",
+ "summary": "One commit on 8d60b51. branch.ts: readApprovedBoard() (App-only history, approval at the tip, approvedTreeProblem() over the approved commit, approval commit and tip trees: board.json/approval.json unchanged, tip holds only them plus status.json), approvalCommitOf(), statusText() (deterministic), writeStatus() (parseStatus() before writing, writeRevision() CAS keeping the approved blobs). History read pages up to MAX_REVISIONS = 500. board.ts: parseApproval() (strict) and checkApprovedBoard() (checkBoard() vs policy now, replan false, approval approves the commit, parseStatus()). 11 new tests. AGENTS.md code map and spec §3 updated; README unchanged (nothing wired).",
+ "deviations": [
+  "MAX_REVISIONS raised from 100 to 500, with paged listCommits: every status change is a commit, so a building board would exceed 100 and be refused.",
+  "'checkBoard() with status' is a new checkApprovedBoard() in board.ts (checkBoard() itself unchanged, since M1's approve and answer runs call it on unapproved boards); the 'board.json unchanged since the approved commit' part is readApprovedBoard()/approvedTreeProblem() in branch.ts, since it needs the trees.",
+  "Only the approved commit, the approval commit and the tip trees are compared; commits in between are checked to be the App's (boardHistoryProblem) but not read one by one (would cost two API calls per status commit on every advance). Listed as a Known gap.",
+  "board.ts now imports parseStatus from status.ts (status.ts imports board.ts types only, so no runtime cycle); branch.ts imports STATUS_CAPS from schedule.ts."
+ ],
+ "live_checks": [
+  "§9.2: writeStatus() relies on moveBranch()'s GraphQL updateRefs compare-and-swap refusing a stale beforeOid. It fails closed only if updateRefs throws on a stale oid; row 3 wires it in."
+ ],
+ "gotchas": [
+  "setup-repo failed at session start with ERR_PNPM_BROKEN_LOCKFILE again; the decisions.md fix worked.",
+  "For row 3: readApprovedBoard() returns kind missing/problem/unapproved/approved; pass its approved result and the tip read before the first attempt (parent) to writeStatus() so a retry keeps its own commit. M1's approve run's `files.size !== 1` check still treats a tip with status.json as approved-already via current.approved."
+ ],
+ "wip_branch": "wip/factory-m1-m2",
+ "plan": {
+  "base": "factory-m1/m1-status-schedule",
+  "head": "factory-m1/m2-status-json @ e74a046",
+  "title": "Write status.json to the board branch and check an approved board with it",
+  "body": "Row 2 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #NN (row 1).\n\nLets the scheduler and the builder read an approved board with its build status, and write `status.json` beside it. Nothing calls these yet; row 3's advance run does.\n\n- `readApprovedBoard()` (`plan/branch.ts`) reads `factory/plan-<n>` and refuses a board whose `board.json` or `approval.json` changed since the approval: the approved commit holds `board.json` alone, the approval commit on top of it adds `approval.json`, and the tip holds the same two blobs plus `status.json` and nothing else (`approvedTreeProblem()`).\n- `checkApprovedBoard()` (`plan/board.ts`) checks the text it read: `checkBoard()` against the policy now, no pending re-plan, `approval.json` (now parsed strictly by `parseApproval()`) approving that commit, and `parseStatus()` when a status exists.\n- `writeStatus()` commits a new `status.json` by compare-and-swap through `writeRevision()`, keeping the approved blobs, and refuses a status that does not pass `parseStatus()` before writing anything.\n- The board branch's history is now read in pages, up to 500 revisions instead of 100, since every status change is a commit.\n\nAGENTS.md and the spec's §3 describe the checks.\n\n`vp run ready` passes; new tests cover the tree check, the approval parser and `checkApprovedBoard()`.\n\n## Live checks\n\n`writeStatus()` relies on `moveBranch()`'s GraphQL `updateRefs` compare-and-swap refusing a stale `beforeOid` (§9.2). If it does not hold, a status write could overwrite a newer one; nothing is wired in until row 3, which must not ship before that check passes.\n\n## Known gaps\n\nCommits between the approval commit and the tip are checked to be the App's, but only the tip's tree is compared, not each one in between."
+ }
+}
