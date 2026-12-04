@@ -160,10 +160,16 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
     const repo = this.env.TARGET_REPO;
     const runId = event.instanceId;
     try {
-      const { headSha } = await step.do("prepare", PREPARE_STEP, async () => {
+      // Each weekly run starts a fresh conversation rather than carrying every earlier run's
+      // turns. A step, so a replay never clears a prompt this run already submitted.
+      await step.do("reset-conversation", async () => {
         log("run-start", { runId, repo, params: event.payload });
-        return prepareSandbox(this.agent, appCredentials(this.env), repo, runId);
+        await this.agent.resetConversation();
       });
+
+      const { headSha } = await step.do("prepare", PREPARE_STEP, () =>
+        prepareSandbox(this.agent, appCredentials(this.env), repo, runId),
+      );
 
       const skill = await step.do("read-skill", { timeout: "2 minutes" }, async () => {
         const content = await this.agent.readSkill(SKILL_PATH);
@@ -302,8 +308,14 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
 
       return { status: "pr-opened", url: pr.html_url };
     } catch (error) {
-      // Reached once, when a step has run out of retries and the run is failing.
-      log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+      // Code outside steps reruns on every replay, and the cleanup step below replays the run.
+      await step
+        .do("record-failure", async () => {
+          log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+        })
+        .catch(() => {
+          // Best effort; the run's own error is the one to report.
+        });
       throw error;
     } finally {
       await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());

@@ -1,51 +1,168 @@
 import type { WorkflowStatus } from "agents/workflows";
+import { appCredentials, createScopedToken, hasWriteAccess, Octokit, parseRepo } from "./github.ts";
 import { describeError, log } from "./log.ts";
+import { type Authority, decide, retryDelay } from "./run-queue-decision.ts";
 import { SandboxAgent } from "./sandbox-agent.ts";
 
-/** The single queued trigger, run after the active one. A newer trigger replaces it. */
+/** The single queued trigger, run after the active one. */
 const PENDING_KEY = "pendingTrigger";
+/** How many times starting the pending trigger has failed. */
+const FAILURES_KEY = "pendingStartFailures";
+/**
+ * How many times the pending trigger has waited on a run whose status could not be read.
+ * Counted apart from `FAILURES_KEY`, because no start was tried.
+ */
+const STATUS_RETRIES_KEY = "pendingStatusRetries";
+/** The arrival order of the pending trigger, kept only when it is trusted. */
+const PENDING_ORDER_KEY = "pendingOrder";
+/** The last arrival order handed out; see `QueueState.pendingNewer`. */
+const ORDER_KEY = "triggerOrder";
+/**
+ * A run this agent started that the Agents SDK does not track: its create succeeded, but the
+ * response was lost, so the SDK never recorded it. It still reports when it finishes.
+ */
+const UNTRACKED_KEY = "untrackedRun";
 const ACTIVE_STATUSES = ["queued", "running", "paused", "waiting", "waitingForPause"] as const;
 const ACTIVE = new Set<string>(ACTIVE_STATUSES);
 
-export type Disposition = "started" | "queued" | "duplicate";
+/** `dropped`: the trigger was not queued, because it may not take or displace the pending slot. */
+export type Disposition = "started" | "queued" | "duplicate" | "dropped";
+
+/**
+ * The trigger's run already exists, but its status could not be read: it may be running, or it
+ * may have finished. It is kept in view (`UNTRACKED_KEY`) so nothing starts beside it.
+ */
+class RunStateUnknown extends Error {}
 
 /**
  * A sandbox agent whose runs queue: one active and at most one pending, so runs never overlap
- * on its sandbox and the newest request is not lost. One instance per issue (triage) or pull
- * request (review). `T` is the trigger, which is also the Workflow's params.
+ * on its sandbox and the newest trusted request is not lost (see `decide()`). One instance per
+ * issue (triage) or pull request (review). `T` is the trigger, which is also the Workflow's
+ * params.
  */
 export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   /** The Workflow binding the runs use, e.g. `TRIAGE_WORKFLOW`. */
   protected abstract readonly workflow: string;
   /** Prefixes the queue's log events: `<agent>-started`, `<agent>-queued`, ... */
   protected abstract readonly agentName: string;
+  /** The repository the runs work on, `owner/repo`, for the live write-access check. */
+  protected abstract repository(): string;
   /** The Workflow instance id for a trigger; the same trigger always gets the same id. */
   protected abstract runId(trigger: T): string;
+  /** How far the queue may trust a trigger before its run checks it. */
+  protected abstract authority(trigger: T): Authority;
   /** What the `<agent>-started` log says about a trigger, besides its run id. */
   protected abstract describeTrigger(trigger: T): Record<string, unknown>;
 
-  /** Starts a run for `trigger`, or queues it behind the active one. */
+  /**
+   * Starts a run for `trigger`, queues it behind the active one, or drops it. Throws when the
+   * live write-access check fails, so the delivery fails visibly instead of being dropped.
+   */
   async enqueue(trigger: T): Promise<{ disposition: Disposition; id: string }> {
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const id = this.runId(trigger);
-      const active = await this.#activeRun();
-      const pending = await this.ctx.storage.get<T>(PENDING_KEY);
-      if (active === id || (pending && this.runId(pending) === id)) {
-        return { disposition: "duplicate", id };
+    const id = this.runId(trigger);
+    const authority = this.authority(trigger);
+    const first = await this.ctx.blockConcurrencyWhile(async () => {
+      const order = ((await this.ctx.storage.get<number>(ORDER_KEY)) ?? 0) + 1;
+      await this.ctx.storage.put(ORDER_KEY, order);
+      return { order, disposition: await this.#enqueue(trigger, id, authority.kind, order) };
+    });
+    if (first.disposition) return { disposition: first.disposition, id };
+    // A command would take or displace the pending slot. The check calls GitHub, so it runs
+    // outside blockConcurrencyWhile, and the queue is read again after it.
+    let canPush = false;
+    if (authority.kind === "writer") {
+      try {
+        canPush = await this.#canPush(authority.login, id);
+      } catch (error) {
+        // A pending run stuck after a failed start would have started before this command's
+        // check; it still starts while GitHub's permission API fails.
+        await this.#startPending();
+        throw error;
       }
-      if (active) {
-        await this.ctx.storage.put(PENDING_KEY, trigger);
+    }
+    const second = await this.ctx.blockConcurrencyWhile(() =>
+      this.#enqueue(trigger, id, authority.kind, first.order, canPush),
+    );
+    return { disposition: second ?? "dropped", id };
+  }
+
+  /** Applies `decide()`; null when it asks for the live check first. */
+  async #enqueue(
+    trigger: T,
+    id: string,
+    authority: Authority["kind"],
+    order: number,
+    canPush?: boolean,
+  ): Promise<Disposition | null> {
+    const activeRun = await this.#activeRun();
+    const active = activeRun?.id ?? null;
+    const pending = await this.ctx.storage.get<T>(PENDING_KEY);
+    const pendingId = pending ? this.runId(pending) : null;
+    const pendingOrder = await this.ctx.storage.get<number>(PENDING_ORDER_KEY);
+    const pendingNewer = pendingOrder !== undefined && pendingOrder > order;
+    const decision = decide({ active, pending: pendingId, pendingNewer }, id, authority, canPush);
+    // Its arrival order, kept with it while it is pending, unless it is known to be untrusted.
+    // A command that starts on an idle queue was never checked, so it keeps its order too: an
+    // older command whose check ends later must not replace it.
+    const rank =
+      authority === "event" || (authority === "writer" && canPush !== false) ? order : undefined;
+    switch (decision.action) {
+      case "duplicate":
+        return "duplicate";
+      case "check":
+        return null;
+      case "queue":
+        await this.#setPending(trigger, rank);
         log(`${this.agentName}-queued`, {
           runId: active,
           queued: id,
-          replaced: pending ? this.runId(pending) : undefined,
+          replaced: decision.replaces ?? undefined,
         });
-        return { disposition: "queued", id };
+        // A confirmed run starts the pending one when it reports. This one's status could not be
+        // read, so it may have ended without reporting: look again later.
+        if (activeRun && !activeRun.confirmed) await this.#retryStatusLater(activeRun.id);
+        return "queued";
+      case "keep-pending":
+        log(`${this.agentName}-dropped`, { runId: active, dropped: id, pending: pendingId });
+        return "dropped";
+      case "start": {
+        if (!decision.dropPending || !pending) return this.#startOrKeep(trigger, rank);
+        let disposition: Disposition;
+        try {
+          disposition = await this.#start(trigger);
+        } catch (error) {
+          if (!(error instanceof RunStateUnknown)) {
+            await this.#setPending(trigger, rank);
+            await this.#startFailed(id, error);
+            return "queued";
+          }
+          // This trigger's run exists and may have finished (a redelivery), so it must not
+          // replace the pending trigger. That one starts once the run is seen to have ended.
+          await this.#retryStatusLater(id);
+          return "duplicate";
+        }
+        if (disposition === "started") {
+          await this.#clearPending();
+          log(`${this.agentName}-pending-replaced`, { runId: id, replaced: pendingId });
+        } else {
+          // This trigger's run already exists, so nothing runs yet: the pending one may.
+          await this.#startPendingNow(pending);
+        }
+        return disposition;
       }
-      // Nothing is running, so any leftover pending trigger is older than this one.
-      await this.ctx.storage.delete(PENDING_KEY);
-      return { disposition: await this.#start(trigger), id };
-    });
+      case "start-pending": {
+        const started = pending ? await this.#startPendingNow(pending) : "duplicate";
+        if (started === false || !decision.queueAfter) {
+          log(`${this.agentName}-dropped`, { dropped: id, pending: pendingId });
+          return "dropped";
+        }
+        // The pending run already existed, so nothing runs yet: this one may start.
+        if (started === "duplicate") return this.#startOrKeep(trigger, rank);
+        await this.#setPending(trigger, rank);
+        log(`${this.agentName}-queued`, { runId: pendingId, queued: id });
+        return "queued";
+      }
+    }
   }
 
   // The Agents SDK has already marked the run done in its tracking table when these run.
@@ -65,24 +182,80 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   }
 
   /**
-   * Called by the run that just finished (still running while it reports), so it is excluded.
-   * Idempotent: the completion report is a retried workflow step.
+   * Scheduled after a pending trigger fails to start, or while it waits on a run whose status
+   * could not be read; tries again if nothing is running. The payload only makes each try's
+   * timer distinct (see `#scheduleRetry`).
    */
-  async #startPending(finished: string): Promise<void> {
+  async retryPendingStart(
+    _attempt?: { failures: number } | { statusRetries: number },
+  ): Promise<void> {
+    await this.#startPending();
+  }
+
+  /**
+   * Starts the pending trigger unless a run other than `finished` is active. Called by the run
+   * that just finished (still running while it reports), so it is excluded. Idempotent: the
+   * completion report is a retried workflow step.
+   */
+  async #startPending(finished?: string): Promise<void> {
     await this.ctx.blockConcurrencyWhile(async () => {
+      let pending: T | undefined;
       try {
-        const pending = await this.ctx.storage.get<T>(PENDING_KEY);
-        if (!pending || (await this.#activeRun(finished))) return;
-        await this.#start(pending);
-        await this.ctx.storage.delete(PENDING_KEY);
+        pending = await this.ctx.storage.get<T>(PENDING_KEY);
+        if (!pending) return;
+        const active = await this.#activeRun(finished);
+        if (!active) {
+          await this.#startPendingNow(pending);
+        } else if (!active.confirmed) {
+          // A confirmed run starts the pending one when it reports. This one's status could not
+          // be read, so it may have ended without reporting: look again later.
+          await this.#retryStatusLater(active.id);
+        }
       } catch (error) {
         log(
           `${this.agentName}-pending-failed`,
           { runId: finished, ...describeError(error) },
           "error",
         );
+        if (pending) {
+          await this.#startFailed(this.runId(pending), error).catch(() => {
+            // Logged above; the next completion or trigger tries again.
+          });
+        }
       }
     });
+  }
+
+  /**
+   * Starts `trigger`, nothing being active or pending. On failure it becomes the pending
+   * trigger, to be tried again rather than lost.
+   */
+  async #startOrKeep(trigger: T, rank: number | undefined): Promise<Disposition> {
+    try {
+      return await this.#start(trigger);
+    } catch (error) {
+      await this.#setPending(trigger, rank);
+      if (error instanceof RunStateUnknown) await this.#retryStatusLater(this.runId(trigger));
+      else await this.#startFailed(this.runId(trigger), error);
+      return "queued";
+    }
+  }
+
+  /**
+   * Starts `pending`, nothing being active, and clears it; `duplicate` when its run already
+   * existed. On failure it stays pending, to be tried again, and this returns false.
+   */
+  async #startPendingNow(pending: T): Promise<"started" | "duplicate" | false> {
+    let disposition: Disposition;
+    try {
+      disposition = await this.#start(pending);
+    } catch (error) {
+      if (error instanceof RunStateUnknown) await this.#retryStatusLater(this.runId(pending));
+      else await this.#startFailed(this.runId(pending), error);
+      return false;
+    }
+    await this.#clearPending();
+    return disposition === "duplicate" ? "duplicate" : "started";
   }
 
   async #start(trigger: T): Promise<Disposition> {
@@ -90,42 +263,164 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     try {
       await this.runWorkflow(this.workflow, trigger, { id });
     } catch (error) {
+      if (!(error instanceof Error && /already exists/i.test(error.message))) throw error;
       // A redelivered webhook, or a run that already finished: GitHub ids are per delivery.
-      if (error instanceof Error && /already exists/i.test(error.message)) return "duplicate";
-      throw error;
+      const state = await this.#runState(id);
+      if (state === "finished") return "duplicate";
+      // Either an earlier try created it but lost the response, so the SDK does not track it,
+      // or its status could not be read. Keep it in view so nothing starts beside it.
+      await this.ctx.storage.put(UNTRACKED_KEY, id);
+      if (state === "unknown") {
+        // It may have finished: it is not adopted as started, so the caller keeps the pending
+        // trigger, which starts once the run is seen to have ended.
+        throw new RunStateUnknown(`Run ${id} exists, but its status could not be read`);
+      }
+      log(`${this.agentName}-adopted`, { runId: id, ...this.describeTrigger(trigger) }, "warn");
+      return "started";
     }
     log(`${this.agentName}-started`, { runId: id, ...this.describeTrigger(trigger) });
     return "started";
   }
 
+  /** `rank`: its arrival order if it is trusted, so an older trusted trigger can't replace it. */
+  async #setPending(trigger: T, rank: number | undefined): Promise<void> {
+    await this.ctx.storage.put(PENDING_KEY, trigger);
+    if (rank === undefined) {
+      await this.ctx.storage.delete([FAILURES_KEY, STATUS_RETRIES_KEY, PENDING_ORDER_KEY]);
+    } else {
+      await this.ctx.storage.put(PENDING_ORDER_KEY, rank);
+      await this.ctx.storage.delete([FAILURES_KEY, STATUS_RETRIES_KEY]);
+    }
+  }
+
+  async #clearPending(): Promise<void> {
+    await this.ctx.storage.delete([
+      PENDING_KEY,
+      FAILURES_KEY,
+      STATUS_RETRIES_KEY,
+      PENDING_ORDER_KEY,
+    ]);
+  }
+
+  /** Counts a failed start of the pending trigger `id`, and schedules the next try. */
+  async #startFailed(id: string, error: unknown): Promise<void> {
+    const failures = ((await this.ctx.storage.get<number>(FAILURES_KEY)) ?? 0) + 1;
+    await this.ctx.storage.put(FAILURES_KEY, failures);
+    const delay = retryDelay(failures);
+    log(
+      `${this.agentName}-start-failed`,
+      { queued: id, failures, retryIn: delay ?? undefined, ...describeError(error) },
+      "error",
+    );
+    await this.#scheduleRetry(delay, { failures });
+  }
+
   /**
-   * The running run, if any, other than `except`. The Agents SDK marks a run done when it
-   * reports; terminated runs never report, so each candidate is checked with the Workflows
-   * API too.
+   * Schedules another look at the pending trigger, which waits on run `id` whose status could
+   * not be read. No start was tried, so it does not count as a failed start.
    */
-  async #activeRun(except?: string): Promise<string | null> {
+  async #retryStatusLater(id: string): Promise<void> {
+    const statusRetries = ((await this.ctx.storage.get<number>(STATUS_RETRIES_KEY)) ?? 0) + 1;
+    await this.ctx.storage.put(STATUS_RETRIES_KEY, statusRetries);
+    const delay = retryDelay(statusRetries);
+    log(
+      `${this.agentName}-status-unknown`,
+      { runId: id, statusRetries, retryIn: delay ?? undefined },
+      "warn",
+    );
+    await this.#scheduleRetry(delay, { statusRetries });
+  }
+
+  /**
+   * Schedules `retryPendingStart` in `delay` seconds, unless `delay` is null. Never throws: a
+   * failed schedule is logged, and the next completion or trigger tries again. Deduplicated per
+   * try, so one try never sets two timers. The payload must differ per try: a retry that fails
+   * again schedules the next one from inside its own job, which an identical payload would
+   * dedupe onto and then delete when the job ends.
+   */
+  async #scheduleRetry(
+    delay: number | null,
+    attempt: { failures: number } | { statusRetries: number },
+  ): Promise<void> {
+    if (delay === null) return;
+    try {
+      await this.schedule(delay, "retryPendingStart", attempt, { idempotent: true });
+    } catch (error) {
+      log(`${this.agentName}-schedule-failed`, { ...attempt, ...describeError(error) }, "error");
+    }
+  }
+
+  /**
+   * Whether `login` can push, checked live. Throws when the check fails, so a GitHub outage
+   * fails the delivery (which the relay shows) instead of silently dropping a maintainer's
+   * command.
+   */
+  async #canPush(login: string, id: string): Promise<boolean> {
+    try {
+      const ref = parseRepo(this.repository());
+      // Only the Durable Object holds this token, for this one call; never the sandbox. It can
+      // only read metadata, which is enough to read a collaborator's permission.
+      const token = await createScopedToken(appCredentials(this.env), ref, { metadata: "read" });
+      try {
+        return await hasWriteAccess(new Octokit({ auth: token.token }), ref, login);
+      } finally {
+        await token.revoke().catch((error: unknown) => {
+          log(
+            `${this.agentName}-token-revoke-failed`,
+            { queued: id, ...describeError(error) },
+            "warn",
+          );
+        });
+      }
+    } catch (error) {
+      log(
+        `${this.agentName}-access-check-failed`,
+        { queued: id, login, ...describeError(error) },
+        "error",
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * The running run, if any, other than `except`; `confirmed` is false when its status could
+   * not be read and it is only assumed to run. The Agents SDK marks a run done when it
+   * reports; terminated runs never report, so each candidate is checked with the Workflows API
+   * too. A run the SDK lost track of (`UNTRACKED_KEY`) is a candidate as well. A confirmed run
+   * is preferred to one whose status could not be read.
+   */
+  async #activeRun(except?: string): Promise<{ id: string; confirmed: boolean } | null> {
     const { workflows } = this.getWorkflows({
       workflowName: this.workflow,
       status: [...ACTIVE_STATUSES] satisfies WorkflowStatus[],
       limit: 10,
     });
-    for (const workflow of workflows) {
-      if (workflow.workflowId === except) continue;
-      if (await this.#isActive(workflow.workflowId)) return workflow.workflowId;
+    const ids = workflows.map((workflow) => workflow.workflowId);
+    const untracked = await this.ctx.storage.get<string>(UNTRACKED_KEY);
+    if (untracked === except) await this.ctx.storage.delete(UNTRACKED_KEY);
+    else if (untracked && !ids.includes(untracked)) ids.push(untracked);
+    let unconfirmed: string | null = null;
+    for (const id of ids) {
+      if (id === except) continue;
+      const state = await this.#runState(id);
+      if (state === "active") return { id, confirmed: true };
+      if (state === "unknown") unconfirmed ??= id;
+      else if (id === untracked) await this.ctx.storage.delete(UNTRACKED_KEY);
     }
-    return null;
+    return unconfirmed === null ? null : { id: unconfirmed, confirmed: false };
   }
 
-  async #isActive(id: string): Promise<boolean> {
+  /** `unknown` when the status could not be read and the run might be live. */
+  async #runState(id: string): Promise<"active" | "finished" | "unknown"> {
     try {
       const { status } = await this.getWorkflowStatus(this.workflow, id);
-      return ACTIVE.has(status);
+      return ACTIVE.has(status) ? "active" : "finished";
     } catch (error) {
       // Past retention, the instance is gone, so it is finished. Any other failure might hide
-      // a live run, and two runs must never share the sandbox: assume it is still active.
+      // a live run, and two runs must never share the sandbox: callers treat it as active.
       const gone = error instanceof Error && /not.?found/i.test(error.message);
       log(`${this.agentName}-status-failed`, { runId: id, gone, ...describeError(error) }, "warn");
-      return !gone;
+      return gone ? "finished" : "unknown";
     }
   }
 }

@@ -78,7 +78,7 @@ Triages a repository's issues. When an issue is opened or reopened:
 
 It also adds the skill's classification labels, such as `bug` or `enhancement`, but only labels the repository already has.
 
-Triage runs again on a `/triage` comment from someone who can push to the repository, and on the author's reply while the issue is labeled `triage: needs info`. It ignores other comments, bots (the factory included) and pull requests. Each issue's runs queue, so one runs at a time and the newest request waits its turn. At most two issues are triaged at once.
+Triage runs again on a `/triage` comment from someone who can push to the repository, and on the author's reply while the issue is labeled `triage: needs info`. It ignores other comments, bots (the factory included) and pull requests. Each issue's runs queue, so one runs at a time and the newest request waits its turn, though a `/triage` from someone who cannot push is dropped rather than queued, so it never takes or displaces a queued run. Who can push is checked live, and if GitHub cannot answer, the delivery fails instead of being dropped. A queued run whose start fails stays queued and is tried again. At most two issues are triaged at once.
 
 ### Using it on a repository
 

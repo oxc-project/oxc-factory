@@ -23,7 +23,8 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - The model tools: `run_command`, `write_file`, `fetch_url`.
   - `src/tools.ts`: the pure helpers behind the sandbox and the tools: workspace paths, the fetch allowlist, truncation, `git diff --raw` parsing.
   - `src/steps.ts`: what the Workflows share: step retry settings, `prepareSandbox()`, the prepare step, which creates and revokes the clone token, and `readChanges()`, which fails a step without retries on a change the factory does not commit (a submodule).
-  - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage and review agents. It queues runs: one active, at most one pending.
+  - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage and review agents. It queues runs: one active, at most one pending, kept and retried when its start fails.
+  - `src/run-queue-decision.ts`: `decide()`, the queue's pure decision: what a new trigger does, and when a command's author must be checked before it may take or replace the pending trigger.
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshot.
   - `src/sandbox-start.ts`: what `prepare()` starts the sandbox from, and when it saves a snapshot.
   - `src/github.ts`: the GitHub App client and shared GitHub helpers.
@@ -37,7 +38,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/log.ts`: structured logs.
   - `src/bump-deps/`, the dependency-upgrade agent:
     - `workflow.ts`: `BumpDepsWorkflow`, the run.
-      - Steps: prepare → read-skill → upgrade (the agent's turn, `step.prompt`) → verify → pull-request → auto-merge, or close-stale-pr when nothing changed → cleanup.
+      - Steps: reset-conversation → prepare → read-skill → upgrade (the agent's turn, `step.prompt`) → verify → pull-request → auto-merge, or close-stale-pr when nothing changed → cleanup.
     - `agent.ts`: `BumpAgent`, one per target repository.
     - `prompt.ts`: the system prompt and `SKILL_PATH`.
     - `report.ts`: the report schema and the PR body.
@@ -68,12 +69,15 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 
 ### Security
 
-- Credentials stay in Workflow steps. Never pass a token to the sandbox or to the agent's tools, and never return one from a step, because step results are persisted.
-- The clone token is the only exception. It is contents:read only, it is created and revoked inside the prepare step (`prepareSandbox()` in `src/steps.ts`), and it reaches git only through `GIT_CONFIG_*` env vars.
+- Credentials stay in Workflow steps. Never pass a token to the sandbox or to the agent's tools, and never return one from a step, because step results are persisted. There are two exceptions, each a read-only token scoped to the one repository, created by `createScopedToken()` in `src/github.ts` and revoked right after its one use:
+  - The clone token. It is contents:read only, it is created and revoked inside the prepare step (`prepareSandbox()` in `src/steps.ts`), and it reaches git only through `GIT_CONFIG_*` env vars.
+  - The queue's write-access token. It is metadata:read only, and `QueuedSandboxAgent` creates it in its Durable Object, outside any step, to check live whether a `/triage` or `/review` command's author can push before the command takes or displaces the pending slot. It never reaches the sandbox, the tools, storage or a step result.
 
 ### Workflows
 
-- Emit Workflow logs inside `step.do` callbacks. Code outside steps reruns on every replay, so logs there would be duplicated. `step.prompt` is not a `step.do`: log its result in the next step.
+- Emit Workflow logs inside `step.do` callbacks. Code outside steps reruns on every replay, so logs there would be duplicated. `step.prompt` is not a `step.do`: log its result in the next step. A run's catch block logs its failure in a record-failure step.
+- Every run starts with a fresh conversation (a reset-conversation step): earlier runs are on GitHub, not in the agent's memory.
+- A trigger that is not trusted never displaces a pending one (`decide()`): an outsider's command must not replace a maintainer's queued run, and is dropped rather than queued, so it cannot keep out a reply that deserves a run. Permissions are checked live, never taken from the webhook payload, and the run checks them again. A failed check fails the delivery; it never counts as yes.
 - Log through `log(event, fields)` in `src/log.ts`, so the website and `scripts/logs.ts` can show the event name and its fields.
 - What an agent does on a repository belongs in that repository's skill, not in the factory code. Each agent's `prompt.ts` holds only rules that apply to every repository.
 

@@ -1,6 +1,7 @@
+import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
-import { triageRunId, type Trigger } from "./webhook.ts";
+import { triageRunId, triggerAuthority, type Trigger } from "./webhook.ts";
 
 /**
  * The triage agent: one instance per issue (`owner/repo#N`). Its Durable Object holds the
@@ -16,8 +17,16 @@ export class TriageAgent extends QueuedSandboxAgent<Trigger> {
     return SYSTEM_PROMPT;
   }
 
+  protected repository(): string {
+    return this.env.TRIAGE_REPO;
+  }
+
   protected runId(trigger: Trigger): string {
     return triageRunId(trigger);
+  }
+
+  protected authority(trigger: Trigger): Authority {
+    return triggerAuthority(trigger);
   }
 
   protected describeTrigger(trigger: Trigger): Record<string, unknown> {
