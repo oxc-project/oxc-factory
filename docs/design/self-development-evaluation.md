@@ -200,6 +200,52 @@ Run the next real direction on a GitHub issue, coordinated as in B, with questio
 
 One direction is a small sample. Use it to correct M1's design, not to decide whether to build it.
 
+### 8. Large tasks: stacks
+
+self-development.md defers stacks to a later phase because of this run's force-push denials and restack. Those were limits of the sessions, not of stacks (§4). This section proposes stacks for M1 **[proposed]**.
+
+**How a person splits a large task** **[run]**:
+
+1. **Split by file area first.** Work that shares no files becomes separate chains, run in parallel. This run's two stacks shared nothing but `AGENTS.md` and `README.md`.
+2. **Order each chain by dependency.**
+   - Foundations and refactors that change no behavior go at the bottom.
+   - Each layer is one concern, small enough to review at once, and passes the gate on its own.
+3. **Give each layer a done condition and an owned file list,** so a finding has an owning layer.
+4. **Give docs that every layer touches to one final layer.** In this run they conflicted on every rebase.
+
+**How the factory runs it:**
+
+1. **Plan.**
+   - The planner outputs a DAG, and code turns each dependency chain into a stack and independent chains into parallel stacks.
+   - Code checks that layers don't share files and caps the stack depth, at four or five layers **[estimate]**.
+2. **Queue.**
+   - A layer starts when its parent's branch is pushed and passes the gate, not when it merges.
+   - Each layer's PR is based on its parent's branch. REST `pulls.create` with that base works.
+   - Native GitHub stack linking from an App token is **[unverified]**, so it is optional.
+3. **Review.** The review agent reviews each layer's diff against its parent. A person can review the stack as a whole.
+4. **Fix.**
+   - A finding becomes fix commits on the layer that owns the code.
+   - The factory rebases the layers above it in code, with the App's token and compare-and-swap ref updates (`moveBranch` **[code]**), and reruns the gate on each.
+   - A conflict it cannot resolve becomes a question on the issue.
+5. **Re-review only real changes.**
+   - After a rebase, code checks that a layer's own changes are unchanged, for example by comparing its commit range before and after.
+   - Only layers whose own diff changed go back to the review agent. This run's fix reviews did this check by hand.
+6. **Merge bottom-up only.**
+   - The bottom layer merges to `main` under the usual gate and opt-in list.
+   - GitHub then retargets the next PR to `main` and runs all CI on it (per the `stacked-prs` skill), and the gate checks it again.
+   - An upper layer is never merged into its parent's branch, because that would skip the gate on `main`.
+
+**Safety it adds:**
+
+- **Instructions come from the default branch, never from a PR's base.** Review reads its skill from the PR's base commit (`readSkill(path, baseSha)` **[code]**). In a stack, that base is a lower layer an agent wrote. The skill, the policy and the environment must be read from the default branch.
+- **Every layer gets the full gate.** Forbidden paths, the opt-in list and the file area apply to each layer's own diff, and again to the full diff when the layer is retargeted to `main`.
+
+**Trade-offs against basing on merged work:**
+
+- **Faster.** Layers run back to back instead of waiting for merges, and a feature can be reviewed as one stack.
+- **More rework.** A fix low in a stack touches every layer above it, with rebases, gate reruns and possible conflicts. The base-only check limits re-reviews, and the depth cap limits the rest.
+- **Hand merges still set the pace on factory code.** A maintainer merges a ready stack in order, instead of waiting between layers.
+
 ## Comparison
 
 |                                                        | A. Pipeline                     | B. Humans coordinate                         | M1. Mechanism, directions               | M2. Mechanism as core                                                                |
@@ -236,6 +282,7 @@ One direction is a small sample. Use it to correct M1's design, not to decide wh
      - It reads only writers' comments, the board and its decision summary.
      - It answers in prose and proposes board commits and lettered questions.
      - It never approves, merges or decides a cap.
+   - Large directions run as stacks (§8): capped depth, rebases in code, a base-only check before re-review, and bottom-up merges.
    - Run it next to the current agents. Use §7's check on the first direction to correct it.
 3. **M2:**
    1. Give each task type its own eligibility in `mergeDecision()`.
