@@ -65,3 +65,4 @@
 - 2026-12-04 09:11Z: started rf04d (session_018ogydbJJGF6n9i9iqCHsPD). Running: rf04d, t05. Check trig_01DKJardL8ULq2X1uAV53CCc pending.
 - 2026-12-04 09:12Z: t05 blocked: M2 spec docs/design/self-development-m2.md @ dae19a6 on wip/factory-m1-t05 (Dunqing/Dunqing). 6 open questions (approval starts build; dependents wait for merges; separate auto_merge planned-task; caps; status.json on board branch; board page in M2). SENT to report session 09:12Z. Running: rf04d.
 - 2026-12-04 09:14Z: rf04d landed (no must-fix; 1 nit-bug: committedBefore uses commit date not ref-move time, so after a terminated run a board committed before but moved after the label becomes approvable (agent.ts:44-55, branch.ts:164-171); 2 nits; 2 noting-only). Known gaps per decision. p04c claimed.
+- 2026-12-04 09:15Z: started p04c (session_018ogydYdAEbPxfrho1YMw9G). Running: p04c. Blocked: t05 (M2 spec approval). Check trig_01DKJardL8ULq2X1uAV53CCc pending.
