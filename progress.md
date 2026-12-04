@@ -120,3 +120,4 @@
 - 2026-12-04 12:09Z: m3 landed 74ead74 on factory-m1/m3-scheduler (1 commit on d38d5e0, Dunqing/Dunqing; gate passed, worker-reported; forwarded by the predecessor). Row 4/5 gotchas added to m4/m5 briefs. rm3 claimed.
 - 2026-12-04 12:10Z: started rm3 (session_018ogydYdrAdXZzH7n8yL79P). Running: rm3. Check trig_01SH5LH8yijrkcvc8Rimnpzb at 13:13Z.
 - 2026-12-04 12:13Z: rm3 landed (no must-fix; 3 nit-bugs: on-hold deadlock workflow.ts:583, reconcile skipped after a failed run workflow.ts:311, close-out tick displaces a pending plan: run webhook.ts:191; 1 noting-only). Added fm3 (claimed) + rfm3; m4 and pm2 depend on them.
+- 2026-12-04 12:14Z: started fm3 (session_018ogydZScmTYjwjRjam7p3F). Running: fm3. Check trig_01SH5LH8yijrkcvc8Rimnpzb at 13:13Z.

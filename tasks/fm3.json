@@ -1,7 +1,9 @@
 {
   "id": "fm3",
   "title": "Fix round 1 for m3: on-hold deadlock, reconcile after failed run, close-out displacing plan: run",
-  "depends_on": ["rm3"],
+  "depends_on": [
+    "rm3"
+  ],
   "files": [
     "apps/factory/src/plan/workflow.ts",
     "apps/factory/src/plan/webhook.ts",
@@ -17,7 +19,7 @@
   "status": "running",
   "attempts": 1,
   "model": null,
-  "session": null,
+  "session": "session_018ogydZScmTYjwjRjam7p3F",
   "wip_branch": null,
   "approval": null,
   "blocked_by": null,
