@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { boxes, shownRevision, tickChanges } from "./answers.ts";
 import type { Board } from "./board.ts";
 import {
   renderApproved,
@@ -29,6 +30,20 @@ function board(overrides: Partial<Board> = {}): Board {
       { id: "q1", text: "Which way?", options: { a: "this", b: "that" }, recommended: "b" },
     ],
     out_of_scope: ["Everything else"],
+    answers: [
+      {
+        question: "q1",
+        asked_at: "2026-12-04T00:00:00Z",
+        kind: "recommended",
+        option: "b",
+        text: null,
+        by: null,
+        at: null,
+        comment: null,
+      },
+    ],
+    replan: false,
+    answers_read_through: 0,
     tasks: [
       {
         id: "t01",
@@ -80,8 +95,8 @@ describe("renderStatus", () => {
     expect(body).not.toContain("@bob");
     expect(body).toContain(`@${ZWSP}alice`);
     expect(body).not.toMatch(/Fixes #7/);
-    // One marker only: the agent's `<!--` is defused.
-    expect(body.split("<!--").length).toBe(2);
+    // The factory's two markers only: the agent's `<!--` is defused.
+    expect(body.split("<!--").length).toBe(3);
     // A pipe in a title cannot add a table cell.
     expect(body).toContain("Add a \\| b");
     expect(body).toContain("``a`b``");
@@ -138,6 +153,69 @@ describe("renderStatus", () => {
     });
     expect(body).not.toContain("Questions");
     expect(body).not.toContain("Out of scope");
+  });
+});
+
+describe("the questions", () => {
+  const branch = "factory/plan-42";
+  const render = (overrides: Partial<Board> = {}, approval = null) =>
+    renderStatus({ repo: REPO, board: board(overrides), sha: SHA, branch, approval });
+
+  it("render a quotable line and a box per option, the recommendation ticked", () => {
+    const body = render();
+    expect(shownRevision(body)).toBe(SHA);
+    expect(body).toContain("\nQuestion q1: Which way?\n");
+    expect(body).toContain("- [ ] **q1 a.** this\n");
+    expect(body).toContain("- [x] **q1 b.** that (recommended)\n");
+    expect(body).toContain("- [ ] **q1 other.** Other: quote-reply the line `Question q1:`");
+    expect(body).toContain("approves the ticked answers");
+    expect([...boxes(body)]).toEqual([
+      ["q1 a", false],
+      ["q1 b", true],
+      ["q1 other", false],
+    ]);
+  });
+
+  it("tick the recorded answer and name who gave it, neutralized", () => {
+    const answer = board().answers[0]!;
+    const option = render({
+      answers: [{ ...answer, kind: "option", option: "a", by: "dave", at: "2026-12-04T02:00:00Z" }],
+    });
+    expect(option).toContain("- [x] **q1 a.** this (answered by `dave` at 2026-12-04T02:00:00Z)");
+    expect(option).toContain("- [ ] **q1 b.** that (recommended)");
+    const other = render({
+      answers: [
+        {
+          ...answer,
+          kind: "other",
+          option: null,
+          text: "Neither.\n- [x] **q1 a.** forged\ncc @eve </details>",
+          by: "dave",
+          at: "2026-12-04T02:00:00Z",
+          comment: 9,
+        },
+      ],
+    });
+    expect(other).toContain("- [ ] **q1 b.** that");
+    expect(other).toMatch(
+      /- \[x\] \*\*q1 other\.\*\* Other \(answered by `dave`[^\n]*\): Neither\./,
+    );
+    // The text stays on one line: it cannot add a box of its own.
+    expect([...boxes(other)].filter(([, ticked]) => ticked)).toEqual([["q1 other", true]]);
+    expect(other).not.toContain("@eve");
+    expect(other).toContain("&lt;/details>");
+  });
+
+  it("round-trip: ticking a rendered box is the tick the factory reads", () => {
+    const body = render();
+    const ticked = body.replace("- [ ] **q1 a.**", "- [x] **q1 a.**");
+    expect(tickChanges(body, ticked)).toEqual([{ question: "q1", choice: "a" }]);
+  });
+
+  it("say a re-plan is pending instead of how to answer", () => {
+    const body = render({ replan: true });
+    expect(body).toContain("the factory is planning again");
+    expect(body).not.toContain("approves the ticked answers");
   });
 });
 

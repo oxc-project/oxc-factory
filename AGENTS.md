@@ -16,7 +16,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 ## Code map
 
 - `apps/factory`, the agents, deployed as the `factory` Worker:
-  - `src/index.ts`: the Worker entry. It handles the cron, `POST /run`, `POST /triage`, and `POST /webhook`, which it routes to plan (`plan: run` and `plan: approved` added to an issue), triage (other issue events) or review (pull requests).
+  - `src/index.ts`: the Worker entry. It handles the cron, `POST /run`, `POST /triage`, and `POST /webhook`, which it routes to plan (`plan: run` and `plan: approved` added to an issue, a tick in a plan's status comment, a quote-reply of a plan's question), triage (other issue events) or review (pull requests).
   - `src/agents.ts`: each agent's Durable Object, by repository, issue or pull request.
   - `src/sandbox-agent.ts`: `SandboxAgent`, the Think agent base class whose Durable Object owns a sandbox Container.
     - The sandbox bootstrap and snapshots.
@@ -61,13 +61,15 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `pr.ts`: loading the pull request, deciding who may have it merged (`Eligibility`), and reading the checks a merge waits for (`loadCheckGate()`).
     - `merge.ts`: the merge gate's pure logic: the compared files, `stopReason()`, `mergeReadiness()`.
     - `report.ts`, `prompt.ts`: the output schema, `mergeDecision()`, review rendering, and the prompts.
-  - `src/plan/`, the plan agent (self-development M1, `docs/design/self-development-m1.md`):
-    - `webhook.ts`: the plan labels (`PLAN_LABELS`), `route()` for `plan: run` and `plan: approved` added to an issue, and `isPlanLabel()`, by which triage's route skips plan issues.
+  - `src/plan/`, the plan agent (self-development M1, `docs/design/self-development-m1.md`, and M2's answers, `docs/design/self-development-m2.md` §7a):
+    - `webhook.ts`: the plan labels (`PLAN_LABELS`), `route()` for `plan: run` and `plan: approved` added to an issue, `routeAnswer()` for a tick in the status comment (`issue_comment.edited`) and a quote-reply of a question (`issue_comment.created`), and `isPlanLabel()`, by which triage's route skips plan issues.
+    - `answers.ts`: answering questions: the status comment's boxes and revision marker, `tickChanges()`, `quoteAnswers()`, `resolveAnswers()` (what is recorded, and the notes for what is ignored), and `carryAnswers()` across a re-plan.
     - `agent.ts`: `PlanAgent`, one per direction issue; its queue runs both kinds of trigger. It records when plan runs start and end, and `planningAt()` asks the Workflows API whether a run that recorded no end (a terminated one) still runs.
     - `planning.ts`: `inProgressAt()`, whether a plan run was in progress when `plan: approved` was added, `runEnded()`, and `committedBefore()`.
     - `workflow.ts`: `PlanWorkflow`, the run.
       - A plan run: load-direction → remove-run-label → plan-started → reset-conversation → prepare → read-policy → read-skill (through the API) → plan (`step.prompt`) → validate-plan → (fix-plan → validate-fixed-plan) → publish-board → status → labels (`plan: ready` on, `plan: approved` off) → comment → plan-ended → cleanup.
       - An approval: load-approval → check-board → record → status → labels (`plan: ready` off) → comment. No sandbox.
+      - An answer run: load-answers → (answer-notes) → either status (the comment rendered from the board again) when nothing is recorded, or plan-started → record-answers (a revision with `replan: true`) → status-answers → the plan run's steps from reset-conversation on.
       - A refused label: find-status → comment → remove-label → record-end.
     - `board.ts`: the planner's output schema, `validatePlan()` (shape, caps, dependencies, patterns, disjoint areas, `build` and `merge`), `checkBoard()` for an approval, and `board.json`'s shape.
     - `branch.ts`: the orphan board branch `factory/plan-<n>`: `boardHistoryProblem()`, reading it, and `writeRevision()` by compare-and-swap.
@@ -154,6 +156,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - An approval approves the branch's tip, and only when that tip was committed before `plan: approved` was added (`committedBefore()`, the same second counting as after), no plan run was in progress when it was added (`planningAt()`; a run the Workflows API reports ended, terminated included, no longer counts), the board still passes `checkBoard()` against the policy at the default branch's head, and the issue's title and body still hash to the board's `direction.sha256`. Otherwise the factory removes the label and says why. A new board removes `plan: approved`. The approver's login comes from the issue's events, never from agent text. M1 does nothing else on approval: nothing is built from a board yet.
 - The skill and the policy are read through the API at the default branch's head, never from the sandbox. An invalid policy refuses the plan.
 - Triage skips issues with any `plan:` label (`isPlanLabel()`).
+- Answers (`docs/design/self-development-m2.md` §7a) are recorded only from people who pass `hasWriteAccess` live: a tick's webhook sender (checked by the queue and again by the run, which also checks live that the edited comment is the App's status comment), and each quote-reply's author as GitHub lists the comment now. GitHub lets Moderate users, who cannot push, edit (and tick in) the App's comment: their ticks are ignored and the comment is rendered from the board again, which undoes them. Which box was ticked comes only from comparing the event's `changes.body.from` with the new body, by question id and letter; nothing else in a tick or a quote is trusted, and the tick counts only when the comment showed the board's tip. An answer's text reaches the planner only inside the previous board, as data; it, and every note, reaches GitHub through `neutralize()` on one line, so it cannot add a box. An approval refuses a board with `replan: true`, and `checkBoard()` requires one well-formed answer per question.
 - Agent text reaches GitHub only through `src/markdown.ts`: table cells through `neutralize()` with pipes escaped, prose through `neutralize({ comment: true })`, patterns through `inlineCode()`, and validation errors in a `fence()`.
 
 ### Sandbox

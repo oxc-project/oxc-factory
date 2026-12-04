@@ -19,9 +19,12 @@ export const MAX_PLAN_BYTES = 64 * 1024;
 /** Most errors `validatePlan()` lists, so a broken plan's comment stays readable. */
 const MAX_ERRORS = 30;
 
+/** Most characters of an Other answer; a longer one is ignored with a note. */
+export const MAX_ANSWER_CHARS = 2000;
+
 /** The letters a question's options take, in order. */
-const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
-type OptionLetter = (typeof OPTION_LETTERS)[number];
+export const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
+export type OptionLetter = (typeof OPTION_LETTERS)[number];
 
 /**
  * What the planner returns. Loose on purpose: a plan that breaks a limit comes back from
@@ -104,6 +107,25 @@ export interface ValidPlan {
   tasks: BoardTask[];
 }
 
+/**
+ * The recorded answer to a question, one per question, in the questions' order:
+ * - `recommended`: the planner's recommendation, which every question starts with;
+ * - `option`: a writer ticked option `option` in the status comment;
+ * - `other`: a writer quote-replied the question with `text` (comment `comment`).
+ * `by` and `at` name the writer and when they answered (null for `recommended`). `asked_at` is
+ * when the question was first asked in these words; a quote-reply older than it is stale.
+ */
+export interface BoardAnswer {
+  question: string;
+  asked_at: string;
+  kind: "recommended" | "option" | "other";
+  option: OptionLetter | null;
+  text: string | null;
+  by: string | null;
+  at: string | null;
+  comment: number | null;
+}
+
 /** The direction issue a plan was made from, pinned by a hash of its title and body. */
 export interface DirectionPin {
   title: string;
@@ -122,6 +144,15 @@ export interface Board extends ValidPlan {
   base_sha: string;
   plan_run: string;
   planned_at: string;
+  /** The answers to `questions`, which `plan: approved` approves with the tasks. */
+  answers: BoardAnswer[];
+  /**
+   * Whether answers were recorded after the tasks were planned, so the board waits for the
+   * re-plan that the same run starts. Such a board is never approved.
+   */
+  replan: boolean;
+  /** The highest issue comment id an answer run has read for quote-replies. */
+  answers_read_through: number;
 }
 
 /** The board's file, alone in each revision's tree. */
@@ -363,7 +394,65 @@ const boardMeta = z.object({
   ),
   out_of_scope: z.unknown(),
   tasks: z.array(z.object({ build: z.unknown(), merge: z.unknown() }).catchall(z.unknown())),
+  answers: z.array(
+    z.object({
+      question: z.string(),
+      asked_at: z.string().refine((at) => !Number.isNaN(Date.parse(at)), "must be a time"),
+      kind: z.enum(["recommended", "option", "other"]),
+      option: z.enum(OPTION_LETTERS).nullable(),
+      text: z.string().max(MAX_ANSWER_CHARS).nullable(),
+      by: z.string().min(1).nullable(),
+      at: z.string().nullable(),
+      comment: z.number().int().positive().nullable(),
+    }),
+  ),
+  replan: z.boolean(),
+  answers_read_through: z.number().int().nonnegative(),
 });
+
+/**
+ * Why `answers` are not one well-formed answer per question, in order: a `recommended` answer
+ * names the recommendation and no person; an `option` answer names an offered letter and its
+ * writer; an `other` answer has text, its writer and comment, and no letter.
+ */
+export function answerErrors(
+  questions: readonly BoardQuestion[],
+  answers: readonly BoardAnswer[],
+): string[] {
+  if (answers.length !== questions.length) {
+    return [`${BOARD_FILE}: ${answers.length} answers for ${questions.length} questions`];
+  }
+  const errors: string[] = [];
+  for (const [index, question] of questions.entries()) {
+    const answer = answers[index]!;
+    const at = `${BOARD_FILE}: answers.${index}`;
+    if (answer.question !== question.id) {
+      errors.push(`${at}: answers ${answer.question}, not ${question.id}`);
+      continue;
+    }
+    const person = answer.by !== null && answer.at !== null;
+    const ok =
+      answer.kind === "recommended"
+        ? answer.option === question.recommended &&
+          answer.text === null &&
+          answer.by === null &&
+          answer.at === null &&
+          answer.comment === null
+        : answer.kind === "option"
+          ? answer.option !== null &&
+            question.options[answer.option] !== undefined &&
+            answer.text === null &&
+            answer.comment === null &&
+            person
+          : answer.option === null &&
+            answer.text !== null &&
+            answer.text.trim() !== "" &&
+            answer.comment !== null &&
+            person;
+    if (!ok) errors.push(`${at}: not a well-formed ${answer.kind} answer to ${question.id}`);
+  }
+  return errors;
+}
 
 export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: string[] };
 
@@ -419,6 +508,7 @@ export function checkBoard(
       );
     }
   }
+  errors.push(...answerErrors(checked.plan.questions, board.answers));
   if (errors.length > 0) return { ok: false, errors };
   const {
     version,
@@ -428,6 +518,9 @@ export function checkBoard(
     base_sha: baseSha,
     plan_run: planRun,
     planned_at: plannedAt,
+    answers,
+    replan,
+    answers_read_through: readThrough,
   } = board;
   return {
     ok: true,
@@ -440,6 +533,9 @@ export function checkBoard(
       plan_run: planRun,
       planned_at: plannedAt,
       ...checked.plan,
+      answers,
+      replan,
+      answers_read_through: readThrough,
     },
   };
 }

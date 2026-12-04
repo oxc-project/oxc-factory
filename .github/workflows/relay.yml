@@ -2,7 +2,8 @@ name: Factory relay
 
 # Forwards issue and pull request events to the factory's `POST /webhook`, signed with the
 # webhook secret the way a GitHub App delivery is: `plan: run` and `plan: approved` added to an
-# issue go to the plan agent, other issue events to triage, pull requests to review.
+# issue, a tick in a plan's status comment and a quote-reply of a plan's question go to the plan
+# agent, other issue events to triage, pull requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
@@ -15,7 +16,7 @@ on:
   issues:
     types: [opened, reopened, labeled]
   issue_comment:
-    types: [created]
+    types: [created, edited]
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review]
 
@@ -30,8 +31,13 @@ jobs:
       (github.event.action != 'labeled' || github.event.label.name == 'triage: implement' ||
       github.event.label.name == 'plan: run' || github.event.label.name == 'plan: approved')) ||
       (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
-      (github.event.issue.pull_request && contains(github.event.comment.body, '/review')) ||
-      (!github.event.issue.pull_request &&
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      contains(join(github.event.issue.labels.*.name, ','), 'plan:') &&
+      ((github.event.action == 'edited' && github.event.comment.user.type == 'Bot') ||
+      (github.event.action == 'created' && contains(github.event.comment.body, 'Question q')))) ||
+      (github.event.action != 'edited' && github.event.issue.pull_request &&
+      contains(github.event.comment.body, '/review')) ||
+      (github.event.action != 'edited' && !github.event.issue.pull_request &&
       (contains(github.event.comment.body, '/triage') ||
       (github.event.comment.user.login == github.event.issue.user.login &&
       contains(github.event.issue.labels.*.name, 'triage: needs info')))))
