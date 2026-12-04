@@ -106,3 +106,4 @@
 - 2026-12-04 11:44Z: rfm1b landed (no must-fix/nit-bug; 1 nit test gap, 2 noting-only row-3 contract notes, added to m3 brief). m1 final tip 8d60b51. Claimed pm1 and m2.
 - 2026-12-04 11:45Z: started pm1 (session_018ogydYhtjqDmdcwyYiS86X) and m2 (session_018ogyda7nDVpgQRW7zE3KgH, from 8d60b51). Running: pm1, m2. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
 - 2026-12-04 11:46Z: pm1 blocked: draft PR base factory-m1/m0-questions, head factory-m1/m1-status-schedule @ 8d60b51, title "Add the plan board's build status and the scheduler's nextActions()", review: skip, gh stack link 46 (body in results/pm1-a1.json); user approves in session_018ogydYhtjqDmdcwyYiS86X. SENT to report session 11:46Z. Running: m2.
+- 2026-12-04 11:47Z: pm1 landed: #47 draft (head factory-m1/m1-status-schedule @ 8d60b51, base m0-questions, review: skip, verified via gh api), linked into stack #46; user replied "Submit" in pm1's session. Proxy footer on body; local fix given. Running: m2.
