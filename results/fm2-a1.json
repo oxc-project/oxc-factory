@@ -1,0 +1,52 @@
+{
+ "task": "fm2",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "d38d5e0d64bd964b0c83dee37f38e5efe073ef6e",
+ "branch": "factory-m1/m2-status-json",
+ "base": "e74a046 (fast-forward, one commit)",
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) exit 0 at d38d5e0: 27 files / 457 tests pass, builds pass, 0 errors, 1 pre-existing lint warning (changes.test.ts unused `merged`).",
+ "summary": "One commit d38d5e0 on e74a046 fixing rm2's three nit-bugs in plan/branch.ts. writeStatus() now takes `policy` instead of a free `board` and validates with checkApprovedBoard() over read.board/read.approval (repo from ref, issue, read.approvedSha) plus the new status text, so the status is checked against the committed blobs. statusText() sorts keys recursively. readHistory() (now exported for tests) reads until a short page or past MAX_REVISIONS, so exactly 500 is complete and 501 is refused. 6 new tests in branch.test.ts; AGENTS.md code map and spec \u00a73 updated. README unchanged (nothing wired).",
+ "findings": [
+  {
+   "finding": "branch.ts:385 writeStatus() validates against an untied caller board",
+   "outcome": "fixed",
+   "sha": "d38d5e0",
+   "note": "Signature change: `board: Board` replaced by `policy: RepoPolicy`; no callers yet (row 3 passes the same policy it gives checkApprovedBoard()). Stricter than suggested: also re-runs checkBoard() vs policy and the approval check, failing closed."
+  },
+  {
+   "finding": "branch.ts:281 statusText() depends on key insertion order",
+   "outcome": "fixed",
+   "sha": "d38d5e0",
+   "note": "Recursive sorted keys; test builds the same status with reversed key order and gets the same text."
+  },
+  {
+   "finding": "branch.ts:95 readHistory() incomplete at exactly MAX_REVISIONS",
+   "outcome": "fixed",
+   "sha": "d38d5e0",
+   "note": "Reads one more page when the history is a multiple of 100 at the cap (one extra listCommits call at exactly 500); over the cap it truncates to 500 with complete false, so boardHistoryProblem() says 'more than 500 revisions'. Tests with a fake listCommits at 500, 501 and 3."
+  },
+  {
+   "finding": "branch.ts:29 MAX_REVISIONS liveness (noting-only)",
+   "outcome": "no change (for row 3)"
+  },
+  {
+   "finding": "workflow.ts:400 re-plan/approval paths (noting-only)",
+   "outcome": "no change (for m3)"
+  }
+ ],
+ "live_checks": [
+  "\u00a79.2: writeStatus() relies on moveBranch()'s GraphQL updateRefs compare-and-swap refusing a stale beforeOid; unchanged by this round."
+ ],
+ "gotchas": [
+  "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; the decisions.md fix worked.",
+  "For row 3: writeStatus() now needs `policy` (the default branch's now), not a Board."
+ ],
+ "wip_branch": null,
+ "plan": {
+  "base": "factory-m1/m1-status-schedule",
+  "head": "factory-m1/m2-status-json @ d38d5e0",
+  "title": "Write status.json to the board branch and check an approved board with it",
+  "body": "Row 2 of the M2 spec (`docs/design/self-development-m2.md` \u00a78). Stacked on #NN (row 1).\n\nLets the scheduler and the builder read an approved board with its build status, and write `status.json` beside it. Nothing calls these yet; row 3's advance run does.\n\n- `readApprovedBoard()` (`plan/branch.ts`) reads `factory/plan-<n>` and refuses a board whose `board.json` or `approval.json` changed since the approval: the approved commit holds `board.json` alone, the approval commit on top of it adds `approval.json`, and the tip holds the same two blobs plus `status.json` and nothing else (`approvedTreeProblem()`).\n- `checkApprovedBoard()` (`plan/board.ts`) checks the text it read: `checkBoard()` against the policy now, no pending re-plan, `approval.json` (now parsed strictly by `parseApproval()`) approving that commit, and `parseStatus()` when a status exists.\n- `writeStatus()` commits a new `status.json` by compare-and-swap through `writeRevision()`, keeping the approved blobs. Before writing anything it runs `checkApprovedBoard()` over the read's own `board.json` and `approval.json` with the new status, so a status is never checked against a board other than the one it is committed beside. It writes the status with sorted keys, so equal statuses give the same blob and a retried write adds no second commit.\n- The board branch's history is now read in pages, up to 500 revisions instead of 100 (a history of exactly 500 is complete), since every status change is a commit.\n\nAGENTS.md and the spec's \u00a73 describe the checks.\n\n`vp run ready` passes; new tests cover the tree check, the approval parser, `checkApprovedBoard()`, the status write's check, key-order-independent status text and the 500-revision boundary.\n\n## Live checks\n\n`writeStatus()` relies on `moveBranch()`'s GraphQL `updateRefs` compare-and-swap refusing a stale `beforeOid` (\u00a79.2). If it does not hold, a status write could overwrite a newer one; nothing is wired in until row 3, which must not ship before that check passes.\n\n## Known gaps\n\nCommits between the approval commit and the tip are checked to be the App's, but only the tip's tree is compared, not each one in between."
+ }
+}
