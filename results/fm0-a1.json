@@ -1,0 +1,66 @@
+{
+  "task": "fm0",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "e99d549de3fafcfd4995d5ef97450fcb14e4695e",
+  "branch": "factory-m1/m0-questions",
+  "range": "e20645c..e99d549",
+  "gate": "vp run ready (node_modules/.bin/vp, pnpm 12.25.1) on the pushed tree: exit 0, 26 test files / 405 tests pass, 0 errors, 1 pre-existing lint warning (changes.test.ts unused 'merged').",
+  "commits": [
+    "c48f591 Record a tick only with the time GitHub gives for it",
+    "58334d8 Refuse an approval that would leave out answers given before it",
+    "e99d549 Say in the M2 spec that M2 is built now, stacked on #44"
+  ],
+  "summary": "check-board now fails closed unless every answer given before `plan: approved` is on the board: new pure pendingAnswers() (answers.ts, unit-tested) compares the live status comment's revision and boxes with renderStatus() of the board at the tip, and runs resolveAnswers() over writers' quote-replies after answers_read_through; any reason refuses with details and says to wait for the answer run (or set the boxes back) and add the label again. The quote-reply scan is shared (readQuoteReplies() in workflow.ts) and stops read-through before the first quote-reply whose author the MAX_AUTHORS cap left unchecked, with a note; approval refuses while one is. Edits without updated_at are ignored and answer `at` must be a time. Docs (AGENTS.md, README, spec §7a, status text) updated; spec line 7 fixed; PR body adds the relay live check.",
+  "findings": [
+    {
+      "finding": "must-fix: approval misses answers given before the label",
+      "outcome": "fixed 58334d8",
+      "note": "pendingAnswers() + check in #approve check-board; compares with the render (not board.answers directly) so a planner-forged duplicate box reads the same on both sides. The answer-after-approval note now says 'not recorded on the approved board'."
+    },
+    {
+      "finding": "nit-bug: readThrough advances past cap-skipped quote-replies",
+      "outcome": "fixed 58334d8",
+      "note": "readThrough stops before the first unchecked author's comment; a note says to delete non-answer quote-replies; approval refuses while unchecked. Under 20+ non-writer quote-repliers, answers and approval stay blocked until maintainers delete those comments (fail closed, by choice)."
+    },
+    {
+      "finding": "nit-bug: non-writer tick not always undone",
+      "outcome": "fixed 58334d8",
+      "note": "Docs now say the undo happens at the next render; approval refuses any box that differs from the board, whoever ticked it, so a stray tick cannot be approved."
+    },
+    {
+      "finding": "nit: empty `at`",
+      "outcome": "fixed c48f591"
+    },
+    {
+      "finding": "nit: spec line 7 stale",
+      "outcome": "fixed e99d549"
+    },
+    {
+      "finding": "nit: PR body missing relay live check",
+      "outcome": "fixed in plan.body below"
+    },
+    {
+      "finding": "noting-only (2 items)",
+      "outcome": "no change"
+    }
+  ],
+  "live_checks": [
+    "A tick in the App's comment sends issue_comment.edited with sender = the person who ticked and changes.body.from = the previous body (spec §9 item 6). Undocumented; if it fails, no tick is recorded (route ignores edits without changes; fail closed).",
+    "updateRefs compare-and-swap (moveBranch), used by record-answers like every board revision (§9 item 2).",
+    "The App's comment user.type is 'Bot' in the relay payload (relay if) and comment.user.login == botLogin live (run check)."
+  ],
+  "gotchas": [
+    "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1 from /, pnpm install --frozen-lockfile, then `vp run -r typegen` before `vp check` worked.",
+    "A stray box (non-writer tick whose trigger the queue dropped, or a writer tick whose trigger the approve trigger displaced) now blocks approval until a writer sets it back or re-ticks it; the refusal says so."
+  ],
+  "wip_branch": null,
+  "plan": {
+    "base": "factory-m1/t04-plan-agent",
+    "head": "factory-m1/m0-questions",
+    "sha": "e99d549de3fafcfd4995d5ef97450fcb14e4695e",
+    "label": "review: skip",
+    "title": "Answer a plan's questions by ticking an option or quote-replying",
+    "body": "Stacked on #44. First of the M2 stack: it adds the M2 spec (`docs/design/self-development-m2.md`) and lets maintainers answer a plan's questions on the issue, so `plan: approved` approves the answers along with the tasks. Before this, the only way to answer was a free-form comment followed by `plan: run`, and the board did not record the answer.\n\nThe status comment now shows each question as a `Question qN:` line, with one checkbox per option and one for Other. The planner's recommendation starts ticked. A maintainer who can push answers in one of two ways:\n\n- **Tick another box.** The relay now forwards `issue_comment.edited`. The factory compares the event's old and new comment bodies to find which box was ticked, and records it as that sender's answer.\n- **Quote-reply a question line** and write the answer below the quote. This is recorded as an Other answer. One comment can answer several questions.\n\nEach answer run commits the answers to the board as their own revision, with `replan: true`, then plans again in the same run. The planner sees the answers on the previous board as data. A question that comes back unchanged keeps its answer; one that changed is asked again. An approval refuses a board that is still waiting for its re-plan.\n\nSome answers are not recorded, and the factory says so on the issue: a tick on an outdated revision, a tick of Other with no text, two boxes ticked at once, a quote of a question that changed since, an empty or overlong answer, or any answer after approval. People without push access are ignored. GitHub lets the Moderate role edit, and so tick in, the App's comment, so an ignored tick is undone the next time the comment is rendered from the board.\n\n`plan: approved` approves only a board that holds every answer given before the label. The relay delivers each event on its own, so the label can arrive before a tick made just before it, or displace its queued run. The approval is refused, with a note to wait for the answer run and add the label again, while the status comment's boxes differ from the board's answers (whoever ticked them) or a maintainer's quote-reply is not recorded yet.\n\nUnit tests cover parsing ticks and quotes, resolving and carrying answers, rendering, routing and the board checks; `vp run ready` passes.\n\nLive checks this relies on, run after merge:\n- A tick sends `issue_comment.edited` with the person who ticked as `sender` and the old body in `changes.body.from` (spec §9, item 6). The docs do not say this.\n- The board branch's `updateRefs` compare-and-swap (§9, item 2), which records answers like other revisions.\n- The relay forwards an edit only when the payload's `comment.user.type` is `Bot` for the App's status comment. If GitHub reports it otherwise, no tick is forwarded.\n\nKnown limitation: the queue keeps one pending run, so a tick whose trigger a newer one replaces is not recorded. The re-render shows it unticked, so it can be ticked again. Quote-replies are never lost, because each run reads every unread one.\n"
+  }
+}
