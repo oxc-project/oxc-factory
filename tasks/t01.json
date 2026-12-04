@@ -11,7 +11,7 @@
   "brief": "Create factory-m1/t01-build-config-postcss from origin/main once main contains Stack B (#27, #35-#38); check `git log origin/main` first and block if it does not. BUILD_CONFIG in apps/factory/src/protected.ts misses PostCSS and Tailwind configs: a triage fix adding apps/website/postcss.config.mjs can auto-merge and run during the deploy's website build (rf17h #1 on the last board). Extend BUILD_CONFIG to postcss.config.*, .postcssrc and .postcssrc.* (json, yaml, yml, js, cjs, mjs, ts), and tailwind.config.*, at any depth, case-insensitive like the rest; add a short check for any other config a Vite/TanStack Start build loads from the repository (e.g. .babelrc, babel.config.*, browserslist / .browserslistrc) and include those that run code or change the build, saying which you added and why. Tests in protected.test.ts for each name, through isSensitivePath and bumpDepsForbidden with tests_and_build_configs_run_at_deploy. Update AGENTS.md/README.md where they list build configs. Read decisions.md (and coord/factory-foundation's decisions.md for earlier context) and AGENTS.md first. Gate: `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1; see the gotchas). Commit as the user (decisions.md), never push main, after the first push only fast-forward pushes. Report sha, branch, gate and a \"plan\" field with the PR title and body draft per writing-commits-and-prs. Skills: writing-commits-and-prs.",
   "model": null,
   "status": "running",
-  "session": null,
+  "session": "session_018ogydcYq9R52zqDSYhvHCu",
   "attempts": 1,
   "wip_branch": null,
   "approval": null,
