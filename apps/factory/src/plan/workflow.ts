@@ -31,7 +31,7 @@ import {
   type PlanOutput,
   type ValidPlan,
 } from "./board.ts";
-import { planBranch, readBoardBranch, treeFiles, writeRevision } from "./branch.ts";
+import { isOwnRevision, planBranch, readBoardBranch, treeFiles, writeRevision } from "./branch.ts";
 import { checkCommand, directionHash, loadDirection } from "./direction.ts";
 import { SKILL_PATH, fixPlanPrompt, planPrompt } from "./prompt.ts";
 import {
@@ -183,7 +183,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         boardTip: current.tip,
         boardProblem: problem ?? undefined,
       });
-      return { direction, previousBoard, problem };
+      return { direction, previousBoard, problem, boardTip: current.tip };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     const { direction, previousBoard } = loaded;
@@ -259,6 +259,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       plan = second.plan;
     }
 
+    // Its own step, so a retried publish-board writes the very board it wrote before.
+    const plannedAt = await step.do("planned-at", async () => new Date().toISOString());
     const published = await step.do("publish-board", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       // Read again: the branch may have changed since load-direction.
@@ -273,8 +275,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         direction: direction.pin,
         base_sha: headSha,
         plan_run: runId,
-        // A step's result is persisted, so a replay keeps this time.
-        planned_at: new Date().toISOString(),
+        planned_at: plannedAt,
         ...plan,
       };
       const { data: repository } = await github.rest.repos.get(this.#repo);
@@ -282,6 +283,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         repositoryId: repository.node_id,
         issue: trigger.issue,
         from: current.tip,
+        // A retry after the move finds this revision at the tip, on top of the tip read in
+        // load-direction, and keeps it.
+        parent: loaded.boardTip,
         files: { [BOARD_FILE]: `${JSON.stringify(board, null, 2)}\n` },
         message: `Plan #${trigger.issue}\n\nRun ${runId}, from ${headSha}.`,
       });
@@ -447,6 +451,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           repositoryId: (await github.rest.repos.get(this.#repo)).data.node_id,
           issue: trigger.issue,
           from: sha,
+          parent: sha,
           files,
           message: `Approve the plan for #${trigger.issue}\n\nApproved by ${loaded.by} at ${sha}.`,
         });
@@ -463,10 +468,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             { path: APPROVAL_FILE, mode: "100644", type: "blob", content: approvalText },
           ],
         });
-        const mine =
-          tipCommit.parents.length === 1 &&
-          tipCommit.parents[0]!.sha === sha &&
-          tipCommit.tree.sha === tree.sha;
+        const mine = isOwnRevision(
+          { parents: tipCommit.parents.map((commit) => commit.sha), tree: tipCommit.tree.sha },
+          { parent: sha, tree: tree.sha },
+        );
         if (!mine) throw new Error(`${branch} moved from ${sha} before the approval was recorded`);
         tip = current.tip;
       }

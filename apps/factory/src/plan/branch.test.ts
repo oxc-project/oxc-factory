@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { GITHUB_COMMITTER, type ListedCommit } from "../changes.ts";
-import { boardHistoryProblem, planBranch } from "./branch.ts";
+import { boardHistoryProblem, isOwnRevision, planBranch } from "./branch.ts";
 
 const BOT = "oxc-captain[bot]";
 
@@ -71,5 +71,25 @@ describe("boardHistoryProblem", () => {
       "more than",
     );
     expect(boardHistoryProblem([], BOT, true)).not.toBeNull();
+  });
+});
+
+describe("isOwnRevision", () => {
+  const tree = "t".repeat(40);
+  const parent = "p".repeat(40);
+
+  it("takes the tip a retried step already wrote, on top of the tip it read before", () => {
+    expect(isOwnRevision({ parents: [parent], tree }, { parent, tree })).toBe(true);
+    expect(isOwnRevision({ parents: [], tree }, { parent: null, tree })).toBe(true);
+  });
+
+  it("refuses another tree, another parent, a merge or a root where a parent was expected", () => {
+    expect(isOwnRevision({ parents: [parent], tree: "u".repeat(40) }, { parent, tree })).toBe(
+      false,
+    );
+    expect(isOwnRevision({ parents: ["q".repeat(40)], tree }, { parent, tree })).toBe(false);
+    expect(isOwnRevision({ parents: [parent, parent], tree }, { parent, tree })).toBe(false);
+    expect(isOwnRevision({ parents: [], tree }, { parent, tree })).toBe(false);
+    expect(isOwnRevision({ parents: [parent], tree }, { parent: null, tree })).toBe(false);
   });
 });
