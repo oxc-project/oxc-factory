@@ -1,0 +1,37 @@
+{
+  "task": "t03",
+  "attempt": 1,
+  "status": "blocked",
+  "sha": "9731c9ed0761728bdede514e43f36d42a6bab353",
+  "wip_branch": "wip/factory-m1-t03",
+  "gate": "Docs only. vp fmt --check passes on every file and the pre-commit hook (vp check --fix) passed. A plain vp check reports 157 type errors from Worker types that are not generated outside vp run ready; none is in the doc.",
+  "summary": [
+    "docs/design/self-development-m1.md at 9731c9e on wip/factory-m1-t03 (based on wip/factory-foundation-t13), about 3 pages, checked against main at 4fcdb47.",
+    "Trigger: a writer's /plan comment on any open issue (live hasWriteAccess in the queue and again in the run; the comment re-read by id and unedited). The run labels the issue `direction`; triage ignores that label and /plan, /approve comments. POST /plan for e2e tests. An optional issue form applies the label.",
+    "Planner: PlanAgent (QueuedSandboxAgent, one per issue) and PlanWorkflow: load-direction (writers' comments only) -> reset -> prepare (shallow clone) -> read-policy -> read-skill (.agents/skills/plan/SKILL.md at headSha via API; readSkillAt moves to steps.ts) -> plan (planSchema) -> validate-plan (one fix-plan retry) -> publish-board -> comment -> cleanup.",
+    "Board: orphan branch factory/plan-<n> whose commits hold only board.json (and approval.json), written by Git Data API + moveBranch CAS, App-only history. No .github in the tree, so pushes run no workflow. Task entry: id, title, depends_on, files, brief, done, size, plus build/merge set by code (merge: person for all in M1).",
+    "validatePlan(): DAG, valid patterns, disjoint areas for unordered tasks (prefix over-approximation), caps 12 tasks / 20 patterns / 64 KB; touchesPattern(link=true) against the policy.",
+    "Approval: /approve <full sha>; checks comment unedited, author live, tip == sha, App-only history, board revalidates, issue body hash unchanged; records approval.json by CAS and updates the status comment. Nothing else happens. Edit = comment + /plan again; reject = don't approve / close.",
+    "Security, website (one AGENTS entry), and t04 as one PR in five commits (S, M, M, L, M) with files; later work listed in §8."
+  ],
+  "plan": {
+    "spec": "docs/design/self-development-m1.md",
+    "branch": "wip/factory-m1-t03",
+    "sha": "9731c9ed0761728bdede514e43f36d42a6bab353",
+    "needs": "The user's approval of the spec (through the report session), so t04 can build it.",
+    "open_questions": [
+      "Board history: an orphan branch holding only board.json (recommended), or a branch off the default branch?",
+      "Approvers: any writer (recommended), or the CODEOWNERS of the plan's areas?",
+      "/approve with the full SHA only (recommended), or a short prefix?",
+      "Triage skips issues labeled `direction` (recommended), or still triages them first?",
+      "Caps: 12 tasks and 5 questions per plan for a first version?",
+      "Scope check: this M1 is plan-only (self-development.md phase 1) with /plan as the only planning turn; the evaluation's prose coordinator, /answer and the planned-task merge rule are left for later (§8). Confirm."
+    ]
+  },
+  "gotchas": [
+    "setup-repo failed again with ERR_PNPM_BROKEN_LOCKFILE; decisions.md's fix (git checkout pnpm-lock.yaml, pnpm@12.25.1, pnpm install --frozen-lockfile) worked.",
+    "Stack B (#27, #35-#38) is already on main at 4fcdb47; t01 may no longer need to wait.",
+    "The evaluation's 'M1' includes the coordinator, stacks and the merge rule; the board's M1 is narrower (plan only). The spec says so in its intro and §8.",
+    "Unverified, to check in t04's live test: GitHub refusing a PR from an orphan branch, and moveBranch's GraphQL updateRefs with an App token."
+  ]
+}
