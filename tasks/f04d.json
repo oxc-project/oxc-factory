@@ -20,7 +20,7 @@
   ],
   "branch": "factory-m1/t04-plan-agent",
   "brief": "Fast-forward commits on factory-m1/t04-plan-agent from 48ea700 only (PR #44); never rebase or force-push. Fix rf04c's two nit-bugs (results/rf04c-a1.json):\n(a) plan/direction.ts:127 and plan/agent.ts:50 credit the approval labeler from the issue's last `labeled` event with no cross-check against the webhook sender. Follow main's `triage: implement` pattern (e8b17da): the event's actor must equal the webhook sender, and that actor is checked live with hasWriteAccess, in the queue and again in the run; refuse when they differ or the event can't be found. Then remove the issues:read token f04c added in github.ts, if the pattern no longer needs it. AGENTS.md's Security rule allows only two scoped tokens, so if it is still needed, stop and report why instead.\n(b) workflow.ts:442: a terminated plan run blocks approvals until someone re-plans. Make approval work after a terminated run, as long as every other check passes.\nAlso fix rf04c's three nits if they're cheap. Add tests for both bugs. Gate: vp run ready. Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull. Report the SHA, the gate, and #44's updated Known gaps section.",
-  "status": "running",
+  "status": "landed",
   "attempts": 1,
   "model": null,
   "session": "session_018ogydaTfnV5ZWvRCxwosYB",
