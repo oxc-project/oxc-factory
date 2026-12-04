@@ -90,3 +90,4 @@
 - 2026-12-04 11:19Z: fm0b landed eb1dce8 (2 ff commits on e99d549, Dunqing/Dunqing; gate passed, worker-reported). rfm0b claimed.
 - 2026-12-04 11:20Z: started rfm0b (session_018ogydY7ey9rv7udHXfd8dM). Running: rfm0b. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
 - 2026-12-04 11:21Z: rfm0b landed (1 nit-bug: once 20 writers quote-replied, any new author stops the scan; 2 noting-only). Last round for m0: findings become #45 Known gaps (not worse than main: the feature is new). m0 final tip eb1dce8. m1 claimed.
+- 2026-12-04 11:22Z: started m1 (session_018ogydY8gUgeuVmeRaZfnKy, from eb1dce8). Running: m1. Check trig_01C8vJDAfrHV6nfpRGaYBwWG pending.
