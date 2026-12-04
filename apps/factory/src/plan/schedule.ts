@@ -66,18 +66,22 @@ export interface TaskFacts {
 /**
  * What the scheduler read, with every label and tick attributed to a writer from the issue's
  * events (or the comment edit) and checked live, as M1 does:
- * - `stop`: `plan: stop` is on the issue. The scheduler removes it once the stop is recorded.
+ * - `stop`: `plan: stop` is on the issue: the issue event id of the newest one a writer added, or
+ *   `"unknown"` when the events do not show which, or `null` when the label is not there. The
+ *   later of the stop and `resume` wins; a stop whose order is unknown wins. The scheduler removes
+ *   the label once the stop is recorded, or when a newer resume overrides it.
  * - `resume`: the issue event id of the newest `plan: approved` a writer added, or `null`. It
  *   resumes only when it is newer than the status's `handled_resume`, and the first advance takes
  *   it as the approval itself, which resumes nothing.
  * - `closedOut`: the `build: "person"` tasks a writer closed out (ticked done in the status
- *   comment, which shows the box only once the task's dependencies are merged): the only evidence
- *   that a person's work is merged. A resume never closes one out.
+ *   comment, which shows the box only once the task's dependencies are merged), counting only
+ *   ticks made after the status revision passed in was rendered: the only evidence that a person's
+ *   work is merged. A resume never closes one out.
  * A task the map leaves out has no run, pull request or review; a read that fails must fail the
  * step, never leave a task out.
  */
 export interface BoardFacts {
-  stop: boolean;
+  stop: number | "unknown" | null;
   resume: number | null;
   closedOut: readonly string[];
   tasks: Readonly<Record<string, TaskFacts>>;
@@ -192,10 +196,12 @@ function observePull(
  * In order: a resume (`plan: approved` again, newer than `handled_resume`) lifts a stop, adds one
  * budget after a budget stop, gives each `failed` task one more attempt, and restarts a
  * `needs-person` task whose pull request is closed or gone; it is recorded, so it applies once. A
- * stop (`plan: stop`, which wins over a resume and consumes it) starts nothing new; running
- * attempts finish and open pull requests stay. Then each task's run and pull request are
- * observed, a person's task a writer closed out is merged once its dependencies are, the board is
- * done when every task is merged, and stops when its sandbox time reaches the budget. Only then, while the board
+ * stop (`plan: stop`) starts nothing new; running attempts finish and open pull requests stay.
+ * Of a stop and a resume read together, the later wins and consumes the other; a stop whose order
+ * is unknown wins. Then each task's run and pull request are observed, a person's task a writer
+ * closed out is merged if its dependencies were merged in the status passed in (the one whose
+ * comment showed its box), the board is done when every task is merged, and stops when its
+ * sandbox time reaches the budget. Only then, while the board
  * builds, are fix rounds and builds started, in board order, up to `MAX_RUNNING_TASKS` running;
  * a task starts once every task it depends on is merged.
  */
@@ -223,7 +229,12 @@ export function nextActions(
     facts.resume > (s.handled_resume ?? 0) &&
     s.state !== "done";
   if ((!status || resume) && facts.resume !== null) s.handled_resume = facts.resume;
-  if (resume && !facts.stop) {
+  // A stop older than the newest approval was overridden by it, whether or not that approval
+  // resumes anything now; a stop whose order is unknown wins.
+  const stop =
+    facts.stop !== null &&
+    (facts.stop === "unknown" || facts.resume === null || facts.stop > facts.resume);
+  if (resume && !stop) {
     if (s.state === "stopped") {
       if (s.stopped === "budget")
         s.budget_ms = Math.max(s.budget_ms, s.sandbox_ms) + BOARD_BUDGET_MS;
@@ -241,8 +252,8 @@ export function nextActions(
       }
     }
   }
-  if (facts.stop) {
-    if (s.state === "building") {
+  if (facts.stop !== null) {
+    if (stop && s.state === "building") {
       s.state = "stopped";
       s.stopped = "person";
       notices.push({ kind: "stopped", reason: "person" });
@@ -305,17 +316,16 @@ export function nextActions(
     }
   }
 
-  // Board order may list a person's task before one it depends on, so repeat until nothing moves.
-  for (let moved = true; moved;) {
-    moved = false;
+  // Only a box the comment showed counts: one whose dependencies were merged in the status passed
+  // in. A chain of person tasks closes out one layer per advance, as each box appears.
+  if (status) {
     for (const task of s.tasks) {
       if (
         task.state === "person-builds" &&
         facts.closedOut.includes(task.id) &&
-        unblocked(board, s, task.id)
+        unblocked(board, status, task.id)
       ) {
         task.state = "merged";
-        moved = true;
       }
     }
   }
