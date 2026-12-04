@@ -1,148 +1,111 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { WebhookPayload } from "../webhook.ts";
 import {
-  isPlanCommandComment,
-  parseCommand,
+  isPlanLabel,
   planAuthority,
   planRunId,
   route,
+  triggerLabel,
   type PlanTrigger,
 } from "./webhook.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const DELIVERY = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
-const SHA = "0123456789abcdef0123456789abcdef01234567";
 
-function comment(
-  body: string,
-  options: { commenter?: string; state?: string; id?: unknown; pr?: boolean } = {},
+function labeled(
+  label: string | undefined,
+  options: { sender?: string; state?: string; pr?: boolean } = {},
 ): WebhookPayload {
-  const commenter = options.commenter ?? "bob";
-  const type = commenter.endsWith("[bot]") ? "Bot" : "User";
+  const sender = options.sender ?? "bob";
   return {
-    action: "created",
-    sender: { login: commenter, type },
+    action: "labeled",
+    sender: { login: sender, type: sender.endsWith("[bot]") ? "Bot" : "User" },
     repository: { full_name: REPO },
     issue: {
       number: 42,
       state: options.state ?? "open",
       user: { login: "alice", type: "User" },
-      labels: [],
+      labels: label ? [{ name: label }] : [],
       ...(options.pr ? { pull_request: {} } : {}),
     },
-    comment: {
-      body,
-      user: { login: commenter, type },
-      ...("id" in options ? { id: options.id } : { id: 900 }),
-    } as WebhookPayload["comment"],
+    ...(label === undefined ? {} : { label: { name: label } }),
   };
 }
 
-describe("parseCommand", () => {
-  it("reads /plan and /approve with a full SHA, as the whole comment", () => {
-    expect(parseCommand("  /Plan \n")).toEqual({ kind: "plan" });
-    expect(parseCommand(`/approve ${SHA}`)).toEqual({ kind: "approve", sha: SHA });
-    expect(parseCommand(`/APPROVE ${SHA.toUpperCase()}\n`)).toEqual({ kind: "approve", sha: SHA });
-  });
-
-  it("refuses anything else", () => {
-    for (const body of [
-      "/plan please",
-      "please /plan",
-      "/approve",
-      `/approve ${SHA.slice(0, 7)}`,
-      `/approve ${SHA}0`,
-      `/approve  ${SHA}`,
-      `/approve ${SHA} thanks`,
-      `/approve\n${SHA}`,
-      `/approve ${"g".repeat(40)}`,
-    ]) {
-      expect(parseCommand(body)).toBeNull();
+describe("isPlanLabel", () => {
+  it("matches every plan: label, in any case", () => {
+    for (const name of ["plan: run", "Plan: Ready", "plan: approved", "plan:x", " PLAN: y"]) {
+      expect(isPlanLabel(name)).toBe(true);
     }
-  });
-});
-
-describe("isPlanCommandComment", () => {
-  it("matches a first word of /plan or /approve, in any case", () => {
-    expect(isPlanCommandComment("/plan")).toBe(true);
-    expect(isPlanCommandComment(" /Approve nope")).toBe(true);
-    expect(isPlanCommandComment("/plan\nmore")).toBe(true);
-    expect(isPlanCommandComment("/planning")).toBe(false);
-    expect(isPlanCommandComment("let's /plan")).toBe(false);
-    expect(isPlanCommandComment("")).toBe(false);
+    for (const name of ["planning", "plan", "triage: implement", "direction"]) {
+      expect(isPlanLabel(name)).toBe(false);
+    }
   });
 });
 
 describe("route", () => {
-  it("turns /plan and /approve into triggers the queue and the run check", () => {
-    expect(route("issue_comment", comment("/plan"), REPO, DELIVERY)).toEqual({
-      trigger: { issue: 42, kind: "plan", deliveryId: DELIVERY, commenter: "bob", commentId: 900 },
+  it("turns plan: run and plan: approved into triggers, without trusting the sender", () => {
+    expect(route("issues", labeled("plan: run"), REPO, DELIVERY)).toEqual({
+      trigger: { issue: 42, kind: "plan", deliveryId: DELIVERY },
     });
-    expect(route("issue_comment", comment(`/approve ${SHA}`), REPO, DELIVERY)).toEqual({
-      trigger: {
-        issue: 42,
-        kind: "approve",
-        deliveryId: DELIVERY,
-        commenter: "bob",
-        commentId: 900,
-        sha: SHA,
-      },
+    expect(route("issues", labeled("Plan: Approved"), REPO, DELIVERY)).toEqual({
+      trigger: { issue: 42, kind: "approve", deliveryId: DELIVERY },
     });
   });
 
-  it("ignores other events, repositories, pull requests, bots and closed issues", () => {
-    const ignored: [string, WebhookPayload][] = [
-      ["issues", { ...comment("/plan"), action: "opened" }],
-      ["issue_comment", { ...comment("/plan"), action: "edited" }],
-      ["issue_comment", { ...comment("/plan"), repository: { full_name: "a/b" } }],
-      ["issue_comment", comment("/plan", { pr: true })],
-      ["issue_comment", comment("/plan", { commenter: "oxc-captain[bot]" })],
-      ["issue_comment", comment("/plan", { state: "closed" })],
-      ["issue_comment", comment("/plan", { id: undefined })],
-      ["issue_comment", comment("/plan", { id: "900" })],
-      ["issue_comment", comment("plan this")],
-      ["issue_comment", comment(`/approve ${SHA.slice(0, 12)}`)],
+  it("ignores everything else", () => {
+    const cases: [string, WebhookPayload][] = [
+      ["issue_comment", { ...labeled("plan: run"), action: "created" }],
+      ["issues", { ...labeled("plan: run"), action: "unlabeled" }],
+      ["issues", { ...labeled("plan: run"), action: "opened" }],
+      ["issues", labeled("plan: ready")],
+      ["issues", labeled("direction")],
+      ["issues", labeled(undefined)],
+      ["issues", { ...labeled("plan: run"), repository: { full_name: "a/b" } }],
+      ["issues", labeled("plan: run", { pr: true })],
+      ["issues", labeled("plan: run", { sender: "oxc-captain[bot]" })],
+      ["issues", labeled("plan: approved", { state: "closed" })],
     ];
-    for (const [event, payload] of ignored) {
+    for (const [event, payload] of cases) {
       expect(route(event, payload, REPO, DELIVERY)).toHaveProperty("ignore");
     }
   });
 
-  it("ignores a bot's comment even when a person sent the event", () => {
-    const payload = comment("/plan");
-    payload.comment!.user = { login: "helper[bot]", type: "Bot" };
-    expect(route("issue_comment", payload, REPO, DELIVERY)).toHaveProperty("ignore");
-  });
-
-  it("matches the repository case-insensitively", () => {
-    const payload = { ...comment("/plan"), repository: { full_name: "OXC-Project/OXC-Factory" } };
-    expect(route("issue_comment", payload, REPO, DELIVERY)).toHaveProperty("trigger");
+  it("matches the repository without case", () => {
+    const payload = {
+      ...labeled("plan: run"),
+      repository: { full_name: "OXC-Project/OXC-Factory" },
+    };
+    expect(route("issues", payload, REPO, DELIVERY)).toHaveProperty("trigger");
   });
 });
 
 describe("planRunId", () => {
-  it("is a valid Workflow instance id, distinct per kind", () => {
+  it("separates plan and approval runs of the same delivery", () => {
     const base = { issue: 123456, deliveryId: DELIVERY };
     const plan = planRunId({ ...base, kind: "plan" });
     const approve = planRunId({ ...base, kind: "approve" });
-    expect(plan).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/);
-    expect(approve).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/);
-    expect(plan).not.toBe(approve);
-    expect(planRunId({ ...base, kind: "manual", deliveryId: "manual-1" })).toBe(
-      "plan-123456-manual-1",
-    );
+    expect(plan).toBe(`plan-123456-${DELIVERY}`);
+    expect(approve).toBe(`approve-123456-${DELIVERY}`);
+    expect(plan.length).toBeLessThanOrEqual(100);
   });
 });
 
 describe("planAuthority", () => {
-  it("checks the commenter, and trusts a manual run", () => {
+  it("checks the labeler the issue's events named, and trusts no trigger without one", () => {
     const base: PlanTrigger = { issue: 42, kind: "plan", deliveryId: DELIVERY };
-    expect(planAuthority({ ...base, commenter: "bob" })).toEqual({ kind: "writer", login: "bob" });
-    expect(planAuthority({ ...base, kind: "approve", commenter: "bob" })).toEqual({
+    expect(planAuthority({ ...base, labeler: "bob" })).toEqual({ kind: "writer", login: "bob" });
+    expect(planAuthority({ ...base, kind: "approve", labeler: "bob" })).toEqual({
       kind: "writer",
       login: "bob",
     });
     expect(planAuthority(base)).toEqual({ kind: "unverified" });
-    expect(planAuthority({ ...base, kind: "manual" })).toEqual({ kind: "event" });
+  });
+});
+
+describe("triggerLabel", () => {
+  it("names the label each trigger adds", () => {
+    expect(triggerLabel("plan")).toBe("plan: run");
+    expect(triggerLabel("approve")).toBe("plan: approved");
   });
 });

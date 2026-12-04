@@ -4,19 +4,21 @@ Status: approved and built as specified, with the deviations listed in the pull 
 
 M1 is the first step (phase 1) of self-development, as proposed and evaluated in #25: a writer asks the factory to plan a direction issue, a planner writes a task board, and a writer approves it. **Nothing is built.** An approval is recorded and nothing else happens. Self-improvement (#24) is a separate loop and out of scope.
 
+**Revised after review (2026-12-04): labels, not comment commands.** Review on #44 asked for labels instead of `/commands`. `plan: run` replaces `/plan`, `plan: approved` replaces `/approve <sha>`, and the factory sets `plan: ready` when it publishes a board; the `direction` label, the comment routes and `POST /plan` are gone. Labels follow how `triage: implement` already works (who added one is read from the issue's events, and the factory removes the label to allow a retry), only people with triage access or more can add them, and nobody has to copy a SHA. The approval no longer names a SHA, so it is pinned by time instead: it approves the latest revision committed before the label was added, and is refused when a newer one exists or a plan run was in progress. The sections below describe the labels; the original comment design is in this file's history.
+
 Code references are to `main` at 4fcdb47, under `apps/factory/src/` unless another path is given.
 
 ## 1. Trigger
 
-**Recommendation: a `/plan` comment by a writer, on any open issue.** The run labels the issue `direction`.
+**A writer adds the `plan: run` label to an open issue.** The run removes it when it starts, so adding it again plans again.
 
-- `src/plan/webhook.ts` adds a `route()` like `triage/webhook.ts`. An `issue_comment.created` on an open issue (not a pull request), from a non-bot, in `PLAN_REPO`, whose whole body is `/plan` (trimmed, any case), gives a `plan` trigger. A body that is exactly `/approve <40 hex>` gives an `approve` trigger (§4). Everything else is ignored.
+- `src/plan/webhook.ts` adds a `route()` like `triage/webhook.ts`. An `issues.labeled` on an open issue (not a pull request), from a non-bot, in `PLAN_REPO`, adding `plan: run` (any case) gives a `plan` trigger; adding `plan: approved` gives an `approve` trigger (§4). Everything else is ignored.
 - `index.ts` tries the plan route first for issue events, then triage's. Today it picks triage for every non-pull-request event (`index.ts:90`).
-- Triage ignores a comment whose first word is `/plan` or `/approve`, and an issue labeled `direction`. Today the issue author's `/plan` on a `triage: needs info` issue would start a triage reply run (`triage/webhook.ts:87-89`).
-- **Who:** the queue checks the commenter live before the trigger takes or displaces the pending slot (`authority: writer`, `QueuedSandboxAgent.enqueue()`). The run checks again in its first step (`hasWriteAccess()`, as `loadIssue()` does for `/triage`). Webhooks report private organization members as contributors, so the payload is never trusted for this.
-- **Pinning:** the first step re-reads the `/plan` comment by id and skips the run if it is gone, edited (`updated_at` ≠ `created_at`) or no longer `/plan`. It records the issue's `updated_at` and the SHA-256 of its title and body; the board carries that hash (§3).
-- A `POST /plan` with `{"issue": N}`, behind `FACTORY_RUN_TOKEN`, starts a `manual` plan run, as `POST /triage` does. It is for end-to-end tests.
-- An issue form, `.github/ISSUE_TEMPLATE/direction.yml`, with the fields #25 proposes (goal, constraints, done conditions, out of scope, optional design doc), applies the `direction` label. The form helps people write a direction; it starts nothing.
+- Triage ignores an issue with any `plan:` label.
+- **Who:** the person the issue's events name as the last to add the label, never the webhook's sender. `PlanAgent.enqueue()` reads the events with a token that can read metadata and issues, revoked right after, and the queue checks that person live before the trigger takes or displaces the pending slot (`authority: writer`). The run reads the events again in its first step and checks `hasWriteAccess()`. A label added by someone who cannot push is removed, with a comment saying why.
+- **Pinning:** the first step requires the issue to still have the label. It records the issue's `updated_at` and the SHA-256 of its title and body; the board carries that hash (§3).
+- End-to-end tests add the label; there is no `POST /plan`.
+- An issue form, `.github/ISSUE_TEMPLATE/direction.yml`, with the fields #25 proposes (goal, constraints, done conditions, out of scope, optional design doc), applies `plan: run`, so a writer's direction is planned when it is opened, and anyone else's waits for a writer to add the label.
 
 Alternatives: a label alone as the trigger (anyone with triage rights could label, and labels carry no text to pin); a dedicated `POST` endpoint only (no thread on GitHub).
 
@@ -26,7 +28,8 @@ Alternatives: a label alone as the trigger (anyone with triage rights could labe
 
 **`PlanWorkflow`**, for a `plan` trigger:
 
-1. **load-direction.** Re-read the `/plan` comment (§1) and check the commenter live. Load the issue as it is now: title, body, labels. Load its comments, keeping only those whose author passes `hasWriteAccess` (checked once per author, at most 20 authors), the factory's own excluded. Ensure the `direction` label exists and apply it. Load the current board from `factory/plan-<n>` if it exists and is the App's (§3).
+1. **load-direction.** Check who added `plan: run` (§1). Load the issue as it is now: title, body, labels. Ensure the plan labels exist. Load its comments, keeping only those whose author passes `hasWriteAccess` (checked once per author, at most 20 authors), the factory's own excluded. Load the current board from `factory/plan-<n>` if it exists and is the App's (§3).
+   A separate step then removes `plan: run`, so a retried load-direction still finds it.
 2. **reset-conversation.**
 3. **prepare:** `prepareSandbox()` without `history`: a shallow clone of the default branch's head. The planner reads the code there; nothing in the workspace is ever read back.
 4. **read-policy:** `readPolicyFile()` at `headSha`. An invalid policy fails the run, with a comment: the board's checks depend on it.
@@ -74,7 +77,7 @@ Reasons:
 
 Alternatives: a branch off the default branch with the board as a file (a push runs the repository's workflows, and it diffs against code); the issue body or a comment (no commit to pin, and anyone with triage rights can edit the body); Durable Object storage (not visible on GitHub).
 
-**Writing it** (`src/plan/branch.ts`): `createTree` without `base_tree`, `createCommit` with the previous board commit as its only parent, then `moveBranch()` from the tip read just before, so a push in between fails the step. The first revision creates the ref. Before writing, the step lists the branch's commits and refuses unless every one is the App's (`isAppCommit()`, `changes.ts:236`) and the oldest has no parent. A writer's hand-edited board is refused in M1; to change a plan, comment and `/plan` again.
+**Writing it** (`src/plan/branch.ts`): `createTree` without `base_tree`, `createCommit` with the previous board commit as its only parent, then `moveBranch()` from the tip read just before, so a push in between fails the step. The first revision creates the ref. Before writing, the step lists the branch's commits and refuses unless every one is the App's (`isAppCommit()`, `changes.ts:236`) and the oldest has no parent. A writer's hand-edited board is refused in M1; to change a plan, comment and add `plan: run` again.
 
 **`board.json`**:
 
@@ -123,30 +126,32 @@ Alternatives: a branch off the default branch with the board as a file (a push r
 
 ## 4. Approval
 
-**Approve:** a writer comments `/approve <full board SHA>`. The status comment shows the exact line to copy. An `approve` run (same queue, no sandbox):
+**Approve:** a writer adds the `plan: approved` label. It approves the latest board revision committed before the label was added. The status comment shows the board's SHA. An `approve` run (same queue, no sandbox):
 
-1. **load-approval:** re-read the comment by id; it exists, is unedited, and still says `/approve <sha>`. Its author passes `hasWriteAccess` live. The issue is open.
-2. **check-board:** the branch's tip is that SHA, every commit on it is the App's, `board.json` at it parses and passes `validatePlan()` against the policy at the default branch's head now, and the issue's title and body still hash to `direction.sha256`. Otherwise the run ends `approval-refused`, saying which check failed.
-3. **record:** commit `approval.json` (`{ approved_sha, by, comment_id, comment_url, at }`) on top of the board, by `moveBranch()` from that SHA. A new `/plan` that moved the branch in between makes this fail, so a stale approval is never recorded.
-4. **comment:** the status comment says who approved which SHA. The login comes from the live check, never from agent text.
+1. **load-approval:** the issue is open and still has the label, and the person its events name as the last to add it passes `hasWriteAccess` live.
+2. **check-board:** no plan run was in progress when the label was added (the plan agent records each run's start and end), the branch's tip was committed before the label was added (the same second counts as after), every commit on the branch is the App's, `board.json` at the tip parses and passes `validatePlan()` against the policy at the default branch's head now, and the issue's title and body still hash to `direction.sha256`. A tip that is approved already ends the run with nothing to do.
+3. **record:** commit `approval.json` (`{ approved_sha, by, event_id, at }`, `at` being the label's time) on top of the board, by `moveBranch()` from that SHA. A new plan that moved the branch in between makes this fail, so a stale approval is never recorded.
+4. **comment:** the status comment says who approved which SHA, and `plan: ready` is removed. The login comes from the issue's events, never from agent text.
+
+When load-approval or check-board refuses, the run removes `plan: approved` and comments which check failed, so the label can be added again.
 
 **What M1 does on approval:** nothing else. Later phases read the board at the approved commit.
 
-**Edit:** a writer comments what should change, then `/plan`. The planner reads the writers' comments and the previous board, and publishes a new revision, which needs a new `/approve`. Editing an approved plan works the same way; the new revision has no `approval.json`.
+**Edit:** a writer comments what should change, then adds `plan: run`. The planner reads the writers' comments and the previous board, and publishes a new revision, which removes `plan: approved` and needs a new one. Editing an approved plan works the same way; the new revision has no `approval.json`.
 
-**Reject:** do not approve. Close the issue to end it. No command is needed, because nothing runs without an approval.
+**Reject:** do not approve. Close the issue to end it. No label is needed, because nothing runs without an approval.
 
-Alternatives: a short SHA (shorter to type, but must be unambiguous on the branch); the CODEOWNERS of the plan's areas as approvers (more precise, and today's feature-request assignment shows it can be done; any writer is enough while every merge is a person's).
+Alternatives: the CODEOWNERS of the plan's areas as approvers (more precise, and today's feature-request assignment shows it can be done; any writer is enough while every merge is a person's).
 
-**Status comment:** one App comment per direction, found by its marker `<!-- oxc-factory:direction issue=<n> -->` through `upsertMarkedComment()` (`github.ts:247`). It is rendered from the board every time, never parsed: summary, a task table (id, title, depends on, size, files, build, merge), questions with their options, out of scope, the board SHA and the `/approve` line, or the approval. The "plan ready" and "approval refused" comments are separate, short, and link to it.
+**Status comment:** one App comment per direction, found by its marker `<!-- oxc-factory:direction issue=<n> -->` through `upsertMarkedComment()` (`github.ts:247`). It is rendered from the board every time, never parsed: summary, a task table (id, title, depends on, size, files, build, merge), questions with their options, out of scope, the board SHA and how to approve it, or the approval. The "plan ready" and "approval refused" comments are separate, short, and link to it.
 
 ## 5. Security
 
 Under AGENTS.md's rules:
 
 - **Issue and comment text are untrusted.** Only writers' comments reach the prompt, and they are still wrapped as data. The protection is structural: the planner returns data, and code checks it and does every write.
-- **No credentials in the sandbox or the tools.** The planner gets the clone token only through `prepareSandbox()`, as every agent does. No new token kind.
-- **Every write is a Workflow step:** the label, the board commits, the comments. Logs are emitted inside steps.
+- **No credentials in the sandbox or the tools.** The planner gets the clone token only through `prepareSandbox()`, as every agent does. The one new token is the plan queue's: metadata and issues read only, created in the Durable Object to read the issue's events, and revoked after that read.
+- **Every write is a Workflow step:** the labels, the board commits, the comments. Logs are emitted inside steps.
 - **Agent text reaches GitHub only through `markdown.ts`:** summary, briefs, done conditions and questions through `neutralize({ comment: true })`; titles through `neutralize()` (they render in a table cell, not as a pull request title); file patterns through `inlineCode()`. The JSON on the board branch is data, not rendered by GitHub.
 - **Instructions come from the default branch:** the skill and the policy at `headSha`, through the API, never from the workspace.
 - **Approvals are checked in code:** the four checks #25's evaluation asks for, plus the direction hash.
@@ -161,23 +166,23 @@ Add a `plan` entry to `apps/website/src/agents.ts` (id `plan`, workflow `plan`).
 
 One branch and pull request, in five commits, so each can be reviewed alone. Sizes are rough.
 
-| #   | Commit                                  | Files                                                                                                                                                                                                                                      | Size |
-| --- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- |
-| 1   | Route `/plan` and `/approve`            | `src/plan/webhook.ts` (+test), `src/triage/webhook.ts` (+test), `src/index.ts`, `.github/workflows/relay.yml` (forward both commands)                                                                                                      | S    |
-| 2   | Board schema and `validatePlan()`       | `src/plan/board.ts` (+test)                                                                                                                                                                                                                | M    |
-| 3   | Board branch writes                     | `src/plan/branch.ts` (+test for the pure history check)                                                                                                                                                                                    | M    |
-| 4   | Planner agent, Workflow, status comment | `src/plan/{agent,workflow,prompt,direction,report}.ts`, `report.test.ts`, `src/steps.ts` (`readSkillAt`), `src/review/workflow.ts`, `src/agents.ts`                                                                                        | L    |
-| 5   | Wiring, skill and docs                  | `cloudflare.config.ts` (`PlanAgent`, `planSandbox`, `PLAN_WORKFLOW`, `PLAN_REPO`), `.agents/skills/plan/SKILL.md`, `.github/ISSUE_TEMPLATE/direction.yml`, `apps/website/src/agents.ts`, `README.md` (Configuration, Running), `AGENTS.md` | M    |
+| #   | Commit                                             | Files                                                                                                                                                                                                                                      | Size |
+| --- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- |
+| 1   | Route `/plan` and `/approve` (now the plan labels) | `src/plan/webhook.ts` (+test), `src/triage/webhook.ts` (+test), `src/index.ts`, `.github/workflows/relay.yml` (forward both commands)                                                                                                      | S    |
+| 2   | Board schema and `validatePlan()`                  | `src/plan/board.ts` (+test)                                                                                                                                                                                                                | M    |
+| 3   | Board branch writes                                | `src/plan/branch.ts` (+test for the pure history check)                                                                                                                                                                                    | M    |
+| 4   | Planner agent, Workflow, status comment            | `src/plan/{agent,workflow,prompt,direction,report}.ts`, `report.test.ts`, `src/steps.ts` (`readSkillAt`), `src/review/workflow.ts`, `src/agents.ts`                                                                                        | L    |
+| 5   | Wiring, skill and docs                             | `cloudflare.config.ts` (`PlanAgent`, `planSandbox`, `PLAN_WORKFLOW`, `PLAN_REPO`), `.agents/skills/plan/SKILL.md`, `.github/ISSUE_TEMPLATE/direction.yml`, `apps/website/src/agents.ts`, `README.md` (Configuration, Running), `AGENTS.md` | M    |
 
-Done when `vp run ready` passes, and after a deploy a `/plan` comment on a test direction, forwarded by the relay workflow, publishes a board and an `/approve` comment records it. The live test also tries one `moveBranch()` compare-and-swap, which has never run against the live API.
+Done when `vp run ready` passes, and after a deploy `plan: run` on a test direction, forwarded by the relay workflow, publishes a board and `plan: approved` records it. The live test also tries one `moveBranch()` compare-and-swap, which has never run against the live API.
 
 Every file under `apps/factory/src/` is on this repository's `triage_human_merge` list, and the PR is labeled `review: skip`, so a person merges it.
 
 ## 8. Left for later
 
 - Building tasks: the implementer, the file-area allowlist on diffs, review hand-off, capped fix rounds.
-- `/answer` for questions; in M1 a writer answers in prose and runs `/plan` again.
-- A coordinator that answers in prose between plans; in M1 `/plan` is the only turn.
+- `/answer` for questions; in M1 a writer answers in prose and adds `plan: run` again.
+- A coordinator that answers in prose between plans; in M1 `plan: run` is the only turn.
 - The planned-task merge rule and the opt-in list for it.
 - Stacks, status updates beyond planning, a board page on the website.
 - Hand-edited boards, directions across repositories, caps on sandbox minutes and tokens.
@@ -186,6 +191,6 @@ Every file under `apps/factory/src/` is on this repository's `triage_human_merge
 
 1. Board history: an orphan branch holding only `board.json` (recommended), or a branch off the default branch?
 2. Approvers: any writer (recommended), or the CODEOWNERS of the plan's areas?
-3. `/approve` with the full SHA only (recommended), or a short prefix?
-4. Triage skips issues labeled `direction` (recommended), or still triages them first?
+3. `/approve` with the full SHA only (recommended), or a short prefix? Superseded: the approval is a label (see the revision note above).
+4. Triage skips issues labeled `direction` (recommended), or still triages them first? Now: triage skips issues with any `plan:` label.
 5. Caps: 12 tasks and 5 questions per plan. Right for a first version?

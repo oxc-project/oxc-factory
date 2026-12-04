@@ -132,9 +132,10 @@ export const APPROVAL_FILE = "approval.json";
 /** `approval.json`. */
 export interface ApprovalRecord {
   approved_sha: string;
+  /** Who added `plan: approved`, from the issue's events. */
   by: string;
-  comment_id: number;
-  comment_url: string;
+  /** The `labeled` event's id and time. */
+  event_id: number;
   at: string;
 }
 

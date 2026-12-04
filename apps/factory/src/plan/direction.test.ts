@@ -2,50 +2,63 @@ import { describe, expect, it } from "vite-plus/test";
 import { directionText } from "./board.ts";
 import {
   MAX_AUTHORS,
-  commandProblem,
   directionHash,
+  labelProblem,
+  lastLabeled,
   writersComments,
-  type LiveComment,
+  type ListedEvent,
 } from "./direction.ts";
-import type { PlanTrigger } from "./webhook.ts";
 
-const SHA = "0123456789abcdef0123456789abcdef01234567";
-
-describe("commandProblem", () => {
-  const plan: PlanTrigger = {
-    issue: 42,
-    kind: "plan",
-    deliveryId: "d",
-    commenter: "bob",
-    commentId: 1,
-  };
-  const approve: PlanTrigger = { ...plan, kind: "approve", sha: SHA };
-  const live = (overrides: Partial<LiveComment> = {}): LiveComment => ({
-    author: "bob",
-    bot: false,
-    url: "https://x",
-    createdAt: "2026-12-04T00:00:00Z",
-    edited: false,
-    command: { kind: "plan" },
-    issue: 42,
+describe("lastLabeled", () => {
+  const event = (
+    id: number,
+    name: string,
+    login: string,
+    overrides: Partial<ListedEvent> = {},
+  ): ListedEvent => ({
+    id,
+    event: "labeled",
+    created_at: `2026-12-04T00:00:0${id}Z`,
+    actor: { login, type: login.endsWith("[bot]") ? "Bot" : "User" },
+    label: { name },
     ...overrides,
   });
 
-  it("accepts the comment the webhook described", () => {
-    expect(commandProblem(live(), plan)).toBeNull();
-    expect(commandProblem(live({ command: { kind: "approve", sha: SHA } }), approve)).toBeNull();
+  it("names whoever last added the label, without case", () => {
+    const events = [
+      event(1, "plan: approved", "bob"),
+      event(2, "plan: run", "carol"),
+      event(3, "Plan: Approved", "dave"),
+      event(4, "plan: approved", "eve", { event: "unlabeled" }),
+    ];
+    expect(lastLabeled(events, "plan: approved")).toEqual({
+      actor: "dave",
+      bot: false,
+      at: "2026-12-04T00:00:03Z",
+      eventId: 3,
+    });
+    expect(lastLabeled(events, "plan: run")?.actor).toBe("carol");
+    expect(lastLabeled(events, "plan: ready")).toBeNull();
+    expect(lastLabeled([event(1, "plan: run", "x[bot]")], "plan: run")?.bot).toBe(true);
+    expect(lastLabeled([event(1, "plan: run", "x", { actor: null })], "plan: run")?.actor).toBe("");
+  });
+});
+
+describe("labelProblem", () => {
+  const by = { actor: "bob", bot: false, at: "2026-12-04T00:00:00Z", eventId: 1 };
+
+  it("accepts a label the issue has, added by a person", () => {
+    expect(labelProblem(["plan: run"], by, { kind: "plan" })).toBeNull();
+    expect(labelProblem(["Plan: Approved"], by, { kind: "approve" })).toBeNull();
   });
 
-  it("refuses a comment that is gone, moved, edited, changed or someone else's", () => {
-    expect(commandProblem(null, plan)).toContain("gone");
-    expect(commandProblem(live({ issue: 43 }), plan)).toContain("not on this issue");
-    expect(commandProblem(live({ edited: true }), plan)).toContain("edited");
-    expect(commandProblem(live({ author: "eve" }), plan)).toContain("author");
-    expect(commandProblem(live({ bot: true }), plan)).toContain("author");
-    expect(commandProblem(live({ command: null }), plan)).toContain("/plan");
-    expect(commandProblem(live(), approve)).toContain("/approve");
-    const other = { kind: "approve" as const, sha: "f".repeat(40) };
-    expect(commandProblem(live({ command: other }), approve)).toContain("/approve");
+  it("refuses a label that is gone, unattributed or a bot's", () => {
+    expect(labelProblem(["plan: ready"], by, { kind: "approve" })).toContain("no longer labeled");
+    expect(labelProblem(["plan: run"], null, { kind: "plan" })).toContain("do not show");
+    expect(labelProblem(["plan: run"], { ...by, actor: "" }, { kind: "plan" })).toContain(
+      "do not show",
+    );
+    expect(labelProblem(["plan: run"], { ...by, bot: true }, { kind: "plan" })).toContain("bot");
   });
 });
 
@@ -71,7 +84,6 @@ describe("writersComments", () => {
         comment("bob", "first"),
         comment("eve", "ignore me"),
         comment("oxc-captain[bot]", "plan", "Bot"),
-        comment("bob", "/plan"),
         comment("bob", "second"),
       ],
       async (login) => {
