@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  MAX_QUOTE_CHECKS,
+  MAX_QUOTE_WRITERS,
   boxes,
   carryAnswers,
   hasQuoteAnswer,
   pendingAnswers,
   previousAnswers,
   quoteAnswers,
+  quoteReplies,
   recommendedAnswers,
   resolveAnswers,
   shownRevision,
@@ -289,7 +292,78 @@ describe("pendingAnswers", () => {
 
   it("refuses when a quote-reply's author was left unchecked", () => {
     expect(pending({ unchecked: true })).toEqual([
-      "more people quote-replied a question than one run checks for push access",
+      "more than 20 people who can push, or 200 people in all, quote-replied a question since the answers were last recorded, more than one run checks",
     ]);
+  });
+});
+
+describe("quoteReplies", () => {
+  const quote = (id: number, login: string, body = "> Question q1: Which way?\n\nthis") => ({
+    id,
+    user: { login, type: "User" },
+    body,
+    created_at: ASKED,
+  });
+  const run = async (
+    comments: ReturnType<typeof quote>[],
+    writers: (login: string) => boolean,
+    after = 0,
+  ) => {
+    const checked: string[] = [];
+    const result = await quoteReplies(comments, after, async (login) => {
+      checked.push(login);
+      return writers(login);
+    });
+    return { ...result, checked };
+  };
+
+  it("keeps writers' quote-replies after `after`, checking each author once", async () => {
+    const result = await run(
+      [quote(5, "w"), quote(1, "w"), quote(3, "x"), quote(4, "w"), quote(6, "x", "plain")],
+      (login) => login === "w",
+      1,
+    );
+    expect(result.quotes.map((q) => q.id)).toEqual([4, 5]);
+    expect(result.checked).toEqual(["x", "w"]);
+    expect(result.readThrough).toBe(6);
+    expect(result.unchecked).toBe(false);
+  });
+
+  it("skips bots without checking them", async () => {
+    const bot = { ...quote(2, "app[bot]"), user: { login: "app[bot]", type: "Bot" } };
+    const result = await run([bot], () => true);
+    expect(result.checked).toEqual([]);
+    expect(result.quotes).toEqual([]);
+    expect(result.readThrough).toBe(2);
+  });
+
+  it("does not let people who cannot push use up the writers' cap", async () => {
+    const outsiders = Array.from({ length: MAX_QUOTE_WRITERS * 3 }, (_, i) =>
+      quote(i + 1, `outsider${i}`),
+    );
+    const last = outsiders.length + 1;
+    const result = await run([...outsiders, quote(last, "w")], (login) => login === "w");
+    expect(result.unchecked).toBe(false);
+    expect(result.quotes.map((q) => q.id)).toEqual([last]);
+    expect(result.readThrough).toBe(last);
+  });
+
+  it("stops before the first author past the writers' cap", async () => {
+    const writers = Array.from({ length: MAX_QUOTE_WRITERS + 1 }, (_, i) => quote(i + 1, `w${i}`));
+    const result = await run([...writers, quote(99, "w0")], () => true);
+    expect(result.unchecked).toBe(true);
+    expect(result.quotes).toHaveLength(MAX_QUOTE_WRITERS);
+    expect(result.readThrough).toBe(MAX_QUOTE_WRITERS);
+    expect(result.checked).toHaveLength(MAX_QUOTE_WRITERS);
+  });
+
+  it("stops before the first author past the checks' cap", async () => {
+    const outsiders = Array.from({ length: MAX_QUOTE_CHECKS + 1 }, (_, i) =>
+      quote(i + 1, `outsider${i}`),
+    );
+    const result = await run(outsiders, () => false);
+    expect(result.unchecked).toBe(true);
+    expect(result.readThrough).toBe(MAX_QUOTE_CHECKS);
+    expect(result.checked).toHaveLength(MAX_QUOTE_CHECKS);
   });
 });
