@@ -2,7 +2,7 @@
 
 Status: approved and built as specified, with the deviations listed in the pull request that built it. §8 is left for later.
 
-M1 is the first step of [self-development.md](self-development.md) (its phase 1) under the evaluation's recommendation ([self-development-evaluation.md](self-development-evaluation.md)): a writer asks the factory to plan a direction issue, a planner writes a task board, and a writer approves it. **Nothing is built.** An approval is recorded and nothing else happens. Self-improvement (#24) is a separate loop and out of scope.
+M1 is the first step (phase 1) of self-development, as proposed and evaluated in #25: a writer asks the factory to plan a direction issue, a planner writes a task board, and a writer approves it. **Nothing is built.** An approval is recorded and nothing else happens. Self-improvement (#24) is a separate loop and out of scope.
 
 Code references are to `main` at 4fcdb47, under `apps/factory/src/` unless another path is given.
 
@@ -16,7 +16,7 @@ Code references are to `main` at 4fcdb47, under `apps/factory/src/` unless anoth
 - **Who:** the queue checks the commenter live before the trigger takes or displaces the pending slot (`authority: writer`, `QueuedSandboxAgent.enqueue()`). The run checks again in its first step (`hasWriteAccess()`, as `loadIssue()` does for `/triage`). Webhooks report private organization members as contributors, so the payload is never trusted for this.
 - **Pinning:** the first step re-reads the `/plan` comment by id and skips the run if it is gone, edited (`updated_at` ≠ `created_at`) or no longer `/plan`. It records the issue's `updated_at` and the SHA-256 of its title and body; the board carries that hash (§3).
 - A `POST /plan` with `{"issue": N}`, behind `FACTORY_RUN_TOKEN`, starts a `manual` plan run, as `POST /triage` does. It is for end-to-end tests.
-- An issue form, `.github/ISSUE_TEMPLATE/direction.yml`, with the fields of self-development.md §1 (goal, constraints, done conditions, out of scope, optional design doc), applies the `direction` label. The form helps people write a direction; it starts nothing.
+- An issue form, `.github/ISSUE_TEMPLATE/direction.yml`, with the fields #25 proposes (goal, constraints, done conditions, out of scope, optional design doc), applies the `direction` label. The form helps people write a direction; it starts nothing.
 
 Alternatives: a label alone as the trigger (anyone with triage rights could label, and labels carry no text to pin); a dedicated `POST` endpoint only (no thread on GitHub).
 
@@ -149,7 +149,7 @@ Under AGENTS.md's rules:
 - **Every write is a Workflow step:** the label, the board commits, the comments. Logs are emitted inside steps.
 - **Agent text reaches GitHub only through `markdown.ts`:** summary, briefs, done conditions and questions through `neutralize({ comment: true })`; titles through `neutralize()` (they render in a table cell, not as a pull request title); file patterns through `inlineCode()`. The JSON on the board branch is data, not rendered by GitHub.
 - **Instructions come from the default branch:** the skill and the policy at `headSha`, through the API, never from the workspace.
-- **Approvals are checked in code:** the four checks of the evaluation's §1, plus the direction hash.
+- **Approvals are checked in code:** the four checks #25's evaluation asks for, plus the direction hash.
 - **The branch cannot run code:** its tree holds only JSON, and no pull request can be opened from it.
 - **No merge path changes.** `eligibility()` still makes an App pull request eligible only as a triage fix; nothing in M1 opens a pull request.
 
@@ -163,13 +163,13 @@ One branch and pull request, in five commits, so each can be reviewed alone. Siz
 
 | #   | Commit                                  | Files                                                                                                                                                                                                                                      | Size |
 | --- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- |
-| 1   | Route `/plan` and `/approve`            | `src/plan/webhook.ts` (+test), `src/triage/webhook.ts` (+test), `src/index.ts`                                                                                                                                                             | S    |
+| 1   | Route `/plan` and `/approve`            | `src/plan/webhook.ts` (+test), `src/triage/webhook.ts` (+test), `src/index.ts`, `.github/workflows/relay.yml` (forward both commands)                                                                                                      | S    |
 | 2   | Board schema and `validatePlan()`       | `src/plan/board.ts` (+test)                                                                                                                                                                                                                | M    |
 | 3   | Board branch writes                     | `src/plan/branch.ts` (+test for the pure history check)                                                                                                                                                                                    | M    |
 | 4   | Planner agent, Workflow, status comment | `src/plan/{agent,workflow,prompt,direction,report}.ts`, `report.test.ts`, `src/steps.ts` (`readSkillAt`), `src/review/workflow.ts`, `src/agents.ts`                                                                                        | L    |
 | 5   | Wiring, skill and docs                  | `cloudflare.config.ts` (`PlanAgent`, `planSandbox`, `PLAN_WORKFLOW`, `PLAN_REPO`), `.agents/skills/plan/SKILL.md`, `.github/ISSUE_TEMPLATE/direction.yml`, `apps/website/src/agents.ts`, `README.md` (Configuration, Running), `AGENTS.md` | M    |
 
-Done when `vp run ready` passes, and after a deploy a `/plan` on a test direction publishes a board and a `/approve` records it. The live test also tries one `moveBranch()` compare-and-swap, which has never run against the live API.
+Done when `vp run ready` passes, and after a deploy a `/plan` comment on a test direction, forwarded by the relay workflow, publishes a board and an `/approve` comment records it. The live test also tries one `moveBranch()` compare-and-swap, which has never run against the live API.
 
 Every file under `apps/factory/src/` is on this repository's `triage_human_merge` list, and the PR is labeled `review: skip`, so a person merges it.
 
