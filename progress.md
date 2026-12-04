@@ -76,3 +76,4 @@
 - Dispatcher: $14.31, context 394k of 784k threshold.
 - 2026-12-04 10:06Z: recorded M2 rollout decision (all human steps manual at first; widen auto_merge planned-task path by path; plan: approved stays human; triage adding plan: run deferred). No task changes.
 - 2026-12-04 10:48Z: recorded decision on answering plan questions (ticked options + quote-reply custom input, M2 first PR). No task changes.
+- 2026-12-04 10:51Z: report session: build M2 now (user: "Can you start now?"), stacked on #44 @ 3a68712; recorded in decisions.md. Added m0-m8, rm0-rm8, pm2 (one linear stack; reviews named rmN to avoid r01-r04). m0 claimed.

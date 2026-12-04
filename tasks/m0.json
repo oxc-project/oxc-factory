@@ -1,0 +1,29 @@
+{
+  "id": "m0",
+  "title": "Answering plan questions: ticked options and quote-reply answers (plus the M2 spec)",
+  "depends_on": [],
+  "files": [
+    "apps/factory/src/plan/board.ts",
+    "apps/factory/src/plan/report.ts",
+    "apps/factory/src/plan/webhook.ts",
+    "apps/factory/src/plan/workflow.ts",
+    "apps/factory/src/plan/agent.ts",
+    "apps/factory/src/plan/",
+    ".agents/skills/plan/",
+    ".github/workflows/relay.yml",
+    "docs/design/self-development-m2.md",
+    "AGENTS.md",
+    "README.md",
+    "docs/design/self-development-m2.md"
+  ],
+  "branch": "factory-m1/m0-questions",
+  "brief": "Build m0 of M2: answering plan questions, exactly as decisions.md records (entry '2026-12-04, answering plan questions'): (1) ticked options: the status comment renders each question's options as task-list checkboxes with the planner's required recommended option pre-ticked; `plan: approved` accepts the ticked answers; a writer ticking a different box (issue_comment.edited; sender checked live for write access) records that answer and re-plans automatically; (2) custom input: each question has an 'Other: quote-reply this question' option; a writer's comment quoting a question line (`> Question qN`) records its text as qN's custom answer, ticks Other and re-plans; several questions per comment; unknown or stale questions ignored with a note; answers stored on the board with kind, text and author, approved with the tasks by `plan: approved`; the text reaches the planner only as input and anything echoed back goes through neutralize(). Also verify who GitHub lets tick a checkbox in the App's comment (a tick by anyone without write access is ignored and the factory re-renders the comment from the board, which undoes it); report what you found and how. Update plan/{board,report,webhook,workflow,agent}.ts, the plan skill and tests; relay.yml if new events must be forwarded. Put the M2 spec itself in m0's first commit (`git checkout dae19a6 -- docs/design/self-development-m2.md`, from origin/wip/factory-m1-t05), adding a short section on the answer UX. Create factory-m1/m0-questions from factory-m1/t04-plan-agent at 3a68712 (PR #44). decisions.md has the user's answers: approval starts the build, dependents wait for merges, a separate auto_merge[\"planned-task\"] list empty by default, caps of 3 tasks / 1 retry / 2 fix rounds / 12 sandbox-hours, status.json on the board branch, a board page in M2; and 'Build M2 now': code that depends on the §9 live checks (updateRefs CAS, labeler attribution, orphan-branch PR refusal, triage's review hand-off) must fail closed if they don't hold, and each is listed in the PR body as a live check. Keep to the layer's scope, and list any deviation with its reason. AGENTS.md's Rules hold: fail closed, credentials stay in steps, never loosen a gate, and a planned task is never merged by the factory unless every path is in auto_merge[\"planned-task\"] and every existing floor passes. Unit tests for new pure logic; AGENTS.md and README updated when behavior or the code map changes. Gate: vp run ready with node_modules/.bin/vp and pnpm 12.25.1. Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; never rebase the layers below; after the first push, fast-forward pushes only. Report the sha, branch, gate, deviations, live checks this layer relies on, and a 'plan' with the PR title and body draft per writing-commits-and-prs, with no AI disclosure line. Skills: writing-commits-and-prs.",
+  "status": "running",
+  "attempts": 1,
+  "model": null,
+  "session": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

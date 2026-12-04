@@ -1,0 +1,17 @@
+{
+  "id": "rm8",
+  "title": "Review of m8",
+  "depends_on": [
+    "m8"
+  ],
+  "files": [],
+  "brief": "Read-only review of m8's branch (tasks/m8.json 'branch') against its base (the previous layer's final tip; for m0, factory-m1/t04-plan-agent at 3a68712): correctness, security (AGENTS.md Rules: fail closed, never loosen a gate, credentials stay in steps, live write-access checks), conformance to the approved M2 spec and decisions.md, tests, docs in step, and that code relying on §9 live checks fails closed and is listed. Write findings to results/rm8-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. A clean review lands with an empty list. Status 'landed' either way; the dispatcher adds fix rounds per decisions.md.",
+  "status": "todo",
+  "attempts": 0,
+  "model": null,
+  "session": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

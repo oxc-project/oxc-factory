@@ -1,0 +1,25 @@
+{
+  "id": "m1",
+  "title": "M2 row 1: status schema and nextActions()",
+  "depends_on": [
+    "m0",
+    "rm0"
+  ],
+  "files": [
+    "apps/factory/src/plan/status.ts",
+    "apps/factory/src/plan/schedule.ts",
+    "AGENTS.md",
+    "README.md",
+    "docs/design/self-development-m2.md"
+  ],
+  "branch": "factory-m1/m1-status-schedule",
+  "brief": "Build row 1 of M2 per the approved spec (docs/design/self-development-m2.md, dae19a6, on the stack since m0; §8 row 1: status schema and nextActions()). Create factory-m1/m1-status-schedule from the previous layer's final tip, named in tasks/m0.json and its fm0/fm0b results if any. decisions.md has the user's answers: approval starts the build, dependents wait for merges, a separate auto_merge[\"planned-task\"] list empty by default, caps of 3 tasks / 1 retry / 2 fix rounds / 12 sandbox-hours, status.json on the board branch, a board page in M2; and 'Build M2 now': code that depends on the §9 live checks (updateRefs CAS, labeler attribution, orphan-branch PR refusal, triage's review hand-off) must fail closed if they don't hold, and each is listed in the PR body as a live check. Keep to the layer's scope, and list any deviation with its reason. AGENTS.md's Rules hold: fail closed, credentials stay in steps, never loosen a gate, and a planned task is never merged by the factory unless every path is in auto_merge[\"planned-task\"] and every existing floor passes. Unit tests for new pure logic; AGENTS.md and README updated when behavior or the code map changes. Gate: vp run ready with node_modules/.bin/vp and pnpm 12.25.1. Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; never rebase the layers below; after the first push, fast-forward pushes only. Report the sha, branch, gate, deviations, live checks this layer relies on, and a 'plan' with the PR title and body draft per writing-commits-and-prs, with no AI disclosure line. Skills: writing-commits-and-prs.",
+  "status": "todo",
+  "attempts": 0,
+  "model": null,
+  "session": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
