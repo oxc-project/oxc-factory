@@ -1,0 +1,21 @@
+{
+  "task": "f17h",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "206ed65ec1d1d2ace4aab79ae46a353c553170f2",
+  "branch": "factory-foundation/t17-review-fixes-a",
+  "wip_branch": "wip/factory-foundation-f17h",
+  "gate": {
+    "command": "node_modules/.bin/vp run ready (Vite+ 1.8.0, pnpm 12.25.1)",
+    "result": "pass on the committed tree: 17 test files, 245 tests passed, vp run 6/6 successful (one pre-existing lint warning, unused 'merged' in a test)"
+  },
+  "summary": "Policy-only change, one fast-forward commit on 35ff130 ('Leave triage fixes to test files and Vitest configs to a person'). .agents/policy.json's triage_human_merge adds '**/*.test.*', '**/*.spec.*', '**/vitest.config.*' and '**/vitest.workspace.*'. t14's glob syntax (*, ?, **) expresses this with no matcher change; it has no [] or {}, so '*.test.*' is a superset of TEST_FILE's [cm]?[jt]sx? extensions, which fails safe. No __tests__/ or test/ setup files exist: no Vitest config sets setupFiles or globalSetup, apps/factory includes only src/**/*.test.ts, and apps/website has no test script. The test in review/report.test.ts ('leaves a triage fix to a person where the policy says so') now checks that docs/x.test.ts, src/foo.spec.js, a nested .test.mtsx, x.test.cjs, apps/website/vitest.config.mts and vitest.workspace.json are not merged, and that docs/testing.md still is. AGENTS.md's claim now says no auto-merging triage fix can change the merge gate's code or add or change a test or Vitest config that could rewrite it at deploy, and that the list is a path deny-list to keep in step. README's policy example and its triage_human_merge paragraph match.",
+  "findings": {
+    "rf17g 1 (test files outside apps/factory/src auto-merge)": "fixed (206ed65), by the policy route the user approved; mergeDecision's isSensitivePath is unchanged",
+    "rf17g 2-8": "not in this task's scope (ship rule: known gaps for t08)"
+  },
+  "gotchas": [
+    "setup-repo failed again; decisions.md's pnpm 12.25.1 fix worked (git checkout pnpm-lock.yaml, npm i -g pnpm@12.25.1, pnpm install --frozen-lockfile, node_modules/.bin/vp).",
+    "Remaining limit, not a defect today: the policy is a path deny-list. A source module outside the listed paths that an existing test imports would also run at deploy. Today every test lives in apps/factory/src/ and imports only from there, .agents/policy.json (triage-forbidden) and pnpm-lock.yaml (sensitive), so nothing is uncovered."
+  ]
+}
