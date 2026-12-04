@@ -1,0 +1,52 @@
+{
+  "task": "rm1",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "43289caa060fa2a73763b7c93c8b1ff22c7fa453",
+  "reviewed": "eb1dce8..43289ca on factory-m1/m1-status-schedule",
+  "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) at 43289ca in a clean worktree: exit 0, 27 files / 434 tests pass, 0 errors, 1 pre-existing lint warning. Findings 1, 2, 3 (changed: false) and 4 confirmed with a throwaway probe test (deleted, not committed).",
+  "summary": "status.ts and schedule.ts are pure, fail closed on a status that does not fit its board, enforce the caps, and are well covered for ordering, caps, retries, fix rounds, stop and budget. Two confirmed bugs in the person-task close-out: the first advance closes out a person's task before they did anything when the approval counts as a resume, and any later resume (e.g. to retry a failed task) closes out every person task whose dependencies are merged, starting its dependents on a base without the person's work. A resume is also not recorded in status.json, so a resume with nothing to change stays 'new' and re-applies on later advances. Deviations 1, 2, 4, 5, 6, 7 are sound; deviation 3 (resume closes out person tasks) is the source of the must-fix findings. AGENTS.md and spec §3/§5 are in step; no live check this layer relies on fails open by itself.",
+  "findings": [
+    {
+      "severity": "must-fix",
+      "file": "apps/factory/src/plan/schedule.ts:210",
+      "summary": "On the first advance (status null) a resume is applied, so person tasks with no dependencies are closed out as merged at approval time.",
+      "failure_scenario": "Board: p (build: person, no deps), f depends on p. The writer adds plan: approved; row 3 reads it as added since the status was written (there is none) and passes resume: true. nextActions(board, null, {resume: true}) returns states [merged, building] and a build for f, plus a person-builds notice naming p, which is already merged. Confirmed with a probe test at 43289ca.",
+      "suggested_fix": "Ignore facts.resume when status is null (the approval creates the status; it resumes nothing), and add a test that the first advance with resume: true leaves person tasks person-builds and their dependents waiting."
+    },
+    {
+      "severity": "must-fix",
+      "file": "apps/factory/src/plan/schedule.ts:225",
+      "summary": "Any resume closes out every person-builds task whose dependencies are merged, whatever the resume was for; dependents then build without the person's work.",
+      "failure_scenario": "Board: p (person, no deps), f (factory), g depends on p. f fails; a writer adds plan: approved again to retry f. The same call marks p merged although the person has not merged anything and starts g (probe at 43289ca: states [merged, building, building], builds f attempt 3 and g attempt 1). Spec §3 says a person's task is merged when a writer closes it out after merging their own pull request; m1's deviation 3 widened that to every resume.",
+      "suggested_fix": "Give the close-out its own signal instead of overloading the resume: e.g. BoardFacts.closeOut (task ids a writer closed out, attributed live like stop/resume — a ticked per-task box in the status comment, or a dedicated label), or at minimum close out only when the resume has no other effect (board not stopped, no failed or restartable needs-person task) and say so in the status comment. Add tests for a resume that retries a failed task leaving person tasks untouched."
+    },
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/plan/schedule.ts:337",
+      "summary": "A resume is not recorded in status.json, so one that changes nothing yields changed: false, no new revision is written, and the label stays 'added since the status was written' for later advances.",
+      "failure_scenario": "Board building, f running; a writer adds plan: approved (nothing to resume). changed is false (probe confirmed), so no write. Hours later f fails: the same advance sees resume: true again, restarts f at once (failures reset to MAX_RETRIES) instead of marking it failed, and closes out person tasks whose dependencies merged meanwhile. The interface relies on row 3 comparing event time with the status commit time, which also races with a label added between the facts read and the write.",
+      "suggested_fix": "Record the last handled label event in status.json (e.g. `handled_event`: the issue event id of the plan: approved / plan: stop it applied), have BoardFacts carry the event id, and have nextActions set it so changed is true whenever a resume or stop is consumed; parseStatus checks the field."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/plan/status.ts:258",
+      "summary": "carryStatus() carries sandbox_ms and budget_ms but resets the board to building, so a board re-planned after a budget stop stops again on its first advance; the new approval does not add a budget because the carried state is not stopped.",
+      "failure_scenario": "Budget stop at 12 h; writer adds plan: run, re-plans, approves. First advance on the carried status (sandbox_ms 12 h, budget_ms 12 h, state building) emits stopped/budget and starts nothing (probe confirmed). The writer must add plan: approved yet again.",
+      "suggested_fix": "Either carry the stopped/budget state so the approval's resume adds a budget, or document in spec §3 that a re-plan after a budget stop needs a second plan: approved, and test it."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/schedule.ts:336",
+      "summary": "buildingLabel is false while the board is stopped, even with attempts still running; spec §3 says the label is set while tasks run and removed when the board is done.",
+      "failure_scenario": "plan: stop with two builds running: the label goes away though tasks still run. Harmless, but differs from the spec text.",
+      "suggested_fix": "Say in spec §3 that a stop also removes plan: building, or keep it while any task is building/fixing."
+    }
+  ],
+  "deviations_judged": "1 (extra status fields), 2 (budget constant placement), 4 (replanRefusal once stopped), 5 (re-send lost triggers, row 4 dedup by task/attempt/round), 6 (needs-person with open PR stays until merged), 7 (stop wins) are sound and documented. 3 (resume closes out person tasks) causes the two must-fix findings.",
+  "gotchas": [
+    "setup-repo still fails with ERR_PNPM_BROKEN_LOCKFILE; a fresh worktree with pnpm@12.25.1 global (installed from /) and pnpm install --frozen-lockfile worked in 5 s.",
+    "vp run -r typegen before vp run ready in a fresh worktree."
+  ],
+  "wip_branch": null
+}
