@@ -3,14 +3,15 @@ name: Factory relay
 # Forwards issue and pull request events to the factory's `POST /webhook`, signed with the
 # webhook secret the way a GitHub App delivery is: `plan: run` and `plan: approved` added to an
 # issue, a tick in a plan's status comment and a quote-reply of a plan's question go to the plan
-# agent, other issue events to triage, pull requests to review.
+# agent, `implement: run` and factory feature PR closures to implement, other issue events
+# to triage and other pull request events to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
 # It runs with secrets on events anyone can cause, pull requests from forks included (that is
 # what `pull_request_target` is for, and why this file always comes from the default branch).
 # So it never checks out code and never puts event text into a command: the payload reaches
-# curl as a file. The factory's route() functions (plan, triage and review) decide what starts
+# curl as a file. The factory's route() functions (implement, plan, triage and review) decide what starts
 # a run; the `if` below only skips events every one of them always ignores.
 on:
   issues:
@@ -18,7 +19,7 @@ on:
   issue_comment:
     types: [created, edited]
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, closed]
 
 permissions: {}
 
@@ -26,11 +27,14 @@ jobs:
   relay:
     name: relay
     if: >-
-      github.event.sender.type != 'Bot' &&
+      (github.event.sender.type != 'Bot' ||
+      (github.event_name == 'pull_request_target' && github.event.action == 'closed')) &&
       ((github.event_name == 'issues' &&
-      (github.event.action != 'labeled' || github.event.label.name == 'triage: implement' ||
+      (github.event.action != 'labeled' || github.event.label.name == 'implement: run' ||
       github.event.label.name == 'plan: run' || github.event.label.name == 'plan: approved')) ||
-      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+      (github.event_name == 'pull_request_target' &&
+      (github.event.action != 'closed' && !github.event.pull_request.draft ||
+      (github.event.action == 'closed' && startsWith(github.event.pull_request.head.ref, 'factory/feature-')))) ||
       (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
       contains(join(github.event.issue.labels.*.name, ','), 'plan:') &&
       ((github.event.action == 'edited' && github.event.comment.user.type == 'Bot') ||

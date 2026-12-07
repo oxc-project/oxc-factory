@@ -5,7 +5,7 @@
  *   vpx apps/factory/scripts/logs.ts <run-id>     # one run's log
  *   vpx apps/factory/scripts/logs.ts <run-id> -v  # full command output
  *
- * The workflow is taken from the run id (`bump-*`, `triage-*` or `review-*`); pass
+ * The workflow is taken from the run id (`bump-*`, `triage-*`, `implement-*`, `review-*` or `plan-*`); pass
  * `--workflow <name>` for any other id. Uses the local `cf` login (`vpx cf auth login`). Set
  * CLOUDFLARE_ACCOUNT_ID if the login can reach more than one account.
  */
@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const WORKFLOWS = ["bump-deps", "triage", "review"] as const;
+const WORKFLOWS = ["bump-deps", "triage", "implement", "review", "plan"] as const;
 /** Margin around the run's start and end when querying logs. */
 const MARGIN_MS = 60_000;
 const QUERY_LIMIT = 2000;

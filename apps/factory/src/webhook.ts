@@ -72,7 +72,7 @@ export interface WebhookPayload {
     draft?: boolean;
     user?: User;
     labels?: ({ name?: string } | string)[];
-    head?: { ref?: string };
+    head?: { ref?: string; repo?: { full_name?: string } | null };
   };
 }
 

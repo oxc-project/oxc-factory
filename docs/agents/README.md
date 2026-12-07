@@ -3,7 +3,8 @@
 How each agent works, step by step, and how to use it on a repository.
 
 - [bump-deps](bump-deps.md): keeps dependencies and toolchain pins up to date.
-- [triage](triage.md): triages issues, fixes bugs, and implements approved feature requests.
+- [triage](triage.md): triages issues, fixes bugs, and recommends what to do with feature requests.
+- [implement](implement.md): builds standalone features approved by their assignee.
 - [review](review.md): reviews pull requests, and merges what it may.
 
 What a repository can commit to configure them:

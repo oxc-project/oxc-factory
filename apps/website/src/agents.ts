@@ -30,6 +30,13 @@ export const AGENTS: readonly Agent[] = [
     workflow: "triage",
   },
   {
+    id: "implement",
+    name: "implement",
+    description:
+      "Implements standalone feature issues that an assignee with write access labels implement: run. It verifies the change and opens a pull request for human review and merge.",
+    workflow: "implement",
+  },
+  {
     id: "review",
     name: "review",
     description:

@@ -16,6 +16,10 @@ const triageSandbox = defineContainer({
   name: "factory-triage-sandbox",
   schedulingPolicy: "durable-object",
 });
+const implementSandbox = defineContainer({
+  name: "factory-implement-sandbox",
+  schedulingPolicy: "durable-object",
+});
 const reviewSandbox = defineContainer({
   name: "factory-review-sandbox",
   schedulingPolicy: "durable-object",
@@ -40,6 +44,7 @@ export default defineConfig({
     exports: {
       BumpAgent: exports.durableObject({ storage: "sqlite", container: bumpSandbox }),
       TriageAgent: exports.durableObject({ storage: "sqlite", container: triageSandbox }),
+      ImplementAgent: exports.durableObject({ storage: "sqlite", container: implementSandbox }),
       ReviewAgent: exports.durableObject({ storage: "sqlite", container: reviewSandbox }),
       PlanAgent: exports.durableObject({ storage: "sqlite", container: planSandbox }),
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
@@ -52,6 +57,11 @@ export default defineConfig({
       // Each run holds a sandbox; at most this many run at once, the rest wait their turn.
       TriageWorkflow: exports.workflow({
         name: "triage",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
+      ImplementWorkflow: exports.workflow({
+        name: "implement",
         concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
@@ -72,6 +82,7 @@ export default defineConfig({
       // finds a workflow's agent by that name.
       BUMP_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BumpAgent" }),
       TRIAGE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "TriageAgent" }),
+      IMPLEMENT_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ImplementAgent" }),
       REVIEW_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ReviewAgent" }),
       PLAN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "PlanAgent" }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
@@ -85,6 +96,11 @@ export default defineConfig({
         worker: WORKER,
         exportName: "TriageWorkflow",
       }),
+      IMPLEMENT_WORKFLOW: bindings.workflow({
+        name: "implement",
+        worker: WORKER,
+        exportName: "ImplementWorkflow",
+      }),
       REVIEW_WORKFLOW: bindings.workflow({
         name: "review",
         worker: WORKER,
@@ -97,7 +113,7 @@ export default defineConfig({
       }),
       /** The repository bump-deps keeps up to date. */
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
-      /** The repository whose issues triage handles; webhooks from other repositories are ignored. */
+      /** The repository whose issues triage and standalone implementation handle; webhooks from other repositories are ignored. */
       TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
       /** The repository whose pull requests review reviews and merges. */
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
@@ -122,5 +138,5 @@ export default defineConfig({
       FACTORY_RUN_TOKEN: bindings.secret(),
     },
   },
-  containers: [bumpSandbox, triageSandbox, reviewSandbox, planSandbox],
+  containers: [bumpSandbox, triageSandbox, implementSandbox, reviewSandbox, planSandbox],
 });

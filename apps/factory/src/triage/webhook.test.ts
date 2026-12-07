@@ -94,20 +94,14 @@ describe("route", () => {
     ).toHaveProperty("ignore");
   });
 
-  it("turns triage: implement into an approval the workflow checks", () => {
-    const labeled = (name: string, sender = "bob") =>
-      issuePayload({ action: "labeled", label: { name }, sender: { login: sender, type: "User" } });
-    expect(route("issues", labeled("Triage: Implement"), REPO, DELIVERY)).toEqual({
-      trigger: { issue: 7, kind: "implement", deliveryId: DELIVERY, commenter: "bob" },
-    });
-    expect(route("issues", labeled("enhancement"), REPO, DELIVERY)).toHaveProperty("ignore");
-    expect(
-      route("issues", labeled("triage: implement", "oxc-captain[bot]"), REPO, DELIVERY),
-    ).toHaveProperty("ignore");
-    expect(
-      route("issue_comment", commentPayload("/implement", "bob"), REPO, DELIVERY),
-    ).toHaveProperty("ignore");
-  });
+  it.each(["triage: implement", "implement: run", "enhancement"])(
+    "does not start triage on %s",
+    (name) => {
+      expect(
+        route("issues", issuePayload({ action: "labeled", label: { name } }), REPO, DELIVERY),
+      ).toHaveProperty("ignore");
+    },
+  );
 
   it("reruns on the author's reply only while the issue needs info", () => {
     const reply = commentPayload("here is a repro", "alice", ["triage: needs info"]);

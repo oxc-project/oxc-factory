@@ -77,16 +77,6 @@ Fix only when the cause is local and the change is small, in one place or a few 
 - Add a regression test as a `*.test.ts` file next to the code, importing from `vite-plus/test`. It must fail without the fix and pass with it.
 - Do not change how an agent behaves on other repositories, the rules in `AGENTS.md`, or anything under `.github/`, `.agents/`, or `.vite-hooks/`.
 
-## Implementing an approved feature
-
-A code owner approved the request by labeling it `triage: implement`; what they wrote on the issue is the design. Build what the issue and the approval describe, and nothing more.
-
-- Follow the shape of what exists. A new agent, for example, gets its own `apps/factory/src/<agent>/` (workflow, agent, prompt, report, and webhook if events start it), its exports in `src/index.ts`, its Durable Object accessor in `src/agents.ts`, its bindings in `cloudflare.config.ts`, and an entry in `apps/website/src/agents.ts`.
-- Keep the rules in `AGENTS.md`. New code runs in Workflow steps; the agent gets no credentials and writes nothing to GitHub itself.
-- Test the new pure logic with `*.test.ts` files next to it.
-- Update `README.md`, the code map in `AGENTS.md`, and the Configuration section when you add a secret, variable or binding.
-- A new agent needs a skill under `.agents/skills/`, and a new trigger may need `.github/workflows/relay.yml`. You cannot write either: put their full contents in `maintainerNotes`.
-
 ## Verification
 
 `vp run ready` must pass from the repository root on the final state.

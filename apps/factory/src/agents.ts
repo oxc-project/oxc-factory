@@ -1,3 +1,4 @@
+import type { ImplementAgent } from "./implement/agent.ts";
 /**
  * The agents' Durable Objects, by what each one is for. The bindings refer to this Worker by
  * name, so their generated types are untyped.
@@ -30,4 +31,10 @@ export function reviewAgent(env: Env, pr: number) {
 export function planAgent(env: Env, issue: number) {
   const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
   return getAgentByName<Env, PlanAgent>(namespace, `${env.PLAN_REPO}#${issue}`);
+}
+
+/** One standalone implementation queue and sandbox per issue. */
+export function implementAgent(env: Env, issue: number) {
+  const namespace = env.IMPLEMENT_AGENT as DurableObjectNamespace<ImplementAgent>;
+  return getAgentByName<Env, ImplementAgent>(namespace, `${env.TRIAGE_REPO}#${issue}`);
 }

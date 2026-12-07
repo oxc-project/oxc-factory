@@ -1,4 +1,5 @@
-import { bumpAgent, planAgent, reviewAgent, triageAgent } from "./agents.ts";
+import { bumpAgent, implementAgent, planAgent, reviewAgent, triageAgent } from "./agents.ts";
+import { routeImplement } from "./implement/webhook.ts";
 import { log } from "./log.ts";
 import { route as routePlan, type PlanTrigger } from "./plan/webhook.ts";
 import { isPullRequestEvent, route as routeReview } from "./review/webhook.ts";
@@ -7,6 +8,8 @@ import { isValidDeliveryId, verifySignature, type WebhookPayload } from "./webho
 
 export { BumpAgent } from "./bump-deps/agent.ts";
 export { BumpDepsWorkflow } from "./bump-deps/workflow.ts";
+export { ImplementAgent } from "./implement/agent.ts";
+export { ImplementWorkflow } from "./implement/workflow.ts";
 export { PlanAgent } from "./plan/agent.ts";
 export { PlanWorkflow } from "./plan/workflow.ts";
 export { ReviewAgent } from "./review/agent.ts";
@@ -62,9 +65,8 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
 
 /**
  * `POST /webhook`: GitHub events, from the relay workflow. Verifies the signature, routes the
- * delivery to plan (`plan: run` and `plan: approved` added to an issue), triage (other issue
- * events) or
- * review (pull requests), and hands the trigger to that issue's or pull request's agent, which
+ * delivery to implement (standalone feature requests and their PR closures), plan (direction
+ * issues), triage (other issue events) or review (other PR events), and hands the trigger to that issue's or pull request's agent, which
  * starts or queues the run. Never runs work inline.
  */
 async function webhook(request: Request, env: Env): Promise<Response> {
@@ -94,6 +96,18 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     payload = JSON.parse(new TextDecoder().decode(body)) as WebhookPayload;
   } catch {
     return new Response("Invalid JSON", { status: 400 });
+  }
+
+  const implement = routeImplement(event, payload, env.TRIAGE_REPO, deliveryId);
+  if (implement) {
+    if ("ignore" in implement) {
+      log("webhook-ignored", { event, deliveryId, agent: "implement", reason: implement.ignore });
+      return Response.json({ disposition: "ignored", reason: implement.ignore }, { status: 202 });
+    }
+    const { trigger } = implement;
+    const result = await (await implementAgent(env, trigger.issue)).enqueue(trigger);
+    log("webhook-routed", { event, deliveryId, agent: "implement", trigger, ...result });
+    return Response.json(result, { status: 202 });
   }
 
   // Issue events go to the plan agent when they add a plan label, and to triage otherwise.

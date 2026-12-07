@@ -1,3 +1,5 @@
+import { isImplementLabel } from "../implement/labels.ts";
+import { isPlanLabel } from "../plan/webhook.ts";
 /**
  * The triage state labels. An issue carries at most one; the factory sets it at the start
  * and end of every run, re-reading the issue first, so a maintainer can change it any time.
@@ -46,11 +48,6 @@ export const STATE_LABELS = {
     color: "bfdadc",
     description: "This feature needs a maintainer's decision; its code owner decides",
   },
-  featureProposed: {
-    name: "triage: feature proposed",
-    color: "0e8a16",
-    description: "The factory opened a pull request implementing this approved feature",
-  },
   done: {
     name: "triage: done",
     color: "ededed",
@@ -68,16 +65,6 @@ export type TriageState = keyof typeof STATE_LABELS;
 /** Set by maintainers to keep the factory off an issue. The factory never adds it. */
 export const SKIP_LABEL = "triage: skip";
 
-/**
- * Added by an assignee who can push, to approve a feature request for implementation. The
- * factory removes it when the implement run ends, so adding it again retries.
- */
-export const IMPLEMENT_LABEL: LabelSpec = {
-  name: "triage: implement",
-  color: "5319e7",
-  description: "An assignee approved this feature; the factory implements it",
-};
-
 /** Labels starting with this belong to the factory; the agent may not choose them. */
 const TRIAGE_PREFIX = "triage:";
 
@@ -88,31 +75,17 @@ export function isTriageLabel(name: string): boolean {
   return name.trim().toLowerCase().startsWith(TRIAGE_PREFIX);
 }
 
-/** Factory labels that maintainers set, which are not states. */
-const MAINTAINER_LABELS = [SKIP_LABEL, IMPLEMENT_LABEL.name].map((name) => name.toLowerCase());
+/** An issue classification can never add a factory-owned label. */
+export function isFactoryLabel(name: string): boolean {
+  return isTriageLabel(name) || isPlanLabel(name) || isImplementLabel(name);
+}
 
-/**
- * The state labels to remove so that only `state` remains. `triage: skip` and
- * `triage: implement` are kept.
- */
+/** Removes old triage state without touching the maintainer's skip. */
 export function staleStateLabels(current: readonly string[], state: TriageState): string[] {
   const keep = STATE_LABELS[state].name.toLowerCase();
   return current.filter(
-    (label) =>
-      isTriageLabel(label) &&
-      label.toLowerCase() !== keep &&
-      !MAINTAINER_LABELS.includes(label.toLowerCase()),
+    (label) => isTriageLabel(label) && ![keep, SKIP_LABEL].includes(label.toLowerCase()),
   );
-}
-
-/** The issue's state label now, if it has one, ignoring `triage: in progress`. */
-export function currentState(labels: readonly string[]): TriageState | null {
-  for (const [state, spec] of Object.entries(STATE_LABELS)) {
-    if (state !== "inProgress" && labels.some((l) => l.toLowerCase() === spec.name)) {
-      return state as TriageState;
-    }
-  }
-  return null;
 }
 
 /** A feature request's state, by recommendation. One without a recommendation is discussed. */
@@ -143,7 +116,7 @@ export function finalState(investigation: Investigation, prOpened: boolean): Tri
 
 /**
  * The agent's label choices that the factory applies: labels the repository already has
- * (spelled as the repository spells them), never a `triage:` label, at most `max`.
+ * (spelled as the repository spells them), never a factory-owned label, at most `max`.
  */
 export function selectClassificationLabels(
   requested: readonly string[],
@@ -154,7 +127,7 @@ export function selectClassificationLabels(
   const selected: string[] = [];
   for (const request of requested) {
     const name = byLowerName.get(request.trim().toLowerCase());
-    if (!name || isTriageLabel(name) || selected.includes(name)) continue;
+    if (!name || isFactoryLabel(name) || selected.includes(name)) continue;
     selected.push(name);
     if (selected.length === max) break;
   }
