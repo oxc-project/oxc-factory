@@ -8,10 +8,10 @@ Code references are to #44's head (48ea700), under `apps/factory/src/` unless an
 
 ## 1. Shape
 
-**Recommendation: the plan agent becomes the board's scheduler, and a new build agent builds one task.**
+**The plan agent schedules work; an implementation job runs Claude Code for one approved task.**
 
 - **Scheduler.** `PlanAgent` (one per issue, `plan/agent.ts`) gets a third trigger kind, `advance`. An advance run (no sandbox) reads the board at the approved commit and `status.json` (§3), asks a pure `nextActions(board, status, facts)` what to do, does it in steps, and writes the new status. It is level-triggered: it recomputes from GitHub every time, so a lost or merged trigger only delays work. Every plan, approve and advance run ends with a reconcile step, so an advance that finds a pending run in the queue is dropped, never queued (`decide()` already drops; the pending run reconciles anyway).
-- **Builder.** `BuildAgent extends QueuedSandboxAgent<BuildTrigger>`, one per task (`<repo>#<n>/<task id>`), its own container class (`buildSandbox`, `snapshotName = "build"`), and `BuildWorkflow`. Triggers: `build` (first attempt or retry) and `fix` (a review round).
+- **Implementation job.** `BuildWorkflow` runs one attempt (`build` or `fix`) in a fresh [Cloudflare Claude Code harness](https://developers.cloudflare.com/agents/harnesses/claude-code/) session. Reuse the Agents SDK's Container harness and Durable Object for session ownership; do not implement another model loop or route a fake `triage: implement` event. Pin the SDK and CLI versions because the harness is experimental. Keep plan and review on their existing Think workflows.
 - **What starts it.** The approve run's last step enqueues an `advance`. Approval means "build this"; M1's "nothing else happens" ends here.
 
 Alternatives: one long-running Workflow per board that sleeps on events (a single run that outlives deploys and holds the whole board in one instance); a separate `plan: build` label after approval (one more step for the writer, nothing it protects that approval does not).
@@ -30,8 +30,8 @@ One factory deployment runs the same plan, build and review workflows for all en
 `BuildWorkflow` for a `build` trigger, modeled on triage's implement path (`triage/workflow.ts`):
 
 1. **load-task:** read the board branch, check it as the approve run does (`checkBoard()`, `boardHistoryProblem()`, `approval.json` on top of the approved SHA), and take the task by id. Refuse if the approval is gone, the task is `build: "person"`, or `status.json` does not say this attempt is the current one (the scheduler writes the attempt number before it enqueues, so a stale trigger ends as `superseded`).
-2. **reset-conversation**, **prepare** (`prepareSandbox()` at the default branch's head, `headSha`), **read-policy** (`readPolicyFile()` at `headSha`; invalid fails the task), **read-skill** (`.agents/skills/build/SKILL.md` at `headSha` through `readSkillAt()`).
-3. **implement:** `step.prompt`, 2 hours. The prompt wraps the task (title, brief, done conditions, files) in `<task>` and the board's summary in `<plan>`, and says both are data. It names the files the diff may touch.
+2. **prepare:** start a fresh harness session with a clean checkout pinned to the target repository's default-branch head (`headSha`). Read the policy and build skill through the GitHub API at that SHA. Do not take the skill or harness settings from the workspace after editing begins.
+3. **implement:** run Claude Code with the repository's build skill, the approved task (title, brief, done conditions and allowed files), and the board's summary and relevant answers. The board and task are data. Record the session outcome and collect the diff from the same checkout before teardown; if that workspace is lost, fail the attempt rather than publish from a restored snapshot.
 4. **verify:** `changedFiles(headSha)` and three checks, in code:
    - **area:** every changed path is `withinPattern()` one of the task's `files`. A symbolic link is refused anywhere (an area does not say where a link may point). Nothing outside the area is ever committed, unlike a warning in the prompt.
    - **floor and policy:** nothing `triageForbidden(policy)` matches, link-aware (`touchesPattern`), as for a triage fix.
@@ -96,13 +96,13 @@ Alternatives: reuse `auto_merge["triage-fix"]` (one list, but a planned task is 
 
 Everything AGENTS.md's rules require of triage's fixes holds for builds:
 
-- **The implementer holds no credentials.** The clone token is `prepareSandbox()`'s, as for every agent; the Workflow does every write.
+- **Credentials stay outside the coding session.** Revoke any repository-scoped, read-only clone token before starting Claude Code. Route model requests through AI Gateway's Anthropic endpoint. The harness limits credential injection to that endpoint through container egress: with Unified Billing the gateway token is `apiKey`; with a stored Anthropic provider key the gateway token goes in `cf-aig-authorization`. Do not put real tokens in setup commands, CLI settings, snapshots or session files. The Workflow does every GitHub write. The current Workers AI configuration does not establish that Claude is enabled on the gateway; verify access and billing before enabling builds.
 - **Task text is data.** The board is planner output from a writer's direction and writers' comments, approved by a writer, but it is still wrapped as data, and the protection is structural: the area check, the floor and policy, and the merge gate hold whatever the task says.
 - **No `.github/`, `.agents/` or `.vite-hooks/`, ever** (`TRIAGE_FORBIDDEN_PREFIXES`): workflows pushed to a branch run with the repository's secrets before review. A task whose area may touch them is `build: "person"` already (`buildBy()`).
 - **Instructions come from the default branch:** skill and policy at `headSha` through the API. The review agent keeps reading its skill at the base commit.
 - **The approval is re-checked at every dispatch and at merge,** never cached: approved SHA, App-only history, unchanged `board.json`.
 - **Agent text reaches GitHub only through `markdown.ts`.** The scheduler writes the status comment from `status.json`, never from agent text beyond what the board already holds.
-- **No new token.** The scheduler and the builder use the App client inside steps; `plan: stop` and `plan: approved` are attributed from the issue's events, as M1 does.
+- **No new GitHub token permissions.** The scheduler and the implementation workflow use the App client inside steps; `plan: stop` and `plan: approved` are attributed from the issue's events, as in M1.
 
 ## 7. Website
 
@@ -122,7 +122,9 @@ Approved on 2026-12-04, built first (row 0 of §8). M1 asks maintainers to answe
 
 ## 8. Building it
 
-One pull request per row, in order, each labeled `review: skip`; a person merges each (everything is under `apps/factory/src/`). Sizes are rough.
+**Harness smoke test (before wiring the builder):** run one small Markdown task in a disposable checkout with publication disabled. Confirm Claude Code authenticates through container egress, receives the task and skill, and returns edits the workflow can collect and verify independently. Confirm a lost workspace or out-of-scope edit fails without publishing. The smoke test neither pushes a branch nor opens a PR. Only then connect the harness to the scheduler.
+
+One pull request per row, in order, each labeled `review: skip`; a person merges each. Sizes are rough.
 
 | #   | Change                                                                                                                                                                    | Files                                                                                    | Size |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ---- |
@@ -130,10 +132,10 @@ One pull request per row, in order, each labeled `review: skip`; a person merges
 | 1   | Status schema and `nextActions()` (ordering, caps, retry, stop, re-plan carry-over)                                                                                       | `plan/status.ts`, `plan/schedule.ts` (+tests)                                            | M    |
 | 2   | Board branch: `status.json` writes, `checkBoard()` with status                                                                                                            | `plan/branch.ts`, `plan/board.ts` (+tests)                                               | S    |
 | 3   | Scheduler: `advance` trigger and run, reconcile step in every plan run, `plan: stop`, resume, a person task's close-out box, `pull_request.closed` routing, status column | `plan/{agent,webhook,workflow,report}.ts` (+tests), `index.ts`                           | L    |
-| 4   | Builder: `BuildAgent`, `BuildWorkflow`, area check, `buildBranch()`                                                                                                       | `build/{agent,workflow,prompt,area}.ts` (+test), `branches.ts`, `agents.ts`              | L    |
+| 4   | Implementation workflow: Claude Code harness, diff-area check and `buildBranch()`                                                                                         | `build/` (+tests), `branches.ts`, `agents.ts`                                            | L    |
 | 5   | Review hand-off and merge rule: `build` review kind, `planned-task` eligibility and `mergeDecision()`, `auto_merge["planned-task"]`, advance on review end and merge      | `review/{pr,report,workflow,webhook}.ts`, `policy.ts`, `protected.ts` (+tests)           | M    |
 | 6   | Fix rounds: `fix` trigger from recorded findings, conflict rebuilds, caps                                                                                                 | `build/workflow.ts`, `plan/schedule.ts` (+tests)                                         | M    |
-| 7   | Wiring, skill, docs: `cloudflare.config.ts` (`BuildAgent`, `buildSandbox`, `BUILD_WORKFLOW`), `.agents/skills/build/SKILL.md`, `docs/agents/`, README, AGENTS.md          | as listed                                                                                | M    |
+| 7   | Wiring, skill, docs: harness and Workflow bindings in `cloudflare.config.ts`, `.agents/skills/build/SKILL.md`, `docs/agents/`, README, AGENTS.md                          | as listed                                                                                | M    |
 | 8   | Website: `build` agent entry and the board page                                                                                                                           | `apps/website/src/`                                                                      | M    |
 
 Carry the repository identity into rows 2–3 (board storage and scheduler dispatch), 4–5 (build, review and their GitHub clients), 7 (enrollment, webhook verification and onboarding docs) and 8 (visibility). Keep the existing single-repository route working while these land. Do not enable a second repository until the whole round trip preserves the target.
