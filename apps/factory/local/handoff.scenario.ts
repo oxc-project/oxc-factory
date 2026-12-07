@@ -1,21 +1,47 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { fixture, repo } from "../src/fixtures/implement-workflow.ts";
-import { upsertMarkedComment } from "../src/github.ts";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { reviewAgent } from "../src/agents.ts";
+import { connectApp, createReadToken, type Octokit } from "../src/github.ts";
 import { RUN_LABEL, STATES } from "../src/implement/labels.ts";
-import { routeImplement, implementRunId } from "../src/implement/webhook.ts";
-import type { reviewSchema, Review } from "../src/review/report.ts";
+import { implementRunId, routeImplement } from "../src/implement/webhook.ts";
+import { ImplementWorkflow } from "../src/implement/workflow.ts";
+import type { Review } from "../src/review/report.ts";
 import { reviewRunId, type Trigger } from "../src/review/webhook.ts";
 import { ReviewWorkflow } from "../src/review/workflow.ts";
+import { botLogin, localGitHub, repo } from "./github.ts";
+import { finalAnswer, localStep } from "./model.ts";
+import { featurePath, featureText, git, localAgent, seedRepository } from "./workspace.ts";
 
-// No HTTP fallback, even if the developer has production credentials in their environment.
-// Workflow logging is verbose; print the resulting issue/PR state instead.
+// Stand-ins for runtime/transport boundaries only: the workflows, workspace operations, and
+// publication decisions below are the same code used by the Worker.
+vi.mock("@cloudflare/think/workflows", () => ({ ThinkWorkflow: class {} }));
+vi.mock("@cloudflare/think", () => ({
+  Think: class {
+    constructor(readonly ctx: DurableObjectState) {}
+    clearMessages() {}
+  },
+}));
+vi.mock("agents/models/ai-sdk", () => ({
+  createAI: () => {
+    throw new Error("The harness must not use a hosted model");
+  },
+}));
+vi.mock("cloudflare:workers", () => ({ DurableObject: class {} }));
+vi.mock("cloudflare:workflows", () => ({ NonRetryableError: class extends Error {} }));
+vi.mock("../src/agents.ts", () => ({ reviewAgent: vi.fn() }));
+vi.mock("../src/github.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/github.ts")>()),
+  connectApp: vi.fn(),
+  createReadToken: vi.fn(),
+}));
+
 beforeEach(() => {
   vi.stubGlobal("fetch", () => {
     throw new Error("Network access is disabled in the local harness");
   });
-  if (process.env.HARNESS_TRACE !== "1") {
-    vi.spyOn(console, "log").mockImplementation(() => {});
-  }
+  if (process.env.HARNESS_TRACE !== "1") vi.spyOn(console, "log").mockImplementation(() => {});
 });
 
 function labelEvent() {
@@ -36,95 +62,131 @@ function labelEvent() {
   return routed.trigger;
 }
 
-const file = {
-  filename: "docs/feature.md",
-  status: "added",
-  additions: 1,
-  deletions: 0,
-  patch: "@@ -0,0 +1 @@\n+Set the option to true.",
-};
 const finding = {
   severity: "blocking",
-  path: file.filename,
+  path: featurePath,
   line: 1,
-  body: "The option is named in the brief but missing from the example. Show its name so the example can be used.",
+  body: "Explain when to turn previewMode back off.",
 } as const;
 
-/** Run the real reviewer on the queued request; capture the GitHub write at the API boundary. */
-async function review(
-  f: ReturnType<typeof fixture>,
-  request: Trigger,
-  answer: Review,
-  onReview?: () => void,
-) {
-  const posted = vi.fn(
-    async (_input: {
-      commit_id: string;
-      event: string;
-      body: string;
-      comments: { path: string; line: number; body: string }[];
-    }) => ({ data: { html_url: `${f.pull.html_url}#fixture-review` } }),
-  );
-  const merge = vi.fn(() => {
-    throw new Error("the harness must not merge a feature PR");
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "factory-harness-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const { source, baseSha } = seedRepository(root);
+  const f = localGitHub(source, baseSha);
+  const env = { TRIAGE_REPO: repo, REVIEW_REPO: repo };
+  vi.mocked(connectApp).mockResolvedValue({ github: f.github as unknown as Octokit, botLogin });
+  vi.mocked(createReadToken).mockResolvedValue({
+    token: "local",
+    appSlug: "factory",
+    revoke: async () => {},
   });
-  Object.assign(f.github.rest.pulls, {
-    listFiles: () => [file],
-    listReviews: () => [],
-    createReview: posted,
-    merge,
-  });
-  Object.assign(f.github.rest.repos, { compareCommits: async () => ({ data: { files: [file] } }) });
-  const workflow = Object.assign(
-    new ReviewWorkflow({} as ConstructorParameters<typeof ReviewWorkflow>[0], {} as Env),
-    {
-      env: { REVIEW_REPO: repo },
-      agent: { resetConversation: vi.fn(), destroySandbox: vi.fn() },
-    },
-  );
-  const step = {
-    ...f.step,
-    prompt: vi.fn(
-      async (_name: string, options: { prompt: string; output: typeof reviewSchema }) => {
-        // A canned review is not evidence of model quality. It must still be about this PR and head.
-        expect(options.prompt).toContain(f.pull.head.sha);
-        expect(options.prompt).toContain(f.pull.title);
-        onReview?.();
-        return options.output.parse(answer);
-      },
-    ),
+  const reviewQueue: Trigger[] = [];
+  const enqueue = async (request: Trigger) => {
+    reviewQueue.push(request);
+    return { disposition: "started" as const, id: reviewRunId(request) };
   };
-  const result = await workflow.run(
-    { payload: request, instanceId: reviewRunId(request) } as Parameters<ReviewWorkflow["run"]>[0],
-    step as unknown as Parameters<ReviewWorkflow["run"]>[1],
-  );
-  expect(step.reportComplete).toHaveBeenCalledWith(result);
-  expect(merge).not.toHaveBeenCalled();
-  return { result, posted };
+  vi.mocked(reviewAgent).mockResolvedValue({ enqueue } as Awaited<ReturnType<typeof reviewAgent>>);
+
+  async function implement(content: string) {
+    const cwd = join(root, "implement");
+    const agent = localAgent(source, baseSha, cwd);
+    const workflow = Object.assign(
+      new ImplementWorkflow({} as ConstructorParameters<typeof ImplementWorkflow>[0], {} as Env),
+      { env, agent },
+    );
+    const step = localStep(
+      agent,
+      [
+        { tool: "write_file", input: { path: featurePath, content } },
+        finalAnswer({
+          implemented: true,
+          reason: "",
+          title: "",
+          summary: "Documented the setting.",
+          tests: [],
+          maintainerNotes: "",
+        }),
+      ],
+      (prompt) => {
+        expect(prompt).toContain(baseSha);
+        expect(prompt).toContain("previewMode");
+      },
+    );
+    const trigger = labelEvent();
+    const result = await workflow.run(
+      { payload: trigger, instanceId: implementRunId(trigger) } as Parameters<
+        ImplementWorkflow["run"]
+      >[0],
+      step as unknown as Parameters<ImplementWorkflow["run"]>[1],
+    );
+    expect(step.reportComplete).toHaveBeenCalledWith(result);
+    expect(existsSync(cwd)).toBe(false);
+    return { result, trigger };
+  }
+
+  async function review(request: Trigger, answer: Review, onReview?: () => void) {
+    const cwd = join(root, "review");
+    const agent = localAgent(source, baseSha, cwd);
+    const workflow = Object.assign(
+      new ReviewWorkflow({} as ConstructorParameters<typeof ReviewWorkflow>[0], {} as Env),
+      { env, agent },
+    );
+    const pull = f.currentPull();
+    const step = localStep(agent, [finalAnswer(answer)], (prompt) => {
+      expect(prompt).toContain(pull.head.sha);
+      expect(prompt).toContain(pull.title);
+      expect(git(cwd, ["rev-parse", "HEAD"]).toString().trim()).toBe(pull.head.sha);
+      onReview?.();
+    });
+    const result = await workflow.run(
+      { payload: request, instanceId: reviewRunId(request) } as Parameters<
+        ReviewWorkflow["run"]
+      >[0],
+      step as unknown as Parameters<ReviewWorkflow["run"]>[1],
+    );
+    expect(step.reportComplete).toHaveBeenCalledWith(result);
+    expect(f.merge).not.toHaveBeenCalled();
+    expect(existsSync(cwd)).toBe(false);
+    return result;
+  }
+
+  return { ...f, source, baseSha, implement, review, reviewQueue };
 }
+
+const approval: Review = {
+  verdict: "approve",
+  summary: "Local scripted review.",
+  checks: [],
+  findings: [],
+};
 
 describe("offline implement → review", () => {
   it.each(["approve", "blocking"] as const)("%s", async (scenario) => {
     const f = fixture();
-    const triggered = labelEvent();
-    const built = await f.run(triggered);
-    expect(built).toEqual({ status: "implemented", pr: f.pull.html_url });
+    const { result: built, trigger } = await f.implement(featureText);
+    expect(f.createPull).toHaveBeenCalledTimes(1);
+    const pull = f.currentPull();
+    expect(built).toEqual({ status: "implemented", pr: pull.html_url });
     expect(f.labels.has(STATES.ready.name)).toBe(true);
-    expect(vi.mocked(upsertMarkedComment).mock.lastCall?.[5]).toContain(`in #${f.pull.number}`);
-    // This fails if implementation's best-effort request-review step swallowed an error.
+    expect(f.comments.at(-1)?.body).toContain(`in #${pull.number}`);
+    expect(git(f.source, ["show", `${pull.head.sha}:${featurePath}`]).toString()).toBe(featureText);
+    expect(
+      git(f.source, ["rev-parse", `${pull.head.sha}^`])
+        .toString()
+        .trim(),
+    ).toBe(f.baseSha);
     expect(f.reviewQueue).toEqual([
-      { kind: "fix", pr: f.pull.number, deliveryId: `fix-${f.pull.head.sha.slice(0, 12)}` },
+      { kind: "fix", pr: pull.number, deliveryId: `fix-${pull.head.sha.slice(0, 12)}` },
     ]);
-    const { result, posted } = await review(f, f.reviewQueue[0]!, {
-      verdict: "approve",
-      summary: "Local scripted review.",
-      checks: [],
+    const result = await f.review(f.reviewQueue[0]!, {
+      ...approval,
       findings: scenario === "blocking" ? [finding] : [],
     });
     if (result.status !== "reviewed") throw new Error(`unexpected review result: ${result.status}`);
-    expect(posted).toHaveBeenCalledTimes(1);
-    const post = posted.mock.calls[0]![0];
-    expect(post.commit_id).toBe(f.pull.head.sha);
+    expect(f.createReview).toHaveBeenCalledTimes(1);
+    const post = f.createReview.mock.calls[0]![0];
+    expect(post.commit_id).toBe(pull.head.sha);
     expect(post.event).toBe("COMMENT"); // The App cannot approve or request changes on its own PR.
     expect(result.verdict).toBe(scenario === "blocking" ? "request-changes" : "approve");
     expect(result.merge).toHaveProperty("status", "not-eligible");
@@ -137,7 +199,7 @@ describe("offline implement → review", () => {
       });
     console.info(
       [
-        `[local fixture: ${scenario}] ${implementRunId(triggered)} → PR #${f.pull.number} → ${reviewRunId(f.reviewQueue[0]!)}`,
+        `[local fixture: ${scenario}] ${implementRunId(trigger)} → PR #${pull.number} → ${reviewRunId(f.reviewQueue[0]!)}`,
         `Issue: ${[...f.labels].join(", ")}. Reviewed head: ${post.commit_id.slice(0, 12)}.`,
         `Verdict: ${result.verdict}. Merge: ${"reason" in result.merge ? result.merge.reason : result.merge.status}.`,
         ...post.comments.map((c) => `Finding at ${c.path}:${c.line}: ${c.body}`),
@@ -147,38 +209,34 @@ describe("offline implement → review", () => {
 
   it("head changes during review", async () => {
     const f = fixture();
-    await f.run(labelEvent());
+    await f.implement(featureText);
     expect(f.reviewQueue).toHaveLength(1);
-    const oldHead = f.pull.head.sha;
-    const { result, posted } = await review(
-      f,
-      f.reviewQueue[0]!,
-      {
-        verdict: "approve",
-        findings: [],
-        summary: "Local scripted approval.",
-        checks: [],
-      },
-      () => {
-        f.pull.head.sha = "c".repeat(40);
-      },
-    );
+    const oldHead = f.currentPull().head.sha;
+    const result = await f.review(f.reviewQueue[0]!, approval, f.pushNewHead);
     expect(result.status).toBe("superseded");
-    expect(posted).not.toHaveBeenCalled();
+    expect(f.createReview).not.toHaveBeenCalled();
     console.info(
-      `[local fixture: head changes during review] PR #${f.pull.number}: ${oldHead.slice(0, 12)} → ${f.pull.head.sha.slice(0, 12)}. Stale review not posted.`,
+      `[local fixture: head changes during review] PR #${f.currentPull().number}: ${oldHead.slice(0, 12)} → ${f.currentPull().head.sha.slice(0, 12)}. Stale review not posted.`,
     );
   });
 
   it("verification fails", async () => {
     const f = fixture();
-    f.agent.verify.mockResolvedValue({ ok: false, log: "fixture check failed" });
-    const built = await f.run(labelEvent());
-    expect(built).toEqual({ status: "not-implemented", pr: null });
+    const warn = vi.spyOn(console, "warn");
+    if (process.env.HARNESS_TRACE !== "1") warn.mockImplementation(() => {});
+    const { result } = await f.implement("Set the option to true.\n");
+    expect(result).toEqual({ status: "not-implemented", pr: null });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "verify",
+        ok: false,
+        log: expect.stringContaining("✖ documents the previewMode setting"),
+      }),
+    );
     expect(f.labels.has(STATES.attention.name)).toBe(true);
-    expect(f.publication).not.toHaveBeenCalled();
+    expect(f.createPull).not.toHaveBeenCalled();
     expect(f.reviewQueue).toEqual([]);
-    const comment = vi.mocked(upsertMarkedComment).mock.lastCall?.[5];
+    const comment = f.comments.at(-1)?.body;
     expect(comment).toContain("failed on it in the sandbox");
     console.info(
       `[local fixture: verification fails] Issue: ${[...f.labels].join(", ")}. No PR or review.\n${comment}`,

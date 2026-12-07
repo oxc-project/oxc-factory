@@ -6,7 +6,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 
 - Run `vp run ready` before you finish. It generates Worker types, runs `vp check` (format, lint, types), runs every app's `test` script, and builds every app. CI runs the same command, and it is the required `ci` check.
 - Unit tests live next to the code as `*.test.ts`, import from `vite-plus/test`, and cover pure modules only. `apps/factory/vite.config.ts` leaves the Workers plugin out in test mode, so they run in Node.
-- `vp run harness` runs the optional offline implement → review scenarios in `apps/factory/local/`. Put cross-workflow scenarios there; reuse `apps/factory/src/fixtures/implement-workflow.ts` for the simulated GitHub, sandbox and workflow steps. Do not add development bindings to the deployed Worker. See README.md's Development section for filtering and watch mode.
+- `vp run harness` runs the optional offline implement → review scenarios in `apps/factory/local/`. Put cross-workflow scenarios there. Script model responses, not the workspace diff or verification result: the harness runs the real tools and checks in temporary Git checkouts with local runtime and GitHub adapters. Do not add development bindings to the deployed Worker. See README.md's Development section for filtering and watch mode.
 - Run `cf` as `vpx cf <command>`; it is a local dev dependency.
 - `.github/workflows/deploy.yml` deploys on push to `main`, uploading the code and the Worker secrets together.
 - To test an agent end to end after a deploy, follow the steps in the README's "Running and inspecting" section:

@@ -183,7 +183,9 @@ Commands:
   vp run harness -t blocking     # just the PR with a blocking review finding
   ```
 
-  The harness sends a label event through the implementation router, runs the workflow, then gives the reviewer the request the implementer actually enqueued. It prints the resulting issue labels, reviewed head, findings and merge decision. The `approve`, `blocking`, `head changes during review`, and `verification fails` scenarios use scripted model answers, an in-memory GitHub client, and simulated sandbox/Workflow steps. They need no credentials, Docker or network and cannot open a PR. They do not test model quality, Cloudflare retries, live GitHub permissions or automatic fixes. The harness is opt-in; it does not add a CI job.
+  The harness sends a label event through the implementation router and feeds scripted model responses to the AI SDK. The production `write_file` tool applies the edit in a temporary Git checkout, and the production verifier runs `vp run ready` against the fixture repository. A correct edit is committed through a local stand-in for GitHub and handed to the reviewer at that commit; an incorrect edit fails the fixture's real test and never gets a PR. The harness prints the resulting issue labels, reviewed head, findings and merge decision.
+
+  This is a Node test: it runs the workflow code with local steps and a local substitute for the Container and GitHub API. It needs Git and Vite+, but no credentials, Docker, hosted model or live GitHub writes. It does not test model quality, Think persistence, Cloudflare retries, or live GitHub behavior. The harness is opt-in; it does not add a CI job.
 
   While editing, run `vp test watch --config local/vite.config.ts` from `apps/factory`. To see the workflows' structured logs for one run, use `HARNESS_TRACE=1 vp run --no-cache factory#harness -t blocking` from the repository root.
 
