@@ -3,6 +3,7 @@
  * verifies the signature and hands the trigger to the issue's agent.
  */
 import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
+import { isPlanLabel } from "../plan/webhook.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { IMPLEMENT_LABEL, SKIP_LABEL, STATE_LABELS } from "./labels.ts";
 
@@ -57,7 +58,8 @@ export function triggerAuthority(trigger: Trigger): Authority {
  * - adding `triage: implement` does (the workflow checks, live, that an assignee who can push
  *   added it, and implements the feature request).
  *
- * Bots (the factory included), pull requests, closed issues and other repositories never do.
+ * Bots (the factory included), pull requests, closed issues and other repositories never do;
+ * nor does an issue with any `plan:` label, which the plan agent handles (`src/plan/webhook.ts`).
  */
 export function route(
   event: string,
@@ -74,6 +76,8 @@ export function route(
   if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
   const labels = labelNames(issue.labels ?? []);
   if (hasLabel(labels, SKIP_LABEL)) return { ignore: `labeled ${SKIP_LABEL}` };
+  const planLabel = labels.find(isPlanLabel);
+  if (planLabel) return { ignore: `labeled ${planLabel}` };
 
   if (event === "issues") {
     if (payload.action === "opened" || payload.action === "reopened") {

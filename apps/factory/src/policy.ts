@@ -34,7 +34,7 @@ export function normalizePath(path: string): string {
 }
 
 /** Why `pattern` is not a valid path pattern, or null if it is. */
-function patternError(pattern: string): string | null {
+export function patternError(pattern: string): string | null {
   if (pattern.startsWith("/")) return "must be relative to the repository root";
   if (/[\0\\]/.test(pattern)) return "may not contain NUL or backslashes";
   if (/[[\]{}!]/.test(pattern)) return "supports only `*`, `**` and `?` (no `[]`, `{}` or `!`)";

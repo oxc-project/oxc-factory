@@ -128,6 +128,21 @@ describe("route", () => {
     expect(route("issue_comment", edited, REPO, DELIVERY)).toHaveProperty("ignore");
   });
 
+  it("leaves issues with any plan: label to the plan agent", () => {
+    for (const label of ["plan: run", "Plan: Ready", "plan: approved", "plan: other"]) {
+      const direction = issuePayload({
+        issue: { number: 7, state: "open", labels: [{ name: label }] },
+      });
+      expect(route("issues", direction, REPO, DELIVERY)).toEqual({ ignore: `labeled ${label}` });
+      expect(
+        route("issue_comment", commentPayload("/triage", "bob", [label]), REPO, DELIVERY),
+      ).toHaveProperty("ignore");
+    }
+    // A comment that starts with /plan is no longer anything special.
+    const reply = commentPayload("/plan", "alice", ["triage: needs info"]);
+    expect(route("issue_comment", reply, REPO, DELIVERY)).toHaveProperty("trigger");
+  });
+
   it("ignores the factory's own comments", () => {
     const own = commentPayload("/triage", "oxc-captain[bot]", ["triage: needs info"]);
     own.sender = { login: "oxc-captain[bot]", type: "Bot" };

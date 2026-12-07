@@ -1,0 +1,240 @@
+import { describe, expect, it } from "vite-plus/test";
+import { NO_POLICY, type RepoPolicy } from "../policy.ts";
+import {
+  MAX_PLAN_BYTES,
+  areaTouches,
+  buildBy,
+  checkBoard,
+  mayOverlap,
+  validatePlan,
+  type PlanOutput,
+} from "./board.ts";
+
+type Task = PlanOutput["tasks"][number];
+
+function task(id: string, files: string[], depends_on: string[] = []): Task {
+  return {
+    id,
+    title: `Task ${id}`,
+    depends_on,
+    files,
+    brief: "Do it.",
+    done: ["it works"],
+    size: "S",
+  };
+}
+
+function plan(tasks: Task[], extra: Partial<PlanOutput> = {}): PlanOutput {
+  return { summary: "A plan.", tasks, questions: [], out_of_scope: [], ...extra };
+}
+
+function errors(input: unknown, policy: RepoPolicy = NO_POLICY): string[] {
+  const result = validatePlan(input, policy);
+  return result.ok ? [] : result.errors;
+}
+
+describe("mayOverlap", () => {
+  it("compares literal prefixes up to the first wildcard", () => {
+    expect(mayOverlap("apps/website/", "apps/factory/")).toBe(false);
+    expect(mayOverlap("apps/", "apps/website/src/")).toBe(true);
+    expect(mayOverlap("Apps/Website/", "apps/website/x.ts")).toBe(true);
+    expect(mayOverlap("apps/*/src/", "apps/website/")).toBe(true);
+    expect(mayOverlap("docs/", "docs-old/")).toBe(false);
+    // Text, not segments: over-approximates.
+    expect(mayOverlap("docs", "docs-old/")).toBe(true);
+    // A leading wildcard overlaps everything.
+    expect(mayOverlap("**/*.test.ts", "apps/website/")).toBe(true);
+    expect(mayOverlap("*.md", "README.md")).toBe(true);
+  });
+});
+
+describe("areaTouches and buildBy", () => {
+  it("gives a person every task that may touch the floor or triage_forbidden", () => {
+    expect(buildBy(["apps/website/"], NO_POLICY)).toBe("factory");
+    expect(buildBy(["apps/website/", ".github/workflows/"], NO_POLICY)).toBe("person");
+    expect(buildBy([".agents/skills/plan/"], NO_POLICY)).toBe("person");
+    expect(buildBy([".vite-hooks"], NO_POLICY)).toBe("person");
+    expect(buildBy(["**/*.md"], NO_POLICY)).toBe("person");
+    expect(buildBy([".git*"], NO_POLICY)).toBe("person");
+    const policy = { ...NO_POLICY, triage_forbidden: ["apps/factory/src/", "*/secret/"] };
+    expect(buildBy(["apps/factory/"], policy)).toBe("person");
+    expect(buildBy(["apps/factory/src/plan/"], policy)).toBe("person");
+    expect(buildBy(["apps/website/"], policy)).toBe("person");
+    expect(buildBy(["docs/"], { ...NO_POLICY, triage_forbidden: ["apps/factory/src/"] })).toBe(
+      "factory",
+    );
+  });
+
+  it("counts a symbolic link at the area's literal path", () => {
+    expect(areaTouches("crates/oxc", "crates/*/src/")).toBe(true);
+    expect(areaTouches("docs/", "crates/*/src/")).toBe(false);
+  });
+});
+
+describe("validatePlan", () => {
+  it("accepts a valid plan and sets build and merge", () => {
+    const result = validatePlan(
+      plan([task("t01", ["apps/website/"]), task("t02", [".github/"], ["t01"])], {
+        questions: [{ id: "q1", text: "Which?", options: ["this", "that"], recommended: "b" }],
+      }),
+      NO_POLICY,
+    );
+    expect(result).toEqual({
+      ok: true,
+      plan: {
+        summary: "A plan.",
+        out_of_scope: [],
+        questions: [
+          { id: "q1", text: "Which?", options: { a: "this", b: "that" }, recommended: "b" },
+        ],
+        tasks: [
+          { ...task("t01", ["apps/website/"]), build: "factory", merge: "person" },
+          { ...task("t02", [".github/"], ["t01"]), build: "person", merge: "person" },
+        ],
+      },
+    });
+  });
+
+  it("refuses ids that repeat, and dependencies on nothing or on themselves", () => {
+    expect(errors(plan([task("t01", ["a/"]), task("t01", ["b/"])]))).toEqual([
+      "t01: the id is used twice",
+    ]);
+    expect(errors(plan([task("t01", ["a/"], ["t09"])]))).toEqual([
+      "t01: depends on t09, which is not a task",
+    ]);
+    expect(errors(plan([task("t01", ["a/"], ["t01"])]))).toEqual(["t01: depends on itself"]);
+    expect(errors(plan([task("t01", ["a/"]), task("t02", ["b/"], ["t01", "t01"])]))).toEqual([
+      "t02: lists t01 twice in depends_on",
+    ]);
+  });
+
+  it("refuses a cycle", () => {
+    const tasks = [
+      task("t01", ["a/"], ["t03"]),
+      task("t02", ["b/"], ["t01"]),
+      task("t03", ["c/"], ["t02"]),
+    ];
+    expect(errors(plan(tasks))).toEqual(["the tasks' dependencies have a cycle"]);
+  });
+
+  it("refuses patterns the policy syntax refuses", () => {
+    const bad = ["/abs", "a/../b", "a/[x]", "a**/b", "a\\b", "./a"];
+    const result = errors(plan([task("t01", bad)]));
+    expect(result).toHaveLength(bad.length);
+    expect(result[0]).toContain('"/abs"');
+  });
+
+  it("refuses overlapping areas of tasks that may run at once", () => {
+    expect(errors(plan([task("t01", ["apps/"]), task("t02", ["apps/website/"])]))).toEqual([
+      expect.stringContaining("t01 and t02 may run at once"),
+    ]);
+    // Ordered, directly or through another task: fine.
+    expect(
+      errors(
+        plan([
+          task("t01", ["apps/"]),
+          task("t02", ["docs/"], ["t01"]),
+          task("t03", ["apps/website/"], ["t02"]),
+        ]),
+      ),
+    ).toEqual([]);
+    expect(errors(plan([task("t01", ["docs/"]), task("t02", ["apps/"])]))).toEqual([]);
+  });
+
+  it("enforces the caps", () => {
+    const many = Array.from({ length: 13 }, (_, i) =>
+      task(`t${String(i + 1).padStart(2, "0")}`, [`dir${i}/`]),
+    );
+    expect(errors(plan(many))).toEqual([expect.stringContaining("tasks")]);
+    expect(errors(plan([]))).toEqual([expect.stringContaining("tasks")]);
+    const files = Array.from({ length: 21 }, (_, i) => `d${i}/`);
+    expect(errors(plan([task("t01", files)]))).toEqual([expect.stringContaining("files")]);
+    const questions = Array.from({ length: 6 }, (_, i) => ({
+      id: `q${i + 1}`,
+      text: "?",
+      options: ["a", "b"],
+      recommended: "a" as const,
+    }));
+    expect(errors(plan([task("t01", ["a/"])], { questions }))).toEqual([
+      expect.stringContaining("questions"),
+    ]);
+    const huge = plan([{ ...task("t01", ["a/"]), brief: "x".repeat(MAX_PLAN_BYTES) }]);
+    expect(errors(huge)).toEqual([expect.stringContaining("bytes of JSON")]);
+    expect(errors(plan([{ ...task("t01", ["a/"]), title: "x".repeat(101) }]))).toHaveLength(1);
+    expect(errors(plan([{ ...task("t01", ["a/"]), done: [] }]))).toHaveLength(1);
+    expect(errors(plan([{ ...task("t01", ["a/"]), id: "task1" }]))).toHaveLength(1);
+    expect(errors(plan([{ ...task("t01", ["a/"]), title: "   " }]))).toHaveLength(1);
+  });
+
+  it("refuses a recommendation that is not an option, and repeated question ids", () => {
+    const q = { id: "q1", text: "?", options: ["x", "y"], recommended: "c" as const };
+    expect(errors(plan([task("t01", ["a/"])], { questions: [q] }))).toEqual([
+      "q1: recommends c, which is not an option",
+    ]);
+    const r = { ...q, recommended: "a" as const };
+    expect(errors(plan([task("t01", ["a/"])], { questions: [r, r] }))).toEqual([
+      "q1: the id is used twice",
+    ]);
+  });
+
+  it("refuses what is not a plan", () => {
+    expect(errors(null)).not.toEqual([]);
+    expect(errors({})).not.toEqual([]);
+    expect(errors(undefined)).not.toEqual([]);
+  });
+});
+
+describe("checkBoard", () => {
+  const expected = { repo: "oxc-project/oxc-factory", issue: 42 };
+  function board(policy: RepoPolicy = NO_POLICY) {
+    const result = validatePlan(
+      plan([task("t01", ["apps/website/"]), task("t02", ["docs/"])], {
+        questions: [{ id: "q1", text: "Which?", options: ["x", "y"], recommended: "a" }],
+      }),
+      policy,
+    );
+    if (!result.ok) throw new Error(result.errors.join("; "));
+    return {
+      version: 1,
+      ...expected,
+      direction: { title: "Do it", sha256: "a".repeat(64), updated_at: "2026-12-04T00:00:00Z" },
+      base_sha: "b".repeat(40),
+      plan_run: "plan-42-x",
+      planned_at: "2026-12-04T00:00:00Z",
+      ...result.plan,
+    };
+  }
+
+  it("accepts the board validatePlan made, as it is", () => {
+    const committed = board();
+    expect(checkBoard(JSON.stringify(committed, null, 2), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: committed,
+    });
+  });
+
+  it("refuses a board the policy has since changed", () => {
+    const text = JSON.stringify(board());
+    const policy = { ...NO_POLICY, triage_forbidden: ["docs/"] };
+    expect(checkBoard(text, expected, policy)).toEqual({
+      ok: false,
+      errors: [expect.stringContaining("t02: the board says build factory")],
+    });
+  });
+
+  it("refuses another issue, bad JSON, or a board that fails validation", () => {
+    const text = JSON.stringify(board());
+    expect(checkBoard(text, { ...expected, issue: 43 }, NO_POLICY).ok).toBe(false);
+    expect(checkBoard(text, { ...expected, repo: "a/b" }, NO_POLICY).ok).toBe(false);
+    expect(checkBoard("{", expected, NO_POLICY).ok).toBe(false);
+    const broken = board();
+    broken.tasks[1]!.files = ["apps/"];
+    expect(checkBoard(JSON.stringify(broken), expected, NO_POLICY).ok).toBe(false);
+    const lettered = JSON.parse(text);
+    lettered.questions[0].options = { b: "x", a: "y" };
+    expect(checkBoard(JSON.stringify(lettered), expected, NO_POLICY).ok).toBe(false);
+    const forged = JSON.parse(text);
+    forged.tasks[0].merge = "factory";
+    expect(checkBoard(JSON.stringify(forged), expected, NO_POLICY).ok).toBe(false);
+  });
+});

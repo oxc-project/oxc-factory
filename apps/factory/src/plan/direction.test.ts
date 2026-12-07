@@ -1,0 +1,170 @@
+import { describe, expect, it } from "vite-plus/test";
+import type { Octokit } from "../github.ts";
+import { directionText } from "./board.ts";
+import {
+  MAX_AUTHORS,
+  checkLabeler,
+  directionHash,
+  labelProblem,
+  lastLabeled,
+  writersComments,
+  type ListedEvent,
+} from "./direction.ts";
+
+describe("lastLabeled", () => {
+  const event = (
+    id: number,
+    name: string,
+    login: string,
+    overrides: Partial<ListedEvent> = {},
+  ): ListedEvent => ({
+    id,
+    event: "labeled",
+    created_at: `2026-12-04T00:00:0${id}Z`,
+    actor: { login, type: login.endsWith("[bot]") ? "Bot" : "User" },
+    label: { name },
+    ...overrides,
+  });
+
+  it("names whoever last added the label, without case", () => {
+    const events = [
+      event(1, "plan: approved", "bob"),
+      event(2, "plan: run", "carol"),
+      event(3, "Plan: Approved", "dave"),
+      event(4, "plan: approved", "eve", { event: "unlabeled" }),
+    ];
+    expect(lastLabeled(events, "plan: approved")).toEqual({
+      actor: "dave",
+      bot: false,
+      at: "2026-12-04T00:00:03Z",
+      eventId: 3,
+    });
+    expect(lastLabeled(events, "plan: run")?.actor).toBe("carol");
+    expect(lastLabeled(events, "plan: ready")).toBeNull();
+    expect(lastLabeled([event(1, "plan: run", "x[bot]")], "plan: run")?.bot).toBe(true);
+    expect(lastLabeled([event(1, "plan: run", "x", { actor: null })], "plan: run")?.actor).toBe("");
+  });
+});
+
+describe("labelProblem", () => {
+  const by = { actor: "bob", bot: false, at: "2026-12-04T00:00:00Z", eventId: 1 };
+
+  it("accepts a label the issue has, last added by the webhook's sender", () => {
+    expect(labelProblem(["plan: run"], by, { kind: "plan", labeler: "bob" })).toBeNull();
+    expect(labelProblem(["Plan: Approved"], by, { kind: "approve", labeler: "BOB" })).toBeNull();
+  });
+
+  it("refuses a label the events credit to someone other than the sender", () => {
+    expect(labelProblem(["plan: run"], by, { kind: "plan", labeler: "tess" })).toContain("tess");
+    expect(labelProblem(["plan: run"], by, { kind: "plan" })).toContain("do not show");
+  });
+
+  it("refuses a label that is gone, unattributed or a bot's", () => {
+    expect(labelProblem(["plan: ready"], by, { kind: "approve", labeler: "bob" })).toContain(
+      "no longer labeled",
+    );
+    expect(labelProblem(["plan: run"], null, { kind: "plan", labeler: "bob" })).toContain(
+      "do not show",
+    );
+    expect(
+      labelProblem(["plan: run"], { ...by, actor: "" }, { kind: "plan", labeler: "bob" }),
+    ).toContain("do not show");
+    expect(
+      labelProblem(["plan: run"], { ...by, bot: true }, { kind: "plan", labeler: "bob" }),
+    ).toContain("bot");
+  });
+});
+
+describe("directionHash", () => {
+  it("hashes title and body unambiguously", async () => {
+    expect(await directionHash("a", "b")).toMatch(/^[0-9a-f]{64}$/);
+    expect(await directionHash("a b", "")).not.toBe(await directionHash("a", " b"));
+    expect(directionText("a", "b")).toBe('["a","b"]');
+  });
+});
+
+describe("writersComments", () => {
+  const comment = (login: string, body: string, type = "User") => ({
+    user: { login, type },
+    body,
+    created_at: "2026-12-04T00:00:00Z",
+  });
+
+  it("keeps writers' comments only, oldest first, and checks each author once", async () => {
+    const checked: string[] = [];
+    const kept = await writersComments(
+      [
+        comment("bob", "first"),
+        comment("eve", "ignore me"),
+        comment("oxc-captain[bot]", "plan", "Bot"),
+        comment("bob", "second"),
+      ],
+      async (login) => {
+        checked.push(login);
+        return login === "bob";
+      },
+    );
+    expect(kept.map((c) => c.body)).toEqual(["first", "second"]);
+    expect(checked.sort()).toEqual(["bob", "eve"]);
+  });
+
+  it("checks at most MAX_AUTHORS authors, the newest first", async () => {
+    const comments = Array.from({ length: MAX_AUTHORS + 5 }, (_, i) => comment(`u${i}`, `c${i}`));
+    let calls = 0;
+    const kept = await writersComments(comments, async () => {
+      calls++;
+      return true;
+    });
+    expect(calls).toBe(MAX_AUTHORS);
+    expect(kept[0]!.body).toBe("c5");
+  });
+});
+
+describe("checkLabeler", () => {
+  const ref = { owner: "oxc-project", repo: "oxc-factory" };
+  // Just the calls checkLabeler makes: the issue's events and a collaborator's permission.
+  const github = (labeler: string, permission: string) =>
+    ({
+      paginate: async () => [
+        {
+          id: 1,
+          event: "labeled",
+          created_at: "2026-12-04T00:00:00Z",
+          actor: { login: labeler, type: "User" },
+          label: { name: "plan: run" },
+        },
+      ],
+      rest: {
+        issues: { listEvents: () => undefined },
+        repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission } }) },
+      },
+    }) as unknown as Octokit;
+
+  it("refuses a plan: label added by someone who cannot push", async () => {
+    // The triage role can add labels; GitHub reports it as read.
+    for (const kind of ["plan", "approve"] as const) {
+      const label = kind === "plan" ? "plan: run" : "plan: approved";
+      const trigger = { issue: 42, kind, deliveryId: "d", labeler: "tess" };
+      const result = await checkLabeler(github("tess", "read"), ref, trigger, [label]);
+      expect(result).toHaveProperty("refuse");
+    }
+  });
+
+  it("refuses when the events name someone other than the webhook's sender", async () => {
+    // The events lag the webhook: they still show a writer's earlier addition, while the
+    // sender, who cannot push, added the label again. The writer is never credited.
+    for (const labeler of ["tess", undefined]) {
+      const trigger = { issue: 42, kind: "approve" as const, deliveryId: "d", labeler };
+      const result = await checkLabeler(github("bob", "write"), ref, trigger, ["plan: approved"]);
+      expect(result).toHaveProperty("refuse");
+    }
+  });
+
+  it("accepts a labeler who can push", async () => {
+    const trigger = { issue: 42, kind: "plan" as const, deliveryId: "d", labeler: "Bob" };
+    const result = await checkLabeler(github("bob", "write"), ref, trigger, ["plan: run"]);
+    expect(result).toEqual({
+      labeled: { actor: "bob", bot: false, at: "2026-12-04T00:00:00Z", eventId: 1 },
+    });
+  });
+});

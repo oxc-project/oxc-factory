@@ -9,21 +9,21 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - Run `cf` as `vpx cf <command>`; it is a local dev dependency.
 - `.github/workflows/deploy.yml` deploys on push to `main`, uploading the code and the Worker secrets together.
 - To test an agent end to end after a deploy, follow the steps in the README's "Running and inspecting" section:
-  - start a bump-deps run with `vpx cf workflows instances create bump-deps --body ...`, a triage run with `POST /triage` (or a `/triage` comment on an issue), or a review run with a `/review` comment on a pull request;
-  - watch it with `vpx cf workflows instances get <id> --workflow-name <bump-deps|triage|review>`;
+  - start a bump-deps run with `vpx cf workflows instances create bump-deps --body ...`, a triage run with `POST /triage` (or a `/triage` comment on an issue), a review run with a `/review` comment on a pull request, or a plan run by adding `plan: run` to an issue (then `plan: approved` to approve its board);
+  - watch it with `vpx cf workflows instances get <id> --workflow-name <bump-deps|triage|review|plan>`;
   - read its log with `vpx apps/factory/scripts/logs.ts <id>`.
 
 ## Code map
 
 - `apps/factory`, the agents, deployed as the `factory` Worker:
-  - `src/index.ts`: the Worker entry. It handles the cron, `POST /run`, `POST /triage`, and `POST /webhook`, which it routes to triage (issues) or review (pull requests).
+  - `src/index.ts`: the Worker entry. It handles the cron, `POST /run`, `POST /triage`, and `POST /webhook`, which it routes to plan (`plan: run` and `plan: approved` added to an issue), triage (other issue events) or review (pull requests).
   - `src/agents.ts`: each agent's Durable Object, by repository, issue or pull request.
   - `src/sandbox-agent.ts`: `SandboxAgent`, the Think agent base class whose Durable Object owns a sandbox Container.
     - The sandbox bootstrap and snapshots.
     - The model tools: `run_command`, `write_file`, `fetch_url`.
   - `src/tools.ts`: the pure helpers behind the sandbox and the tools: workspace paths, the fetch allowlist, truncation, `git diff --raw` parsing.
-  - `src/steps.ts`: what the Workflows share: step retry settings, `prepareSandbox()`, the prepare step, which creates and revokes the clone token, and `readChanges()`, which fails a step without retries on a change the factory does not commit (a submodule).
-  - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage and review agents. It queues runs: one active, at most one pending, kept and retried when its start fails.
+  - `src/steps.ts`: what the Workflows share: step retry settings, `prepareSandbox()`, the prepare step, which creates and revokes the clone token, `readChanges()`, which fails a step without retries on a change the factory does not commit (a submodule), and `readSkillAt()`, which reads a skill through the API for the agents that must not read it from their sandbox (review, plan).
+  - `src/run-queue.ts`: `QueuedSandboxAgent`, the base of the triage, review and plan agents. It queues runs: one active, at most one pending, kept and retried when its start fails.
   - `src/run-queue-decision.ts`: `decide()`, the queue's pure decision: what a new trigger does, and when a command's author must be checked before it may take or replace the pending trigger.
   - `src/snapshots.ts`: `SnapshotRegistry`, where each agent class keeps its sandbox snapshots.
   - `src/environment.ts`: a repository's `.agents/environment.json`: its schema, the environment snapshot's key, and when to restore or build it.
@@ -61,6 +61,18 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `pr.ts`: loading the pull request, deciding who may have it merged (`Eligibility`), and reading the checks a merge waits for (`loadCheckGate()`).
     - `merge.ts`: the merge gate's pure logic: the compared files, `stopReason()`, `mergeReadiness()`.
     - `report.ts`, `prompt.ts`: the output schema, `mergeDecision()`, review rendering, and the prompts.
+  - `src/plan/`, the plan agent (self-development M1, `docs/design/self-development-m1.md`):
+    - `webhook.ts`: the plan labels (`PLAN_LABELS`), `route()` for `plan: run` and `plan: approved` added to an issue, and `isPlanLabel()`, by which triage's route skips plan issues.
+    - `agent.ts`: `PlanAgent`, one per direction issue; its queue runs both kinds of trigger. It records when plan runs start and end, and `planningAt()` asks the Workflows API whether a run that recorded no end (a terminated one) still runs.
+    - `planning.ts`: `inProgressAt()`, whether a plan run was in progress when `plan: approved` was added, `runEnded()`, and `committedBefore()`.
+    - `workflow.ts`: `PlanWorkflow`, the run.
+      - A plan run: load-direction → remove-run-label → plan-started → reset-conversation → prepare → read-policy → read-skill (through the API) → plan (`step.prompt`) → validate-plan → (fix-plan → validate-fixed-plan) → publish-board → status → labels (`plan: ready` on, `plan: approved` off) → comment → plan-ended → cleanup.
+      - An approval: load-approval → check-board → record → status → labels (`plan: ready` off) → comment. No sandbox.
+      - A refused label: find-status → comment → remove-label → record-end.
+    - `board.ts`: the planner's output schema, `validatePlan()` (shape, caps, dependencies, patterns, disjoint areas, `build` and `merge`), `checkBoard()` for an approval, and `board.json`'s shape.
+    - `branch.ts`: the orphan board branch `factory/plan-<n>`: `boardHistoryProblem()`, reading it, and `writeRevision()` by compare-and-swap.
+    - `direction.ts`: who last added a label, from the issue's events (`lastLabeled()`, `labelProblem()`, `checkLabeler()`), the issue, its writers' comments, and the direction's hash.
+    - `report.ts`, `prompt.ts`: the status comment and run comments, and the prompts.
   - `cloudflare.config.ts`: bindings, secrets, cron, containers.
 - `apps/website`, a TanStack Start app deployed as the `oxc-factory` Worker:
   - `src/routes/`: the pages.
@@ -68,7 +80,8 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/server/`: Cloudflare API calls and server functions.
   - `src/run-view.ts`: the serializable view models.
 - `.github/workflows/relay.yml`: forwards the repository's issue and pull request events to `POST /webhook`, signed like an App webhook delivery, with an Access service token when one is set.
-- `.agents/skills/{bump-deps,triage,review}/SKILL.md`: the skills the agents follow on this repository. Changing them changes what the agents do here.
+- `.github/ISSUE_TEMPLATE/direction.yml`: the issue form for a direction. It applies no labels: GitHub applies a form's labels for any author, so a `plan:` label there would let anyone opt an issue out of triage. A writer adds `plan: run`.
+- `.agents/skills/{bump-deps,triage,review,plan}/SKILL.md`: the skills the agents follow on this repository. Changing them changes what the agents do here.
 
 ## Rules
 
@@ -76,7 +89,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 
 - Credentials stay in Workflow steps. Never pass a token to the sandbox or to the agent's tools, and never return one from a step, because step results are persisted. There are two exceptions, each a read-only token scoped to the one repository, created by `createScopedToken()` in `src/github.ts` and revoked right after its one use:
   - The clone token. It is contents:read only, it is created and revoked inside the prepare step (`prepareSandbox()` in `src/steps.ts`), and it reaches git only through `GIT_CONFIG_*` env vars. Nothing else uses it: the prepare step reads the environment file with the App's own client, as other steps read the policy and the skill.
-  - The queue's write-access token. It is metadata:read only, and `QueuedSandboxAgent` creates it in its Durable Object, outside any step, to check live whether a `/triage` or `/review` command's author can push before the command takes or displaces the pending slot. It never reaches the sandbox, the tools, storage or a step result.
+  - The queue's write-access token. It is metadata:read only, and `QueuedSandboxAgent` creates it in its Durable Object, outside any step, to check live whether a `/triage` or `/review` command's author, or the sender of a `plan: run` or `plan: approved` label, can push before the trigger takes or displaces the pending slot. It never reaches the sandbox, the tools, storage or a step result.
 
 ### Workflows
 
@@ -113,7 +126,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - Who may rerun triage is checked in `load-issue` against live data (`hasWriteAccess`), not from the webhook payload: webhooks report private organization members as contributors.
 - A feature request is implemented only when `checkApprover()` confirms against live data that the issue still has `triage: implement`, that the issue's events show the last person to add it is the one the webhook named, and that they are a current assignee who passes `hasWriteAccess`. Their guidance is only what they wrote on the issue (`approverGuidance()`), wrapped in `<approval>`; it is the design, but it does not change the agent's rules. The labels step removes `triage: implement`, so adding it again retries; `staleStateLabels()` must keep it, as it keeps `triage: skip`. The implementation goes to `factory/feature-<n>`, which review's `eligibility()` never merges: a feature is larger than a fix and the factory deploys what merges, so its code owner merges it. Keep feature branches out of `mergeDecision()`.
 - `step.reportComplete` comes after the cleanup step, so the issue's next queued run never meets this run's sandbox.
-- The relay workflow runs with secrets on events anyone can cause, `pull_request_target` from forks included. It never checks out code and never puts event text into a command: the payload reaches curl as a file, and secrets stay off command lines. Its `if` may only skip events both `route()`s always ignore; they decide.
+- The relay workflow runs with secrets on events anyone can cause, `pull_request_target` from forks included. It never checks out code and never puts event text into a command: the payload reaches curl as a file, and secrets stay off command lines. Its `if` may only skip events every `route()` (plan's, triage's and review's) always ignores; they decide. A new command or label an agent routes on needs a clause there too.
 
 ### review
 
@@ -131,6 +144,17 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - The merge waits for the required checks only: `unstable` (an optional check failing) merges, but only when the base branch requires status checks, read live in every merge check from its branch protection and rulesets (`loadCheckGate()`, where a 403 or 404 reads as none). Without them, `unstable` also means a check pending or failing, so the merge waits until every check run and commit status on the reviewed commit has passed. It waits out a failed check in case it is re-run, waits `NO_CHECKS_GRACE_CHECKS` merge checks that read the checks for a first one when it sees none, and refuses a commit whose checks it cannot read (a 403 or 404), whatever its state, naming the Checks and Commit statuses read access the App lacks. It reads the checks only for the states that can merge (`needsCheckGate()`), and a rate-limited 403, or any 429, is not retried: that merge check waits, keeping the last state and check it read, and is not read as none. The not-merged comment names what GitHub last reported, or the check it waited for (`mergeReadiness()`, `waitedReason()`).
 - The merge waits after the cleanup step, so no sandbox is held while checks run.
 - GitHub lets no one approve their own pull request, so on the App's own the review is a COMMENT (`reviewEvent`); the merge decision does not depend on the review event.
+
+### plan
+
+- A plan run starts only from `plan: run`, and an approval only from `plan: approved`, added to an open issue by someone who passes `hasWriteAccess` live. As for `triage: implement`, the webhook's sender is the trigger's labeler: the queue checks them live before the trigger takes or displaces the pending slot, and the run (`checkLabeler()`) requires the issue to still have the label, its events (`lastLabeled()`) to name the sender as its last adder, and the sender to pass `hasWriteAccess`. Events that name someone else, or no one, are refused, never credited to an earlier adder. A label the run cannot act on is removed, with a comment saying why. The factory removes `plan: run` when a plan run starts, so adding it again plans again, and sets `plan: ready` when it publishes a board.
+- Issue and comment text are untrusted. Only comments by people who pass `hasWriteAccess` (at most `MAX_AUTHORS` checked) reach the prompt, wrapped as data like the issue and the previous board. The planner returns data; the Workflow does every write (the labels, the board commits, the comments).
+- The planner never decides who builds or merges a task. `validatePlan()` sets `build: "person"` when a task's area may touch `TRIAGE_FORBIDDEN_PREFIXES` or the policy's `triage_forbidden` (`areaTouches()`, over-approximating), and `merge: "person"` always, until a merge rule for planned tasks exists. `checkBoard()` refuses an approval when today's policy gives a different answer.
+- The board branch holds only board files, on a linear history of the App's own commits from a root (`boardHistoryProblem()`), so a push to it runs no workflow and no pull request can merge it. It moves only by `moveBranch()` from the tip read just before; any commit that is not the App's (a hand edit) refuses both a new plan and an approval. Plan boards are never merged into the default branch.
+- An approval approves the branch's tip, and only when that tip was committed before `plan: approved` was added (`committedBefore()`, the same second counting as after), no plan run was in progress when it was added (`planningAt()`; a run the Workflows API reports ended, terminated included, no longer counts), the board still passes `checkBoard()` against the policy at the default branch's head, and the issue's title and body still hash to the board's `direction.sha256`. Otherwise the factory removes the label and says why. A new board removes `plan: approved`. The approver's login comes from the issue's events, never from agent text. M1 does nothing else on approval: nothing is built from a board yet.
+- The skill and the policy are read through the API at the default branch's head, never from the sandbox. An invalid policy refuses the plan.
+- Triage skips issues with any `plan:` label (`isPlanLabel()`).
+- Agent text reaches GitHub only through `src/markdown.ts`: table cells through `neutralize()` with pipes escaped, prose through `neutralize({ comment: true })`, patterns through `inlineCode()`, and validation errors in a `fence()`.
 
 ### Sandbox
 
