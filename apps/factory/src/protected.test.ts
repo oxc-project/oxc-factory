@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import policyText from "../../../.agents/policy.json?raw";
 import { NO_POLICY, parsePolicy, type RepoPolicy } from "./policy.ts";
 import {
+  autoMergeAllows,
   BUILD_CONFIG_NAMES,
   bumpDepsForbidden,
   isProtectedPath,
@@ -10,7 +11,6 @@ import {
   isSensitivePath,
   isTriageForbiddenPath,
   triageForbidden,
-  triageHumanMerge,
   type PathChange,
 } from "./protected.ts";
 
@@ -312,7 +312,7 @@ describe("repository policy", () => {
     const policy: RepoPolicy = {
       bump_deps_forbidden: ["crates/*/src/**/*.rs"],
       triage_forbidden: ["deploy/", ".github/workflows/release.yml"],
-      triage_human_merge: [],
+      auto_merge: { "triage-fix": [], "bump-deps": [] },
       tests_and_build_configs_run_at_deploy: false,
     };
     const bump = byPath(bumpDepsForbidden(policy));
@@ -340,16 +340,37 @@ describe("repository policy", () => {
     expect(byPath(bumpDepsForbidden(policy))("web/src/index.ts")).toBe(true);
   });
 
-  it("leaves paths to a person without barring the fix or bump-deps", () => {
-    const policy: RepoPolicy = { ...NO_POLICY, triage_human_merge: ["apps/*/src/"] };
-    const human = byPath(triageHumanMerge(policy));
-    expect(human("apps/factory/src/review/report.ts")).toBe(true);
-    expect(human("apps/website/README.md")).toBe(false);
-    // A symbolic link at `apps/factory` can stand in for `apps/factory/src/`; a file cannot.
-    expect(human("apps/factory")).toBe(false);
-    expect(byPath(triageHumanMerge(policy), true)("apps/factory")).toBe(true);
-    // The fix may still change them, and bump-deps is unaffected.
-    expect(byPath(triageForbidden(policy))("apps/factory/src/review/report.ts")).toBe(false);
-    expect(byPath(bumpDepsForbidden(policy))("apps/factory/src/review/report.ts")).toBe(false);
+  it("allows auto-merge only within a kind's own list, and never for a symbolic link", () => {
+    const policy: RepoPolicy = {
+      ...NO_POLICY,
+      auto_merge: { "triage-fix": ["docs/"], "bump-deps": ["pnpm-lock.yaml"] },
+    };
+    const fix = byPath(autoMergeAllows(policy, "triage-fix"));
+    const bump = byPath(autoMergeAllows(policy, "bump-deps"));
+    expect(fix("docs/a.md")).toBe(true);
+    expect(fix("pnpm-lock.yaml")).toBe(false);
+    expect(bump("pnpm-lock.yaml")).toBe(true);
+    expect(bump("docs/a.md")).toBe(false);
+    expect(byPath(autoMergeAllows(policy, "triage-fix"), true)("docs/a.md")).toBe(false);
+    expect(byPath(autoMergeAllows(NO_POLICY, "triage-fix"))("docs/a.md")).toBe(false);
+    // It only allows: the bars do not read it.
+    expect(byPath(triageForbidden(policy))("docs/a.md")).toBe(false);
+    expect(byPath(bumpDepsForbidden(policy))("docs/a.md")).toBe(false);
+  });
+
+  it("auto-merges a triage fix on this repository only for its listed Markdown files", () => {
+    const fix = byPath(autoMergeAllows(ownPolicy(), "triage-fix"));
+    expect(fix("README.md")).toBe(true);
+    expect(fix("docs/design/a.md")).toBe(true);
+    for (const path of ["README.md/a.test.ts", "docs/a.md/b.test.ts", "readme.md", "docs/a.ts"]) {
+      expect([path, fix(path)]).toEqual([path, false]);
+    }
+  });
+
+  it("auto-merges no bump-deps change on this repository", () => {
+    const bump = byPath(autoMergeAllows(ownPolicy(), "bump-deps"));
+    for (const path of ["package.json", "pnpm-lock.yaml", "README.md"]) {
+      expect([path, bump(path)]).toEqual([path, false]);
+    }
   });
 });

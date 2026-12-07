@@ -1,4 +1,10 @@
-import { normalizePath, touchesPattern, type RepoPolicy } from "./policy.ts";
+import {
+  normalizePath,
+  touchesPattern,
+  withinPattern,
+  type AutoMergeKind,
+  type RepoPolicy,
+} from "./policy.ts";
 
 /**
  * The factory's hard rules for what it commits, independent of the prompt and the skill. They are
@@ -124,12 +130,18 @@ export function triageForbidden(policy: RepoPolicy): (change: PathChange) => boo
 }
 
 /**
- * Whether only a person may merge a triage fix that makes `change`, on the repository with
- * `policy`: the policy's `triage_human_merge`. Case-insensitive, like the bars.
+ * Whether a pull request of `kind` that makes `change` may still merge without a person, on the
+ * repository with `policy`: the path is within a pattern the policy's `auto_merge` lists for that
+ * kind (`withinPattern`), and the change neither writes nor removes a symbolic link, which can
+ * stand in for paths outside the list. An empty list allows nothing. This only allows; every bar
+ * and the review agent's other merge rules still apply.
  */
-export function triageHumanMerge(policy: RepoPolicy): (change: PathChange) => boolean {
+export function autoMergeAllows(
+  policy: RepoPolicy,
+  kind: AutoMergeKind,
+): (change: PathChange) => boolean {
   return ({ path, link }) =>
-    policy.triage_human_merge.some((pattern) => touchesPattern(path, pattern, link));
+    !link && policy.auto_merge[kind].some((pattern) => withinPattern(path, pattern));
 }
 
 /**

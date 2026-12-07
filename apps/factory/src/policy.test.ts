@@ -8,6 +8,7 @@ import {
   policyFromDirectory,
   policyFromEntry,
   touchesPattern,
+  withinPattern,
 } from "./policy.ts";
 
 describe("parsePolicy", () => {
@@ -25,7 +26,7 @@ describe("parsePolicy", () => {
       policy: {
         bump_deps_forbidden: ["src/"],
         triage_forbidden: [],
-        triage_human_merge: [],
+        auto_merge: { "triage-fix": [], "bump-deps": [] },
         tests_and_build_configs_run_at_deploy: true,
       },
     });
@@ -57,20 +58,48 @@ describe("parsePolicy", () => {
         false,
       ]);
     }
-    expect(parsePolicy(JSON.stringify({ triage_human_merge: ["../src"] }))).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("triage_human_merge"),
-    });
+    expect(parsePolicy(JSON.stringify({ auto_merge: { "triage-fix": ["../src"] } }))).toMatchObject(
+      { ok: false, error: expect.stringContaining("auto_merge.triage-fix") },
+    );
     expect(
       parsePolicy(JSON.stringify({ triage_forbidden: Array.from({ length: 101 }, () => "a") })),
     ).toMatchObject({ ok: false });
   });
 
+  it("reads auto_merge per kind, each list empty when left out", () => {
+    expect(parsePolicy('{"auto_merge": {"triage-fix": ["docs/"]}}')).toMatchObject({
+      ok: true,
+      policy: { auto_merge: { "triage-fix": ["docs/"], "bump-deps": [] } },
+    });
+    expect(parsePolicy('{"auto_merge": {}}')).toMatchObject({
+      ok: true,
+      policy: { auto_merge: { "triage-fix": [], "bump-deps": [] } },
+    });
+  });
+
+  it("refuses an auto_merge it does not understand, and the old triage_human_merge", () => {
+    for (const value of [
+      { auto_merge: { "triage-fixes": ["docs/"] } },
+      { auto_merge: { maintainer: ["**"] } },
+      { auto_merge: ["docs/"] },
+      { auto_merge: { "triage-fix": "docs/" } },
+      { auto_merge: { "bump-deps": ["/docs"] } },
+      { auto_merge: { "triage-fix": Array.from({ length: 101 }, () => "a") } },
+      { auto_merge: null },
+      // Removed: a file that still has it must not leave its paths to an allowlist it never set.
+      { triage_human_merge: [] },
+    ]) {
+      expect([value, parsePolicy(JSON.stringify(value)).ok]).toEqual([value, false]);
+    }
+  });
+
   it("refuses a duplicate key, which JSON.parse would let override the first", () => {
-    const text = '{"triage_human_merge": ["apps/factory/src/"], "triage_human_merge": []}';
-    expect(parsePolicy(text)).toEqual({
+    const text = '{"triage_forbidden": ["apps/factory/src/"], "triage_forbidden": []}';
+    expect(parsePolicy(text)).toEqual({ ok: false, error: 'duplicate key "triage_forbidden"' });
+    // Inside auto_merge too, where the second list would replace the first.
+    expect(parsePolicy('{"auto_merge": {"triage-fix": [], "triage-fix": ["**"]}}')).toEqual({
       ok: false,
-      error: 'duplicate key "triage_human_merge"',
+      error: 'duplicate key "triage-fix"',
     });
     // Escapes are decoded first, and keys inside strings or other objects do not count.
     expect(duplicateKey('{"a": 1, "\\u0061": 2}')).toBe("a");
@@ -194,5 +223,39 @@ describe("touchesPattern", () => {
     // A change inside a match counts whatever it writes.
     expect(file("crates/oxc/src/lib.rs", "crates/*/src/")).toBe(true);
     expect(file("crates/oxc/src", "crates/*/src/")).toBe(true);
+  });
+});
+
+describe("withinPattern", () => {
+  it("allows a path a pattern names, or one inside a directory it names", () => {
+    expect(withinPattern("README.md", "README.md")).toBe(true);
+    expect(withinPattern("./README.md", "README.md")).toBe(true);
+    expect(withinPattern("docs/a/b.md", "docs/")).toBe(true);
+    expect(withinPattern("docs", "docs/")).toBe(true);
+    expect(withinPattern("docs/a/b.md", "docs/**/*.md")).toBe(true);
+    expect(withinPattern("apps/web/docs/a.ts", "apps/*/docs/")).toBe(true);
+  });
+
+  it("never allows a parent of what a pattern names, or a sibling", () => {
+    expect(withinPattern("docs", "docs/guide/")).toBe(false);
+    expect(withinPattern("apps", "apps/*/docs/")).toBe(false);
+    expect(withinPattern("docs-old/a.md", "docs")).toBe(false);
+    expect(withinPattern("src/a.ts", "README.md")).toBe(false);
+  });
+
+  it("matches case-sensitively", () => {
+    expect(withinPattern("readme.md", "README.md")).toBe(false);
+    expect(withinPattern("Docs/a.md", "docs/")).toBe(false);
+    expect(withinPattern("DOCS/A.MD", "docs/**/*.md")).toBe(false);
+  });
+
+  it("reads only an entry with a trailing slash as a directory", () => {
+    expect(withinPattern("README.md/a.test.ts", "README.md")).toBe(false);
+    expect(withinPattern("docs/a/b.md", "docs")).toBe(false);
+    expect(withinPattern("docs", "docs")).toBe(true);
+    expect(withinPattern("x.md/a.test.ts", "**/*.md")).toBe(false);
+    expect(withinPattern("docs/a.md/b.test.ts", "docs/**/*.md")).toBe(false);
+    expect(withinPattern("apps/web/docs/a.ts", "apps/*/docs")).toBe(false);
+    expect(withinPattern("apps/web/docs", "apps/*/docs")).toBe(true);
   });
 });

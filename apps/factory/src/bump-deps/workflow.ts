@@ -33,6 +33,7 @@ import {
 } from "../manifests.ts";
 import type { RepoPolicy } from "../policy.ts";
 import {
+  autoMergeAllows,
   bumpDepsForbidden,
   checkActionPinChange,
   isProtectedPath,
@@ -74,6 +75,36 @@ function assertPathsAllowed(files: FileChange[], policy: RepoPolicy, runId: stri
       runId,
       `bump-deps may not change ${forbidden.join(", ")} (see src/protected.ts and the repository's .agents/policy.json); a human has to make this upgrade.`,
     );
+  }
+}
+
+/**
+ * Turns off auto-merge on the App's open pull requests from `BUMP_DEPS_BRANCH`, which an earlier
+ * run may have turned on, so that a change the policy does not let merge without a person never
+ * merges once the branch moves.
+ */
+async function disableAutoMerge(
+  github: Octokit,
+  ref: RepoRef,
+  botLogin: string,
+  runId: string,
+): Promise<void> {
+  const { data: open } = await github.rest.pulls.list({
+    ...ref,
+    state: "open",
+    head: `${ref.owner}:${BUMP_DEPS_BRANCH}`,
+  });
+  for (const pull of open) {
+    if (pull.user?.login !== botLogin || !pull.auto_merge) continue;
+    await github.graphql(
+      `mutation($id: ID!) {
+        disablePullRequestAutoMerge(input: { pullRequestId: $id }) {
+          pullRequest { number }
+        }
+      }`,
+      { id: pull.node_id },
+    );
+    log("auto-merge-disabled", { runId, pr: pull.html_url });
   }
 }
 
@@ -278,6 +309,15 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           log("run-end", { runId, status: "human-pr", url, commits: foreign }, "error");
           return { status: "human-pr" as const, url };
         }
+        // Paths the policy's `auto_merge["bump-deps"]` does not list: a person merges then.
+        const manual = policyViolations(
+          files,
+          (change) => !autoMergeAllows(policy, "bump-deps")(change),
+        );
+        if (manual.length > 0) {
+          // Before the branch moves, so auto-merge an earlier run turned on never merges this.
+          await disableAutoMerge(github, ref, botLogin, runId);
+        }
         const branch = { repositoryId: repository.node_id, branch: BUMP_DEPS_BRANCH };
         // Moves the branch only from the tip read above, so a push since then fails the step and
         // its retry finds that push; and only if no one else has a pull request open from it.
@@ -310,7 +350,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         }
         const { number, node_id, html_url } = outcome;
         log("pull-request", { runId, number, url: html_url, commit: commit.sha });
-        return { status: "pr-opened" as const, node_id, html_url };
+        return { status: "pr-opened" as const, node_id, html_url, manual };
       });
       if (pr?.status === "human-pr") return pr;
       if (!pr) {
@@ -350,6 +390,18 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
       }
 
       await step.do("auto-merge", GITHUB_RETRY, async () => {
+        if (pr.manual.length > 0) {
+          log("run-end", {
+            runId,
+            status: "pr-opened",
+            url: pr.html_url,
+            autoMerge: false,
+            reason:
+              'the repository\'s .agents/policy.json does not list these paths under auto_merge["bump-deps"], so a person merges this pull request',
+            paths: pr.manual,
+          });
+          return;
+        }
         const github = await this.#github();
         // GitHub merges once the required checks pass.
         await github.graphql(
@@ -360,7 +412,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           }`,
           { id: pr.node_id },
         );
-        log("run-end", { runId, status: "pr-opened", url: pr.html_url });
+        log("run-end", { runId, status: "pr-opened", url: pr.html_url, autoMerge: true });
       });
 
       return { status: "pr-opened", url: pr.html_url };
