@@ -6,6 +6,7 @@
   "scripts": {
     "ready": "vp run -r typegen && vp check && vp run -r test && vp run -r build",
     "dev": "vp run website#dev",
+    "harness": "vp run factory#harness",
     "prepare": "vp config"
   },
   "devDependencies": {

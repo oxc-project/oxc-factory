@@ -176,6 +176,17 @@ Commands:
   vp run ready
   ```
 
+- Exercise the implementation-to-review handoff offline. From the repository root, after `vp install`:
+
+  ```bash
+  vp run harness                 # all four fixture scenarios
+  vp run harness -t blocking     # just the PR with a blocking review finding
+  ```
+
+  The harness sends a label event through the implementation router, runs the workflow, then gives the reviewer the request the implementer actually enqueued. It prints the resulting issue labels, reviewed head, findings and merge decision. The `approve`, `blocking`, `head changes during review`, and `verification fails` scenarios use scripted model answers, an in-memory GitHub client, and simulated sandbox/Workflow steps. They need no credentials, Docker or network and cannot open a PR. They do not test model quality, Cloudflare retries, live GitHub permissions or automatic fixes. The harness is opt-in; it does not add a CI job.
+
+  While editing, run `vp test watch --config local/vite.config.ts` from `apps/factory`. To see the workflows' structured logs for one run, use `HARNESS_TRACE=1 vp run --no-cache factory#harness -t blocking` from the repository root.
+
 - Run the website locally. It needs `CLOUDFLARE_READ_TOKEN` in `apps/website/.dev.vars`.
 
   ```bash

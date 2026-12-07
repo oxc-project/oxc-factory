@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "cf dev",
+    "harness": "vp test run --config local/vite.config.ts",
     "build": "cf build",
     "deploy": "cf deploy",
     "test": "vp test",
