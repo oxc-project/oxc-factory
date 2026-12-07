@@ -1,0 +1,494 @@
+import { describe, expect, it } from "vite-plus/test";
+import type { Board, BoardTask } from "./board.ts";
+import {
+  BOARD_BUDGET_MS,
+  MAX_FIX_ROUNDS,
+  MAX_RUNNING_TASKS,
+  STATUS_CAPS,
+  nextActions,
+  type Action,
+  type BoardFacts,
+  type TaskFacts,
+} from "./schedule.ts";
+import {
+  carryStatus,
+  initialStatus,
+  parseStatus,
+  replanRefusal,
+  type BuildStatus,
+} from "./status.ts";
+
+const SHA = "c".repeat(40);
+const HEAD = "d".repeat(40);
+const HEAD2 = "e".repeat(40);
+
+function task(id: string, depends_on: string[] = [], extra: Partial<BoardTask> = {}): BoardTask {
+  return {
+    id,
+    title: `Task ${id}`,
+    depends_on,
+    files: [`docs/${id}.md`],
+    brief: "Do it.",
+    done: ["it works"],
+    size: "S",
+    build: "factory",
+    merge: "person",
+    ...extra,
+  };
+}
+
+function board(tasks: BoardTask[]): Board {
+  return {
+    version: 1,
+    repo: "oxc-project/oxc-factory",
+    issue: 42,
+    direction: { title: "Do it", sha256: "a".repeat(64), updated_at: "2026-12-04T00:00:00Z" },
+    base_sha: "b".repeat(40),
+    plan_run: "plan-42-x",
+    planned_at: "2026-12-04T00:00:00Z",
+    summary: "A plan.",
+    questions: [],
+    out_of_scope: [],
+    answers: [],
+    replan: false,
+    answers_read_through: 0,
+    tasks,
+  };
+}
+
+const QUIET: BoardFacts = { stop: null, resume: null, closedOut: [], tasks: {} };
+
+function facts(tasks: Record<string, Partial<TaskFacts>>, extra: Partial<BoardFacts> = {}) {
+  const full: Record<string, TaskFacts> = {};
+  for (const [id, f] of Object.entries(tasks)) {
+    full[id] = { run: { kind: "none" }, pr: null, review: "none", ...f };
+  }
+  return { ...QUIET, ...extra, tasks: full };
+}
+
+function openPr(extra: Partial<NonNullable<TaskFacts["pr"]>> = {}): TaskFacts["pr"] {
+  return { number: 7, state: "open", head: HEAD, mergeable: true, othersCommits: false, ...extra };
+}
+
+const kinds = (actions: Action[]) =>
+  actions.map((a) =>
+    a.kind === "build"
+      ? `build ${a.task}#${a.attempt}`
+      : a.kind === "fix"
+        ? `fix ${a.task}#${a.attempt}.${a.round} ${a.cause}`
+        : a.kind === "notify"
+          ? `notify ${a.notice.kind}`
+          : a.kind,
+  );
+
+/** A status where `id` is in `state`, with a pull request when the state has one. */
+function withTask(b: Board, id: string, patch: Partial<BuildStatus["tasks"][number]>): BuildStatus {
+  const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
+  const t = status.tasks.find((x) => x.id === id)!;
+  Object.assign(t, patch);
+  return status;
+}
+
+function check(b: Board, status: BuildStatus) {
+  return parseStatus(JSON.stringify(status), b, SHA, STATUS_CAPS);
+}
+
+describe("nextActions", () => {
+  it("starts the tasks with no dependencies, and names the ones a person builds", () => {
+    const b = board([task("t01"), task("t02", ["t01"]), task("t03", [], { build: "person" })]);
+    const next = nextActions(b, null, QUIET, SHA);
+    expect(kinds(next.actions)).toEqual(["build t01#1", "notify person-builds"]);
+    expect(next.status.tasks.map((t) => t.state)).toEqual(["building", "waiting", "person-builds"]);
+    expect(next.buildingLabel).toBe(true);
+    expect(next.changed).toBe(true);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("starts at most MAX_RUNNING_TASKS at once, in board order", () => {
+    const b = board(["t01", "t02", "t03", "t04", "t05"].map((id) => task(id)));
+    const next = nextActions(b, null, QUIET, SHA);
+    expect(kinds(next.actions)).toEqual(["build t01#1", "build t02#1", "build t03#1"]);
+    expect(MAX_RUNNING_TASKS).toBe(3);
+  });
+
+  it("starts a dependent only once every dependency is merged", () => {
+    const b = board([task("t01"), task("t02"), task("t03", ["t01", "t02"])]);
+    let status = withTask(b, "t01", { state: "merged", pr: 1, head: HEAD });
+    Object.assign(status.tasks[1]!, { state: "ready", pr: 2, head: HEAD, attempt: 1 });
+    const ready = facts({ t02: { pr: openPr({ number: 2 }), review: "approve" } });
+    expect(kinds(nextActions(b, status, ready, SHA).actions)).toEqual([]);
+    const merged = facts({ t02: { pr: openPr({ number: 2, state: "merged" }) } });
+    status = nextActions(b, status, merged, SHA).status;
+    expect(status.tasks[1]!.state).toBe("merged");
+    expect(status.tasks[2]!.state).toBe("building");
+  });
+
+  it("is level-triggered: the same facts twice change nothing the second time", () => {
+    const b = board([task("t01"), task("t02", ["t01"])]);
+    const first = nextActions(b, null, QUIET, SHA);
+    const running = facts({ t01: { run: { kind: "running" } } });
+    const second = nextActions(b, first.status, running, SHA);
+    expect(second.actions).toEqual([]);
+    expect(second.changed).toBe(false);
+  });
+
+  it("sends a run's trigger again when its run cannot be found", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "building", attempt: 2, failures: 1 });
+    const next = nextActions(b, status, QUIET, SHA);
+    expect(kinds(next.actions)).toEqual(["build t01#2"]);
+    expect(next.changed).toBe(false);
+  });
+
+  it("moves a finished build to review with its pull request, and charges its time", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const done = facts({
+      t01: { run: { kind: "succeeded", ms: 1000 }, pr: openPr(), review: "pending" },
+    });
+    const next = nextActions(b, status, done, SHA);
+    expect(next.status.tasks[0]).toMatchObject({ state: "in-review", pr: 7, head: HEAD });
+    expect(next.status.sandbox_ms).toBe(1000);
+    expect(next.actions).toEqual([]);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("needs a person when a build succeeded without an open pull request", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const next = nextActions(b, status, facts({ t01: { run: { kind: "succeeded", ms: 1 } } }), SHA);
+    expect(next.status.tasks[0]).toMatchObject({ state: "needs-person" });
+    expect(kinds(next.actions)).toEqual(["notify needs-person"]);
+  });
+
+  it("retries a failed build once, then fails it", () => {
+    const b = board([task("t01")]);
+    let status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const failed = facts({ t01: { run: { kind: "failed", ms: 5, retry: true } } });
+    let next = nextActions(b, status, failed, SHA);
+    expect(kinds(next.actions)).toEqual(["build t01#2"]);
+    status = next.status;
+    next = nextActions(b, status, failed, SHA);
+    expect(next.status.tasks[0]).toMatchObject({ state: "failed", attempt: 2, failures: 2 });
+    expect(kinds(next.actions)).toEqual(["notify failed"]);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("never retries a failure a retry cannot change", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const failed = facts({ t01: { run: { kind: "failed", ms: 5, retry: false } } });
+    const next = nextActions(b, status, failed, SHA);
+    expect(next.status.tasks[0]!.state).toBe("failed");
+    expect(kinds(next.actions)).toEqual(["notify failed"]);
+  });
+
+  it("marks an approved pull request ready once, and merged when a person merges it", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    const approved = facts({ t01: { pr: openPr(), review: "approve" } });
+    const ready = nextActions(b, status, approved, SHA);
+    expect(kinds(ready.actions)).toEqual(["notify ready"]);
+    expect(kinds(nextActions(b, ready.status, approved, SHA).actions)).toEqual([]);
+    const merged = nextActions(
+      b,
+      ready.status,
+      facts({ t01: { pr: openPr({ state: "merged" }) } }),
+      SHA,
+    );
+    expect(merged.status.state).toBe("done");
+    expect(merged.buildingLabel).toBe(false);
+    expect(kinds(merged.actions)).toEqual(["notify done"]);
+    expect(check(b, merged.status)).toMatchObject({ ok: true });
+  });
+
+  it("starts a fix round on blocking findings or a conflict, up to MAX_FIX_ROUNDS", () => {
+    const b = board([task("t01")]);
+    let status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    const blocking = facts({ t01: { pr: openPr(), review: "blocking" } });
+    let next = nextActions(b, status, blocking, SHA);
+    expect(kinds(next.actions)).toEqual(["fix t01#1.1 review"]);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    const fixed = facts({
+      t01: { run: { kind: "succeeded", ms: 1 }, pr: openPr({ head: HEAD2, mergeable: false }) },
+    });
+    next = nextActions(b, next.status, fixed, SHA);
+    expect(kinds(next.actions)).toEqual(["fix t01#1.2 conflict"]);
+    expect(next.status.tasks[0]!.head).toBe(HEAD2);
+    status = {
+      ...next.status,
+      tasks: [{ ...next.status.tasks[0]!, state: "in-review", fix_cause: null }],
+    };
+    next = nextActions(b, status, blocking, SHA);
+    expect(next.status.tasks[0]).toMatchObject({
+      state: "needs-person",
+      fix_rounds: MAX_FIX_ROUNDS,
+    });
+    expect(kinds(next.actions)).toEqual(["notify needs-person"]);
+  });
+
+  it("hands a task to a person when its branch has someone else's commit or its PR closes", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    for (const pr of [openPr({ othersCommits: true }), openPr({ state: "closed" }), null]) {
+      const next = nextActions(b, status, facts({ t01: { pr } }), SHA);
+      expect(next.status.tasks[0]!.state).toBe("needs-person");
+    }
+  });
+
+  it("stops on plan: stop, lets running attempts finish, and starts nothing new", () => {
+    const b = board([task("t01"), task("t02"), task("t03", ["t01"])]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const stop = facts(
+      { t01: { run: { kind: "succeeded", ms: 1 }, pr: openPr(), review: "blocking" } },
+      { stop: 3 },
+    );
+    const next = nextActions(b, status, stop, SHA);
+    expect(next.status).toMatchObject({ state: "stopped", stopped: "person" });
+    expect(next.status.tasks.map((t) => t.state)).toEqual(["in-review", "waiting", "waiting"]);
+    expect(kinds(next.actions)).toEqual(["remove-stop-label", "notify stopped"]);
+    expect(next.buildingLabel).toBe(false);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("lets a newer stop win over a resume in the same read, and consumes the resume", () => {
+    const b = board([task("t01")]);
+    const status = { ...initialStatus(b, SHA, BOARD_BUDGET_MS), handled_resume: 2 };
+    for (const stop of [6, "unknown"] as const) {
+      const next = nextActions(b, status, { ...QUIET, stop, resume: 5 }, SHA);
+      expect(next.status).toMatchObject({ state: "stopped", stopped: "person", handled_resume: 5 });
+      expect(kinds(next.actions)).toEqual(["remove-stop-label", "notify stopped"]);
+      const later = nextActions(b, next.status, { ...QUIET, resume: 5 }, SHA);
+      expect(later.status.state).toBe("stopped");
+      expect(later.changed).toBe(false);
+    }
+  });
+
+  it("lets a newer resume win over a stop in the same read, and removes the stop", () => {
+    const b = board([task("t01")]);
+    const status = { ...initialStatus(b, SHA, BOARD_BUDGET_MS), handled_resume: 2 };
+    const next = nextActions(b, status, { ...QUIET, stop: 4, resume: 5 }, SHA);
+    expect(next.status).toMatchObject({ state: "building", stopped: null, handled_resume: 5 });
+    expect(kinds(next.actions)).toEqual(["remove-stop-label", "build t01#1"]);
+    const stopped = { ...status, state: "stopped" as const, stopped: "person" as const };
+    const resumed = nextActions(b, stopped, { ...QUIET, stop: 4, resume: 5 }, SHA);
+    expect(resumed.status).toMatchObject({ state: "building", stopped: null, handled_resume: 5 });
+    expect(kinds(resumed.actions)).toEqual(["remove-stop-label", "build t01#1"]);
+  });
+
+  it("stops at the budget, and a resume grants one more budget", () => {
+    const b = board([task("t01"), task("t02")]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    status.sandbox_ms = BOARD_BUDGET_MS - 10;
+    const spent = facts({ t01: { run: { kind: "failed", ms: 10, retry: true } } });
+    const stopped = nextActions(b, status, spent, SHA);
+    expect(stopped.status).toMatchObject({ state: "stopped", stopped: "budget" });
+    expect(kinds(stopped.actions)).toEqual(["notify stopped"]);
+    const resumed = nextActions(b, stopped.status, { ...QUIET, resume: 5 }, SHA);
+    expect(resumed.status).toMatchObject({ state: "building", budget_ms: 2 * BOARD_BUDGET_MS });
+    expect(kinds(resumed.actions)).toEqual(["build t01#2", "build t02#1"]);
+  });
+
+  it("gives a failed task one more attempt on resume, and a restarted one a fresh pull request", () => {
+    const b = board([task("t01"), task("t02")]);
+    const status = withTask(b, "t01", { state: "failed", attempt: 2, failures: 2, reason: "x" });
+    Object.assign(status.tasks[1]!, {
+      state: "needs-person",
+      attempt: 1,
+      fix_rounds: 1,
+      pr: 8,
+      head: HEAD,
+      reason: "closed",
+    });
+    const resume = facts({ t02: { pr: openPr({ number: 8, state: "closed" }) } }, { resume: 5 });
+    let next = nextActions(b, status, resume, SHA);
+    expect(kinds(next.actions)).toEqual(["build t01#3", "build t02#2"]);
+    expect(next.status.tasks[1]).toMatchObject({ pr: null, fix_rounds: 0, reason: null });
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    next = nextActions(
+      b,
+      next.status,
+      facts({ t01: { run: { kind: "failed", ms: 1, retry: true } } }),
+      SHA,
+    );
+    expect(next.status.tasks[0]!.state).toBe("failed");
+  });
+
+  it("keeps a needs-person task with an open pull request on resume, and sees it merged", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", {
+      state: "needs-person",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      reason: "x",
+    });
+    const kept = nextActions(b, status, facts({ t01: { pr: openPr() } }, { resume: 5 }), SHA);
+    expect(kept.status.tasks[0]!.state).toBe("needs-person");
+    expect(kept.actions).toEqual([]);
+    const merged = nextActions(b, status, facts({ t01: { pr: openPr({ state: "merged" }) } }), SHA);
+    expect(merged.status.tasks[0]).toMatchObject({ state: "merged", reason: null });
+    expect(merged.status.state).toBe("done");
+  });
+
+  it("takes the approval on the first advance as handled, closing out no person's task", () => {
+    const b = board([task("p", [], { build: "person" }), task("f", ["p"])]);
+    const next = nextActions(b, null, { ...QUIET, resume: 5 }, SHA);
+    expect(next.status.tasks.map((t) => t.state)).toEqual(["person-builds", "waiting"]);
+    expect(next.status.handled_resume).toBe(5);
+    expect(kinds(next.actions)).toEqual(["notify person-builds"]);
+    const again = nextActions(b, next.status, { ...QUIET, resume: 5 }, SHA);
+    expect(again.changed).toBe(false);
+  });
+
+  it("never closes out a person's task on a resume that retries a failed one", () => {
+    const b = board([task("p", [], { build: "person" }), task("f"), task("g", ["p"])]);
+    const status = withTask(b, "f", { state: "failed", attempt: 2, failures: 2, reason: "x" });
+    const next = nextActions(b, status, { ...QUIET, resume: 5 }, SHA);
+    expect(next.status.tasks.map((t) => t.state)).toEqual(["person-builds", "building", "waiting"]);
+    expect(kinds(next.actions)).toEqual(["build f#3"]);
+  });
+
+  it("closes out a person's task a writer closed out, once its dependencies are merged", () => {
+    const b = board([task("t01"), task("p", ["t01"], { build: "person" }), task("g", ["p"])]);
+    const status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    const closed = { closedOut: ["p"] };
+    const early = nextActions(b, status, facts({ t01: { pr: openPr() } }, closed), SHA);
+    expect(early.status.tasks[1]!.state).toBe("person-builds");
+    const late = nextActions(
+      b,
+      status,
+      facts({ t01: { pr: openPr({ state: "merged" }) } }, closed),
+      SHA,
+    );
+    // The comment that showed p's box was rendered before t01 merged, so the tick waits.
+    expect(late.status.tasks.map((t) => t.state)).toEqual(["merged", "person-builds", "waiting"]);
+    const shown = nextActions(b, late.status, facts({}, closed), SHA);
+    expect(shown.status.tasks.map((t) => t.state)).toEqual(["merged", "merged", "building"]);
+    expect(kinds(shown.actions)).toEqual(["build g#1"]);
+    expect(check(b, shown.status)).toMatchObject({ ok: true });
+  });
+
+  it("closes out a chain of person tasks one layer per advance, in any board order", () => {
+    const b = board([task("p2", ["p1"], { build: "person" }), task("p1", [], { build: "person" })]);
+    const both = { ...QUIET, closedOut: ["p2", "p1"] };
+    expect(nextActions(b, null, both, SHA).status.tasks.map((t) => t.state)).toEqual([
+      "person-builds",
+      "person-builds",
+    ]);
+    const first = nextActions(b, initialStatus(b, SHA, BOARD_BUDGET_MS), both, SHA);
+    expect(first.status.tasks.map((t) => t.state)).toEqual(["person-builds", "merged"]);
+    expect(nextActions(b, first.status, both, SHA).status.state).toBe("done");
+  });
+
+  it("records a resume that changes nothing, so a later failure is not restarted by it", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "building", attempt: 2, failures: 1 });
+    const running = facts({ t01: { run: { kind: "running" } } }, { resume: 5 });
+    const resumed = nextActions(b, status, running, SHA);
+    expect(resumed.changed).toBe(true);
+    expect(resumed.status.handled_resume).toBe(5);
+    const failed = facts({ t01: { run: { kind: "failed", ms: 1, retry: true } } }, { resume: 5 });
+    const next = nextActions(b, resumed.status, failed, SHA);
+    expect(next.status.tasks[0]!.state).toBe("failed");
+    expect(kinds(next.actions)).toEqual(["notify failed"]);
+  });
+
+  it("ignores facts once the board is done", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "merged", attempt: 1, pr: 7, head: HEAD });
+    status.state = "done";
+    const next = nextActions(b, status, { ...QUIET, resume: 5 }, SHA);
+    expect(next.changed).toBe(false);
+    expect(next.actions).toEqual([]);
+  });
+});
+
+describe("parseStatus", () => {
+  const b = board([task("t01"), task("t02", [], { build: "person" })]);
+  const errors = (status: unknown, sha = SHA) => {
+    const result = parseStatus(JSON.stringify(status), b, sha, STATUS_CAPS);
+    return result.ok ? [] : result.errors;
+  };
+
+  it("accepts a fresh status and refuses another board's", () => {
+    const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    expect(errors(status)).toEqual([]);
+    expect(errors(status, HEAD)).toEqual([`status.json tracks ${SHA}, not ${HEAD}`]);
+    expect(parseStatus("{", b, SHA, STATUS_CAPS).ok).toBe(false);
+  });
+
+  it("refuses unknown keys, missing or reordered tasks", () => {
+    const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    expect(errors({ ...status, extra: 1 })).not.toEqual([]);
+    expect(errors({ ...status, tasks: [status.tasks[1], status.tasks[0]] })).toEqual([
+      "status.json lists tasks t02,t01, not t01,t02",
+    ]);
+  });
+
+  it("refuses states that do not fit the task", () => {
+    const base = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    const at = (i: number, patch: object) => ({
+      ...base,
+      tasks: base.tasks.map((t, j) => (j === i ? { ...t, ...patch } : t)),
+    });
+    expect(errors(at(1, { state: "building", attempt: 1 }))).not.toEqual([]);
+    expect(errors(at(0, { state: "person-builds" }))).not.toEqual([]);
+    expect(errors(at(0, { state: "in-review", attempt: 1 }))).not.toEqual([]);
+    expect(
+      errors(at(0, { state: "fixing", attempt: 1, pr: 1, head: HEAD, fix_rounds: 1 })),
+    ).not.toEqual([]);
+    expect(errors(at(0, { fix_rounds: MAX_FIX_ROUNDS + 1 }))).not.toEqual([]);
+    expect(errors(at(0, { state: "failed", attempt: 1, failures: 1 }))).not.toEqual([]);
+    expect(errors(at(0, { state: "building" }))).not.toEqual([]);
+    expect(errors({ ...base, state: "done" })).not.toEqual([]);
+    expect(errors({ ...base, stopped: "budget" })).not.toEqual([]);
+  });
+});
+
+describe("carryStatus", () => {
+  it("keeps a merged task whose work is unchanged, and restarts every other", () => {
+    const old = board([task("t01"), task("t02"), task("t03")]);
+    const status = withTask(old, "t01", { state: "merged", attempt: 1, pr: 7, head: HEAD });
+    status.tasks[1] = { ...status.tasks[1]!, state: "merged", attempt: 1, pr: 8, head: HEAD };
+    status.sandbox_ms = 99;
+    const next = board([task("t01"), task("t02", [], { brief: "Do it better." }), task("t04")]);
+    const carried = carryStatus({ board: old, status }, next, HEAD2, BOARD_BUDGET_MS);
+    expect(carried.tasks.map((t) => [t.id, t.state, t.pr])).toEqual([
+      ["t01", "merged", 7],
+      ["t02", "waiting", null],
+      ["t04", "waiting", null],
+    ]);
+    expect(carried).toMatchObject({
+      board_sha: HEAD2,
+      sandbox_ms: 99,
+      budget_ms: BOARD_BUDGET_MS,
+      state: "building",
+    });
+    expect(parseStatus(JSON.stringify(carried), next, HEAD2, STATUS_CAPS).ok).toBe(true);
+  });
+
+  it("adds a budget when the budget is spent, so the re-planned board does not stop at once", () => {
+    const old = board([task("t01")]);
+    const status = withTask(old, "t01", { state: "failed", attempt: 2, failures: 2, reason: "x" });
+    Object.assign(status, { state: "stopped", stopped: "budget", handled_resume: 5 });
+    status.sandbox_ms = BOARD_BUDGET_MS + 7;
+    const next = board([task("t01", [], { brief: "Do it better." })]);
+    const carried = carryStatus({ board: old, status }, next, HEAD2, BOARD_BUDGET_MS);
+    expect(carried).toMatchObject({ budget_ms: 2 * BOARD_BUDGET_MS + 7, handled_resume: 5 });
+    const advance = nextActions(next, carried, { ...QUIET, resume: 9 }, HEAD2);
+    expect(advance.status.state).toBe("building");
+    expect(kinds(advance.actions)).toEqual(["build t01#1"]);
+  });
+});
+
+describe("replanRefusal", () => {
+  it("names active tasks while building, and only running ones once stopped", () => {
+    const b = board([task("t01"), task("t02")]);
+    const status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    status.tasks[1] = { ...status.tasks[1]!, state: "building", attempt: 1 };
+    expect(replanRefusal(null)).toEqual([]);
+    expect(replanRefusal(status)).toEqual(["t01", "t02"]);
+    expect(replanRefusal({ ...status, state: "stopped", stopped: "person" })).toEqual(["t02"]);
+  });
+});
