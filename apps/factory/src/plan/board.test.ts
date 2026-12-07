@@ -9,6 +9,7 @@ import {
   validatePlan,
   type PlanOutput,
 } from "./board.ts";
+import { recommendedAnswers } from "./answers.ts";
 
 type Task = PlanOutput["tasks"][number];
 
@@ -202,6 +203,9 @@ describe("checkBoard", () => {
       plan_run: "plan-42-x",
       planned_at: "2026-12-04T00:00:00Z",
       ...result.plan,
+      answers: recommendedAnswers(result.plan.questions, "2026-12-04T00:00:00Z"),
+      replan: false,
+      answers_read_through: 0,
     };
   }
 
@@ -236,5 +240,56 @@ describe("checkBoard", () => {
     const forged = JSON.parse(text);
     forged.tasks[0].merge = "factory";
     expect(checkBoard(JSON.stringify(forged), expected, NO_POLICY).ok).toBe(false);
+  });
+
+  it("refuses a board whose answers do not fit its questions", () => {
+    const text = JSON.stringify(board());
+    const mutate = (change: (json: any) => void) => {
+      const json = JSON.parse(text);
+      change(json);
+      return checkBoard(JSON.stringify(json), expected, NO_POLICY).ok;
+    };
+    expect(mutate(() => {})).toBe(true);
+    expect(mutate((json) => (json.answers = []))).toBe(false);
+    expect(mutate((json) => delete json.answers)).toBe(false);
+    expect(mutate((json) => delete json.replan)).toBe(false);
+    // A recommendation the planner did not make, or one credited to a person.
+    expect(mutate((json) => (json.answers[0].option = "b"))).toBe(false);
+    expect(mutate((json) => (json.answers[0].by = "alice"))).toBe(false);
+    // An option the question does not offer.
+    expect(
+      mutate((json) =>
+        Object.assign(json.answers[0], {
+          kind: "option",
+          option: "c",
+          by: "a",
+          at: "2026-12-04T01:00:00Z",
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      mutate((json) =>
+        Object.assign(json.answers[0], {
+          kind: "option",
+          option: "b",
+          by: "a",
+          at: "2026-12-04T01:00:00Z",
+        }),
+      ),
+    ).toBe(true);
+    // Other needs text, a writer and the comment.
+    const other = { kind: "other", option: null, by: "a", at: "2026-12-04T01:00:00Z", comment: 5 };
+    expect(mutate((json) => Object.assign(json.answers[0], other, { text: "Do x" }))).toBe(true);
+    expect(mutate((json) => Object.assign(json.answers[0], other, { text: " " }))).toBe(false);
+    expect(
+      mutate((json) => Object.assign(json.answers[0], other, { text: "x".repeat(2001) })),
+    ).toBe(false);
+    expect(mutate((json) => (json.answers[0].question = "q2"))).toBe(false);
+    // An answer without a time.
+    expect(
+      mutate((json) =>
+        Object.assign(json.answers[0], { kind: "option", option: "b", by: "a", at: "" }),
+      ),
+    ).toBe(false);
   });
 });

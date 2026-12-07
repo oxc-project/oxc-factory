@@ -7,7 +7,7 @@ import { ensureLabels, hasWriteAccess, type Octokit, type RepoRef } from "../git
 import { truncateHead } from "../tools.ts";
 import { isBot, labelNames } from "../webhook.ts";
 import { directionText, type DirectionPin } from "./board.ts";
-import { PLAN_LABELS, triggerLabel, type PlanTrigger } from "./webhook.ts";
+import { PLAN_LABELS, triggerLabel, type LabelTrigger } from "./webhook.ts";
 
 export const MAX_BODY_CHARS = 20_000;
 export const MAX_COMMENT_CHARS = 4_000;
@@ -103,7 +103,7 @@ export async function readLabeled(
 export function labelProblem(
   labels: readonly string[],
   labeled: Labeled | null,
-  trigger: Pick<PlanTrigger, "kind" | "labeler">,
+  trigger: Pick<LabelTrigger, "kind" | "labeler">,
 ): string | null {
   const label = triggerLabel(trigger.kind);
   if (!labels.some((name) => name.toLowerCase() === label)) {
@@ -126,7 +126,7 @@ export function labelProblem(
 export async function checkLabeler(
   github: Octokit,
   ref: RepoRef,
-  trigger: PlanTrigger,
+  trigger: LabelTrigger,
   labels: readonly string[],
 ): Promise<{ skip: string } | { refuse: string } | { labeled: Labeled }> {
   const labeled = await readLabeled(github, ref, trigger.issue, triggerLabel(trigger.kind));
@@ -190,14 +190,36 @@ export async function writersComments(
 export async function loadDirection(
   github: Octokit,
   ref: RepoRef,
-  trigger: PlanTrigger,
+  trigger: LabelTrigger,
 ): Promise<{ skip: string } | { refuse: string } | { direction: Direction; labeled: Labeled }> {
-  const issueNumber = trigger.issue;
-  const { data: issue } = await github.rest.issues.get({ ...ref, issue_number: issueNumber });
+  const { data: issue } = await github.rest.issues.get({ ...ref, issue_number: trigger.issue });
   if (issue.pull_request) return { skip: "it is a pull request" };
   if (issue.state !== "open") return { skip: "the issue is closed" };
   const checked = await checkLabeler(github, ref, trigger, labelNames(issue.labels));
   if (!("labeled" in checked)) return checked;
+  return { labeled: checked.labeled, direction: await readDirection(github, ref, issue) };
+}
+
+/** An issue as `issues.get` returns it, reduced to what `readDirection` reads. */
+export interface LoadedIssue {
+  number: number;
+  html_url: string;
+  title: string;
+  body?: string | null;
+  user?: { login: string } | null;
+  updated_at: string;
+}
+
+/**
+ * The direction as the planner sees it: `issue` as GitHub has it now, and its writers'
+ * comments. Creates any missing plan label.
+ */
+export async function readDirection(
+  github: Octokit,
+  ref: RepoRef,
+  issue: LoadedIssue,
+): Promise<Direction> {
+  const issueNumber = issue.number;
   const repoLabels = await github.paginate(github.rest.issues.listLabelsForRepo, {
     ...ref,
     per_page: 100,
@@ -215,19 +237,16 @@ export async function loadDirection(
   });
   const body = issue.body ?? "";
   return {
-    labeled: checked.labeled,
-    direction: {
-      number: issue.number,
-      url: issue.html_url,
+    number: issue.number,
+    url: issue.html_url,
+    title: issue.title,
+    author: issue.user?.login ?? "ghost",
+    body: truncateHead(body, MAX_BODY_CHARS),
+    comments: await writersComments(comments, (login) => hasWriteAccess(github, ref, login)),
+    pin: {
       title: issue.title,
-      author: issue.user?.login ?? "ghost",
-      body: truncateHead(body, MAX_BODY_CHARS),
-      comments: await writersComments(comments, (login) => hasWriteAccess(github, ref, login)),
-      pin: {
-        title: issue.title,
-        sha256: await directionHash(issue.title, body),
-        updated_at: issue.updated_at,
-      },
+      sha256: await directionHash(issue.title, body),
+      updated_at: issue.updated_at,
     },
   };
 }

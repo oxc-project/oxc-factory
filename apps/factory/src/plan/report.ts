@@ -3,13 +3,11 @@
  * parsed back. Agent text reaches GitHub only through `src/markdown.ts`.
  */
 import { fence, inlineCode, neutralize } from "../markdown.ts";
-import { BOARD_FILE, type Board } from "./board.ts";
-import { PLAN_LABELS } from "./webhook.ts";
+import { questionLine, revisionMarker } from "./answers.ts";
+import { BOARD_FILE, type Board, type BoardAnswer } from "./board.ts";
+import { PLAN_LABELS, statusMarker } from "./webhook.ts";
 
-/** Marks the one status comment of a direction, which every run updates. */
-export function statusMarker(issue: number): string {
-  return `<!-- oxc-factory:direction issue=${issue} -->`;
-}
+export { statusMarker };
 
 /** Marks a run's own short comment, so a retried step updates it instead of posting again. */
 export function runMarker(runId: string): string {
@@ -59,6 +57,43 @@ function commitLink(repo: string, sha: string): string {
   return `[\`${sha.slice(0, 12)}\`](https://github.com/${repo}/commit/${sha})`;
 }
 
+/** Who gave an answer, for the ticked box's line. */
+function answeredBy(answer: BoardAnswer): string {
+  if (answer.by === null) return "";
+  return ` (answered by ${inlineCode(answer.by)}${answer.at ? ` at ${answer.at}` : ""})`;
+}
+
+/**
+ * The questions, each as a `Question qN:` line a quote-reply can quote, then one task-list box
+ * per option and one for Other, the recorded answer's ticked (`answers.ts` parses them back).
+ */
+function questionLines(board: Board): string[] {
+  const lines: string[] = [];
+  for (const [index, question] of board.questions.entries()) {
+    const answer = board.answers[index];
+    lines.push(`${questionLine(question.id)} ${inline(question.text)}`, "");
+    for (const [letter, option] of Object.entries(question.options)) {
+      const ticked = answer?.kind !== "other" && answer?.option === letter;
+      const recommended = letter === question.recommended ? " (recommended)" : "";
+      const by = ticked && answer ? answeredBy(answer) : "";
+      lines.push(
+        `- [${ticked ? "x" : " "}] **${question.id} ${letter}.** ${inline(option)}${recommended}${by}`,
+      );
+    }
+    if (answer?.kind === "other" && answer.text !== null) {
+      lines.push(
+        `- [x] **${question.id} other.** Other${answeredBy(answer)}: ${inline(answer.text)}`,
+      );
+    } else {
+      lines.push(
+        `- [ ] **${question.id} other.** Other: quote-reply the line \`${questionLine(question.id)}\` and write the answer below the quote`,
+      );
+    }
+    lines.push("");
+  }
+  return lines;
+}
+
 /**
  * The status comment: the board at `sha`, with how to approve it, or the approval.
  * `repo` and `sha` come from the factory, not the agent.
@@ -71,7 +106,14 @@ export function renderStatus(input: {
   approval: RecordedApproval | null;
 }): string {
   const { repo, board, sha, branch, approval } = input;
-  const lines = [statusMarker(board.issue), "### Plan", "", prose(board.summary), ""];
+  const lines = [
+    statusMarker(board.issue),
+    revisionMarker(sha),
+    "### Plan",
+    "",
+    prose(board.summary),
+    "",
+  ];
   lines.push(
     "| Task | Title | Depends on | Size | Build | Merge |",
     "| --- | --- | --- | --- | --- | --- |",
@@ -101,19 +143,18 @@ export function renderStatus(input: {
     );
   }
   if (board.questions.length > 0) {
-    lines.push("#### Questions", "");
-    for (const question of board.questions) {
-      lines.push(`- **${cell(question.id)}.** ${inline(question.text)}`);
-      for (const [letter, option] of Object.entries(question.options)) {
-        const recommended = letter === question.recommended ? " (recommended)" : "";
-        lines.push(`  - ${letter}) ${inline(option)}${recommended}`);
-      }
+    lines.push("#### Questions", "", ...questionLines(board));
+    if (board.replan) {
+      lines.push(
+        "Answers were recorded after these tasks were planned; the factory is planning again.",
+        "",
+      );
+    } else if (!approval) {
+      lines.push(
+        `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for Other, quote-replies the line \`Question qN:\` and writes the answer below the quote (several questions can be answered in one comment); the factory records the answer and plans again. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
+        "",
+      );
     }
-    lines.push(
-      "",
-      `Answer in a comment, then add \`${PLAN_LABELS.run.name}\` to revise the plan. Only comments by people who can push reach the planner.`,
-      "",
-    );
   }
   if (board.out_of_scope.length > 0) {
     lines.push(
@@ -202,5 +243,18 @@ export function renderApproved(
   return [
     runMarker(runId),
     `Approved by ${inlineCode(by)}: ${commitLink(repo, sha)}. See [the plan](${statusUrl}).`,
+  ].join("\n");
+}
+
+/**
+ * The comment of an answer run that ignored answers. The notes name questions, comment ids and
+ * logins, and quote nothing a person wrote; they go in a list, neutralized all the same.
+ */
+export function renderAnswerNotes(marker: string, notes: readonly string[]): string {
+  return [
+    marker,
+    "Some answers were not recorded:",
+    "",
+    ...notes.map((note) => `- ${inline(note)}`),
   ].join("\n");
 }
