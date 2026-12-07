@@ -1,5 +1,5 @@
 import { POLICY_PATH, type RepoPolicy } from "../policy.ts";
-import { BUMP_DEPS_FORBIDDEN_PREFIXES } from "../protected.ts";
+import { BUILD_CONFIG_NAMES, BUMP_DEPS_FORBIDDEN_PREFIXES } from "../protected.ts";
 
 /**
  * The skill the target repository commits to tell the agent what to upgrade and how, in the
@@ -77,7 +77,7 @@ export function policyRules(policy: RepoPolicy): string {
   }
   if (policy.tests_and_build_configs_run_at_deploy) {
     rules.push(
-      "- Its tests and build configs run where its deploy credentials are: do not change any test file (`*.test.*`, `*.spec.*`) or any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*` or `wrangler.*` file, at any depth.",
+      `- Its tests and build configs run where its deploy credentials are: do not change any test file (\`*.test.*\`, \`*.spec.*\`) or build config (${codeList(BUILD_CONFIG_NAMES)}), at any depth.`,
     );
   }
   if (rules.length === 0) {
