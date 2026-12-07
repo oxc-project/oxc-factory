@@ -4,7 +4,7 @@ Status: approved on 2026-12-04 with the recommendations in §11, plus answering 
 
 M1 (#44, `docs/design/self-development-m1.md`) plans a direction issue onto a board on `factory/plan-<n>` and records a writer's approval in `approval.json`. M2 builds that board: an implementer per task, on its own branch, held to the task's `files` by code, reviewed by the review agent, with capped fix rounds and the status on the board and the issue. A person merges, unless the repository's policy opts a path in.
 
-Code references are to #44's head (48ea700), under `apps/factory/src/` unless another path is given. M2 is built now, stacked on #44; the §9 live checks run after the merges, and M2 code that depends on one of them fails closed if it does not hold.
+Code references are to #44's head (48ea700), under `apps/factory/src/` unless another path is given. The plan below extends M2 to multiple opted-in repositories; it does not describe deployed support. The scheduler and builder still depend on the §9 live checks.
 
 ## 1. Shape
 
@@ -16,6 +16,15 @@ Code references are to #44's head (48ea700), under `apps/factory/src/` unless an
 
 Alternatives: one long-running Workflow per board that sleeps on events (a single run that outlives deploys and holds the whole board in one instance); a separate `plan: build` label after approval (one more step for the writer, nothing it protects that approval does not).
 
+### One board, one repository
+
+One factory deployment runs the same plan, build and review workflows for all enrolled repositories. A board belongs to the repository containing its direction issue. Its approval authorizes work **only there**: task branches, pull requests, reviews and completion events never target another repository. Installing the App alone does not enroll a repository.
+
+- **Enrollment and routing.** Start with the repository configured by `PLAN_REPO`. For additional repositories, use an operator-managed allowlist of GitHub repository IDs; onboarding changes configuration, not Worker code. Accept events from the GitHub App webhook after verifying its signature, the enrolled repository and its current installation. Keep the existing Actions relay bound to its original repository and its own signing secret; do not share that secret with other repositories or accept it as an App signature. An unknown or unenrolled repository starts no run.
+- **Identity through the whole run.** Pass the verified repository identity from the webhook through plan → build → review → advance, including retries. Look up its current owner/name and installation for GitHub operations; never infer the target from task text, a PR URL, `PLAN_REPO` or `REVIEW_REPO`. Key board state by repository ID and issue number; a build attempt also includes the approved revision, task ID, attempt and fix round. Two repositories may both have issue #43, task `t01` and branch `factory/build-43-t01`. Neither may read, resume or complete the other's task. Recheck enrollment and installation before dispatch or publication; removal stops new work and writes.
+- **What a project supplies.** Commit its plan, build and review skills on its default branch. Use its existing `.agents/environment.json` for toolchain setup and `.agents/policy.json` for restrictions beyond the factory floor. The build skill supplies its verification command (§2); no fallback to the factory repository's skill, command, environment snapshot or policy. A missing optional policy keeps the floor and permits no automatic merge. Use a fresh sandbox per attempt and share repository environment snapshots only within that repository.
+- **Scope of the rollout.** Only plan, its task builds and the reviews of those builds need multi-repository routing. Enrolling a project does not turn on dependency upgrades, general issue triage or review of unrelated PRs. The factory operator's global container cap remains shared; task status, stops and per-board budgets do not.
+
 ## 2. Building a task
 
 `BuildWorkflow` for a `build` trigger, modeled on triage's implement path (`triage/workflow.ts`):
@@ -26,7 +35,7 @@ Alternatives: one long-running Workflow per board that sleeps on events (a singl
 4. **verify:** `changedFiles(headSha)` and three checks, in code:
    - **area:** every changed path is `withinPattern()` one of the task's `files`. A symbolic link is refused anywhere (an area does not say where a link may point). Nothing outside the area is ever committed, unlike a warning in the prompt.
    - **floor and policy:** nothing `triageForbidden(policy)` matches, link-aware (`touchesPattern`), as for a triage fix.
-   - **gate:** `vp run ready`, or the command the skill names, as triage's verify runs it.
+   - **gate:** run the command declared in the default branch's build skill (a required `verify` field in its frontmatter) inside the credential-free sandbox. For oxc-factory this is `vp run ready`; another project might use `cargo test --workspace`. A missing command or build skill blocks the task, rather than letting the model choose or declare success. Preparation must not require `vp install` in a non-Vite project: use that project's setup for its toolchain and any install it needs.
      The agent gets one in-turn chance to fix a failing gate; an area or policy violation fails the attempt without retries.
 5. **pull-request:** `commitChanges()` on `headSha`, `branchState()` and `openOrUpdatePullRequest()` to `factory/build-<n>-<task id>` (`buildBranch()` in `branches.ts`). The title goes through `neutralizeTitle()`; the body links the board revision and the issue, and lists the done conditions through `neutralize({ comment: true })`. No closing keyword: the issue closes when the board is done (§3).
 6. **request-review:** enqueue a `ReviewTrigger` of a new kind `build`, named after the head commit, as `#requestReview()` does for triage (`triage/workflow.ts:787`).
@@ -97,7 +106,7 @@ Everything AGENTS.md's rules require of triage's fixes holds for builds:
 
 ## 7. Website
 
-Add a `build` entry to `apps/website/src/agents.ts`; the runs list and log pages are generic over it. **Recommendation: a read-only board page, `/plans/$repo/$issue`,** rendering `board.json` and `status.json` from the board branch at its tip, with links to each task's pull request and runs. Alternative: the status comment only, and the page in M3.
+Add a `build` entry to `apps/website/src/agents.ts`. A read-only board page, `/plans/$owner/$repo/$issue`, resolves the enrolled repository and renders its `board.json` and `status.json`, with links to its pull requests and runs. Show the repository on run lists and filter drill-downs by it. A run ID is not authorization: do not enroll private repositories until board pages, run lists and logs all enforce the viewer's access to that repository. Until then, use public repositories for the rollout.
 
 ## 7a. Answering questions
 
@@ -127,7 +136,13 @@ One pull request per row, in order, each labeled `review: skip`; a person merges
 | 7   | Wiring, skill, docs: `cloudflare.config.ts` (`BuildAgent`, `buildSandbox`, `BUILD_WORKFLOW`), `.agents/skills/build/SKILL.md`, `docs/agents/`, README, AGENTS.md          | as listed                                                                                | M    |
 | 8   | Website: `build` agent entry and the board page                                                                                                                           | `apps/website/src/`                                                                      | M    |
 
-Done when `vp run ready` passes, and after a deploy a two-task test direction (t02 depends on t01, both in `docs/`) builds t01, gets it reviewed and merged by a person, then builds t02, and the board ends `done`; and a task given a file outside its area fails verify.
+Carry the repository identity into rows 2–3 (board storage and scheduler dispatch), 4–5 (build, review and their GitHub clients), 7 (enrollment, webhook verification and onboarding docs) and 8 (visibility). Keep the existing single-repository route working while these land. Do not enable a second repository until the whole round trip preserves the target.
+
+**Acceptance:**
+
+1. In oxc-factory, approve a two-task board once. The factory opens the first PR; only its merge starts the dependent task. Merging the second leaves the board `done`. Neither task needs a child issue or a `triage: implement` label. An out-of-area change fails verification without publishing a PR.
+2. Enroll a second public repository on the same deployment using only operator configuration and that repository's files. Repeat the two-task flow with a different verification command and confirm the run actually executed it. Its PRs, board updates and reviews stay in that repository.
+3. In routing and workflow tests, use the same issue, PR and task numbers in both repositories but different policies. A stop, retry or merge in one changes nothing in the other. An unenrolled delivery, a relay signature claiming the other repository, or an attempt whose installation lost access produces no GitHub write. A duplicate delivery for a current attempt opens no second PR.
 
 ## 9. What M1's live test must confirm first
 
@@ -142,7 +157,7 @@ Done when `vp run ready` passes, and after a deploy a two-task test direction (t
 ## 10. Left for M3
 
 - A coordinator that answers a plan's questions in prose between plans (ticks and quote-replies are in M2, §7a).
-- Directions across repositories.
+- A single direction whose tasks span repositories. Independent boards in multiple repositories are in M2.
 - Stacking dependents on unmerged branches; linking a person's pull request to a `person` task.
 - Token caps; per-board budgets set by a writer.
 - Hand-edited boards; CODEOWNERS of the plan's areas as approvers.
