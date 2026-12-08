@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { MERGE_LABEL } from "../rebase/webhook.ts";
 import {
   checkRunResult,
   commitStatusResults,
@@ -7,6 +8,7 @@ import {
   graphqlRefusal,
   hasRequiredChecks,
   QUEUE_REMOVED_REASON,
+  queueEnd,
   queueProgress,
   refusedForMergeQueue,
   requiresMergeQueue,
@@ -68,6 +70,21 @@ describe("stopReason", () => {
       status: "not-merged",
       reason: "its base branch changed to `next` after the review read the old one",
     });
+  });
+
+  it("stops a merge the rebase queue ordered when the writer took the merge label off", () => {
+    const order = { byLabel: true };
+    expect(stopReason(state({ labels: [MERGE_LABEL] }), REVIEWED, order)).toBeNull();
+    expect(stopReason(state(), REVIEWED, order)).toEqual({
+      status: "stopped",
+      reason: `it is no longer labeled ${MERGE_LABEL}`,
+    });
+  });
+
+  it("reads the merge label only for the queue's merge, not for every review run", () => {
+    expect(stopReason(state(), REVIEWED)).toBeNull();
+    expect(stopReason(state(), REVIEWED, { byLabel: false })).toBeNull();
+    expect(stopReason(state({ labels: [MERGE_LABEL] }), REVIEWED)).toBeNull();
   });
 });
 
@@ -344,6 +361,18 @@ describe("queueProgress", () => {
       state: "removed",
       reason: QUEUE_REMOVED_REASON,
     });
+  });
+});
+
+describe("queueEnd", () => {
+  it("reports what the run did with the entry, and says why only when it has something to say", () => {
+    expect(queueEnd("merged")).toEqual({ outcome: "merged", comment: false });
+    expect(queueEnd("not-merged")).toEqual({ outcome: "not-merged", comment: true });
+    expect(queueEnd("not-eligible")).toEqual({ outcome: "not-merged", comment: false });
+    expect(queueEnd("skipped")).toEqual({ outcome: "skipped", comment: false });
+    expect(queueEnd("stopped")).toEqual({ outcome: "superseded", comment: false });
+    expect(queueEnd("superseded")).toEqual({ outcome: "superseded", comment: false });
+    expect(queueEnd("failed")).toEqual({ outcome: "failed", comment: false });
   });
 });
 
