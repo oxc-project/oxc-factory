@@ -1,0 +1,27 @@
+{
+  "task": "rfm4",
+  "attempt": 1,
+  "status": "landed",
+  "reviewed": "factory-m1/m4-builder 5781816..4a124d4 (one commit, 4a124d4) against rm4's settled findings",
+  "findings": [
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/build/outcome.ts:64-71",
+      "summary": "retryAfterError() also gives up the retry for readChanges()'s submodule NonRetryableError, which the agent's change caused, not the head.",
+      "failure_scenario": "The implementer turns a path into a submodule (or another mode the factory does not commit); verify's readChanges() throws NonRetryableError, the run records retry:false, and the task goes to a person although a fresh agent turn might not repeat it. The doc comment's 'fails the same way from any head' is accurate for the skill, not for this case. It is stricter, not looser (fail closed), and matches triage and bump-deps, which never retry it either.",
+      "suggested_fix": "None needed. If wanted, reword the comment to 'a change the factory never commits' rather than claiming it fails the same way from any head."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/build/outcome.ts:70",
+      "summary": "retryAfterError() reads the error by name; already listed as a live check in fm4-a1.",
+      "failure_scenario": "If the deployed Workflows runtime rethrows a step's NonRetryableError under another name, the run records retry:true, as before fm4: one wasted retry, no gate loosened. read-skill's own no-retry path does not depend on this (it catches inside the step callback with instanceof).",
+      "suggested_fix": "None; confirm in the live test."
+    }
+  ],
+  "checks": "Read the full diff of 4a124d4 (AGENTS.md, build/outcome.ts, outcome.test.ts, build/workflow.ts) and run() and #build() in full at 4a124d4. (1) nit-bug fixed correctly: cleanup sits in try/finally inside the outer finally, so #handBack() runs after record and cleanup even when cleanup throws; cleanup's error (or a hand-back error) still propagates, and the run's own failure is still thrown otherwise; the hand-back ordering relative to the record is unchanged. (2) nit fixed: prepare-start is its own step after reset-conversation and before prepare, so its Date.now() is persisted and replays; a refused load-task still records 0 ms; sandboxMs() is the old expression. (3) nit fixed: read-skill catches only NonRetryableError from readSkillAt() (404, too large, not a file, empty) inside the step callback, logs path and message only (no file content), and returns failed(..., false); other errors are rethrown and retried as before; the catch block records retryAfterError(error). No gate is loosened: the changes only affect accounting, retry classification and hand-back timing; area, floor/policy, approval re-check and CAS moves are untouched. (4) noting-only left as is, as agreed. AGENTS.md step list matches the code. Smoke check: `vp test run src/build src/plan` in apps/factory at 4a124d4: 13 files, 194 tests pass (190 at 5781816 plus 4 new). Full `vp run ready` not rerun (fm4-a1 reports it passing on this tree).",
+  "summary": "Clean: all three of rm4's fixable findings are fixed correctly in 4a124d4, with no new bug and no loosened gate. Two noting-only items: retryAfterError() also skips the retry for the agent-caused submodule error (stricter, fail closed), and its by-name check is already a listed live check.",
+  "gotchas": [
+    "setup-repo failed at session start again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` run from /tmp worked; the build/plan unit tests ran without `vp run -r typegen`."
+  ]
+}
