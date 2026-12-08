@@ -5,11 +5,11 @@
     "m9"
   ],
   "files": [],
-  "brief": "Read-only review of m9's branch (tasks/m9.json 'branch') against its base (the previous layer's final tip; for m0, factory-m1/t04-plan-agent at 3a68712): correctness, security (AGENTS.md Rules: fail closed, never loosen a gate, credentials stay in steps, live write-access checks), conformance to the approved M2 spec and decisions.md, tests, docs in step, and that code relying on \u00a79 live checks fails closed and is listed. Write findings to results/rm9-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. A clean review lands with an empty list. Status 'landed' either way; the dispatcher adds fix rounds per decisions.md. m9 is 3b2b13d on factory-m1/m9-implement-run, based on m8's final tip e05f397. Focus: the label as approval (labeler write access checked live and against the webhook sender), the implement board's area '**' minus forbidden and sensitive paths, that nothing merges without a person unless auto_merge[\"planned-task\"] covers every path, and that triage: implement is fully removed with no path left open.",
+  "brief": "Read-only review of m9's branch (tasks/m9.json 'branch') against its base (the previous layer's final tip; for m0, factory-m1/t04-plan-agent at 3a68712): correctness, security (AGENTS.md Rules: fail closed, never loosen a gate, credentials stay in steps, live write-access checks), conformance to the approved M2 spec and decisions.md, tests, docs in step, and that code relying on §9 live checks fails closed and is listed. Write findings to results/rm9-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. A clean review lands with an empty list. Status 'landed' either way; the dispatcher adds fix rounds per decisions.md. m9 is 3b2b13d on factory-m1/m9-implement-run, based on m8's final tip e05f397. Focus: the label as approval (labeler write access checked live and against the webhook sender), the implement board's area '**' minus forbidden and sensitive paths, that nothing merges without a person unless auto_merge[\"planned-task\"] covers every path, and that triage: implement is fully removed with no path left open.",
   "status": "running",
   "attempts": 1,
   "model": null,
-  "session": null,
+  "session": "session_018ogydcqdgqFxojcpewUHsp",
   "wip_branch": null,
   "approval": null,
   "blocked_by": null,
