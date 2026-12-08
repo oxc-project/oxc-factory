@@ -3,6 +3,7 @@
  * name, so their generated types are untyped.
  */
 import { getAgentByName } from "agents";
+import type { BuildAgent } from "./build/agent.ts";
 import type { BumpAgent } from "./bump-deps/agent.ts";
 import type { PlanAgent } from "./plan/agent.ts";
 import type { ReviewAgent } from "./review/agent.ts";
@@ -30,4 +31,25 @@ export function reviewAgent(env: Env, pr: number) {
 export function planAgent(env: Env, issue: number) {
   const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
   return getAgentByName<Env, PlanAgent>(namespace, `${env.PLAN_REPO}#${issue}`);
+}
+
+/** The build agents' namespace, or null while the Worker has no `BUILD_AGENT` binding. */
+function buildNamespace(env: Env): DurableObjectNamespace<BuildAgent> | null {
+  const namespace = (env as { BUILD_AGENT?: unknown }).BUILD_AGENT;
+  return namespace ? (namespace as DurableObjectNamespace<BuildAgent>) : null;
+}
+
+/**
+ * Whether the Worker binds the build agent. Row 7 of the M2 spec's §8 adds the binding; until
+ * then the scheduler has no builder and builds nothing.
+ */
+export function hasBuildAgent(env: Env): boolean {
+  return buildNamespace(env) !== null;
+}
+
+/** One build agent (conversation, sandbox, and run queue) per planned task: `owner/repo#N/tNN`. */
+export function buildAgent(env: Env, issue: number, task: string) {
+  const namespace = buildNamespace(env);
+  if (!namespace) throw new Error("The Worker has no BUILD_AGENT binding");
+  return getAgentByName<Env, BuildAgent>(namespace, `${env.PLAN_REPO}#${issue}/${task}`);
 }
