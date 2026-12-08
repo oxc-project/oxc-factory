@@ -1,0 +1,49 @@
+{
+  "task": "rm7",
+  "attempt": 1,
+  "status": "landed",
+  "reviewed": "08193ca (factory-m1/m7-wiring) against 2dd8e30 (factory-m1/m6-fix-rounds)",
+  "gate": "`vp run ready` (pnpm 12.25.1 frozen install, `vp run -r typegen`, then node_modules/.bin/vp run ready) exit 0 on 08193ca.",
+  "findings": [
+    {
+      "severity": "nit",
+      "file": "README.md:152",
+      "issue": "m7 rewrote this sentence but kept 'bump-deps and plan run one at a time'; cloudflare.config.ts:74-77 gives PlanWorkflow concurrency 2.",
+      "failure_scenario": "A maintainer reading README expects one plan run at a time and misreads why two plan sandboxes are up at once.",
+      "suggested_fix": "'bump-deps runs one at a time, triage, review and plan two each, build six (and at most three per board)'."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/website/src/agents.ts:43; apps/factory/src/agents.ts:42-45",
+      "issue": "Text made stale by this layer: the website's plan description ends 'It builds nothing yet.', and hasBuildAgent()'s comment says 'Row 7 of the M2 spec's §8 adds the binding; until then the scheduler has no builder'. Both files are outside m7's area (the second is noted in m7's deviations).",
+      "failure_scenario": "After deploy the website tells users plan builds nothing while approvals start builds.",
+      "suggested_fix": "In row 8 (which touches the website registry anyway): drop 'It builds nothing yet.' and add the build entry; reword the agents.ts comment to 'Without the BUILD_AGENT binding the scheduler has no builder and builds nothing.'"
+    },
+    {
+      "severity": "noting-only",
+      "file": "AGENTS.md:93; apps/factory/cloudflare.config.ts:27-31,79-81; docs/design/self-development-m2.md:136",
+      "issue": "'caps factory-build-sandbox at 6 instances' is approximate. The Workflow slot frees when a run ends, but a run whose cleanup step fails (build/workflow.ts:144 records and moves on) or that is terminated leaves its container up until the 30-minute idle stop, while the next queued run starts its own.",
+      "failure_scenario": "Several build runs fail cleanup or are terminated in a burst; more than 6 build containers run briefly. Cost only; the next prepare on that task destroys the leftover.",
+      "suggested_fix": "Word it as 'bounds running build sandboxes at 6, plus any a failed cleanup leaves idling until its 30-minute stop'; no code change needed."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/cloudflare.config.ts:74-77",
+      "issue": "With the builder bound, every advance (after each build, review end, PR close, stop or close-out) is a PlanWorkflow run and shares plan's concurrency limit of 2 with plan runs, which hold a sandbox for the planner's turn.",
+      "failure_scenario": "Two long plan runs on other direction issues delay every board's advance, so a merged dependency's next task starts only after they end. Latency only; nothing is lost (runs queue).",
+      "suggested_fix": "Leave for now; if it shows up live, give advances their own Workflow or raise plan's limit."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/build/agent.ts:47-52; apps/factory/src/build/outcome.ts:51",
+      "issue": "For a run that ended without a recorded result (terminated, or failed before record), the charged time is createdAt→completedAt, which now includes time queued behind the build Workflow's limit of 6. Recorded runs use sandboxMs() from prepare-start and are unaffected. Pre-existing m6 logic; only this layer's concurrency limit makes queue time possible.",
+      "failure_scenario": "With 3+ boards building, a queued run that is then terminated charges its queue wait to its board's 12 sandbox-hour budget.",
+      "suggested_fix": "None needed now; if it matters, use the instance's start time rather than createdAt when the Workflows API exposes it."
+    }
+  ],
+  "summary": "Clean for must-fix and nit-bug. The wiring matches the spec's row 7: BuildAgent/BUILD_AGENT (name matches the Agents SDK upper-snake rule and build/agent.ts's workflow 'BUILD_WORKFLOW'), the `build` Workflow at concurrency 6, its own container, exports in index.ts, and `PLAN_REPO` scoping. Nothing builds without an approval: BuildWorkflow is started only by createBuilder().dispatch from the plan workflow's #advance, which skips unless readApprovedBoard() finds an approved board, the policy at the default branch's head is valid and checkApprovedBoard() passes; the build run rechecks the approval (docs/agents/build.md step 1, 5). createBuilder() still returns null without BUILD_AGENT, so dropping the binding turns building off. No credential, gate or merge rule changed: this repository's auto_merge[\"planned-task\"] is empty, so a person merges every planned task; CI on build branches uses no secrets and builds cannot touch .github/. The build skill matches the report schema (`implemented`, `summary`) and the conflict-rebuild prompt (diff from the given merge base). Docs (README, AGENTS.md code map and plan approval rule, docs/agents/build.md, plan.md, spec §8) are in step, apart from the nits above. The §9 live checks are listed in m7's PR plan and the code behind them fails closed per earlier layers' reviews.",
+  "gotchas": [
+    "setup-repo failed at session start again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, then `node_modules/.bin/vp run ready` worked.",
+    "The dispatcher session id in board.json (session_018ogydZZLaXJwuyvo3zgBdX) differs from rm7's own session in tasks/rm7.json by a few characters; read it, don't retype it."
+  ]
+}
