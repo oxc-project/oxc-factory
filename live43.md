@@ -29,3 +29,11 @@ See handoff-live43.md. F8 UX list: design questions after the full plan; comment
 - 15:06 t08 a1 → #90 (4825dfc), 3 files, exactly t08's area; CI green. 15:12 review approved (COMMENT), no blocking finding, 2 suggestions (docs/agents/README.md index line + review.md trigger list, both outside the area; rebase.md:9 attributes the admission check to label events instead of the delivery's sender). Board: t08 ready. No fix round.
 - 15:13 user-approved auto_merge on #90; merged 15:15:02 as 3a55dc3; board advanced by itself to t08 merged. Left: t09 (person's, waits on the Actions policy).
 - 15:26 t09 merged as #92 (b3dc550, person's; relay.yml + the #90 review suggestions and #83 leftovers). Asked the user for t09's close-out.
+- 15:29 Live check, user-approved: test PR #93 (test/rebase-live-43, 7b48f72, conflicts with main on docs/agents/README.md), `merge: run` added as Dunqing 15:29:52. Relay run 48094268315 (pull_request_target) ended startup_failure, 0 jobs: F14 again, despite the policy reportedly being in place. Nothing reached the factory. The proxy refuses the Actions-permissions API, so the cause waits on the user.
+- 15:30:16 r3 ticked t09 via API (user-requested); relay 48094355014 ok; board fb87017 15:30:39 `done`: 9/9 merged, sandbox 1.8 h of 12 h; `plan: building` removed (`plan: approved` stays; #43 stays open).
+
+## §9 at done
+- (a) compare-and-swap moves: passed. (b) labeler attribution: passed. (c) PR from the orphan board branch refused: untested. (d) triage's review hand-off: not exercised (build→review worked for all 7 factory PRs).
+- fm6 (fix rounds): untested; no task needed one (t08 too).
+- Close-outs: both via API edits as Dunqing, because the UI tick would not save on the 33 KB comment (F19); the advance accepted both.
+- Rebase end-to-end (#93): blocked at the relay (startup_failure).
