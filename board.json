@@ -1,0 +1,252 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 43,
+  "direction": {
+    "title": "Add a rebase agent for pull requests with merge conflicts",
+    "sha256": "d5278c62b7a52ee6e881c10100dc22659f4a0074184b97557061403ea6bee3d8",
+    "updated_at": "2026-12-08T03:16:11Z"
+  },
+  "base_sha": "42d1d20e799374bcc3958a267db5b35fde69606a",
+  "plan_run": "plan-43-actions-47977476133",
+  "planned_at": "2026-12-08T03:25:39.508Z",
+  "summary": "The direction adds a sixth agent, rebase: a push to the default branch starts a scan that enqueues, for each open pull request into the default branch with `mergeable_state` dirty, a run that rebases the branch in a sandbox, resolves the conflicts, and force-pushes the result by recreating the rebased commits through the Git Data API, moving the branch only by compare-and-swap so a newer push is never overwritten. The scan skips drafts, forks, bump-deps' branch and `rebase: skip` (a new maintainer label). Review still reviews the rebased head, but eligibility refuses to auto-merge while the factory's marker is on the head commit: a person merges, or the author confirms by pushing or commenting `/review` themselves.\n\nEight tasks: pure routing and scan filtering; reading and recreating the rebased commits with the marker; the report, prompt and diff checks (the subset check and the forbidden-prefix check on the resolution); the review-side refusal; the agent, workflow and wiring; the skill (person); docs and website; the relay's push events (person). Two questions: what triggers a rebase run (the comment suggests opt-in or a merge queue instead of the automatic scan), and whether the build agent's branches, whose conflicts the scheduler's fix rounds already handle, are rebased too.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "The direction triggers the rebase agent automatically: every push to the default branch scans open pull requests and rebases each conflicted one. A comment on the direction argues that rebasing all open pull requests is wasteful and suggests a merge label that starts a merge queue, which would resolve conflicts as part of merging. What should trigger a rebase run?",
+      "options": {
+        "a": "Automatic scan, as the direction says: every push to the default branch; `rebase: skip` opts a pull request out.",
+        "b": "Opt-in only: a maintainer adds a `rebase` label or comments `/rebase` on a conflicted pull request; no automatic scan and no push events.",
+        "c": "Both: the automatic scan, plus a maintainer's `/rebase` command for one pull request.",
+        "d": "A merge label starts a merge queue that resolves conflicts as it merges pull requests one by one (the comment's suggestion; it also changes how merging works)."
+      },
+      "recommended": "a"
+    },
+    {
+      "id": "q2",
+      "text": "The build agent's branches (`factory/build-<n>-<task>`) can also conflict with the default branch, and the scheduler already answers that with a fix round that rebuilds the task on the new head. Should the rebase scan take those branches too?",
+      "options": {
+        "a": "No: skip build branches; their conflicts stay with the scheduler's fix rounds.",
+        "b": "Yes: rebase them as well; the scheduler's fix rounds then see the rebased head.",
+        "c": "Yes, and remove the scheduler's conflict fix rounds so rebase owns every conflict."
+      },
+      "recommended": "a"
+    }
+  ],
+  "out_of_scope": [
+    "A merge queue and any change to how pull requests merge beyond the eligibility refusal, unless the first question's answer asks for one.",
+    "Fork pull requests: only branches in this repository are rebased, as the direction's scope says.",
+    "Loosening any rule of `mergeDecision()`: the rebased-head refusal is additive.",
+    "The scheduler's conflict fix rounds for build branches; the second question decides who rebases them, and whichever loses stays as it is.",
+    "Creating the `rebase: skip` label from code: a maintainer creates it in GitHub, as for `review: skip`.",
+    "End-to-end runs against the deployed Worker: the scan, queue and push steps are checked by a maintainer after deploy.",
+    "Rebasing pull requests whose base is not the repository's default branch."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Rebase webhook routing and scan filtering (pure)",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/rebase/webhook.ts",
+        "apps/factory/src/rebase/webhook.test.ts",
+        "apps/factory/src/webhook.ts",
+        "apps/factory/src/webhook.test.ts"
+      ],
+      "brief": "Read `apps/factory/src/review/webhook.ts` (`route()`, `Trigger`, `SKIP_LABEL`), `src/webhook.ts` (`WebhookPayload`, `isBot`, `hasLabel`), `src/index.ts`'s `webhook()` dispatch, `src/branches.ts` (`BUMP_DEPS_BRANCH`) and `review/webhook.test.ts` for style.\n\nAdd `apps/factory/src/rebase/webhook.ts`: the `Trigger` types — a per-push `scan` and a per-pull-request `rebase` run, both also the Workflow's params — plus `REBASE_SKIP_LABEL = \"rebase: skip\"` (set by maintainers, never by the factory), `rebaseRunId()` (scan: `rebase-scan-<deliveryId>`; per pull request: `rebase-<pr>-<deliveryId>`) and `route()` for `push` deliveries: only the bound repository, only a push whose `ref` is `refs/heads/<default_branch>`, bot senders ignored. Add `scanCandidates()`, the pure filter over the pull requests the scan listed: skip drafts, closed ones, `rebase: skip`, bump-deps' own branch, every head branch not in this repository, and any base that is not the default branch; cap the list (`MAX_SCAN_PRS`) and say when it truncates. Extend `WebhookPayload` with the push fields (`ref`, `repository.default_branch`) in `src/webhook.ts`. The shape of the trigger follows the first question's answer; everything here stays pure so it is unit-tested.",
+      "done": [
+        "`vp run ready` passes.",
+        "`apps/factory/src/rebase/webhook.test.ts` covers `route()`: a `push` delivery for the default branch of the bound repository triggers a scan; another repository, another branch or a bot sender is ignored.",
+        "`apps/factory/src/rebase/webhook.test.ts` covers `scanCandidates()`: drafts, closed ones, `rebase: skip`, bump-deps' branch, fork heads and non-default bases are skipped, a dirty same-repository pull request is kept, and the cap bounds the list.",
+        "`apps/factory/src/webhook.test.ts` still passes with the push payload fields."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Rebased commits: sandbox read, marker, Git Data API recreation",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/sandbox-agent.ts",
+        "apps/factory/src/rebase/marker.ts",
+        "apps/factory/src/rebase/marker.test.ts",
+        "apps/factory/src/rebase/commits.ts",
+        "apps/factory/src/rebase/commits.test.ts"
+      ],
+      "brief": "Read `src/sandbox-agent.ts` (`changedPaths`, `changedFiles`, `headDescendsFrom`, `#exec`), `src/changes.ts` (`commitChanges`, `treeEntries`, `moveBranch`, `isAppCommit`), `src/github.ts` and `src/tools.ts` (`parseRawDiffZ`, `fileMode`).\n\nDeliver three things. `rebase/marker.ts`: the marker the factory records that it rewrote a head — a trailer line in the recreated head commit's message, such as `Factory-Rebase: <run id>` — and its detection. `rebase/commits.ts`: the Git Data API pipeline that recreates the rebased commits in order (blob → tree on the previous commit's tree → commit), keeping each commit's author, author date and message, the first parent being the default head the run rebased onto, and the marker only on the head commit; plus the pure commit-plan function the tests cover, which refuses a history it cannot express exactly (a merge commit, an unsupported mode, a submodule). `sandbox-agent.ts`: a public method, alongside `changedFiles`, that returns the commits between a base and HEAD — each with its sha, author, dates, message and per-commit changed files with base64 contents — so the workflow can recreate them; it must fail when no sandbox runs, never start one, and never take a token. File contents must never land in persisted step output: the workflow will read and push in one step.",
+      "done": [
+        "`vp run ready` passes.",
+        "`apps/factory/src/rebase/marker.test.ts` covers the marker line and its detection as a trailer line, and that plain text mentioning it does not count.",
+        "`apps/factory/src/rebase/commits.test.ts` covers the pure commit plan: order, the parent chain from the default head, each commit's author, date and message kept, the marker on the head commit only, and a merge commit or unsupported change refused.",
+        "The new `SandboxAgent` method typechecks and adds no credentials, token or start path; `vp run ready` passes with it."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Rebase report, prompt and the diff checks (pure)",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/rebase/report.ts",
+        "apps/factory/src/rebase/report.test.ts",
+        "apps/factory/src/rebase/prompt.ts",
+        "apps/factory/src/rebase/prompt.test.ts",
+        "apps/factory/src/rebase/diff.ts",
+        "apps/factory/src/rebase/diff.test.ts"
+      ],
+      "brief": "Read `src/review/report.ts` (zod schema, comment rendering), `src/markdown.ts` (`neutralize`, `agentMarkdown`, `inlineCode`), `src/protected.ts` (`TRIAGE_FORBIDDEN_PREFIXES`, `triageForbidden`), `src/build/report.ts` and `src/build/prompt.ts` for shape, and `review/report.test.ts` for test style.\n\nDeliver `rebase/report.ts`: the agent's output schema (whether the rebase is finished, each conflicted file, how it resolved it and why, and any check it ran) and the rendering of the pull request comment — what conflicted and how each file was resolved — through `neutralize()`/`agentMarkdown()` with paths in `inlineCode()`, plus the run-end wordings (rebased, skipped, superseded, failed and why). Deliver `rebase/prompt.ts`: `SKILL_PATH` (`.agents/skills/rebase/SKILL.md`), the system prompt and the rebase step's prompt, wrapping the pull request and the skill as data. Deliver `rebase/diff.ts`, the two pure checks verify runs: the subset check — every path the rebased branch changes against the default head must be a path the original pull request's diff touched, renames' old paths included, refusing when the original list is capped or incomplete — and `resolutionChanged()`, the paths whose rebased content differs from the original head's content, which is what `TRIAGE_FORBIDDEN_PREFIXES` and the policy's `triage_forbidden` apply to.",
+      "done": [
+        "`vp run ready` passes.",
+        "`apps/factory/src/rebase/diff.test.ts`: the subset check passes when the rebased diff touches only the original pull request's paths, and fails naming a path outside them, and refuses a capped or incomplete original list.",
+        "`apps/factory/src/rebase/diff.test.ts`: `resolutionChanged()` names exactly the paths whose rebased content differs from the original head's content.",
+        "`apps/factory/src/rebase/report.test.ts`: the comment renders the conflicted files and resolutions through `neutralize()`/`agentMarkdown()`, paths in `inlineCode()`, and no closing keyword survives."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Review refuses the factory's rebased head",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/review/pr.ts",
+        "apps/factory/src/review/pr.test.ts"
+      ],
+      "brief": "Read `src/review/pr.ts` (`loadPullRequest`, `eligibility()`, the `/review` command check), `src/review/report.ts` (`Eligibility`, `mergeDecision()`) and `review/report.test.ts`.\n\nThe direction: a pull request whose conflicts the rebase agent resolved contains code its author did not write, so `mergeDecision()` must not merge it on the author's eligibility; a person merges it, or the author confirms by pushing or commenting `/review` themselves. Implement it in `eligibility()`: read the head commit once (`repos.getCommit`, one extra call in `loadPullRequest`) and refuse while its message carries the rebase marker AND the App is its committer — a person cannot forge either onto their own commit — with a reason that says a person merges it, or the author confirms by pushing or commenting `/review` themselves. Lift the refusal only for a run whose trigger is the author's own `/review` command (the existing live `hasWriteAccess` check for commands is unchanged). The refusal applies to every kind of pull request, maintainer and factory alike. `mergeDecision()` and every other rule stay as they are; the existing `report.test.ts` must pass unchanged.",
+      "done": [
+        "`vp run ready` passes.",
+        "`apps/factory/src/review/pr.test.ts` (new) covers the refusal decision: marker plus App committer refuses, either alone does not; the author's own `/review` command lifts it, another commenter's does not.",
+        "`apps/factory/src/review/report.test.ts` passes unmodified: no `mergeDecision()` rule is loosened."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Rebase agent, workflow and wiring",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/rebase/agent.ts",
+        "apps/factory/src/rebase/workflow.ts",
+        "apps/factory/src/agents.ts",
+        "apps/factory/src/index.ts",
+        "apps/factory/cloudflare.config.ts",
+        "apps/factory/src/review/webhook.ts",
+        "apps/factory/src/review/webhook.test.ts",
+        "README.md",
+        "AGENTS.md"
+      ],
+      "brief": "Read `src/review/workflow.ts` (steps, the superseded handling of a moved `refs/pull/N/head`), `src/triage/workflow.ts` (`#requestReview`, `#verify`), `src/run-queue.ts`, `src/steps.ts` (`prepareSandbox`, `readSkillAt`, `readPolicyFile`), `src/changes.ts` (`moveBranch`), `src/agents.ts`, `src/index.ts`, `cloudflare.config.ts`, and the modules from t01–t03.\n\nDeliver `rebase/agent.ts`: `RebaseAgent extends QueuedSandboxAgent` — one instance per pull request, `authority()` `event`, run ids from t01 — and a per-repository instance that queues the scans. Deliver `rebase/workflow.ts`, one Workflow with two run kinds:\n- scan: read the default branch live, list its open pull requests, filter with `scanCandidates()`, read each candidate until `mergeable` is no longer `null` within a bounded wait (in-step waits as review's compare step does), and enqueue a `rebase` trigger on that pull request's agent; only pull requests whose `mergeable_state` is `dirty`.\n- rebase: load-pr (still open, still `dirty`, head still in this repository, not `rebase: skip`; record the head SHA; read the original diff's paths, refusing at the cap) → reset-conversation → prepare (`history: true`, `pullRequest: { number, sha }`; superseded if the ref moved) → read-skill (from the default branch, through the API) → rebase (`step.prompt`) → verify (`agent.verify()`, `headDescendsFrom(base)`, the diff checks of t03 against the default head, `readPolicyFile` at the default head — an invalid policy fails without retries) → push (read the rebased history and recreate the commits through the Git Data API in ONE step so contents never land in persisted output, refusing anything uncommitted; `moveBranch` compare-and-swap from the head SHA read in load-pr, superseded when it moved) → comment (the t03 report) → request-review (enqueue a review trigger, `handOverId(\"rebase\", newHead)`) → cleanup → `reportComplete`.\n\nWire it: `review/webhook.ts` gains the `rebase` trigger kind; `agents.ts` gains the rebase agent getters; `index.ts` routes `push` deliveries to the scan and exports the classes; `cloudflare.config.ts` adds the `RebaseAgent` Durable Object with a `factory-rebase-sandbox` container, the `rebase` Workflow (concurrency like review's) and the `REBASE_AGENT`, `REBASE_WORKFLOW`, `REBASE_REPO` bindings — with README's Configuration section and AGENTS.md's code map updated in the same change. Nothing runs until the relay forwards pushes (t08).",
+      "done": [
+        "`vp run ready` passes, with the new bindings' generated types.",
+        "`apps/factory/src/review/webhook.test.ts` covers the `rebase` trigger kind and its hand-over id; the rebase run ids' tests pass.",
+        "`cloudflare.config.ts` declares the `RebaseAgent` Durable Object with its container, the `rebase` Workflow and the `REBASE_AGENT`, `REBASE_WORKFLOW`, `REBASE_REPO` bindings; README's Configuration section lists them in the same change; AGENTS.md's code map covers `src/rebase/`.",
+        "The workflow never passes a token to the sandbox, moves the branch only by compare-and-swap from the head SHA read in load-pr, and ends as superseded when that tip moved.",
+        "After deploy, a signed synthetic `push` delivery to `POST /webhook` answers with the scan run's disposition (a maintainer checks; the sandbox cannot run the Worker)."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "The rebase skill (maintainer)",
+      "depends_on": [
+        "t03"
+      ],
+      "files": [
+        "agents/skills/rebase/SKILL.md"
+      ],
+      "brief": "A person writes this, following the direction's maintainer section. Read `.agents/skills/review/SKILL.md` for style and `apps/factory/src/rebase/prompt.ts` (t03) for what the rebase step shows the agent.\n\nWrite `.agents/skills/rebase/SKILL.md`: how to resolve merge conflicts in this repository — run `git rebase origin/<default>`, resolve each conflict keeping both sides' intent, change nothing the conflict does not need, regenerate lockfiles with `vp install` rather than hand-merging them, regenerate generated files such as `routeTree.gen.ts` with the build rather than editing them, and finish with `vp run ready`. This path is one the agent may not write; the task is built by a person.",
+      "done": [
+        ".agents/skills/rebase/SKILL.md exists on the default branch and covers rebasing onto the default branch, keeping both sides' intent, minimal changes, regenerating lockfiles with `vp install`, regenerating generated files with the build, and finishing with `vp run ready`.",
+        "The `rebase: skip` label exists on the repository (a maintainer creates it in GitHub's UI, as for `review: skip`)."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "Rebase docs and website entry",
+      "depends_on": [
+        "t04",
+        "t05",
+        "t06"
+      ],
+      "files": [
+        "docs/agents/rebase.md",
+        "apps/website/src/agents.ts",
+        "README.md",
+        "AGENTS.md"
+      ],
+      "brief": "Read `docs/agents/review.md` and `docs/agents/build.md` for style, `README.md` (the agents table, the Configuration section t05 touched), `apps/website/src/agents.ts` (a new agent needs only an entry there) and `AGENTS.md`'s review and code-map sections.\n\nDeliver `docs/agents/rebase.md`: the trigger, the scan and its skips, each run step (load-pr, prepare, read-skill, rebase, verify, push, comment, request-review), the checks (the subset check, the forbidden paths, `vp run ready`, the compare-and-swap) and the merging rule — the factory never merges a head it rebased; a person does, or the author confirms. Add the rebase row to README's agents table, the entry in `apps/website/src/agents.ts` (id `rebase`, workflow `rebase`), and the AGENTS.md notes: the review section's rebased-head refusal, and anything the code map's rebase entry still lacks after t05.",
+      "done": [
+        "`vp run ready` passes.",
+        "`docs/agents/rebase.md` documents the trigger, the scan's skips, every run step, the checks and the merging rule.",
+        "README's agents table has a rebase row linking to `docs/agents/rebase.md`, and its Configuration section still lists every binding.",
+        "The website's `/agents/rebase` page lists the agent, from the new entry in `apps/website/src/agents.ts`."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t08",
+      "title": "Relay forwards default-branch pushes (maintainer)",
+      "depends_on": [
+        "t05",
+        "t06"
+      ],
+      "files": [
+        ".github/workflows/relay.yml"
+      ],
+      "brief": "A person writes this. Read `.github/workflows/relay.yml` and AGENTS.md's rule for it: the `if` may only skip events every `route()` always ignores, and the payload reaches curl as a file with secrets off command lines.\n\nAdd `push` to `on:` and a clause to `if` that forwards pushes only to the default branch (`github.event.ref == 'refs/heads/' + github.event.repository.default_branch`). Pushes can only come from writers; the factory's own merges also push to the default branch, and a scan is read-only and idempotent, so passing bot senders for `push` events is worth considering — the maintainer decides the exact clause. Land this last: it is what starts real scans, after the skill exists and the Worker routes pushes.",
+      "done": [
+        "`relay.yml` forwards `push` events for the default branch only, keeping the payload off command lines and secrets off command lines.",
+        "After deploy, a merge into the default branch shows a rebase scan delivery in the factory's logs and a push to another branch relays nothing (a maintainer checks after deploy)."
+      ],
+      "size": "S",
+      "build": "person",
+      "merge": "person"
+    }
+  ],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-08T03:25:39.508Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-08T03:25:39.508Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
