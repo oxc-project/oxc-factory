@@ -1,0 +1,26 @@
+{
+  "id": "fm6",
+  "title": "Fix round 1 for m6: conflict-round diff in a shallow clone, review-round tip check, stray PR on close",
+  "depends_on": [
+    "rm6"
+  ],
+  "files": [
+    "apps/factory/src/build/",
+    "apps/factory/src/review/",
+    "apps/factory/src/plan/schedule.ts",
+    "AGENTS.md",
+    "README.md",
+    "docs/agents/",
+    "docs/design/self-development-m2.md"
+  ],
+  "branch": "factory-m1/m6-fix-rounds",
+  "brief": "Fix round 1 for m6 (decisions.md: fix rounds). Check out factory-m1/m6-fix-rounds at c1fa558 and add fast-forward commits only; never rebase. Fix every must-fix, nit-bug and nit in results/rm6-a1.json, following its suggested fixes: must-fix build/prompt.ts:79 (with build/workflow.ts:184-190): the conflict round's prompt command produces a wrong diff in the build's shallow clone (merge-base fails silently), so a rebuild can revert main's newer changes in the task's area; fix so it fails closed and is correct (reproduce it with a shallow clone in a test or a scripted check); nit-bug workflow.ts:325-333 no tip==fix.head check for review rounds at push; nit-bug workflow.ts:314-318/419-423 a close between the open-check and openOrUpdatePullRequest opens a stray second PR; nit workflow.ts:508 a PR from the build branch by someone else is checked out and installed before verification; nit workflow.ts:339-352 only the first 3000 paths re-checked (fail closed beyond that). Add tests. Noting-only items need no change. Never loosen a security rule; fail closed. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Run `vp check --fix`, then the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. Report the new tip sha and branch, live checks, and an updated PR body draft in plan. Skills: writing-commits-and-prs.",
+  "status": "running",
+  "attempts": 1,
+  "session": null,
+  "model": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

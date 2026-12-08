@@ -3,7 +3,9 @@
   "title": "M2 row 7: wiring, build skill, docs",
   "depends_on": [
     "m6",
-    "rm6"
+    "rm6",
+    "fm6",
+    "rfm6"
   ],
   "files": [
     "apps/factory/cloudflare.config.ts",

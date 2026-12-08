@@ -155,3 +155,4 @@
 - 2026-12-08 01:41Z: started m6 (session_018ogydZ54xzZ6aovANMxLtV, from 2ff79dc). Running: m6. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:48Z: m6 landed c1fa558 on factory-m1/m6-fix-rounds (1 commit on 2ff79dc, Dunqing/Dunqing; gate passed, worker-reported; deviations: review/planned.ts, review/workflow.ts, build/ outside files). Row 7 gotchas added to m7. rm6 claimed.
 - 2026-12-08 01:49Z: started rm6 (session_018ogydYoqvNb5SrBf9PLXDK). Running: rm6. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
+- 2026-12-08 01:52Z: rm6 landed (1 must-fix: conflict-round diff wrong in the shallow clone, can revert main's changes, build/prompt.ts:79, reproduced; 2 nit-bugs: no tip==fix.head at push for review rounds, stray second PR after a close; 2 nits; 2 noting-only). Added fm6 (claimed) + rfm6; m7 and pm2 depend on them.
