@@ -57,7 +57,7 @@
  ],
  "plan": {
   "submit_command": "cd /home/user/oxc-factory && git checkout factory-m1/m9-implement-run && gh stack submit --auto --open --remote origin",
-  "submit_notes": "Creates 8 PRs ready for review (--open), each based on the layer below, m2r on main, linked as one GitHub stack; branches already match the remote. Auto-generated titles/bodies are then replaced via REST PATCH (gh pr edit uses GraphQL, blocked here) with the exact title and body below, label  added via REST, and each PR read back.",
+  "submit_notes": "Creates 8 PRs ready for review (--open), each based on the layer below, m2r on main, linked as one GitHub stack; branches already match the remote. Auto-generated titles/bodies are then replaced via REST PATCH (gh pr edit uses GraphQL, blocked here) with the exact title and body below, label `review: skip` added via REST, and each PR read back.",
   "layers": [
    {
     "layer": "m2r",
