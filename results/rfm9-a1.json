@@ -1,0 +1,34 @@
+{
+  "task": "rfm9",
+  "attempt": 1,
+  "status": "landed",
+  "reviewed": "factory-m1/m9-implement-run 3b2b13d..927a12e (fm9) against rm9's settled findings",
+  "gate": "smoke: vp test run of plan/direction, plan/implement and triage/webhook tests at 927a12e, 37 passed (fm9 ran the full vp run ready at 927a12e)",
+  "findings": [
+    {
+      "severity": "nit",
+      "file": "docs/agents/plan.md:26",
+      "summary": "Since fm9, an implement board keeps the App's `plan: approved` (as an approved plan board already did), so a writer cannot resume a stopped implement board by just adding `plan: approved`: GitHub sends no labeled event for a label the issue already has. The doc says 'Adding `plan: approved` again resumes', which reads as a plain add.",
+      "failure_scenario": "A writer adds `plan: stop` to an implement board, then tries to resume by adding `plan: approved`; the label is already on the issue, so nothing happens until they remove it and add it again. Before fm9 a plain add worked on implement boards.",
+      "suggested_fix": "Say 'Removing and adding `plan: approved` again resumes' in docs/agents/plan.md:26 (and the plan skill if it describes resume). No code change."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/direction.ts:260",
+      "summary": "Checked and fine. readEditTimes() fails closed: octokit's graphql throws on any `errors` in the response (partial data included), a missing repository or issue throws, a rename node without a string createdAt throws, and a non-string lastEditedAt parses to NaN, which editedSinceLabel() counts as an edit. A throw fails load-implement before remove-implement-label, so nothing is built or labeled. The GraphQL read comes after issues.get, so an edit between them shows; one after it leaves the text read (the approved one) in use. editedSinceLabel() counts the label's own second as after, matching committedBefore(). rm9's two nit-bugs and the doc nit are fixed as reported.",
+      "failure_scenario": "None.",
+      "suggested_fix": "None."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/workflow.ts:984",
+      "summary": "Checked and fine. The App-added `plan: approved` approves and resumes nothing: plan route() returns ignore for a bot sender before building a trigger (webhook.ts:248), advance.ts added() drops bot actors for resumeFact/stopFact, and triage route() ignores the issue on its plan: label (new test). addLabels then removeLabels is idempotent under step retry. A failed run after this step leaves `plan: approved` with no board (fm9's gotcha): it approves nothing; a later `implement: run` finds no branch and runs normally.",
+      "failure_scenario": "None.",
+      "suggested_fix": "None."
+    }
+  ],
+  "summary": "No must-fix or nit-bug. fm9 fixes both rm9 nit-bugs and the doc nit correctly without loosening a gate: the GraphQL edit-time read fails closed on any error, and the App's own `plan: approved` triggers no approval or resume. One doc nit: resuming an implement board now needs `plan: approved` removed and added again, since the label stays on.",
+  "gotchas": [
+    "setup-repo failed again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp worked (5s with the store warm)."
+  ]
+}
