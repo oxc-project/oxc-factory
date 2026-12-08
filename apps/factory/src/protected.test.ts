@@ -9,7 +9,9 @@ import {
   isProtectedPath,
   isSamePath,
   isSensitivePath,
+  isPlannedForbiddenPath,
   isTriageForbiddenPath,
+  plannedForbidden,
   triageForbidden,
   type PathChange,
 } from "./protected.ts";
@@ -31,6 +33,41 @@ function byPath(
 
 /** bump-deps' bar on this repository, which the tests below pin to the old hard-coded one. */
 const isBumpDepsForbiddenPath = byPath(bumpDepsForbidden(ownPolicy()));
+
+describe("a planned task's floor", () => {
+  it("allows the skills and keeps the rest of the triage floor", () => {
+    expect(isPlannedForbiddenPath(".agents/skills/build/SKILL.md")).toBe(false);
+    expect(isPlannedForbiddenPath("./.agents/skills/new/SKILL.md")).toBe(false);
+    for (const path of [
+      ".agents/policy.json",
+      ".agents/environment.json",
+      ".agents/other.md",
+      ".agents",
+      ".agents/skills",
+      ".agents/skills/",
+      ".agents/skills//x.md",
+      ".agents/skills/../policy.json",
+      ".Agents/skills/build/SKILL.md",
+      ".agents/Skills/build/SKILL.md",
+      ".github/workflows/ci.yml",
+      ".vite-hooks/pre-commit",
+    ]) {
+      expect(isPlannedForbiddenPath(path), path).toBe(true);
+    }
+    expect(isPlannedForbiddenPath("apps/factory/src/tools.ts")).toBe(false);
+  });
+
+  it("adds the policy's triage_forbidden, which can bar the skills", () => {
+    const forbid = byPath(
+      plannedForbidden({ ...NO_POLICY, triage_forbidden: [".agents/skills/"] }),
+    );
+    expect(forbid(".agents/skills/build/SKILL.md")).toBe(true);
+    expect(byPath(plannedForbidden(NO_POLICY))(".agents/skills/build/SKILL.md")).toBe(false);
+    expect(byPath(plannedForbidden(NO_POLICY))(".agents/policy.json")).toBe(true);
+    // The triage floor itself is unchanged.
+    expect(byPath(triageForbidden(NO_POLICY))(".agents/skills/build/SKILL.md")).toBe(true);
+  });
+});
 
 describe("protected paths", () => {
   it("forbids CI, skills and Git hooks in triage fixes", () => {
