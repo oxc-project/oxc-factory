@@ -1,0 +1,33 @@
+{
+ "task": "m8",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "e05f3976ae77cd678f454930e0ee8f98dee33d1a",
+ "branch": "factory-m1/m8-website",
+ "base": "08193ca (factory-m1/m7-wiring)",
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1 frozen install, after `vp run -r typegen`) exit 0 on the tree committed as e05f397: website 1 file / 11 tests, factory 34 files / 547 tests, builds pass, 0 errors, 1 pre-existing lint warning.",
+ "summary": "One commit on 08193ca. Website: `build` agent entry; board page /plans/$issue (routes/plans/$issue.tsx, server/plans.ts) reading factory/plan-<n>'s tip from GitHub's ref advertisement and board.json/status.json/approval.json at that commit from raw.githubusercontent.com, no credentials; pure plan-board.ts (findRef, boardView, taskRuns, parseIssue) with tests. rm7's nits fixed (website plan description, factory agents.ts hasBuildAgent comment, README plan concurrency). AGENTS.md code map and a website rule, README website section, spec §8 row-8 note.",
+ "deviations": [
+  "apps/website/package.json (test script) and apps/website/vite.config.ts (no plugins in test mode, test include) are outside the files: needed so the new pure logic's unit tests run in the gate, mirroring apps/factory.",
+  "Route is /plans/$issue, not the spec's /plans/$repo/$issue: the factory plans one repository (PLAN_REPO), named as a constant in apps/website/src/plan-board.ts since adding a website binding would touch cloudflare.config.ts (outside the files). Keep it equal to the factory's PLAN_REPO.",
+  "No credentials: the page needs a public repository. Unauthenticated api.github.com was avoided because Workers' shared egress IPs would hit its 60/hour limit; the git ref advertisement plus raw files by commit SHA are used instead.",
+  "Build run links list every attempt (a1..aN) and the current fix round only; earlier fix rounds are not linked since status.json does not say which attempt they ran in.",
+  "docs/agents/plan.md and build.md (outside the files) do not mention the board page; README and AGENTS.md do."
+ ],
+ "live_checks": [
+  "The board page on a real board after deploy: github.com info/refs and raw.githubusercontent.com reachable from the Worker, and build run links resolve. (findRef was checked here against the live advertisement for oxc-project/oxc-factory: main resolved to 43a0efe; no factory/plan-* branch exists yet.)",
+  "Layer reads only; the §9.2-§9.5 checks of earlier layers are unchanged."
+ ],
+ "gotchas": [
+  "setup-repo failed at session start again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked.",
+  "A new website route's loader types are `any` until routeTree.gen.ts is regenerated: run the website build (`vp build` in apps/website) before `vp check`, or check reports implicit-any errors.",
+  "wip/factory-m1-m8 holds 83a386b (same tree as e05f397, wip message); stale, can be deleted."
+ ],
+ "wip_branch": "wip/factory-m1-m8",
+ "plan": {
+  "base": "factory-m1/m7-wiring",
+  "head": "factory-m1/m8-website @ e05f397",
+  "title": "Add the build agent and a plan board page to the website",
+  "body": "Row 8 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #NN (row 7).\n\nThe website now lists the build agent's runs, and each plan board has a page at `/plans/<issue>`: its tasks with their state, pull request and build runs, its questions and recorded answers, the approval, and the board's sandbox time against its budget. It refreshes every 30 seconds while the board is building.\n\nThe page reads the board without credentials, as a git client would: the tip of `factory/plan-<n>` from GitHub's ref advertisement, then `board.json`, `status.json` and `approval.json` at that one commit from raw.githubusercontent.com. That avoids the unauthenticated REST rate limit, which Workers' shared egress would exhaust, but needs a public repository. The page decides nothing. It refuses a `board.json` that is not `PLAN_REPO`'s board for that issue or does not have the factory's shape, and drops a malformed `status.json` or `approval.json` with a warning. A malformed ref advertisement is an error, never a missing board.\n\n- `apps/website/src/plan-board.ts`: `findRef()` and `boardView()`, pure, with tests. The website gains a `test` script and leaves the Workers plugins out in test mode, like the factory.\n- The route is `/plans/$issue` rather than the spec's `/plans/$repo/$issue`: the factory plans one repository, which `plan-board.ts` names as `PLAN_REPO`.\n- Also fixes stale text: the plan agent's description said it builds nothing, `hasBuildAgent()`'s comment still pointed at row 7, and README said plan runs one at a time (its limit is 2).\n\n`vp run ready` passes.\n\n## Live checks\n\n- The page against a real board once one exists: the ref advertisement and raw.githubusercontent.com are reachable from the Worker, and a task's build run links open its runs.\n- The earlier layers' checks still apply (§9.2 updateRefs CAS, §9.3 orphan-branch PR refusal, §9.4 labeler attribution, §9.5 review hand-off); this layer only reads."
+ }
+}
