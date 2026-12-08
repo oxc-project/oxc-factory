@@ -45,9 +45,9 @@ import {
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations } from "./area.ts";
 import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
-import { SKILL_PATH, buildPrompt, gatePrompt } from "./prompt.ts";
+import { SKILL_PATH, buildPrompt, gatePrompt, type FixRequest } from "./prompt.ts";
 import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
-import type { BuildTrigger } from "./trigger.ts";
+import { namesRun, type BuildTrigger } from "./trigger.ts";
 
 /** How a run ended, before its sandbox time is added (`BuildResult`). */
 type Ended =
@@ -57,7 +57,14 @@ type Ended =
 
 /** The task a trigger names, read from the approved board, or why it is not built. */
 type LoadedTask =
-  | { kind: "ok"; task: BoardTask; summary: string; approvedSha: string }
+  | {
+      kind: "ok";
+      task: BoardTask;
+      summary: string;
+      approvedSha: string;
+      /** For a `fix` trigger, what the round fixes; set by `#loadFix()` in load-task. */
+      fix: FixRequest | null;
+    }
   | { kind: "superseded"; reason: string }
   | { kind: "refused"; reason: string };
 
@@ -149,13 +156,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
 
     const loaded = await step.do("load-task", GITHUB_RETRY, async (): Promise<LoadedTask> => {
       log("build-start", { runId, repo, trigger });
-      // Row 6 of the M2 spec's §8 builds fix rounds; until then one fails without retries, and
-      // the scheduler leaves the task to a person.
-      if (trigger.kind === "fix") {
-        return { kind: "refused", reason: "the factory does not run fix rounds yet" };
-      }
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      return this.#loadTask(github, botLogin, trigger, runId);
+      const current = await this.#loadTask(github, botLogin, trigger, runId);
+      if (current.kind !== "ok" || trigger.kind !== "fix") return current;
+      return this.#loadFix(github, trigger, current, runId);
     });
     if (loaded.kind !== "ok") {
       await step.do("load-task-refused", async () => {
@@ -165,7 +169,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         ? { status: "superseded", reason: loaded.reason }
         : failed(loaded.reason, false);
     }
-    const { task, summary, approvedSha } = loaded;
+    const { task, summary, approvedSha, fix } = loaded;
 
     // A fresh conversation: earlier attempts are on GitHub, not in the agent's memory. A step,
     // so a replay never clears a prompt this run already submitted.
@@ -174,9 +178,26 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     // Its own step, before prepare, so a prepare that fails every retry still counts its sandbox
     // time against the board's budget.
     clock.startedAt = await step.do("prepare-start", async () => Date.now());
-    const { headSha } = await step.do("prepare", PREPARE_STEP, () =>
-      prepareSandbox(this.agent, this.#creds, repo, runId),
+    // A fix round also fetches the pull request's head, the one load-task read; prepare fails if
+    // it moved since.
+    const prepared = await step.do("prepare", PREPARE_STEP, () =>
+      prepareSandbox(
+        this.agent,
+        this.#creds,
+        repo,
+        runId,
+        fix ? { pullRequest: { number: fix.pr, sha: fix.head } } : undefined,
+      ),
     );
+    // The default branch's head when it was cloned: the policy and the skill are read there.
+    const headSha = prepared.baseSha;
+    // The commit the change is made on, listed against and committed onto: the pull request's
+    // head for a review's fix round, else the default branch's head. A conflict rebuilds the task
+    // there, with the pull request's head kept in the clone for reference.
+    const base = fix?.cause === "review" ? prepared.headSha : headSha;
+    if (fix?.cause === "conflict") {
+      await step.do("reset-workspace", PREPARE_STEP, () => this.agent.resetWorkspace(headSha));
+    }
 
     // From GitHub at the cloned commit, before the agent writes anything; see readPolicyFile().
     const policyRead = await step.do("read-policy", GITHUB_RETRY, async () => {
@@ -207,14 +228,23 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     const skill = skillRead.content;
 
     let report: BuildReport = await step.prompt("implement", {
-      prompt: buildPrompt({ repo, headSha, skill, issue: trigger.issue, summary, task }),
+      prompt: buildPrompt({
+        repo,
+        headSha: base,
+        skill,
+        issue: trigger.issue,
+        summary,
+        task,
+        ...(fix ? { fix } : {}),
+      }),
       output: buildSchema,
-      timeout: "2 hours",
+      // BUILD_STEP_MS and FIX_STEP_MS in plan/schedule.ts.
+      timeout: fix ? "1 hour" : "2 hours",
     });
     // Do not take the agent's word for it.
     let verified: Verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
       log("build-report", { runId, ...report });
-      return this.#verify(report, task, policy, headSha, runId);
+      return this.#verify(report, task, policy, base, runId);
     });
     if (!verified.ok && "gate" in verified) {
       const failedGate = verified;
@@ -225,7 +255,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       });
       verified = await step.do("verify-again", { timeout: "40 minutes" }, async () => {
         log("build-report", { runId, round: "fix-gate", ...report });
-        return this.#verify(report, task, policy, headSha, runId);
+        return this.#verify(report, task, policy, base, runId);
       });
     }
     if (!verified.ok) {
@@ -234,20 +264,20 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         : verified.ended;
     }
     await step.do("build-verified", async () => {
-      log("build-verified", { runId, task: task.id, headSha });
+      log("build-verified", { runId, task: task.id, headSha: base });
     });
 
     const finalReport = report;
     return step.do("pull-request", GITHUB_RETRY, async (): Promise<Ended> => {
       // Checked again here because verification itself can move HEAD or change files.
-      if (!(await this.agent.headDescendsFrom(headSha))) {
-        log("build-moved-head", { runId, headSha }, "error");
+      if (!(await this.agent.headDescendsFrom(base))) {
+        log("build-moved-head", { runId, headSha: base }, "error");
         return failed("it moved the workspace off the cloned commit", true);
       }
       // Read and commit in one step so file contents never land in persisted step output.
       let files: FileChange[];
       try {
-        files = await readChanges(this.agent, headSha);
+        files = await readChanges(this.agent, base);
       } catch (error) {
         if (!isUnsupportedModeError(error)) throw error;
         log("unsupported-change-rejected", { runId, error: (error as Error).message }, "error");
@@ -274,52 +304,87 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       const ref = this.#repo;
       const branch = buildBranch(trigger.issue, task.id);
       const { data: repository } = await github.rest.repos.get(ref);
-      const base = repository.default_branch;
+      const defaultBranch = repository.default_branch;
       // A person's open pull request from the branch is theirs, whatever commits it holds.
       const { data: open } = await github.rest.pulls.list({
         ...ref,
         state: "open",
         head: `${ref.owner}:${branch}`,
       });
+      if (fix && !open.some((pull) => pull.number === fix.pr && pull.user?.login === botLogin)) {
+        // Merged or closed since load-task: never open a second pull request for the round.
+        log("build-refused", { runId, at: "pull-request", reason: "pr-not-open", pr: fix.pr });
+        return { status: "superseded", reason: `pull request #${fix.pr} is no longer open` };
+      }
       const theirs = open.find((pull) => pull.user?.login !== botLogin);
       if (theirs) {
         log("build-branch-has-other-pr", { runId, branch, url: theirs.html_url });
         return failed("someone else has a pull request open from its branch", false);
       }
       // The branch is force-updated below; never drop someone's commits on it.
-      const { tip, foreign } = await branchState(github, ref, { branch, base, botLogin });
+      const { tip, foreign } = await branchState(github, ref, {
+        branch,
+        base: defaultBranch,
+        botLogin,
+      });
       if (foreign.length > 0) {
         log("build-branch-has-other-commits", { runId, branch, commits: foreign });
         return failed("someone else committed to its branch", false);
       }
 
+      let paths = files.map((file) => file.path);
+      if (fix?.cause === "review") {
+        // The pull request's earlier commits, checked again with the round's own paths against
+        // the policy now: the body lists them all, and nothing outside the area goes with the fix.
+        const listed = await github.paginate(github.rest.pulls.listFiles, {
+          ...ref,
+          pull_number: fix.pr,
+          per_page: 100,
+        });
+        const earlier = listed.flatMap((file) =>
+          file.previous_filename ? [file.filename, file.previous_filename] : [file.filename],
+        );
+        paths = [...new Set([...earlier, ...paths])];
+        const all = refusedChange(
+          paths.map((path) => ({ path, link: false })),
+          task,
+          policy,
+          runId,
+        );
+        if (all) return all;
+      }
+
       const title = buildPrTitle(task, trigger.issue);
       // Built on the cloned commit, so the default branch's newer commits are merged, never
-      // reverted.
+      // reverted; a review's fix round goes on top of the pull request's head.
       const commit = await commitChanges(github, ref, {
-        base: headSha,
+        base,
         files,
         message: `${title}\n\nAutomated by the oxc-factory build agent (${runId}) for ${task.id} of #${trigger.issue}.`,
       });
       if (!commit) return failed("GitHub saw no changes in it", true);
-      if (await alreadyOnBranch(github, ref, base, commit.entries)) {
-        log("already-on-default-branch", { runId, branch: base });
+      // A review's fix round commits only its own change, which says nothing about the default
+      // branch.
+      if (
+        fix?.cause !== "review" &&
+        (await alreadyOnBranch(github, ref, defaultBranch, commit.entries))
+      ) {
+        log("already-on-default-branch", { runId, branch: defaultBranch });
         return failed("the default branch already has the same change", false);
       }
-      const paths = files.map((file) => file.path);
       const branchRef = { repositoryId: repository.node_id, branch };
       // Moves the branch only from the tip read above, so a push since then fails the step and
       // its retry finds that push; and only if no one else has a pull request open from it.
       const outcome = await openOrUpdatePullRequest(github, ref, {
         head: branch,
-        base,
+        base: defaultBranch,
         title,
         body: renderBuildPrBody({
           runId,
           repo,
           issue: trigger.issue,
           approvedSha,
-          headSha,
+          headSha: base,
           task,
           report: finalReport,
           paths,
@@ -350,6 +415,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
           restore ? "warn" : "info",
         );
         return failed("someone else has a pull request open from its branch", false);
+      }
+      if (fix && outcome.number !== fix.pr) {
+        // The round's pull request closed since load-task: the scheduler sees another number and
+        // hands the task to a person.
+        log("build-pr-replaced", { runId, was: fix.pr, number: outcome.number }, "warn");
       }
       log("build-pr", { runId, number: outcome.number, url: outcome.html_url, commit: commit.sha });
       return { status: "pr-opened", pr: outcome.number, url: outcome.html_url };
@@ -401,11 +471,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       return { kind: "refused", reason: `${task.id} is a person's to build` };
     }
     const current = checked.status?.tasks.find((candidate) => candidate.id === trigger.task);
-    if (!current || current.state !== "building" || current.attempt !== trigger.attempt) {
+    if (!current || !namesRun(current, trigger)) {
       return {
         kind: "superseded",
         reason: current
-          ? `the status shows ${task.id} ${current.state}, attempt ${current.attempt}`
+          ? `the status shows ${task.id} ${current.state}, attempt ${current.attempt}, fix round ${current.fix_rounds}`
           : "the board has no status yet",
       };
     }
@@ -414,7 +484,57 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       task,
       summary: checked.board.summary,
       approvedSha: read.approvedSha,
+      fix: null,
     };
+  }
+
+  /**
+   * What fix round `trigger` fixes, read live in load-task: the task's pull request must still
+   * be open from its build branch at the head the scheduler read, and, for a review's round, the
+   * review agent must have recorded a `request-changes` verdict on that head, whose findings
+   * (from the review run's own output, never comment text) the prompt shows. A pull request that
+   * moved, closed or no longer asks for changes supersedes the round.
+   */
+  async #loadFix(
+    github: Octokit,
+    trigger: Extract<BuildTrigger, { kind: "fix" }>,
+    loaded: Extract<LoadedTask, { kind: "ok" }>,
+    runId: string,
+  ): Promise<LoadedTask> {
+    const { pr, head, cause } = trigger;
+    const { data: pull } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
+    const branch = buildBranch(trigger.issue, trigger.task);
+    const sameRepo = pull.head.repo?.full_name.toLowerCase() === this.env.PLAN_REPO.toLowerCase();
+    if (pull.head.ref !== branch || !sameRepo) {
+      return { kind: "refused", reason: `pull request #${pr} is not from ${branch}` };
+    }
+    if (pull.state !== "open" || pull.merged_at !== null) {
+      return { kind: "superseded", reason: `pull request #${pr} is no longer open` };
+    }
+    if (pull.head.sha !== head) {
+      return {
+        kind: "superseded",
+        reason: `pull request #${pr} moved since the scheduler read it`,
+      };
+    }
+    if (cause === "conflict") return { ...loaded, fix: { cause, pr, head } };
+    // The review agent records verdicts only for the repository it reviews.
+    if (this.env.REVIEW_REPO.toLowerCase() !== this.env.PLAN_REPO.toLowerCase()) {
+      return { kind: "refused", reason: "the review agent does not review this repository" };
+    }
+    const recorded = await (await reviewAgent(this.env, pr)).verdict(head);
+    if (recorded?.verdict !== "request-changes") {
+      return { kind: "superseded", reason: `the review of ${head} does not ask for changes` };
+    }
+    if (!recorded.fix) {
+      return { kind: "refused", reason: `the review of ${head} recorded no findings to fix` };
+    }
+    log("fix-findings", {
+      runId,
+      reviewRun: recorded.runId,
+      findings: recorded.fix.findings.length,
+    });
+    return { ...loaded, fix: { cause, pr, head, review: recorded.fix } };
   }
 
   /** The factory's own check of the agent's change: area, floor and policy, then the gate. */

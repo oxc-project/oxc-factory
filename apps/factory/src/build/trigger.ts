@@ -60,3 +60,23 @@ export function currentRunId(issue: number, task: TaskStatus): string {
       })
     : buildRunId({ issue, task: task.id, kind: "build", attempt: task.attempt });
 }
+
+/**
+ * Whether the task's `status.json` entry names `trigger` as its current run: `building` at this
+ * attempt, or `fixing` at this attempt and round, for the same cause, pull request and head.
+ * Pure, so it is unit-tested.
+ */
+export function namesRun(
+  current: Pick<TaskStatus, "state" | "attempt" | "fix_rounds" | "fix_cause" | "pr" | "head">,
+  trigger: BuildTrigger,
+): boolean {
+  if (current.attempt !== trigger.attempt) return false;
+  if (trigger.kind === "build") return current.state === "building";
+  return (
+    current.state === "fixing" &&
+    current.fix_rounds === trigger.round &&
+    current.fix_cause === trigger.cause &&
+    current.pr === trigger.pr &&
+    current.head === trigger.head
+  );
+}

@@ -43,7 +43,7 @@ import {
   loadPullRequest,
   type PullRequestContext,
 } from "./pr.ts";
-import { readPlannedTask } from "./planned.ts";
+import { fixFindings, readPlannedTask } from "./planned.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
   diffLines,
@@ -314,7 +314,12 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       // For the scheduler (`Builder.review()`), by the commit reviewed: a later push has no
       // verdict until its own review records one.
       await step.do("record-verdict", async () => {
-        await this.agent.recordVerdict(pr.headSha, { verdict: posted.verdict, runId });
+        await this.agent.recordVerdict(pr.headSha, {
+          verdict: posted.verdict,
+          runId,
+          // From the review run's own output, never from comment text on GitHub.
+          fix: fixFindings(review),
+        });
         log("verdict-recorded", { runId, headSha: pr.headSha, verdict: posted.verdict });
       });
     }

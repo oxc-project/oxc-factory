@@ -264,6 +264,14 @@ export function nextActions(
   const wantsFix = new Map<string, "review" | "conflict">();
   for (const task of s.tasks) {
     const { run, pr, review } = factsOf(task.id);
+    if (task.state === "fixing" && pr && pr.number === task.pr && pr.state === "merged") {
+      // Merged during its fix round (a review of an earlier round's head, or a person): the work
+      // is in, whatever the round does. Recording it now also makes a round still running find
+      // itself superseded before it pushes (the builder checks the status at the push).
+      if (run.kind === "succeeded" || run.kind === "failed") s.sandbox_ms += run.ms;
+      Object.assign(task, { state: "merged", head: pr.head, fix_cause: null, reason: null });
+      continue;
+    }
     if (RUNNING_STATES.includes(task.state)) {
       if (run.kind === "none" || run.kind === "running") continue;
       s.sandbox_ms += run.ms;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { TaskStatus } from "../plan/status.ts";
-import { buildRunId, buildTrigger, currentRunId } from "./trigger.ts";
+import { buildRunId, buildTrigger, currentRunId, namesRun, type BuildTrigger } from "./trigger.ts";
 
 const task = (state: TaskStatus["state"]): TaskStatus => ({
   id: "t02",
@@ -45,5 +45,42 @@ describe("build triggers", () => {
       round: 9,
     });
     expect(id).toMatch(/^[A-Za-z0-9_-]{1,100}$/);
+  });
+});
+
+describe("namesRun", () => {
+  const HEAD = "a".repeat(40);
+  const fixing: TaskStatus = {
+    ...task("fixing"),
+    fix_cause: "review",
+    pr: 7,
+    head: HEAD,
+  };
+  const fix: BuildTrigger = {
+    issue: 42,
+    task: "t02",
+    kind: "fix",
+    attempt: 2,
+    round: 1,
+    cause: "review",
+    pr: 7,
+    head: HEAD,
+  };
+
+  it("names a build only while the attempt is building", () => {
+    const build: BuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2 };
+    expect(namesRun(task("building"), build)).toBe(true);
+    expect(namesRun(task("building"), { ...build, attempt: 1 })).toBe(false);
+    expect(namesRun(fixing, build)).toBe(false);
+  });
+
+  it("names a fix round only for the same round, cause, pull request and head", () => {
+    expect(namesRun(fixing, fix)).toBe(true);
+    expect(namesRun(task("in-review"), fix)).toBe(false);
+    expect(namesRun(fixing, { ...fix, round: 2 })).toBe(false);
+    expect(namesRun(fixing, { ...fix, cause: "conflict" })).toBe(false);
+    expect(namesRun(fixing, { ...fix, pr: 8 })).toBe(false);
+    expect(namesRun(fixing, { ...fix, head: "b".repeat(40) })).toBe(false);
+    expect(namesRun(fixing, { ...fix, attempt: 1 })).toBe(false);
   });
 });
