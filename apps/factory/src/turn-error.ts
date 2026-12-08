@@ -121,3 +121,29 @@ export function parseTurnFailure(value: unknown): TurnFailure | null {
   }
   return { kind: kind as Exclude<TurnFailureKind, "model-http"> };
 }
+
+/** How many times a turn that failed on a transient error is resumed before its failure stands. */
+export const TRANSIENT_RETRIES = 2;
+
+/** The wait before each resume, oldest first: long enough for a rate limit or a blip to pass. */
+export const TRANSIENT_BACKOFF = ["1 minute", "5 minutes"] as const;
+
+/**
+ * Whether a turn that failed with `failure` may succeed if resumed as it is: a model API error
+ * that is rate limiting, a timeout or the server's own (429, 408, 5xx), a model call that failed
+ * without a status, a stalled stream, or an interrupted turn. Not a context overflow, a turn
+ * without output, an oversized output or anything unknown, which a resume would only repeat.
+ */
+export function isTransient(failure: TurnFailure | null): boolean {
+  if (failure === null) return false;
+  switch (failure.kind) {
+    case "model-http":
+      return failure.status === 408 || failure.status === 429 || failure.status >= 500;
+    case "model":
+    case "stalled":
+    case "interrupted":
+      return true;
+    default:
+      return false;
+  }
+}

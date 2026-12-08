@@ -223,6 +223,18 @@ export function continuePrompt(
   ].join("\n");
 }
 
+/**
+ * The prompt that resumes a turn a transient model error cut off (`isTransient()`): the same
+ * task, in the same conversation and sandbox.
+ */
+export function resumePrompt(): string {
+  return [
+    "Your previous turn was cut off by a model API error, not by anything you did. The workspace still holds everything you changed, and the conversation what you read; carry on with the same task from where you stopped, without starting over.",
+    "",
+    "Then return the build report.",
+  ].join("\n");
+}
+
 /** The gate's failure, for the agent's one chance to fix it. */
 export function gatePrompt(log: string, steps: number): string {
   return [
