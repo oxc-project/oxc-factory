@@ -1,0 +1,64 @@
+{
+  "task": "rm6",
+  "attempt": 1,
+  "status": "landed",
+  "reviewed": "c1fa558 (factory-m1/m6-fix-rounds) against 2ff79dc (factory-m1/m5-review-merge)",
+  "gate": "`vp run ready` exit 0 on c1fa558 in this session (pnpm 12.25.1 install, `vp run -r typegen`): 34 files / 541 tests pass, builds pass.",
+  "findings": [
+    {
+      "severity": "must-fix",
+      "file": "apps/factory/src/build/prompt.ts:79 (with apps/factory/src/build/workflow.ts:184-190)",
+      "summary": "The conflict round tells the implementer to read the old change with `git diff $(git merge-base HEAD <head>) <head>`, but the build clones with --depth=1 (prepareSandbox is called without `history`), so HEAD has no parents and merge-base finds nothing.",
+      "failure_scenario": "Reproduced with a local repository: `git clone --depth=1`, then the same `git fetch +refs/pull/1/head:refs/remotes/origin/pull/1` prepare runs. `git merge-base HEAD origin/pull/1` exits 1 with no output, so the command becomes `git diff <head>`: the PR head against the working tree, which shows the task's change mixed with the reverse of every default-branch commit since the PR was built. A conflict round happens exactly when main changed the task's files, so the implementer, following the prompt, can 'reapply' reverts of main's newer changes inside the task's area. Verify only checks the area, so it passes; the PR then silently undoes main's work unless the reviewer or the merging person notices.",
+      "suggested_fix": "Pass `history: true` to prepareSandbox for fix rounds (review already does; the shallow clone plus the refs/pull fetch already downloads the old base's full history, so it costs little more), or have load-task read the merge base (`repos.compareCommits(default...head).merge_base_commit.sha`), fetch it in prepare and put the explicit SHA in the prompt. Either way, make the prompt command not degrade silently (e.g. `git diff <merge-base-sha> <head>` with a literal SHA)."
+    },
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/build/workflow.ts:325-333",
+      "summary": "A review round commits on top of fix.head but moves the branch from whatever tip branchState read, without checking that tip is still fix.head.",
+      "failure_scenario": "During a review round (up to an hour), a writer presses 'Update branch' on the build PR. GitHub's content-free merge is not foreign (contentFreeMerges), the status entry still names fix.head, so the push-time #loadTask passes, and moveBranch moves the branch from the merge commit to the round's commit, whose parent is fix.head: the update is dropped without a log, and the PR may conflict again, costing another round.",
+      "suggested_fix": "In a review round, return superseded (logged) unless `tip === fix.head`; equivalently check the live PR head in the pull-request step, as load-task does."
+    },
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/build/workflow.ts:314-318, 419-423",
+      "summary": "The check that the round's PR is still open happens before openOrUpdatePullRequest, which creates a new PR when none is open. A close or merge in between leaves a second App PR open and is only logged (build-pr-replaced).",
+      "failure_scenario": "A person merges the PR seconds after the open-check. openOrUpdatePullRequest finds no open App PR on the branch, moves the branch (branchState allows the merged head's commits) and opens a new PR holding only the round's commit on top of the merged head. The scheduler marks the task merged (or needs-person when it was closed) and never looks at the new PR, which stays open, and the review hand-off is still sent for it.",
+      "suggested_fix": "For a fix round, do not create a PR: add an option to openOrUpdatePullRequest that refuses to create (restoring the branch as it does for the human-pr case), or when outcome.number !== fix.pr close the new PR and restoreBranch(), returning superseded instead of pr-opened."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/build/workflow.ts:508",
+      "summary": "#loadFix checks the PR's head branch and repository but not that the App opened it; the author is checked only in the pull-request step.",
+      "failure_scenario": "Someone with push access opens a PR from factory/build-<n>-<task> whose number status.json happens to record (or after the App's PR was replaced). prepare checks out and `vp install`s their head in the build sandbox before the pull-request step refuses. No credentials are exposed (same as review), but the sandbox time is wasted and the refusal comes late.",
+      "suggested_fix": "Refuse in #loadFix unless `pull.user?.login === botLogin` (pass botLogin through)."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/build/workflow.ts:339-352",
+      "summary": "The re-check of the PR's earlier paths uses pulls.listFiles, which stops at 3000 files, without comparing the count against `changed_files`.",
+      "failure_scenario": "A PR changing more than 3000 files is re-checked against today's policy on only the first 3000 paths. Each earlier commit was checked when it was built, so this matters only when the policy tightened since; it still fails open, unlike review's LIST_FILES_LIMIT handling.",
+      "suggested_fix": "Refuse (failed, no retry) when the list reaches 3000 entries or differs from pulls.get's changed_files, as review's merge step does."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/build/workflow.ts:197-200",
+      "summary": "A conflict round checks out the PR head in prepare and runs `vp install` there (the PR's lifecycle scripts) before reset-workspace moves to the default branch's head.",
+      "failure_scenario": "None beyond the build's own trust: the code is the build agent's earlier output, the sandbox holds no credentials, and token-carrying git is done by then. It costs an extra install and lets processes from the old head live on in the rebuild's sandbox.",
+      "suggested_fix": "Optional: a fetch-only prepare option for conflict rounds, so the old head is fetched but never checked out or installed."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/review/planned.ts:117-145",
+      "summary": "fixFindings' worst case is about 95k code points (summary plus 20 findings of 4000 + 500), up to ~380 KB serialized. It fits the SQLite-backed Durable Object's value limit and the load-task step result's 1 MiB limit, with headroom.",
+      "failure_scenario": "None at the current caps; raising MAX_FIX_FINDINGS or MAX_FIX_TEXT a lot could push load-task's persisted result past the step limit.",
+      "suggested_fix": "None needed; keep the caps in mind if they change."
+    }
+  ],
+  "summary": "Fix rounds fail closed where they matter: namesRun() requires status.json to name the exact round at load-task and again at the push, #loadFix requires the PR open from the build branch at the recorded head and a request-changes verdict with findings recorded by the review agent on that head (REVIEW_REPO mismatch and pre-m6 verdicts are refused), prepare pins the fetched head, the area and policy are checked on the round's change and again on every PR path, the findings are wrapped as data with wrapper tags escaped, and the scheduler's fixing→merged case runs before the running-state handling so a still-running round is superseded at the push. No gate is loosened and no credential reaches the sandbox or a step result. One must-fix: the conflict round's prompt command silently produces a wrong diff in the build's shallow clone (reproduced), which can lead the rebuild to revert main's newer changes in the task's area. Two nit-bugs in the pull-request step (no tip==fix.head check for review rounds; a close between the open-check and openOrUpdatePullRequest opens a stray second PR) and two nits. Tests cover namesRun, fixFindings, fixSection and the scheduler cases; docs (AGENTS.md, M2 spec row 6) match the code.",
+  "live_checks_reviewed": "m6's list is complete for its code: updateRefs CAS for the fix-round branch move, the review hand-off and verdict+findings record per head, refs/pull/<n>/head fetch with the clone token, and mergeable:false/null handling. Each fails closed (a missing verdict or findings refuses the round; a moved head supersedes it).",
+  "gotchas": [
+    "setup-repo failed at session start; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked.",
+    "Fetching refs/pull/<n>/head into a --depth=1 clone downloads the PR head's whole history but leaves HEAD shallow, so merge-base between them fails silently."
+  ]
+}
