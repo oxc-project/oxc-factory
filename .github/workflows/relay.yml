@@ -8,17 +8,26 @@ name: Factory relay
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
-# It runs with secrets on events anyone can cause, pull requests from forks included (that is
-# what `pull_request_target` is for, and why this file always comes from the default branch).
+# It runs with secrets on events anyone can cause, issues and comments from anyone included.
 # So it never checks out code and never puts event text into a command: the payload reaches
 # curl as a file. The factory's route() functions (plan, triage and review) decide what starts
 # a run; the `if` below only skips events every one of them always ignores.
+#
+# Pull request events come through `pull_request`, never `pull_request_target`, which GitHub
+# restricts on public repositories by default (every run fails at startup without an Actions
+# policy). Under `pull_request` a fork's run gets no secrets, so the `if` skips pull requests
+# whose head is in another repository: they get no automatic review, and a writer's `/review`
+# comment still starts one. A same-repository pull request runs this file as its merge ref
+# has it, so its branch can change it for its own run; only people who can push can open one,
+# and they can reach the secrets anyway. Under `.github/` the factory commits only bump-deps'
+# verified re-pins of `uses:` lines, so this file must not gain one. GitHub also runs no
+# `pull_request` workflow for a pull request with merge conflicts, not even for its closing.
 on:
   issues:
     types: [opened, reopened, labeled]
   issue_comment:
     types: [created, edited]
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review, closed]
 
 permissions: {}
@@ -32,10 +41,11 @@ jobs:
       (github.event.action != 'labeled' || github.event.label.name == 'implement: run' ||
       github.event.label.name == 'plan: run' || github.event.label.name == 'plan: approved' ||
       github.event.label.name == 'plan: stop')) ||
-      (github.event_name == 'pull_request_target' && github.event.action != 'closed' &&
-      !github.event.pull_request.draft) ||
-      (github.event_name == 'pull_request_target' && github.event.action == 'closed' &&
-      startsWith(github.event.pull_request.head.ref, 'factory/build-')) ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.action != 'closed' && !github.event.pull_request.draft) ||
+      (github.event.action == 'closed' &&
+      startsWith(github.event.pull_request.head.ref, 'factory/build-')))) ||
       (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
       contains(join(github.event.issue.labels.*.name, ','), 'plan:') &&
       ((github.event.action == 'edited' && github.event.comment.user.type == 'Bot') ||

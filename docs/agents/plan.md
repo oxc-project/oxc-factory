@@ -20,7 +20,7 @@ The plan, approval and answer runs of an issue share one queue, so they never ov
 
 ## Building an approved board
 
-The plan agent schedules the build. Each time something the board waits for may have happened (an approval, a build or review that ended, a build pull request closed, `plan: stop`, a close-out tick), it reads the approved board again, checks it against the default branch's policy, decides what to start, and commits the new build status, `status.json`, to the board branch. A board that no longer passes the checks is put on hold, with a comment saying why.
+The plan agent schedules the build. Each time something the board waits for may have happened (an approval, a build or review that ended, a build pull request closed, `plan: stop`, a close-out tick), it reads the approved board again, checks it against the default branch's policy, decides what to start, and commits the new build status, `status.json`, to the board branch. A board that no longer passes the checks is put on hold, with a comment saying why. GitHub sends the relay nothing when a build pull request with merge conflicts is closed, so after closing one, add `plan: approved` again to advance the board.
 
 - A task starts when every task it depends on is merged, at most three at once. The [build](build.md) agent builds it on `factory/build-<number>-<task id>` and the review agent reviews it; review findings and conflicts get up to two fix rounds.
 - A task the factory may not build (its area may touch `.github/`, `.agents/`, `.vite-hooks/` or the policy's `triage_forbidden`) is a person's. Once its dependencies are merged, the status comment shows a done box for it; someone who can push ticks it after merging their own pull request.
