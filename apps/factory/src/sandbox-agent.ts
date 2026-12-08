@@ -13,7 +13,9 @@ import {
   MAX_OUTPUT_CHARS,
   WORKSPACE,
   assertFetchAllowed,
+  parseNumstatBinary,
   parseRawDiffZ,
+  type DraftDiff,
   type RawDiffEntry,
   resolveWorkspacePath,
   truncateHead,
@@ -243,6 +245,18 @@ export interface Prepared {
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * Git settings for a draft's diff that the workspace's own config could otherwise change: no
+ * global attributes file, paths from the root with their prefixes, and blank context lines kept as
+ * a space, so `git apply` takes the patch.
+ */
+const DRAFT_GIT_CONFIG = [
+  "core.attributesFile=/dev/null",
+  "diff.noprefix=false",
+  "diff.relative=false",
+  "diff.suppressBlankEmpty=false",
+];
 /** An ISO 8601 date, as git's `%aI` prints the author date and the Git Data API takes it back. */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/;
 
@@ -1313,6 +1327,40 @@ export abstract class SandboxAgent extends Think<Env> {
       });
     }
     return files;
+  }
+
+  /**
+   * A draft task's change, for the factory to check and show and never commit: everything in the
+   * working tree (untracked files included, see `changedPaths`) is staged and written as a tree,
+   * and its raw diff, its numstat and its unified patch against commit `base` are all read from
+   * that one tree, so what the factory checks is exactly what it shows, whatever runs in the
+   * sandbox meanwhile. The patch is what `git apply` reads: no external diff driver, text
+   * conversion or color, fixed prefixes, and blank context lines kept. Kept out of the log.
+   */
+  async draftDiff(base: string): Promise<DraftDiff> {
+    if (!FULL_SHA.test(base)) throw new Error(`Invalid commit ${base}`);
+    this.#assertOk("git add", await this.#exec(["git", "add", "--all"]));
+    const written = await this.#exec(["git", "write-tree"]);
+    this.#assertOk("git write-tree", written);
+    const tree = written.stdout.trim();
+    if (!/^[0-9a-f]{40,64}$/.test(tree)) throw new Error("git write-tree printed no tree");
+    const git = ["git", ...DRAFT_GIT_CONFIG.flatMap((setting) => ["-c", setting]), "diff"];
+    const options = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    const range = [base, tree, "--"];
+    const raw = await this.#exec([...git, "--raw", "-z", "--no-abbrev", ...options, ...range]);
+    this.#assertOk("git diff --raw", raw);
+    const numstat = await this.#exec([...git, "--numstat", "-z", ...options, ...range]);
+    this.#assertOk("git diff --numstat", numstat);
+    const patch = await this.#exec(
+      [...git, "--src-prefix=a/", "--dst-prefix=b/", ...options, ...range],
+      { quietStdout: true },
+    );
+    this.#assertOk("git diff", patch);
+    return {
+      entries: parseRawDiffZ(raw.stdout),
+      binary: parseNumstatBinary(numstat.stdout),
+      patch: patch.stdout,
+    };
   }
 
   /**

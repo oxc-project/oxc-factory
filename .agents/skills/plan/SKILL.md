@@ -24,7 +24,8 @@ Use the narrowest directories that hold the change, with a trailing `/`, or sing
 - the website: `apps/website/src/`;
 - docs: `README.md`, `AGENTS.md`, `docs/design/`;
 - a skill: `.agents/skills/<agent>/`. The factory builds it; a person merges it.
-- the policy and environment, `.agents/policy.json` and `.agents/environment.json`, and anything under `.github/`: a person builds the task.
+- a workflow or other file under `.github/`: the factory drafts the change as a diff on the issue and a person applies it. Keep such a task's files only under `.github/`; a task that mixes them with other paths is built by a person.
+- the policy and environment, `.agents/policy.json` and `.agents/environment.json`: a person builds the task.
 
 Wiring files and `README.md`/`AGENTS.md` are touched by most features. Put them in one task, or make the tasks that touch them depend on each other, or the plan is refused for overlapping areas. Avoid patterns that start with a wildcard: they overlap every other area.
 

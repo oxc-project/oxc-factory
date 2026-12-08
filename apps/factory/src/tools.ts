@@ -86,6 +86,30 @@ export interface RawDiffEntry {
   blob: string | null;
 }
 
+/** A draft task's change as one staged tree shows it (`SandboxAgent.draftDiff()`). */
+export interface DraftDiff {
+  entries: RawDiffEntry[];
+  /** Paths git shows as binary, deleted ones included: a diff in a comment cannot carry them. */
+  binary: string[];
+  /** The unified patch, as `git apply` reads it. */
+  patch: string;
+}
+
+/**
+ * The paths `git diff --numstat -z` (without renames) shows as binary: `-` for both counts.
+ * Throws on output it does not expect, so nothing is taken as text by mistake.
+ */
+export function parseNumstatBinary(output: string): string[] {
+  const binary: string[] = [];
+  for (const record of output.split("\0")) {
+    if (record === "") continue;
+    const match = /^(-|\d+)\t(-|\d+)\t([^]+)$/.exec(record);
+    if (!match) throw new Error(`Unexpected git diff --numstat output: ${JSON.stringify(record)}`);
+    if (match[1] === "-" || match[2] === "-") binary.push(match[3]!);
+  }
+  return binary;
+}
+
 const RAW_HEADER = /^:(\d{6}) (\d{6}) [0-9a-f]{40,64} ([0-9a-f]{40,64}) ([ADMT])$/;
 const NO_MODE = "000000";
 

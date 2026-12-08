@@ -1,13 +1,39 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
-import type { PlanOutput } from "./board.ts";
+import type { Board, PlanOutput } from "./board.ts";
 import {
   MAX_COMMENT_CHARS,
   MAX_STATUS_BYTES,
   STATUS_BUDGET,
   checkPlan,
+  worstLinks,
   worstStatusBytes,
 } from "./fit.ts";
+import { renderStatus } from "./report.ts";
+import { BOARD_BUDGET_MS } from "./schedule.ts";
+import { initialStatus } from "./status.ts";
+
+const SHA = "f".repeat(40);
+
+/** A board for `valid`, as the status comment reads it. */
+function boardOf(valid: Extract<ReturnType<typeof checkPlan>, { ok: true }>["plan"]): Board {
+  return {
+    version: 1,
+    repo: "o/r",
+    issue: 999_999_999,
+    direction: { title: "Do it", sha256: "a".repeat(64), updated_at: "2026-12-04T00:00:00Z" },
+    base_sha: SHA,
+    plan_run: "plan-1-x",
+    planned_at: "2026-12-04T00:00:00Z",
+    summary: valid.summary,
+    questions: [],
+    out_of_scope: valid.out_of_scope,
+    answers: [],
+    replan: false,
+    answers_read_through: 0,
+    tasks: valid.tasks,
+  };
+}
 
 type Task = PlanOutput["tasks"][number];
 
@@ -92,6 +118,24 @@ describe("checkPlan", () => {
     // The same number of characters: within the budget in ASCII, over it in UTF-8 bytes.
     expect(checkPlan(narrow, NO_POLICY).ok).toBe(true);
     expect(checkPlan(wide, NO_POLICY).ok).toBe(false);
+  });
+
+  it("counts a drafted task as no longer than the worst state cell it renders", () => {
+    const checked = checkPlan(plan(Array.from({ length: 12 }, () => "b".repeat(100))), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const valid = checked.plan;
+    const status = initialStatus(boardOf(valid), SHA, BOARD_BUDGET_MS);
+    for (const t of status.tasks) Object.assign(t, { state: "drafted", attempt: 999_999_999 });
+    const drafted = renderStatus({
+      repo: "o".repeat(39) + "/" + "r".repeat(100),
+      board: boardOf(valid),
+      sha: SHA,
+      branch: "factory/plan-999999999",
+      approval: { by: "l".repeat(39), at: "2026-12-04T00:00:00Z", sha: SHA, commit: SHA },
+      build: { status, tip: SHA },
+      links: worstLinks(valid),
+    });
+    expect(new TextEncoder().encode(drafted).length).toBeLessThan(worstStatusBytes(valid));
   });
 
   it("stays well under GitHub's limit and the size whose ticks GitHub did not save", () => {

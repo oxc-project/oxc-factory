@@ -18,6 +18,8 @@ export const STATUS_FILE = "status.json";
  * - `merged`: done. `failed`: its attempts failed. `needs-person`: a person must act on it.
  * - `person-builds`: a `build: "person"` task, until a writer closes it out (`BoardFacts.closedOut`
  *   in `schedule.ts`), which makes it `merged`.
+ * - `drafted`: a `build: "draft"` task whose build posted its diff on the issue; a person applies
+ *   it, and a writer closes it out like a person's task.
  */
 export const TASK_STATES = [
   "waiting",
@@ -29,6 +31,7 @@ export const TASK_STATES = [
   "failed",
   "needs-person",
   "person-builds",
+  "drafted",
 ] as const;
 export type TaskState = (typeof TASK_STATES)[number];
 
@@ -36,6 +39,8 @@ export type TaskState = (typeof TASK_STATES)[number];
 export const RUNNING_STATES: readonly TaskState[] = ["building", "fixing"];
 /** The states in which `plan: run` is refused (`replanRefusal()`). */
 export const ACTIVE_STATES: readonly TaskState[] = ["building", "in-review", "fixing"];
+/** The states a `build: "draft"` task can be in: it never has a pull request. */
+const DRAFT_STATES: readonly TaskState[] = ["waiting", "building", "drafted", "failed", "merged"];
 /** The states in which a task has a pull request. */
 const PR_STATES: readonly TaskState[] = ["in-review", "fixing", "ready"];
 
@@ -112,7 +117,8 @@ export type StatusCheck = { ok: true; status: BuildStatus } | { ok: false; error
 
 /**
  * Why `task`'s status cannot be right for its board task: a person's task only waits for one or
- * is closed out, a task with a pull request names it and its head, a task that never had one
+ * is closed out, a draft task never has a pull request and is the only one `drafted`, a task with
+ * a pull request names it and its head, a task that never had one
  * names neither, and the counts fit the caps.
  */
 function taskErrors(
@@ -131,6 +137,16 @@ function taskErrors(
     }
   } else if (status.state === "person-builds") {
     errors.push(`${at}: the factory builds it, but it is person-builds`);
+  }
+  if (task.build === "draft") {
+    if (!DRAFT_STATES.includes(status.state)) {
+      errors.push(`${at}: a draft task, but it is ${status.state}`);
+    }
+    if (status.fix_rounds !== 0 || status.pr !== null) {
+      errors.push(`${at}: a draft task, but it records a pull request`);
+    }
+  } else if (status.state === "drafted") {
+    errors.push(`${at}: drafted, but it is not a draft task`);
   }
   if (PR_STATES.includes(status.state) && (status.pr === null || status.head === null)) {
     errors.push(`${at}: ${status.state} without a pull request and its head`);

@@ -35,12 +35,13 @@ export const STATUS_CAPS = { retries: MAX_RETRIES, fixRounds: MAX_FIX_ROUNDS } a
  * The outcome of the task's current run: the build attempt `attempt`, or, in `fixing`, fix round
  * `fix_rounds` of it. `none` means no such run is known (its trigger may have been lost); `ms` is
  * the sandbox time its build or fix step took. A failure with `retry: false` is one a retry cannot
- * change: an area or policy violation, or an invalid policy.
+ * change: an area or policy violation, or an invalid policy. `drafted`: the run of a draft task
+ * posted its diff on the issue, instead of opening a pull request.
  */
 export type RunOutcome =
   | { kind: "none" }
   | { kind: "running" }
-  | { kind: "succeeded"; ms: number }
+  | { kind: "succeeded"; ms: number; drafted?: boolean }
   | { kind: "failed"; ms: number; retry: boolean };
 
 /** The task's pull request from `factory/build-<n>-<id>`, read live. */
@@ -73,8 +74,9 @@ export interface TaskFacts {
  * - `resume`: the issue event id of the newest `plan: approved` a writer added, or `null`. It
  *   resumes only when it is newer than the status's `handled_resume`, and the first advance takes
  *   it as the approval itself, which resumes nothing.
- * - `closedOut`: the `build: "person"` tasks a writer closed out (ticked done in the status
- *   comment, which shows the box only once the task's dependencies are merged), counting only
+ * - `closedOut`: the `build: "person"` tasks and `drafted` tasks a writer closed out (ticked done in
+ *   the status comment, which shows a person's box only once the task's dependencies are merged,
+ *   and a draft's once it is drafted), counting only
  *   ticks made after the status revision passed in was rendered: the only evidence that a person's
  *   work is merged. A resume never closes one out.
  * A task the map leaves out has no run, pull request or review; a read that fails must fail the
@@ -90,6 +92,7 @@ export interface BoardFacts {
 /** Something a writer must see on the issue, posted as a short comment. */
 export type Notice =
   | { kind: "person-builds"; tasks: string[] }
+  | { kind: "drafted"; task: string }
   | { kind: "needs-person"; task: string; reason: string }
   | { kind: "failed"; task: string; reason: string }
   | { kind: "ready"; task: string; pr: number }
@@ -301,6 +304,18 @@ export function nextActions(
         }
         continue;
       }
+      if (board.tasks.find((t) => t.id === task.id)?.build === "draft") {
+        // A draft's build commits nothing: it posts the diff, and a person applies it.
+        if (run.drafted) {
+          task.state = "drafted";
+          notices.push({ kind: "drafted", task: task.id });
+        } else {
+          const reason = `build attempt ${task.attempt} posted no draft`;
+          Object.assign(task, { state: "failed", reason });
+          notices.push({ kind: "failed", task: task.id, reason });
+        }
+        continue;
+      }
       if (!pr || pr.state !== "open" || (fixing && pr.number !== task.pr)) {
         toPerson(
           task,
@@ -330,17 +345,16 @@ export function nextActions(
     }
   }
 
-  // Only a box the comment showed counts: one whose dependencies were merged in the status passed
-  // in. A chain of person tasks closes out one layer per advance, as each box appears.
+  // Only a box the comment showed counts: a person's task whose dependencies were merged in the
+  // status passed in, or a task drafted in it. A chain of person tasks closes out one layer per
+  // advance, as each box appears.
   if (status) {
-    for (const task of s.tasks) {
-      if (
-        task.state === "person-builds" &&
-        facts.closedOut.includes(task.id) &&
-        unblocked(board, status, task.id)
-      ) {
-        task.state = "merged";
-      }
+    for (const [index, task] of s.tasks.entries()) {
+      if (!facts.closedOut.includes(task.id)) continue;
+      const shown =
+        (task.state === "person-builds" && unblocked(board, status, task.id)) ||
+        (task.state === "drafted" && status.tasks[index]?.state === "drafted");
+      if (shown) task.state = "merged";
     }
   }
   if (s.state !== "done" && s.tasks.every((t) => t.state === "merged")) {

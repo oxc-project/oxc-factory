@@ -18,6 +18,11 @@ describe("runOutcome", () => {
         { status: "running", elapsedMs: null },
       ),
     ).toEqual({ kind: "succeeded", ms: 5 });
+    expect(runOutcome({ status: "drafted", comment: 4, url: "u", ms: 6 }, missing)).toEqual({
+      kind: "succeeded",
+      ms: 6,
+      drafted: true,
+    });
     expect(runOutcome({ status: "failed", retry: false, reason: "r", ms: 7 }, missing)).toEqual({
       kind: "failed",
       ms: 7,

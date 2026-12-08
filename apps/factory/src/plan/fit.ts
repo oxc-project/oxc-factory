@@ -85,12 +85,17 @@ function worstBoard(plan: ValidPlan & { source?: "implement" }, answers: BoardAn
 
 /**
  * The longest links the status comment can show: a website URL at `MAX_WEBSITE_URL_CHARS`, and a
- * progress comment for every task, with the largest comment id JavaScript holds exactly.
+ * progress comment and a draft comment for every task, with the largest comment id JavaScript
+ * holds exactly. A drafted task's cell, its diff link and its close-out box are shorter than the
+ * needs-person cell the worst case renders (`fit.test.ts` checks it).
  */
-function worstLinks(plan: ValidPlan): StatusLinks {
+export function worstLinks(plan: ValidPlan): StatusLinks {
+  const ids = (): Map<string, number> =>
+    new Map(plan.tasks.map((task) => [task.id, Number.MAX_SAFE_INTEGER]));
   return {
     website: `https://${"w".repeat(MAX_WEBSITE_URL_CHARS - "https://".length)}`,
-    progress: new Map(plan.tasks.map((task) => [task.id, Number.MAX_SAFE_INTEGER])),
+    progress: ids(),
+    drafts: ids(),
   };
 }
 

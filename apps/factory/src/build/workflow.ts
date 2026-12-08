@@ -36,6 +36,7 @@ import { BUILD_STEP_MS, FIX_STEP_MS, STATUS_CAPS } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
 import {
+  draftForbidden,
   isLinkChange,
   isSensitivePath,
   plannedForbidden,
@@ -66,6 +67,7 @@ import {
   type TurnEnd,
   type TurnShortfall,
 } from "./budget.ts";
+import { draftComments, hasFactoryMarker, renderDraft } from "./draft.ts";
 import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
 import {
   implementerReason,
@@ -103,6 +105,8 @@ import {
 /** How a run ended, before its sandbox time is added (`BuildResult`). */
 type Ended =
   | { status: "pr-opened"; pr: number; url: string }
+  /** A draft task's diff, posted as the issue's comment `comment`. */
+  | { status: "drafted"; comment: number; url: string }
   /**
    * `why`: the reason for the progress comment, in the factory's fixed phrases; absent in a
    * result a run cached before it existed.
@@ -170,6 +174,7 @@ function aliasId(trigger: LegacyBuildTrigger, progress: Progress): string | null
 /** The progress comment's line for how a run ended. */
 function progressEnd(ended: Ended): ProgressEnd {
   if (ended.status === "pr-opened") return { kind: "pr-opened", pr: ended.pr };
+  if (ended.status === "drafted") return { kind: "drafted", comment: ended.comment };
   if (ended.status === "superseded") return { kind: "superseded" };
   return { kind: "failed", retry: ended.retry, why: ended.why ?? { kind: "unknown" } };
 }
@@ -550,6 +555,23 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       log("build-verified", { runId, task: task.id, headSha: base });
     });
 
+    if (task.build === "draft") {
+      await this.#progress(step, "progress-drafting", progress, { stage: "drafting" });
+      const draftReport = report;
+      return step.do("draft", GITHUB_RETRY, () =>
+        this.#draft({
+          trigger,
+          task,
+          report: draftReport,
+          implement,
+          policy,
+          base,
+          approvedSha,
+          runId,
+        }),
+      );
+    }
+
     await this.#progress(step, "progress-opening-pr", progress, { stage: "opening-pr" });
     const finalReport = report;
     return step.do("pull-request", GITHUB_RETRY, async (): Promise<Ended> => {
@@ -828,6 +850,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     if (task.build === "person") {
       return { kind: "refused", reason: `${task.id} is a person's to build` };
     }
+    if (task.build === "draft" && trigger.kind === "fix") {
+      return { kind: "refused", reason: `${task.id} is a draft, with no pull request to fix` };
+    }
     const status = checked.status;
     const current = status?.tasks.find((candidate) => candidate.id === trigger.task);
     if (!status || !current || !namesRun(current, status.board_sha, trigger)) {
@@ -1024,6 +1049,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     }
     const refused = refusedChange(changes, task, implement, policy, runId);
     if (refused) return { ok: false, ended: refused };
+    // A draft's change is only under `.github/`, which `vp run ready` does not run, and nothing of
+    // it is committed: a person checks it when they apply it.
+    if (task.build === "draft") return { ok: true };
     const result = await this.agent.verify();
     log(
       "verify",
@@ -1033,6 +1061,110 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     return result.ok
       ? { ok: true }
       : { ok: false, gate: true, log: result.log, exitCode: result.exitCode };
+  }
+
+  /**
+   * The draft step of a `build: "draft"` task: the change, read as one staged tree
+   * (`SandboxAgent.draftDiff()`) and checked again as the pull-request step checks a build's (the
+   * cloned commit, the area, `draftForbidden()`), only text files, and no factory marker, is
+   * posted as a diff in the task's draft comment on the issue (`renderDraft()`), never committed
+   * or pushed. The approval is checked again first, never cached. A retried step finds the comment
+   * it wrote by its marker among the App's comments and edits it, as a later attempt does.
+   */
+  async #draft(input: {
+    trigger: LegacyBuildTrigger;
+    task: BoardTask;
+    report: BuildReport;
+    implement: boolean;
+    policy: RepoPolicy;
+    base: string;
+    approvedSha: string;
+    runId: string;
+  }): Promise<Ended> {
+    const { trigger, task, report, implement, policy, base, approvedSha, runId } = input;
+    if (!(await this.agent.headDescendsFrom(base))) {
+      log("build-moved-head", { runId, headSha: base }, "error");
+      return failed("it moved the workspace off the cloned commit", true, { kind: "moved-head" });
+    }
+    // The paths, the binary check and the patch all come from one staged tree, so the diff shown
+    // is exactly the change checked here.
+    const drafted = await this.agent.draftDiff(base);
+    const { entries, patch } = drafted;
+    const changes = entries.map((entry) => ({
+      path: entry.path,
+      link: isLinkChange(entry.oldMode, entry.newMode),
+    }));
+    log("changed-files", { runId, paths: pathList(changes.map((change) => change.path)) });
+    if (changes.length === 0) return failed("it changed no files", true, { kind: "no-changes" });
+    const unsupported = unsupportedPaths(entries);
+    if (unsupported.length > 0) {
+      log("unsupported-change-rejected", { runId, paths: unsupported }, "error");
+      return failed("it changed something that is not a file or a symbolic link", false, {
+        kind: "unsupported",
+      });
+    }
+    const refused = refusedChange(changes, task, implement, policy, runId);
+    if (refused) return refused;
+    // A decoded patch with U+FFFD held bytes that are not UTF-8, which would not apply as shown.
+    const binary = patch.includes("\uFFFD") ? changes.map((change) => change.path) : drafted.binary;
+    if (binary.length > 0) {
+      log("draft-binary-rejected", { runId, paths: binary }, "error");
+      return failed("it changed files that are not text, which a draft cannot carry", false, {
+        kind: "draft-binary",
+        paths: pathList(binary),
+      });
+    }
+    // Shown verbatim, so it must not pass for one of the factory's own comments.
+    if (hasFactoryMarker(patch)) {
+      log("draft-marker-rejected", { runId }, "error");
+      return failed("its diff holds the factory's comment markers", false, {
+        kind: "draft-markers",
+      });
+    }
+
+    const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+    // The approval is checked again before the draft is posted, as before a push.
+    const current = await this.#loadTask(
+      github,
+      botLogin,
+      "board" in trigger ? trigger : { ...trigger, board: approvedSha },
+      runId,
+    );
+    if (current.kind !== "ok" || current.approvedSha !== approvedSha) {
+      const reason =
+        current.kind === "ok" ? "the board was approved again since load-task" : current.reason;
+      log("build-refused", { runId, at: "draft", reason }, "warn");
+      return current.kind === "refused"
+        ? failed(reason, false, { kind: "board" })
+        : { status: "superseded", reason };
+    }
+    const body = renderDraft({
+      repo: this.env.PLAN_REPO,
+      issue: trigger.issue,
+      task,
+      summary: report.summary,
+      diff: patch,
+      approvedSha,
+      baseSha: base,
+      runId,
+    });
+    if (body === null) {
+      log("draft-too-big", { runId, task: task.id, diffChars: patch.length }, "warn");
+      return failed("its diff is too long for a comment", false, { kind: "draft-too-big" });
+    }
+    const ref = this.#repo;
+    const comments = await github.paginate(github.rest.issues.listComments, {
+      ...ref,
+      issue_number: trigger.issue,
+      per_page: 100,
+    });
+    const existing = draftComments(comments, botLogin, trigger.issue).get(task.id);
+    const { data: comment } =
+      existing === undefined
+        ? await github.rest.issues.createComment({ ...ref, issue_number: trigger.issue, body })
+        : await github.rest.issues.updateComment({ ...ref, comment_id: existing, body });
+    log("draft-posted", { runId, task: task.id, comment: comment.id, chars: body.length });
+    return { status: "drafted", comment: comment.id, url: comment.html_url };
   }
 
   /** Records how the run ended in its agent, with its sandbox time, for `BuildAgent.outcome()`. */
@@ -1199,9 +1331,22 @@ function refusedChange(
     });
   }
   // A planned task may write the skills (`plannedForbidden()`); an `implement: run` board keeps
-  // the triage floor, since no planner narrowed its area.
-  const bar = implement ? triageForbidden(policy) : plannedForbidden(policy);
+  // the triage floor, since no planner narrowed its area; a draft changes only `.github/`, which
+  // it never commits (`draftForbidden()`).
+  const bar =
+    task.build === "draft"
+      ? draftForbidden(policy)
+      : implement
+        ? triageForbidden(policy)
+        : plannedForbidden(policy);
   const forbidden = changes.filter(bar).map((change) => change.path);
+  if (forbidden.length > 0 && task.build === "draft") {
+    log("protected-change-rejected", { runId, paths: forbidden }, "error");
+    return failed("it changed paths a draft may not change", false, {
+      kind: "draft-outside",
+      paths: pathList(forbidden),
+    });
+  }
   if (forbidden.length > 0) {
     log("protected-change-rejected", { runId, paths: forbidden }, "error");
     return failed("it changed paths the factory never commits", false, {

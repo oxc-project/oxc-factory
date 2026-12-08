@@ -416,6 +416,17 @@ export function blobLink(
 }
 
 /**
+ * A code block around `text` exactly as it is, which `text` cannot close, whatever backticks it
+ * contains: for a diff a person applies, where `fence()`'s defusing and trimming would change what
+ * applies. It defuses nothing, so the caller must refuse text that holds the factory's comment
+ * markers (`hasFactoryMarker()` in `build/draft.ts`).
+ */
+export function verbatimFence(text: string, lang = ""): string {
+  const ticks = "`".repeat(Math.max(3, longestRun(text) + 1));
+  return `${ticks}${lang}\n${text.endsWith("\n") ? text : `${text}\n`}${ticks}`;
+}
+
+/**
  * A code block around `text` that `text` cannot close, whatever backticks it contains. It
  * defuses only `<!--`, so it is for comments: in a pull request body, use `inlineCode()`, which
  * also defuses closing keywords.

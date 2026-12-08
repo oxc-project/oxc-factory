@@ -143,23 +143,34 @@ function questionLines(board: Board): string[] {
   return lines;
 }
 
-/** A task's state cell: the state, its pull request, and why it needs a person. */
-function stateCell(repo: string, task: TaskStatus, progress: string | null): string {
+/**
+ * A task's state cell: the state, its pull request, why it needs a person, its drafted diff, and
+ * its progress comment.
+ */
+function stateCell(
+  repo: string,
+  task: TaskStatus,
+  progress: string | null,
+  draft: string | null,
+): string {
   const pr = task.pr === null ? "" : ` [#${task.pr}](https://github.com/${repo}/pull/${task.pr})`;
   const attempt = task.attempt > 1 ? ` (attempt ${task.attempt})` : "";
   const reason = task.reason === null ? "" : `: ${cutShown(cell(task.reason), SHOWN_REASON_CHARS)}`;
+  const diff = task.state === "drafted" && draft !== null ? ` · [diff](${draft})` : "";
   const link = progress === null ? "" : ` · [progress](${progress})`;
-  return `${task.state}${attempt}${pr}${reason}${link}`;
+  return `${task.state}${attempt}${pr}${reason}${diff}${link}`;
 }
 
 /**
  * Links the status comment adds: the website's board page (`websiteUrl()` of `WEBSITE_URL`,
- * else null), and each task's build progress comment by its id, as the App's comments on the
- * issue show them (`progressComments()`).
+ * else null), each task's build progress comment by its id, as the App's comments on the issue
+ * show them (`progressComments()`), and each draft task's draft comment (`draftComments()`).
  */
 export interface StatusLinks {
   website: string | null;
   progress: ReadonlyMap<string, number>;
+  /** Absent where no draft can show (a board not yet approved). */
+  drafts?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -207,10 +218,12 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
       "",
     );
   }
-  // A person's task shows its box once its dependencies are merged: the only box the scheduler
-  // honors (`nextActions()`).
+  // A person's task shows its box once its dependencies are merged, a draft once it is drafted:
+  // the only boxes the scheduler honors (`nextActions()`).
   const boxes = board.tasks.filter((task, index) => {
-    if (status.tasks[index]?.state !== "person-builds") return false;
+    const state = status.tasks[index]?.state;
+    if (state === "drafted") return true;
+    if (state !== "person-builds") return false;
     return task.depends_on.every(
       (dep) => status.tasks.find((other) => other.id === dep)?.state === "merged",
     );
@@ -219,7 +232,7 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
     lines.push(
       "#### Close out",
       "",
-      "A person builds these tasks. Once your pull request for one is merged, someone who can push ticks its box; ticks by anyone else, or on an older version of this comment, are undone.",
+      "A person builds these tasks, or applies the factory's drafted diff for them. Once your pull request for one is merged, someone who can push ticks its box; ticks by anyone else, or on an older version of this comment, are undone.",
       "",
       ...boxes.map(
         (task) => `- [ ] ${doneLabel(task.id)} My pull request for ${cell(task.id)} is merged`,
@@ -265,7 +278,12 @@ export function renderStatus(input: {
       comment === undefined
         ? null
         : `https://github.com/${repo}/issues/${board.issue}#issuecomment-${comment}`;
-    const state = status ? ` ${stateCell(repo, status, progress)} |` : "";
+    const drafted = links?.drafts?.get(task.id);
+    const draft =
+      drafted === undefined
+        ? null
+        : `https://github.com/${repo}/issues/${board.issue}#issuecomment-${drafted}`;
+    const state = status ? ` ${stateCell(repo, status, progress, draft)} |` : "";
     const id = cell(task.id);
     const anchor = briefs.page ? `#${encodeURIComponent(task.id)}` : "";
     lines.push(
@@ -690,6 +708,8 @@ function noticeLine(repo: string, notice: Notice): string {
   switch (notice.kind) {
     case "person-builds":
       return `- A person builds ${notice.tasks.map((id) => inlineCode(id)).join(", ")}: the factory never pushes their files. Once your pull request for one is merged, tick its box in the plan.`;
+    case "drafted":
+      return `- ${inlineCode(notice.task)} is drafted: the factory never pushes under \`.github/\`, so someone who can push applies the diff linked in the plan, and ticks its box once their pull request is merged.`;
     case "needs-person":
       return `- ${inlineCode(notice.task)} needs a person: ${inline(notice.reason)}.`;
     case "failed":

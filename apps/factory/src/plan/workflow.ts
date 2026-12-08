@@ -2,6 +2,7 @@ import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflo
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { buildBranch } from "../branches.ts";
 import { createBuilder } from "../build/builder.ts";
+import { draftComments } from "../build/draft.ts";
 import { progressComments, websiteUrl } from "../build/progress.ts";
 import { branchState, branchTip } from "../changes.ts";
 import {
@@ -315,12 +316,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
   /**
    * The status comment's links: the website's board page, and, given the issue's comments, each
-   * task's build progress comment.
+   * task's build progress comment and each draft task's draft comment.
    */
   #statusLinks(comments: readonly IssueComment[] = [], botLogin = "", issue = 0): StatusLinks {
     return {
       website: websiteUrl(this.env.WEBSITE_URL),
       progress: progressComments(comments, botLogin, issue),
+      drafts: draftComments(comments, botLogin, issue),
     };
   }
 

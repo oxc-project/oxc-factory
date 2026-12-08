@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 import { normalizePath, patternError, touchesPattern, type RepoPolicy } from "../policy.ts";
-import { PLANNED_SKILLS_PREFIX, TRIAGE_FORBIDDEN_PREFIXES } from "../protected.ts";
+import { DRAFT_PREFIX, PLANNED_SKILLS_PREFIX, TRIAGE_FORBIDDEN_PREFIXES } from "../protected.ts";
 import { parseStatus, type BuildStatus } from "./status.ts";
 
 /** Most tasks in a plan. */
@@ -92,8 +92,11 @@ export interface BoardTask {
   brief: string;
   done: string[];
   size: "S" | "M" | "L";
-  /** `person` when the area may touch a path the factory never pushes (`buildBy()`). */
-  build: "factory" | "person";
+  /**
+   * `person` when the area may touch a path the factory never pushes, `draft` when it lies within
+   * `.github/`, where the factory posts the change as a diff for a person to apply (`buildBy()`).
+   */
+  build: "factory" | "person" | "draft";
   /** Always `person` in M1: no merge rule for planned tasks exists yet. */
   merge: "person";
 }
@@ -275,30 +278,53 @@ export function areaTouches(area: string, pattern: string): boolean {
  * `.agents/skill?/` do not.
  */
 function inSkills(area: string): boolean {
+  return literallyWithin(area, PLANNED_SKILLS_PREFIX);
+}
+
+/**
+ * Whether `area`'s text up to its first wildcard starts with `prefix` as written, case included,
+ * with no `.` or `..` segment anywhere in it.
+ */
+function literallyWithin(area: string, prefix: string): boolean {
   const trimmed = area.replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
   const wildcard = trimmed.search(/[*?]/);
   const literal = wildcard === -1 ? trimmed : trimmed.slice(0, wildcard);
   return (
-    literal.startsWith(PLANNED_SKILLS_PREFIX) &&
+    literal.startsWith(prefix) &&
     !trimmed.split("/").some((segment) => segment === "." || segment === "..")
   );
 }
 
 /**
- * Who builds a task with these file patterns: a person when any of them may touch a path the
- * factory never pushes from a planned task: the floor's `TRIAGE_FORBIDDEN_PREFIXES` (a workflow on
- * a pushed branch runs with the repository's secrets), but for an area within the skills under
- * `.agents/` (`inSkills()`, as `isPlannedForbiddenPath()` allows them), or the policy's
- * `triage_forbidden`, which can bar the skills too.
+ * Where a draft task's area lies (`DRAFT_PREFIX` in `protected.ts`): its build commits nothing,
+ * and posts its change under `.github/` as a diff on the issue for a person to apply.
+ */
+function inDrafts(area: string): boolean {
+  return literallyWithin(area, DRAFT_PREFIX);
+}
+
+/**
+ * Who builds a task with these file patterns:
+ * - `draft` when every one lies within `.github/` (`inDrafts()`) and none may touch the policy's
+ *   `triage_forbidden`: the factory builds it in the sandbox but commits nothing, and posts the
+ *   diff for a person to apply, since a workflow on a pushed branch runs with the repository's
+ *   secrets;
+ * - else `person` when any of them may touch a path the factory never pushes from a planned task:
+ *   the floor's `TRIAGE_FORBIDDEN_PREFIXES`, but for an area within the skills under `.agents/`
+ *   (`inSkills()`, as `isPlannedForbiddenPath()` allows them), or the policy's `triage_forbidden`,
+ *   which can bar the skills, and drafts, too;
+ * - else `factory`.
+ * A task that mixes `.github/` with other paths is a person's.
  */
 export function buildBy(files: readonly string[], policy: RepoPolicy): BoardTask["build"] {
+  const byPolicy = (area: string) =>
+    policy.triage_forbidden.some((pattern) => areaTouches(area, pattern));
+  if (files.length > 0 && files.every((area) => inDrafts(area) && !byPolicy(area))) return "draft";
   const floor = (area: string) =>
     TRIAGE_FORBIDDEN_PREFIXES.some(
       (prefix) => areaTouches(area, prefix) && !(prefix === ".agents/" && inSkills(area)),
     );
-  const barred = (area: string) =>
-    floor(area) || policy.triage_forbidden.some((pattern) => areaTouches(area, pattern));
-  return files.some(barred) ? "person" : "factory";
+  return files.some((area) => floor(area) || byPolicy(area)) ? "person" : "factory";
 }
 
 /** A root name as `nearRootName()` compares it: lowercase, without leading dots or underscores. */

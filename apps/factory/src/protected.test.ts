@@ -6,6 +6,7 @@ import {
   autoMergeAllows,
   BUILD_CONFIG_NAMES,
   bumpDepsForbidden,
+  draftForbidden,
   isProtectedPath,
   isSamePath,
   isSensitivePath,
@@ -33,6 +34,27 @@ function byPath(
 
 /** bump-deps' bar on this repository, which the tests below pin to the old hard-coded one. */
 const isBumpDepsForbiddenPath = byPath(bumpDepsForbidden(ownPolicy()));
+
+describe("a draft task's bar", () => {
+  it("allows only paths inside .github/ as written, less the policy's triage_forbidden", () => {
+    const bar = byPath(draftForbidden(NO_POLICY));
+    expect(bar(".github/workflows/ci.yml")).toBe(false);
+    expect(bar("./.github/CODEOWNERS")).toBe(false);
+    for (const path of [
+      ".github",
+      ".github/",
+      ".GitHub/workflows/ci.yml",
+      ".github//x",
+      ".github/../src/a.ts",
+      "src/a.ts",
+      ".agents/skills/x/SKILL.md",
+    ]) {
+      expect(bar(path), path).toBe(true);
+    }
+    const policy = { ...NO_POLICY, triage_forbidden: [".github/workflows/deploy.yml"] };
+    expect(byPath(draftForbidden(policy))(".github/workflows/deploy.yml")).toBe(true);
+  });
+});
 
 describe("a planned task's floor", () => {
   it("allows the skills and keeps the rest of the triage floor", () => {
