@@ -42,12 +42,13 @@ How each agent works, and how to use it on a repository, is in [`docs/agents/`](
   - review: comment `/review` on the pull request.
   - plan: add the `plan: run` label to the issue. Approve with the `plan: approved` label, which starts building the board's tasks; `plan: stop` pauses it, and `plan: approved` again resumes it. For a scoped issue, the `implement: run` label writes a one-task board and builds it without a plan.
   - build: started only by the plan agent's scheduler, for a task of an approved board.
+  - rebase: add the `merge: run` label to a pull request into the default branch. The rebase queue runs one entry at a time and hands each rebased pull request to review to merge.
 
 - **Inspect a run in the terminal**, with your `cf` login (see [Your shell](#your-shell)):
 
   ```bash
   # Status and per-step errors
-  vpx cf workflows instances get <run-id> --workflow-name <bump-deps|triage|review|plan|build>
+  vpx cf workflows instances get <run-id> --workflow-name <bump-deps|triage|review|plan|build|rebase>
 
   # The run's log; leave out the run id to list recent runs, add -v for full command output
   vpx apps/factory/scripts/logs.ts [run-id] [-v]
@@ -65,7 +66,7 @@ To set up a factory of your own:
 2. **Cloudflare tokens.** Create the three API tokens listed under [Secrets and variables](#secrets-and-variables), with the permissions given there: the deploy token and the read token on the Workers account, and the gateway token on the AI Gateway account, if there isn't one yet. Containers need the Workers Paid plan.
 3. **Secrets and variables.** Add everything listed under [Secrets and variables](#secrets-and-variables) to the repository or the organization. Leave out the Access pair if the Workers account doesn't put Access in front of `workers.dev`.
 4. **Issue and pull request events.** The [Factory relay workflow](.github/workflows/relay.yml) forwards them from Actions to `POST /webhook`, signed with `FACTORY_WEBHOOK_SECRET`, so no App webhook is needed. Set the `FACTORY_URL` variable to the factory Worker's URL, `https://factory.<subdomain>.workers.dev`.
-   - It takes pull request events from `pull_request`, which needs no Actions policy. It does not use `pull_request_target`: GitHub restricts that on public repositories by default, and every run fails at startup without a policy allowing it. Runs for pull requests from forks get no secrets, so the relay skips them: a fork's pull request gets no automatic review, and a writer's `/review` comment on it still starts one. GitHub runs no `pull_request` workflow for a pull request with merge conflicts either: a push to one reaches the factory only once the conflicts are resolved, and closing one never does.
+   - It takes pull request events from `pull_request`, which needs no Actions policy. Only the rebase queue's `merge: run` label comes from `pull_request_target` `labeled`, which runs for conflicted pull requests too; GitHub restricts `pull_request_target` on public repositories by default, so those runs fail at startup unless the repository's Actions policy allows it. Runs for pull requests from forks get no secrets, so the relay skips them: a fork's pull request gets no automatic review, and a writer's `/review` comment on it still starts one. GitHub runs no `pull_request` workflow for a pull request with merge conflicts either: a push to one reaches the factory only once the conflicts are resolved, and closing one never does.
    - If the Worker is behind Cloudflare Access, create an Access service token, and a self-hosted Access application for the `/webhook`, `/run` and `/triage` paths whose only policy is **Service Auth** for that token. Add the token's ID and secret as `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`.
    - Without Access, the GitHub App's own webhook works too: the URL `https://factory.<subdomain>.workers.dev/webhook`, the same secret, and the **Issues**, **Issue comment** and **Pull request** events. Use it or the relay, not both, or every event starts two runs.
 5. **Repository settings.** Enable **Allow auto-merge**, and require the `ci` status check on `main`.

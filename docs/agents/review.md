@@ -1,6 +1,6 @@
 # review
 
-Reviews a repository's pull requests, and merges the ones it approves when it may. When a pull request is opened, reopened, marked ready for review, or pushed to:
+Reviews a repository's pull requests, and merges the ones it approves when it may. When a pull request is opened, reopened, marked ready for review, or pushed to, or when the [rebase queue](rebase.md) hands over a pull request it rebased:
 
 1. It re-reads the pull request. It stops if the pull request is closed, a draft, labeled `review: skip`, bump-deps' own, or not into the default branch.
 2. It checks out exactly the commit it read, and reads the skill, [`.agents/skills/review/SKILL.md`](../../.agents/skills/review/SKILL.md), from the base commit through the GitHub API, so a pull request cannot change what its reviewer is told, even from code that runs in the sandbox. Without one, the run fails.

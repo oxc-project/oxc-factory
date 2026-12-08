@@ -5,8 +5,8 @@
  *   vpx apps/factory/scripts/logs.ts <run-id>     # one run's log
  *   vpx apps/factory/scripts/logs.ts <run-id> -v  # full command output
  *
- * The workflow is taken from the run id (`bump-*`, `triage-*` or `review-*`); pass
- * `--workflow <name>` for any other id. Uses the local `cf` login (`vpx cf auth login`). Set
+ * The workflow is taken from the run id's prefix (`RUN_ID_PREFIXES`); pass `--workflow <name>`
+ * for any other id. Uses the local `cf` login (`vpx cf auth login`). Set
  * CLOUDFLARE_ACCOUNT_ID if the login can reach more than one account.
  */
 import { execFileSync } from "node:child_process";
@@ -14,7 +14,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const WORKFLOWS = ["bump-deps", "triage", "review"] as const;
+const WORKFLOWS = ["bump-deps", "triage", "review", "rebase", "plan", "build"] as const;
+/** The prefixes of each workflow's run ids: a plan run's id starts with its trigger's kind. */
+const RUN_ID_PREFIXES: Record<(typeof WORKFLOWS)[number], string[]> = {
+  "bump-deps": ["bump-"],
+  triage: ["triage-"],
+  review: ["review-"],
+  rebase: ["rebase-"],
+  plan: ["plan-", "approve-", "implement-", "answer-", "advance-"],
+  build: ["build-"],
+};
 /** Margin around the run's start and end when querying logs. */
 const MARGIN_MS = 60_000;
 const QUERY_LIMIT = 2000;
@@ -57,7 +66,7 @@ interface LogEvent {
 /** The workflow a run id belongs to: run ids start with the agent's name. */
 function workflowFor(runId: string): string {
   const workflow = WORKFLOWS.find((name) =>
-    runId.startsWith(name === "bump-deps" ? "bump-" : `${name}-`),
+    RUN_ID_PREFIXES[name].some((prefix) => runId.startsWith(prefix)),
   );
   if (!workflow) {
     throw new Error(`Cannot tell the workflow of ${runId}; pass --workflow <name>.`);

@@ -4,24 +4,34 @@ name: Factory relay
 # webhook secret the way a GitHub App delivery is: `plan: run`, `plan: approved`, `plan: stop` and
 # `implement: run` added to an issue, a tick in a plan's status comment, a quote-reply of a
 # plan's question or task and a build branch's pull request closing go to the plan agent, other
-# issue events to triage, other pull requests to review.
+# issue events to triage, `merge: run` added to a pull request to the rebase queue, other pull
+# requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
 # It runs with secrets on events anyone can cause, issues and comments from anyone included.
 # So it never checks out code and never puts event text into a command: the payload reaches
-# curl as a file. The factory's route() functions (plan, triage and review) decide what starts
-# a run; the `if` below only skips events every one of them always ignores.
+# curl as a file. The factory's route() functions (plan, triage, review and rebase) decide what
+# starts a run; the `if` below only skips events every one of them always ignores.
 #
-# Pull request events come through `pull_request`, never `pull_request_target`, which GitHub
-# restricts on public repositories by default (every run fails at startup without an Actions
-# policy). Under `pull_request` a fork's run gets no secrets, so the `if` skips pull requests
-# whose head is in another repository: they get no automatic review, and a writer's `/review`
-# comment still starts one. A same-repository pull request runs this file as its merge ref
-# has it, so its branch can change it for its own run; only people who can push can open one,
-# and they can reach the secrets anyway. Under `.github/` the factory commits only bump-deps'
-# verified re-pins of `uses:` lines, so this file must not gain one. GitHub also runs no
-# `pull_request` workflow for a pull request with merge conflicts, not even for its closing.
+# Pull request events come through `pull_request`. Under it a fork's run gets no secrets, so the
+# `if` skips pull requests whose head is in another repository: they get no automatic review,
+# and a writer's `/review` comment still starts one. A same-repository pull request runs this
+# file as its merge ref has it, so its branch can change it for its own run; only people who
+# can push can open one, and they can reach the secrets anyway. Under `.github/` the factory
+# commits only bump-deps' verified re-pins of `uses:` lines, so this file must not gain one.
+# GitHub runs no `pull_request` workflow for a pull request with merge conflicts, not even for
+# its closing.
+#
+# The one exception is the rebase queue's `merge: run` label, which comes through
+# `pull_request_target` `labeled`, because the pull requests it is for are the conflicted ones.
+# `pull_request_target` runs this file from the default branch, never the pull request's, so a
+# pull request cannot change it; it still checks out nothing. The `if` relays only that label,
+# added by a person, to a pull request whose head is in this repository. It is forwarded as
+# `pull_request_target`, which the factory's route() functions accept as a pull request
+# event. GitHub restricts `pull_request_target` on public repositories by default: the
+# repository's Actions policy has to allow it, or these runs fail at startup (runs for the
+# other events are unaffected).
 on:
   issues:
     types: [opened, reopened, labeled]
@@ -29,6 +39,8 @@ on:
     types: [created, edited]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, closed]
+  pull_request_target:
+    types: [labeled]
 
 permissions: {}
 
@@ -46,6 +58,9 @@ jobs:
       ((github.event.action != 'closed' && !github.event.pull_request.draft) ||
       (github.event.action == 'closed' &&
       startsWith(github.event.pull_request.head.ref, 'factory/build-')))) ||
+      (github.event_name == 'pull_request_target' && github.event.action == 'labeled' &&
+      github.event.label.name == 'merge: run' &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
       contains(join(github.event.issue.labels.*.name, ','), 'plan:') &&
       ((github.event.action == 'edited' && github.event.comment.user.type == 'Bot') ||
