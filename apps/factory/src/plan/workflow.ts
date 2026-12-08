@@ -551,7 +551,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   /**
    * Plans the direction in a fresh conversation and sandbox, checks the plan, and publishes it
    * as a new revision on top of `boardTip` (the tip read before), with the previous board's
-   * answers carried to the questions it asks again in the same words (`carryAnswers()`).
+   * people's answers carried to the questions it asks again in the same words (`carryAnswers()`).
    */
   async #planFrom(
     step: ThinkWorkflowStep,
