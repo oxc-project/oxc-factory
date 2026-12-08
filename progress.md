@@ -140,3 +140,4 @@
 - 2026-12-08 01:21Z: fm4 landed 4a124d4 (1 ff commit on 5781816, Dunqing/Dunqing; gate passed, worker-reported; nit-bug and 2 nits fixed). rfm4 claimed.
 - 2026-12-08 01:21Z: started rfm4 (session_018ogydYxzqjYFXoJ7sgbXRg). Running: rfm4. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:23Z: rfm4 landed clean (2 noting-only). m4 final tip 4a124d4. restack claimed (m2 d38d5e0, m3 b78a52f, m4 4a124d4 onto origin/main).
+- 2026-12-08 01:23Z: started restack (session_018ogydccwDDqmgovkVykGi8). Running: restack. Next: m5 on m4r. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
