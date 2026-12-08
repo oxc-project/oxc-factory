@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vite-plus/test";
 import { boxes, shownRevision, tickChanges } from "./answers.ts";
 import type { Board } from "./board.ts";
+import { BOARD_BUDGET_MS } from "./schedule.ts";
+import { initialStatus } from "./status.ts";
+import { doneBoxes, doneLabel, shownStatus } from "./webhook.ts";
 import {
+  failureNotice,
+  problemMarker,
+  renderNotices,
+  renderProblem,
   renderApproved,
   renderPlanInvalid,
   renderPlanReady,
   renderRefused,
   renderStatus,
   renderStatusFailed,
+  replanRefusalReason,
   runMarker,
   statusMarker,
 } from "./report.ts";
@@ -242,5 +250,157 @@ describe("the run comments", () => {
     });
     expect(body).toContain("Approval refused: the board does not pass. See [the plan](https://s).");
     expect(body).toContain("```\nt01: x\n```");
+  });
+});
+
+describe("renderStatus with a build status", () => {
+  const TIP = "e".repeat(40);
+  const approval = { by: "bob", sha: SHA, commit: "f".repeat(40), at: "2026-12-04T01:00:00Z" };
+  const render = (status: ReturnType<typeof initialStatus>) =>
+    renderStatus({
+      repo: REPO,
+      board: board(),
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval,
+      build: { status, tip: TIP },
+    });
+
+  it("adds a state column, the board's state and the tip whose status it shows", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, {
+      state: "needs-person",
+      attempt: 2,
+      failures: 1,
+      pr: 9,
+      head: TIP,
+      reason: "the review | still blocks @alice",
+    });
+    const body = render(status);
+    expect(shownStatus(body)).toBe(TIP);
+    expect(body).toContain("| Task | Title | Depends on | Size | Build | Merge | State |");
+    expect(body).toContain(
+      `| needs-person (attempt 2) [#9](https://github.com/${REPO}/pull/9): the review \\| still blocks @${ZWSP}alice |`,
+    );
+    expect(body).toContain("| t02 | Then this | t01 | S | person | person | person-builds |");
+    expect(body).toContain("**Building**. 0 of 2 tasks merged; sandbox time 0.0 h of 12.0 h.");
+    expect(body).toContain("adds `plan: stop`");
+    expect(body).not.toContain("Nothing is built yet");
+  });
+
+  it("shows a person's close-out box only once its dependencies are merged", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    expect(doneBoxes(render(status)).size).toBe(0);
+    Object.assign(status.tasks[0]!, { state: "merged", attempt: 1, pr: 9, head: TIP });
+    const body = render(status);
+    expect(doneBoxes(body)).toEqual(new Map([["t02", false]]));
+    expect(body).toContain(`- [ ] ${doneLabel("t02")}`);
+  });
+
+  it("says how to resume a stopped board", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status, { state: "stopped", stopped: "budget", sandbox_ms: BOARD_BUDGET_MS });
+    const body = render(status);
+    expect(body).toContain("**Stopped** (its sandbox time is spent)");
+    expect(body).toContain("one more budget");
+  });
+
+  it("keeps M1's approval text while nothing builds", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: board(),
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval,
+    });
+    expect(body).toContain("Nothing is built yet.");
+    expect(body).not.toContain("| State |");
+    expect(shownStatus(body)).toBe(null);
+  });
+});
+
+describe("renderProblem and renderNotices", () => {
+  it("says why building is on hold, with the details fenced", () => {
+    const body = renderProblem({
+      issue: 42,
+      runId: "advance-42-x",
+      reason: "the approved board does not pass the factory's checks now",
+      details: ["t01: files: `.github/` @alice"],
+    });
+    expect(body.startsWith(problemMarker(42))).toBe(true);
+    expect(body).toContain("Building is on hold");
+    expect(body).toContain("```");
+  });
+
+  it("names tasks and pull requests, and neutralizes reasons", () => {
+    const marker = runMarker("advance-42-x-advance");
+    const body = renderNotices(
+      marker,
+      REPO,
+      [
+        { kind: "ready", task: "t01", pr: 9 },
+        { kind: "needs-person", task: "t02", reason: "fixes #3 @alice" },
+        { kind: "stopped", reason: "person" },
+        { kind: "done" },
+      ],
+      "https://example.com/status",
+    );
+    expect(body.startsWith(marker)).toBe(true);
+    expect(body).toContain(`[#9](https://github.com/${REPO}/pull/9)`);
+    expect(body).not.toContain("@alice");
+    expect(body).not.toMatch(/fixes #3/);
+    expect(body).toContain("every task is merged");
+  });
+});
+
+// rfm3: the reconcile step runs before mark-failed, and re-renders the status comment of an
+// approved board, so a failed run's notice must not go there.
+describe("failureNotice", () => {
+  it("replaces the status comment when the reconcile did not render the build status", () => {
+    const notice = failureNotice(42, "run-1", false);
+    expect(notice.marker).toBe(statusMarker(42));
+    expect(notice.body).toBe(renderStatusFailed(42, "run-1"));
+  });
+
+  it("goes in the run's own comment once the reconcile rendered the build status", () => {
+    const notice = failureNotice(42, "run-1", true);
+    expect(notice.marker).toBe(runMarker("run-1"));
+    expect(notice.body.startsWith(runMarker("run-1"))).toBe(true);
+    expect(notice.body).not.toContain(statusMarker(42));
+    expect(notice.body).toContain("`run-1`");
+    expect(notice.body).toContain("`plan: run`");
+  });
+});
+
+describe("replanRefusalReason", () => {
+  const blocked = { kind: "blocked" as const, tasks: ["t02", "t03"], stopped: false };
+
+  it("allows a re-plan the check allows", () => {
+    expect(replanRefusalReason({ kind: "ok" }, false)).toBe(null);
+  });
+
+  it("asks for plan: stop on hold only when the issue does not carry it", () => {
+    const reason = replanRefusalReason({ ...blocked, onHold: true }, false)!;
+    expect(reason).toContain("on hold");
+    expect(reason).toContain("add `plan: stop` first");
+  });
+
+  // rfm3: the events can lag the label, or only people who cannot push added it.
+  it("says why a plan: stop already on the issue does not count yet", () => {
+    const reason = replanRefusalReason({ ...blocked, onHold: true }, true)!;
+    expect(reason).not.toContain("add `plan: stop` first");
+    expect(reason).toContain("`plan: stop` is on the issue");
+    expect(reason).toContain("write access");
+    expect(reason).toContain("add `plan: run` again shortly");
+  });
+
+  it("keeps the wording of a board that is not on hold", () => {
+    expect(replanRefusalReason({ ...blocked, onHold: false }, true)).toBe(
+      "the approved board is building t02, t03; add `plan: stop` first, then `plan: run` again once they end",
+    );
+    expect(replanRefusalReason({ ...blocked, stopped: true, onHold: false }, true)).toBe(
+      "the approved board is stopped, but t02, t03 still run; add `plan: run` again once they end",
+    );
+    expect(replanRefusalReason({ kind: "unreadable" }, false)).toContain("`status.json`");
   });
 });

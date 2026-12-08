@@ -5,7 +5,10 @@
 import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { questionLine, revisionMarker } from "./answers.ts";
 import { BOARD_FILE, type Board, type BoardAnswer } from "./board.ts";
-import { PLAN_LABELS, statusMarker } from "./webhook.ts";
+import type { ReplanCheck } from "./advance.ts";
+import type { Notice } from "./schedule.ts";
+import { STATUS_FILE, type BuildStatus, type TaskStatus } from "./status.ts";
+import { PLAN_LABELS, doneLabel, statusMarker, statusRevisionMarker } from "./webhook.ts";
 
 export { statusMarker };
 
@@ -94,9 +97,71 @@ function questionLines(board: Board): string[] {
   return lines;
 }
 
+/** A task's state cell: the state, its pull request, and why it needs a person. */
+function stateCell(repo: string, task: TaskStatus): string {
+  const pr = task.pr === null ? "" : ` [#${task.pr}](https://github.com/${repo}/pull/${task.pr})`;
+  const attempt = task.attempt > 1 ? ` (attempt ${task.attempt})` : "";
+  const reason = task.reason === null ? "" : `: ${cell(task.reason)}`;
+  return `${task.state}${attempt}${pr}${reason}`;
+}
+
+/** Hours, to one decimal. */
+function hours(ms: number): string {
+  return `${(ms / 3_600_000).toFixed(1)} h`;
+}
+
+/** The build's state, under the approval: the board's state, its budget, and how to stop it. */
+function buildLines(board: Board, build: { status: BuildStatus; tip: string }): string[] {
+  const { status } = build;
+  const merged = status.tasks.filter((task) => task.state === "merged").length;
+  const state =
+    status.state === "stopped"
+      ? `**Stopped** (${status.stopped === "budget" ? "its sandbox time is spent" : "a writer added `plan: stop`"})`
+      : status.state === "done"
+        ? "**Done**: every task is merged"
+        : "**Building**";
+  const lines = [
+    `${state}. ${merged} of ${status.tasks.length} tasks merged; sandbox time ${hours(status.sandbox_ms)} of ${hours(status.budget_ms)}.`,
+    "",
+  ];
+  if (status.state === "building") {
+    lines.push(
+      `To stop starting new work, someone who can push adds \`${PLAN_LABELS.stop.name}\`; running attempts finish and open pull requests stay open. Adding \`${PLAN_LABELS.approved.name}\` again resumes, and gives each failed task one more attempt.`,
+      "",
+    );
+  } else if (status.state === "stopped") {
+    lines.push(
+      `To resume, someone who can push adds \`${PLAN_LABELS.approved.name}\` again (remove it first if it is still there); each failed task gets one more attempt${status.stopped === "budget" ? ", and the board one more budget" : ""}.`,
+      "",
+    );
+  }
+  // A person's task shows its box once its dependencies are merged: the only box the scheduler
+  // honors (`nextActions()`).
+  const boxes = board.tasks.filter((task, index) => {
+    if (status.tasks[index]?.state !== "person-builds") return false;
+    return task.depends_on.every(
+      (dep) => status.tasks.find((other) => other.id === dep)?.state === "merged",
+    );
+  });
+  if (boxes.length > 0) {
+    lines.push(
+      "#### Close out",
+      "",
+      "A person builds these tasks. Once your pull request for one is merged, someone who can push ticks its box; ticks by anyone else, or on an older version of this comment, are undone.",
+      "",
+      ...boxes.map(
+        (task) => `- [ ] ${doneLabel(task.id)} My pull request for ${cell(task.id)} is merged`,
+      ),
+      "",
+    );
+  }
+  return lines;
+}
+
 /**
- * The status comment: the board at `sha`, with how to approve it, or the approval.
- * `repo` and `sha` come from the factory, not the agent.
+ * The status comment: the board at `sha`, with how to approve it, or the approval, and once the
+ * scheduler tracks the approved board, its build status (`build`: `status.json` at the board
+ * branch's tip `tip`). `repo` and `sha` come from the factory, not the agent.
  */
 export function renderStatus(input: {
   repo: string;
@@ -104,24 +169,25 @@ export function renderStatus(input: {
   sha: string;
   branch: string;
   approval: RecordedApproval | null;
+  build?: { status: BuildStatus; tip: string } | null;
 }): string {
   const { repo, board, sha, branch, approval } = input;
-  const lines = [
-    statusMarker(board.issue),
-    revisionMarker(sha),
-    "### Plan",
-    "",
-    prose(board.summary),
-    "",
-  ];
+  const build = input.build ?? null;
+  const lines = [statusMarker(board.issue), revisionMarker(sha)];
+  if (build) lines.push(statusRevisionMarker(build.tip));
+  lines.push("### Plan", "", prose(board.summary), "");
   lines.push(
-    "| Task | Title | Depends on | Size | Build | Merge |",
-    "| --- | --- | --- | --- | --- | --- |",
+    build
+      ? "| Task | Title | Depends on | Size | Build | Merge | State |"
+      : "| Task | Title | Depends on | Size | Build | Merge |",
+    build ? "| --- | --- | --- | --- | --- | --- | --- |" : "| --- | --- | --- | --- | --- | --- |",
   );
-  for (const task of board.tasks) {
+  for (const [index, task] of board.tasks.entries()) {
     const deps = task.depends_on.length > 0 ? task.depends_on.map(cell).join(", ") : "-";
+    const status = build?.status.tasks[index];
+    const state = status ? ` ${stateCell(repo, status)} |` : "";
     lines.push(
-      `| ${cell(task.id)} | ${cell(task.title)} | ${deps} | ${task.size} | ${task.build} | ${task.merge} |`,
+      `| ${cell(task.id)} | ${cell(task.title)} | ${deps} | ${task.size} | ${task.build} | ${task.merge} |${state}`,
     );
   }
   lines.push("");
@@ -167,9 +233,12 @@ export function renderStatus(input: {
   const boardLink = `[\`${BOARD_FILE}\`](https://github.com/${repo}/blob/${sha}/${BOARD_FILE})`;
   lines.push(`Board: ${boardLink} at ${commitLink(repo, sha)} on \`${branch}\`.`, "");
   if (approval) {
-    lines.push(
-      `**Approved** by ${inlineCode(approval.by)} at ${commitLink(repo, approval.sha)} (\`${PLAN_LABELS.approved.name}\` added ${approval.at}, recorded in ${commitLink(repo, approval.commit)}). Nothing is built yet: a later version of the factory builds approved plans.`,
-    );
+    const recorded = `**Approved** by ${inlineCode(approval.by)} at ${commitLink(repo, approval.sha)} (\`${PLAN_LABELS.approved.name}\` added ${approval.at}, recorded in ${commitLink(repo, approval.commit)}).`;
+    if (build) {
+      lines.push(recorded, "", ...buildLines(board, build));
+    } else {
+      lines.push(`${recorded} Nothing is built yet.`);
+    }
   } else {
     lines.push(
       `Board revision: \`${sha}\`.`,
@@ -190,6 +259,29 @@ export function renderStatusFailed(issue: number, runId: string): string {
     "",
     `The last plan run failed: see the run log (\`${runId}\`). Add \`${PLAN_LABELS.run.name}\` to try again.`,
   ].join("\n");
+}
+
+/**
+ * Where a failed plan or answer run says it failed, and what it says. The run's reconcile step
+ * runs first, and an advance that rendered the build status (`statusRendered`) owns the status
+ * comment: the notice then goes in the run's own comment, so neither overwrites the other.
+ * Otherwise it replaces the status comment, as before the board was approved.
+ */
+export function failureNotice(
+  issue: number,
+  runId: string,
+  statusRendered: boolean,
+): { marker: string; body: string } {
+  if (!statusRendered) {
+    return { marker: statusMarker(issue), body: renderStatusFailed(issue, runId) };
+  }
+  return {
+    marker: runMarker(runId),
+    body: [
+      runMarker(runId),
+      `This plan run failed: see the run log (\`${runId}\`). The build status above is unchanged. Add \`${PLAN_LABELS.run.name}\` to try again.`,
+    ].join("\n"),
+  };
 }
 
 /** The short comment of a run that published a board. */
@@ -257,4 +349,94 @@ export function renderAnswerNotes(marker: string, notes: readonly string[]): str
     "",
     ...notes.map((note) => `- ${inline(note)}`),
   ].join("\n");
+}
+
+/** Marks the scheduler's comment about a board it cannot build, one per issue. */
+export function problemMarker(issue: number): string {
+  return `<!-- oxc-factory:plan scheduler issue=${issue} -->`;
+}
+
+/**
+ * The comment of an advance that cannot act on the approved board: its branch or files fail the
+ * factory's checks, or the policy on the default branch is invalid. Nothing is built from it,
+ * and `status.json` cannot record why, since a status is written only beside a board that passes
+ * (`writeStatus()`). `reason` is the factory's own text; `details` may quote the board, so they
+ * go in a code block.
+ */
+export function renderProblem(input: {
+  issue: number;
+  runId: string;
+  reason: string;
+  details: readonly string[];
+}): string {
+  const lines = [
+    problemMarker(input.issue),
+    `Building is on hold: ${input.reason}. The factory starts nothing for this plan until it passes again (checked by run \`${input.runId}\`); running attempts finish, and open pull requests stay open. To change the plan, add \`${PLAN_LABELS.stop.name}\` and then \`${PLAN_LABELS.run.name}\`.`,
+  ];
+  if (input.details.length > 0) lines.push("", fence(input.details.join("\n")));
+  return lines.join("\n");
+}
+
+/** One notice's line: the task ids and reasons are the factory's, never agent text. */
+function noticeLine(repo: string, notice: Notice): string {
+  switch (notice.kind) {
+    case "person-builds":
+      return `- A person builds ${notice.tasks.map((id) => inlineCode(id)).join(", ")}: the factory never pushes their files. Once your pull request for one is merged, tick its box in the plan.`;
+    case "needs-person":
+      return `- ${inlineCode(notice.task)} needs a person: ${inline(notice.reason)}.`;
+    case "failed":
+      return `- ${inlineCode(notice.task)} failed: ${inline(notice.reason)}. Adding \`${PLAN_LABELS.approved.name}\` again gives it one more attempt.`;
+    case "ready":
+      return `- ${inlineCode(notice.task)} is ready to merge: [#${notice.pr}](https://github.com/${repo}/pull/${notice.pr}).`;
+    case "stopped":
+      return notice.reason === "budget"
+        ? `- The board stopped: its sandbox time is spent. Adding \`${PLAN_LABELS.approved.name}\` again resumes it with one more budget.`
+        : `- The board stopped, as \`${PLAN_LABELS.stop.name}\` asked: nothing new starts. Adding \`${PLAN_LABELS.approved.name}\` again resumes it.`;
+    case "done":
+      return "- The board is done: every task is merged. A person closes the issue.";
+  }
+}
+
+/** The short comment of an advance with notices a writer must act on. */
+export function renderNotices(
+  marker: string,
+  repo: string,
+  notices: readonly Notice[],
+  statusUrl: string,
+): string {
+  return [
+    marker,
+    `The plan's build needs attention (see [the plan](${statusUrl})):`,
+    "",
+    ...notices.map((notice) => noticeLine(repo, notice)),
+  ].join("\n");
+}
+
+/**
+ * Why `plan: run` may not re-plan an approved board (`replanCheck()`), or null when it may.
+ * `stopOnIssue` says whether the issue carries `plan: stop`: on hold, a stop the events do not
+ * attribute to a writer yet (or one only people who cannot push added) does not unblock the
+ * re-plan, and asking for a label that is already there would mislead.
+ */
+export function replanRefusalReason(check: ReplanCheck, stopOnIssue: boolean): string | null {
+  const stop = PLAN_LABELS.stop.name;
+  const run = PLAN_LABELS.run.name;
+  switch (check.kind) {
+    case "ok":
+      return null;
+    case "unreadable":
+      return `the approved board's \`${STATUS_FILE}\` cannot be read, so a task may still be running`;
+    case "blocked": {
+      const tasks = check.tasks.join(", ");
+      if (check.onHold) {
+        const remedy = stopOnIssue
+          ? `\`${stop}\` is on the issue, but its events do not yet show someone with write access adding it; a writer must add it, or add \`${run}\` again shortly`
+          : `add \`${stop}\` first, then \`${run}\` again`;
+        return `building is on hold and the approved board's status still shows ${tasks} running; ${remedy}`;
+      }
+      return check.stopped
+        ? `the approved board is stopped, but ${tasks} still run; add \`${run}\` again once they end`
+        : `the approved board is building ${tasks}; add \`${stop}\` first, then \`${run}\` again once they end`;
+    }
+  }
 }

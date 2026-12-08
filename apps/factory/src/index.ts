@@ -1,7 +1,11 @@
 import { bumpAgent, planAgent, reviewAgent, triageAgent } from "./agents.ts";
 import { log } from "./log.ts";
-import { route as routePlan, type PlanTrigger } from "./plan/webhook.ts";
-import { isPullRequestEvent, route as routeReview } from "./review/webhook.ts";
+import { routeBuildClosed, route as routePlan, type PlanTrigger } from "./plan/webhook.ts";
+import {
+  isPullRequestEvent,
+  route as routeReview,
+  type Trigger as ReviewTrigger,
+} from "./review/webhook.ts";
 import { route as routeTriage, type Trigger } from "./triage/webhook.ts";
 import { isValidDeliveryId, verifySignature, type WebhookPayload } from "./webhook.ts";
 
@@ -62,10 +66,10 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
 
 /**
  * `POST /webhook`: GitHub events, from the relay workflow. Verifies the signature, routes the
- * delivery to plan (`plan: run` and `plan: approved` added to an issue), triage (other issue
- * events) or
- * review (pull requests), and hands the trigger to that issue's or pull request's agent, which
- * starts or queues the run. Never runs work inline.
+ * delivery to plan (`plan: run`, `plan: approved` and `plan: stop` added to an issue, answers
+ * and close-outs in a plan's status comment, and a build branch's pull request closing), triage
+ * (other issue events) or review (other pull request events), and hands the trigger to that
+ * issue's or pull request's agent, which starts or queues the run. Never runs work inline.
  */
 async function webhook(request: Request, env: Env): Promise<Response> {
   const body = new Uint8Array(await request.arrayBuffer());
@@ -96,9 +100,10 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     return new Response("Invalid JSON", { status: 400 });
   }
 
-  // Issue events go to the plan agent when they add a plan label, and to triage otherwise.
+  // Issue events go to the plan agent when they add a plan label, and to triage otherwise; a
+  // build branch's pull request closing goes to the plan agent, and other pull requests to review.
   const plan = isPullRequestEvent(event, payload)
-    ? null
+    ? routeBuildClosed(event, payload, env.PLAN_REPO, deliveryId)
     : routePlan(event, payload, env.PLAN_REPO, deliveryId);
   const agent =
     plan && "trigger" in plan ? "plan" : isPullRequestEvent(event, payload) ? "review" : "triage";
@@ -120,11 +125,15 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   }
   const trigger = routed.trigger;
   const result =
-    "pr" in trigger
-      ? await (await reviewAgent(env, trigger.pr)).enqueue(trigger)
+    agent === "review"
+      ? await (
+          await reviewAgent(env, (trigger as ReviewTrigger).pr)
+        ).enqueue(trigger as ReviewTrigger)
       : agent === "plan"
-        ? await (await planAgent(env, trigger.issue)).enqueue(trigger as PlanTrigger)
-        : await (await triageAgent(env, trigger.issue)).enqueue(trigger as Trigger);
+        ? await (
+            await planAgent(env, (trigger as PlanTrigger).issue)
+          ).enqueue(trigger as PlanTrigger)
+        : await (await triageAgent(env, (trigger as Trigger).issue)).enqueue(trigger as Trigger);
   log("webhook-routed", { event, action: payload.action, agent, trigger, ...result });
   return Response.json(result, { status: 202 });
 }

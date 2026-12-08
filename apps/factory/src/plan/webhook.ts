@@ -26,13 +26,79 @@ export const PLAN_LABELS = {
   approved: {
     name: "plan: approved",
     color: "0e8a16",
-    description: "A writer adds this to approve the plan the factory published",
+    description:
+      "A writer adds this to approve the plan the factory published, or again to resume its build",
+  },
+  stop: {
+    name: "plan: stop",
+    color: "b60205",
+    description: "A writer adds this to stop the build of an approved plan; the factory removes it",
+  },
+  building: {
+    name: "plan: building",
+    color: "fbca04",
+    description: "The factory is building the approved plan",
   },
 } as const;
 
 /** Marks the one status comment of a direction, which every run updates. */
 export function statusMarker(issue: number): string {
   return `<!-- oxc-factory:direction issue=${issue} -->`;
+}
+
+/** The marker of the board branch tip whose `status.json` a status comment shows. */
+export function statusRevisionMarker(tip: string): string {
+  return `<!-- oxc-factory:status sha=${tip} -->`;
+}
+
+/** The board branch tip whose status a status comment's text shows, or null. */
+export function shownStatus(body: string): string | null {
+  const matches = [...body.matchAll(/<!-- oxc-factory:status sha=([0-9a-f]{40}) -->/g)];
+  return matches.length === 1 ? matches[0]![1]! : null;
+}
+
+/**
+ * The bold label of a person's task's close-out box in the status comment: a writer ticks
+ * `- [ ] **t01 done.** ...` once they merged their own pull request for it.
+ */
+export function doneLabel(task: string): string {
+  return `**${task} done.**`;
+}
+
+const DONE_BOX = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\*\*(t\d{2}) done\.\*\*/;
+
+/** Each close-out box in a status comment's text, by task id: whether it is ticked. */
+export function doneBoxes(body: string): Map<string, boolean> {
+  const found = new Map<string, boolean>();
+  for (const line of body.split(/\r?\n/)) {
+    const match = DONE_BOX.exec(line);
+    if (!match) continue;
+    // A box listed twice is not one the factory rendered: it counts as unticked.
+    found.set(match[2]!, !found.has(match[2]!) && match[1] !== " ");
+  }
+  return found;
+}
+
+/** The close-out boxes an edit ticked: unticked (or absent) in `from`, ticked in `to`. */
+export function doneTicks(from: string, to: string): string[] {
+  const before = doneBoxes(from);
+  return [...doneBoxes(to)]
+    .filter(([task, ticked]) => ticked && before.get(task) !== true)
+    .map(([task]) => task);
+}
+
+/**
+ * The branch a planned task is built on, `factory/build-<n>-<task id>`, by which a closed pull
+ * request reaches the scheduler.
+ */
+export function buildBranch(issue: number, task: string): string {
+  return `factory/build-${issue}-${task}`;
+}
+
+/** The issue and task of a build branch (`buildBranch()`), or null. */
+export function parseBuildBranch(ref: string): { issue: number; task: string } | null {
+  const match = /^factory\/build-([1-9]\d{0,9})-(t\d{2})$/.exec(ref);
+  return match ? { issue: Number(match[1]), task: match[2]! } : null;
 }
 
 /** Whether `name` is one of the plan agent's labels, or any other `plan:` label. */
@@ -45,9 +111,17 @@ export function isPlanLabel(name: string): boolean {
  * - `plan`: `plan: run` was added; the run plans (or plans again);
  * - `approve`: `plan: approved` was added; the run records the approval of the board;
  * - `answer`: someone ticked a box in the status comment, or commented a quote-reply of a
- *   question; the run records the answers of writers and plans again.
+ *   question; the run records the answers of writers and plans again;
+ * - `advance`: something an approved board's build waits for may have happened (`plan: stop`
+ *   added, a build pull request closed, a person's task ticked done, a build run ended); the run
+ *   recomputes the board's status from GitHub (`nextActions()`) and acts on it.
+ * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
+ * queue drops behind a pending run loses nothing.
  */
-export type PlanTriggerKind = "plan" | "approve" | "answer";
+export type PlanTriggerKind = "plan" | "approve" | "answer" | "advance";
+
+/** What an `advance` trigger is about; the run recomputes everything whatever it is. */
+export type AdvanceReason = "stop" | "pr-closed" | "close-out" | "build";
 
 /** A request to the issue's plan agent; also the PlanWorkflow's params. */
 export interface PlanTrigger {
@@ -76,10 +150,21 @@ export interface PlanTrigger {
    * notes only this comment's ignored answers, so an older one is not noted again on every run.
    */
   comment?: number;
+  /** An `advance` trigger's cause. */
+  reason?: AdvanceReason;
+  /** A `pr-closed` advance: the build pull request that closed. */
+  pr?: number;
+  /**
+   * A `close-out` advance: the close-out boxes the edit of the status comment ticked, the board
+   * branch tip whose status the comment showed before it (`shownStatus()`), and when. The run
+   * counts them only from a writer (`sender`, checked live), and only when that tip is still the
+   * one whose status it passes to `nextActions()`.
+   */
+  closeOut?: { comment: number; status: string | null; tasks: string[]; at: string };
 }
 
-/** The trigger kinds a label's addition starts. */
-export type LabelKind = Exclude<PlanTriggerKind, "answer">;
+/** The trigger kinds a label's addition starts and checks the labeler of. */
+export type LabelKind = Exclude<PlanTriggerKind, "answer" | "advance">;
 
 /** A trigger started by a label's addition. */
 export type LabelTrigger = PlanTrigger & { kind: LabelKind };
@@ -98,9 +183,16 @@ export function planRunId(trigger: Pick<PlanTrigger, "issue" | "kind" | "deliver
 
 /**
  * How far the issue's queue may trust a trigger (see `decide()`): the webhook's sender must be
- * able to push, checked live. A trigger with no sender is never trusted.
+ * able to push, checked live. A trigger with no sender is never trusted. An `advance` is never
+ * trusted, a close-out tick included: it takes the pending slot only while it is empty, and never
+ * displaces a pending run (a writer's `plan: run`, say), which ends by advancing the board
+ * anyway. The stop label and the pull request are read from GitHub, not from the trigger; a
+ * close-out's ticks are not, so one dropped behind a pending run counts for nothing, and the
+ * next render of the status comment undoes them. The run checks a close-out's sender live
+ * (`closedOutFact()`).
  */
 export function planAuthority(trigger: PlanTrigger): Authority {
+  if (trigger.kind === "advance") return { kind: "unverified" };
   const login = trigger.kind === "answer" ? trigger.sender : trigger.labeler;
   return login ? { kind: "writer", login } : { kind: "unverified" };
 }
@@ -108,7 +200,7 @@ export function planAuthority(trigger: PlanTrigger): Authority {
 /**
  * Decides whether a webhook delivery starts a plan or approval run: an `issues.labeled` adding
  * `plan: run` or `plan: approved` to an open issue (not a pull request) in `repo`, by someone
- * who is not a bot. Everything else is ignored here, and goes on to triage's route. Who added
+ * who is not a bot; or an advance, when `plan: stop` is added the same way. Everything else is ignored here, and goes on to triage's route. Who added
  * the label is read from the issue's events by the queue and again by the run, never taken from
  * the payload.
  */
@@ -133,19 +225,25 @@ export function route(
       ? "plan"
       : label === PLAN_LABELS.approved.name
         ? "approve"
-        : null;
+        : label === PLAN_LABELS.stop.name
+          ? "advance"
+          : null;
   if (!kind) return { ignore: `labeled ${payload.label?.name ?? "(none)"}` };
   if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
   if (issue.state !== "open") return { ignore: "issue is closed" };
   const labeler = payload.sender?.login;
-  return { trigger: { issue: issue.number, kind, deliveryId, ...(labeler ? { labeler } : {}) } };
+  const trigger: PlanTrigger = { issue: issue.number, kind, deliveryId };
+  if (kind === "advance") trigger.reason = "stop";
+  if (labeler) trigger.labeler = labeler;
+  return { trigger };
 }
 
 /**
  * Decides whether an `issue_comment` delivery may answer a plan's questions, on an open issue
  * (not a pull request) in `repo` with a `plan:` label, by someone who is not a bot:
  * - `edited`, of a bot's comment carrying the issue's status marker, where the edit ticked at
- *   least one box (`tickChanges()` of the event's `changes.body.from` and the new body);
+ *   least one box (`tickChanges()` of the event's `changes.body.from` and the new body); an
+ *   edit that ticked only close-out boxes (`doneTicks()`) is a `close-out` advance instead;
  * - `created`, a comment that quote-replies a question line (`hasQuoteAnswer()`).
  * Everything else is ignored here, and goes on to triage's route, which skips issues with a
  * `plan:` label. The run checks the sender's write access, and that the comment is the App's
@@ -179,9 +277,25 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
   const from = payload.changes?.body?.from;
   if (from === undefined) return { ignore: "edit that did not change the body" };
   const ticks = tickChanges(from, comment.body ?? "");
-  if (ticks.length === 0) return { ignore: "edit ticked no box" };
+  const done = doneTicks(from, comment.body ?? "");
+  if (ticks.length === 0 && done.length === 0) return { ignore: "edit ticked no box" };
   // When the box was ticked: without it, the answer has no time to record.
   if (!comment.updated_at) return { ignore: "edit with no time" };
+  if (ticks.length === 0) {
+    return {
+      trigger: {
+        ...base,
+        kind: "advance",
+        reason: "close-out",
+        closeOut: {
+          comment: comment.id,
+          status: shownStatus(from),
+          tasks: done,
+          at: comment.updated_at,
+        },
+      },
+    };
+  }
   return {
     trigger: {
       ...base,
@@ -191,6 +305,45 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
         ticks,
         at: comment.updated_at,
       },
+    },
+  };
+}
+
+/**
+ * Decides whether a pull request delivery reaches a plan's scheduler: a `closed` pull request in
+ * `repo` from a build branch in `repo` (`parseBuildBranch()`), merged or not, starts an advance
+ * of the board of the issue the branch names. `src/index.ts` tries this before review's route,
+ * which ignores closed pull requests. Whoever closed it, the run reads the pull request from
+ * GitHub, never from the payload.
+ */
+export function routeBuildClosed(
+  event: string,
+  payload: WebhookPayload,
+  repo: string,
+  deliveryId: string,
+): PlanRoute {
+  if (event !== "pull_request" && event !== "pull_request_target") {
+    return { ignore: `event ${event}` };
+  }
+  if (payload.action !== "closed") return { ignore: `${event}.${payload.action}` };
+  if (payload.repository?.full_name?.toLowerCase() !== repo.toLowerCase()) {
+    return { ignore: `repository ${payload.repository?.full_name ?? "(none)"}` };
+  }
+  const pr = payload.pull_request;
+  if (!pr) return { ignore: `${event} has no pull request` };
+  const head = pr.head as { ref?: string; repo?: { full_name?: string } | null } | undefined;
+  if (head?.repo?.full_name?.toLowerCase() !== repo.toLowerCase()) {
+    return { ignore: "head is not in the repository" };
+  }
+  const build = parseBuildBranch(head.ref ?? "");
+  if (!build) return { ignore: "not a build branch" };
+  return {
+    trigger: {
+      issue: build.issue,
+      kind: "advance",
+      reason: "pr-closed",
+      pr: pr.number,
+      deliveryId,
     },
   };
 }

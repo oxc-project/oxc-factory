@@ -1,0 +1,294 @@
+/**
+ * What the scheduler's advance reads from GitHub, reduced to `BoardFacts` for `nextActions()`
+ * (`docs/design/self-development-m2.md` §3, §5), and the builder it hands work to. Pure, so it
+ * is unit-tested; the plan workflow reads GitHub and checks every person live.
+ */
+import { z } from "zod";
+import type { Board } from "./board.ts";
+import type { ListedEvent } from "./direction.ts";
+import {
+  BOARD_BUDGET_MS,
+  type Action,
+  type PullFacts,
+  type ReviewVerdict,
+  type RunOutcome,
+} from "./schedule.ts";
+import {
+  TASK_STATES,
+  carryStatus,
+  replanRefusal,
+  type BuildStatus,
+  type TaskStatus,
+} from "./status.ts";
+import { PLAN_LABELS } from "./webhook.ts";
+import { isBot } from "../webhook.ts";
+
+/**
+ * Most distinct people whose write access one fact checks, newest first. A `plan: stop` whose
+ * newest writer is further back reads as `"unknown"`, which stops the board (fail closed); a
+ * `plan: approved` that far back resumes nothing (fail safe).
+ */
+export const MAX_LABELER_CHECKS = 20;
+
+/** A build or fix round the scheduler starts (`nextActions()`). */
+export type BuildAction = Extract<Action, { kind: "build" | "fix" }>;
+
+/**
+ * The builder an advance hands work to, and asks about its runs: one build agent per task, whose
+ * runs are named by task, attempt and fix round, so a repeated dispatch starts nothing new
+ * (`docs/design/self-development-m2.md` §1). Row 4 of the spec's §8 adds it; until it is wired,
+ * the scheduler has none and starts nothing (`PlanWorkflow`).
+ */
+export interface Builder {
+  /** The outcome of the task's current run: build attempt `attempt`, or fix round `fix_rounds`. */
+  outcome(issue: number, task: TaskStatus): Promise<RunOutcome>;
+  /** The review agent's recorded verdict on the task's pull request at `head`. */
+  review(issue: number, task: string, pr: number, head: string): Promise<ReviewVerdict>;
+  /** Starts the run of `action`; a repeat of one that arrived starts nothing new. */
+  dispatch(issue: number, action: BuildAction): Promise<void>;
+}
+
+/** `label`'s `labeled` events by people who are not bots, newest first. */
+function added(events: readonly ListedEvent[], label: string): ListedEvent[] {
+  const name = label.toLowerCase();
+  return events
+    .filter(
+      (event) =>
+        event.event === "labeled" &&
+        event.label?.name?.toLowerCase() === name &&
+        !isBot(event.actor ?? undefined),
+    )
+    .reverse();
+}
+
+/**
+ * The newest of `candidates` (newest first) whose actor `canPush`, checking each person once and
+ * at most `MAX_LABELER_CHECKS` people: the event, `"none"` when none of them can push, or
+ * `"unchecked"` when the cap left some unchecked.
+ */
+async function newestByWriter(
+  candidates: readonly ListedEvent[],
+  canPush: (login: string) => Promise<boolean>,
+): Promise<ListedEvent | "none" | "unchecked"> {
+  const checked = new Map<string, boolean>();
+  for (const event of candidates) {
+    const login = event.actor?.login;
+    if (!login) continue;
+    let writer = checked.get(login.toLowerCase());
+    if (writer === undefined) {
+      if (checked.size >= MAX_LABELER_CHECKS) return "unchecked";
+      writer = await canPush(login);
+      checked.set(login.toLowerCase(), writer);
+    }
+    if (writer) return event;
+  }
+  return "none";
+}
+
+/**
+ * `BoardFacts.stop`: null when the issue does not carry `plan: stop`, or only people who cannot
+ * push added it (the label is then left alone, and stops nothing); the event id of the newest
+ * `plan: stop` a writer added; or `"unknown"` when the label is there but the events show no one
+ * adding it (GitHub's events can lag the label), or more people than `MAX_LABELER_CHECKS` added it
+ * since the newest writer did. `"unknown"` stops the board.
+ */
+export async function stopFact(
+  events: readonly ListedEvent[],
+  labels: readonly string[],
+  canPush: (login: string) => Promise<boolean>,
+): Promise<number | "unknown" | null> {
+  const name = PLAN_LABELS.stop.name;
+  if (!labels.some((label) => label.toLowerCase() === name)) return null;
+  const candidates = added(events, name);
+  if (candidates.length === 0) return "unknown";
+  const found = await newestByWriter(candidates, canPush);
+  if (found === "none") return null;
+  if (found === "unchecked") return "unknown";
+  return found.id;
+}
+
+/**
+ * `BoardFacts.resume`: the event id of the newest `plan: approved` a writer added after `floor`
+ * (the status's `handled_resume`, or on the first advance the approval's own event), or `floor`
+ * when there is none, which resumes nothing. Only events newer than `floor` are checked.
+ */
+export async function resumeFact(
+  events: readonly ListedEvent[],
+  floor: number,
+  canPush: (login: string) => Promise<boolean>,
+): Promise<number> {
+  const candidates = added(events, PLAN_LABELS.approved.name).filter((event) => event.id > floor);
+  const found = await newestByWriter(candidates, canPush);
+  return typeof found === "string" ? floor : Math.max(found.id, floor);
+}
+
+/**
+ * `BoardFacts.closedOut`: the tasks a `close-out` advance's edit ticked done, when its sender can
+ * push (`writer`) and the comment showed the status at `tip`, the status this advance passes to
+ * `nextActions()`. A tick on an older render counts for nothing; the render this advance posts
+ * undoes it.
+ */
+export function closedOutFact(
+  closeOut: { status: string | null; tasks: readonly string[] } | undefined,
+  writer: boolean,
+  tip: string,
+): string[] {
+  if (!closeOut || !writer || closeOut.status !== tip) return [];
+  return [...closeOut.tasks];
+}
+
+/** A pull request as `pulls.get` or `pulls.list` returns it, reduced to what `pullFacts` reads. */
+export interface ListedPull {
+  number: number;
+  state: string;
+  merged_at: string | null;
+  head: { sha: string; ref: string; repo: { full_name: string } | null };
+  mergeable?: boolean | null;
+}
+
+/**
+ * `PullFacts` of a task's pull request: merged, closed or open, its head, GitHub's `mergeable`
+ * (`null` while it computes it, and for a list entry, which does not carry it), and whether its
+ * branch holds commits that are not the App's (`foreign`, from `branchState()`).
+ */
+export function pullFacts(pull: ListedPull, foreign: readonly string[]): PullFacts {
+  return {
+    number: pull.number,
+    state: pull.merged_at !== null ? "merged" : pull.state === "open" ? "open" : "closed",
+    head: pull.head.sha,
+    mergeable: pull.mergeable ?? null,
+    othersCommits: foreign.length > 0,
+  };
+}
+
+/**
+ * The pull request a build opened from `branch` in `repo`: the newest one, from pull requests
+ * listed by head (`pulls.list` with `head`), whose head is that branch in that repository. A
+ * fork's pull request never counts.
+ */
+export function buildPull<T extends ListedPull>(
+  pulls: readonly T[],
+  repo: string,
+  branch: string,
+): T | null {
+  const own = pulls.filter(
+    (pull) =>
+      pull.head.ref === branch && pull.head.repo?.full_name.toLowerCase() === repo.toLowerCase(),
+  );
+  return own.reduce<T | null>(
+    (newest, pull) => (newest && newest.number > pull.number ? newest : pull),
+    null,
+  );
+}
+
+const looseStatus = z.object({
+  state: z.enum(["building", "stopped", "done"]),
+  tasks: z.array(z.object({ id: z.string(), state: z.enum(TASK_STATES) })),
+});
+
+/**
+ * The tasks that refuse `plan: run` on an approved board (`replanRefusal()`), read from its
+ * `status.json` text without its board, which may no longer pass the factory's checks (a re-plan
+ * is how it is fixed). Null when the text is not a status: the re-plan is refused then, since a
+ * run may be in flight.
+ */
+export function replanBlockers(statusText: string): string[] | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(statusText);
+  } catch {
+    return null;
+  }
+  const parsed = looseStatus.safeParse(json);
+  if (!parsed.success) return null;
+  // `replanRefusal()` reads only the board's state and each task's id and state.
+  return replanRefusal(parsed.data as unknown as BuildStatus);
+}
+
+/**
+ * Whether `plan: run` may re-plan an approved board whose status is `statusText`:
+ * - `ok`: it may;
+ * - `unreadable`: the text is not a status, so a run may be in flight;
+ * - `blocked`: `tasks` still run (`replanBlockers()`) on a board that is `stopped` or building,
+ *   or is `onHold`.
+ *
+ * A board on hold (it fails the factory's checks now) keeps a status no advance can change, since
+ * `writeStatus()` never writes one beside it, so its tasks would show as running for good. Once a
+ * writer's `plan: stop` is on the issue (`stop`, from `stopFact()`, is an event id), its re-plan
+ * is allowed whatever the status says: it writes an unapproved revision, so nothing new starts
+ * until a writer approves it. An `"unknown"` stop does not count, since no writer is known to
+ * have added it.
+ */
+export type ReplanCheck =
+  | { kind: "ok" }
+  | { kind: "unreadable" }
+  | { kind: "blocked"; tasks: string[]; stopped: boolean; onHold: boolean };
+
+export function replanCheck(
+  statusText: string,
+  onHold: boolean,
+  stop: number | "unknown" | null,
+): ReplanCheck {
+  if (onHold && typeof stop === "number") return { kind: "ok" };
+  const tasks = replanBlockers(statusText);
+  if (tasks === null) return { kind: "unreadable" };
+  if (tasks.length === 0) return { kind: "ok" };
+  // `replanBlockers()` parsed it, so it is a JSON object with a state.
+  const stopped = (JSON.parse(statusText) as { state: string }).state === "stopped";
+  return { kind: "blocked", tasks, stopped, onHold };
+}
+
+const looseTask = z.object({
+  id: z.string(),
+  depends_on: z.array(z.string()),
+  files: z.array(z.string()),
+  brief: z.string(),
+  done: z.array(z.string()),
+  build: z.enum(["factory", "person"]),
+});
+
+/**
+ * The tasks of an earlier approved board, for carrying its status to a re-plan
+ * (`carryStatus()`), or null if the text is not a board. Read without `checkBoard()`: that board
+ * is the App's own, checked when it was approved, and the policy may have changed since, which is
+ * why it was re-planned; only which of its tasks were merged, and with what work, is used.
+ */
+export function previousBoard(text: string): Board | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const parsed = z.object({ tasks: z.array(looseTask) }).safeParse(json);
+  if (!parsed.success) return null;
+  // `parseStatus()` and `carryStatus()` read only the tasks' fields checked above.
+  return { tasks: parsed.data.tasks } as unknown as Board;
+}
+
+/**
+ * The status a re-planned board starts from: the previous approved board's (`carryStatus()`),
+ * with the new approval's event as handled, so the approval itself resumes nothing.
+ */
+export function carriedStatus(
+  previous: { board: Board; status: BuildStatus },
+  board: Board,
+  approvedSha: string,
+  approvalEvent: number,
+): BuildStatus {
+  const status = carryStatus(previous, board, approvedSha, BOARD_BUDGET_MS);
+  status.handled_resume = Math.max(status.handled_resume ?? 0, approvalEvent);
+  return status;
+}
+
+/**
+ * Whether the advance may remove `plan: stop` after acting on `stop` (`BoardFacts.stop`): only
+ * when no one added it again since (`events`, read again just before), so a stop added while the
+ * advance ran is never dropped unread. An `"unknown"` stop stopped the board, which a later stop
+ * would only repeat.
+ */
+export function mayRemoveStop(events: readonly ListedEvent[], stop: number | "unknown"): boolean {
+  if (stop === "unknown") return true;
+  const newest = added(events, PLAN_LABELS.stop.name)[0];
+  return newest === undefined || newest.id <= stop;
+}

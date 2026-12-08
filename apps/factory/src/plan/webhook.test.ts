@@ -2,10 +2,18 @@ import { describe, expect, it } from "vite-plus/test";
 import { decide } from "../run-queue-decision.ts";
 import type { WebhookPayload } from "../webhook.ts";
 import {
+  buildBranch,
+  doneBoxes,
+  doneLabel,
+  doneTicks,
   isPlanLabel,
+  parseBuildBranch,
   planAuthority,
   planRunId,
   route,
+  routeBuildClosed,
+  shownStatus,
+  statusRevisionMarker,
   triggerLabel,
   type PlanTrigger,
 } from "./webhook.ts";
@@ -233,5 +241,174 @@ describe("routeAnswer", () => {
     expect(planAuthority(trigger)).toEqual({ kind: "writer", login: "bob" });
     expect(planAuthority({ ...trigger, sender: undefined })).toEqual({ kind: "unverified" });
     expect(planRunId(trigger)).toBe("answer-42-d");
+  });
+});
+
+describe("plan: stop", () => {
+  it("starts an advance, which the queue does not trust", () => {
+    const routed = route("issues", labeled("Plan: Stop"), REPO, DELIVERY);
+    expect(routed).toEqual({
+      trigger: { issue: 42, kind: "advance", reason: "stop", deliveryId: DELIVERY, labeler: "bob" },
+    });
+    const trigger = (routed as { trigger: PlanTrigger }).trigger;
+    expect(planAuthority(trigger)).toEqual({ kind: "unverified" });
+    // Dropped behind a pending run, which advances the board anyway; never displaces it.
+    expect(decide({ active: "a", pending: "p" }, "x", planAuthority(trigger).kind)).toEqual({
+      action: "keep-pending",
+    });
+  });
+
+  it("ignores a bot's stop and one on a closed issue", () => {
+    expect(
+      "ignore" in route("issues", labeled("plan: stop", { sender: "x[bot]" }), REPO, DELIVERY),
+    ).toBe(true);
+    expect(
+      "ignore" in route("issues", labeled("plan: stop", { state: "closed" }), REPO, DELIVERY),
+    ).toBe(true);
+  });
+});
+
+describe("close-out boxes", () => {
+  const TIP = "e".repeat(40);
+  const status = [
+    "<!-- oxc-factory:direction issue=42 -->",
+    statusRevisionMarker(TIP),
+    "Question q1: Which?",
+    "- [x] **q1 b.** y (recommended)",
+    `- [ ] ${doneLabel("t02")} My pull request for t02 is merged`,
+    `- [ ] ${doneLabel("t03")} My pull request for t03 is merged`,
+  ].join("\n");
+  const ticked = status.replace(`- [ ] ${doneLabel("t02")}`, `- [x] ${doneLabel("t02")}`);
+
+  it("reads the status a comment shows and the boxes an edit ticked", () => {
+    expect(shownStatus(status)).toBe(TIP);
+    expect(shownStatus(`${status}\n${statusRevisionMarker("f".repeat(40))}`)).toBe(null);
+    expect(doneBoxes(ticked)).toEqual(
+      new Map([
+        ["t02", true],
+        ["t03", false],
+      ]),
+    );
+    expect(doneTicks(status, ticked)).toEqual(["t02"]);
+    expect(doneTicks(ticked, status)).toEqual([]);
+    // A box listed twice is not the factory's.
+    expect(doneTicks(status, `${ticked}\n- [x] ${doneLabel("t02")} again`)).toEqual([]);
+  });
+
+  function edit(from: string, to: string, sender = "bob"): WebhookPayload {
+    return {
+      action: "edited",
+      sender: { login: sender, type: "User" },
+      repository: { full_name: REPO },
+      issue: { number: 42, state: "open", labels: [{ name: "plan: building" }] },
+      comment: {
+        id: 7,
+        body: to,
+        user: { login: "oxc-factory[bot]", type: "Bot" },
+        updated_at: "2026-12-04T03:00:00Z",
+      },
+      changes: { body: { from } },
+    };
+  }
+
+  it("turns a tick of a close-out box into a close-out advance, which never displaces a run", () => {
+    const routed = route("issue_comment", edit(status, ticked), REPO, DELIVERY);
+    expect(routed).toEqual({
+      trigger: {
+        issue: 42,
+        kind: "advance",
+        reason: "close-out",
+        deliveryId: DELIVERY,
+        sender: "bob",
+        closeOut: { comment: 7, status: TIP, tasks: ["t02"], at: "2026-12-04T03:00:00Z" },
+      },
+    });
+    const trigger = (routed as { trigger: PlanTrigger }).trigger;
+    const authority = planAuthority(trigger).kind;
+    expect(authority).toBe("unverified");
+    // A writer's pending `plan: run` stays; the run it starts ends by advancing the board.
+    const pending = { active: "plan-42-a", pending: "plan-42-c" };
+    expect(decide(pending, planRunId(trigger), authority)).toEqual({ action: "keep-pending" });
+    expect(decide({ active: null, pending: "plan-42-c" }, planRunId(trigger), authority)).toEqual({
+      action: "start-pending",
+      queueAfter: true,
+    });
+    // It may take an empty slot behind the active run.
+    expect(decide({ active: "plan-42-a", pending: null }, planRunId(trigger), authority)).toEqual({
+      action: "queue",
+      replaces: null,
+    });
+  });
+
+  it("keeps an edit that also ticks an answer an answer", () => {
+    const both = ticked.replace("- [x] **q1 b.**", "- [ ] **q1 b.**\n- [x] **q1 a.**");
+    const routed = route("issue_comment", edit(status, both), REPO, DELIVERY);
+    expect((routed as { trigger: PlanTrigger }).trigger.kind).toBe("answer");
+  });
+});
+
+describe("routeBuildClosed", () => {
+  function closed(
+    ref: string,
+    options: { headRepo?: string | null; action?: string; repo?: string } = {},
+  ): WebhookPayload {
+    const headRepo = options.headRepo === undefined ? REPO : options.headRepo;
+    return {
+      action: options.action ?? "closed",
+      sender: { login: "bob", type: "User" },
+      repository: { full_name: options.repo ?? REPO },
+      pull_request: {
+        number: 9,
+        state: "closed",
+        head: { ref, ...(headRepo === null ? { repo: null } : { repo: { full_name: headRepo } }) },
+      } as WebhookPayload["pull_request"],
+    };
+  }
+
+  it("names the build branch's issue and task", () => {
+    expect(buildBranch(42, "t03")).toBe("factory/build-42-t03");
+    expect(parseBuildBranch("factory/build-42-t03")).toEqual({ issue: 42, task: "t03" });
+    for (const ref of [
+      "factory/build-0-t01",
+      "factory/build-42-t1",
+      "factory/build-42-t01/x",
+      "factory/triage-42",
+    ]) {
+      expect(parseBuildBranch(ref)).toBe(null);
+    }
+  });
+
+  it("starts an untrusted advance of the issue's board when a build pull request closes", () => {
+    const routed = routeBuildClosed(
+      "pull_request_target",
+      closed("factory/build-42-t01"),
+      REPO,
+      DELIVERY,
+    );
+    expect(routed).toEqual({
+      trigger: { issue: 42, kind: "advance", reason: "pr-closed", pr: 9, deliveryId: DELIVERY },
+    });
+    expect(planAuthority((routed as { trigger: PlanTrigger }).trigger)).toEqual({
+      kind: "unverified",
+    });
+  });
+
+  it("ignores other pull requests, forks, other events and other repositories", () => {
+    const ignored = (event: string, payload: WebhookPayload) =>
+      "ignore" in routeBuildClosed(event, payload, REPO, DELIVERY);
+    expect(ignored("pull_request_target", closed("factory/triage-42"))).toBe(true);
+    expect(
+      ignored("pull_request_target", closed("factory/build-42-t01", { headRepo: "eve/fork" })),
+    ).toBe(true);
+    expect(ignored("pull_request_target", closed("factory/build-42-t01", { headRepo: null }))).toBe(
+      true,
+    );
+    expect(
+      ignored("pull_request_target", closed("factory/build-42-t01", { action: "opened" })),
+    ).toBe(true);
+    expect(ignored("pull_request_target", closed("factory/build-42-t01", { repo: "x/y" }))).toBe(
+      true,
+    );
+    expect(ignored("issues", closed("factory/build-42-t01"))).toBe(true);
   });
 });
