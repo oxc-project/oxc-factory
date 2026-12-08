@@ -1,0 +1,41 @@
+{
+  "task": "rm4",
+  "attempt": 1,
+  "status": "landed",
+  "reviewed": "factory-m1/m4-builder @ 5781816 against factory-m1/m3-scheduler @ b78a52f",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/build/workflow.ts:123-128",
+      "summary": "The hand-back advance runs only if the cleanup step succeeds.",
+      "failure_scenario": "A build records its result (record or record-failed-run), then the cleanup step (destroySandbox) fails after CLEANUP_STEP's retries. The error leaves the finally block, so #handBack() never runs. Nothing else advances the board for a build that opened no pull request: there is no cron advance, and the advance triggers are plan: stop, a closed build pull request, a close-out tick or a resume. status.json keeps the task 'building' until a writer acts, although the result is recorded.",
+      "suggested_fix": "Run the hand-back whatever cleanup does, e.g. `try { await step.do(\"cleanup\", ...) } finally { await this.#handBack(...) }`, keeping the order (record, cleanup, hand-back) and rethrowing cleanup's error after."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/build/workflow.ts:166-171",
+      "summary": "A run that fails in prepare records 0 ms of sandbox time.",
+      "failure_scenario": "The prepare step fails on every retry (e.g. the environment build or clone fails), so clock.startedAt is never set and record-failed-run records ms: 0. The sandbox time those attempts used (each up to PREPARE_STEP's timeout) never counts toward BOARD_BUDGET_MS, unlike UNKNOWN_RUN_MS for an unrecorded run. MAX_RETRIES bounds it per task, so the undercount is small.",
+      "suggested_fix": "Record the start in its own small step before prepare (e.g. `prepare-start` returning Date.now()) and set clock.startedAt from it, so a failed prepare counts its time."
+    },
+    {
+      "severity": "nit",
+      "file": "apps/factory/src/build/workflow.ts:118-121",
+      "summary": "Every thrown error is recorded as a failure that a retry may change, including NonRetryableError.",
+      "failure_scenario": "readSkillAt() throws NonRetryableError when .agents/skills/build/SKILL.md is missing (it is row 7's; any target repository without it). The run records failed retry:true, so the scheduler spends the task's one retry on a run that fails the same way before marking it failed.",
+      "suggested_fix": "In the catch block, record `failed(..., !(error instanceof NonRetryableError))`, or return a no-retry Ended from read-skill for a missing or invalid skill, as read-policy does for an invalid policy."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/build/outcome.ts:46",
+      "summary": "A recorded `superseded` run counts as a failure with a retry.",
+      "failure_scenario": "If load-task reads status.json before the scheduler's write is visible through the API (replica lag right after updateRefs), it records superseded and the scheduler uses up the task's one retry. Failing closed is the right default (re-sending the same run id would start nothing), so this is noted, not a bug; worth watching in the live test.",
+      "suggested_fix": "None needed now. If it shows up live, retry the read in load-task once before ending as superseded."
+    }
+  ],
+  "checks": "Read the full diff (18 files). Area check (area.ts), floor/policy (triageForbidden) and symlink refusal run in verify and again in pull-request on readChanges(); the approval is re-read and re-checked against the default branch's policy at load-task and at the push, superseded when status.json or the approved SHA moves; branchState/openOrUpdatePullRequest compare-and-swap as triage; no token leaves a step; PR title through neutralizeTitle(), body through neutralize()/agentMarkdown() without comment (correct: it can become the squash message), no closing keyword; prompt wraps plan/task/skill/gate with escapeWrapperTags(). createBuilder() returns null without BUILD_AGENT, so nothing builds until row 7 (fail closed); review() reads pending and fix triggers are refused (fail closed). Deviations in results/m4-a1.json are documented in the spec's §8 note and AGENTS.md. Smoke check: `vp test run src/build src/plan` in apps/factory at 5781816: 190 tests pass. Full `vp run ready` not rerun (m4's own result reports it passing on this tree).",
+  "summary": "No must-fix. One nit-bug: a cleanup failure skips the hand-back, which can leave a task 'building' with nothing to advance the board. Two nits on budget accounting and retry classification, one noting-only on superseded runs. Security gates (area, floor/policy, live approval re-check, CAS branch moves, markdown.ts) hold and fail closed.",
+  "gotchas": [
+    "setup-repo failed at session start; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` run from /tmp, then `vp run -r typegen`, worked (same as m4-a1)."
+  ]
+}
