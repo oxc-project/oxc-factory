@@ -1,0 +1,36 @@
+{
+ "task": "m7",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "08193caa1ef7a59f94276cd5fb6df965a357439c",
+ "branch": "factory-m1/m7-wiring",
+ "base": "2dd8e30 (factory-m1/m6-fix-rounds, m6's final tip after fm6, fm6b)",
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) exit 0 on the tree committed as 08193ca: 34 files / 547 tests pass, builds pass, 0 errors, 1 pre-existing lint warning.",
+ "summary": "One commit on 2dd8e30. cloudflare.config.ts binds BuildAgent (BUILD_AGENT, container factory-build-sandbox) and BuildWorkflow (BUILD_WORKFLOW, Workflow `build`, concurrency 6); index.ts exports both, so hasBuildAgent() is true and an approval starts building. New .agents/skills/build/SKILL.md (area, tests, report summary replaces the PR description in a fix round, redoing a change by hand in a conflict rebuild). New docs/agents/build.md; plan.md gains 'Building an approved board'; docs/agents/README index, README (agent table, run/inspect, bindings, diagram, DOs/Workflows/Containers) and AGENTS.md (code map, commands, plan approval rule) updated; a row-7 note in the spec's §8.",
+ "deviations": [
+  "No maxInstances on factory-build-sandbox: @cloudflare/config rejects it for Durable Object-managed containers ('containers.4: Unrecognized key'). The spec's cap of 6 build sandboxes is held by the build Workflow's concurrency limit of 6 (one sandbox per run); documented in the config comment, AGENTS.md and the spec's §8 note.",
+  "apps/factory/src/agents.ts (outside the files) is unchanged: its comments still say 'Row 7 adds the binding'. Its untyped BUILD_AGENT lookup keeps createBuilder() null when the binding is absent, which is the fail-closed switch.",
+  "docs/agents/README.md: plan was listed under the configuration files; it moves to the agent list beside the new build entry."
+ ],
+ "live_checks": [
+  "§9.2 updateRefs CAS for status.json and build branches.",
+  "§9.3 GitHub refuses a PR from the orphan factory/plan-<n> to main.",
+  "§9.4 labeler attribution from issue events for plan: approved (start, resume) and plan: stop.",
+  "§9.5 request-review hand-off for build PRs, and the merge gate refusing a planned task outside auto_merge[\"planned-task\"] (empty).",
+  "Cloudflare accepts the new container application and the `build` Workflow on deploy (not deployed here).",
+  "§8 end-to-end: two-task docs/ direction builds, merges and ends done; an out-of-area file fails verify."
+ ],
+ "gotchas": [
+  "setup-repo failed at session start again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked.",
+  "`vp check` type-checks cloudflare.config.ts against a union that allows maxInstances on any container, but `cf workers types` (typegen, inside `vp run ready`) validates the schema and refuses it for durable-object containers; only the gate catches it.",
+  "For row 8: the website's agent registry needs a `build` entry (Workflow name `build`); run ids are build-<issue>-<task>-a<attempt>[-f<round>] (buildRunId).",
+  "wip/factory-m1-m7 holds an earlier draft (0914495) with maxInstances; it is stale and can be deleted."
+ ],
+ "wip_branch": "wip/factory-m1-m7",
+ "plan": {
+  "base": "factory-m1/m6-fix-rounds",
+  "head": "factory-m1/m7-wiring @ 08193ca",
+  "title": "Bind the build agent, and add its skill and docs",
+  "body": "Row 7 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #NN (row 6).\n\nBinds the build agent, so approving a plan board now starts building it. Until this change `hasBuildAgent()` was false and the scheduler recorded and started nothing.\n\n- **Wiring.** `cloudflare.config.ts` binds `BuildAgent` (`BUILD_AGENT`) with its own container, `factory-build-sandbox`, and `BuildWorkflow` (`BUILD_WORKFLOW`, Workflow `build`, at most 6 runs at once). `index.ts` exports both. A Durable Object-managed container takes no `maxInstances`, so the Workflow's concurrency limit is what holds the spec's cap of 6 sandboxes; the scheduler still starts at most 3 tasks per board.\n- **Skill.** `.agents/skills/build/SKILL.md`, which every build attempt reads from the default branch (without it each attempt fails). It covers staying within the task's area, tests, that the report's summary becomes (and in a fix round replaces) the pull request description, and how to redo a change by hand in a conflict rebuild instead of applying the old diff.\n- **Docs.** A new `docs/agents/build.md`; `docs/agents/plan.md` gains a section on building an approved board (`plan: building`, `plan: stop`, resume, person tasks' close-out boxes, re-plan refusal); README's agent table, bindings, diagram and Cloudflare sections and AGENTS.md's code map describe the build agent as bound.\n\n`createBuilder()` still returns null on a Worker without `BUILD_AGENT`, so dropping the binding turns building off again. This repository's policy lists nothing under `auto_merge[\"planned-task\"]`, so a person merges every planned task.\n\n`vp run ready` passes.\n\n## Live checks\n\nThese run after deploy (spec §9); the code they back fails closed if one does not hold.\n\n- §9.2: `moveBranch()`'s GraphQL `updateRefs` compare-and-swap, for `status.json` on the board branch and for every build branch.\n- §9.3: GitHub refuses a pull request from the orphan `factory/plan-<n>` to `main`.\n- §9.4: labeler attribution from issue events, for `plan: approved` (start and resume) and `plan: stop`.\n- §9.5: the `request-review` hand-off reaches the review agent for build pull requests, and its merge gate refuses a planned task outside `auto_merge[\"planned-task\"]` (empty here).\n- Cloudflare accepts the new container application and the `build` Workflow on deploy.\n- End to end (§8's done condition): a two-task `docs/` direction builds t01, a person merges it, t02 builds, and the board ends `done`; a task given a file outside its area fails verify."
+ }
+}
