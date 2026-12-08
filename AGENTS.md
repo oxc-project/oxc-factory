@@ -78,6 +78,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `agent.ts`: `PlanAgent`, one per direction issue; its queue runs every kind of trigger. It records when plan runs start and end, and `planningAt()` asks the Workflows API whether a run that recorded no end (a terminated one) still runs.
     - `implement.ts`: the `implement: run` shortcut's pure parts: `implementBoard()`, the one-task board from the issue, `changedAfterLabel()` and `editedSinceLabel()`.
     - `planning.ts`: `inProgressAt()`, whether a plan run was in progress when `plan: approved` was added, `runEnded()`, and `committedBefore()`.
+    - `track-steps.ts`: `trackSteps()`, the step wrapper that records the step a run last started and its callback's own error for the failure notice. The Workflows `step` is a JS RPC stub, so it calls each method as `target[property](...)`, never through `.apply` or `.bind`, which would name a remote method.
     - `workflow.ts`: `PlanWorkflow`, the run.
       - A plan run: load-direction → remove-run-label → plan-started → reset-conversation → prepare → read-policy → read-root (the root's names at `headSha`, through the API, for `rootError()`) → read-skill (through the API) → plan (`step.prompt`) → validate-plan → (fix-plan → validate-fixed-plan) → publish-board → status → labels (`plan: ready` on, `plan: approved` off) → comment → plan-ended → cleanup.
       - An approval: load-approval → check-board → record → status → labels (`plan: ready` off) → comment. No sandbox.
