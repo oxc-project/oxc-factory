@@ -114,3 +114,8 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 ## F6 fix: merge when ready (2026-12-08 ~05:06Z, report session r1)
 
 - F6 cause proven by the fix worker (session_018ogydYgiZ8ERPaWSmNX4h4) in local workerd: trackSteps() called `.apply` on a Workflows RPC stub member. The user said "ok, merge it when ready and continue 43": the worker opens the PR after its gate, the coordinator enqueues it (auto_merge) once CI is green, then resumes the #43 worker.
+
+## F7 review round and the F8 plan (2026-12-08 ~05:32Z, report session r1)
+
+- F7 (fix/plan-unchosen-recommendation @ 2c7de80): review rounds kept finding must-fixes in the fixes. The user picked "one more review round" (on the last fix diff only); another must-fix comes back to the user with options. The "can't lock in a recommendation" gap is deferred to the questions-first design.
+- F8 (UX finding from #43: questions after the full plan; comments not followed (F7); no progress signal; whole-planner re-runs; large status comment). The user said "yes to the F8 plan": the progress signal now (worker session_018ogydZhzEd5qLjXwPFYVeK, PR after the user's approval), a questions-first design note now (worker session_018ogydbvg2vMeMx9dK65ke3, docs/design/plan-questions-first.md on design/plan-questions-first, no PR), items 4-5 after #43 (covered in the design note).
