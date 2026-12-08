@@ -72,7 +72,10 @@ export interface WebhookPayload {
     draft?: boolean;
     user?: User;
     labels?: ({ name?: string } | string)[];
-    head?: { ref?: string };
+    /** The head branch, and the repository it is in, which is null when that repository is gone. */
+    head?: { ref?: string; repo?: { full_name?: string } | null };
+    /** The base branch, and the repository it targets, whose `default_branch` names the default. */
+    base?: { ref?: string; repo?: { default_branch?: string } };
   };
 }
 

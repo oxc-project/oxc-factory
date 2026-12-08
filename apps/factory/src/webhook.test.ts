@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import { hasLabel, isBot, isValidDeliveryId, labelNames, verifySignature } from "./webhook.ts";
+import {
+  hasLabel,
+  isBot,
+  isValidDeliveryId,
+  labelNames,
+  verifySignature,
+  type WebhookPayload,
+} from "./webhook.ts";
 
 async function sign(secret: string, body: Uint8Array<ArrayBuffer>): Promise<string> {
   const key = await crypto.subtle.importKey(
@@ -61,5 +68,29 @@ describe("labels and bots", () => {
     expect(isBot({ login: "oxc-captain[bot]", type: "Bot" })).toBe(true);
     expect(isBot({ login: "renovate[bot]" })).toBe(true);
     expect(isBot({ login: "alice", type: "User" })).toBe(false);
+  });
+});
+
+describe("pull request payloads", () => {
+  it("carry the head and base that routing reads", () => {
+    const payload: WebhookPayload = {
+      action: "labeled",
+      label: { name: "merge: run" },
+      pull_request: {
+        number: 15,
+        state: "open",
+        head: { ref: "alice/fix", repo: { full_name: "oxc-project/oxc-factory" } },
+        base: { ref: "main", repo: { default_branch: "main" } },
+      },
+    };
+    const pr = payload.pull_request!;
+    expect(pr.head?.repo?.full_name).toBe("oxc-project/oxc-factory");
+    expect(pr.base?.ref).toBe("main");
+    expect(pr.base?.repo?.default_branch).toBe("main");
+    // A head repository that is gone reads as null, which no repository's name is.
+    const gone: WebhookPayload = {
+      pull_request: { number: 15, head: { ref: "alice/fix", repo: null } },
+    };
+    expect(gone.pull_request?.head?.repo?.full_name).toBeUndefined();
   });
 });
