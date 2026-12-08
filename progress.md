@@ -152,3 +152,4 @@
 - 2026-12-08 01:38Z: fm5 landed 2ff79dc (1 ff commit on 53e94ae, Dunqing/Dunqing; gate passed, worker-reported; nit-bug fixed stricter than suggested, doc nit fixed). rfm5 claimed.
 - 2026-12-08 01:39Z: started rfm5 (session_018ogydb9jK26KWshrjBbkzi). Running: rfm5. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:40Z: rfm5 landed clean (1 noting-only, passed to m6). m5 final tip 2ff79dc. m6 claimed.
+- 2026-12-08 01:41Z: started m6 (session_018ogydZ54xzZ6aovANMxLtV, from 2ff79dc). Running: m6. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
