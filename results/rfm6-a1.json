@@ -1,0 +1,42 @@
+{
+  "task": "rfm6",
+  "attempt": 1,
+  "status": "landed",
+  "reviewed": "c1fa558..56cdc75 (factory-m1/m6-fix-rounds), against results/rm6-a1.json",
+  "gate": "Smoke check only (read-only review; fm6 ran the full `vp run ready`): `vp test run src/build src/plan/schedule` on 56cdc75 after pnpm 12.25.1 install and `vp run -r typegen`: 6 files / 64 tests pass.",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/build/workflow.ts:355 (fixTipProblem, apps/factory/src/build/trigger.ts)",
+      "summary": "The new tip check also refuses the round's own earlier push. The pull-request step runs under GITHUB_RETRY; if an attempt moved the branch and then failed or lost its result (a restore that failed or left the move, a step timeout after the move, an unpersisted result), the retry reads tip = the earlier attempt's commit, not fix.head, and returns superseded.",
+      "failure_scenario": "Review round: attempt 1 moves factory/build-<n>-<task> from fix.head to its commit C1 (parent fix.head) and updates the PR, then the step throws or times out before its result is persisted. Attempt 2: namesRun still passes (status.json is unchanged while the run is live), branchState gives tip = C1, fixTipProblem returns 'moved', the run records superseded. The PR now holds the round's fix but #requestReview only runs for pr-opened, so no review hand-off is sent; the scheduler either hands the task to a person or waits in in-review for a writer's /review. Before 56cdc75 the retry moved from C1 to an identical C2 and requested the review. Rare (needs a failure after the move), but it is a regression the fix introduced.",
+      "suggested_fix": "Accept a tip that is this run's own earlier push: tip === fix.head, or tip is an App commit (isAppCommit) whose only parent is `base` and whose message names this runId (commitChanges puts `(${runId})` in it). Pass that commit's facts into fixTipProblem so it stays pure and tested."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/build/workflow.ts:366-377",
+      "summary": "pulls.get (changed_files) is read after pulls.listFiles, a few hundred ms after the tip check, so a push in between makes the counts differ and the round fails without retry instead of being superseded.",
+      "failure_scenario": "A writer pushes to the build branch between listFiles and pulls.get: incompleteFileList reports a count mismatch and the round ends failed (needs-person) rather than superseded; the outcome for the task is the same (a person), only the reason is misleading. Fail-closed.",
+      "suggested_fix": "Optional: read pulls.get first and supersede when its head.sha is not fix.head before comparing counts."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/build/workflow.ts:461-480",
+      "summary": "In the build-pr-replaced path, a failed close of the new PR is only logged (build-pr-close-failed) and the run still returns superseded, so a stray second App PR can stay open. This is the documented best-effort trade-off, same as restoreBranch.",
+      "failure_scenario": "The round's PR merges between the open-check and openOrUpdatePullRequest and the pulls.update close then fails: the new PR stays open with no review hand-off. Logged at error level; a person sees it.",
+      "suggested_fix": "None required; optionally retry the close once before giving up."
+    }
+  ],
+  "settled_findings": {
+    "must-fix prompt.ts:79 (conflict-round diff)": "Fixed correctly. Reproduced the shallow-clone scenario with a local origin (main m1..m3, PR t1, an 'Update branch' merge of m4 into the PR, then t2, then main m5 changing the PR's file): after `git clone --depth=1` and the prepare fetch of `+refs/pull/1/head`, `git merge-base HEAD origin/main` exits 1 (the old prompt's command then showed m.txt and a.txt reverts of main), while GitHub's merge base (m4, what compareCommits(main...head).merge_base_commit returns) is present, `git merge-base --is-ancestor m4 HEAD` exits 0 at the PR head, and `git diff m4 <head>` shows only the PR's change (a.txt, task.txt). A merge base missing from the clone makes --is-ancestor exit 128, which headDescendsFrom throws on (step retried, then the run fails), and exit 1 fails the round without retry: fail-closed both ways. check-merge-base runs before reset-workspace, so HEAD is still the fetched PR head. mergeBase is checked against /^[0-9a-f]{40}$/ before it reaches the prompt.",
+    "nit-bug workflow.ts:325-333 (tip not fix.head)": "Fixed (fixTipProblem, for review and conflict rounds), but see the nit-bug above about retries.",
+    "nit-bug workflow.ts:314-318/419-423 (second PR)": "Fixed: a new PR number closes the new PR and restores the branch from the recorded move (move.from is fix.head, never null, since the tip check runs first), returning superseded instead of pr-opened, so no review hand-off is sent for it.",
+    "nit workflow.ts:508 (author)": "Fixed: fixPullProblem refuses a PR whose user is not botLogin before prepare, ahead of the superseded checks.",
+    "nit workflow.ts:339-352 (3000-file cap)": "Fixed: incompleteFileList uses LIST_FILES_LIMIT and changed_files, fails without retry, as review's merge step does."
+  },
+  "summary": "fm6 fixes all five rm6 findings and loosens no gate. The must-fix is fixed correctly: the merge base now comes from GitHub, is checked as an ancestor of the PR head in the clone before the prompt names it, and the prompt's literal `git diff <mergeBase> <head>` shows only the PR's change in the shallow clone (reproduced, including an 'Update branch' merge in the PR's history). One nit-bug introduced by the fix: fixTipProblem also refuses the round's own earlier push on a retried pull-request step, which ends the round superseded with no review hand-off although its commit is on the PR. Two noting-only items. AGENTS.md and the M2 spec row 6 match the code.",
+  "gotchas": [
+    "setup-repo failed at session start; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked.",
+    "`git merge-base --is-ancestor` works in a --depth=1 clone after fetching refs/pull/<n>/head without depth, because that fetch downloads the head's full history down past the shallow boundary; plain `git merge-base HEAD <head>` from the shallow main head still finds nothing."
+  ]
+}
