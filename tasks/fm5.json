@@ -1,0 +1,27 @@
+{
+  "id": "fm5",
+  "title": "Fix round 1 for m5: tie a planned PR to its board revision; board-check doc wording",
+  "depends_on": [
+    "rm5"
+  ],
+  "files": [
+    "apps/factory/src/review/",
+    "apps/factory/src/build/",
+    "apps/factory/src/plan/",
+    "apps/factory/src/policy.ts",
+    "AGENTS.md",
+    "README.md",
+    "docs/agents/",
+    "docs/design/self-development-m2.md"
+  ],
+  "branch": "factory-m1/m5-review-merge",
+  "brief": "Fix round 1 for m5 (decisions.md: fix rounds). Check out factory-m1/m5-review-merge at 53e94ae and add fast-forward commits only; never rebase. Fix the nit-bug and the nit in results/rm5-a1.json, following its suggested fixes: (1) review/planned.ts:65 the planned task is matched by id only, so after a re-plan that changes a task, an open PR built from the earlier revision could merge under the new revision's files once the list is widened (tie the PR to the board revision it was built from, failing closed); (2) review/report.ts:94 / AGENTS.md wording on the board check. Add tests. The noting-only items need no change. Never loosen a security rule; fail closed. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Run `vp check --fix`, then the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. Report the new tip sha and branch, live checks, and an updated PR body draft in plan. Skills: writing-commits-and-prs.",
+  "status": "running",
+  "attempts": 1,
+  "session": null,
+  "model": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

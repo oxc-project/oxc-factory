@@ -3,7 +3,9 @@
   "title": "M2 row 6: fix rounds from recorded findings, conflict rebuilds, caps",
   "depends_on": [
     "m5",
-    "rm5"
+    "rm5",
+    "fm5",
+    "rfm5"
   ],
   "files": [
     "apps/factory/src/build/workflow.ts",
