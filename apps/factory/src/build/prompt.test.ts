@@ -3,6 +3,7 @@ import type { BoardTask } from "../plan/board.ts";
 import { buildPrompt, fixSection } from "./prompt.ts";
 
 const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
 
 const task: BoardTask = {
   id: "t01",
@@ -36,8 +37,11 @@ describe("fixSection", () => {
   });
 
   it("points a conflict rebuild at the pull request's fetched head", () => {
-    const text = fixSection({ cause: "conflict", pr: 7, head: HEAD }).join("\n");
+    const text = fixSection({ cause: "conflict", pr: 7, head: HEAD, mergeBase: BASE }).join("\n");
     expect(text).toContain("refs/remotes/origin/pull/7");
+    // A literal merge base: `git merge-base` fails silently in the build's shallow clone.
+    expect(text).toContain(`git diff ${BASE} ${HEAD}`);
+    expect(text).not.toContain("$(git merge-base");
     expect(text).not.toContain("<review>");
   });
 });
@@ -45,7 +49,10 @@ describe("fixSection", () => {
 describe("buildPrompt", () => {
   it("adds the fix round only for a fix", () => {
     expect(buildPrompt(input)).not.toContain("fix round");
-    const fixed = buildPrompt({ ...input, fix: { cause: "conflict", pr: 7, head: HEAD } });
+    const fixed = buildPrompt({
+      ...input,
+      fix: { cause: "conflict", pr: 7, head: HEAD, mergeBase: BASE },
+    });
     expect(fixed).toContain("This is a rebuild.");
     expect(fixed.indexOf("This is a rebuild.")).toBeGreaterThan(fixed.indexOf("</task>"));
   });

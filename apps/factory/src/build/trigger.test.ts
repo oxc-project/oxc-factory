@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { TaskStatus } from "../plan/status.ts";
-import { buildRunId, buildTrigger, currentRunId, namesRun, type BuildTrigger } from "./trigger.ts";
+import {
+  buildRunId,
+  buildTrigger,
+  currentRunId,
+  fixPullProblem,
+  fixTipProblem,
+  incompleteFileList,
+  namesRun,
+  type BuildTrigger,
+  type FixPull,
+} from "./trigger.ts";
 
 const task = (state: TaskStatus["state"]): TaskStatus => ({
   id: "t02",
@@ -82,5 +92,80 @@ describe("namesRun", () => {
     expect(namesRun(fixing, { ...fix, pr: 8 })).toBe(false);
     expect(namesRun(fixing, { ...fix, head: "b".repeat(40) })).toBe(false);
     expect(namesRun(fixing, { ...fix, attempt: 1 })).toBe(false);
+  });
+});
+
+describe("fix rounds' live checks", () => {
+  const HEAD = "a".repeat(40);
+  const fix = {
+    issue: 42,
+    task: "t02",
+    kind: "fix",
+    attempt: 2,
+    round: 1,
+    cause: "review",
+    pr: 7,
+    head: HEAD,
+  } as const;
+  const expected = { branch: "factory/build-42-t02", repo: "o/r", botLogin: "factory[bot]" };
+  const pull: FixPull = {
+    state: "open",
+    merged_at: null,
+    user: { login: "factory[bot]" },
+    head: { ref: "factory/build-42-t02", sha: HEAD, repo: { full_name: "O/R" } },
+  };
+
+  it("runs a round only on the App's open pull request from the build branch at its head", () => {
+    expect(fixPullProblem(pull, fix, expected)).toBeNull();
+    expect(
+      fixPullProblem({ ...pull, head: { ...pull.head, ref: "other" } }, fix, expected),
+    ).toEqual({ kind: "refused", reason: "pull request #7 is not from factory/build-42-t02" });
+    expect(
+      fixPullProblem(
+        { ...pull, head: { ...pull.head, repo: { full_name: "fork/r" } } },
+        fix,
+        expected,
+      )?.kind,
+    ).toBe("refused");
+    expect(
+      fixPullProblem({ ...pull, head: { ...pull.head, repo: null } }, fix, expected)?.kind,
+    ).toBe("refused");
+  });
+
+  it("refuses someone else's pull request from the build branch before checking it out", () => {
+    // Even closed or moved: it is never the round's.
+    for (const user of [{ login: "writer" }, null]) {
+      expect(fixPullProblem({ ...pull, user, state: "closed" }, fix, expected)).toEqual({
+        kind: "refused",
+        reason: "pull request #7 is not the factory's own",
+      });
+    }
+  });
+
+  it("supersedes a round whose pull request closed, merged or moved", () => {
+    expect(fixPullProblem({ ...pull, state: "closed" }, fix, expected)?.kind).toBe("superseded");
+    expect(
+      fixPullProblem({ ...pull, merged_at: "2026-12-08T00:00:00Z" }, fix, expected)?.kind,
+    ).toBe("superseded");
+    expect(
+      fixPullProblem({ ...pull, head: { ...pull.head, sha: "b".repeat(40) } }, fix, expected),
+    ).toEqual({ kind: "superseded", reason: "pull request #7 moved since the scheduler read it" });
+  });
+
+  it("moves the branch only from the head the round started from", () => {
+    expect(fixTipProblem(fix, HEAD)).toBeNull();
+    // An "Update branch" merge pushed during the round would be dropped.
+    expect(fixTipProblem(fix, "c".repeat(40))).toContain("moved to cccc");
+    expect(fixTipProblem(fix, null)).toContain("moved to nothing");
+  });
+
+  it("refuses a file list that may be incomplete", () => {
+    expect(incompleteFileList(12, 12)).toBeNull();
+    expect(incompleteFileList(2999, 2999)).toBeNull();
+    expect(incompleteFileList(3000, 3000)).not.toBeNull();
+    expect(incompleteFileList(3000, 4500)).toBe(
+      "GitHub listed 3000 of the 4500 files the pull request changes, so the factory cannot check them all",
+    );
+    expect(incompleteFileList(11, 12)).not.toBeNull();
   });
 });

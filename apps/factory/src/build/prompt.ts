@@ -66,17 +66,20 @@ export interface BuildPromptInput {
 /**
  * A fix round (`docs/design/self-development-m2.md` §2, §5) on the task's pull request `pr` at
  * `head`: the review's findings to address, with the workspace at `head`; or, for a conflict, a
- * rebuild on the default branch's head, with `head` fetched for reference.
+ * rebuild on the default branch's head, with `head` fetched for reference and `mergeBase`, where
+ * the pull request's change starts, read from GitHub. The build's clone is shallow, so
+ * `git merge-base` in the sandbox finds nothing; the run checks that `mergeBase` is in the clone
+ * and an ancestor of `head` before the prompt names it.
  */
 export type FixRequest =
   | { cause: "review"; pr: number; head: string; review: FixFindings }
-  | { cause: "conflict"; pr: number; head: string };
+  | { cause: "conflict"; pr: number; head: string; mergeBase: string };
 
 /** What a fix round adds to the prompt: the findings, wrapped as data, or the conflict. */
 export function fixSection(fix: FixRequest): string[] {
   if (fix.cause === "conflict") {
     return [
-      `This is a rebuild. The task's pull request #${fix.pr} conflicts with the default branch, so the workspace holds the default branch's newer head instead. The pull request's head, commit ${fix.head}, is fetched as \`refs/remotes/origin/pull/${fix.pr}\`: read its change with \`git diff $(git merge-base HEAD ${fix.head}) ${fix.head}\`, and make the same change on the current head, adapted to the newer code. Leave it uncommitted in the working tree, as for any build; the factory replaces the pull request's commits with it.`,
+      `This is a rebuild. The task's pull request #${fix.pr} conflicts with the default branch, so the workspace holds the default branch's newer head instead. The pull request's head, commit ${fix.head}, is fetched as \`refs/remotes/origin/pull/${fix.pr}\`: read its change with \`git diff ${fix.mergeBase} ${fix.head}\` (commit ${fix.mergeBase} is where it starts; do not run \`git merge-base\`, which the shallow clone cannot answer), and make the same change on the current head, adapted to the newer code. Leave it uncommitted in the working tree, as for any build; the factory replaces the pull request's commits with it.`,
       "",
     ];
   }

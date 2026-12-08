@@ -15,6 +15,7 @@ import {
   openOrUpdatePullRequest,
   restoreBranch,
   unsupportedPaths,
+  type HeadMove,
 } from "../changes.ts";
 import {
   appCredentials,
@@ -47,7 +48,13 @@ import { areaViolations } from "./area.ts";
 import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
 import { SKILL_PATH, buildPrompt, gatePrompt, type FixRequest } from "./prompt.ts";
 import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
-import { namesRun, type BuildTrigger } from "./trigger.ts";
+import {
+  fixPullProblem,
+  fixTipProblem,
+  incompleteFileList,
+  namesRun,
+  type BuildTrigger,
+} from "./trigger.ts";
 
 /** How a run ended, before its sandbox time is added (`BuildResult`). */
 type Ended =
@@ -159,7 +166,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const current = await this.#loadTask(github, botLogin, trigger, runId);
       if (current.kind !== "ok" || trigger.kind !== "fix") return current;
-      return this.#loadFix(github, trigger, current, runId);
+      return this.#loadFix(github, botLogin, trigger, current, runId);
     });
     if (loaded.kind !== "ok") {
       await step.do("load-task-refused", async () => {
@@ -196,6 +203,17 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     // there, with the pull request's head kept in the clone for reference.
     const base = fix?.cause === "review" ? prepared.headSha : headSha;
     if (fix?.cause === "conflict") {
+      // The prompt names the merge base GitHub reported: `git merge-base` finds nothing in the
+      // shallow clone. Fail closed unless the clone holds it as an ancestor of the fetched head,
+      // where the workspace still is, so the diff the implementer reads is the change alone.
+      const inClone = await step.do("check-merge-base", PREPARE_STEP, async () => {
+        const ok = await this.agent.headDescendsFrom(fix.mergeBase);
+        log("fix-merge-base", { runId, mergeBase: fix.mergeBase, head: fix.head, ok });
+        return ok;
+      });
+      if (!inClone) {
+        return failed(`the merge base ${fix.mergeBase} is not an ancestor of ${fix.head}`, false);
+      }
       await step.do("reset-workspace", PREPARE_STEP, () => this.agent.resetWorkspace(headSha));
     }
 
@@ -331,6 +349,15 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         log("build-branch-has-other-commits", { runId, branch, commits: foreign });
         return failed("someone else committed to its branch", false);
       }
+      if (fix) {
+        // The round's change is on top of (or replaces) the head load-task read; moving from any
+        // other tip would drop it, such as an "Update branch" merge pushed during the round.
+        const moved = fixTipProblem(fix, tip);
+        if (moved) {
+          log("build-refused", { runId, at: "pull-request", reason: moved, pr: fix.pr }, "warn");
+          return { status: "superseded", reason: moved };
+        }
+      }
 
       let paths = files.map((file) => file.path);
       if (fix?.cause === "review") {
@@ -341,6 +368,13 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
           pull_number: fix.pr,
           per_page: 100,
         });
+        // listFiles stops at 3000 files: a list that may be incomplete is not checked, it fails.
+        const { data: pull } = await github.rest.pulls.get({ ...ref, pull_number: fix.pr });
+        const incomplete = incompleteFileList(listed.length, pull.changed_files);
+        if (incomplete) {
+          log("build-refused", { runId, at: "pull-request", reason: incomplete }, "warn");
+          return failed(incomplete, false);
+        }
         const earlier = listed.flatMap((file) =>
           file.previous_filename ? [file.filename, file.previous_filename] : [file.filename],
         );
@@ -373,6 +407,22 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         return failed("the default branch already has the same change", false);
       }
       const branchRef = { repositoryId: repository.node_id, branch };
+      const restoreHead = async (move: HeadMove) => {
+        try {
+          const restore = await restoreBranch(github, ref, { ...branchRef, move });
+          log("branch-restore", { runId, ...move, restore });
+          return restore;
+        } catch (error) {
+          log(
+            "branch-restore",
+            { runId, ...move, restore: "failed", ...describeError(error) },
+            "error",
+          );
+          throw error;
+        }
+      };
+      // The move openOrUpdatePullRequest made, if any, so a replaced pull request can undo it.
+      const moves: HeadMove[] = [];
       // Moves the branch only from the tip read above, so a push since then fails the step and
       // its retry finds that push; and only if no one else has a pull request open from it.
       const outcome = await openOrUpdatePullRequest(github, ref, {
@@ -391,21 +441,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
           sensitive: paths.filter(isSensitivePath),
         }),
         botLogin,
-        moveHead: () => forceBranch(github, { ...branchRef, from: tip, sha: commit.sha }),
-        restoreHead: async (move) => {
-          try {
-            const restore = await restoreBranch(github, ref, { ...branchRef, move });
-            log("branch-restore", { runId, ...move, restore });
-            return restore;
-          } catch (error) {
-            log(
-              "branch-restore",
-              { runId, ...move, restore: "failed", ...describeError(error) },
-              "error",
-            );
-            throw error;
-          }
+        moveHead: async () => {
+          const move = await forceBranch(github, { ...branchRef, from: tip, sha: commit.sha });
+          moves.push(move);
+          return move;
         },
+        restoreHead,
       });
       if (outcome.status === "human-pr") {
         const { url, restore } = outcome;
@@ -417,9 +458,26 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         return failed("someone else has a pull request open from its branch", false);
       }
       if (fix && outcome.number !== fix.pr) {
-        // The round's pull request closed since load-task: the scheduler sees another number and
-        // hands the task to a person.
-        log("build-pr-replaced", { runId, was: fix.pr, number: outcome.number }, "warn");
+        // The round's pull request closed or merged after the check above, so none was open and
+        // a new one was created. A round never opens a second pull request: close it and undo the
+        // move, best effort, as the restore always is.
+        await github.rest.pulls
+          .update({ ...ref, pull_number: outcome.number, state: "closed" })
+          .catch((error: unknown) => {
+            log(
+              "build-pr-close-failed",
+              { runId, number: outcome.number, ...describeError(error) },
+              "error",
+            );
+          });
+        const move = moves.at(-1);
+        const restore = move
+          ? await restoreHead(move).catch(
+              (error: unknown) => `failed: ${describeError(error).message}`,
+            )
+          : "unchanged";
+        log("build-pr-replaced", { runId, was: fix.pr, number: outcome.number, restore }, "warn");
+        return { status: "superseded", reason: `pull request #${fix.pr} is no longer open` };
       }
       log("build-pr", { runId, number: outcome.number, url: outcome.html_url, commit: commit.sha });
       return { status: "pr-opened", pr: outcome.number, url: outcome.html_url };
@@ -497,27 +555,33 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
    */
   async #loadFix(
     github: Octokit,
+    botLogin: string,
     trigger: Extract<BuildTrigger, { kind: "fix" }>,
     loaded: Extract<LoadedTask, { kind: "ok" }>,
     runId: string,
   ): Promise<LoadedTask> {
     const { pr, head, cause } = trigger;
     const { data: pull } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
-    const branch = buildBranch(trigger.issue, trigger.task);
-    const sameRepo = pull.head.repo?.full_name.toLowerCase() === this.env.PLAN_REPO.toLowerCase();
-    if (pull.head.ref !== branch || !sameRepo) {
-      return { kind: "refused", reason: `pull request #${pr} is not from ${branch}` };
+    const problem = fixPullProblem(pull, trigger, {
+      branch: buildBranch(trigger.issue, trigger.task),
+      repo: this.env.PLAN_REPO,
+      botLogin,
+    });
+    if (problem) return problem;
+    if (cause === "conflict") {
+      // Where the pull request's change starts, from GitHub: the sandbox's shallow clone cannot
+      // compute it. prepare checks that the clone holds it as an ancestor of `head`.
+      const { data: compare } = await github.rest.repos.compareCommits({
+        ...this.#repo,
+        base: pull.base.ref,
+        head,
+      });
+      const mergeBase = compare.merge_base_commit.sha;
+      if (!/^[0-9a-f]{40}$/.test(mergeBase)) {
+        return { kind: "refused", reason: `GitHub reported no merge base for ${head}` };
+      }
+      return { ...loaded, fix: { cause, pr, head, mergeBase } };
     }
-    if (pull.state !== "open" || pull.merged_at !== null) {
-      return { kind: "superseded", reason: `pull request #${pr} is no longer open` };
-    }
-    if (pull.head.sha !== head) {
-      return {
-        kind: "superseded",
-        reason: `pull request #${pr} moved since the scheduler read it`,
-      };
-    }
-    if (cause === "conflict") return { ...loaded, fix: { cause, pr, head } };
     // The review agent records verdicts only for the repository it reviews.
     if (this.env.REVIEW_REPO.toLowerCase() !== this.env.PLAN_REPO.toLowerCase()) {
       return { kind: "refused", reason: "the review agent does not review this repository" };
