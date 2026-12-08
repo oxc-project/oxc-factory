@@ -4,12 +4,16 @@ import {
   MAX_PLAN_BYTES,
   areaTouches,
   buildBy,
+  checkApprovedBoard,
   checkBoard,
   mayOverlap,
+  parseApproval,
   validatePlan,
   type PlanOutput,
 } from "./board.ts";
 import { recommendedAnswers } from "./answers.ts";
+import { STATUS_CAPS } from "./schedule.ts";
+import { initialStatus } from "./status.ts";
 
 type Task = PlanOutput["tasks"][number];
 
@@ -291,5 +295,105 @@ describe("checkBoard", () => {
         Object.assign(json.answers[0], { kind: "option", option: "b", by: "a", at: "" }),
       ),
     ).toBe(false);
+  });
+  describe("checkApprovedBoard", () => {
+    const approvedSha = "c".repeat(40);
+    const approved = { ...expected, approvedSha };
+    const record = {
+      approved_sha: approvedSha,
+      by: "alice",
+      event_id: 7,
+      at: "2026-12-04T01:00:00Z",
+    };
+    const approval = JSON.stringify(record);
+
+    it("accepts an approved board, with or without its status", () => {
+      const committed = board();
+      const text = JSON.stringify(committed);
+      expect(
+        checkApprovedBoard(
+          { board: text, approval, status: null },
+          approved,
+          NO_POLICY,
+          STATUS_CAPS,
+        ),
+      ).toEqual({ ok: true, board: committed, approval: record, status: null });
+      const status = initialStatus(committed as never, approvedSha, 1000);
+      expect(
+        checkApprovedBoard(
+          { board: text, approval, status: JSON.stringify(status) },
+          approved,
+          NO_POLICY,
+          STATUS_CAPS,
+        ),
+      ).toEqual({ ok: true, board: committed, approval: record, status });
+    });
+
+    it("refuses an approval of another commit, a malformed one, or a board waiting to re-plan", () => {
+      const text = JSON.stringify(board());
+      const check = (files: { board?: string; approval?: string; status?: string | null }) =>
+        checkApprovedBoard(
+          { board: text, approval, status: null, ...files },
+          approved,
+          NO_POLICY,
+          STATUS_CAPS,
+        );
+      expect(
+        check({ approval: JSON.stringify({ ...record, approved_sha: "d".repeat(40) }) }),
+      ).toEqual({ ok: false, errors: [expect.stringContaining("approval.json approves")] });
+      expect(check({ approval: JSON.stringify({ ...record, extra: 1 }) }).ok).toBe(false);
+      expect(check({ approval: "{" }).ok).toBe(false);
+      expect(check({ board: JSON.stringify({ ...board(), replan: true }) })).toEqual({
+        ok: false,
+        errors: ["board.json waits for a re-plan"],
+      });
+      // checkBoard() still runs: a board the policy has since changed is not built.
+      expect(
+        checkApprovedBoard(
+          { board: text, approval, status: null },
+          approved,
+          { ...NO_POLICY, triage_forbidden: ["docs/"] },
+          STATUS_CAPS,
+        ).ok,
+      ).toBe(false);
+    });
+
+    it("refuses a status for another revision, or one that does not fit the board", () => {
+      const committed = board();
+      const text = JSON.stringify(committed);
+      const check = (status: unknown) =>
+        checkApprovedBoard(
+          { board: text, approval, status: JSON.stringify(status) },
+          approved,
+          NO_POLICY,
+          STATUS_CAPS,
+        );
+      const status = initialStatus(committed as never, approvedSha, 1000);
+      expect(check({ ...status, board_sha: "d".repeat(40) }).ok).toBe(false);
+      expect(check({ ...status, tasks: status.tasks.slice(1) }).ok).toBe(false);
+      expect(check({ ...status, version: 2 }).ok).toBe(false);
+    });
+  });
+});
+
+describe("parseApproval", () => {
+  const record = {
+    approved_sha: "c".repeat(40),
+    by: "alice",
+    event_id: 7,
+    at: "2026-12-04T01:00:00Z",
+  };
+
+  it("reads the approval the factory writes", () => {
+    expect(parseApproval(`${JSON.stringify(record, null, 2)}\n`)).toEqual(record);
+  });
+
+  it("refuses anything else", () => {
+    expect(parseApproval("")).toBeNull();
+    expect(parseApproval("[]")).toBeNull();
+    expect(parseApproval(JSON.stringify({ ...record, approved_sha: "abc" }))).toBeNull();
+    expect(parseApproval(JSON.stringify({ ...record, by: "" }))).toBeNull();
+    expect(parseApproval(JSON.stringify({ ...record, event_id: 0 }))).toBeNull();
+    expect(parseApproval(JSON.stringify({ ...record, extra: true }))).toBeNull();
   });
 });

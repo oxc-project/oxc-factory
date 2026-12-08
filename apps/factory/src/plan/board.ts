@@ -7,6 +7,7 @@
 import { z } from "zod";
 import { normalizePath, patternError, touchesPattern, type RepoPolicy } from "../policy.ts";
 import { TRIAGE_FORBIDDEN_PREFIXES } from "../protected.ts";
+import { parseStatus, type BuildStatus } from "./status.ts";
 
 /** Most tasks in a plan. */
 export const MAX_TASKS = 12;
@@ -541,4 +542,60 @@ export function checkBoard(
       answers_read_through: readThrough,
     },
   };
+}
+
+const approvalSchema = z
+  .object({
+    approved_sha: z.string().regex(/^[0-9a-f]{40}$/),
+    by: z.string().min(1),
+    event_id: z.number().int().positive(),
+    at: z.string().min(1),
+  })
+  .strict();
+
+/** A committed `approval.json`, or null if it is not one the factory writes. */
+export function parseApproval(text: string): ApprovalRecord | null {
+  try {
+    const parsed = approvalSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export type ApprovedBoardCheck =
+  | { ok: true; board: Board; approval: ApprovalRecord; status: BuildStatus | null }
+  | { ok: false; errors: string[] };
+
+/**
+ * Checks an approved board as the scheduler and the builder read it, never cached: `board.json`
+ * passes `checkBoard()` against `policy` (the default branch's now) and is not waiting for a
+ * re-plan, `approval.json` approves `approvedSha` (the commit whose `board.json` this is: the
+ * branch's reader, `readApprovedBoard()`, checks it is unchanged since), and `status.json`, when
+ * there is one yet, tracks that commit and fits the board (`parseStatus()`). Anything else fails
+ * closed: nothing is built from it.
+ */
+export function checkApprovedBoard(
+  files: { board: string; approval: string; status: string | null },
+  expected: { repo: string; issue: number; approvedSha: string },
+  policy: RepoPolicy,
+  caps: { retries: number; fixRounds: number },
+): ApprovedBoardCheck {
+  const checked = checkBoard(files.board, expected, policy);
+  if (!checked.ok) return checked;
+  if (checked.board.replan) {
+    return { ok: false, errors: [`${BOARD_FILE} waits for a re-plan`] };
+  }
+  const approval = parseApproval(files.approval);
+  if (approval === null) return { ok: false, errors: [`${APPROVAL_FILE} is not well-formed`] };
+  if (approval.approved_sha !== expected.approvedSha) {
+    return {
+      ok: false,
+      errors: [`${APPROVAL_FILE} approves ${approval.approved_sha}, not ${expected.approvedSha}`],
+    };
+  }
+  if (files.status === null) return { ok: true, board: checked.board, approval, status: null };
+  const status = parseStatus(files.status, checked.board, expected.approvedSha, caps);
+  if (!status.ok) return status;
+  return { ok: true, board: checked.board, approval, status: status.status };
 }
