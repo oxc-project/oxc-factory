@@ -10,6 +10,7 @@ import {
   failurePhrase,
   implementerReason,
   pathList,
+  promptCause,
   progressComments,
   progressMarker,
   renderProgress,
@@ -332,6 +333,43 @@ describe("failurePhrase", () => {
     expect(phrase).toBe(
       "the implementer said the task cannot be built as approved: ``See ![x](https://h/p.png) `<details>` @someone``",
     );
+  });
+
+  it("says the model kept ending its turns without a report", () => {
+    expect(failurePhrase({ kind: "no-report", turns: 3 })).toBe(
+      "the model ended 3 turns in a row without returning its report",
+    );
+    expect(failurePhrase({ kind: "no-report", turns: 3, outOfSteps: 2 })).toBe(
+      "the implementer's 3 turns fell short: 1 ended without a report and 2 ran out of steps",
+    );
+    expect(failurePhrase({ kind: "no-report", turns: 1, outOfTime: true })).toBe(
+      "the model ended its turn without returning its report, with too little time left for another",
+    );
+  });
+
+  it("names why a prompt step failed, from the error's class or the agent's record only", () => {
+    const failedWith = (cause: ReturnType<typeof promptCause>) =>
+      failurePhrase({
+        kind: "error",
+        step: "implement",
+        timeout: false,
+        ...(cause ? { cause } : {}),
+      });
+    expect(failedWith(promptCause("ThinkPromptError", { kind: "no-output" }))).toBe(
+      "the `implement` step failed (the model ended its turn without returning its report)",
+    );
+    expect(failedWith(promptCause("ThinkPromptError", { kind: "model-http", status: 429 }))).toBe(
+      "the `implement` step failed (the model API returned 429)",
+    );
+    expect(failedWith(promptCause("ThinkPromptValidationError", null))).toBe(
+      "the `implement` step failed (the report did not match its schema)",
+    );
+    // No record, an unknown kind, a record that is not one, or another class: no cause.
+    expect(promptCause("ThinkPromptError", null)).toBeNull();
+    expect(promptCause("ThinkPromptError", { kind: "other" })).toBeNull();
+    expect(promptCause("ThinkPromptError", { kind: "model-http", status: "x" })).toBeNull();
+    expect(promptCause("TypeError", { kind: "no-output" })).toBeNull();
+    expect(failedWith(null)).toBe("the `implement` step failed");
   });
 
   it("caps the implementer's reason", () => {

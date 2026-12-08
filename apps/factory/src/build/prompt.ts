@@ -1,6 +1,7 @@
 import type { BoardTask } from "../plan/board.ts";
 import { BUILD_CONFIG_NAMES } from "../protected.ts";
 import type { FixFindings } from "../review/planned.ts";
+import type { TurnShortfall } from "./budget.ts";
 
 /**
  * The skill the target repository commits to tell the implementer how to build its tasks, in the
@@ -8,6 +9,9 @@ import type { FixFindings } from "../review/planned.ts";
  * sandbox.
  */
 export const SKILL_PATH = ".agents/skills/build/SKILL.md";
+
+/** The structured-output tool Think gives a `step.prompt` turn (`THINK_FINAL_ANSWER_TOOL_NAME`). */
+export const REPORT_TOOL = "think_final_answer";
 
 // System prompt for the build agent: only rules that hold on every repository. How to build,
 // test and document comes from the repository's own skill.
@@ -77,6 +81,8 @@ export interface BuildPromptInput {
  */
 export function budgetSection(steps: number): string[] {
   return [
+    `Every response must call at least one tool: a response with text alone ends your turn without a report. Finish by calling \`${REPORT_TOOL}\` with the build report.`,
+    "",
     `You have ${steps} tool steps for this turn; each model response that calls tools is one step, however many calls it makes. At the last step you can only return the report, so pace yourself to finish before it: find what you need with targeted commands (\`rg\`, \`sed -n\` ranges, \`git grep\`) rather than reading whole files one at a time, make independent tool calls in the same response, and write each file once you know what it needs.`,
     "",
   ];
@@ -192,14 +198,23 @@ export function buildPrompt({
  * The prompt of continuation `index` of `max`, after the implementer's turn ran out of steps, in
  * the same conversation and sandbox.
  */
-export function continuePrompt(index: number, max: number, steps: number): string {
+export function continuePrompt(
+  index: number,
+  max: number,
+  steps: number,
+  why: TurnShortfall,
+): string {
+  const previous =
+    why === "steps"
+      ? "Your previous turn ran out of tool steps before you finished, so the factory ignored its report."
+      : `Your previous turn ended with a text answer alone, without calling the \`${REPORT_TOOL}\` tool, so the factory got no report.`;
   return [
-    `Your previous turn ran out of tool steps before you finished, so the factory ignored its report. This is continuation ${index} of at most ${max}. The workspace still holds everything you changed, and the conversation what you read; carry on with the task from where you stopped, without starting over.`,
+    `${previous} This is continuation ${index} of at most ${max}. The workspace still holds everything you changed, and the conversation what you read; carry on with the task from where you stopped, without starting over.`,
     "",
     ...budgetSection(steps),
     index === max
-      ? "This is the last continuation: if it runs out too, the factory discards the change and hands the task to a person."
-      : "If this turn runs out too, the factory may continue once more.",
+      ? "This is the last continuation: if it falls short too, the factory discards the change."
+      : "If this turn falls short too, the factory may continue once more.",
     "",
     "Then return the build report.",
   ].join("\n");

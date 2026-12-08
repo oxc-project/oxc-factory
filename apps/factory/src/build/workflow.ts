@@ -54,11 +54,15 @@ import {
   implementStepBudget,
   ranOutOfSteps,
   type TurnDecision,
+  type TurnEnd,
+  type TurnShortfall,
 } from "./budget.ts";
 import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
 import {
   implementerReason,
+  noReportPhrase,
   pathList,
+  promptCause,
   tooBigPhrase,
   progressMarker,
   renderProgress,
@@ -240,11 +244,33 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         aliasId(trigger, progress),
       ).catch(() => null);
       const failedStep = rejectedStep(rejections, error);
+      // Why a prompt step failed, from the error's class and the agent's record of the turn,
+      // read in a step so a replay shows the same; never the error's text.
+      const cause = isPromptStep(failedStep)
+        ? await step
+            .do("failure-cause", async () => {
+              const { name, submissionId } = (error ?? {}) as {
+                name?: unknown;
+                submissionId?: unknown;
+              };
+              const turn =
+                name === "ThinkPromptError" && typeof submissionId === "string"
+                  ? await this.agent.turnFailure(submissionId).catch(() => null)
+                  : null;
+              return promptCause(name, turn);
+            })
+            .catch(() => null)
+        : null;
       await this.#progress(step, "progress-end-error", progress, {
         end: {
           kind: "failed",
           retry: retryAfterError(error),
-          why: { kind: "error", step: failedStep, timeout: timedOut(error, failedStep) },
+          why: {
+            kind: "error",
+            step: failedStep,
+            timeout: timedOut(error, failedStep),
+            ...(cause ? { cause } : {}),
+          },
         },
       });
     } finally {
@@ -372,8 +398,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       return Date.now();
     });
     const limitMs = fix ? FIX_STEP_MS : BUILD_STEP_MS;
-    let report: BuildReport = await step.prompt("implement", {
-      prompt: buildPrompt({
+    let report: BuildReport | null = await this.#turn(
+      step,
+      "implement",
+      buildPrompt({
         repo,
         headSha: base,
         skill,
@@ -384,17 +412,22 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         steps,
         ...(fix ? { fix } : {}),
       }),
-      output: buildSchema,
-      timeout: limitMs,
-    });
-    // A turn that ran out of steps continues in the same conversation and sandbox, from the
-    // factory's own step count, within the phase's limit; a retry would only start over.
+      limitMs,
+    );
+    // A turn that ran out of steps, or ended without a report, continues in the same
+    // conversation and sandbox, read from the factory's own records, within the phase's limit;
+    // a retry would only start over.
+    let built: BuildReport | null = null;
+    const shortfalls: TurnShortfall[] = [];
     for (let turns = 1; ; turns++) {
-      const shown = report;
+      const end: TurnEnd = report
+        ? { kind: "report", implemented: report.implemented }
+        : { kind: "no-output" };
       const next = await step.do(`implement-turn-${turns}`, async (): Promise<TurnDecision> => {
         const used = await this.agent.turnSteps();
         const decision = afterImplementTurn({
-          implemented: shown.implemented,
+          end,
+          earlier: shortfalls,
           steps: used,
           turns,
           startedAt: implementAt,
@@ -404,46 +437,59 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         log("implement-turn", { runId, turns, steps: used, next: decision });
         return decision;
       });
-      if (next.kind === "done") break;
-      if (next.kind === "too-big") {
-        const { turns: ran, outOfTime } = next;
-        return failed(tooBigPhrase(ran, outOfTime), false, {
-          kind: "too-big",
-          turns: ran,
-          outOfTime,
-        });
+      if (next.kind === "done") {
+        built = report;
+        break;
       }
+      if (next.kind === "stopped") {
+        const { turns: ran, outOfSteps, outOfTime } = next;
+        // Out of steps every time, a retry would run out again; a model that gave no report may not.
+        return next.why === "steps"
+          ? failed(tooBigPhrase(ran, outOfTime), false, { kind: "too-big", turns: ran, outOfTime })
+          : failed(noReportPhrase(ran, outOfTime, outOfSteps), true, {
+              kind: "no-report",
+              turns: ran,
+              outOfSteps,
+              outOfTime,
+            });
+      }
+      shortfalls.push(next.why);
       // Its own step, after the decision, so a retried decision still reads the turn's count.
       await step.do(`implement-budget-${turns}`, () => this.agent.setStepBudget(steps));
-      report = await step.prompt(`implement-continue-${turns}`, {
-        prompt: continuePrompt(turns, MAX_CONTINUATIONS, steps),
-        output: buildSchema,
-        timeout: next.timeoutMs,
-      });
+      report = await this.#turn(
+        step,
+        `implement-continue-${turns}`,
+        continuePrompt(turns, MAX_CONTINUATIONS, steps, next.why),
+        next.timeoutMs,
+      );
     }
+    // `done` comes only after a report.
+    if (!built) throw new Error("the implement phase ended without a report");
+    report = built;
     await this.#progress(step, "progress-verifying", progress, { stage: "verifying" });
     // Do not take the agent's word for it.
     let verified: Verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
-      log("build-report", { runId, ...report });
-      return this.#verify(report, false, task, implement, policy, base, runId);
+      log("build-report", { runId, ...built });
+      return this.#verify(built, false, task, implement, policy, base, runId);
     });
     if (!verified.ok && "gate" in verified) {
       const failedGate = verified;
       await this.#progress(step, "progress-fixing-gate", progress, { stage: "fixing-gate" });
       await step.do("gate-step-budget", () => this.agent.setStepBudget(GATE_STEP_BUDGET));
-      const gateReport = await step.prompt("fix-gate", {
-        prompt: gatePrompt(failedGate.log, GATE_STEP_BUDGET),
-        output: buildSchema,
-        timeout: "1 hour",
-      });
+      const gateReport = await this.#turn(
+        step,
+        "fix-gate",
+        gatePrompt(failedGate.log, GATE_STEP_BUDGET),
+        "1 hour",
+      );
       const gateRanOut = await step.do("fix-gate-turn", async () => {
         const turn = await this.agent.turnSteps();
         log("build-report", { runId, round: "fix-gate", ...gateReport, turn });
-        return ranOutOfSteps(turn);
+        return gateReport === null || ranOutOfSteps(turn);
       });
-      // A report forced at the last step says nothing: the change is checked as it stands, and
-      // the pull request keeps the implement turn's report.
-      if (!gateRanOut) report = gateReport;
+      // A report forced at the last step, or none, says nothing: the change is checked as it
+      // stands, and the pull request keeps the implement turn's report.
+      if (!gateRanOut && gateReport) report = gateReport;
       await this.#progress(step, "progress-verifying-again", progress, {
         stage: "verifying-again",
       });
@@ -816,6 +862,36 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       findings: recorded.fix.findings.length,
     });
     return { ...loaded, fix: { cause, pr, head, review: recorded.fix } };
+  }
+
+  /**
+   * One implementer turn, `step.prompt` step `name`: its report, or null when the model ended the
+   * turn without calling the report tool, as the agent recorded it (`TurnFailure` `no-output`,
+   * read in a step from the submission the error names, never from the error's text). Any other
+   * failure is thrown.
+   */
+  async #turn(
+    step: ThinkWorkflowStep,
+    name: string,
+    prompt: string,
+    timeout: WorkflowSleepDuration,
+  ): Promise<BuildReport | null> {
+    try {
+      return await step.prompt(name, { prompt, output: buildSchema, timeout });
+    } catch (error) {
+      const { name: errorName, submissionId } = (error ?? {}) as {
+        name?: unknown;
+        submissionId?: unknown;
+      };
+      if (errorName !== "ThinkPromptError" || typeof submissionId !== "string") throw error;
+      // A record that cannot be read is not `no-output`: the prompt's own error is thrown.
+      const noOutput = await step.do(`${name}-ended`, async () => {
+        const failure = await this.agent.turnFailure(submissionId).catch(() => null);
+        return failure?.kind === "no-output";
+      });
+      if (!noOutput) throw error;
+      return null;
+    }
   }
 
   /** The factory's own check of the agent's change: area, floor and policy, then the gate. */

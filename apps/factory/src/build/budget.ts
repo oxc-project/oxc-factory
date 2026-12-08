@@ -42,36 +42,68 @@ export const MAX_CONTINUATIONS = 2;
 /** Time a continuation needs to be worth starting, out of what the phase's limit leaves. */
 export const MIN_CONTINUATION_MS = 10 * 60 * 1000;
 
+/** Why an implement turn ended without a report the factory can use. */
+export type TurnShortfall =
+  /** It used its whole step budget, so its report was forced (`ranOutOfSteps()`). */
+  | "steps"
+  /**
+   * The model ended it without calling the report tool, as the agent recorded it (`TurnFailure`
+   * `no-output`): the model answered with text alone, which ends a turn whatever `toolChoice`
+   * asked for.
+   */
+  | "no-output";
+
+/** How an implement turn ended, as the factory read it. */
+export type TurnEnd = { kind: "report"; implemented: boolean } | { kind: "no-output" };
+
 /** What follows an implement turn (`afterImplementTurn()`). */
 export type TurnDecision =
   /** Verify what the turn left: it reported, within its budget or claiming the task built. */
   | { kind: "done" }
   /** Continue in the same conversation and sandbox, within what the phase's limit leaves. */
-  | { kind: "continue"; timeoutMs: number }
-  /** Every turn ran out of steps, or no time is left for another (`outOfTime`): too big. */
-  | { kind: "too-big"; turns: number; outOfTime: boolean };
+  | { kind: "continue"; timeoutMs: number; why: TurnShortfall }
+  /**
+   * Every turn fell short, or no time is left for another (`outOfTime`). `why` is `steps` only
+   * when every turn ran out of steps: then the task is too big for one build. Otherwise the model
+   * failed it, `outOfSteps` of the `turns` having run out of steps.
+   */
+  | {
+      kind: "stopped";
+      turns: number;
+      why: TurnShortfall;
+      outOfSteps: number;
+      outOfTime: boolean;
+    };
 
 /**
  * What follows the implement phase's `turns`-th turn. A turn that ran out of steps and reports
- * the task not built gets a continuation, up to `MAX_CONTINUATIONS`, while the phase, started at
- * `startedAt` with `limitMs` in all, has `MIN_CONTINUATION_MS` left. A retry would start over and
- * run out again, so a phase that still runs out is too big for one build.
+ * the task not built, or that ended without a report, gets a continuation, up to
+ * `MAX_CONTINUATIONS`, while the phase, started at `startedAt` with `limitMs` in all, has
+ * `MIN_CONTINUATION_MS` left. A retry would start over, so continuing keeps what the turn did.
  */
 export function afterImplementTurn(input: {
-  implemented: boolean;
+  end: TurnEnd;
+  /** How each earlier turn of the phase fell short, oldest first. */
+  earlier: readonly TurnShortfall[];
   steps: TurnSteps | null;
   turns: number;
   startedAt: number;
   limitMs: number;
   now: number;
 }): TurnDecision {
-  if (input.implemented || !ranOutOfSteps(input.steps)) return { kind: "done" };
-  if (input.turns > MAX_CONTINUATIONS) {
-    return { kind: "too-big", turns: input.turns, outOfTime: false };
-  }
+  const { end } = input;
+  let why: TurnShortfall;
+  if (end.kind === "no-output") why = "no-output";
+  else if (!end.implemented && ranOutOfSteps(input.steps)) why = "steps";
+  else return { kind: "done" };
+  const stopped = (outOfTime: boolean): TurnDecision => {
+    const all = [...input.earlier, why];
+    const outOfSteps = all.filter((each) => each === "steps").length;
+    const kind = outOfSteps === all.length ? "steps" : "no-output";
+    return { kind: "stopped", turns: all.length, why: kind, outOfSteps, outOfTime };
+  };
+  if (input.turns > MAX_CONTINUATIONS) return stopped(false);
   const remaining = input.startedAt + input.limitMs - input.now;
-  if (remaining < MIN_CONTINUATION_MS) {
-    return { kind: "too-big", turns: input.turns, outOfTime: true };
-  }
-  return { kind: "continue", timeoutMs: remaining };
+  if (remaining < MIN_CONTINUATION_MS) return stopped(true);
+  return { kind: "continue", timeoutMs: remaining, why };
 }
