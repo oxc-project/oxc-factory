@@ -212,3 +212,4 @@
 - 2026-12-08 06:18Z: F11 #65 merged 19abe34 (classified planner failure cause; no behavior fix; overflow likely: Think's reactive compaction off, 413 not matched). Deploy 48000930471 succeeded. #43 worker told to add plan: run once.
 - 2026-12-08 06:24Z: F12 gotcha: #65's body "doesn't fix #43's failures" closed #43 on merge (GitHub reads "fix #43" anywhere). The #43 worker reopened it (user OK) and re-added plan: run 06:23:21. Briefs must say: no close/fix/resolve keyword before an issue reference in PR text.
 - 2026-12-08 07:18Z: 07:18 check-in: archived F7, progress, design-note, F9, F11 workers. F13 open with the user. r1 at 370k context: rotating; handoff.md rewritten.
+- 2026-12-08 07:25Z: report session r2 (session_018ogydZei2aRM2DRhXGkqWt) took over from r1. Told the #43 worker (session_018ogydZkEfAsn36dpKV6d7g) to report here; it holds at board c6fba64. Re-asked the user F13.
