@@ -172,3 +172,4 @@
 - 2026-12-08 02:17Z: m8 landed e05f397 on factory-m1/m8-website (1 commit on 08193ca, Dunqing/Dunqing; gate passed, worker-reported; rm7 nits fixed; route /plans/$issue (spec said /plans/$repo/$issue); wip/factory-m1-m8 stale). rm8 claimed.
 - 2026-12-08 02:18Z: started rm8 (session_018ogydZbP7HdAnFcYxDCP29). Running: rm8. Next: m9. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 02:20Z: rm8 landed clean (3 noting-only). m8 final tip e05f397. m9 claimed.
+- 2026-12-08 02:20Z: started m9 (session_018ogydaHGDGA3dYsnVBc55J, from e05f397). Running: m9. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
