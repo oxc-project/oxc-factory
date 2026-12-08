@@ -78,3 +78,8 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 - m5 bases on m4r. Later layers and pm2 use the r-branches; the bottom layer's PR is based on main.
 - Leave #50 alone; it is the user's own PR. If a layer conflicts with #50's area once it merges, report that to the report session rather than resolving it.
 - 2026-12-08, relayed by the report session: the user said about #50: "we can treat it as a POC, and won't merge it". So M2 ignores #50: no layer bases on it, depends on it, or waits for it, and the restack targets origin/main only. The instruction to report conflicts with #50 is dropped. A worker may read #50's code (branch implement/standalone-feature) for ideas, e.g. issue-changes.ts and issue-change-verification.ts for m4's builder, but must not copy it in wholesale or depend on it.
+
+## implement: run shortcut (2026-12-08, relayed by the report session)
+
+- The user said "triage: implement would be removed entirely later", then picked "Yes, label `implement: run` (Recommended)" for: "Add m9 to the M2 stack: a plan-free shortcut label (a writer adds it to a scoped feature issue; the factory makes a one-task board, the label counts as approval, M2's builder builds it; diff may touch anything but the protected paths; a person merges), and in the same layer remove `triage: implement` entirely?"
+- m9 (factory-m1/m9-implement-run) is the top layer of the M2 stack, after m8 and its rounds; reviewed as rm9 under the usual rounds; pm2 also covers m9.

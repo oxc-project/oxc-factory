@@ -141,3 +141,4 @@
 - 2026-12-08 01:21Z: started rfm4 (session_018ogydYxzqjYFXoJ7sgbXRg). Running: rfm4. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:23Z: rfm4 landed clean (2 noting-only). m4 final tip 4a124d4. restack claimed (m2 d38d5e0, m3 b78a52f, m4 4a124d4 onto origin/main).
 - 2026-12-08 01:23Z: started restack (session_018ogydccwDDqmgovkVykGi8). Running: restack. Next: m5 on m4r. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
+- 2026-12-08 01:25Z: report session: user picked 'Yes, label implement: run (Recommended)'; recorded in decisions.md. Added m9 (top layer, after m8 + rounds) and rm9; pm2 covers m9. Running: restack.

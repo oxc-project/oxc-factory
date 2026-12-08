@@ -1,0 +1,30 @@
+{
+  "id": "m9",
+  "title": "Build a scoped feature issue without a plan via `implement: run`, and remove `triage: implement`",
+  "depends_on": [
+    "m8",
+    "rm8"
+  ],
+  "files": [
+    "apps/factory/src/plan/",
+    "apps/factory/src/build/",
+    "apps/factory/src/triage/",
+    ".github/workflows/relay.yml",
+    ".agents/skills/plan/",
+    ".agents/skills/build/",
+    ".agents/skills/triage/",
+    "AGENTS.md",
+    "README.md",
+    "docs/agents/"
+  ],
+  "branch": "factory-m1/m9-implement-run",
+  "brief": "Build layer m9 of the M2 stack (decisions.md: 'implement: run shortcut, 2026-12-08'). Create factory-m1/m9-implement-run from m8's final tip (tasks/m8.json and its fm8/fm8b results; all M2 layers sit on the restacked r-branches on main). Add `implement: run`. A writer adds it to an issue, checked live from the issue events and cross-checked against the webhook sender, exactly as the plan labels are. The factory removes the label and writes a one-task board straight from the issue to factory/plan-<n>, without a planner run. That task's area is every path except the floors and the policy's forbidden paths (TRIAGE_FORBIDDEN_PREFIXES, isSensitivePath, triage_forbidden), and its merge is `person` unless auto_merge[\"planned-task\"] lists every path. The label counts as the approval: record approval.json with the labeler, then let M2's scheduler and builder build it like any planned task, including review, fix rounds and status. An issue that already has a plan board refuses the label with a comment. Triage skips `implement:` issues. Remove `triage: implement` entirely: its label, routing, workflow path, prompt text, docs and tests. #50 (branch implement/standalone-feature) is the user's proof of concept and won't be merged; read it for ideas, but don't copy it in or depend on it. Fail closed, never loosen a gate, add tests, and list the live checks in the PR body. AGENTS.md's Rules hold; credentials stay in steps. Run `vp check --fix`, then the gate vp run ready with node_modules/.bin/vp and pnpm 12.25.1. Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; never rebase the layers below; after the first push, fast-forward pushes only. Report the sha, branch, gate, deviations, live checks, and a 'plan' with the PR title and body draft per writing-commits-and-prs, with no AI disclosure line. Skills: writing-commits-and-prs.",
+  "model": null,
+  "status": "todo",
+  "session": null,
+  "attempts": 0,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
