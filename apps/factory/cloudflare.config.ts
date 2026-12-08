@@ -24,6 +24,15 @@ const planSandbox = defineContainer({
   name: "factory-plan-sandbox",
   schedulingPolicy: "durable-object",
 });
+/**
+ * One container per planned task's build agent. A Durable Object-managed container takes no
+ * `maxInstances`, so the `build` Workflow's concurrency limit bounds them: each run holds at most
+ * one sandbox.
+ */
+const buildSandbox = defineContainer({
+  name: "factory-build-sandbox",
+  schedulingPolicy: "durable-object",
+});
 
 const RETENTION = { successRetention: "30 days", errorRetention: "30 days" } as const;
 
@@ -42,6 +51,7 @@ export default defineConfig({
       TriageAgent: exports.durableObject({ storage: "sqlite", container: triageSandbox }),
       ReviewAgent: exports.durableObject({ storage: "sqlite", container: reviewSandbox }),
       PlanAgent: exports.durableObject({ storage: "sqlite", container: planSandbox }),
+      BuildAgent: exports.durableObject({ storage: "sqlite", container: buildSandbox }),
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
       // The Workflow names are what the website and `scripts/logs.ts` look runs up by.
       BumpDepsWorkflow: exports.workflow({
@@ -66,6 +76,14 @@ export default defineConfig({
         concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
+      // One run per planned task's build attempt or fix round, each with its own sandbox. The
+      // scheduler starts at most 3 per board (MAX_RUNNING_TASKS); this caps the boards together
+      // at 6 sandboxes, and further runs wait their turn.
+      BuildWorkflow: exports.workflow({
+        name: "build",
+        concurrency: { limit: 6 },
+        defaultRetention: RETENTION,
+      }),
     },
     env: {
       // Agent bindings are named after their class (BumpAgent → BUMP_AGENT): the Agents SDK
@@ -74,6 +92,7 @@ export default defineConfig({
       TRIAGE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "TriageAgent" }),
       REVIEW_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ReviewAgent" }),
       PLAN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "PlanAgent" }),
+      BUILD_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BuildAgent" }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
       BUMP_WORKFLOW: bindings.workflow({
         name: "bump-deps",
@@ -95,6 +114,11 @@ export default defineConfig({
         worker: WORKER,
         exportName: "PlanWorkflow",
       }),
+      BUILD_WORKFLOW: bindings.workflow({
+        name: "build",
+        worker: WORKER,
+        exportName: "BuildWorkflow",
+      }),
       /** The repository bump-deps keeps up to date. */
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
       /** The repository whose issues triage handles; webhooks from other repositories are ignored. */
@@ -103,7 +127,8 @@ export default defineConfig({
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
        * The repository whose direction issues the plan agent plans (labels `plan: run`,
-       * `plan: approved`); webhooks from other repositories are ignored.
+       * `plan: approved`) and whose approved boards the build agent builds; webhooks from other
+       * repositories are ignored.
        */
       PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
       // Secrets carry the same name as the GitHub Actions secrets they come from; see the
@@ -122,5 +147,5 @@ export default defineConfig({
       FACTORY_RUN_TOKEN: bindings.secret(),
     },
   },
-  containers: [bumpSandbox, triageSandbox, reviewSandbox, planSandbox],
+  containers: [bumpSandbox, triageSandbox, reviewSandbox, planSandbox, buildSandbox],
 });
