@@ -314,3 +314,70 @@ export function waitedReason(
       return `GitHub still reported it as \`${mergeableState}\` after ${minutes} minutes`;
   }
 }
+
+/**
+ * Whether the base branch requires a merge queue, from the rules that apply to it (the
+ * branch-rules API). A direct merge of such a branch is refused (HTTP 405), so the merge step
+ * enqueues the reviewed commit instead.
+ */
+export function requiresMergeQueue(rules: readonly { type: string }[]): boolean {
+  return rules.some((rule) => rule.type === "merge_queue");
+}
+
+/**
+ * Whether a direct merge's refusal is the merge queue rule's, which `requiresMergeQueue()` did
+ * not see (the rules were unreadable, or the rule was added since): the merge step then enqueues
+ * the reviewed commit, once.
+ */
+export function refusedForMergeQueue(status: number | undefined, message: string): boolean {
+  return status === 405 && /merge queue/i.test(message);
+}
+
+/** A pull request's merge queue state, as the GraphQL API reports it. */
+export interface QueueState {
+  merged: boolean;
+  /** The merge commit, once merged. */
+  mergeCommit: string | null;
+  isInMergeQueue: boolean;
+}
+
+/**
+ * What a merge queue check makes of `state`: merged, still queued, or out of the queue unmerged.
+ * GitHub may drop the entry a moment before it marks the pull request merged, so the run counts it
+ * removed only when two checks a minute apart both read it so.
+ */
+export type QueueProgress =
+  | { state: "merged"; sha: string }
+  | { state: "queued" }
+  | { state: "removed"; reason: string };
+
+export const QUEUE_REMOVED_REASON =
+  "the merge queue removed it without merging it (a required check failed on the merge group, or someone removed it from the queue)";
+
+export function queueProgress(state: QueueState): QueueProgress {
+  if (state.merged) return { state: "merged", sha: state.mergeCommit ?? "" };
+  if (state.isInMergeQueue) return { state: "queued" };
+  return { state: "removed", reason: QUEUE_REMOVED_REASON };
+}
+
+/** Why a run that waited `minutes` for the merge queue took the pull request out of it. */
+export function queueTimeoutReason(minutes: number): string {
+  return `it waited ${minutes} minutes in the merge queue without being merged, so I removed it from the queue`;
+}
+
+/**
+ * The messages of a GraphQL refusal (errors GitHub returned for the request, all of a type a retry
+ * cannot pass), or null for anything else, a rate limit or an internal error included, which a
+ * step retries.
+ */
+export function graphqlRefusal(error: unknown): string | null {
+  if (!(error instanceof Error) || error.name !== "GraphqlResponseError") return null;
+  const errors = (error as { errors?: readonly { type?: string; message?: string }[] }).errors;
+  if (!errors?.length || !errors.every((e) => e.type && FINAL_GRAPHQL_ERRORS.has(e.type))) {
+    return null;
+  }
+  return errors.map((e) => e.message ?? "").join("; ");
+}
+
+/** GraphQL error types a retry cannot pass; any other, or none (an internal error), is retried. */
+const FINAL_GRAPHQL_ERRORS = new Set(["UNPROCESSABLE", "FORBIDDEN", "NOT_FOUND"]);

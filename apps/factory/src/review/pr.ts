@@ -18,6 +18,7 @@ import {
   checkRunResult,
   commitStatusResults,
   hasRequiredChecks,
+  requiresMergeQueue,
   toChangedFile,
 } from "./merge.ts";
 import type { Eligibility } from "./report.ts";
@@ -220,6 +221,27 @@ export async function loadCheckGate(
     required: false,
     checks: [...runs.map(checkRunResult), ...commitStatusResults(statuses)],
   };
+}
+
+/**
+ * Whether `baseRef` requires a merge queue, read live from the rulesets that apply to it
+ * (`requiresMergeQueue()`). Rules the App cannot read (403, 404) count as no queue, as in
+ * `loadCheckGate()`: a direct merge's refusal then falls back to enqueuing
+ * (`refusedForMergeQueue()`). A rate-limited 403 or 429 is thrown.
+ */
+export async function loadMergeQueue(
+  github: Octokit,
+  ref: RepoRef,
+  baseRef: string,
+): Promise<boolean> {
+  const rules = await github
+    .paginate(github.rest.repos.getBranchRules, { ...ref, branch: baseRef, per_page: 100 })
+    .catch((error: unknown) => {
+      const code = httpStatus(error);
+      if (code === 404 || (code === 403 && !isRateLimited(error))) return [];
+      throw error;
+    });
+  return requiresMergeQueue(rules);
 }
 
 /**
