@@ -298,6 +298,9 @@ function timedOut(error: unknown, step: string | null): boolean {
  * added) checks the board at the branch's tip and records the approval on it. The agent never writes to GitHub; every write happens in a step here.
  */
 export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
+  /** Whether this run set (or tried to set) `plan: planning`, which its end then removes. */
+  #planning = false;
+
   get #repo(): RepoRef {
     return parseRepo(this.env.PLAN_REPO);
   }
@@ -312,6 +315,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   ): Promise<PlanResult> {
     const trigger = event.payload;
     const runId = event.instanceId;
+    this.#planning = false;
     let result: PlanResult;
     let failed: FailureCause | null = null;
     let current: string | null = null;
@@ -360,6 +364,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // An approval or an advance never starts the sandbox; only a plan run cleans it up.
       if (trigger.kind === "plan" || trigger.kind === "answer") {
         await step.do("plan-ended", () => this.agent.planEnded(runId));
+        if (this.#planning) await this.#planningLabel(step, runId, trigger.issue, "off");
         await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
       }
       // Every run ends by advancing the board (the reconcile step), a failed one too, so an
@@ -440,6 +445,40 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (shown !== tip || boardBlob === undefined) return "not-shown";
     const board = boardReplan(await blobText(github, this.#repo, boardBlob));
     return board === false ? "shown" : "not-shown";
+  }
+
+  /**
+   * Sets `plan: planning` once a plan or answer run starts planning (after plan-started) and
+   * removes it when the run ends, published, refused or failed, so the issue shows a run is in
+   * progress for the minutes a plan takes. Only a signal: approvals are refused from the agent's
+   * own record (`planningAt()`), never from the label. Best effort: a failure is logged and
+   * changes nothing else. A terminated run leaves the label until the issue's next plan or
+   * answer run ends.
+   */
+  async #planningLabel(step: ThinkWorkflowStep, runId: string, issue: number, to: "on" | "off") {
+    // Set before the step, so a replay sets it too and a failed add still tries the removal.
+    if (to === "on") this.#planning = true;
+    try {
+      await step.do(`planning-label-${to}`, GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        if (to === "off") {
+          await removeLabels(github, this.#repo, issue, [PLAN_LABELS.planning.name]);
+          return;
+        }
+        // `readDirection()`, in load-direction or load-answers, created it with the plan labels.
+        await github.rest.issues.addLabels({
+          ...this.#repo,
+          issue_number: issue,
+          labels: [PLAN_LABELS.planning.name],
+        });
+      });
+    } catch (error) {
+      await step
+        .do(`planning-label-${to}-failed`, async () => {
+          log("planning-label-failed", { runId, to, ...describeError(error) }, "warn");
+        })
+        .catch(() => {});
+    }
   }
 
   /** Posts (or, on a retried step, updates) this run's own short comment. */
@@ -539,6 +578,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.run.name]);
     });
     await step.do("plan-started", () => this.agent.planStarted(runId));
+    await this.#planningLabel(step, runId, trigger.issue, "on");
     if (loaded.problem !== null)
       return this.#refusePlan(step, runId, trigger.issue, loaded.problem);
     return this.#planFrom(step, runId, trigger.issue, {
@@ -1452,6 +1492,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
     // From here on an approval waits for this run's board.
     await step.do("plan-started", () => this.agent.planStarted(runId));
+    await this.#planningLabel(step, runId, trigger.issue, "on");
     const boardText = `${JSON.stringify(loaded.board, null, 2)}\n`;
     const recorded = await step.do("record-answers", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);

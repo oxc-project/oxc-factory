@@ -40,6 +40,11 @@ export const PLAN_LABELS = {
     color: "fbca04",
     description: "The factory is building the approved plan",
   },
+  planning: {
+    name: "plan: planning",
+    color: "d4c5f9",
+    description: "The factory is planning this direction; it removes this when the run ends",
+  },
 } as const;
 
 /**
