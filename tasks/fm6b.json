@@ -1,0 +1,26 @@
+{
+  "id": "fm6b",
+  "title": "Fix round 2 for m6: retried pull-request step refuses its own earlier push",
+  "depends_on": [
+    "rfm6"
+  ],
+  "files": [
+    "apps/factory/src/build/",
+    "apps/factory/src/review/",
+    "apps/factory/src/plan/schedule.ts",
+    "AGENTS.md",
+    "README.md",
+    "docs/agents/",
+    "docs/design/self-development-m2.md"
+  ],
+  "branch": "factory-m1/m6-fix-rounds",
+  "brief": "Fix round 2 (last) for m6 (decisions.md: fix rounds). Check out factory-m1/m6-fix-rounds at 56cdc75 and add fast-forward commits only; never rebase. Fix the nit-bug in results/rfm6-a1.json, following its suggested fix: build/workflow.ts:355 (fixTipProblem, build/trigger.ts) refuses the round's own earlier push on a retried pull-request step, so the round ends superseded with no review hand-off although its commit is on the PR. Accept a tip that is the round's own commit (parent fix.head, the round's tree) and fail closed otherwise. Add a test. The noting-only items need no change. Never loosen a security rule. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Run `vp check --fix`, then the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. Report the new tip sha and branch, live checks, and an updated PR body draft in plan. Skills: writing-commits-and-prs.",
+  "status": "running",
+  "attempts": 1,
+  "session": null,
+  "model": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

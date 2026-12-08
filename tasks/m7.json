@@ -5,7 +5,9 @@
     "m6",
     "rm6",
     "fm6",
-    "rfm6"
+    "rfm6",
+    "fm6b",
+    "rfm6b"
   ],
   "files": [
     "apps/factory/cloudflare.config.ts",
