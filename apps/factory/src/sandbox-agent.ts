@@ -13,8 +13,9 @@ import {
   truncateTail,
   withTimeout,
 } from "./tools.ts";
-import { fileMode } from "./changes.ts";
+import { fileMode, unsupportedPaths } from "./changes.ts";
 import type { FileChange } from "./github.ts";
+import type { HistoryCommit, HistoryFile } from "./rebase/commits.ts";
 import { LOG_OUTPUT_CHARS, describeError, log } from "./log.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
@@ -230,6 +231,8 @@ export interface Prepared {
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
+/** An ISO 8601 date, as git's `%aI` prints the author date and the Git Data API takes it back. */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * A Think agent whose Durable Object owns a Container sandbox. The sandbox holds a clone of the
@@ -1197,14 +1200,111 @@ export abstract class SandboxAgent extends Think<Env> {
         files.push({ path: entry.path, contentBase64: null, mode });
         continue;
       }
-      const content = await this.#exec(
-        ["bash", "-c", 'set -o pipefail; git cat-file blob "$1" | base64 -w0', "bash", entry.blob],
-        { quietStdout: true },
-      );
-      this.#assertOk(`read ${entry.path}`, content);
-      files.push({ path: entry.path, contentBase64: content.stdout.trim(), mode, ...wasLink });
+      files.push({
+        path: entry.path,
+        contentBase64: await this.#blobBase64(entry.blob, entry.path),
+        mode,
+        ...wasLink,
+      });
     }
     return files;
+  }
+
+  /**
+   * The commits between commit `base` and HEAD, oldest first, each with its sha, its parents,
+   * its author and author date, its message, and the files it changed against its first parent
+   * with base64 contents: what a workflow needs to recreate them through the Git Data API
+   * (`commitPlan` and `recreateCommits` in `src/rebase/commits.ts`).
+   *
+   * Reads only what the sandbox holds, like `changedFiles`: it never starts a sandbox, so it
+   * fails when none runs, and it takes no token. File contents are read here, kept out of the
+   * log, and returned to the workflow that recreates them, which reads them and pushes them in
+   * one step, so they persist nowhere.
+   */
+  async commitHistory(base: string): Promise<HistoryCommit[]> {
+    if (!FULL_SHA.test(base)) throw new Error(`Invalid commit ${base}`);
+    const list = await this.#exec(["git", "rev-list", "--reverse", `${base}..HEAD`]);
+    this.#assertOk("git rev-list", list);
+    const shas = list.stdout.split("\n");
+    if (shas.at(-1) === "") shas.pop();
+    if (shas.some((sha) => !FULL_SHA.test(sha))) {
+      throw new Error(`Unexpected git rev-list output: ${JSON.stringify(list.stdout)}`);
+    }
+    const history: HistoryCommit[] = [];
+    // The commit each one's changes are read against: the base, then the previous commit. A
+    // rebase runs from the base, so this is each commit's first parent; `commitPlan` checks
+    // that it is, and refuses the history when it is not.
+    let parent = base;
+    for (const sha of shas) {
+      const show = await this.#exec([
+        "git",
+        "show",
+        "-s",
+        "--no-notes",
+        "--pretty=format:%P%x00%an%x00%ae%x00%aI%x00%B",
+        sha,
+      ]);
+      this.#assertOk("git show", show);
+      // The fields before the message are fixed, and the message keeps even a NUL byte a
+      // hand-built commit object may carry, which git refuses to make.
+      const fields = show.stdout.split("\0");
+      const [parentsField, name, email, date] = fields;
+      const parents = parentsField === "" ? [] : parentsField.split(" ");
+      if (
+        fields.length < 5 ||
+        !ISO_DATE.test(date) ||
+        parents.some((parentSha) => !FULL_SHA.test(parentSha))
+      ) {
+        throw new Error(`Unexpected git show output for ${sha}: ${JSON.stringify(show.stdout)}`);
+      }
+      const diff = await this.#exec([
+        "git",
+        "diff-tree",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--no-abbrev",
+        parent,
+        sha,
+      ]);
+      this.#assertOk("git diff-tree", diff);
+      const entries = parseRawDiffZ(diff.stdout);
+      // A change the factory does not commit (a submodule) has no blob to read here; the plan
+      // refuses the history on its mode instead.
+      const unsupported = new Set(unsupportedPaths(entries));
+      const files: HistoryFile[] = [];
+      for (const entry of entries) {
+        files.push({
+          ...entry,
+          contentBase64:
+            entry.blob === null || unsupported.has(entry.path)
+              ? null
+              : await this.#blobBase64(entry.blob, entry.path),
+        });
+      }
+      history.push({
+        sha,
+        parents,
+        author: { name, email, date },
+        message: fields.slice(4).join("\0"),
+        files,
+      });
+      parent = sha;
+    }
+    return history;
+  }
+
+  /**
+   * A blob's content, base64. Quiet, so file contents stay out of the log: they reach only the
+   * workflow that asked for them.
+   */
+  async #blobBase64(sha: string, path: string): Promise<string> {
+    const content = await this.#exec(
+      ["bash", "-c", 'set -o pipefail; git cat-file blob "$1" | base64 -w0', "bash", sha],
+      { quietStdout: true },
+    );
+    this.#assertOk(`read ${path}`, content);
+    return content.stdout.trim();
   }
 
   /**
