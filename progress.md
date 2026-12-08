@@ -177,3 +177,4 @@
 - 2026-12-08 02:29Z: report session: user said "create a stack after all finished"; recorded in decisions.md; pm2 brief rewritten (one gh stack m2r..m9, ready, review: skip; #45 update dropped). Running: m9.
 - 2026-12-08 02:31Z: m9 landed 3b2b13d on factory-m1/m9-implement-run (1 commit on e05f397, Dunqing/Dunqing; gate passed, worker-reported; triage: implement removed; feature-branch PR refusal kept; wip/factory-m1-m9 stale). rm9 claimed.
 - 2026-12-08 02:31Z: started rm9 (session_018ogydcqdgqFxojcpewUHsp). Running: rm9. Next: fix rounds if needed, then pm2. Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z.
+- 2026-12-08 02:34Z: rm9 landed (no must-fix; 2 nit-bugs: no durable implement marker so triage may act after the build, triage/webhook.ts:74; same-second edit accepted, plan/implement.ts:103; 1 doc nit; 1 noting-only). Added fm9 (claimed) + rfm9; pm2 depends on them.

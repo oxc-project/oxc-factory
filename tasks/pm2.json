@@ -30,7 +30,9 @@
     "rm6",
     "rm7",
     "rm8",
-    "rm9"
+    "rm9",
+    "fm9",
+    "rfm9"
   ],
   "files": [],
   "brief": "PR task for the M2 stack (decisions.md: 'Build M2 now', 'Restack after the squash merges', 'implement: run shortcut', 'M2 PRs as one stack'). The user said \"create a stack after all finished\". Open the M2 PRs as one native GitHub stack with `gh stack` (the REST build; skills stacked-prs and gh-stack): factory-m1/m2r-status-json (base main) -> factory-m1/m3r-scheduler -> factory-m1/m4r-builder -> factory-m1/m5-review-merge -> factory-m1/m6-fix-rounds -> factory-m1/m7-wiring -> factory-m1/m8-website -> factory-m1/m9-implement-run, each labeled `review: skip` and opened ready for review, not as drafts. Read each layer's final tip and its results (mN, rmN, fmN/rfmN, fmNb/rfmNb, restack-a1.json for m2r-m4r). First run the stacked-prs skill's per-layer verification and write the branch/SHA manifest. Write each title and body per writing-commits-and-prs, no AI disclosure line; each body lists its live checks and its remaining findings under Known gaps with file:line and the suggested fix. Recheck open PRs with gh api right before writing the plan. Then write status \"blocked\" with one exact plan for the user to approve in this session: each layer's branch, SHA and base, its title and full body, the label, and the exact `gh stack submit` command. Open nothing before that approval. #45 and #47 are merged: don't touch them (no #45 body update). Ignore #50 (a POC the user won't merge). After approval: submit, add the label, read each body back; if the proxy added its footer, give the user local `gh pr edit` commands. Report each PR number and URL. Never push main or merge anything.",
