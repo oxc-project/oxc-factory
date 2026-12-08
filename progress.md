@@ -198,3 +198,4 @@
 - 2026-12-08 03:15Z: user asked "can you go through the whole process for #43 in a worker?" Started live43 worker session_018ogydZkEfAsn36dpKV6d7g (conversation mode): adds plan: run, asks the user before plan: approved and before each merge, logs to wip/factory-m1-live43/live43.md, reports defects to r1 for fix workers. Check-in in 75 min.
 - 2026-12-08 03:24Z: queued (after #43): design note on GitHub runners as the sandbox (decisions.md).
 - 2026-12-08 03:34Z: started plan-feedback worker session_018ogydZNqJG2BLgrqidFVYE (path check + task quote-reply, one PR). #43 worker told to hold at plan: ready. #43 board 4af2614, findings F2 (t06 path), F3 (t04 committer test).
+- 2026-12-08 03:40Z: #43 re-plan plan-43-actions-47979486748 failed 03:37:08Z (cause unknown: no CF access; needs someone with the account). F4/F5 + comment-as-amendment added to the plan-feedback PR.
