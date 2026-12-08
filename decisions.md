@@ -154,3 +154,12 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 
 ## 2026-12-08 15:00Z: t09 / #80 (r3)
 - User: "i'd prefer label". t09 keeps the `merge: run` label: relay.yml takes `labeled` from `pull_request_target` (the board's brief), since `pull_request` never runs on a conflicted PR (GitHub docs). Requires an Actions event policy allowing `pull_request_target` for relay.yml (GitHub blocks it by default on public repos since 2026-12-02: F14's cause). The user arranges the policy; t09 waits for it.
+
+## 2026-12-08 15:55Z: improvement plan questions (r3)
+Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan @ 2e2e3d7.
+- Q1 (Cloudflare account): "not now".
+- Q2 (factory bug fixes merge without per-PR approval): "yes". Standing: a factory bug fix merges once its gate, CI and review pass; features and design changes still go to the user.
+- Q3 (factory drafts `.agents/skills/` tasks, person merges; `.github/` stays a person's): "agree".
+- Q4 (questions-first note's own recommendations): "yes".
+- Q5 (staging repository): user asked what it is; explained, unanswered.
+- Q6 (next live test: 3–5 tasks on staging after phase 1): "ok".
