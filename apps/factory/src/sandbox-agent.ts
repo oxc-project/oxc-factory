@@ -1,4 +1,11 @@
-import { Think, type ChatErrorContext, type TurnConfig, type TurnContext } from "@cloudflare/think";
+import {
+  Think,
+  type ChatErrorContext,
+  type ChatResponseResult,
+  type ToolCallResultContext,
+  type TurnConfig,
+  type TurnContext,
+} from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
 import { tool, wrapLanguageModel } from "ai";
 import { z } from "zod";
@@ -17,7 +24,14 @@ import { fileMode, unsupportedPaths } from "./changes.ts";
 import type { FileChange } from "./github.ts";
 import type { HistoryCommit, HistoryFile } from "./rebase/commits.ts";
 import { LOG_OUTPUT_CHARS, describeError, log } from "./log.ts";
-import { type AgentModels, DEFAULT_MODELS, servedModelMiddleware } from "./model.ts";
+import { type AgentModels, DEFAULT_MODELS, modelCallMiddleware } from "./model.ts";
+import {
+  addCall,
+  addToolCall,
+  startTurn,
+  turnEndFields,
+  type TurnMetrics,
+} from "./turn-metrics.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
@@ -250,6 +264,14 @@ export abstract class SandboxAgent extends Think<Env> {
   /** The model that last answered a call in each run, so `model-served` logs only a change. */
   #served: { runId: string | undefined; model: string | null } | undefined;
 
+  /**
+   * The turn in progress and what it did so far (`src/turn-metrics.ts`), logged as `turn-end` when
+   * it ends. Think runs one turn at a time per agent, and `beforeTurn()` replaces a turn that
+   * ended without `onChatResponse()`. Kept in memory only: a turn whose isolate restarts logs a
+   * `turn-end` with only its outcome.
+   */
+  #turn: { requestId: string | undefined; metrics: TurnMetrics } | undefined;
+
   /** The workflow instance this sandbox is serving, for tagging logs. Persisted by `prepare`. */
   #runId: string | undefined;
   /** The repository environment's `env`. Persisted by `prepare`. */
@@ -284,7 +306,12 @@ export abstract class SandboxAgent extends Think<Env> {
     })(primary, { fallback: [fallback] });
     return wrapLanguageModel({
       model,
-      middleware: servedModelMiddleware((served) => this.#modelServed(served)),
+      middleware: modelCallMiddleware({
+        onServed: (served) => this.#modelServed(served),
+        onCall: (call) => {
+          if (this.#turn) addCall(this.#turn.metrics, call);
+        },
+      }),
     });
   }
 
@@ -332,9 +359,13 @@ export abstract class SandboxAgent extends Think<Env> {
       );
     }
     const { name, cause } = (error ?? {}) as { name?: unknown; cause?: unknown };
+    const turn = this.#turn;
     const fields = {
       submissionId,
       ...failure,
+      ...(turn && submissionId !== undefined && turn.requestId === submissionId
+        ? { turn: turnEndFields(turn.metrics, Date.now(), "error") }
+        : {}),
       stage: context?.stage,
       classification: context?.classification,
       name: typeof name === "string" ? name : undefined,
@@ -350,6 +381,38 @@ export abstract class SandboxAgent extends Think<Env> {
     return error;
   }
 
+  /** Counts the turn's tool calls and the ones that threw, for its `turn-end` log. */
+  override afterToolCall(ctx: ToolCallResultContext): void {
+    const turn = this.#turn;
+    if (turn && turn.requestId === ctx.requestId) addToolCall(turn.metrics, ctx.success !== false);
+  }
+
+  /**
+   * Logs `turn-end` with what the turn did (`turnEndFields()`): how it ended, how long it took,
+   * its model calls, tokens and tool calls. A failed turn also has its `turn-error` log. A turn
+   * whose metrics were lost (a recovered turn, or one whose isolate restarted) logs only how it
+   * ended.
+   */
+  override onChatResponse(result: ChatResponseResult): void {
+    const turn = this.#turn;
+    const own = turn !== undefined && turn.requestId === result.requestId;
+    if (own) this.#turn = undefined;
+    const fields = {
+      submissionId: result.requestId,
+      ...(own
+        ? turnEndFields(turn.metrics, Date.now(), result.status)
+        : { outcome: result.status }),
+      ...(result.recovered ? { recovered: true } : {}),
+    };
+    const level = result.status === "completed" ? "info" : "warn";
+    this.ctx.waitUntil(
+      this.#currentRunId().then(
+        (runId) => log("turn-end", { runId, ...fields }, level),
+        () => log("turn-end", fields, level),
+      ),
+    );
+  }
+
   /**
    * The classification `onChatError()` recorded for submission `submissionId`, or null. Kept
    * after it is read, so a replayed read gets the same; `resetConversation()` drops the rest.
@@ -361,7 +424,8 @@ export abstract class SandboxAgent extends Think<Env> {
   // Only expose the sandbox tools, not Think's built-in workspace tools.
   // Think appends its structured-output tool for step.prompt() turns itself.
   // A subclass may add to it, such as the build agent's per-turn `maxSteps`.
-  override beforeTurn(_ctx?: TurnContext): TurnConfig | Promise<TurnConfig> {
+  override beforeTurn(ctx?: TurnContext): TurnConfig | Promise<TurnConfig> {
+    this.#turn = { requestId: ctx?.requestId, metrics: startTurn(Date.now()) };
     return { activeTools: ["run_command", "write_file", "fetch_url"] };
   }
 
