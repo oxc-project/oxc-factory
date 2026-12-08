@@ -18,7 +18,12 @@ export function createBuilder(env: Env): Builder | null {
   return {
     async outcome(issue, board, task) {
       const agent = await buildAgent(env, issue, task.id);
-      return agent.outcome(currentRunId(issue, board, task));
+      // The same attempt's id from before runs were named by revision (`LegacyBuildTrigger`).
+      return agent.outcome(
+        currentRunId(issue, board, task),
+        board,
+        currentRunId(issue, undefined, task),
+      );
     },
     /**
      * The verdict the review agent recorded on the pull request's head (`scheduleVerdict()`):

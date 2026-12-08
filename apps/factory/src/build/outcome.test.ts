@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import { UNKNOWN_RUN_MS, retryAfterError, runOutcome, sandboxMs } from "./outcome.ts";
+import {
+  UNKNOWN_RUN_MS,
+  legacyOutcome,
+  retryAfterError,
+  runOutcome,
+  sandboxMs,
+  type RunRecord,
+} from "./outcome.ts";
 
 const missing = { status: "missing" } as const;
 
@@ -72,5 +79,31 @@ describe("retryAfterError", () => {
     expect(retryAfterError(new Error("socket hang up"))).toBe(true);
     expect(retryAfterError(new TypeError("x"))).toBe(true);
     expect(retryAfterError("a string")).toBe(true);
+  });
+});
+
+describe("legacyOutcome", () => {
+  const missing: RunRecord = { recorded: null, live: { status: "missing" } };
+  const running: RunRecord = { recorded: null, live: { status: "running", elapsedMs: null } };
+  const opened: RunRecord = {
+    recorded: { status: "pr-opened", pr: 7, url: "https://example.test/7", ms: 1000 },
+    live: { status: "missing" },
+  };
+
+  it("reads the run under its new id whenever it has a record or an instance", () => {
+    expect(legacyOutcome(opened, running, false)).toEqual({ kind: "succeeded", ms: 1000 });
+    expect(legacyOutcome(running, opened, true)).toEqual({ kind: "running" });
+  });
+
+  it("waits on an active legacy run, whichever board it builds", () => {
+    expect(legacyOutcome(missing, running, false)).toEqual({ kind: "running" });
+    expect(legacyOutcome(missing, running, true)).toEqual({ kind: "running" });
+  });
+
+  it("adopts an ended legacy run only when it ran on this revision", () => {
+    expect(legacyOutcome(missing, opened, true)).toEqual({ kind: "succeeded", ms: 1000 });
+    // A replaced board's run of the same attempt number: the attempt is sent again.
+    expect(legacyOutcome(missing, opened, false)).toEqual({ kind: "none" });
+    expect(legacyOutcome(missing, missing, true)).toEqual({ kind: "none" });
   });
 });

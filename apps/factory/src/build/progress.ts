@@ -9,7 +9,7 @@
  * `inlineCode()`): never an error's text, a command's output or a URL from the sandbox.
  */
 import { inlineCode, neutralize } from "../markdown.ts";
-import type { BuildTrigger } from "./trigger.ts";
+import type { LegacyBuildTrigger } from "./trigger.ts";
 
 /** Where a run is, in the order a run goes through them. */
 export const PROGRESS_STAGES = [
@@ -160,7 +160,7 @@ export function websiteUrl(value: string | undefined): string | null {
 export function applyProgress(
   current: TaskProgress | null,
   input: {
-    trigger: BuildTrigger;
+    trigger: LegacyBuildTrigger;
     runId: string;
     /** The approved board revision, once load-task read it. */
     approvedSha: string | null;

@@ -1,10 +1,10 @@
 import type { RunOutcome } from "../plan/schedule.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
-import { runOutcome, type BuildResult, type LiveRun } from "./outcome.ts";
+import { legacyOutcome, type BuildResult, type LiveRun, type RunRecord } from "./outcome.ts";
 import { applyProgress, type TaskProgress } from "./progress.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
-import { buildRunId, type BuildTrigger } from "./trigger.ts";
+import { buildRunId, type LegacyBuildTrigger } from "./trigger.ts";
 
 /** Durable Object storage: each run's recorded result, by run id. */
 const RESULT_PREFIX = "result:";
@@ -17,7 +17,7 @@ const PROGRESS_KEY = "progress";
  * they never overlap (see `QueuedSandboxAgent`), and keeps each run's result for the scheduler
  * (`outcome()`).
  */
-export class BuildAgent extends QueuedSandboxAgent<BuildTrigger> {
+export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
   protected readonly snapshotName = "build";
   protected readonly workflow: string = "BUILD_WORKFLOW";
   protected readonly agentName = "build";
@@ -52,14 +52,26 @@ export class BuildAgent extends QueuedSandboxAgent<BuildTrigger> {
   }
 
   /**
-   * How run `runId` stands, for the scheduler (`runOutcome()`): its recorded result, else the
-   * Workflows API's status. Past retention, or before a queued trigger starts, there is no
-   * instance, which reads as `none`. Throws when the status cannot be read, so the advance's step
-   * retries instead of guessing.
+   * How the task's current run stands, for the scheduler: `runId` on board revision `board`, its
+   * recorded result, else the Workflows API's status. Past retention, or before a queued trigger
+   * starts, there is no instance, which reads as `none`. `legacyRunId` is the same attempt's id
+   * from before runs were named by revision, read as `legacyOutcome()` says: a legacy run that
+   * ended counts only when the task's progress record shows it ran on `board`. Throws when a
+   * status cannot be read, so the advance's step retries instead of guessing.
    */
-  async outcome(runId: string): Promise<RunOutcome> {
+  async outcome(runId: string, board: string, legacyRunId: string): Promise<RunOutcome> {
+    const current = await this.#run(runId);
+    const legacy = await this.#run(legacyRunId);
+    const progress = (await this.ctx.storage.get<TaskProgress>(PROGRESS_KEY)) ?? null;
+    const proven =
+      progress?.approvedSha === board && progress.runs.some((run) => run.runId === legacyRunId);
+    return legacyOutcome(current, legacy, proven);
+  }
+
+  /** Run `runId`'s recorded result, and its Workflow's status when it recorded none. */
+  async #run(runId: string): Promise<RunRecord> {
     const recorded = (await this.ctx.storage.get<BuildResult>(`${RESULT_PREFIX}${runId}`)) ?? null;
-    if (recorded) return runOutcome(recorded, { status: "missing" });
+    if (recorded) return { recorded, live: { status: "missing" } };
     let live: LiveRun;
     try {
       const { status } = await this.getWorkflowStatus(this.workflow, runId);
@@ -73,14 +85,14 @@ export class BuildAgent extends QueuedSandboxAgent<BuildTrigger> {
       if (!(error instanceof Error && /not.?found/i.test(error.message))) throw error;
       live = { status: "missing" };
     }
-    return runOutcome(null, live);
+    return { recorded: null, live };
   }
 
   protected repository(): string {
     return this.env.PLAN_REPO;
   }
 
-  protected runId(trigger: BuildTrigger): string {
+  protected runId(trigger: LegacyBuildTrigger): string {
     return buildRunId(trigger);
   }
 
@@ -88,11 +100,11 @@ export class BuildAgent extends QueuedSandboxAgent<BuildTrigger> {
    * Only the scheduler sends triggers, after it recorded them in `status.json`, and the run checks
    * that record again: an event, so a newer attempt replaces a pending older one.
    */
-  protected authority(_trigger: BuildTrigger): Authority {
+  protected authority(_trigger: LegacyBuildTrigger): Authority {
     return { kind: "event" };
   }
 
-  protected describeTrigger(trigger: BuildTrigger): Record<string, unknown> {
+  protected describeTrigger(trigger: LegacyBuildTrigger): Record<string, unknown> {
     return {
       issue: trigger.issue,
       task: trigger.task,

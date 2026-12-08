@@ -8,7 +8,9 @@ import {
   fixTipProblem,
   incompleteFileList,
   namesRun,
+  supersededReason,
   type BuildTrigger,
+  type LegacyBuildTrigger,
   type FixPull,
   type TipCommit,
 } from "./trigger.ts";
@@ -226,5 +228,58 @@ describe("fix rounds' live checks", () => {
       "GitHub listed 3000 of the 4500 files the pull request changes, so the factory cannot check them all",
     );
     expect(incompleteFileList(11, 12)).not.toBeNull();
+  });
+});
+
+describe("triggers stored before runs were named by board revision", () => {
+  // The queue's pending slot can hold one across the deploy: it has no `board`.
+  const legacyBuild: LegacyBuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2 };
+  const legacyFix: LegacyBuildTrigger = {
+    issue: 42,
+    task: "t02",
+    kind: "fix",
+    attempt: 2,
+    round: 1,
+    cause: "review",
+    pr: 9,
+    head: "a".repeat(40),
+  };
+
+  it("keep the id they had, without throwing", () => {
+    expect(buildRunId(legacyBuild)).toBe("build-42-t02-a2");
+    expect(buildRunId(legacyFix)).toBe("build-42-t02-a2-f1");
+    expect(currentRunId(42, undefined, task("building"))).toBe("build-42-t02-a2");
+    expect(currentRunId(42, undefined, task("fixing"))).toBe("build-42-t02-a2-f1");
+    // Never the id of the same attempt on any revision, so the queue never reads it as a repeat.
+    expect(buildRunId(legacyBuild)).not.toBe(currentRunId(42, BOARD, task("building")));
+  });
+
+  it("name no run, so load-task supersedes them and says why", () => {
+    expect(namesRun(task("building"), BOARD, legacyBuild)).toBe(false);
+    expect(namesRun(task("fixing"), BOARD, legacyFix)).toBe(false);
+    expect(supersededReason(task("building"), BOARD, legacyBuild)).toBe(
+      "the trigger was sent before build runs were named by board revision",
+    );
+  });
+
+  it("are checked at the push on the revision load-task read", () => {
+    expect(namesRun(task("building"), BOARD, { ...legacyBuild, board: BOARD })).toBe(true);
+    expect(namesRun(task("building"), NEXT, { ...legacyBuild, board: BOARD })).toBe(false);
+  });
+});
+
+describe("supersededReason", () => {
+  const build: BuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2, board: BOARD };
+
+  it("names the board revision when that is what differs", () => {
+    expect(supersededReason(task("building"), NEXT, build)).toBe(
+      "the status tracks board revision ccccccc, not bbbbbbb",
+    );
+  });
+
+  it("names the task's state otherwise", () => {
+    expect(supersededReason(task("waiting"), BOARD, build)).toBe(
+      "the status shows t02 waiting, attempt 2, fix round 1",
+    );
   });
 });
