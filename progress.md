@@ -199,3 +199,4 @@
 - 2026-12-08 03:24Z: queued (after #43): design note on GitHub runners as the sandbox (decisions.md).
 - 2026-12-08 03:34Z: started plan-feedback worker session_018ogydZNqJG2BLgrqidFVYE (path check + task quote-reply, one PR). #43 worker told to hold at plan: ready. #43 board 4af2614, findings F2 (t06 path), F3 (t04 committer test).
 - 2026-12-08 03:40Z: #43 re-plan plan-43-actions-47979486748 failed 03:37:08Z (cause unknown: no CF access; needs someone with the account). F4/F5 + comment-as-amendment added to the plan-feedback PR.
+- 2026-12-08 04:31Z: check-in. pm2, dispatcher 2 and the old report session were already archived. Plan-feedback PR plan at acfd717 (6 commits, gate passed, worker-reported) waits on the user's approval in session_018ogydZNqJG2BLgrqidFVYE. #43 worker holds at plan: ready (board 4af2614, status comment overwritten by F4). Next check ~06:00Z.
