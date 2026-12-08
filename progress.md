@@ -180,3 +180,4 @@
 - 2026-12-08 02:34Z: rm9 landed (no must-fix; 2 nit-bugs: no durable implement marker so triage may act after the build, triage/webhook.ts:74; same-second edit accepted, plan/implement.ts:103; 1 doc nit; 1 noting-only). Added fm9 (claimed) + rfm9; pm2 depends on them.
 - 2026-12-08 02:35Z: started fm9 (session_018ogydcLA9RDf2c9Jiao9Bp). Running: fm9. Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z.
 - 2026-12-08 02:38Z: fm9 landed 927a12e (1 ff commit on 3b2b13d, Dunqing/Dunqing; gate passed, worker-reported; 2 nit-bugs and nit fixed; the edit-time check uses GraphQL in production). rfm9 claimed.
+- 2026-12-08 02:38Z: started rfm9 (session_018ogydc9RydANgPK6ieBNS2). Running: rfm9. Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z.

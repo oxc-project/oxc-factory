@@ -8,7 +8,7 @@
   "brief": "Read-only review of fm9: only the commits fm9 added on factory-m1/m9-implement-run on top of 3b2b13d (3b2b13d..927a12e), checked against the settled findings in results/rm9-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m9. Write findings to results/rfm9-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way. Note: the fix reads edit times through GitHub GraphQL in production (direction.ts readEditTimes); check it fails closed on any GraphQL error, and that the App-added plan: approved label approves or resumes nothing.",
   "status": "running",
   "attempts": 1,
-  "session": null,
+  "session": "session_018ogydc9RydANgPK6ieBNS2",
   "model": null,
   "wip_branch": null,
   "approval": null,
