@@ -1,0 +1,18 @@
+{
+  "task": "restack",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "e406f50d666a18d5940a1eab61b0b3bdc61dcc5e",
+  "base": "43a0efe (origin/main)",
+  "layers": {
+    "m2r": {"branch": "factory-m1/m2r-status-json", "old": "d38d5e0", "new": "01207d50952ea4d070f79a65131ace173634ceb3", "commits": ["02a2f67", "01207d5"], "gate": "vp run ready passed (27 files, 457 tests, builds ok)"},
+    "m3r": {"branch": "factory-m1/m3r-scheduler", "old": "b78a52f", "new": "4ac3b0f11a9be3b4b44c69477deb13f4d7a5c5c7", "commits": ["1203e11", "f2d63b5", "4ac3b0f"], "gate": "vp run ready passed (28 files, 498 tests, builds ok)"},
+    "m4r": {"branch": "factory-m1/m4r-builder", "old": "4a124d4", "new": "e406f50d666a18d5940a1eab61b0b3bdc61dcc5e", "commits": ["6ef4f9c", "e406f50"], "gate": "vp run ready passed (32 files, 520 tests, builds ok)"}
+  },
+  "conflicts": [],
+  "summary": "Rebased m2 (--onto origin/main 8d60b51), m3 (--onto m2r d38d5e0) and m4 (--onto m3r b78a52f) with no conflicts; each layer passed vp run ready with a clean tree, so no vp check --fix was needed. All 7 commits are author and committer Dunqing. Pushed to the three new r-branches; old branches and main untouched; no PR opened.",
+  "gotchas": [
+    "setup-repo fails on oxc-factory because the session's pnpm reads main's two-document pnpm-lock.yaml as broken; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp works, and vp run ready ran typegen itself."
+  ],
+  "wip_branch": null
+}
