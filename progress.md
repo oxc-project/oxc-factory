@@ -150,3 +150,4 @@
 - 2026-12-08 01:35Z: rm5 landed (no must-fix; 1 nit-bug: planned task matched by id only, a pre-re-plan PR could merge under new files, review/planned.ts:65; 1 doc nit; 2 noting-only). Added fm5 (claimed) + rfm5; m6 and pm2 depend on them.
 - 2026-12-08 01:36Z: started fm5 (session_018ogydccaNy9LyzDkN8uSK2). Running: fm5. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:38Z: fm5 landed 2ff79dc (1 ff commit on 53e94ae, Dunqing/Dunqing; gate passed, worker-reported; nit-bug fixed stricter than suggested, doc nit fixed). rfm5 claimed.
+- 2026-12-08 01:39Z: started rfm5 (session_018ogydb9jK26KWshrjBbkzi). Running: rfm5. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
