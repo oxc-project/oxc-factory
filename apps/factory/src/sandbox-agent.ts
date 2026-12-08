@@ -1,6 +1,6 @@
 import { Think, type ChatErrorContext, type TurnConfig, type TurnContext } from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
-import { tool } from "ai";
+import { tool, wrapLanguageModel } from "ai";
 import { z } from "zod";
 import {
   MAX_OUTPUT_CHARS,
@@ -17,6 +17,7 @@ import { fileMode, unsupportedPaths } from "./changes.ts";
 import type { FileChange } from "./github.ts";
 import type { HistoryCommit, HistoryFile } from "./rebase/commits.ts";
 import { LOG_OUTPUT_CHARS, describeError, log } from "./log.ts";
+import { FALLBACK_MODEL, MODEL, servedModelMiddleware } from "./model.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
@@ -34,9 +35,6 @@ import {
   unexpectedGitConfig,
   type EnvironmentRequest,
 } from "./environment.ts";
-
-/** GLM-5.3 on Workers AI, called through AI Gateway. */
-export const MODEL = "@cf/zai-org/glm-5.3";
 
 /** The storage key prefix under which `onChatError()` records a failed turn, by submission. */
 const TURN_FAILURE_PREFIX = "turnFailure:";
@@ -246,6 +244,9 @@ export abstract class SandboxAgent extends Think<Env> {
   /** Names this class's snapshot in the registry, and the snapshots it takes. */
   protected abstract readonly snapshotName: string;
 
+  /** The model that last answered a call in each run, so `model-served` logs only a change. */
+  #served: { runId: string | undefined; model: string | null } | undefined;
+
   /** The workflow instance this sandbox is serving, for tagging logs. Persisted by `prepare`. */
   #runId: string | undefined;
   /** The repository environment's `env`. Persisted by `prepare`. */
@@ -272,10 +273,38 @@ export abstract class SandboxAgent extends Think<Env> {
   override getModel() {
     // The AI Gateway lives in a different Cloudflare account, so it is reached over HTTPS
     // with that account's id and API token, through its `default` gateway.
-    return createAI({
+    // A model call that `MODEL` fails before any output goes to `FALLBACK_MODEL`.
+    const model = createAI({
       accountId: this.env.AI_GATEWAY_ACCOUNT_ID,
       apiToken: this.env.AI_GATEWAY_API_TOKEN,
-    })(MODEL);
+    })(MODEL, { fallback: [FALLBACK_MODEL] });
+    return wrapLanguageModel({
+      model,
+      middleware: servedModelMiddleware((served) => this.#modelServed(served)),
+    });
+  }
+
+  /**
+   * Logs `model-served` when a run's first model call answers, and again whenever a different
+   * model answers (the fallback, or the primary again), so a run's log shows which model served
+   * it without a line per call. Any model but `MODEL`, or none named, is logged as a warning.
+   */
+  #modelServed(served: string | null): void {
+    this.ctx.waitUntil(
+      this.#currentRunId().then(
+        (runId) => {
+          const last = this.#served;
+          if (last !== undefined && last.runId === runId && last.model === served) return;
+          this.#served = { runId, model: served };
+          log(
+            "model-served",
+            { runId, model: served, primary: MODEL, fallback: served === FALLBACK_MODEL },
+            served === MODEL ? "info" : "warn",
+          );
+        },
+        (error) => log("model-served-unlogged", describeError(error), "warn"),
+      ),
+    );
   }
 
   /**
