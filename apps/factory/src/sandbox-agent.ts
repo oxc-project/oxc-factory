@@ -1157,9 +1157,13 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   /** The factory's own check, independent of what the agent reported. */
-  async verify(): Promise<{ ok: boolean; log: string }> {
+  async verify(): Promise<{ ok: boolean; log: string; exitCode: number }> {
     const result = await this.#exec(["vp", "run", "ready"], { timeoutSeconds: 1800 });
-    return { ok: result.exitCode === 0, log: truncateTail(result.stdout + result.stderr, 8000) };
+    return {
+      ok: result.exitCode === 0,
+      log: truncateTail(result.stdout + result.stderr, 8000),
+      exitCode: result.exitCode,
+    };
   }
 
   /**

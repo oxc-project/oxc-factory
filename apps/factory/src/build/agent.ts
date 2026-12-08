@@ -2,11 +2,14 @@ import type { RunOutcome } from "../plan/schedule.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
 import { runOutcome, type BuildResult, type LiveRun } from "./outcome.ts";
+import { applyProgress, type TaskProgress } from "./progress.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { buildRunId, type BuildTrigger } from "./trigger.ts";
 
 /** Durable Object storage: each run's recorded result, by run id. */
 const RESULT_PREFIX = "result:";
+/** Durable Object storage: the task's progress comment and its runs (`TaskProgress`). */
+const PROGRESS_KEY = "progress";
 
 /**
  * The build agent: one instance per planned task (`owner/repo#N/tNN`). Its Durable Object holds
@@ -26,6 +29,26 @@ export class BuildAgent extends QueuedSandboxAgent<BuildTrigger> {
   /** Records how run `runId` ended. Called from its workflow, in a step, before it hands back. */
   async recordResult(runId: string, result: BuildResult): Promise<void> {
     await this.ctx.storage.put(`${RESULT_PREFIX}${runId}`, result);
+  }
+
+  /**
+   * Records `update` to run `runId` of the task, for its progress comment, and returns the task's
+   * record, or null when there is nothing to show (`applyProgress()`). Called from the workflow,
+   * in a step; the runs of one task never overlap, so nothing else writes it meanwhile.
+   */
+  async updateProgress(
+    input: Omit<Parameters<typeof applyProgress>[1], "now">,
+  ): Promise<TaskProgress | null> {
+    const current = (await this.ctx.storage.get<TaskProgress>(PROGRESS_KEY)) ?? null;
+    const next = applyProgress(current, { ...input, now: Date.now() });
+    if (next) await this.ctx.storage.put(PROGRESS_KEY, next);
+    return next;
+  }
+
+  /** Records the id of the task's progress comment, once a write created or found it. */
+  async setProgressComment(commentId: number): Promise<void> {
+    const current = await this.ctx.storage.get<TaskProgress>(PROGRESS_KEY);
+    if (current) await this.ctx.storage.put(PROGRESS_KEY, { ...current, commentId });
   }
 
   /**

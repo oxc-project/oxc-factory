@@ -129,11 +129,22 @@ function questionLines(board: Board): string[] {
 }
 
 /** A task's state cell: the state, its pull request, and why it needs a person. */
-function stateCell(repo: string, task: TaskStatus): string {
+function stateCell(repo: string, task: TaskStatus, progress: string | null): string {
   const pr = task.pr === null ? "" : ` [#${task.pr}](https://github.com/${repo}/pull/${task.pr})`;
   const attempt = task.attempt > 1 ? ` (attempt ${task.attempt})` : "";
   const reason = task.reason === null ? "" : `: ${cell(task.reason)}`;
-  return `${task.state}${attempt}${pr}${reason}`;
+  const link = progress === null ? "" : ` · [progress](${progress})`;
+  return `${task.state}${attempt}${pr}${reason}${link}`;
+}
+
+/**
+ * Links the status comment adds: the website's board page (`websiteUrl()` of `WEBSITE_URL`,
+ * else null), and each task's build progress comment by its id, as the App's comments on the
+ * issue show them (`progressComments()`).
+ */
+export interface StatusLinks {
+  website: string | null;
+  progress: ReadonlyMap<string, number>;
 }
 
 /** Hours, to one decimal. */
@@ -201,9 +212,11 @@ export function renderStatus(input: {
   branch: string;
   approval: RecordedApproval | null;
   build?: { status: BuildStatus; tip: string } | null;
+  links?: StatusLinks | null;
 }): string {
   const { repo, board, sha, branch, approval } = input;
   const build = input.build ?? null;
+  const links = input.links ?? null;
   const lines = [statusMarker(board.issue), revisionMarker(sha)];
   if (build) lines.push(statusRevisionMarker(build.tip));
   lines.push("### Plan", "", prose(board.summary), "");
@@ -216,7 +229,12 @@ export function renderStatus(input: {
   for (const [index, task] of board.tasks.entries()) {
     const deps = task.depends_on.length > 0 ? task.depends_on.map(cell).join(", ") : "-";
     const status = build?.status.tasks[index];
-    const state = status ? ` ${stateCell(repo, status)} |` : "";
+    const comment = links?.progress.get(task.id);
+    const progress =
+      comment === undefined
+        ? null
+        : `https://github.com/${repo}/issues/${board.issue}#issuecomment-${comment}`;
+    const state = status ? ` ${stateCell(repo, status, progress)} |` : "";
     lines.push(
       `| ${cell(task.id)} | ${cell(task.title)} | ${deps} | ${task.size} | ${task.build} | ${task.merge} |${state}`,
     );
@@ -284,7 +302,8 @@ export function renderStatus(input: {
     );
   }
   const boardLink = `[\`${BOARD_FILE}\`](https://github.com/${repo}/blob/${sha}/${BOARD_FILE})`;
-  lines.push(`Board: ${boardLink} at ${commitLink(repo, sha)} on \`${branch}\`.`, "");
+  const page = links?.website ? ` [Board page](${links.website}/plans/${board.issue}).` : "";
+  lines.push(`Board: ${boardLink} at ${commitLink(repo, sha)} on \`${branch}\`.${page}`, "");
   if (approval) {
     const recorded = `**Approved** by ${inlineCode(approval.by)} at ${commitLink(repo, approval.sha)} (\`${board.source === "implement" ? IMPLEMENT_LABEL.name : PLAN_LABELS.approved.name}\` added ${approval.at}, recorded in ${commitLink(repo, approval.commit)}).`;
     if (build) {

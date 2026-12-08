@@ -131,6 +131,12 @@ export default defineConfig({
        * repositories are ignored.
        */
       PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
+      /**
+       * The website's URL, for links from the plan's status comment and the build's progress
+       * comments to its board and run pages; empty for none. A plain `https` URL of at most 200
+       * characters, or no link is shown.
+       */
+      WEBSITE_URL: bindings.text("https://oxc-factory.bchen-individual-account.workers.dev"),
       // Secrets carry the same name as the GitHub Actions secrets they come from; see the
       // Configuration section of README.md.
       /** Cloudflare account that owns the AI Gateway; not necessarily the one this Worker runs in. */

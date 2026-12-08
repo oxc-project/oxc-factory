@@ -359,6 +359,26 @@ describe("renderStatus with a build status", () => {
     expect(body).not.toContain("Nothing is built yet");
   });
 
+  it("links the board page and a task's progress comment", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, { state: "building", attempt: 1 });
+    const body = renderStatus({
+      repo: REPO,
+      board: board(),
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval,
+      build: { status, tip: TIP },
+      links: { website: "https://site.example", progress: new Map([["t01", 77]]) },
+    });
+    expect(body).toContain(
+      `| building · [progress](https://github.com/${REPO}/issues/42#issuecomment-77) |`,
+    );
+    expect(body).toContain("| t02 | Then this | t01 | S | person | person | person-builds |");
+    expect(body).toContain("[Board page](https://site.example/plans/42).");
+    expect(render(status)).not.toContain("Board page");
+  });
+
   it("shows a person's close-out box only once its dependencies are merged", () => {
     const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
     expect(doneBoxes(render(status)).size).toBe(0);

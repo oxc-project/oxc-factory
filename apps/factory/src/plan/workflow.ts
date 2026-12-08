@@ -2,6 +2,7 @@ import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflo
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { buildBranch } from "../branches.ts";
 import { createBuilder } from "../build/builder.ts";
+import { progressComments, websiteUrl } from "../build/progress.ts";
 import { branchState, branchTip } from "../changes.ts";
 import {
   appCredentials,
@@ -13,6 +14,7 @@ import {
   removeLabels,
   upsertMarkedComment,
   type AppCredentials,
+  type IssueComment,
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
@@ -104,6 +106,7 @@ import {
   runMarker,
   statusMarker,
   type RecordedApproval,
+  type StatusLinks,
 } from "./report.ts";
 import { committedBefore } from "./planning.ts";
 import {
@@ -308,6 +311,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
   get #creds(): AppCredentials {
     return appCredentials(this.env);
+  }
+
+  /**
+   * The status comment's links: the website's board page, and, given the issue's comments, each
+   * task's build progress comment.
+   */
+  #statusLinks(comments: readonly IssueComment[] = [], botLogin = "", issue = 0): StatusLinks {
+    return {
+      website: websiteUrl(this.env.WEBSITE_URL),
+      progress: progressComments(comments, botLogin, issue),
+    };
   }
 
   override async run(
@@ -750,7 +764,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         trigger.issue,
         botLogin,
         statusMarker(trigger.issue),
-        renderStatus({ repo, board: published.board, sha: published.sha, branch, approval: null }),
+        renderStatus({
+          repo,
+          board: published.board,
+          sha: published.sha,
+          branch,
+          approval: null,
+          links: this.#statusLinks(),
+        }),
       );
     });
     // A new board is not approved: `plan: approved` goes, and `plan: ready` says it waits.
@@ -1027,6 +1048,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           sha,
           branch,
           approval: { by: loaded.by, sha, commit, at: loaded.labeled.at },
+          links: this.#statusLinks(),
         }),
       );
     });
@@ -1254,6 +1276,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           sha,
           branch,
           approval: { by: labeled.actor, sha, commit, at: labeled.at },
+          links: this.#statusLinks(),
         }),
       );
     });
@@ -1519,14 +1542,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             trigger.issue,
             botLogin,
             statusMarker(trigger.issue),
-            renderStatus({
-              repo,
-              board: loaded.board,
-              sha: loaded.approval?.sha ?? loaded.tip,
-              branch,
-              approval: loaded.approval,
-              build: loaded.build,
-            }),
+            (comments) =>
+              renderStatus({
+                repo,
+                board: loaded.board,
+                sha: loaded.approval?.sha ?? loaded.tip,
+                branch,
+                approval: loaded.approval,
+                build: loaded.build,
+                links: this.#statusLinks(comments, botLogin, trigger.issue),
+              }),
           );
         });
       }
@@ -1584,7 +1609,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         trigger.issue,
         botLogin,
         statusMarker(trigger.issue),
-        renderStatus({ repo, board: loaded.board, sha: recorded, branch, approval: null }),
+        renderStatus({
+          repo,
+          board: loaded.board,
+          sha: recorded,
+          branch,
+          approval: null,
+          links: this.#statusLinks(),
+        }),
       );
     });
     return this.#planFrom(step, runId, trigger.issue, {
@@ -1899,14 +1931,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         issue,
         botLogin,
         statusMarker(issue),
-        renderStatus({
-          repo,
-          board: advanced.board,
-          sha: advanced.approvedSha,
-          branch,
-          approval: advanced.approval,
-          build: { status: advanced.status, tip: advanced.tip },
-        }),
+        (comments) =>
+          renderStatus({
+            repo,
+            board: advanced.board,
+            sha: advanced.approvedSha,
+            branch,
+            approval: advanced.approval,
+            build: { status: advanced.status, tip: advanced.tip },
+            links: this.#statusLinks(comments, botLogin, issue),
+          }),
       );
     });
     const notices = advanced.actions

@@ -24,7 +24,7 @@ The plan agent schedules the build. Each time something the board waits for may 
 
 - A task starts when every task it depends on is merged, at most three at once. The [build](build.md) agent builds it on `factory/build-<number>-<task id>` and the review agent reviews it; review findings and conflicts get up to two fix rounds.
 - A task the factory may not build (its area may touch `.github/`, `.agents/`, `.vite-hooks/` or the policy's `triage_forbidden`) is a person's. Once its dependencies are merged, the status comment shows a done box for it; someone who can push ticks it after merging their own pull request.
-- The status comment shows each task's state and pull request. The factory labels the issue `plan: building` while it builds, and comments when a task needs a person, a pull request is ready to merge, or the board is done or stopped.
+- The status comment shows each task's state and pull request, with a link to the task's [build progress](build.md#progress-on-the-issue) comment once it has one, and links the board page on the website when the Worker's `WEBSITE_URL` is set. The factory labels the issue `plan: building` while it builds, and comments when a task needs a person, a pull request is ready to merge, or the board is done or stopped.
 - `plan: stop`, added by someone who can push, starts nothing new; running attempts finish and open pull requests stay open. Adding `plan: approved` again resumes, with one more attempt for failed tasks and one more budget of twelve sandbox-hours if it was spent.
 - `plan: run` on a board with work in flight is refused until it is stopped and nothing still runs. A new revision keeps merged tasks whose work did not change, and builds nothing until it is approved.
 

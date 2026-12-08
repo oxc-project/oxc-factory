@@ -13,6 +13,12 @@ For each attempt:
 
 A failed attempt is retried once, from the default branch's newest head; a second failure marks the task failed. A writer's `plan: approved` on the issue resumes it with one more attempt.
 
+## Progress on the issue
+
+Each task has one progress comment on the direction issue, which every run of the task edits as it goes, with a line per attempt and fix round: when it started, the step it is in (preparing the sandbox, implementing, verifying, fixing what `vp run ready` reported, opening the pull request) since when, and the time so far. When a run ends, its line shows the pull request it opened or pushed to, or why it failed: the check that refused the change (the area check with the paths outside the area, a path the factory never commits, `vp run ready` failing with its exit code or running out of time), or the step it failed or timed out in. It holds only the factory's own phrases, times, numbers, the task's title and paths it checked, never an error's text or a command's output; the full log is on the [website](../../README.md#running-and-inspecting), which each line links when the Worker's `WEBSITE_URL` is set. The status comment's state cell links each task's progress comment.
+
+The writes are best effort: a failed write is logged (`progress-write-failed`) and never fails or retries the build. A run that stops before it starts preparing (superseded or refused when it reads the board) adds no line. A re-planned board's task starts its lines afresh in the same comment. When a run creates the comment (or finds one its agent did not know), it asks the scheduler to show the status comment again, so the link appears while the run is going.
+
 ## Fix rounds
 
 When the review requests changes, or the pull request conflicts with the default branch, the scheduler starts a fix round, at most two per attempt:
