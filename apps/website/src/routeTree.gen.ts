@@ -13,6 +13,8 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as PlansIssueRouteImport } from './routes/plans/$issue'
 import { Route as AgentsAgentIndexRouteImport } from './routes/agents/$agent/index'
 import { Route as AgentsAgentRunsRunIdRouteImport } from './routes/agents/$agent/runs/$runId'
+import { Route as ApiAgentsAgentRunsIndexRouteImport } from './routes/api/agents/$agent/runs/index'
+import { Route as ApiAgentsAgentRunsRunIdRouteImport } from './routes/api/agents/$agent/runs/$runId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -34,18 +36,32 @@ const AgentsAgentRunsRunIdRoute = AgentsAgentRunsRunIdRouteImport.update({
   path: '/agents/$agent/runs/$runId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAgentsAgentRunsIndexRoute = ApiAgentsAgentRunsIndexRouteImport.update({
+  id: '/api/agents/$agent/runs/',
+  path: '/api/agents/$agent/runs/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAgentsAgentRunsRunIdRoute = ApiAgentsAgentRunsRunIdRouteImport.update({
+  id: '/api/agents/$agent/runs/$runId',
+  path: '/api/agents/$agent/runs/$runId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/plans/$issue': typeof PlansIssueRoute
   '/agents/$agent/': typeof AgentsAgentIndexRoute
   '/agents/$agent/runs/$runId': typeof AgentsAgentRunsRunIdRoute
+  '/api/agents/$agent/runs/$runId': typeof ApiAgentsAgentRunsRunIdRoute
+  '/api/agents/$agent/runs/': typeof ApiAgentsAgentRunsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/plans/$issue': typeof PlansIssueRoute
   '/agents/$agent': typeof AgentsAgentIndexRoute
   '/agents/$agent/runs/$runId': typeof AgentsAgentRunsRunIdRoute
+  '/api/agents/$agent/runs/$runId': typeof ApiAgentsAgentRunsRunIdRoute
+  '/api/agents/$agent/runs': typeof ApiAgentsAgentRunsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -53,19 +69,34 @@ export interface FileRoutesById {
   '/plans/$issue': typeof PlansIssueRoute
   '/agents/$agent/': typeof AgentsAgentIndexRoute
   '/agents/$agent/runs/$runId': typeof AgentsAgentRunsRunIdRoute
+  '/api/agents/$agent/runs/$runId': typeof ApiAgentsAgentRunsRunIdRoute
+  '/api/agents/$agent/runs/': typeof ApiAgentsAgentRunsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/plans/$issue' | '/agents/$agent/' | '/agents/$agent/runs/$runId'
+    | '/'
+    | '/plans/$issue'
+    | '/agents/$agent/'
+    | '/agents/$agent/runs/$runId'
+    | '/api/agents/$agent/runs/$runId'
+    | '/api/agents/$agent/runs/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/plans/$issue' | '/agents/$agent' | '/agents/$agent/runs/$runId'
+  to:
+    | '/'
+    | '/plans/$issue'
+    | '/agents/$agent'
+    | '/agents/$agent/runs/$runId'
+    | '/api/agents/$agent/runs/$runId'
+    | '/api/agents/$agent/runs'
   id:
     | '__root__'
     | '/'
     | '/plans/$issue'
     | '/agents/$agent/'
     | '/agents/$agent/runs/$runId'
+    | '/api/agents/$agent/runs/$runId'
+    | '/api/agents/$agent/runs/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -73,6 +104,8 @@ export interface RootRouteChildren {
   PlansIssueRoute: typeof PlansIssueRoute
   AgentsAgentIndexRoute: typeof AgentsAgentIndexRoute
   AgentsAgentRunsRunIdRoute: typeof AgentsAgentRunsRunIdRoute
+  ApiAgentsAgentRunsRunIdRoute: typeof ApiAgentsAgentRunsRunIdRoute
+  ApiAgentsAgentRunsIndexRoute: typeof ApiAgentsAgentRunsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -105,6 +138,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AgentsAgentRunsRunIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/agents/$agent/runs/': {
+      id: '/api/agents/$agent/runs/'
+      path: '/api/agents/$agent/runs'
+      fullPath: '/api/agents/$agent/runs/'
+      preLoaderRoute: typeof ApiAgentsAgentRunsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/agents/$agent/runs/$runId': {
+      id: '/api/agents/$agent/runs/$runId'
+      path: '/api/agents/$agent/runs/$runId'
+      fullPath: '/api/agents/$agent/runs/$runId'
+      preLoaderRoute: typeof ApiAgentsAgentRunsRunIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -113,6 +160,8 @@ const rootRouteChildren: RootRouteChildren = {
   PlansIssueRoute: PlansIssueRoute,
   AgentsAgentIndexRoute: AgentsAgentIndexRoute,
   AgentsAgentRunsRunIdRoute: AgentsAgentRunsRunIdRoute,
+  ApiAgentsAgentRunsRunIdRoute: ApiAgentsAgentRunsRunIdRoute,
+  ApiAgentsAgentRunsIndexRoute: ApiAgentsAgentRunsIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

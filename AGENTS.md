@@ -110,10 +110,10 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `report.ts`, `prompt.ts`: the status comment and run comments, and the prompts.
   - `cloudflare.config.ts`: bindings, secrets, cron, containers. The `build` Workflow runs at most 6 at once, which caps `factory-build-sandbox` at 6 instances (a Durable Object-managed container takes no `maxInstances`); the scheduler runs at most `MAX_RUNNING_TASKS` per board. The `rebase` Workflow runs at most 2 at once, bounding `factory-rebase-sandbox`; the repository's queue runs one entry at a time regardless.
 - `apps/website`, a TanStack Start app deployed as the `oxc-factory` Worker:
-  - `src/routes/`: the pages.
+  - `src/routes/`: the pages, and under `api/` the read-only API agent sessions call with an Access service token (`src/server/api.ts`: an agent's runs and a run's log, as JSON or, with `?format=text`, as `run-text.ts` prints it).
   - `src/agents.ts`: the agent registry.
-  - `src/server/`: Cloudflare API calls and server functions; `plans.ts` reads a plan board from GitHub without credentials.
-  - `src/run-view.ts`: the serializable view models.
+  - `src/server/`: Cloudflare API calls (`run-data.ts`, which the pages' server functions in `runs.ts` and the API share) and server functions; `plans.ts` reads a plan board from GitHub without credentials.
+  - `src/run-view.ts`: the serializable view models; `src/run-log.ts` builds them from the Cloudflare API's results, and `src/run-text.ts` prints a run like `scripts/logs.ts`. Both pure, so they are unit-tested.
   - `src/plan-board.ts`: the board page (`/plans/$issue`): `PLAN_REPO`, `findRef()` for the board branch's tip in GitHub's ref advertisement, and `boardView()`, which reads `board.json`, `status.json` and `approval.json` at that tip. Pure, so it is unit-tested.
 - `.github/workflows/relay.yml`: forwards the repository's issue and pull request events (`pull_request`, and `pull_request_target` for the `merge: run` label only, same-repository heads only) to `POST /webhook`, signed like an App webhook delivery, with an Access service token when one is set.
 - `.github/ISSUE_TEMPLATE/direction.yml`: the issue form for a direction. It applies no labels: GitHub applies a form's labels for any author, so a `plan:` or `implement:` label there would let anyone opt an issue out of triage. A writer adds `plan: run` or `implement: run`.
@@ -236,6 +236,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - Pages under `/agents/$agent` are generic over `src/agents.ts`, so a new agent needs only an entry there.
 - Server functions must return plainly serializable types. Pass free-form values as JSON strings; see `src/run-view.ts`.
 - Render times in UTC, so server and client markup match during hydration.
+- The `/api` routes only read, and are exactly as protected as the pages: the Worker checks no credential, so Access in front of the website is what keeps both private; never add one that writes or starts a run. A route module imports server-only code (`cloudflare:workers`) only through its handlers' module (`src/server/api.ts`), and `run-data.ts` holds the reads the pages share, so no plain export of a server-function module pulls the token's client into the browser bundle.
 - The board page shows a board; it decides nothing. It reads the board branch without credentials (the repository must be public), all three files at the one tip it read, and refuses a `board.json` that is not `PLAN_REPO`'s board for that issue or does not have the factory's shape; a malformed `status.json` or `approval.json` is dropped with a warning. Keep `PLAN_REPO` in `src/plan-board.ts` equal to the factory's.
 
 ### Repository
