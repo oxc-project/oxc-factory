@@ -1,0 +1,21 @@
+# Live test: plan → build → review → merge on #43
+(the #43 worker's log, relayed 14:48Z from session_018ogydZkEfAsn36dpKV6d7g's local commit 1dddc74; condensed by that worker)
+
+Deployed main at start: 42d1d20. Evidence from GitHub only.
+
+## Log (UTC, 2026-12-08)
+- 03:16 `plan: run` (event 38569155552) removed by bot 03:16:26; labeler credited from events.
+- 03:25 Board 4af2614 (root, App, verified, board.json only); status comment 7504712062, run comment 7504713273, `plan: ready`.
+- 03:31 comment 7504826105 + `plan: run`; re-plan failed 03:37; failure notice replaced the status comment (F4).
+- 04:36 #60 deployed; `plan: run` failed at load-direction in 13 s (F6). 05:11 #61 fixed F6; 05:17 board cdce560.
+- 05:23 q1 d ticked; answer run recorded ec9e843 in ~22 s; 05:35 re-plan 9060afe (q3, q4).
+- 05:40 task-feedback quote-reply 7507281037 on t06 recorded as 303a75a; 05:50 re-plan c6fba64.
+- 05:53 #64 deployed; plan failed "the planner did not finish" twice (F11). 06:16 #65 closed #43 (F12); reopened. 06:32 run comment 7508340991: 4000-char brief cap (F13).
+- 09:39 #66 removed the cap; 09:45 board 7e7460d, 9 tasks. 09:50 `plan: approved` (38601999014) → be745d9 approval.json, d23ff98 t01–t03 building.
+- 10:05–10:13 #68 t01, #69 t03, #70 t02; reviews approved (COMMENT); merged 10:44 via queue; relay pull_request_target startup_failure (F14). 10:49 re-added approved → t04 building.
+- 11:01 #75 t04, merged 11:13. 11:18 t05 a1 failed (80-step cap, F15). 12:20 t05 a2 failed in 16 s (no-output, F16).
+- 12:24 #79 relay on pull_request. 12:38 #81. 13:00 #82 Opus (gateway fell back to GLM). 13:03 t05 a3 → 13:26 #83 → merged 13:43:51; relay ok, board advanced itself. t06 a1 failed in 20 s "Placeholder" (F18).
+- 14:19 #84 + #85 deployed. 14:20 re-added → t06 a2 (DeepSeek) → 14:32 #86 → approved with 3 suggestions → merged 14:43:42.
+
+## Findings
+See handoff-live43.md. F8 UX list: design questions after the full plan; comment not followed; no progress signal; full re-plan per answer; a 24–33 KB status comment; dead runs. F10: the proxy footer lands in feedback text.
