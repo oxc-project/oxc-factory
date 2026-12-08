@@ -203,7 +203,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const loaded = await step.do("load-pr", GITHUB_RETRY, async () => {
       log("run-start", { runId, repo, trigger });
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const loaded = await loadPullRequest(github, this.#repo, trigger, botLogin);
+      const loaded = await loadPullRequest(github, this.#repo, trigger, botLogin, (headSha) =>
+        this.agent.rebase(headSha),
+      );
       if ("skip" in loaded) {
         log("run-end", { runId, status: "skipped", reason: loaded.skip });
         return loaded;

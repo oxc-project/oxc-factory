@@ -7,6 +7,9 @@ import { reviewRunId, type Trigger } from "./webhook.ts";
 /** Durable Object storage: the verdict posted on each reviewed commit, by its SHA. */
 const VERDICT_PREFIX = "verdict:";
 
+/** Durable Object storage: the rebase run that wrote each head commit, by its SHA. */
+const REBASE_PREFIX = "rebase:";
+
 /**
  * The review agent: one instance per pull request (`owner/repo#N`). Its Durable Object holds
  * the review's model conversation and sandbox, and queues the pull request's runs (see
@@ -32,6 +35,21 @@ export class ReviewAgent extends QueuedSandboxAgent<Trigger> {
   /** The verdict recorded on commit `headSha`, or null when no review of it posted one. */
   async verdict(headSha: string): Promise<RecordedVerdict | null> {
     return (await this.ctx.storage.get<RecordedVerdict>(`${VERDICT_PREFIX}${headSha}`)) ?? null;
+  }
+
+  /**
+   * Records the rebase run that wrote the pull request's head `headSha`, keyed by exactly that
+   * head: review's eligibility (`loadPullRequest()` in `pr.ts`) refuses a head whose trailer
+   * names the run recorded for it, so a push past the rebase, which moves the head, ends the
+   * refusal by itself. Called from the rebase run's workflow, in its push step.
+   */
+  async recordRebase(headSha: string, runId: string): Promise<void> {
+    await this.ctx.storage.put(`${REBASE_PREFIX}${headSha}`, runId);
+  }
+
+  /** The rebase run recorded on commit `headSha`, or null when no rebase of the factory's wrote it. */
+  async rebase(headSha: string): Promise<string | null> {
+    return (await this.ctx.storage.get<string>(`${REBASE_PREFIX}${headSha}`)) ?? null;
   }
 
   protected repository(): string {

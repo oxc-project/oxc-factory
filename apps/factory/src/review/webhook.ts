@@ -7,8 +7,10 @@ import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts"
 
 /**
  * What started a review run. `command` is checked again by the workflow; `fix` is the triage
- * workflow handing over the fix pull request it just pushed, and `build` the build workflow
- * handing over a planned task's.
+ * workflow handing over the fix pull request it just pushed, `build` the build workflow handing
+ * over a planned task's, and `rebase` the rebase queue handing over the pull request it just
+ * rebased (`src/rebase/`), whose head the review refuses to merge until a person takes it over
+ * (`eligibility()` in `pr.ts`).
  */
 export type TriggerKind =
   | "opened"
@@ -17,15 +19,17 @@ export type TriggerKind =
   | "ready"
   | "command"
   | "fix"
-  | "build";
+  | "build"
+  | "rebase";
 
 /** A request to review one pull request; also the ReviewWorkflow's params. */
 export interface Trigger {
   pr: number;
   kind: TriggerKind;
   /**
-   * GitHub's `X-GitHub-Delivery`, or `fix-<sha>` or `build-<sha>` (`handOverId()`). Part of the
-   * run id, so redeliveries dedupe.
+   * GitHub's `X-GitHub-Delivery`, or the hand-over id of the workflow handing it over:
+   * `fix-<sha>` or `build-<sha>` (`handOverId()`), or `rebase-<sha>`, the rebase queue's
+   * (`handOverId()` in `src/rebase/webhook.ts`). Part of the run id, so redeliveries dedupe.
    */
   deliveryId: string;
   /** Who commented, for `command`. */
@@ -46,8 +50,10 @@ export function reviewRunId(trigger: Pick<Trigger, "pr" | "deliveryId">): string
 }
 
 /**
- * The delivery id of a hand-over from the factory's own workflows: `kind` and the head commit, so
- * a retried hand-over finds its run instead of starting another, and a new head gets a new one.
+ * The delivery id of a hand-over from the triage and build workflows: `kind` and the head
+ * commit, so a retried hand-over finds its run instead of starting another, and a new head gets
+ * a new one. The rebase queue's hand-over id has the same shape, from its own `handOverId()`
+ * in `src/rebase/webhook.ts`.
  */
 export function handOverId(kind: "fix" | "build", headSha: string): string {
   return `${kind}-${headSha.slice(0, 12)}`;
@@ -77,8 +83,9 @@ export function isPullRequestEvent(event: string, payload: WebhookPayload): bool
  * - a pull request comment that is exactly `/review` does (the workflow checks the commenter
  *   can push).
  *
- * Bots (the factory included: triage hands its fix pull requests over directly), drafts,
- * closed pull requests, `review: skip`, bump-deps' pull request and other repositories never do.
+ * Bots (the factory included: triage, build and the rebase queue hand their pull requests over
+ * directly), drafts, closed pull requests, `review: skip`, bump-deps' pull request and other
+ * repositories never do.
  */
 export function route(
   event: string,
