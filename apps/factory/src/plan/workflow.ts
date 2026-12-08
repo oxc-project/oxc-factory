@@ -47,7 +47,6 @@ import {
   checkBoard,
   parseApproval,
   planOutputSchema,
-  validatePlan,
   type ApprovalRecord,
   type Board,
   type PlanOutput,
@@ -116,6 +115,7 @@ import {
 } from "./schedule.ts";
 import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
 import { trackSteps } from "./track-steps.ts";
+import { checkPlan } from "./fit.ts";
 import { changedAfterLabel, editedSinceLabel, implementBoard } from "./implement.ts";
 import {
   IMPLEMENT_LABEL,
@@ -293,7 +293,7 @@ function timedOut(error: unknown, step: string | null): boolean {
 
 /**
  * One run of a direction issue's plan agent. A `plan` run (`plan: run` added) reads the
- * direction and the code, has the planner write a plan, checks it (`validatePlan()`), commits it
+ * direction and the code, has the planner write a plan, checks it (`checkPlan()`), commits it
  * to the board branch and labels the issue `plan: ready`; an `approve` run (`plan: approved`
  * added) checks the board at the branch's tip and records the approval on it. The agent never writes to GitHub; every write happens in a step here.
  */
@@ -663,7 +663,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "60 minutes",
     });
     const first = await step.do("validate-plan", async () => {
-      const checked = validatePlan(output, policy.policy, root);
+      const checked = checkPlan(output, policy.policy, root);
       log("plan", { runId, ...output, valid: checked.ok });
       if (!checked.ok) log("plan-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
       return checked;
@@ -678,7 +678,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         timeout: "20 minutes",
       });
       const second = await step.do("validate-fixed-plan", async () => {
-        const checked = validatePlan(fixed, policy.policy, root);
+        const checked = checkPlan(fixed, policy.policy, root);
         log("plan", { runId, ...fixed, valid: checked.ok, attempt: 2 });
         if (!checked.ok) log("plan-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
         return checked;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY, type RepoPolicy } from "../policy.ts";
-import { IMPLEMENT_AREA, checkBoard, validatePlan, type Board } from "./board.ts";
+import { IMPLEMENT_AREA, MAX_PLAN_BYTES, checkBoard, validatePlan, type Board } from "./board.ts";
+import { STATUS_BUDGET, checkPlan, worstStatusChars } from "./fit.ts";
 import {
   changedAfterLabel,
   clip,
@@ -53,13 +54,32 @@ describe("implementBoard", () => {
     expect(checked.ok && checked.board.tasks[0]!.build).toBe("factory");
   });
 
-  it("cuts a long body and title to the board's caps, pointing at the issue", () => {
-    const board = implementBoard({ ...input, title: "é".repeat(150), body: "x".repeat(10_000) });
+  it("keeps a long body whole while the status comment fits it", () => {
+    const body = "x".repeat(20_000);
+    const board = implementBoard({ ...input, body });
+    expect(board.tasks[0]!.brief).toBe(body);
+    expect(checkBoard(text(board), { repo: REPO, issue: 43 }, NO_POLICY).ok).toBe(true);
+  });
+
+  it("cuts a body too long for the status comment, and a long title, pointing at the issue", () => {
+    const board = implementBoard({ ...input, title: "é".repeat(150), body: "x".repeat(65_536) });
     const [task] = board.tasks;
     expect(task!.title.length).toBeLessThanOrEqual(100);
     expect(task!.title.endsWith("…")).toBe(true);
-    expect(task!.brief.length).toBeLessThanOrEqual(4000);
     expect(task!.brief).toContain(`read all of it at ${input.url}`);
+    expect(worstStatusChars(board)).toBeLessThanOrEqual(STATUS_BUDGET);
+    // Cut near the budget, not to a fixed cap.
+    expect(task!.brief.length).toBeGreaterThan(STATUS_BUDGET - 4_000);
+    expect(checkPlan(board, NO_POLICY).ok).toBe(true);
+    expect(checkBoard(text(board), { repo: REPO, issue: 43 }, NO_POLICY).ok).toBe(true);
+  });
+
+  it("cuts a body whose UTF-8 would pass the plan's byte cap, though its characters fit", () => {
+    const body = "漢".repeat(30_000);
+    const board = implementBoard({ ...input, body });
+    const brief = board.tasks[0]!.brief;
+    expect(new TextEncoder().encode(body).length).toBeGreaterThan(MAX_PLAN_BYTES);
+    expect(brief).toContain(`read all of it at ${input.url}`);
     expect(checkBoard(text(board), { repo: REPO, issue: 43 }, NO_POLICY).ok).toBe(true);
   });
 
