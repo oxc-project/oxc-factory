@@ -1,0 +1,42 @@
+{
+  "task": "rm9",
+  "attempt": 1,
+  "status": "landed",
+  "reviewed": "factory-m1/m9-implement-run @ 3b2b13d against factory-m1/m8-website @ e05f397",
+  "gate": "pass: vp run ready (node_modules/.bin/vp, pnpm 12.25.1) at 3b2b13d, 7/7 tasks, factory tests 557 passed",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/triage/webhook.ts:74",
+      "summary": "Triage skips an issue only while it has an `implement:` (or `plan:`) label, but the implement run removes `implement: run` at once (plan/workflow.ts:967) and puts nothing durable in its place: `plan: building` is set only while a build runs and is removed when the board is done or on hold (plan/workflow.ts:1613, 1646). A `plan: run` board keeps `plan: approved`; an implement board keeps no label.",
+      "failure_scenario": "A writer adds `implement: run`; the board is built and merged, or the advance puts it on hold, and `plan: building` is removed. The issue now has no plan:/implement: label, so a reopen, a `/triage` command, or the author's reply under `triage: needs info` runs triage on it, which can post a second investigation or open a `factory/triage-<n>` fix next to the build's pull request. Same in the short window between remove-implement-label and the reconcile's advance-labels.",
+      "suggested_fix": "Give implement boards a durable label as plan boards have: add `plan: approved` in the implement run (e.g. in the record or status step, before the reconcile), which isPlanLabel() already skips and which the relay's plan: comment clauses already expect; test that triage's route ignores the issue afterwards. Alternatively have triage's load-issue skip an issue whose `factory/plan-<n>` branch exists."
+    },
+    {
+      "severity": "nit-bug",
+      "file": "apps/factory/src/plan/implement.ts:103",
+      "summary": "changedAfterLabel() counts an update in the label's own second as unchanged, so an edit made after the label within that second is approved. The M1 approval rule (committedBefore) counts the same second as after, failing closed; this one fails open.",
+      "failure_scenario": "An outside issue author polls their issue and edits the body as soon as `implement: run` appears, within the same second. updated_at's second equals the label's, the run builds the edited text the writer never read, and if auto_merge[\"planned-task\"] covers the paths the factory merges it without a person.",
+      "suggested_fix": "Also read the issue's GraphQL lastEditedAt (the factory already calls GraphQL for updateRefs) in load-implement and refuse when it is at or after the label's second (a writer who edits and labels in one second just adds the label again); or, at least, list the window in the PR body's live checks and docs/agents/plan.md."
+    },
+    {
+      "severity": "nit",
+      "file": "AGENTS.md:102",
+      "summary": "The issue-form warning names only `plan:` labels, but isImplementLabel() now makes any `implement:` label opt an issue out of triage too (docs/agents/plan.md:43 has the same gap).",
+      "failure_scenario": "Someone later adds an issue form that applies `implement: run` (or another `implement:` label). GitHub applies it for any author; triage skips the issue, and the implement run refuses the outsider's label and removes it, so the issue is never triaged.",
+      "suggested_fix": "Extend both sentences to `plan:` and `implement:` labels."
+    },
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/plan/board.ts:542",
+      "summary": "Checked and fine: only a board with source \"implement\" in exactly implementBoard()'s shape gets build: factory with area `**`; no plan-run path writes `source`, so a planner board with `**` stays a person's (test at implement.test.ts:90). The build refuses the floor, triage_forbidden, links and isSensitivePath() for it (build/workflow.ts refusedChange), and review merges it only under the planned-task rule (policyRefusal with auto_merge[\"planned-task\"], plus isSensitivePath), so nothing merges without a person unless the policy lists every path. The labeler is checked by the queue (planAuthority) and live in load-implement (checkLabeler, sender as last adder, hasWriteAccess). triage: implement is gone from routing, workflow, prompt, reports, docs and tests; only review's factory/feature-<n> refusal and staleStateLabels' cleanup remain, intentionally.",
+      "failure_scenario": "None.",
+      "suggested_fix": "None."
+    }
+  ],
+  "summary": "No must-fix. The label-as-approval path, the `**` area gated by the build's floor/policy/sensitive bars, the planned-task merge rule and the removal of triage: implement are sound and tested; the gate passes. Two nit-bugs: an implement board leaves no durable label, so triage can act on the issue once the build ends or holds; and changedAfterLabel() accepts an edit in the label's own second. One doc nit on issue forms and `implement:` labels.",
+  "gotchas": [
+    "setup-repo was not used; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, then `node_modules/.bin/vp run ready` worked in a worktree of 3b2b13d.",
+    "origin/factory-m1/m8-website did not resolve after fetch; the base was reviewed by its SHA e05f397."
+  ]
+}
