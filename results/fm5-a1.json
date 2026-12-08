@@ -1,0 +1,42 @@
+{
+ "task": "fm5",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "2ff79dcb1ae066d478f61a1fd1065704b5a5148f",
+ "branch": "factory-m1/m5-review-merge",
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1) exit 0 on 2ff79dc's tree: 33 files / 532 tests pass, builds pass, 0 errors, 1 pre-existing warning.",
+ "summary": "One fast-forward commit, 2ff79dc, on 53e94ae.\n- nit-bug review/planned.ts:65: fixed in 2ff79dc. plannedTaskOf() also requires the approved revision's status.json (already checked against the approved commit by parseStatus()) to name this PR for the task in in-review, fixing or ready; a missing status, a missing entry, another PR, pr null or any other state refuses. Stricter than the suggestion: `building` with pr null is refused too, because after a re-plan the rebuild runs in that state while the old PR on the same branch is still open. Tests: fresh-after-replan (waiting/building, pr null), another PR, other states, missing entry, no status.\n- nit report.ts:94 / AGENTS.md: fixed in 2ff79dc (board read live from its branch, against the policy at the base commit, and the newest base commit at merge); docs/agents/review.md and the M2 spec's §4/§8 note updated to match.\n- noting-only workflow.ts:400 and pr.ts:167: no change, as briefed.",
+ "findings": [
+  {
+   "location": "apps/factory/src/review/planned.ts:65",
+   "outcome": "fixed",
+   "sha": "2ff79dc"
+  },
+  {
+   "location": "apps/factory/src/review/report.ts:94",
+   "outcome": "fixed",
+   "sha": "2ff79dc"
+  },
+  {
+   "location": "apps/factory/src/review/workflow.ts:400",
+   "outcome": "noting-only, no change"
+  },
+  {
+   "location": "apps/factory/src/review/pr.ts:167",
+   "outcome": "noting-only, no change"
+  }
+ ],
+ "deviations": [
+  "Refuses the race m5 allowed (a review finishing before the build's hand-back records the PR): fail closed; the task stays in review for a person or another review. The m5 PR body's deviation is replaced accordingly."
+ ],
+ "gotchas": [
+  "setup-repo failed with ERR_PNPM_BROKEN_LOCKFILE again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked."
+ ],
+ "wip_branch": "wip/factory-m1-fm5",
+ "plan": {
+  "base": "factory-m1/m4r-builder",
+  "head": "factory-m1/m5-review-merge @ 2ff79dc",
+  "title": "Hand a build to review, and merge a planned task under its own list",
+  "body": "Row 5 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #NN (row 4).\n\nHands a planned task's pull request to the review agent, feeds the review's verdict back to the scheduler, and adds the merge rule for planned tasks. Nothing builds yet: `BuildAgent` is bound in row 7.\n\n- **Hand-off.** After pull-request, `BuildWorkflow` enqueues a `build` review trigger named after the head commit (`handOverId()`), as triage does for its fixes.\n- **Verdict.** On a pull request from `factory/build-<n>-<task id>`, the review run records the verdict it posted by the reviewed commit (`ReviewAgent.recordVerdict()`). `Builder.review()` reads it through `scheduleVerdict()`: `pending` until a review of that head records one, `approve`, `blocking` for requested changes, and `none` for a comment, so a person decides.\n- **Advance.** The review run enqueues an `advance` on the plan agent after the review is posted, and a `pr-closed` advance after it merges a build pull request. The relay skips the App's own events, so `routeBuildClosed()` never sees a factory merge.\n- **Merge rule.** `eligibility()` makes an App pull request from a build branch, with only App commits, a `planned-task`. `mergeDecision()` holds it to the triage fix's rules (`policyRefusal()`, `isSensitivePath`, file counts, no symbolic links), with `auto_merge[\"planned-task\"]` in place of `auto_merge[\"triage-fix\"]`. It also requires the task to still be on the issue's approved board as a factory task, with every changed path within its `files`, and the approved revision's `status.json` to name this pull request for the task (`in-review`, `fixing` or `ready`), so a pull request built before a re-plan never merges under the new plan (`plannedTaskRefusal()`, `readPlannedTask()`). The board is read live from its branch, against the policy at the base commit, and both are read again, with the policy at the base branch's newest commit, before the merge.\n- **Policy.** `AUTO_MERGE_KINDS` gains `planned-task`, empty by default. This repository lists nothing under it, so a person merges every planned task.\n\n`validatePlan()` still sets `merge: \"person\"` on every task: the rule applies at merge time to the actual paths, not on the board.\n\n`vp run ready` passes; new tests cover the planned-task merge rule, the board lookup (including a pull request from before a re-plan, and a status naming another pull request) and the verdict mapping.\n\nA review that ends before the build's hand-back records the pull request in `status.json` merges nothing; a person merges it, or another review does.\n\n## Live checks\n\n- §9.5: triage's `request-review` hand-off reaches the review agent. The build hand-off uses the same path, and the merge gate refuses a planned task outside `auto_merge[\"planned-task\"]`, which is empty.\n- §9.2: the board is read through `readApprovedBoard()`, which relies on the App-only history that `moveBranch()`'s compare-and-swap keeps. A board that fails the checks merges nothing.\n- A plan agent advance enqueued from the review workflow reaches the scheduler, since the relay never forwards the App's merge."
+ }
+}
