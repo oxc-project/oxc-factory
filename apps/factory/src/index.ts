@@ -1,6 +1,7 @@
-import { bumpAgent, planAgent, reviewAgent, triageAgent } from "./agents.ts";
+import { bumpAgent, planAgent, rebaseQueueAgent, reviewAgent, triageAgent } from "./agents.ts";
 import { log } from "./log.ts";
 import { routeBuildClosed, route as routePlan, type PlanTrigger } from "./plan/webhook.ts";
+import { route as routeRebase, type Trigger as RebaseTrigger } from "./rebase/webhook.ts";
 import {
   isPullRequestEvent,
   route as routeReview,
@@ -15,6 +16,9 @@ export { BumpAgent } from "./bump-deps/agent.ts";
 export { BumpDepsWorkflow } from "./bump-deps/workflow.ts";
 export { PlanAgent } from "./plan/agent.ts";
 export { PlanWorkflow } from "./plan/workflow.ts";
+export { RebaseAgent } from "./rebase/agent.ts";
+export { RebaseQueueAgent } from "./rebase/queue.ts";
+export { RebaseWorkflow } from "./rebase/workflow.ts";
 export { ReviewAgent } from "./review/agent.ts";
 export { ReviewWorkflow } from "./review/workflow.ts";
 export { SnapshotRegistry } from "./snapshots.ts";
@@ -68,10 +72,12 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
 
 /**
  * `POST /webhook`: GitHub events, from the relay workflow. Verifies the signature, routes the
- * delivery to plan (`plan: run`, `plan: approved` and `plan: stop` added to an issue, answers
- * and close-outs in a plan's status comment, and a build branch's pull request closing), triage
- * (other issue events) or review (other pull request events), and hands the trigger to that
- * issue's or pull request's agent, which starts or queues the run. Never runs work inline.
+ * delivery to the rebase queue (the merge label a writer adds to a pull request of
+ * `REBASE_REPO`), to plan (`plan: run`, `plan: approved` and `plan: stop` added to an issue,
+ * answers and close-outs in a plan's status comment, and a build branch's pull request
+ * closing), to triage (other issue events) or to review (other pull request events), and hands
+ * the trigger to the queue, issue's or pull request's agent, which starts or queues the run.
+ * Never runs work inline.
  */
 async function webhook(request: Request, env: Env): Promise<Response> {
   const body = new Uint8Array(await request.arrayBuffer());
@@ -102,19 +108,34 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     return new Response("Invalid JSON", { status: 400 });
   }
 
-  // Issue events go to the plan agent when they add a plan label, and to triage otherwise; a
-  // build branch's pull request closing goes to the plan agent, and other pull requests to review.
-  const plan = isPullRequestEvent(event, payload)
-    ? routeBuildClosed(event, payload, env.PLAN_REPO, deliveryId)
-    : routePlan(event, payload, env.PLAN_REPO, deliveryId);
+  // A pull request event goes to the rebase queue when it adds the merge label to a pull
+  // request of REBASE_REPO, and to the plan agent when it closes a build branch's pull request.
+  // Issue events go to the plan agent when they add a plan label, and to triage otherwise; other
+  // pull request events go to review.
+  const prEvent = isPullRequestEvent(event, payload);
+  const rebase = prEvent ? routeRebase(event, payload, env.REBASE_REPO, deliveryId) : null;
+  const plan =
+    rebase && "trigger" in rebase
+      ? null
+      : prEvent
+        ? routeBuildClosed(event, payload, env.PLAN_REPO, deliveryId)
+        : routePlan(event, payload, env.PLAN_REPO, deliveryId);
   const agent =
-    plan && "trigger" in plan ? "plan" : isPullRequestEvent(event, payload) ? "review" : "triage";
+    rebase && "trigger" in rebase
+      ? "rebase"
+      : plan && "trigger" in plan
+        ? "plan"
+        : prEvent
+          ? "review"
+          : "triage";
   const routed =
-    agent === "plan"
-      ? plan!
-      : agent === "review"
-        ? routeReview(event, payload, env.REVIEW_REPO, deliveryId)
-        : routeTriage(event, payload, env.TRIAGE_REPO, deliveryId);
+    agent === "rebase"
+      ? rebase!
+      : agent === "plan"
+        ? plan!
+        : agent === "review"
+          ? routeReview(event, payload, env.REVIEW_REPO, deliveryId)
+          : routeTriage(event, payload, env.TRIAGE_REPO, deliveryId);
   if ("ignore" in routed) {
     log("webhook-ignored", {
       event,
@@ -127,15 +148,17 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   }
   const trigger = routed.trigger;
   const result =
-    agent === "review"
-      ? await (
-          await reviewAgent(env, (trigger as ReviewTrigger).pr)
-        ).enqueue(trigger as ReviewTrigger)
-      : agent === "plan"
+    agent === "rebase"
+      ? await rebaseQueueAgent(env).add(trigger as RebaseTrigger)
+      : agent === "review"
         ? await (
-            await planAgent(env, (trigger as PlanTrigger).issue)
-          ).enqueue(trigger as PlanTrigger)
-        : await (await triageAgent(env, (trigger as Trigger).issue)).enqueue(trigger as Trigger);
+            await reviewAgent(env, (trigger as ReviewTrigger).pr)
+          ).enqueue(trigger as ReviewTrigger)
+        : agent === "plan"
+          ? await (
+              await planAgent(env, (trigger as PlanTrigger).issue)
+            ).enqueue(trigger as PlanTrigger)
+          : await (await triageAgent(env, (trigger as Trigger).issue)).enqueue(trigger as Trigger);
   log("webhook-routed", { event, action: payload.action, agent, trigger, ...result });
   return Response.json(result, { status: 202 });
 }

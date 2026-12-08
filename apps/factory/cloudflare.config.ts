@@ -33,6 +33,11 @@ const buildSandbox = defineContainer({
   name: "factory-build-sandbox",
   schedulingPolicy: "durable-object",
 });
+/** One container per pull request's rebase agent; the `rebase` Workflow's concurrency bounds them. */
+const rebaseSandbox = defineContainer({
+  name: "factory-rebase-sandbox",
+  schedulingPolicy: "durable-object",
+});
 
 const RETENTION = { successRetention: "30 days", errorRetention: "30 days" } as const;
 
@@ -52,6 +57,9 @@ export default defineConfig({
       ReviewAgent: exports.durableObject({ storage: "sqlite", container: reviewSandbox }),
       PlanAgent: exports.durableObject({ storage: "sqlite", container: planSandbox }),
       BuildAgent: exports.durableObject({ storage: "sqlite", container: buildSandbox }),
+      RebaseAgent: exports.durableObject({ storage: "sqlite", container: rebaseSandbox }),
+      // A plain Durable Object (no container): it holds the repository's queue, not a sandbox.
+      RebaseQueueAgent: exports.durableObject({ storage: "sqlite" }),
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
       // The Workflow names are what the website and `scripts/logs.ts` look runs up by.
       BumpDepsWorkflow: exports.workflow({
@@ -84,6 +92,13 @@ export default defineConfig({
         concurrency: { limit: 6 },
         defaultRetention: RETENTION,
       }),
+      // One run per rebase queue entry. The repository's queue runs one entry at a time; like
+      // review's, this leaves room for a run of the queue's settling while another goes.
+      RebaseWorkflow: exports.workflow({
+        name: "rebase",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
     },
     env: {
       // Agent bindings are named after their class (BumpAgent → BUMP_AGENT): the Agents SDK
@@ -93,6 +108,11 @@ export default defineConfig({
       REVIEW_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ReviewAgent" }),
       PLAN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "PlanAgent" }),
       BUILD_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BuildAgent" }),
+      REBASE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "RebaseAgent" }),
+      REBASE_QUEUE_AGENT: bindings.durableObject({
+        worker: WORKER,
+        exportName: "RebaseQueueAgent",
+      }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
       BUMP_WORKFLOW: bindings.workflow({
         name: "bump-deps",
@@ -119,12 +139,22 @@ export default defineConfig({
         worker: WORKER,
         exportName: "BuildWorkflow",
       }),
+      REBASE_WORKFLOW: bindings.workflow({
+        name: "rebase",
+        worker: WORKER,
+        exportName: "RebaseWorkflow",
+      }),
       /** The repository bump-deps keeps up to date. */
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
       /** The repository whose issues triage handles; webhooks from other repositories are ignored. */
       TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
       /** The repository whose pull requests review reviews and merges. */
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
+      /**
+       * The repository whose pull requests the rebase queue rebases onto its default branch and
+       * hands to review; webhooks from other repositories are ignored.
+       */
+      REBASE_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
        * The repository whose direction issues the plan agent plans (labels `plan: run`,
        * `plan: approved`) and whose approved boards the build agent builds; webhooks from other
@@ -146,7 +176,7 @@ export default defineConfig({
        * gateway's catalog, paid by the account's Unified Billing credits or stored Anthropic key.
        */
       AI_GATEWAY_API_TOKEN: bindings.secret(),
-      /** The GitHub App installed on TARGET_REPO, TRIAGE_REPO, REVIEW_REPO and PLAN_REPO. */
+      /** The GitHub App installed on TARGET_REPO, TRIAGE_REPO, REVIEW_REPO, PLAN_REPO and REBASE_REPO. */
       FACTORY_APP_ID: bindings.secret(),
       /** The App's key as PKCS#8 PEM; the Deploy workflow converts GitHub's PKCS#1 `.pem`. */
       FACTORY_APP_PRIVATE_KEY: bindings.secret(),
@@ -156,5 +186,5 @@ export default defineConfig({
       FACTORY_RUN_TOKEN: bindings.secret(),
     },
   },
-  containers: [bumpSandbox, triageSandbox, reviewSandbox, planSandbox, buildSandbox],
+  containers: [bumpSandbox, triageSandbox, reviewSandbox, planSandbox, buildSandbox, rebaseSandbox],
 });

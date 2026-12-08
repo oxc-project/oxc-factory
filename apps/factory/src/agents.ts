@@ -6,6 +6,8 @@ import { getAgentByName } from "agents";
 import type { BuildAgent } from "./build/agent.ts";
 import type { BumpAgent } from "./bump-deps/agent.ts";
 import type { PlanAgent } from "./plan/agent.ts";
+import type { RebaseAgent } from "./rebase/agent.ts";
+import type { RebaseQueueAgent } from "./rebase/queue.ts";
 import type { ReviewAgent } from "./review/agent.ts";
 import type { TriageAgent } from "./triage/agent.ts";
 
@@ -25,6 +27,18 @@ export function triageAgent(env: Env, issue: number) {
 export function reviewAgent(env: Env, pr: number) {
   const namespace = env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>;
   return getAgentByName<Env, ReviewAgent>(namespace, `${env.REVIEW_REPO}#${pr}`);
+}
+
+/** One rebase agent (conversation, sandbox, and run queue) per pull request. */
+export function rebaseAgent(env: Env, pr: number) {
+  const namespace = env.REBASE_AGENT as DurableObjectNamespace<RebaseAgent>;
+  return getAgentByName<Env, RebaseAgent>(namespace, `${env.REBASE_REPO}#${pr}`);
+}
+
+/** The repository's rebase queue, which orders its entries and starts their runs. */
+export function rebaseQueueAgent(env: Env): DurableObjectStub<RebaseQueueAgent> {
+  const namespace = env.REBASE_QUEUE_AGENT as DurableObjectNamespace<RebaseQueueAgent>;
+  return namespace.getByName(env.REBASE_REPO);
 }
 
 /** One plan agent (conversation, sandbox, and run queue) per direction issue. */
