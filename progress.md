@@ -183,3 +183,4 @@
 - 2026-12-08 02:38Z: started rfm9 (session_018ogydc9RydANgPK6ieBNS2). Running: rfm9. Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z.
 - 2026-12-08 02:40Z: rfm9 landed (1 doc nit: resuming an implement board needs plan: approved re-added, docs/agents/plan.md:26; 2 noting-only). No further round; nit becomes a Known gap. m9 final tip 927a12e. All M2 layers done. pm2 claimed.
 - 2026-12-08 02:40Z: started pm2 (session_018ogydYvRKR3CQTmfXPE33H). Running: pm2 (will block for the user's approval of the stack plan in its own session). Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z.
+- 2026-12-08 02:45Z: pm2 blocked: plan in results/pm2-a1.json, 8 stacked PRs (m2r 01207d5 on main .. m9 927a12e), ready, review: skip, via gh stack submit --auto --open; gate passed per layer (worker-reported). User approves in session_018ogydYvRKR3CQTmfXPE33H. SENT to report session 02:45Z. Nothing else running.
