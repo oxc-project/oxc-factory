@@ -165,3 +165,4 @@
 - 2026-12-08 02:03Z: started rfm6b (session_018ogydYB9ZXFWh863W9hbBE). Running: rfm6b. Next: m7. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 02:04Z: rfm6b landed clean (1 noting-only). m6 final tip 2dd8e30. m7 claimed.
 - 2026-12-08 02:05Z: started m7 (session_018ogydYt7fDJCefQaBYazBc, from 2dd8e30). Running: m7. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
+- 2026-12-08 02:09Z: m7 landed 08193ca on factory-m1/m7-wiring (1 commit on 2dd8e30, Dunqing/Dunqing; gate passed, worker-reported; builder bound, concurrency 6 instead of maxInstances (config refuses it); wip/factory-m1-m7 stale, to delete). Row 8 gotchas added to m8. rm7 claimed.
