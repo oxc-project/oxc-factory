@@ -42,12 +42,13 @@ How each agent works, and how to use it on a repository, is in [`docs/agents/`](
   - review: comment `/review` on the pull request.
   - plan: add the `plan: run` label to the issue. Approve with the `plan: approved` label, which starts building the board's tasks; `plan: stop` pauses it, and `plan: approved` again resumes it. For a scoped issue, the `implement: run` label writes a one-task board and builds it without a plan.
   - build: started only by the plan agent's scheduler, for a task of an approved board.
+  - rebase: add the `merge: run` label to a pull request into the default branch. The rebase queue runs one entry at a time and hands each rebased pull request to review to merge.
 
 - **Inspect a run in the terminal**, with your `cf` login (see [Your shell](#your-shell)):
 
   ```bash
   # Status and per-step errors
-  vpx cf workflows instances get <run-id> --workflow-name <bump-deps|triage|review|plan|build>
+  vpx cf workflows instances get <run-id> --workflow-name <bump-deps|triage|review|plan|build|rebase>
 
   # The run's log; leave out the run id to list recent runs, add -v for full command output
   vpx apps/factory/scripts/logs.ts [run-id] [-v]

@@ -7,6 +7,7 @@ How each agent works, step by step, and how to use it on a repository.
 - [review](review.md): reviews pull requests, and merges what it may.
 - [plan](plan.md): turns a direction issue into an approved task board, and schedules its build.
 - [build](build.md): builds one task of an approved board, and fixes it after review.
+- [rebase](rebase.md): rebases labeled pull requests onto the default branch, one at a time, and hands them to review to merge.
 
 What a repository can commit to configure them:
 

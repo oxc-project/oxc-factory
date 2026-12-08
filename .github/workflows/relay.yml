@@ -4,14 +4,15 @@ name: Factory relay
 # webhook secret the way a GitHub App delivery is: `plan: run`, `plan: approved`, `plan: stop` and
 # `implement: run` added to an issue, a tick in a plan's status comment, a quote-reply of a
 # plan's question or task and a build branch's pull request closing go to the plan agent, other
-# issue events to triage, other pull requests to review.
+# issue events to triage, `merge: run` added to a pull request to the rebase queue, other pull
+# requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
 # It runs with secrets on events anyone can cause, issues and comments from anyone included.
 # So it never checks out code and never puts event text into a command: the payload reaches
-# curl as a file. The factory's route() functions (plan, triage and review) decide what starts
-# a run; the `if` below only skips events every one of them always ignores.
+# curl as a file. The factory's route() functions (plan, triage, review and rebase) decide what
+# starts a run; the `if` below only skips events every one of them always ignores.
 #
 # Pull request events come through `pull_request`. Under it a fork's run gets no secrets, so the
 # `if` skips pull requests whose head is in another repository: they get no automatic review,
@@ -27,8 +28,10 @@ name: Factory relay
 # `pull_request_target` runs this file from the default branch, never the pull request's, so a
 # pull request cannot change it; it still checks out nothing. The `if` relays only that label,
 # added by a person, to a pull request whose head is in this repository. It is forwarded as
-# `pull_request_target`, which the factory's route() functions accept as a pull request event. GitHub restricts `pull_request_target` on public repositories by default: the
-# repository's Actions policy has to allow it, or these runs fail at startup.
+# `pull_request_target`, which the factory's route() functions accept as a pull request
+# event. GitHub restricts `pull_request_target` on public repositories by default: the
+# repository's Actions policy has to allow it, or these runs fail at startup (runs for the
+# other events are unaffected).
 on:
   issues:
     types: [opened, reopened, labeled]
