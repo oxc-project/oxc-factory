@@ -301,6 +301,11 @@ p {
   overflow-wrap: anywhere;
 }
 
+.brief {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .error-box {
   margin: 12px 0 0;
   padding: 10px 12px;

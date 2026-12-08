@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 import { normalizePath, patternError, touchesPattern, type RepoPolicy } from "../policy.ts";
-import { TRIAGE_FORBIDDEN_PREFIXES } from "../protected.ts";
+import { PLANNED_SKILLS_PREFIX, TRIAGE_FORBIDDEN_PREFIXES } from "../protected.ts";
 import { parseStatus, type BuildStatus } from "./status.ts";
 
 /** Most tasks in a plan. */
@@ -53,7 +53,7 @@ export const planOutputSchema = z.object({
         brief: z
           .string()
           .describe(
-            "Markdown: the problem, and what to read first. No cap of its own, but the status comment shows every brief whole and must fit GitHub's 65,536-character comment limit, so keep briefs to what the implementer needs",
+            "Markdown: the problem, and what to read first. No cap of its own, but every brief shares the plan's 64 KiB of JSON, so keep briefs to what the implementer needs. The status comment does not show briefs; the board page does",
           ),
         done: z
           .array(z.string())
@@ -269,15 +269,36 @@ export function areaTouches(area: string, pattern: string): boolean {
 }
 
 /**
+ * Whether the area `area` lies within the skills a planned build may write
+ * (`PLANNED_SKILLS_PREFIX`): its text up to its first wildcard starts with that prefix as written,
+ * case included, with no `.` or `..` segment. `.agents/skills` (no slash), `.agents/**` or
+ * `.agents/skill?/` do not.
+ */
+function inSkills(area: string): boolean {
+  const trimmed = area.replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+  const wildcard = trimmed.search(/[*?]/);
+  const literal = wildcard === -1 ? trimmed : trimmed.slice(0, wildcard);
+  return (
+    literal.startsWith(PLANNED_SKILLS_PREFIX) &&
+    !trimmed.split("/").some((segment) => segment === "." || segment === "..")
+  );
+}
+
+/**
  * Who builds a task with these file patterns: a person when any of them may touch a path the
- * factory never pushes, the floor's `TRIAGE_FORBIDDEN_PREFIXES` or the policy's
- * `triage_forbidden` (a workflow on a pushed branch runs with the repository's secrets).
+ * factory never pushes from a planned task: the floor's `TRIAGE_FORBIDDEN_PREFIXES` (a workflow on
+ * a pushed branch runs with the repository's secrets), but for an area within the skills under
+ * `.agents/` (`inSkills()`, as `isPlannedForbiddenPath()` allows them), or the policy's
+ * `triage_forbidden`, which can bar the skills too.
  */
 export function buildBy(files: readonly string[], policy: RepoPolicy): BoardTask["build"] {
-  const barred = [...TRIAGE_FORBIDDEN_PREFIXES, ...policy.triage_forbidden];
-  return files.some((area) => barred.some((pattern) => areaTouches(area, pattern)))
-    ? "person"
-    : "factory";
+  const floor = (area: string) =>
+    TRIAGE_FORBIDDEN_PREFIXES.some(
+      (prefix) => areaTouches(area, prefix) && !(prefix === ".agents/" && inSkills(area)),
+    );
+  const barred = (area: string) =>
+    floor(area) || policy.triage_forbidden.some((pattern) => areaTouches(area, pattern));
+  return files.some(barred) ? "person" : "factory";
 }
 
 /** A root name as `nearRootName()` compares it: lowercase, without leading dots or underscores. */

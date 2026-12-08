@@ -9,7 +9,9 @@
  * answers. Nothing here trusts a checkbox's or a quote's text beyond the question id and letter
  * it names.
  *
- * Each task's summary line is `Task tNN: ...`. A comment that quote-replies it gives feedback on
+ * Until the board is approved, each task has a line `Task tNN: <title>` in the status comment,
+ * a paragraph of its own (the briefs are on the board page). A comment that quote-replies it gives
+ * feedback on
  * that task, which is recorded on the board like an answer and makes the factory plan again.
  */
 import { z } from "zod";
@@ -49,7 +51,7 @@ export function questionLine(id: string): string {
   return `Question ${id}:`;
 }
 
-/** The line a task's summary starts with in the status comment, which a quote-reply quotes. */
+/** The line a task starts with in the status comment, which a quote-reply quotes. */
 export function taskLine(id: string): string {
   return `Task ${id}:`;
 }

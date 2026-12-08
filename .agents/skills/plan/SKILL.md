@@ -23,7 +23,8 @@ Use the narrowest directories that hold the change, with a trailing `/`, or sing
 - wiring: `apps/factory/src/index.ts`, `apps/factory/src/agents.ts`, `apps/factory/cloudflare.config.ts`;
 - the website: `apps/website/src/`;
 - docs: `README.md`, `AGENTS.md`, `docs/design/`;
-- skills and the policy: `.agents/`. A task there, or under `.github/`, is built by a person.
+- a skill: `.agents/skills/<agent>/`. The factory builds it; a person merges it.
+- the policy and environment, `.agents/policy.json` and `.agents/environment.json`, and anything under `.github/`: a person builds the task.
 
 Wiring files and `README.md`/`AGENTS.md` are touched by most features. Put them in one task, or make the tasks that touch them depend on each other, or the plan is refused for overlapping areas. Avoid patterns that start with a wildcard: they overlap every other area.
 

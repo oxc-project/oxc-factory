@@ -227,7 +227,8 @@ function TaskDetails({ task }: { task: TaskView }) {
       <h3>
         <span className="mono">{task.id}</span> {task.title}
       </h3>
-      <p>{task.brief}</p>
+      {/* The brief is shown only here, not in the status comment (#89); keep its lines. */}
+      <p className="brief">{task.brief}</p>
       <h4>Files</h4>
       <ul>
         {task.files.map((file) => (

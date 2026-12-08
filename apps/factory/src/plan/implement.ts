@@ -5,7 +5,7 @@
  * so it is unit-tested; `PlanWorkflow` runs it.
  */
 import { IMPLEMENT_AREA, MAX_PLAN_BYTES, clip, type Board, type DirectionPin } from "./board.ts";
-import { STATUS_BUDGET, worstStatusChars } from "./fit.ts";
+import { STATUS_BUDGET, worstStatusBytes } from "./fit.ts";
 
 /** The task title's cap. */
 const MAX_TITLE = 100;
@@ -34,7 +34,7 @@ function fits(board: Board): boolean {
     out_of_scope: board.out_of_scope,
   };
   const bytes = new TextEncoder().encode(JSON.stringify(plan)).length;
-  return bytes <= MAX_PLAN_BYTES && worstStatusChars(board) <= STATUS_BUDGET;
+  return bytes <= MAX_PLAN_BYTES && worstStatusBytes(board) <= STATUS_BUDGET;
 }
 
 /**

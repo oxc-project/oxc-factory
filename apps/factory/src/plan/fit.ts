@@ -1,13 +1,14 @@
 /**
- * Whether a plan's board fits the status comment, the one place that shows every brief whole.
- * GitHub refuses a comment body over `MAX_COMMENT_CHARS`, so a board whose status comment would
- * be longer could be committed but never shown, approved or tracked. A brief has no cap of its
- * own: the briefs share what the rest of the comment leaves. Pure, so it is unit-tested.
+ * Whether a plan's board fits the status comment. The comment does not show the briefs, which
+ * the board page and `board.json` hold (a status comment of about 33 KB, most of it briefs, took
+ * no ticks in GitHub's UI, #89), so what it shows is bounded by the plan's own caps: the summary,
+ * the task titles, the questions and the out-of-scope list. Its longest render must stay within
+ * `STATUS_BUDGET`, well under both GitHub's comment limit and that size, so a person can always
+ * tick its boxes. Pure, so it is unit-tested.
  */
 import {
   MAX_ANSWER_CHARS,
   MAX_FEEDBACK,
-  longestBriefs,
   thousands,
   validatePlan,
   type Board,
@@ -23,6 +24,18 @@ import type { BuildStatus } from "./status.ts";
 
 /** GitHub's cap on a comment's body, in characters. Counted here in UTF-16 code units, which is never fewer. */
 export const MAX_COMMENT_CHARS = 65_536;
+
+/**
+ * The status comment's longest render in UTF-8 bytes, with `COMMENT_MARGIN`: half of GitHub's
+ * limit, under the 33 KB comment whose ticks GitHub's UI did not save (#89; the size at which it
+ * stops is not known). Counted in bytes, so text in a script of several bytes a character stays
+ * under it too; a comment's bytes are never fewer than its UTF-16 code units.
+ */
+export const MAX_STATUS_BYTES = 32_768;
+
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
 
 /**
  * What the worst-case renders leave out: the close-out section, the stopped board's text, the
@@ -82,14 +95,15 @@ function worstLinks(plan: ValidPlan): StatusLinks {
 }
 
 /**
- * The longest status comment the factory shows for `plan`, but for `COMMENT_MARGIN`: the
- * largest of the board as published (waiting for approval, each question on its recommendation),
+ * The longest status comment the factory shows for `plan`, in UTF-8 bytes, but for
+ * `COMMENT_MARGIN`: the largest of the board as published (waiting for approval, each question on
+ * its recommendation),
  * the board waiting for a re-plan with `MAX_FEEDBACK` pieces of task feedback (each shown up to
  * `SHOWN_TEXT_CHARS`) and the longest Other answers, and the approved board while it builds,
  * with those answers and each task's state cell at its longest (a needs-person reason, attempt,
  * pull request and progress link), each with the longest links (`worstLinks()`).
  */
-export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): number {
+export function worstStatusBytes(plan: ValidPlan & { source?: "implement" }): number {
   const recommended = plan.questions.map((question): BoardAnswer => ({
     question: question.id,
     asked_at: TIME,
@@ -148,7 +162,7 @@ export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): nu
     links: worstLinks(plan),
   });
   // An implement board is approved as it is written, so it never takes feedback.
-  if (plan.source === "implement") return Math.max(published.length, building.length);
+  if (plan.source === "implement") return Math.max(...[published, building].map(utf8Bytes));
   // Waiting for the re-plan that task feedback starts: every piece at its longest.
   const feedback: BoardFeedback[] = Array.from({ length: MAX_FEEDBACK }, () => ({
     task: plan.tasks[0]?.id ?? "t01",
@@ -166,22 +180,47 @@ export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): nu
     approval: null,
     links: worstLinks(plan),
   });
-  return Math.max(published.length, building.length, replanning.length);
+  return Math.max(...[published, building, replanning].map(utf8Bytes));
 }
 
-/** The status comment's budget for `worstStatusChars()`. */
-export const STATUS_BUDGET = MAX_COMMENT_CHARS - COMMENT_MARGIN;
+/** The status comment's budget for `worstStatusBytes()`. */
+export const STATUS_BUDGET = MAX_STATUS_BYTES - COMMENT_MARGIN;
 
 /**
- * Why `plan`'s status comment would not fit (`worstStatusChars()` over `STATUS_BUDGET`), naming
- * the longest briefs and how much to cut, for the fix-plan round; empty when it fits.
+ * "q2 and its options are 2,104 bytes", for the three longest parts of `plan` the status comment
+ * shows, in UTF-8 bytes, longest first.
+ */
+function longestParts(plan: ValidPlan): string[] {
+  const parts = [
+    { name: "the summary is", bytes: utf8Bytes(plan.summary) },
+    // Shown twice before approval: in the table and on the task's quotable line.
+    {
+      name: "the task titles, shown twice, are",
+      bytes: 2 * utf8Bytes(plan.tasks.map((task) => task.title).join("")),
+    },
+    { name: "the out-of-scope list is", bytes: utf8Bytes(plan.out_of_scope.join("")) },
+    ...plan.questions.map((question) => ({
+      name: `${question.id} and its options are`,
+      bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
+    })),
+  ];
+  return parts
+    .filter((part) => part.bytes > 0)
+    .sort((a, b) => b.bytes - a.bytes)
+    .slice(0, 3)
+    .map((part) => `${part.name} ${thousands(part.bytes)} bytes`);
+}
+
+/**
+ * Why `plan`'s status comment would not fit (`worstStatusBytes()` over `STATUS_BUDGET`), naming
+ * the longest parts it shows and how much to cut, for the fix-plan round; empty when it fits.
  */
 export function statusSizeErrors(plan: ValidPlan): string[] {
-  const chars = worstStatusChars(plan);
-  if (chars <= STATUS_BUDGET) return [];
-  const over = chars - STATUS_BUDGET;
+  const bytes = worstStatusBytes(plan);
+  if (bytes <= STATUS_BUDGET) return [];
+  const over = bytes - STATUS_BUDGET;
   return [
-    `the plan is too long for its status comment, which shows every brief whole: it would be ${thousands(chars)} characters, and GitHub allows ${thousands(MAX_COMMENT_CHARS)}, of which the factory keeps ${thousands(COMMENT_MARGIN)} for what it adds later. Cut at least ${thousands(over)} characters, most of them from the longest briefs: ${longestBriefs(plan).join("; ")}`,
+    `the plan is too long for its status comment, which shows the summary, the task titles, the questions and the out-of-scope list (not the briefs): it could reach ${thousands(bytes)} bytes of UTF-8, and the factory allows ${thousands(STATUS_BUDGET)}, so people can still tick its boxes. Cut at least ${thousands(over)} bytes, most of them from the longest parts: ${longestParts(plan).join("; ")}`,
   ];
 }
 

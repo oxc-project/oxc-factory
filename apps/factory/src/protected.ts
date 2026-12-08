@@ -120,6 +120,52 @@ export interface PathChange {
 }
 
 /**
+ * Where a planned task's build may write under `.agents/`: the skills, which steer the agents only
+ * once a person merges them (the review agent refuses every `.agents/` change, `mergeDecision()`),
+ * since every agent reads its skill from the default branch or the base commit, never from a
+ * pull request. A person's own coding agent may load the skills of a build branch they check out,
+ * as it may its `AGENTS.md`, which planned tasks could already change: that is accepted, as for
+ * any code on the branch. Case-sensitive, so `.Agents/skills/` stays barred.
+ */
+export const PLANNED_SKILLS_PREFIX = ".agents/skills/";
+
+/**
+ * Whether `path` is inside `PLANNED_SKILLS_PREFIX`, as written: never the directory's own path,
+ * where a file would replace every skill, and no empty, `.` or `..` segment.
+ */
+export function isPlannedSkillPath(path: string): boolean {
+  const trimmed = path.replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+  if (!trimmed.startsWith(PLANNED_SKILLS_PREFIX)) return false;
+  const rest = trimmed.slice(PLANNED_SKILLS_PREFIX.length).split("/");
+  return rest.every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+/**
+ * Whether a planned task's build (not an `implement: run` board's, which keeps the triage floor)
+ * may not change `path`, on any repository: the triage floor, except the skills under
+ * `PLANNED_SKILLS_PREFIX`. `.agents/policy.json`, `.agents/environment.json` and everything else
+ * under `.agents/` stay barred, as do `.github/` and `.vite-hooks/`. Case-insensitive, but for the
+ * skills' own prefix.
+ */
+export function isPlannedForbiddenPath(path: string): boolean {
+  return TRIAGE_FORBIDDEN_PREFIXES.some(
+    (prefix) =>
+      touchesPattern(path, prefix, true) && !(prefix === ".agents/" && isPlannedSkillPath(path)),
+  );
+}
+
+/**
+ * Whether a planned task's build may not make `change`, on the repository with `policy`: the
+ * floor (`isPlannedForbiddenPath`) and the policy's `triage_forbidden`, which can bar the skills
+ * too. Case-insensitive, to be safe.
+ */
+export function plannedForbidden(policy: RepoPolicy): (change: PathChange) => boolean {
+  return ({ path, link }) =>
+    isPlannedForbiddenPath(path) ||
+    policy.triage_forbidden.some((pattern) => touchesPattern(path, pattern, link));
+}
+
+/**
  * Whether a triage fix may not make `change`, on the repository with `policy`: the floor
  * (`isTriageForbiddenPath`) and the policy's `triage_forbidden`. Case-insensitive, to be safe.
  */

@@ -71,8 +71,8 @@ function commitLink(repo: string, sha: string): string {
  * Most characters of an Other answer or a piece of task feedback the status comment shows, as
  * shown (escaped); `board.json` keeps the whole text, and a longer one links to the comment it
  * came from. Shown whole, `MAX_QUESTIONS` answers and `MAX_FEEDBACK` pieces of `MAX_ANSWER_CHARS`
- * each, escaped, would take more than GitHub's comment limit, which the briefs share
- * (`checkPlan()`).
+ * each would take more than the status comment's budget (`STATUS_BUDGET` in `fit.ts`), which they
+ * share with the summary, the task titles, the questions and the out-of-scope list.
  */
 export const SHOWN_TEXT_CHARS = 300;
 
@@ -84,12 +84,27 @@ export const SHOWN_TEXT_CHARS = 300;
 function writerText(board: Board, text: string, comment: number | null): string {
   const shown = inline(text);
   if (shown.length <= SHOWN_TEXT_CHARS) return shown;
-  const cut = `${clip(shown, SHOWN_TEXT_CHARS)
-    .slice(0, -1)
-    .replace(/&(?:lt?)?$/, "")}…`;
+  const cut = cutShown(shown, SHOWN_TEXT_CHARS);
   if (comment === null) return cut;
   return `${cut} ([all of it](https://github.com/${board.repo}/issues/${board.issue}#issuecomment-${comment}))`;
 }
+
+/**
+ * Escaped text cut to `max` characters with `…`. A `&lt;` or a `\|` the cut splits is dropped
+ * whole, so the cut never leaves half an escape.
+ */
+function cutShown(shown: string, max: number): string {
+  if (shown.length <= max) return shown;
+  return `${clip(shown, max)
+    .slice(0, -1)
+    .replace(/&(?:lt?)?$|\\$/, "")}…`;
+}
+
+/**
+ * Most characters of a task's reason the state cell shows, as shown (escaped); the board page
+ * and `status.json` keep it whole.
+ */
+export const SHOWN_REASON_CHARS = 200;
 
 /** Who gave an answer, for the ticked box's line. */
 function answeredBy(answer: BoardAnswer): string {
@@ -132,7 +147,7 @@ function questionLines(board: Board): string[] {
 function stateCell(repo: string, task: TaskStatus, progress: string | null): string {
   const pr = task.pr === null ? "" : ` [#${task.pr}](https://github.com/${repo}/pull/${task.pr})`;
   const attempt = task.attempt > 1 ? ` (attempt ${task.attempt})` : "";
-  const reason = task.reason === null ? "" : `: ${cell(task.reason)}`;
+  const reason = task.reason === null ? "" : `: ${cutShown(cell(task.reason), SHOWN_REASON_CHARS)}`;
   const link = progress === null ? "" : ` · [progress](${progress})`;
   return `${task.state}${attempt}${pr}${reason}${link}`;
 }
@@ -145,6 +160,21 @@ function stateCell(repo: string, task: TaskStatus, progress: string | null): str
 export interface StatusLinks {
   website: string | null;
   progress: ReadonlyMap<string, number>;
+}
+
+/**
+ * Where the status comment sends a reader for the briefs, which it does not show (they made the
+ * comment too long for GitHub to save a tick, #89): the website's board page when there is one,
+ * else `board.json` at the revision shown.
+ */
+function briefsUrl(
+  repo: string,
+  board: Board,
+  sha: string,
+  links: StatusLinks | null,
+): { url: string; page: boolean } {
+  if (links?.website) return { url: `${links.website}/plans/${board.issue}`, page: true };
+  return { url: `https://github.com/${repo}/blob/${sha}/${BOARD_FILE}`, page: false };
 }
 
 /** Hours, to one decimal. */
@@ -220,6 +250,7 @@ export function renderStatus(input: {
   const lines = [statusMarker(board.issue), revisionMarker(sha)];
   if (build) lines.push(statusRevisionMarker(build.tip));
   lines.push("### Plan", "", prose(board.summary), "");
+  const briefs = briefsUrl(repo, board, sha, links);
   lines.push(
     build
       ? "| Task | Title | Depends on | Size | Build | Merge | State |"
@@ -235,28 +266,24 @@ export function renderStatus(input: {
         ? null
         : `https://github.com/${repo}/issues/${board.issue}#issuecomment-${comment}`;
     const state = status ? ` ${stateCell(repo, status, progress)} |` : "";
+    const id = cell(task.id);
+    const anchor = briefs.page ? `#${encodeURIComponent(task.id)}` : "";
     lines.push(
-      `| ${cell(task.id)} | ${cell(task.title)} | ${deps} | ${task.size} | ${task.build} | ${task.merge} |${state}`,
+      `| [${id}](${briefs.url}${anchor}) | ${cell(task.title)} | ${deps} | ${task.size} | ${task.build} | ${task.merge} |${state}`,
     );
   }
-  lines.push("");
-  for (const task of board.tasks) {
-    lines.push(
-      "<details>",
-      // `taskLine()`, which a quote-reply of the summary quotes to give feedback on the task.
-      `<summary>${taskLine(cell(task.id))} ${cell(task.title)}</summary>`,
-      "",
-      `**Files:** ${task.files.map((file) => inlineCode(file, { comment: true })).join(", ")}`,
-      "",
-      prose(task.brief),
-      "",
-      "**Done when:**",
-      "",
-      ...task.done.map((done) => `- ${inline(done)}`),
-      "",
-      "</details>",
-      "",
-    );
+  lines.push(
+    "",
+    briefs.page
+      ? `Each task's brief, files and done-when list are on [the board page](${briefs.url}), which shows the board branch's newest revision, and in [\`${BOARD_FILE}\`](https://github.com/${repo}/blob/${sha}/${BOARD_FILE}) at this one; a task's id links to the page.`
+      : `Each task's brief, files and done-when list are in [\`${BOARD_FILE}\`](${briefs.url}); a task's id links to it.`,
+    "",
+  );
+  if (!approval) {
+    // `taskLine()`, which a quote-reply of the line quotes to give feedback on the task. Each on
+    // its own paragraph, ending with the title, which `sameTitle()` compares.
+    for (const task of board.tasks)
+      lines.push(`${taskLine(cell(task.id))} ${cell(task.title)}`, "");
   }
   const feedback = board.feedback ?? [];
   if (feedback.length > 0) {
@@ -273,7 +300,7 @@ export function renderStatus(input: {
     );
   } else if (!approval && !board.replan) {
     lines.push(
-      `To change a task, someone who can push quote-replies its line \`Task tNN:\` (select it in the task's summary, then Quote reply) and writes what should change below the quote; one comment can give feedback on several tasks. The factory records it and plans again, without a label.`,
+      `To change a task, someone who can push quote-replies its line \`Task tNN:\` above (select the line, then Quote reply) and writes what should change below the quote; one comment can give feedback on several tasks. The factory records it and plans again, without a label.`,
       "",
     );
   }

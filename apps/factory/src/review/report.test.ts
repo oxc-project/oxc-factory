@@ -388,6 +388,23 @@ describe("mergeDecision", () => {
       );
     expect(decide(["src/a.ts"])).toEqual({ merge: true });
     expect(decide([".github/workflows/ci.yml"])).toMatchObject({ merge: false });
+    // The factory may build a skill, but only a person merges one, whatever the policy lists.
+    const skills = {
+      ...NO_POLICY,
+      auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [".agents/skills/"] },
+    };
+    expect(
+      mergeDecision(
+        planned({
+          paths: [".agents/skills/build/SKILL.md"],
+          policy: { ok: true, policy: skills },
+          plannedTask: { ok: true, files: [".agents/skills/build/"] },
+        }),
+      ),
+    ).toEqual({
+      merge: false,
+      reason: "it changes `.agents/skills/build/SKILL.md`, which only a maintainer merges",
+    });
     expect(decide(["package.json"])).toMatchObject({
       merge: false,
       reason: expect.stringContaining("this planned task changes `package.json`"),
