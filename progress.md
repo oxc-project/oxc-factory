@@ -168,3 +168,4 @@
 - 2026-12-08 02:09Z: m7 landed 08193ca on factory-m1/m7-wiring (1 commit on 2dd8e30, Dunqing/Dunqing; gate passed, worker-reported; builder bound, concurrency 6 instead of maxInstances (config refuses it); wip/factory-m1-m7 stale, to delete). Row 8 gotchas added to m8. rm7 claimed.
 - 2026-12-08 02:10Z: started rm7 (session_018ogyda38fk4eLaSxEzbuP9). Running: rm7. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 02:12Z: rm7 landed (no must-fix/nit-bug: 2 nits (website says plan builds nothing; README plan concurrency), 3 noting-only). No fix round; nits passed to m8. m7 final tip 08193ca. m8 claimed.
+- 2026-12-08 02:13Z: started m8 (session_018ogydbXPZ3ngKEnNhFHuaj, from 08193ca). Running: m8. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
