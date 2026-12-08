@@ -1,0 +1,30 @@
+---
+name: build
+description: Build one task of an approved plan in oxc-factory. Use when implementing a planned task within its file area, fixing it after a review, or rebuilding it after a conflict.
+---
+
+# Building planned tasks in oxc-factory
+
+oxc-factory is a Vite+ monorepo of Cloudflare Workers (pnpm workspace under `apps/*`). Read `AGENTS.md` first: it has the code map and the rules every change must keep. The agents live in `apps/factory` and the website in `apps/website`. Design notes live in `docs/design/`; read the one the plan or the task names, if any.
+
+## Building a task
+
+- Build what the task's brief and done conditions say, and nothing more. The plan's summary is context; other tasks are built separately, and the ones this task depends on are already merged.
+- Stay within the task's area. If meeting a done condition needs a file outside it, return `implemented: false` and name the file; a maintainer re-plans. Do not work around the area, for example by moving code into a file you may touch.
+- Follow the shape of what exists. A new agent, for example, gets its own `apps/factory/src/<agent>/` (workflow, agent, prompt, report, and webhook if events start it), its exports in `src/index.ts`, its Durable Object accessor in `src/agents.ts`, and its bindings in `cloudflare.config.ts`.
+- Keep the rules in `AGENTS.md`: new code runs in Workflow steps, agents get no credentials and write nothing to GitHub themselves, and untrusted text stays data. Never loosen a check that decides what merges.
+- Test new pure logic with a `*.test.ts` file next to it, importing from `vite-plus/test`. Tests cannot import a `workflow.ts` (it imports `cloudflare:workflows`), so put logic a Workflow needs in a separate module and test that.
+- When behavior or the code map changes and the area includes them, update `README.md`, the code map in `AGENTS.md`, and the agent's page under `docs/agents/`.
+
+## Your report
+
+The summary becomes the pull request's description. Write it for a reviewer who has not seen the plan: what the change does, then one line per done condition saying how it is met, and what you could not check in the sandbox (anything that needs the deployed Workers). No closing keywords: the issue closes when the whole board is done.
+
+## Fix rounds
+
+- **After a review:** the workspace holds the pull request's head. Address what the review says blocks the merge, on top of the existing change. Your summary replaces the pull request's description, so it describes the whole pull request after the fix, not only the fix; end it with a short list of what each finding got (fixed, or why not).
+- **After a conflict:** the workspace holds the default branch's newer head, and the old head is fetched for reference. Read the old change with the `git diff <merge base> <old head>` the prompt gives, then make the same change again on the current code: re-edit each file by hand, adapting it to what changed since, rather than applying the old diff or checking out old files, which would revert newer work. Re-run the tests the old change added; they must still pass.
+
+## Verification
+
+`vp run ready` must pass from the repository root on the final state. It runs typegen, `vp check` (format, lint, types), every app's tests and both builds. Run `vp check --fix` first to fix formatting.

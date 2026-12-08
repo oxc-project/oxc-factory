@@ -1,6 +1,6 @@
 # oxc-factory
 
-An autonomous software factory for open source projects: AI agents that do a project's routine maintenance without a human in the loop. They upgrade dependencies, triage issues and fix bugs, and review pull requests, and the factory merges their work when its rules allow. It runs on Cloudflare.
+An autonomous software factory for open source projects: AI agents that do a project's routine maintenance without a human in the loop. They upgrade dependencies, triage issues and fix bugs, review pull requests, and plan and build larger changes a maintainer approves, and the factory merges their work when its rules allow. It runs on Cloudflare.
 
 **This repository's factory:** [oxc-factory.bchen-individual-account.workers.dev](https://oxc-factory.bchen-individual-account.workers.dev) shows every agent's runs, steps and logs. It is behind Cloudflare Access, so sign in to see it. The agents' own Worker, `factory.bchen-individual-account.workers.dev`, has no pages: it answers only the GitHub events and manual runs sent to it, and `Not found` to anything else.
 
@@ -13,14 +13,15 @@ An autonomous software factory for open source projects: AI agents that do a pro
 | [bump-deps](docs/agents/bump-deps.md) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request. It merges automatically only if the repository policy allows every changed path and CI passes. |
 | [triage](docs/agents/triage.md)       | An issue is opened or reopened                       | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request, assigns it to its code owner, and implements it once they approve.                                    |
 | [review](docs/agents/review.md)       | A pull request is opened, pushed to, or marked ready | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                                                                                       |
-| [plan](docs/agents/plan.md)           | A maintainer labels an issue `plan: run`             | Turns a direction issue into a task board on a branch, and records a maintainer's `plan: approved` of it. It builds nothing yet.                                                      |
+| [plan](docs/agents/plan.md)           | A maintainer labels an issue `plan: run`             | Turns a direction issue into a task board on a branch. Once a maintainer adds `plan: approved`, it schedules the board's tasks, in dependency order, until each is merged.            |
+| [build](docs/agents/build.md)         | The plan agent schedules a task                      | Builds one task of an approved board within its file area, opens a pull request for review, and runs fix rounds on review findings and conflicts. A person merges it by default.      |
 
 Each agent follows a skill that the repository commits, `.agents/skills/<agent>/SKILL.md`, in the [Agent Skills](https://agentskills.io) format. The skill says what to do on that repository. The factory enforces the rules that hold on every repository:
 
 - **Agents hold no credentials.** An agent works in a Linux sandbox with a clone of the repository and no tokens. Every write to GitHub (commits, comments, labels, assignees, reviews, merges) is a Workflow step outside the agent's reach.
 - **Untrusted text stays data.** Anyone can write an issue, a pull request or a comment. The agent is told so, but the protection does not depend on it: mentions in the agent's text never notify anyone, and labels and assignees come from the repository, not from the agent.
 - **The factory checks the agent's work.** It runs `vp run ready` itself before it opens a pull request.
-- **The factory decides what merges.** Without a human, it merges only approved pull requests from maintainers and the triage agent's own fixes, and never a change to `.github/`, `.agents/` or `.vite-hooks/`.
+- **The factory decides what merges.** Without a human, it merges only approved pull requests from maintainers, and the triage and build agents' own pull requests where the repository's policy lists every changed path, and never a change to `.github/`, `.agents/` or `.vite-hooks/`.
 
 The model is GLM-5.3 on Workers AI, called through AI Gateway.
 
@@ -38,13 +39,14 @@ How each agent works, and how to use it on a repository, is in [`docs/agents/`](
 
   - triage: comment `/triage` on the issue, or run the Run an agent workflow with the issue's number, which calls `POST /triage` with `{"issue": <number>}`. Both go through the issue's run queue.
   - review: comment `/review` on the pull request.
-  - plan: add the `plan: run` label to the issue. Approve with the `plan: approved` label.
+  - plan: add the `plan: run` label to the issue. Approve with the `plan: approved` label, which starts building the board's tasks; `plan: stop` pauses it, and `plan: approved` again resumes it.
+  - build: started only by the plan agent's scheduler, for a task of an approved board.
 
 - **Inspect a run in the terminal**, with your `cf` login (see [Your shell](#your-shell)):
 
   ```bash
   # Status and per-step errors
-  vpx cf workflows instances get <run-id> --workflow-name <bump-deps|triage|review|plan>
+  vpx cf workflows instances get <run-id> --workflow-name <bump-deps|triage|review|plan|build>
 
   # The run's log; leave out the run id to list recent runs, add -v for full command output
   vpx apps/factory/scripts/logs.ts [run-id] [-v]
@@ -111,15 +113,15 @@ The factory:
 
 Besides the secrets above, `apps/factory/cloudflare.config.ts` sets:
 
-| Name                                                                   | Value                                                                                                                                        |
-| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TARGET_REPO`                                                          | The repository bump-deps keeps up to date.                                                                                                   |
-| `TRIAGE_REPO`                                                          | The repository whose issues triage handles. Deliveries from other repositories are ignored.                                                  |
-| `REVIEW_REPO`                                                          | The repository whose pull requests review handles. Deliveries from other repositories are ignored.                                           |
-| `PLAN_REPO`                                                            | The repository whose direction issues plan handles. Deliveries from other repositories are ignored.                                          |
-| `BUMP_AGENT`, `TRIAGE_AGENT`, `REVIEW_AGENT`, `PLAN_AGENT`             | The agents' Durable Objects. The Agents SDK finds a Workflow's agent by binding name, so each binding is its class name in upper snake case. |
-| `SNAPSHOT_REGISTRY`                                                    | The Durable Object that keeps each agent class's sandbox snapshots: tools, and one per repository environment.                               |
-| `BUMP_WORKFLOW`, `TRIAGE_WORKFLOW`, `REVIEW_WORKFLOW`, `PLAN_WORKFLOW` | The `bump-deps`, `triage`, `review` and `plan` Workflows.                                                                                    |
+| Name                                                                                     | Value                                                                                                                                        |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TARGET_REPO`                                                                            | The repository bump-deps keeps up to date.                                                                                                   |
+| `TRIAGE_REPO`                                                                            | The repository whose issues triage handles. Deliveries from other repositories are ignored.                                                  |
+| `REVIEW_REPO`                                                                            | The repository whose pull requests review handles. Deliveries from other repositories are ignored.                                           |
+| `PLAN_REPO`                                                                              | The repository whose direction issues plan handles, and whose approved boards build builds. Deliveries from other repositories are ignored.  |
+| `BUMP_AGENT`, `TRIAGE_AGENT`, `REVIEW_AGENT`, `PLAN_AGENT`, `BUILD_AGENT`                | The agents' Durable Objects. The Agents SDK finds a Workflow's agent by binding name, so each binding is its class name in upper snake case. |
+| `SNAPSHOT_REGISTRY`                                                                      | The Durable Object that keeps each agent class's sandbox snapshots: tools, and one per repository environment.                               |
+| `BUMP_WORKFLOW`, `TRIAGE_WORKFLOW`, `REVIEW_WORKFLOW`, `PLAN_WORKFLOW`, `BUILD_WORKFLOW` | The `bump-deps`, `triage`, `review`, `plan` and `build` Workflows. Without `BUILD_AGENT`, an approved board builds nothing.                  |
 
 The website Worker has only `CLOUDFLARE_READ_TOKEN`.
 
@@ -136,7 +138,8 @@ cron, POST /run ──────────────┐
 Actions relay, POST /triage ──┴─► factory Worker ─┬─► BumpAgent (per repository) ─► BumpDepsWorkflow ─┐
                                                   ├─► TriageAgent (per issue) ────► TriageWorkflow ───┤
                                                   ├─► ReviewAgent (per PR) ───────► ReviewWorkflow ───┤
-                                                  └─► PlanAgent (per direction) ──► PlanWorkflow ─────┤
+                                                  ├─► PlanAgent (per direction) ──► PlanWorkflow ─────┤
+                                                  └─► BuildAgent (per task) ──────► BuildWorkflow ────┤
                                                       each agent owns a Container sandbox ◄─ commands ─┤
                                                                                                        ├─► agent turns ─► AI Gateway ─► Workers AI
                                                                                                        └─► GitHub API
@@ -144,10 +147,10 @@ website Worker ─► Cloudflare API (read-only) ─► Workflows, Workers Logs
 ```
 
 - **[Workers](https://developers.cloudflare.com/workers/):** two of them. `factory` runs the agents: a cron trigger (`0 2 * * 1`) for bump-deps, `POST /webhook` for issue and pull request events, and `POST /run` and `POST /triage` for manual runs. `oxc-factory` serves the website.
-- **[Durable Objects](https://developers.cloudflare.com/durable-objects/):** SQLite-backed, one per job: a `BumpAgent` per target repository, a `TriageAgent` per issue, a `ReviewAgent` per pull request, and a `PlanAgent` per direction issue (named `<repo>#<number>`). Each owns its sandbox, runs the agent's turns and remembers its current run. The triage, review and plan agents queue their runs: one active, one pending. `SnapshotRegistry` keeps each agent class's sandbox snapshots.
-- **[Agents SDK](https://developers.cloudflare.com/agents/) and [Think](https://developers.cloudflare.com/agents/harnesses/think/):** the four agents are Think agents with a shared `SandboxAgent` base. Think runs the model loop, the tool calls (`run_command`, `write_file`, `fetch_url`), and the structured-output turns that return the agents' reports.
-- **[Workflows](https://developers.cloudflare.com/workflows/):** each run is a `ThinkWorkflow`. Its steps are durable and retried on their own, so a restarted run resumes where it stopped, and `step.prompt` runs an agent turn as a step and checks its output against a schema. bump-deps and plan run one at a time, triage and review two each, and runs are kept for 30 days. Run ids make repeats harmless: a re-delivered cron joins that day's `bump-<date>` run, and a triage or review id includes the webhook delivery id, so a redelivery is a duplicate.
-- **[Containers](https://developers.cloudflare.com/containers/):** the sandboxes (`factory-bump-deps-sandbox`, `factory-triage-sandbox`, `factory-review-sandbox` and `factory-plan-sandbox`, instance type `standard-2`), from the Cloudflare-managed `cloudflare/debian-trixie` image, so there is no Dockerfile. Only a run's prepare step starts one. It stops after 30 idle minutes, and the run destroys it at cleanup.
+- **[Durable Objects](https://developers.cloudflare.com/durable-objects/):** SQLite-backed, one per job: a `BumpAgent` per target repository, a `TriageAgent` per issue, a `ReviewAgent` per pull request, a `PlanAgent` per direction issue (named `<repo>#<number>`), and a `BuildAgent` per planned task (`<repo>#<number>/<task id>`). Each owns its sandbox, runs the agent's turns and remembers its current run. The triage, review, plan and build agents queue their runs: one active, one pending. `SnapshotRegistry` keeps each agent class's sandbox snapshots.
+- **[Agents SDK](https://developers.cloudflare.com/agents/) and [Think](https://developers.cloudflare.com/agents/harnesses/think/):** the five agents are Think agents with a shared `SandboxAgent` base. Think runs the model loop, the tool calls (`run_command`, `write_file`, `fetch_url`), and the structured-output turns that return the agents' reports.
+- **[Workflows](https://developers.cloudflare.com/workflows/):** each run is a `ThinkWorkflow`. Its steps are durable and retried on their own, so a restarted run resumes where it stopped, and `step.prompt` runs an agent turn as a step and checks its output against a schema. bump-deps and plan run one at a time, triage and review two each, build six (and at most three per board), and runs are kept for 30 days. Run ids make repeats harmless: a re-delivered cron joins that day's `bump-<date>` run, and a triage or review id includes the webhook delivery id, so a redelivery is a duplicate.
+- **[Containers](https://developers.cloudflare.com/containers/):** the sandboxes (`factory-bump-deps-sandbox`, `factory-triage-sandbox`, `factory-review-sandbox`, `factory-plan-sandbox` and `factory-build-sandbox`, at most six of the last, instance type `standard-2`), from the Cloudflare-managed `cloudflare/debian-trixie` image, so there is no Dockerfile. Only a run's prepare step starts one. It stops after 30 idle minutes, and the run destroys it at cleanup.
 - **Container snapshots:** every run starts a fresh sandbox, destroying any left running. When it starts from the image, after installing git, libatomic1 and Vite+, the prepare step snapshots the sandbox before cloning, so the snapshot holds tools only. Later runs of the same agent, on any issue or pull request, restore it and skip the installs. It is keyed on the image and the install script, retaken weekly, and rebuilt if a restore fails. A repository with an [environment](#repository-environments) gets a second snapshot per agent, taken right after its setup ran on the default branch, before any pull request or agent code runs; the clone token is never in it.
 - **[Workers AI](https://developers.cloudflare.com/workers-ai/) and [AI Gateway](https://developers.cloudflare.com/ai-gateway/):** the model is GLM-5.3 (`@cf/zai-org/glm-5.3`), called over HTTPS through the AI Gateway account's `default` gateway. That account may differ from the one the Workers run in.
 - **[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/):** the factory writes structured events (`log(event, fields)`) tagged with the run id, and the website and `scripts/logs.ts` read them back per run.
