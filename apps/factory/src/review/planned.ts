@@ -9,7 +9,7 @@ import { readApprovedBoard } from "../plan/branch.ts";
 import { STATUS_CAPS, type ReviewVerdict } from "../plan/schedule.ts";
 import { STATUS_FILE, type TaskState } from "../plan/status.ts";
 import { POLICY_PATH, type ParsedPolicy } from "../policy.ts";
-import type { PlannedTask, Verdict } from "./report.ts";
+import type { PlannedTask, Review, Verdict } from "./report.ts";
 
 /**
  * Task `task` of the plan board on issue `issue`, read live from the board branch as the builder
@@ -100,6 +100,48 @@ export interface RecordedVerdict {
   verdict: Verdict;
   /** The review run that posted it. */
   runId: string;
+  /**
+   * What a fix round is asked to address (`fixFindings()`), from the review run's own output.
+   * Missing on a verdict recorded before fix rounds existed: the build refuses that round.
+   */
+  fix?: FixFindings;
+}
+
+/** A review's findings as a fix round's prompt shows them: the reviewer's own text, capped. */
+export interface FixFindings {
+  summary: string;
+  findings: { path: string; line: number; severity: string; body: string }[];
+}
+
+/** Findings a fix round is shown at most, and the code points kept of each text. */
+export const MAX_FIX_FINDINGS = 20;
+export const MAX_FIX_TEXT = 4000;
+
+/** The first `max` code points of `text`, so a cut never splits a surrogate pair. */
+function cap(text: string, max: number): string {
+  const points = Array.from(text);
+  return points.length > max ? `${points.slice(0, max).join("")}…` : text;
+}
+
+/**
+ * What a fix round of a build pull request is asked to address, from the review the agent
+ * returned: its summary and its blocking findings, or every finding when none blocks (a
+ * `request-changes` whose reasons are only suggestions), each capped so the record stays small.
+ * The text is the reviewer's, which read the pull request's untrusted code: the fix prompt wraps
+ * it as data. Pure, so it is unit-tested.
+ */
+export function fixFindings(review: Pick<Review, "summary" | "findings">): FixFindings {
+  const blocking = review.findings.filter((finding) => finding.severity === "blocking");
+  const chosen = (blocking.length > 0 ? blocking : review.findings).slice(0, MAX_FIX_FINDINGS);
+  return {
+    summary: cap(review.summary, MAX_FIX_TEXT),
+    findings: chosen.map((finding) => ({
+      path: cap(finding.path, 500),
+      line: finding.line,
+      severity: finding.severity,
+      body: cap(finding.body, MAX_FIX_TEXT),
+    })),
+  };
 }
 
 /**

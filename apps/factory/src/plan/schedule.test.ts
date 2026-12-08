@@ -227,6 +227,60 @@ describe("nextActions", () => {
     expect(kinds(next.actions)).toEqual(["notify needs-person"]);
   });
 
+  it("ends a fix round's task merged when its pull request merged, and charges a finished round", () => {
+    const b = board([task("t01"), task("t02", ["t01"])]);
+    const status = withTask(b, "t01", {
+      state: "fixing",
+      attempt: 1,
+      fix_rounds: 1,
+      fix_cause: "review",
+      pr: 7,
+      head: HEAD,
+    });
+    const merged = openPr({ state: "merged", head: HEAD2 });
+    for (const run of [
+      { kind: "running" },
+      { kind: "succeeded", ms: 5 },
+      { kind: "failed", ms: 5, retry: true },
+    ] as const) {
+      const next = nextActions(b, status, facts({ t01: { run, pr: merged } }), SHA);
+      expect(next.status.tasks[0]).toMatchObject({ state: "merged", head: HEAD2, fix_cause: null });
+      expect(next.status.sandbox_ms).toBe(run.kind === "running" ? 0 : 5);
+      expect(kinds(next.actions)).toEqual(["build t02#1"]);
+      expect(check(b, next.status)).toMatchObject({ ok: true });
+    }
+    // Another pull request merged from the branch is not the round's.
+    const other = nextActions(
+      b,
+      status,
+      facts({
+        t01: { run: { kind: "succeeded", ms: 5 }, pr: openPr({ number: 8, state: "merged" }) },
+      }),
+      SHA,
+    );
+    expect(other.status.tasks[0]!.state).toBe("needs-person");
+  });
+
+  it("hands a fix round that failed or was superseded to a person", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", {
+      state: "fixing",
+      attempt: 1,
+      fix_rounds: 1,
+      fix_cause: "conflict",
+      pr: 7,
+      head: HEAD,
+    });
+    const next = nextActions(
+      b,
+      status,
+      facts({ t01: { run: { kind: "failed", ms: 5, retry: true }, pr: openPr() } }),
+      SHA,
+    );
+    expect(next.status.tasks[0]).toMatchObject({ state: "needs-person", fix_cause: null });
+    expect(kinds(next.actions)).toEqual(["notify needs-person"]);
+  });
+
   it("hands a task to a person when its branch has someone else's commit or its PR closes", () => {
     const b = board([task("t01")]);
     const status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });

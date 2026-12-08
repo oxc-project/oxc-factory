@@ -5,6 +5,7 @@
  */
 import type { BuildAction } from "../plan/advance.ts";
 import type { TaskStatus } from "../plan/status.ts";
+import { LIST_FILES_LIMIT } from "../review/report.ts";
 
 /**
  * A request to the task's build agent; also the BuildWorkflow's params.
@@ -59,4 +60,113 @@ export function currentRunId(issue: number, task: TaskStatus): string {
         round: task.fix_rounds,
       })
     : buildRunId({ issue, task: task.id, kind: "build", attempt: task.attempt });
+}
+
+/**
+ * Whether the task's `status.json` entry names `trigger` as its current run: `building` at this
+ * attempt, or `fixing` at this attempt and round, for the same cause, pull request and head.
+ * Pure, so it is unit-tested.
+ */
+export function namesRun(
+  current: Pick<TaskStatus, "state" | "attempt" | "fix_rounds" | "fix_cause" | "pr" | "head">,
+  trigger: BuildTrigger,
+): boolean {
+  if (current.attempt !== trigger.attempt) return false;
+  if (trigger.kind === "build") return current.state === "building";
+  return (
+    current.state === "fixing" &&
+    current.fix_rounds === trigger.round &&
+    current.fix_cause === trigger.cause &&
+    current.pr === trigger.pr &&
+    current.head === trigger.head
+  );
+}
+
+/** What `fixPullProblem()` reads of the round's pull request (`pulls.get`). */
+export interface FixPull {
+  state: string;
+  merged_at: string | null;
+  user: { login: string } | null;
+  head: { ref: string; sha: string; repo: { full_name: string } | null };
+}
+
+/**
+ * Why fix round `trigger` cannot run on its pull request `pull`, read live: refused unless the
+ * App (`botLogin`) opened it from the task's build branch `branch` in `repo`, so someone else's
+ * pull request is never checked out and installed in the build sandbox; superseded once it
+ * closed or moved off the head the scheduler read. Null when the round may run. Pure, so it is
+ * unit-tested.
+ */
+export function fixPullProblem(
+  pull: FixPull,
+  trigger: Extract<BuildTrigger, { kind: "fix" }>,
+  expected: { branch: string; repo: string; botLogin: string },
+): { kind: "refused" | "superseded"; reason: string } | null {
+  const { pr, head } = trigger;
+  const sameRepo = pull.head.repo?.full_name.toLowerCase() === expected.repo.toLowerCase();
+  if (pull.head.ref !== expected.branch || !sameRepo) {
+    return { kind: "refused", reason: `pull request #${pr} is not from ${expected.branch}` };
+  }
+  if (pull.user?.login !== expected.botLogin) {
+    return { kind: "refused", reason: `pull request #${pr} is not the factory's own` };
+  }
+  if (pull.state !== "open" || pull.merged_at !== null) {
+    return { kind: "superseded", reason: `pull request #${pr} is no longer open` };
+  }
+  if (pull.head.sha !== head) {
+    return { kind: "superseded", reason: `pull request #${pr} moved since the scheduler read it` };
+  }
+  return null;
+}
+
+/** The branch tip's commit, as `repos.getCommit` reads it, when the tip is not the round's head. */
+export interface TipCommit {
+  sha: string;
+  /** Whether the App made it (`isAppCommit`). */
+  app: boolean;
+  parents: readonly string[];
+  message: string;
+  tree: string;
+}
+
+/**
+ * Why a fix round must not move its build branch from `tip`, the branch's tip read at the push,
+ * or null. The round's change is made on (a review's) or replaces (a conflict's) `fix.head`, so
+ * any other tip, such as an "Update branch" merge pushed during the round, would be dropped.
+ * The one exception is the round's own earlier push, which a retried pull-request step finds:
+ * `own.commit` is then the App's, with `own.base` (the commit the round builds on) as its only
+ * parent, a message that names `own.runId`, and, once the retry has made its commit, the same
+ * tree (`own.tree`). Anything else, or a tip commit that could not be read, fails closed.
+ * Pure, so it is unit-tested.
+ */
+export function fixTipProblem(
+  fix: { pr: number; head: string },
+  tip: string | null,
+  own?: { commit: TipCommit | null; base: string; runId: string; tree?: string },
+): string | null {
+  if (tip === fix.head) return null;
+  const commit = own?.commit;
+  if (
+    tip !== null &&
+    commit?.sha === tip &&
+    commit.app &&
+    commit.parents.length === 1 &&
+    commit.parents[0] === own!.base &&
+    commit.message.includes(`(${own!.runId})`) &&
+    (own!.tree === undefined || commit.tree === own!.tree)
+  ) {
+    return null;
+  }
+  return `the branch of pull request #${fix.pr} moved to ${tip ?? "nothing"} since load-task`;
+}
+
+/**
+ * Why the pull request's file list cannot be trusted as complete, or null: `pulls.listFiles`
+ * stops at `LIST_FILES_LIMIT` files, so a list at that cap, or one whose length differs from the
+ * pull request's `changed_files`, may miss paths the policy refuses. Pure, so it is unit-tested.
+ */
+export function incompleteFileList(listed: number, changed: number): string | null {
+  return listed >= LIST_FILES_LIMIT || listed !== changed
+    ? `GitHub listed ${listed} of the ${changed} files the pull request changes, so the factory cannot check them all`
+    : null;
 }

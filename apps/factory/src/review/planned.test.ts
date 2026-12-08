@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { plannedTaskOf, scheduleVerdict } from "./planned.ts";
+import {
+  MAX_FIX_FINDINGS,
+  MAX_FIX_TEXT,
+  fixFindings,
+  plannedTaskOf,
+  scheduleVerdict,
+} from "./planned.ts";
 
 type Checked = Parameters<typeof plannedTaskOf>[0];
 
@@ -85,5 +91,33 @@ describe("scheduleVerdict", () => {
     expect(scheduleVerdict({ verdict: "approve", runId })).toBe("approve");
     expect(scheduleVerdict({ verdict: "request-changes", runId })).toBe("blocking");
     expect(scheduleVerdict({ verdict: "comment", runId })).toBe("none");
+  });
+});
+
+describe("fixFindings", () => {
+  const finding = (severity: "blocking" | "suggestion" | "question", body = "Fix it.") => ({
+    path: "docs/a.md",
+    line: 3,
+    severity,
+    body,
+  });
+
+  it("keeps the blocking findings, or every finding when none blocks", () => {
+    const mixed = fixFindings({
+      summary: "No.",
+      findings: [finding("suggestion"), finding("blocking", "Broken."), finding("question")],
+    });
+    expect(mixed).toEqual({ summary: "No.", findings: [finding("blocking", "Broken.")] });
+    const soft = fixFindings({ summary: "No.", findings: [finding("suggestion")] });
+    expect(soft.findings).toEqual([finding("suggestion")]);
+  });
+
+  it("caps the number of findings and the length of each text", () => {
+    const many = Array.from({ length: MAX_FIX_FINDINGS + 5 }, () => finding("blocking"));
+    const long = "x".repeat(MAX_FIX_TEXT + 10);
+    const capped = fixFindings({ summary: long, findings: [finding("blocking", long), ...many] });
+    expect(capped.findings).toHaveLength(MAX_FIX_FINDINGS);
+    expect(Array.from(capped.summary)).toHaveLength(MAX_FIX_TEXT + 1);
+    expect(capped.findings[0]!.body.endsWith("…")).toBe(true);
   });
 });
