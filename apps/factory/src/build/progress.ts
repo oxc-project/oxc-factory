@@ -5,8 +5,9 @@
  * Workflow renders them and writes the comment in a best-effort step.
  *
  * The comment holds only the factory's fixed phrases, times, numbers, the task's title as the
- * approved board has it (through `neutralize()`), and paths the factory checked (through
- * `inlineCode()`): never an error's text, a command's output or a URL from the sandbox.
+ * approved board has it (through `neutralize()`), paths the factory checked (through
+ * `inlineCode()`), and the implementer's stated reason for not building a task, cut to one line in
+ * an inline code span, so nothing in it renders: never an error's text or a command's output.
  */
 import { inlineCode, neutralize } from "../markdown.ts";
 import type { LegacyBuildTrigger } from "./trigger.ts";
@@ -28,7 +29,14 @@ export type FailureWhy =
   | { kind: "policy" }
   | { kind: "skill" }
   | { kind: "merge-base" }
-  | { kind: "not-implemented" }
+  /**
+   * The implementer returned `implemented: false`, with its stated reason, one line, cut to
+   * `MAX_REASON_CHARS` (`implementerReason()`). Agent text: shown in an inline code span, so no
+   * link, image or HTML in it renders. Runs recorded before the reason was kept have none.
+   */
+  | { kind: "not-implemented"; reason?: string }
+  /** Every implement turn, the first and each continuation, ran out of steps (`afterImplementTurn()`). */
+  | { kind: "too-big"; turns: number; outOfTime?: boolean }
   | { kind: "moved-head" }
   | { kind: "no-changes" }
   | { kind: "unsupported" }
@@ -86,6 +94,18 @@ export interface TaskProgress {
   title: string;
   commentId: number | null;
   runs: RunProgress[];
+}
+
+/** The most of the implementer's stated reason a failure keeps and shows. */
+export const MAX_REASON_CHARS = 300;
+
+/**
+ * The implementer's stated reason, as a `not-implemented` failure keeps it: its whitespace
+ * collapsed to one line and cut to `MAX_REASON_CHARS` code points, before `inlineCode()` wraps it
+ * where it is shown, so a cut never splits what wrapping adds.
+ */
+export function implementerReason(text: string): string {
+  return Array.from(text.replaceAll(/\s+/g, " ").trim()).slice(0, MAX_REASON_CHARS).join("");
 }
 
 export const MAX_SHOWN_PATHS = 10;
@@ -267,6 +287,13 @@ function paths(list: PathList): string {
   return more > 0 ? `${shown} and ${more} more` : shown;
 }
 
+/** Why an implement phase that kept running out of steps failed; also its recorded reason. */
+export function tooBigPhrase(turns: number, outOfTime = false): string {
+  const ran = `ran out of steps after ${turns} ${turns === 1 ? "turn" : "turns"}`;
+  const left = outOfTime ? ", with too little time left for another" : "";
+  return `${ran}${left}; the task is likely too big for one build: split it with task feedback or build it yourself`;
+}
+
 /** The fixed phrase for `why`. */
 export function failurePhrase(why: FailureWhy): string {
   switch (why.kind) {
@@ -278,8 +305,14 @@ export function failurePhrase(why: FailureWhy): string {
       return "the build skill is missing or invalid";
     case "merge-base":
       return "the pull request's merge base is not in the clone";
-    case "not-implemented":
-      return "the implementer said the task cannot be built as approved";
+    case "not-implemented": {
+      const reason = why.reason ? implementerReason(why.reason) : "";
+      return reason
+        ? `the implementer said the task cannot be built as approved: ${inlineCode(reason, { comment: true })}`
+        : "the implementer said the task cannot be built as approved";
+    }
+    case "too-big":
+      return tooBigPhrase(why.turns, why.outOfTime);
     case "moved-head":
       return "the workspace moved off the cloned commit";
     case "no-changes":

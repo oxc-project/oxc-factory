@@ -1,4 +1,4 @@
-import { Think, type ChatErrorContext } from "@cloudflare/think";
+import { Think, type ChatErrorContext, type TurnConfig, type TurnContext } from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
 import { tool } from "ai";
 import { z } from "zod";
@@ -240,6 +240,7 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/;
  * outside this class. Subclasses supply the system prompt and the snapshot name.
  */
 export abstract class SandboxAgent extends Think<Env> {
+  /** Each turn's step cap, unless `beforeTurn()` sets one (the build agent's, `build/budget.ts`). */
   override maxSteps = 80;
 
   /** Names this class's snapshot in the registry, and the snapshots it takes. */
@@ -324,7 +325,8 @@ export abstract class SandboxAgent extends Think<Env> {
 
   // Only expose the sandbox tools, not Think's built-in workspace tools.
   // Think appends its structured-output tool for step.prompt() turns itself.
-  override beforeTurn() {
+  // A subclass may add to it, such as the build agent's per-turn `maxSteps`.
+  override beforeTurn(_ctx?: TurnContext): TurnConfig | Promise<TurnConfig> {
     return { activeTools: ["run_command", "write_file", "fetch_url"] };
   }
 

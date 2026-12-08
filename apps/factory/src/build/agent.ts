@@ -1,6 +1,8 @@
+import type { PrepareStepContext, TurnConfig, TurnContext } from "@cloudflare/think";
 import type { RunOutcome } from "../plan/schedule.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
+import type { TurnSteps } from "./budget.ts";
 import {
   legacyOutcome,
   runOutcome,
@@ -16,6 +18,8 @@ import { buildRunId, type LegacyBuildTrigger } from "./trigger.ts";
 const RESULT_PREFIX = "result:";
 /** Durable Object storage: the task's progress comment and its runs (`TaskProgress`). */
 const PROGRESS_KEY = "progress";
+/** Durable Object storage: the newest turn's budget and the steps it started (`TurnSteps`). */
+const TURN_STEPS_KEY = "turnSteps";
 
 /**
  * The build agent: one instance per planned task (`owner/repo#N/tNN`). Its Durable Object holds
@@ -30,6 +34,48 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
 
   override getSystemPrompt() {
     return SYSTEM_PROMPT;
+  }
+
+  /**
+   * Sets the step budget of the next turn (`build/budget.ts`) and starts its step count. Called
+   * from the workflow, in a step, before each `step.prompt`: `step.prompt` takes no `maxSteps`,
+   * so `beforeTurn()` reads it from here. Started here, not in `beforeTurn()`, so a turn Think
+   * runs again after a restart keeps its count instead of starting over or keeping an older turn's.
+   */
+  async setStepBudget(budget: number): Promise<void> {
+    await this.ctx.storage.put(TURN_STEPS_KEY, { steps: 0, budget } satisfies TurnSteps);
+  }
+
+  /**
+   * The newest turn's budget and the steps it started, as Think numbered them (`beforeStep()`), or
+   * null before any budget was set. The task's runs never overlap and run one turn at a time, so
+   * the workflow reads its own turn here, in the step right after the prompt.
+   */
+  async turnSteps(): Promise<TurnSteps | null> {
+    return (await this.ctx.storage.get<TurnSteps>(TURN_STEPS_KEY)) ?? null;
+  }
+
+  /**
+   * Caps the turn at the budget the workflow set. A turn Think runs again after a restart gets the
+   * whole budget again, so it can take up to twice its budget; its count only rises, so running
+   * out is still read as such.
+   */
+  override async beforeTurn(ctx?: TurnContext): Promise<TurnConfig> {
+    const config = await super.beforeTurn(ctx);
+    return { ...config, maxSteps: (await this.turnSteps())?.budget ?? this.maxSteps };
+  }
+
+  /**
+   * Counts the turn's steps, for `turnSteps()`: before each model call, with Think's own step
+   * number, the one it compares with `maxSteps` to leave only the report tool. Counted here rather
+   * than in `onStepEnd()`, which Think calls for the last step only as the turn ends, after the
+   * submission that the workflow waits on is settled.
+   */
+  override async beforeStep(ctx: PrepareStepContext): Promise<void> {
+    const current = await this.turnSteps();
+    if (current && ctx.stepNumber + 1 > current.steps) {
+      await this.ctx.storage.put(TURN_STEPS_KEY, { ...current, steps: ctx.stepNumber + 1 });
+    }
   }
 
   /** Records how run `runId` ended. Called from its workflow, in a step, before it hands back. */

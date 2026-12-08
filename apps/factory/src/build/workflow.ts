@@ -31,7 +31,7 @@ import { describeError, log } from "../log.ts";
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
 import { rejectedStep, trackSteps } from "../plan/track-steps.ts";
-import { STATUS_CAPS } from "../plan/schedule.ts";
+import { BUILD_STEP_MS, FIX_STEP_MS, STATUS_CAPS } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
 import { isLinkChange, isSensitivePath, triageForbidden, type PathChange } from "../protected.ts";
@@ -47,9 +47,19 @@ import {
 } from "../steps.ts";
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations, implementForbidden } from "./area.ts";
+import {
+  GATE_STEP_BUDGET,
+  MAX_CONTINUATIONS,
+  afterImplementTurn,
+  implementStepBudget,
+  ranOutOfSteps,
+  type TurnDecision,
+} from "./budget.ts";
 import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
 import {
+  implementerReason,
   pathList,
+  tooBigPhrase,
   progressMarker,
   renderProgress,
   websiteUrl,
@@ -57,7 +67,7 @@ import {
   type ProgressEnd,
   type ProgressUpdate,
 } from "./progress.ts";
-import { SKILL_PATH, buildPrompt, gatePrompt, type FixRequest } from "./prompt.ts";
+import { SKILL_PATH, buildPrompt, continuePrompt, gatePrompt, type FixRequest } from "./prompt.ts";
 import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
 import {
   fixPullProblem,
@@ -151,7 +161,12 @@ function progressEnd(ended: Ended): ProgressEnd {
 function timedOut(error: unknown, step: string | null): boolean {
   const { name, message } = (error ?? {}) as { name?: unknown; message?: unknown };
   if (/timeout/i.test(String(name))) return true;
-  return step !== "implement" && step !== "fix-gate" && /\btimed out\b/i.test(String(message));
+  return !isPromptStep(step) && /\btimed out\b/i.test(String(message));
+}
+
+/** Whether `step` is one of the build's `step.prompt` steps, whose errors carry the agent's text. */
+function isPromptStep(step: string | null): boolean {
+  return step === "implement" || step === "fix-gate" || /^implement-continue-\d+$/.test(step ?? "");
 }
 
 /** The sandbox's start, set by the prepare-start step just before prepare (or its replay). */
@@ -350,6 +365,13 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     const skill = skillRead.content;
 
     await this.#progress(step, "progress-implementing", progress, { stage: "implementing" });
+    const steps = implementStepBudget(task, implement);
+    // The phase's start, for its continuations' share of the limit.
+    const implementAt = await step.do("step-budget", async () => {
+      await this.agent.setStepBudget(steps);
+      return Date.now();
+    });
+    const limitMs = fix ? FIX_STEP_MS : BUILD_STEP_MS;
     let report: BuildReport = await step.prompt("implement", {
       prompt: buildPrompt({
         repo,
@@ -359,33 +381,76 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         summary,
         task,
         implement,
+        steps,
         ...(fix ? { fix } : {}),
       }),
       output: buildSchema,
-      // BUILD_STEP_MS and FIX_STEP_MS in plan/schedule.ts.
-      timeout: fix ? "1 hour" : "2 hours",
+      timeout: limitMs,
     });
+    // A turn that ran out of steps continues in the same conversation and sandbox, from the
+    // factory's own step count, within the phase's limit; a retry would only start over.
+    for (let turns = 1; ; turns++) {
+      const shown = report;
+      const next = await step.do(`implement-turn-${turns}`, async (): Promise<TurnDecision> => {
+        const used = await this.agent.turnSteps();
+        const decision = afterImplementTurn({
+          implemented: shown.implemented,
+          steps: used,
+          turns,
+          startedAt: implementAt,
+          limitMs,
+          now: Date.now(),
+        });
+        log("implement-turn", { runId, turns, steps: used, next: decision });
+        return decision;
+      });
+      if (next.kind === "done") break;
+      if (next.kind === "too-big") {
+        const { turns: ran, outOfTime } = next;
+        return failed(tooBigPhrase(ran, outOfTime), false, {
+          kind: "too-big",
+          turns: ran,
+          outOfTime,
+        });
+      }
+      // Its own step, after the decision, so a retried decision still reads the turn's count.
+      await step.do(`implement-budget-${turns}`, () => this.agent.setStepBudget(steps));
+      report = await step.prompt(`implement-continue-${turns}`, {
+        prompt: continuePrompt(turns, MAX_CONTINUATIONS, steps),
+        output: buildSchema,
+        timeout: next.timeoutMs,
+      });
+    }
     await this.#progress(step, "progress-verifying", progress, { stage: "verifying" });
     // Do not take the agent's word for it.
     let verified: Verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
       log("build-report", { runId, ...report });
-      return this.#verify(report, task, implement, policy, base, runId);
+      return this.#verify(report, false, task, implement, policy, base, runId);
     });
     if (!verified.ok && "gate" in verified) {
       const failedGate = verified;
       await this.#progress(step, "progress-fixing-gate", progress, { stage: "fixing-gate" });
-      report = await step.prompt("fix-gate", {
-        prompt: gatePrompt(failedGate.log),
+      await step.do("gate-step-budget", () => this.agent.setStepBudget(GATE_STEP_BUDGET));
+      const gateReport = await step.prompt("fix-gate", {
+        prompt: gatePrompt(failedGate.log, GATE_STEP_BUDGET),
         output: buildSchema,
         timeout: "1 hour",
       });
+      const gateRanOut = await step.do("fix-gate-turn", async () => {
+        const turn = await this.agent.turnSteps();
+        log("build-report", { runId, round: "fix-gate", ...gateReport, turn });
+        return ranOutOfSteps(turn);
+      });
+      // A report forced at the last step says nothing: the change is checked as it stands, and
+      // the pull request keeps the implement turn's report.
+      if (!gateRanOut) report = gateReport;
       await this.#progress(step, "progress-verifying-again", progress, {
         stage: "verifying-again",
       });
-      verified = await step.do("verify-again", { timeout: "40 minutes" }, async () => {
-        log("build-report", { runId, round: "fix-gate", ...report });
-        return this.#verify(report, task, implement, policy, base, runId);
-      });
+      const checked = report;
+      verified = await step.do("verify-again", { timeout: "40 minutes" }, async () =>
+        this.#verify(checked, gateRanOut, task, implement, policy, base, runId),
+      );
     }
     if (!verified.ok) {
       return "gate" in verified
@@ -756,17 +821,24 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   /** The factory's own check of the agent's change: area, floor and policy, then the gate. */
   async #verify(
     report: BuildReport,
+    /** The turn ran out of steps, so its report was forced: check what it left as it is. */
+    ranOut: boolean,
     task: BoardTask,
     implement: boolean,
     policy: RepoPolicy,
     headSha: string,
     runId: string,
   ): Promise<Verified> {
-    if (!report.implemented) {
+    // Out of steps, Think lets the model only report, so a forced report's `implemented: false`
+    // says nothing about the task: the fix-gate turn's change is checked as it stands.
+    if (!report.implemented && !ranOut) {
       // The implementer says the task cannot be built as approved: a person decides.
       return {
         ok: false,
-        ended: failed("the implementer did not build it", false, { kind: "not-implemented" }),
+        ended: failed("the implementer did not build it", false, {
+          kind: "not-implemented",
+          reason: implementerReason(report.reason),
+        }),
       };
     }
     // First, so a diff from another commit is reported as that, not as what it touches.
