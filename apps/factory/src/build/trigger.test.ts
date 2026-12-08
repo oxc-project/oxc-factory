@@ -35,7 +35,7 @@ describe("build triggers", () => {
   it("names a run by issue, task, board revision, attempt and fix round", () => {
     const build = buildTrigger(42, { kind: "build", task: "t02", attempt: 2, board: BOARD });
     expect(build).toEqual({ issue: 42, task: "t02", kind: "build", attempt: 2, board: BOARD });
-    expect(buildRunId(build)).toBe("build-42-t02-bbbbbbb-a2");
+    expect(buildRunId(build)).toBe("build-42-t02-bbbbbbbbbbbb-a2");
     const fix = buildTrigger(42, {
       kind: "fix",
       task: "t02",
@@ -46,14 +46,14 @@ describe("build triggers", () => {
       head: "a".repeat(40),
       board: BOARD,
     });
-    expect(buildRunId(fix)).toBe("build-42-t02-bbbbbbb-a2-f1");
+    expect(buildRunId(fix)).toBe("build-42-t02-bbbbbbbbbbbb-a2-f1");
   });
 
   it("names a re-plan's attempt apart from the replaced board's, and a repeat alike", () => {
     const old = { issue: 42, task: "t01", kind: "build" as const, attempt: 1, board: BOARD };
     const replanned = { ...old, board: NEXT };
-    expect(buildRunId(old)).toBe("build-42-t01-bbbbbbb-a1");
-    expect(buildRunId(replanned)).toBe("build-42-t01-ccccccc-a1");
+    expect(buildRunId(old)).toBe("build-42-t01-bbbbbbbbbbbb-a1");
+    expect(buildRunId(replanned)).toBe("build-42-t01-cccccccccccc-a1");
     // A re-plan restarts a reused task id's attempts; the revision keeps the runs, and the
     // results the build agent records under them, apart.
     expect(buildRunId(old)).not.toBe(buildRunId(replanned));
@@ -62,8 +62,8 @@ describe("build triggers", () => {
   });
 
   it("finds the current run's id from the status", () => {
-    expect(currentRunId(42, BOARD, task("building"))).toBe("build-42-t02-bbbbbbb-a2");
-    expect(currentRunId(42, BOARD, task("fixing"))).toBe("build-42-t02-bbbbbbb-a2-f1");
+    expect(currentRunId(42, BOARD, task("building"))).toBe("build-42-t02-bbbbbbbbbbbb-a2");
+    expect(currentRunId(42, BOARD, task("fixing"))).toBe("build-42-t02-bbbbbbbbbbbb-a2-f1");
   });
 
   it("keeps run ids within the Workflows limit", () => {
@@ -273,7 +273,7 @@ describe("supersededReason", () => {
 
   it("names the board revision when that is what differs", () => {
     expect(supersededReason(task("building"), NEXT, build)).toBe(
-      "the status tracks board revision ccccccc, not bbbbbbb",
+      "the status tracks board revision cccccccccccc, not bbbbbbbbbbbb",
     );
   });
 

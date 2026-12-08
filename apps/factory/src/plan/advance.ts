@@ -43,9 +43,11 @@ export type BuildAction = Extract<Action, { kind: "build" | "fix" }>;
 export interface Builder {
   /**
    * The outcome of the task's current run on board revision `board`: build attempt `attempt`,
-   * or fix round `fix_rounds`.
+   * or fix round `fix_rounds`. `approvedAt` is when that revision was approved
+   * (`approval.json`'s `at`), by which a run from before runs were named by revision is told
+   * apart from a replaced board's (`legacyOutcome()`).
    */
-  outcome(issue: number, board: string, task: TaskStatus): Promise<RunOutcome>;
+  outcome(issue: number, board: string, task: TaskStatus, approvedAt: string): Promise<RunOutcome>;
   /** The review agent's recorded verdict on the task's pull request at `head`. */
   review(issue: number, task: string, pr: number, head: string): Promise<ReviewVerdict>;
   /** Starts the run of `action`; a repeat of one that arrived starts nothing new. */

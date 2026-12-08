@@ -1,7 +1,13 @@
 import type { RunOutcome } from "../plan/schedule.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
-import { legacyOutcome, type BuildResult, type LiveRun, type RunRecord } from "./outcome.ts";
+import {
+  legacyOutcome,
+  runOutcome,
+  type BuildResult,
+  type LiveRun,
+  type RunRecord,
+} from "./outcome.ts";
 import { applyProgress, type TaskProgress } from "./progress.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { buildRunId, type LegacyBuildTrigger } from "./trigger.ts";
@@ -56,15 +62,29 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
    * recorded result, else the Workflows API's status. Past retention, or before a queued trigger
    * starts, there is no instance, which reads as `none`. `legacyRunId` is the same attempt's id
    * from before runs were named by revision, read as `legacyOutcome()` says: a legacy run that
-   * ended counts only when the task's progress record shows it ran on `board`. Throws when a
-   * status cannot be read, so the advance's step retries instead of guessing.
+   * ended counts only when it ran on `board`, which the task's progress record shows, or which
+   * its start after `board` was approved (`approvedAt`, epoch milliseconds) implies, since only
+   * the scheduler of the board approved last dispatches. Throws when a status cannot be read, so
+   * the advance's step retries instead of guessing.
    */
-  async outcome(runId: string, board: string, legacyRunId: string): Promise<RunOutcome> {
+  async outcome(
+    runId: string,
+    board: string,
+    legacyRunId: string,
+    approvedAt: number,
+  ): Promise<RunOutcome> {
     const current = await this.#run(runId);
+    // The legacy id is read only when the new one shows nothing, so a failed read of it never
+    // fails an advance whose run is known.
+    if (current.recorded || current.live.status !== "missing") {
+      return runOutcome(current.recorded, current.live);
+    }
     const legacy = await this.#run(legacyRunId);
     const progress = (await this.ctx.storage.get<TaskProgress>(PROGRESS_KEY)) ?? null;
+    const createdAt = this.getWorkflow(legacyRunId)?.createdAt?.getTime() ?? null;
     const proven =
-      progress?.approvedSha === board && progress.runs.some((run) => run.runId === legacyRunId);
+      (progress?.approvedSha === board && progress.runs.some((run) => run.runId === legacyRunId)) ||
+      (createdAt !== null && Number.isFinite(approvedAt) && createdAt > approvedAt);
     return legacyOutcome(current, legacy, proven);
   }
 

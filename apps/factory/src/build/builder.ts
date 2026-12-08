@@ -16,13 +16,14 @@ import { buildTrigger, currentRunId } from "./trigger.ts";
 export function createBuilder(env: Env): Builder | null {
   if (!hasBuildAgent(env)) return null;
   return {
-    async outcome(issue, board, task) {
+    async outcome(issue, board, task, approvedAt) {
       const agent = await buildAgent(env, issue, task.id);
       // The same attempt's id from before runs were named by revision (`LegacyBuildTrigger`).
       return agent.outcome(
         currentRunId(issue, board, task),
         board,
         currentRunId(issue, undefined, task),
+        Date.parse(approvedAt),
       );
     },
     /**

@@ -560,7 +560,7 @@ describe("carryStatus", () => {
     // same task id, whose run id the task's build agent already holds (`buildRunId()`).
     expect(action.board).toBe(HEAD2);
     const trigger = buildTrigger(42, action);
-    expect(buildRunId(trigger)).toBe(`build-42-t01-${HEAD2.slice(0, 7)}-a1`);
+    expect(buildRunId(trigger)).toBe(`build-42-t01-${HEAD2.slice(0, 12)}-a1`);
     expect(buildRunId(trigger)).not.toBe(
       buildRunId({ issue: 42, task: "t01", kind: "build", attempt: 1, board: SHA }),
     );

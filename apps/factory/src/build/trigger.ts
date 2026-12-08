@@ -60,13 +60,17 @@ export function buildTrigger(issue: number, action: BuildAction): BuildTrigger {
 }
 
 /**
- * The run id's piece for the approved board revision `boardSha`: the first 7 characters of its
- * sha, as git shortens one. Every approved revision is its own commit, so a re-plan's differs
- * from the board it replaced, and their runs never share an id. The website shortens it the same
+ * The run id's piece for the approved board revision `boardSha`: the first 12 characters of its
+ * sha. Every approved revision is its own commit, so a re-plan's differs from the board it
+ * replaced, and, with 48 bits over at most `MAX_REVISIONS` revisions, their runs never share an
+ * id. The website shortens it the same
  * way (`taskRuns()` in `apps/website/src/plan-board.ts`).
  */
+/** How many of the revision's sha characters a run id keeps (`boardTag()`). */
+export const BOARD_TAG_CHARS = 12;
+
 export function boardTag(boardSha: string): string {
-  return boardSha.slice(0, 7);
+  return boardSha.slice(0, BOARD_TAG_CHARS);
 }
 
 /**

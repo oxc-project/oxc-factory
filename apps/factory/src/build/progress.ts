@@ -172,7 +172,7 @@ export function applyProgress(
   },
 ): TaskProgress | null {
   const { trigger, runId, approvedSha, title, startedAt, now, update } = input;
-  // A re-plan's task reuses the id, and its runs their names: start its record afresh.
+  // A re-plan's task reuses the id: start its record afresh.
   // A record written before `approvedSha` existed is kept.
   const fresh =
     approvedSha !== null &&

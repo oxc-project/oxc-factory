@@ -79,7 +79,7 @@ Alternatives: reuse `auto_merge["triage-fix"]` (one list, but a planned task is 
 - A failed or timed-out build step fails the attempt. The scheduler retries once, from the default branch's newest head, then marks the task `failed` with the run link. Area and policy violations, and an invalid policy, are not retried.
 - A pull request with conflicts (`mergeable: false` on the scheduler's read): the scheduler starts a `build` from the new head on the same branch, counted as a fix round. Someone else's commit on the branch (`branchState()`) makes the task `needs-person`; the factory never force-moves it.
 - A closed, unmerged build pull request: the task is `needs-person`; a writer resumes it with `plan: approved` (one new attempt).
-- A run the status says is running but the scheduler cannot find has its trigger sent again, so a lost trigger only delays the task; the builder names each trigger by task, attempt and fix round, so a repeat of one that arrived starts nothing new.
+- A run the status says is running but the scheduler cannot find has its trigger sent again, so a lost trigger only delays the task; the builder names each trigger by board revision, task, attempt and fix round, so a repeat of one that arrived starts nothing new, and a re-plan, which restarts a reused task id's attempts, never reuses the replaced board's runs.
 - A step that fails to write `status.json` (compare-and-swap lost) is retried by the Workflow; the next advance recomputes. Nothing is decided from a stale read: each advance reads the tip it writes on.
 - Every run logs through `log()`: `build-start`, `build-verified`, `build-pr`, `advance`, `task-state`, `board-done`, `run-end`.
 
