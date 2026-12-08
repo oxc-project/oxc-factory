@@ -140,6 +140,12 @@ describe("route", () => {
         route("issue_comment", commentPayload("/triage", "bob", [label]), REPO, DELIVERY),
       ).toHaveProperty("ignore");
     }
+    // After an implement run the issue keeps only the `plan: approved` the factory added, once the
+    // build ends or holds and `plan: building` is gone.
+    const built = commentPayload("reply", "alice", ["plan: approved", "triage: needs info"]);
+    expect(route("issue_comment", built, REPO, DELIVERY)).toEqual({
+      ignore: "labeled plan: approved",
+    });
     // A comment that starts with /plan is no longer anything special.
     const reply = commentPayload("/plan", "alice", ["triage: needs info"]);
     expect(route("issue_comment", reply, REPO, DELIVERY)).toHaveProperty("trigger");

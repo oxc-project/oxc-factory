@@ -80,6 +80,7 @@ import {
   directionHash,
   loadDirection,
   readDirection,
+  readEditTimes,
   type Direction,
   type Labeled,
   type ListedEvent,
@@ -112,7 +113,7 @@ import {
   type TaskFacts,
 } from "./schedule.ts";
 import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
-import { changedAfterLabel, implementBoard } from "./implement.ts";
+import { changedAfterLabel, editedSinceLabel, implementBoard } from "./implement.ts";
 import {
   IMPLEMENT_LABEL,
   PLAN_LABELS,
@@ -910,6 +911,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           refuse: `the issue changed at ${issue.updated_at}, after \`${label}\` was added at ${labeled.at}; review it, then add \`${label}\` again`,
         };
       }
+      // `updated_at` is only to the second, and the label itself sets it: read the edits' own
+      // times, after the issue, so an edit since the read above shows too.
+      const edits = await readEditTimes(github, this.#repo, trigger.issue);
+      if (editedSinceLabel([edits.body, edits.title], labeled.at)) {
+        return {
+          refuse: `the issue's title or body was edited at or after the second \`${label}\` was added (${labeled.at}); review it, then add \`${label}\` again`,
+        };
+      }
       const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
       if (current.tip !== null) {
         return {
@@ -963,9 +972,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return this.#refuseLabel(step, runId, trigger, loaded.refuse, loaded.details ?? []);
     }
     const { labeled, text } = loaded;
-    // Removed once the labeler is checked, so adding it again tries again.
+    // Removed once the labeler is checked, so adding it again tries again. `plan: approved` goes
+    // on first and stays, as on an approved plan board: it keeps triage off the issue
+    // (`isPlanLabel()`) once the build ends or holds and `plan: building` is gone. Added by the
+    // App, it resumes and approves nothing: those read only writers' label events.
     await step.do("remove-implement-label", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
+      await github.rest.issues.addLabels({
+        ...this.#repo,
+        issue_number: trigger.issue,
+        labels: [PLAN_LABELS.approved.name],
+      });
       await removeLabels(github, this.#repo, trigger.issue, [label]);
     });
 

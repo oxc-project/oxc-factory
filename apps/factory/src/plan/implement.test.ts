@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY, type RepoPolicy } from "../policy.ts";
 import { IMPLEMENT_AREA, checkBoard, validatePlan, type Board } from "./board.ts";
-import { changedAfterLabel, clip, implementBoard, type ImplementInput } from "./implement.ts";
+import {
+  changedAfterLabel,
+  clip,
+  editedSinceLabel,
+  implementBoard,
+  type ImplementInput,
+} from "./implement.ts";
 import { renderImplementing, renderStatus, runMarker } from "./report.ts";
 
 const REPO = "oxc-project/oxc-factory";
@@ -129,6 +135,23 @@ describe("changedAfterLabel", () => {
   it("counts a time it cannot read as a change", () => {
     expect(changedAfterLabel("soon", at)).toBe(true);
     expect(changedAfterLabel(at, "")).toBe(true);
+  });
+});
+
+describe("editedSinceLabel", () => {
+  const at = "2026-12-08T10:00:00Z";
+  it("counts an edit in the label's own second or later, and none or an earlier one as unchanged", () => {
+    expect(editedSinceLabel([null, null], at)).toBe(false);
+    expect(editedSinceLabel(["2026-12-08T09:59:59.999Z", null], at)).toBe(false);
+    // updated_at cannot tell this edit from the label; the edit's own time fails it closed.
+    expect(editedSinceLabel(["2026-12-08T10:00:00.400Z", null], at)).toBe(true);
+    expect(editedSinceLabel([null, "2026-12-08T10:00:00Z"], at)).toBe(true);
+    expect(editedSinceLabel(["2026-12-08T10:05:00Z", null], at)).toBe(true);
+  });
+
+  it("counts a time it cannot read as an edit", () => {
+    expect(editedSinceLabel(["soon", null], at)).toBe(true);
+    expect(editedSinceLabel([null, null], "")).toBe(true);
   });
 });
 

@@ -102,3 +102,21 @@ export function changedAfterLabel(updatedAt: string, labeledAt: string): boolean
   if (Number.isNaN(updated) || Number.isNaN(labeled)) return true;
   return Math.floor(updated / 1000) > Math.floor(labeled / 1000);
 }
+
+/**
+ * Whether the issue's title or body may have been edited at or after the second `implement: run`
+ * was added at `labeledAt`: `edits` are the times GitHub records for them (the body's
+ * `lastEditedAt` and the newest title rename, `null` for none). `updated_at` cannot tell an edit
+ * in the label's own second from the label itself (`changedAfterLabel()`), so an edit in that
+ * second counts as after it (fail closed, as `committedBefore()` does); a writer who edits and
+ * labels in one second adds the label again. A time that does not parse counts as an edit.
+ */
+export function editedSinceLabel(edits: readonly (string | null)[], labeledAt: string): boolean {
+  const labeled = Date.parse(labeledAt);
+  if (Number.isNaN(labeled)) return true;
+  return edits.some((edit) => {
+    if (edit === null) return false;
+    const edited = Date.parse(edit);
+    return Number.isNaN(edited) || Math.floor(edited / 1000) >= Math.floor(labeled / 1000);
+  });
+}

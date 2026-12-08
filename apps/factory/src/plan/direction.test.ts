@@ -7,6 +7,7 @@ import {
   directionHash,
   labelProblem,
   lastLabeled,
+  readEditTimes,
   writersComments,
   type ListedEvent,
 } from "./direction.ts";
@@ -166,5 +167,36 @@ describe("checkLabeler", () => {
     expect(result).toEqual({
       labeled: { actor: "bob", bot: false, at: "2026-12-04T00:00:00Z", eventId: 1 },
     });
+  });
+});
+
+describe("readEditTimes", () => {
+  const ref = { owner: "oxc-project", repo: "oxc-factory" };
+  const github = (issue: unknown) =>
+    ({ graphql: async () => ({ repository: { issue } }) }) as unknown as Octokit;
+
+  it("reads the body's last edit and the newest title rename", async () => {
+    const times = await readEditTimes(
+      github({
+        lastEditedAt: "2026-12-08T10:00:00Z",
+        timelineItems: { nodes: [{ createdAt: "2026-12-08T09:00:00Z" }] },
+      }),
+      ref,
+      43,
+    );
+    expect(times).toEqual({ body: "2026-12-08T10:00:00Z", title: "2026-12-08T09:00:00Z" });
+    const never = await readEditTimes(
+      github({ lastEditedAt: null, timelineItems: { nodes: [] } }),
+      ref,
+      43,
+    );
+    expect(never).toEqual({ body: null, title: null });
+  });
+
+  it("fails on a missing issue or a rename without its time", async () => {
+    await expect(readEditTimes(github(null), ref, 43)).rejects.toThrow();
+    await expect(
+      readEditTimes(github({ lastEditedAt: null, timelineItems: { nodes: [{}] } }), ref, 43),
+    ).rejects.toThrow();
   });
 });
