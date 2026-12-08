@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { classifyTurnError, parseTurnFailure } from "./turn-error.ts";
+import {
+  TRANSIENT_BACKOFF_MS,
+  TRANSIENT_RETRIES,
+  classifyTurnError,
+  isTransient,
+  parseTurnFailure,
+} from "./turn-error.ts";
 
 const named = (name: string, fields: Record<string, unknown> = {}, message = "x") =>
   Object.assign(new Error(message), { name, ...fields });
@@ -83,5 +89,30 @@ describe("parseTurnFailure", () => {
     expect(parseTurnFailure({ kind: "toString" })).toBeNull();
     expect(parseTurnFailure("no-output")).toBeNull();
     expect(parseTurnFailure(null)).toBeNull();
+  });
+});
+
+describe("isTransient", () => {
+  it("resumes rate limits, timeouts, server errors, stalls and interruptions", () => {
+    for (const status of [408, 429, 500, 502, 503, 504, 520, 524, 529]) {
+      expect(isTransient({ kind: "model-http", status })).toBe(true);
+    }
+    expect(isTransient({ kind: "model" })).toBe(true);
+    expect(isTransient({ kind: "stalled" })).toBe(true);
+    expect(isTransient({ kind: "interrupted" })).toBe(true);
+  });
+
+  it("lets a failure a resume would repeat stand", () => {
+    for (const status of [400, 401, 403, 404, 413, 422, 501, 505]) {
+      expect(isTransient({ kind: "model-http", status })).toBe(false);
+    }
+    for (const kind of ["context-overflow", "no-output", "output-too-large", "other"] as const) {
+      expect(isTransient({ kind })).toBe(false);
+    }
+    expect(isTransient(null)).toBe(false);
+  });
+
+  it("has a wait for every resume", () => {
+    expect(TRANSIENT_BACKOFF_MS).toHaveLength(TRANSIENT_RETRIES);
   });
 });

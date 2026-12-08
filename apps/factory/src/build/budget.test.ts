@@ -10,6 +10,7 @@ import {
   workSteps,
   implementStepBudget,
   ranOutOfSteps,
+  resumePlan,
 } from "./budget.ts";
 
 describe("implementStepBudget", () => {
@@ -247,5 +248,31 @@ describe("afterImplementTurn", () => {
       refused: 0,
       outOfTime: false,
     });
+  });
+});
+
+describe("resumePlan", () => {
+  const MIN = 60_000;
+  const base = { backoffMs: MIN, now: 0 };
+
+  it("resumes with the steps left and the time left after the wait", () => {
+    expect(resumePlan({ ...base, turn: { budget: 100, steps: 40 }, deadline: 60 * MIN })).toEqual({
+      steps: 60,
+      timeoutMs: 59 * MIN,
+    });
+  });
+
+  it("gives a turn cut off at its forced report one step to return it", () => {
+    expect(
+      resumePlan({ ...base, turn: { budget: 100, steps: 100 }, deadline: 60 * MIN }),
+    ).toMatchObject({ steps: 1 });
+  });
+
+  it("resumes nothing too close to the deadline, or without a deadline or count", () => {
+    const turn = { budget: 100, steps: 1 };
+    expect(resumePlan({ ...base, turn, deadline: MIN + MIN_CONTINUATION_MS - 1 })).toBeNull();
+    expect(resumePlan({ ...base, turn, deadline: MIN + MIN_CONTINUATION_MS })).not.toBeNull();
+    expect(resumePlan({ ...base, turn, deadline: null })).toBeNull();
+    expect(resumePlan({ ...base, turn: null, deadline: 60 * MIN })).toBeNull();
   });
 });

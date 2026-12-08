@@ -28,6 +28,7 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
+import { TRANSIENT_BACKOFF_MS, TRANSIENT_RETRIES, isTransient } from "../turn-error.ts";
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
 import { rejectedStep, trackSteps } from "../plan/track-steps.ts";
@@ -60,6 +61,7 @@ import {
   credibleRefusal,
   implementStepBudget,
   ranOutOfSteps,
+  resumePlan,
   type TurnDecision,
   type TurnEnd,
   type TurnShortfall,
@@ -78,7 +80,14 @@ import {
   type ProgressEnd,
   type ProgressUpdate,
 } from "./progress.ts";
-import { SKILL_PATH, buildPrompt, continuePrompt, gatePrompt, type FixRequest } from "./prompt.ts";
+import {
+  SKILL_PATH,
+  buildPrompt,
+  continuePrompt,
+  gatePrompt,
+  resumePrompt,
+  type FixRequest,
+} from "./prompt.ts";
 import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
 import {
   fixPullProblem,
@@ -175,9 +184,12 @@ function timedOut(error: unknown, step: string | null): boolean {
   return !isPromptStep(step) && /\btimed out\b/i.test(String(message));
 }
 
+/** The fix-gate turn's time limit. */
+const GATE_TURN_MS = 60 * 60 * 1000;
+
 /** Whether `step` is one of the build's `step.prompt` steps, whose errors carry the agent's text. */
 function isPromptStep(step: string | null): boolean {
-  return step === "implement" || step === "fix-gate" || /^implement-continue-\d+$/.test(step ?? "");
+  return /^(implement|implement-continue-\d+|fix-gate)(-resume-\d+)?$/.test(step ?? "");
 }
 
 /** The sandbox's start, set by the prepare-start step just before prepare (or its replay). */
@@ -407,6 +419,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     const limitMs = fix ? FIX_STEP_MS : BUILD_STEP_MS;
     let report: BuildReport | null = await this.#turn(
       step,
+      runId,
       "implement",
       buildPrompt({
         repo,
@@ -420,6 +433,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         ...(fix ? { fix } : {}),
       }),
       limitMs,
+      implementAt + limitMs,
     );
     // A turn that ran out of steps, refused the task without credibility, or ended without a
     // report, continues in the same conversation and sandbox, read from the factory's own
@@ -471,9 +485,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       await step.do(`implement-budget-${turns}`, () => this.agent.setStepBudget(steps));
       report = await this.#turn(
         step,
+        runId,
         `implement-continue-${turns}`,
         continuePrompt(turns, MAX_CONTINUATIONS, steps, next.why),
         next.timeoutMs,
+        implementAt + limitMs,
       );
     }
     // `done` comes only after a report.
@@ -488,12 +504,19 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     if (!verified.ok && "gate" in verified) {
       const failedGate = verified;
       await this.#progress(step, "progress-fixing-gate", progress, { stage: "fixing-gate" });
-      await step.do("gate-step-budget", () => this.agent.setStepBudget(GATE_STEP_BUDGET));
+      // The turn's start, for its resumes' share of the hour; none from a run that set the budget
+      // before this step returned it, which then resumes nothing.
+      const gateAt: unknown = await step.do("gate-step-budget", async () => {
+        await this.agent.setStepBudget(GATE_STEP_BUDGET);
+        return Date.now();
+      });
       const gateReport = await this.#turn(
         step,
+        runId,
         "fix-gate",
         gatePrompt(failedGate.log, GATE_STEP_BUDGET),
-        "1 hour",
+        GATE_TURN_MS,
+        typeof gateAt === "number" ? gateAt + GATE_TURN_MS : null,
       );
       const gateRanOut = await step.do("fix-gate-turn", async () => {
         const turn = await this.agent.turnSteps();
@@ -884,30 +907,65 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   /**
    * One implementer turn, `step.prompt` step `name`: its report, or null when the model ended the
    * turn without calling the report tool, as the agent recorded it (`TurnFailure` `no-output`,
-   * read in a step from the submission the error names, never from the error's text). Any other
-   * failure is thrown.
+   * read in a step from the submission the error names, never from the error's text). A turn that
+   * failed on a transient model error (`isTransient()`) is resumed in the same conversation after
+   * a wait, as `<name>-resume-<n>`, up to `TRANSIENT_RETRIES` times and within the phase's
+   * `deadline` (`resumePlan()`), with the steps its budget has left, so a rate limit or a blip
+   * does not spend the attempt. Any other failure, or the last resume's, is thrown.
    */
   async #turn(
     step: ThinkWorkflowStep,
+    runId: string,
     name: string,
     prompt: string,
     timeout: WorkflowSleepDuration,
+    deadline: number | null,
   ): Promise<BuildReport | null> {
-    try {
-      return await step.prompt(name, { prompt, output: buildSchema, timeout });
-    } catch (error) {
-      const { name: errorName, submissionId } = (error ?? {}) as {
-        name?: unknown;
-        submissionId?: unknown;
-      };
-      if (errorName !== "ThinkPromptError" || typeof submissionId !== "string") throw error;
-      // A record that cannot be read is not `no-output`: the prompt's own error is thrown.
-      const noOutput = await step.do(`${name}-ended`, async () => {
-        const failure = await this.agent.turnFailure(submissionId).catch(() => null);
-        return failure?.kind === "no-output";
-      });
-      if (!noOutput) throw error;
-      return null;
+    let current = { name, prompt, timeout };
+    for (let resume = 1; ; resume++) {
+      try {
+        return await step.prompt(current.name, {
+          prompt: current.prompt,
+          output: buildSchema,
+          timeout: current.timeout,
+        });
+      } catch (error) {
+        const { name: errorName, submissionId } = (error ?? {}) as {
+          name?: unknown;
+          submissionId?: unknown;
+        };
+        if (errorName !== "ThinkPromptError" || typeof submissionId !== "string") throw error;
+        // A record that cannot be read is not `no-output`: the prompt's own error is thrown.
+        const noOutput = await step.do(`${current.name}-ended`, async () => {
+          const failure = await this.agent.turnFailure(submissionId).catch(() => null);
+          return failure?.kind === "no-output";
+        });
+        if (noOutput) return null;
+        const backoffMs = TRANSIENT_BACKOFF_MS[resume - 1];
+        if (resume > TRANSIENT_RETRIES || backoffMs === undefined) throw error;
+        // Its own step after `-ended`, so a run that read `-ended` before this step existed replays
+        // as it ran; and none once the run recorded its end, which a replay of its failure has.
+        const plan = await step.do(`${current.name}-transient`, async () => {
+          const failure = await this.agent.turnFailure(submissionId).catch(() => null);
+          if (!isTransient(failure) || (await this.agent.hasResult(runId))) return null;
+          const turn = await this.agent.turnSteps();
+          const planned = resumePlan({ turn, deadline, backoffMs, now: Date.now() });
+          log(
+            "turn-resume",
+            { runId, step: current.name, resume, failure, backoffMs, turn, planned },
+            planned ? "warn" : "error",
+          );
+          if (planned) await this.agent.setStepBudget(planned.steps);
+          return planned;
+        });
+        if (!plan) throw error;
+        await step.sleep(`${current.name}-backoff`, backoffMs);
+        current = {
+          name: `${name}-resume-${resume}`,
+          prompt: resumePrompt(plan.steps),
+          timeout: plan.timeoutMs,
+        };
+      }
     }
   }
 

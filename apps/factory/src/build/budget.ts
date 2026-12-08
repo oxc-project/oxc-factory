@@ -164,3 +164,23 @@ export function afterImplementTurn(input: {
   const work = (input.earlierWork ?? 0) + workSteps(input.steps);
   return { kind: "continue", timeoutMs: remaining, why, work };
 }
+
+/**
+ * How a turn that failed on a transient model error is resumed (`isTransient()`), or null when it
+ * is not worth it: within its phase's `deadline` (null when the run cannot tell it, which resumes
+ * nothing), after `backoffMs`, with at least `MIN_CONTINUATION_MS` left; and with the steps its
+ * budget has left (`turn`), at least one, so a turn cut off at its forced report gets to return
+ * it. The resume's count starts over on that budget, so its own steps decide whether it ran out.
+ */
+export function resumePlan(input: {
+  turn: TurnSteps | null;
+  deadline: number | null;
+  backoffMs: number;
+  now: number;
+}): { steps: number; timeoutMs: number } | null {
+  const { turn, deadline, backoffMs, now } = input;
+  if (turn === null || deadline === null) return null;
+  const timeoutMs = deadline - now - backoffMs;
+  if (timeoutMs < MIN_CONTINUATION_MS) return null;
+  return { steps: Math.max(1, turn.budget - turn.steps), timeoutMs };
+}
