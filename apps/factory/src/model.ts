@@ -39,29 +39,41 @@ export function servedModel(providerMetadata: unknown): string | null {
 }
 
 /** A call's token counts and finish reason, from a result or a stream's `finish` part. */
-function answered(model: string | null, usage: unknown, finishReason: unknown): ModelCall {
+function finished(model: string | null, usage: unknown, finishReason: unknown): ModelCall {
+  const reason = (finishReason ?? {}) as { unified?: unknown };
+  const unified = typeof reason.unified === "string" ? reason.unified : undefined;
+  // The provider ended the call on an error of its own, with no error part to classify.
+  if (unified === "error") return { kind: "failed", failure: { kind: "model" } };
   const { inputTokens, outputTokens } = (usage ?? {}) as {
     inputTokens?: { total?: unknown };
     outputTokens?: { total?: unknown };
   };
   const total = (value: unknown) => (typeof value === "number" ? value : undefined);
-  const reason = (finishReason ?? {}) as { unified?: unknown };
   return {
     kind: "answered",
     model,
     inputTokens: total(inputTokens?.total),
     outputTokens: total(outputTokens?.total),
-    finishReason: typeof reason.unified === "string" ? reason.unified : undefined,
+    finishReason: unified,
   };
 }
 
+/** What `modelCallMiddleware()` reports. */
+export interface ModelCallObserver {
+  /** The model that answered, from every result and every stream `finish` part. */
+  onServed(model: string | null): void;
+  /** How the call ended, once per call. */
+  onCall(call: ModelCall): void;
+}
+
 /**
- * A middleware that reports how each model call ended to `onCall`, once per call: the model that
- * answered (`servedModel()`), its token counts and finish reason, from a generated result or a
- * stream's `finish` part; or, when the call throws or its stream sends an error, the factory's
- * classification of the error (`classifyTurnError()`). It changes nothing in the call.
+ * A middleware that reports each model call to `observer`: the model that answered
+ * (`servedModel()`) from each result or stream `finish` part, and how the call ended, once: its
+ * token counts and finish reason, or, when the call throws, its stream sends an error, fails
+ * mid-read, is cancelled, or ends without a `finish` part, the factory's classification of the
+ * error (`classifyTurnError()`). It changes nothing in the call.
  */
-export function modelCallMiddleware(onCall: (call: ModelCall) => void): LanguageModelMiddleware {
+export function modelCallMiddleware(observer: ModelCallObserver): LanguageModelMiddleware {
   const failed = (error: unknown): ModelCall => ({
     kind: "failed",
     failure: classifyTurnError(error),
@@ -73,10 +85,12 @@ export function modelCallMiddleware(onCall: (call: ModelCall) => void): Language
       try {
         result = await doGenerate();
       } catch (error) {
-        onCall(failed(error));
+        observer.onCall(failed(error));
         throw error;
       }
-      onCall(answered(servedModel(result.providerMetadata), result.usage, result.finishReason));
+      const model = servedModel(result.providerMetadata);
+      observer.onServed(model);
+      observer.onCall(finished(model, result.usage, result.finishReason));
       return result;
     },
     async wrapStream({ doStream }) {
@@ -84,29 +98,47 @@ export function modelCallMiddleware(onCall: (call: ModelCall) => void): Language
       try {
         result = await doStream();
       } catch (error) {
-        onCall(failed(error));
+        observer.onCall(failed(error));
         throw error;
       }
       let reported = false;
       const report = (call: ModelCall) => {
         if (reported) return;
         reported = true;
-        onCall(call);
+        observer.onCall(call);
       };
+      const reader = result.stream.getReader();
       return {
         ...result,
-        stream: result.stream.pipeThrough(
-          new TransformStream({
-            transform(part, controller) {
-              if (part.type === "finish") {
-                report(answered(servedModel(part.providerMetadata), part.usage, part.finishReason));
-              } else if (part.type === "error") {
-                report(failed(part.error));
-              }
-              controller.enqueue(part);
-            },
-          }),
-        ),
+        stream: new ReadableStream({
+          async pull(controller) {
+            let next;
+            try {
+              next = await reader.read();
+            } catch (error) {
+              report(failed(error));
+              throw error;
+            }
+            if (next.done) {
+              report({ kind: "failed", failure: { kind: "model" } });
+              controller.close();
+              return;
+            }
+            const part = next.value;
+            if (part.type === "finish") {
+              const model = servedModel(part.providerMetadata);
+              observer.onServed(model);
+              report(finished(model, part.usage, part.finishReason));
+            } else if (part.type === "error") {
+              report(failed(part.error));
+            }
+            controller.enqueue(part);
+          },
+          async cancel(reason) {
+            report(failed(reason));
+            await reader.cancel(reason);
+          },
+        }),
       };
     },
   };

@@ -1,7 +1,7 @@
 /**
  * What each agent turn did, for its `turn-end` log: how long it took, how many model calls it
  * made and how they ended, the tokens in and out, the largest prompt (the context size at its
- * peak), the models that answered, and its tool calls and their errors. Pure, so it is
+ * peak), the models that answered, and its tool calls and those that threw. Pure, so it is
  * unit-tested; `SandboxAgent` feeds it from its model middleware (`modelCallMiddleware()`) and
  * Think's tool hook, and logs it when the turn ends.
  */
@@ -37,7 +37,9 @@ export interface TurnMetrics {
   /** Every model that answered, in the order each first did. */
   models: string[];
   toolCalls: number;
-  toolErrors: number;
+  /** Tool calls that threw. A tool's own failure it returns as output (a command's exit code, a
+   * fetch's HTTP status) is not one. */
+  toolCallsThrown: number;
 }
 
 /** How many failed calls a turn's log names one by one. */
@@ -56,7 +58,7 @@ export function startTurn(now: number): TurnMetrics {
     finishReason: null,
     models: [],
     toolCalls: 0,
-    toolErrors: 0,
+    toolCallsThrown: 0,
   };
 }
 
@@ -90,7 +92,7 @@ export function addCall(metrics: TurnMetrics, call: ModelCall): void {
 /** Adds a tool call to the turn. */
 export function addToolCall(metrics: TurnMetrics, succeeded: boolean): void {
   metrics.toolCalls += 1;
-  if (!succeeded) metrics.toolErrors += 1;
+  if (!succeeded) metrics.toolCallsThrown += 1;
 }
 
 /** How a turn ended, as Think reports it to `onChatResponse()`. */

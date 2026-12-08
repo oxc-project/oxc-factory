@@ -31,7 +31,7 @@ test("sums a turn's calls, tokens and tools, and keeps the peak prompt", () => {
     finishReason: "stop",
     models: ["glm", "deepseek"],
     toolCalls: 2,
-    toolErrors: 1,
+    toolCallsThrown: 1,
   });
 });
 

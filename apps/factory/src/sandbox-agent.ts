@@ -266,8 +266,9 @@ export abstract class SandboxAgent extends Think<Env> {
 
   /**
    * The turn in progress and what it did so far (`src/turn-metrics.ts`), logged as `turn-end` when
-   * it ends. Think runs one turn at a time per agent. Kept in memory only: a turn whose isolate
-   * restarts logs no `turn-end`.
+   * it ends. Think runs one turn at a time per agent, and `beforeTurn()` replaces a turn that
+   * ended without `onChatResponse()`. Kept in memory only: a turn whose isolate restarts logs a
+   * `turn-end` with only its outcome.
    */
   #turn: { requestId: string | undefined; metrics: TurnMetrics } | undefined;
 
@@ -305,9 +306,11 @@ export abstract class SandboxAgent extends Think<Env> {
     })(primary, { fallback: [fallback] });
     return wrapLanguageModel({
       model,
-      middleware: modelCallMiddleware((call) => {
-        if (call.kind === "answered") this.#modelServed(call.model);
-        if (this.#turn) addCall(this.#turn.metrics, call);
+      middleware: modelCallMiddleware({
+        onServed: (served) => this.#modelServed(served),
+        onCall: (call) => {
+          if (this.#turn) addCall(this.#turn.metrics, call);
+        },
       }),
     });
   }
@@ -360,7 +363,7 @@ export abstract class SandboxAgent extends Think<Env> {
     const fields = {
       submissionId,
       ...failure,
-      ...(turn && turn.requestId === submissionId
+      ...(turn && submissionId !== undefined && turn.requestId === submissionId
         ? { turn: turnEndFields(turn.metrics, Date.now(), "error") }
         : {}),
       stage: context?.stage,
@@ -378,9 +381,10 @@ export abstract class SandboxAgent extends Think<Env> {
     return error;
   }
 
-  /** Counts the turn's tool calls and the ones that failed, for its `turn-end` log. */
+  /** Counts the turn's tool calls and the ones that threw, for its `turn-end` log. */
   override afterToolCall(ctx: ToolCallResultContext): void {
-    if (this.#turn) addToolCall(this.#turn.metrics, ctx.success !== false);
+    const turn = this.#turn;
+    if (turn && turn.requestId === ctx.requestId) addToolCall(turn.metrics, ctx.success !== false);
   }
 
   /**
