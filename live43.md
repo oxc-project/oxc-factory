@@ -24,3 +24,5 @@ See handoff-live43.md. F8 UX list: design questions after the full plan; comment
 - 15:0x State confirmed: main d3e4dec (#86); status.json t01–t06 merged, t07/t09 person-builds, t08 waiting. Drafted the #86 follow-up issue; asked the user.
 - 14:5x Opened #88 (the #86 follow-ups), user-approved.
 - 14:52 t07 merged as #87 (cec7481, person's). r3 relays the t09 decision: label via pull_request_target (labeled only); waits on the Actions policy.
+- 14:53–14:57 User ticked t07's close-out box twice; neither saved (comment updated_at stayed 14:44:07, no relay run). The box is a well-formed task item (19 of 19 rendered), but GitHub's UI would not toggle it on the 33 KB comment (F19, cause unconfirmed: likely size).
+- 14:58:40 Ticked via API as Dunqing (PATCH, one-character change), user-approved; the proxy appended its footer to the status comment (F10 again). Relay 14:58:44 → board a3799ef 14:59: t07 merged, t08 building (attempt 1).
