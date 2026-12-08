@@ -11,32 +11,39 @@ import { parse } from "yaml";
 import { describe, expect, it } from "vite-plus/test";
 import { evaluate, passes } from "./actions-expression.ts";
 import { BUMP_DEPS_BRANCH, buildBranch } from "./branches.ts";
-import {
-  IMPLEMENT_LABEL,
-  PLAN_LABELS,
-  routeBuildClosed,
-  route as routePlan,
-} from "./plan/webhook.ts";
-import { MERGE_LABEL, REBASE_SKIP_LABEL, route as routeRebase } from "./rebase/webhook.ts";
-import {
-  REVIEW_COMMAND,
-  SKIP_LABEL as REVIEW_SKIP_LABEL,
-  isPullRequestEvent,
-  route as routeReview,
-} from "./review/webhook.ts";
-import { SKIP_LABEL as TRIAGE_SKIP_LABEL, STATE_LABELS } from "./triage/labels.ts";
-import { TRIAGE_COMMAND, route as routeTriage } from "./triage/webhook.ts";
+import * as planWebhook from "./plan/webhook.ts";
+import { PLAN_LABELS, routeBuildClosed, route as routePlan } from "./plan/webhook.ts";
+import * as rebaseWebhook from "./rebase/webhook.ts";
+import { route as routeRebase } from "./rebase/webhook.ts";
+import * as reviewWebhook from "./review/webhook.ts";
+import { isPullRequestEvent, route as routeReview } from "./review/webhook.ts";
+import * as triageLabels from "./triage/labels.ts";
+import { STATE_LABELS } from "./triage/labels.ts";
+import * as triageWebhook from "./triage/webhook.ts";
+import { route as routeTriage } from "./triage/webhook.ts";
 import type { WebhookPayload } from "./webhook.ts";
 import RELAY_TEXT from "../../../.github/workflows/relay.yml?raw";
+import WATCH_TEXT from "../../../.github/workflows/relay-watch.yml?raw";
 
 const RELAY = parse(RELAY_TEXT) as {
   on: Record<string, { types?: string[] } | null>;
   jobs: Record<string, { if?: string; steps?: { run?: string }[] }>;
 };
-const JOB = Object.values(RELAY.jobs)[0]!;
-const IF = JOB.if!;
+// The relay has one job, whose `if` decides what is forwarded.
+const [JOB, ...OTHER_JOBS] = Object.values(RELAY.jobs);
+if (!JOB?.if || OTHER_JOBS.length > 0) {
+  throw new Error("relay.yml must have exactly one job, with an if");
+}
+const IF = JOB.if;
 
 const REPO = "oxc-project/oxc-factory";
+const ROUTE_MODULES: readonly Record<string, unknown>[] = [
+  planWebhook,
+  rebaseWebhook,
+  reviewWebhook,
+  triageLabels,
+  triageWebhook,
+];
 const DELIVERY = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
 
 /** Which agents' routes `src/index.ts` tries for an event, and their answers. */
@@ -71,18 +78,27 @@ function relays(event: string, payload: WebhookPayload): boolean {
 
 // --- The happenings ----------------------------------------------------------------------------
 
-const LABELS = [
-  ...new Set([
-    ...Object.values(PLAN_LABELS).map((label) => label.name),
-    IMPLEMENT_LABEL.name,
-    MERGE_LABEL,
-    REBASE_SKIP_LABEL,
-    REVIEW_SKIP_LABEL,
-    TRIAGE_SKIP_LABEL,
-    ...Object.values(STATE_LABELS).map((label) => label.name),
-    "bug",
-  ]),
-];
+/**
+ * Every label and command the route modules export (`*_LABEL`, `*_LABELS`, `*_COMMAND`), so a
+ * new one is in the events below without editing this file.
+ */
+function exported(suffix: RegExp): string[] {
+  const names: string[] = [];
+  const add = (value: unknown) => {
+    if (typeof value === "string") names.push(value);
+    else if (typeof value === "object" && value !== null) {
+      const name = (value as { name?: unknown }).name;
+      if (typeof name === "string") names.push(name);
+      else for (const item of Object.values(value)) add(item);
+    }
+  };
+  for (const module of ROUTE_MODULES) {
+    for (const [key, value] of Object.entries(module)) if (suffix.test(key)) add(value);
+  }
+  return [...new Set(names)];
+}
+const LABELS = [...exported(/_LABELS?$/), "bug"];
+const COMMANDS = exported(/_COMMAND$/);
 const PERSON = { login: "alice", type: "User" };
 const AUTHOR = { login: "carol", type: "User" };
 const BOT = { login: "oxc-factory[bot]", type: "Bot" };
@@ -182,12 +198,12 @@ function* pullHappenings(): Generator<Happening> {
 
 function* commentHappenings(): Generator<Happening> {
   const bodies: { body: string; from?: string; author?: typeof PERSON }[] = [
-    { body: REVIEW_COMMAND },
-    { body: ` ${REVIEW_COMMAND.toUpperCase()} ` },
-    { body: TRIAGE_COMMAND },
+    ...COMMANDS.flatMap((command) => [{ body: command }, { body: ` ${command.toUpperCase()} ` }]),
     { body: "hello" },
     { body: "> Question q1: Which?\n\nNeither: do z." },
     { body: "> Task t02: Add it\n\nSplit it in two." },
+    { body: "Agreed.\n>> **Question q1:** Which?\n\nb" },
+    { body: ">Task t02: Add it\nSplit it." },
     {
       body: STATUS.replace("- [ ] **q1 a.**", "- [x] **q1 a.**"),
       from: STATUS,
@@ -238,16 +254,21 @@ const HAPPENINGS = [...issueHappenings(), ...pullHappenings(), ...commentHappeni
  * Events a route acts on that the relay drops on purpose, each for a reason AGENTS.md records.
  * Each must match something, so a stale one fails the test.
  */
-const EXCEPTIONS: { why: string; matches: (payload: WebhookPayload) => boolean }[] = [
+const EXCEPTIONS: {
+  why: string;
+  matches: (payload: WebhookPayload, agents: string[]) => boolean;
+}[] = [
   {
     why: "a fork's run gets no secrets, so the relay skips pull requests from forks; a writer's /review still reviews one",
-    matches: (payload) =>
+    matches: (payload, agents) =>
+      agents.every((agent) => agent === "review") &&
       payload.pull_request?.head?.repo?.full_name !== undefined &&
       payload.pull_request.head.repo.full_name !== REPO,
   },
   {
     why: "the relay skips the App's own events; a review that merges a build pull request hands the board back itself",
-    matches: (payload) =>
+    matches: (payload, agents) =>
+      agents.every((agent) => agent === "plan (build closed)") &&
       payload.action === "closed" &&
       payload.sender?.type === "Bot" &&
       payload.pull_request?.head?.ref?.startsWith("factory/build-") === true,
@@ -260,14 +281,16 @@ describe("relay.yml", () => {
     const acted = new Set<string>();
     const used = new Set<string>();
     for (const happening of HAPPENINGS) {
+      const agents = new Set<string>();
       const acting = happening.events.filter((event) => {
         const answers = routes(event, happening.payload);
-        for (const [agent, acts] of Object.entries(answers)) if (acts) acted.add(agent);
+        for (const [agent, acts] of Object.entries(answers)) if (acts) agents.add(agent);
         return Object.values(answers).some(Boolean);
       });
+      for (const agent of agents) acted.add(agent);
       if (acting.length === 0) continue;
       if (acting.some((event) => relays(event, happening.payload))) continue;
-      const exception = EXCEPTIONS.find((e) => e.matches(happening.payload));
+      const exception = EXCEPTIONS.find((e) => e.matches(happening.payload, [...agents]));
       if (exception) used.add(exception.why);
       else dropped.push(`${happening.name} (routed as ${acting.join(", ")})`);
     }
@@ -279,6 +302,22 @@ describe("relay.yml", () => {
     );
   });
 
+  it("finds every label and command the route modules export", () => {
+    expect(LABELS).toEqual(
+      expect.arrayContaining([
+        "plan: run",
+        "plan: stop",
+        "implement: run",
+        "merge: run",
+        "rebase: skip",
+        "review: skip",
+        "triage: skip",
+        "triage: needs info",
+      ]),
+    );
+    expect(COMMANDS).toEqual(expect.arrayContaining(["/review", "/triage"]));
+  });
+
   it("skips what no route acts on, such as a bot's events and a fork's pull request", () => {
     const issue = HAPPENINGS.find((h) => h.name.startsWith("issues.opened  on [] by oxc-factory"));
     expect(issue && relays("issues", issue.payload)).toBe(false);
@@ -286,9 +325,14 @@ describe("relay.yml", () => {
     expect(fork && relays("pull_request", fork.payload)).toBe(false);
   });
 
-  it("has no uses: line and puts no expression into a command", () => {
-    expect(RELAY_TEXT).not.toMatch(/^\s*(-\s*)?uses:/m);
-    for (const step of JOB.steps ?? []) expect(step.run ?? "").not.toContain("${{");
+  it("has no uses: line and puts no expression into a command, nor does the relay watch", () => {
+    for (const text of [RELAY_TEXT, WATCH_TEXT]) {
+      expect(text).not.toMatch(/^\s*(-\s*)?uses:/m);
+      const workflow = parse(text) as typeof RELAY;
+      for (const job of Object.values(workflow.jobs)) {
+        for (const step of job.steps ?? []) expect(step.run ?? "").not.toContain("${{");
+      }
+    }
   });
 });
 

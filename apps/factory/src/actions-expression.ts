@@ -52,10 +52,13 @@ function tokenize(source: string): Token[] {
       i += match[0].length;
     } else {
       const two = source.slice(i, i + 2);
-      if (["==", "!=", "&&", "||", "<=", ">="].includes(two)) {
+      if (["<=", ">="].includes(two) || "<>".includes(c)) {
+        throw new Error(`unsupported operator ${two === "<=" || two === ">=" ? two : c}`);
+      }
+      if (["==", "!=", "&&", "||"].includes(two)) {
         tokens.push({ kind: "op", value: two });
         i += 2;
-      } else if ("!().,[]*<>".includes(c)) {
+      } else if ("!().,[]*".includes(c)) {
         tokens.push({ kind: "op", value: c });
         i++;
       } else {
