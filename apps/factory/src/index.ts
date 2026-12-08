@@ -9,6 +9,8 @@ import {
 import { route as routeTriage, type Trigger } from "./triage/webhook.ts";
 import { isValidDeliveryId, verifySignature, type WebhookPayload } from "./webhook.ts";
 
+export { BuildAgent } from "./build/agent.ts";
+export { BuildWorkflow } from "./build/workflow.ts";
 export { BumpAgent } from "./bump-deps/agent.ts";
 export { BumpDepsWorkflow } from "./bump-deps/workflow.ts";
 export { PlanAgent } from "./plan/agent.ts";

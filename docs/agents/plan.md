@@ -1,6 +1,6 @@
 # plan
 
-Turns a direction issue, a larger goal written as an issue, into a plan: a task board a maintainer approves. It is the first step of self-development ([spec](../design/self-development-m1.md)): nothing is built from the plan yet.
+Turns a direction issue, a larger goal written as an issue, into a plan: a task board a maintainer approves. Once approved, it schedules the board's tasks for the [build](build.md) agent until each is merged. This is self-development ([M1 spec](../design/self-development-m1.md) for planning, [M2 spec](../design/self-development-m2.md) for building).
 
 When someone who can push adds the `plan: run` label to an open issue:
 
@@ -12,13 +12,26 @@ When someone who can push adds the `plan: run` label to an open issue:
 
 Each question in the status comment has a box per option and one for Other, and starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for an answer of their own, quote-replies the line `Question qN:` and writes it below the quote; one comment can answer several questions. The factory records each answer on the board with who gave it, and plans again. It ignores, with a note, a tick on an outdated comment, a quote of a question that has changed since, and answers after approval; ticks by people who cannot push are undone. `plan: approved` is refused while the comment's boxes differ from the recorded answers or a quote-reply is not recorded yet.
 
-To approve, someone who can push adds the `plan: approved` label. It approves the ticked answers with the tasks. It approves the latest board revision committed before the label was added, checked live from the issue's events: the factory refuses, removes the label and says why when the branch's tip is newer than the label, when a plan run was in progress when the label was added, when the person who added it cannot push, or when a check fails: every commit on the branch is its own, the board still passes its checks against the default branch's policy, and the issue's title and body have not changed since the plan. Then it commits `approval.json` on top, removes `plan: ready`, and says who approved what. To change a plan, comment what should change, then add `plan: run` again; the new revision needs a new approval. To drop it, close the issue.
+To approve, someone who can push adds the `plan: approved` label. It approves the ticked answers with the tasks. It approves the latest board revision committed before the label was added, checked live from the issue's events: the factory refuses, removes the label and says why when the branch's tip is newer than the label, when a plan run was in progress when the label was added, when the person who added it cannot push, or when a check fails: every commit on the branch is its own, the board still passes its checks against the default branch's policy, and the issue's title and body have not changed since the plan. Then it commits `approval.json` on top, removes `plan: ready`, says who approved what, and starts building (below). To change a plan, comment what should change, then add `plan: run` again; the new revision needs a new approval. To drop it, close the issue.
 
 The plan, approval and answer runs of an issue share one queue, so they never overlap. While a run is active, the queue keeps one more: a newer label replaces the waiting run, and nothing is posted about the one replaced, so remove and add the label again if it still applies.
+
+## Building an approved board
+
+The plan agent schedules the build. Each time something the board waits for may have happened (an approval, a build or review that ended, a build pull request closed, `plan: stop`, a close-out tick), it reads the approved board again, checks it against the default branch's policy, decides what to start, and commits the new build status, `status.json`, to the board branch. A board that no longer passes the checks is put on hold, with a comment saying why.
+
+- A task starts when every task it depends on is merged, at most three at once. The [build](build.md) agent builds it on `factory/build-<number>-<task id>` and the review agent reviews it; review findings and conflicts get up to two fix rounds.
+- A task the factory may not build (its area may touch `.github/`, `.agents/`, `.vite-hooks/` or the policy's `triage_forbidden`) is a person's. Once its dependencies are merged, the status comment shows a done box for it; someone who can push ticks it after merging their own pull request.
+- The status comment shows each task's state and pull request. The factory labels the issue `plan: building` while it builds, and comments when a task needs a person, a pull request is ready to merge, or the board is done or stopped.
+- `plan: stop`, added by someone who can push, starts nothing new; running attempts finish and open pull requests stay open. Adding `plan: approved` again resumes, with one more attempt for failed tasks and one more budget of twelve sandbox-hours if it was spent.
+- `plan: run` on a board with work in flight is refused until it is stopped and nothing still runs. A new revision keeps merged tasks whose work did not change, and builds nothing until it is approved.
+
+When every task is merged, the factory comments, removes `plan: building`, and leaves the issue for a person to close.
 
 ## Using it on a repository
 
 1. Commit a skill at `.agents/skills/plan/SKILL.md`. [This repository's skill](../../.agents/skills/plan/SKILL.md) is an example.
 2. Set `PLAN_REPO` in `apps/factory/cloudflare.config.ts`.
 3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. Optionally, add an issue form like [this repository's](../../.github/ISSUE_TEMPLATE/direction.yml) for writing directions.
-4. Create the `plan: run` label once. The relay forwards `issue_comment.edited` too, for ticks in the status comment. The first plan run creates `plan: ready` and `plan: approved`. An issue form must not apply a `plan:` label: GitHub applies a form's labels for any author, so anyone could opt an issue out of triage.
+4. To build approved boards, set up the [build](build.md) agent too.
+5. Create the `plan: run` and `plan: stop` labels once. The relay forwards `issue_comment.edited` too, for ticks in the status comment. The first plan run creates `plan: ready` and `plan: approved`. An issue form must not apply a `plan:` label: GitHub applies a form's labels for any author, so anyone could opt an issue out of triage.

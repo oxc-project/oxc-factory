@@ -1,0 +1,37 @@
+# build
+
+Builds one task of an approved plan board ([plan](plan.md), [spec](../design/self-development-m2.md)). Nothing outside the factory starts it: the plan agent's scheduler starts a build when a task's dependencies are merged, and a fix round when its pull request needs one.
+
+For each attempt:
+
+1. It reads the board from its branch and checks it again: still approved at the same commit, passing its checks against the default branch's [policy](policy.md), the task built by the factory and not a person, and the board's build status (`status.json`) naming this attempt as the task's current one. Otherwise it stops; the scheduler decides what happens next.
+2. It clones the default branch's head, and reads the policy and the skill, [`.agents/skills/build/SKILL.md`](../../.agents/skills/build/SKILL.md), from the default branch through the GitHub API. An invalid policy, or no skill, fails the attempt.
+3. The agent builds the task: its brief, done conditions and file area, with the plan's summary for context. It has two hours.
+4. The factory checks the change: every changed path is within the task's area (a pattern ending in `/` admits what is inside that directory), there is no symbolic link, and nothing is under `.github/`, `.agents/`, `.vite-hooks/` or the policy's `triage_forbidden`. A change that fails these is discarded, and the attempt is not retried. Then it runs `vp run ready`; if only that fails, the agent gets one more turn to fix it.
+5. It commits the change on the cloned commit, to `factory/build-<issue>-<task id>`, and opens or updates a pull request from it, after checking the approval again. Someone else's commit or pull request on the branch fails the attempt; the factory never moves the branch over it. The pull request links the board and lists the done conditions; it has no closing keyword, since the issue stays open until the board is done.
+6. It asks the [review](review.md) agent to review the pull request, records how the attempt ended, and has the scheduler advance the board.
+
+A failed attempt is retried once, from the default branch's newest head; a second failure marks the task failed. A writer's `plan: approved` on the issue resumes it with one more attempt.
+
+## Fix rounds
+
+When the review requests changes, or the pull request conflicts with the default branch, the scheduler starts a fix round, at most two per attempt:
+
+- **After a review,** the agent gets the review's summary and its blocking findings, from what the review agent recorded on that commit, never from comments, and commits on top of the pull request's head.
+- **After a conflict,** the agent rebuilds the task on the default branch's head, with the old head fetched to read its change from.
+
+A round checks its change like a build, and the area and policy again on every path the pull request then changes. The branch moves only from the head the round started from. When a round fails, or the cap is reached, the task needs a person, and the pull request stays open with its last review.
+
+## Merging
+
+A person merges a planned task's pull request unless the repository's policy lists every path it changes under `auto_merge["planned-task"]`; then the review agent may merge it, under the same rules as a triage fix, while the task is still on the approved board and every path is within its area (see [review](review.md)). This repository lists none. When a pull request merges, the scheduler starts the tasks that waited for it; when every task is merged, it comments on the issue and the board is done.
+
+## Limits
+
+At most three tasks of a board build or fix at once, and six build sandboxes run across boards. A board's builds and fix rounds share twelve sandbox-hours; when they are spent, the board stops until a writer adds `plan: approved` again.
+
+## Using it on a repository
+
+1. Set up the [plan](plan.md) agent; the build agent builds in `PLAN_REPO`.
+2. Commit a skill at `.agents/skills/build/SKILL.md`. [This repository's skill](../../.agents/skills/build/SKILL.md) is an example. Without one, every attempt fails.
+3. To let the factory merge some planned tasks, list their paths under `auto_merge["planned-task"]` in the [policy](policy.md).
