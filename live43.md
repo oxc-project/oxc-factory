@@ -23,3 +23,4 @@ See handoff-live43.md. F8 UX list: design questions after the full plan; comment
 ## Takeover (session_018ogydabb2wKWhsVLkswcyA, from 14:50Z)
 - 15:0x State confirmed: main d3e4dec (#86); status.json t01–t06 merged, t07/t09 person-builds, t08 waiting. Drafted the #86 follow-up issue; asked the user.
 - 14:5x Opened #88 (the #86 follow-ups), user-approved.
+- 14:52 t07 merged as #87 (cec7481, person's). r3 relays the t09 decision: label via pull_request_target (labeled only); waits on the Actions policy.
