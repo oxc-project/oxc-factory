@@ -91,9 +91,10 @@ export interface MergeInput {
    */
   retargetedTo: string | null;
   /**
-   * For a planned task: its task on the issue's approved board, read at the base commit like the
-   * policy (`readPlannedTask()`), or why it cannot be merged by the factory; null when it was not
-   * read. Only a planned task needs it, and none merges without its task's `files`.
+   * For a planned task: its task on the issue's approved board, read live from the board branch
+   * against the policy at the base commit (and again, at the merge, against the policy at the base
+   * branch's newest commit) (`readPlannedTask()`), or why it cannot be merged by the factory; null
+   * when it was not read. Only a planned task needs it, and none merges without its task's `files`.
    */
   plannedTask: PlannedTask | null;
 }

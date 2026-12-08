@@ -3,12 +3,24 @@ import { plannedTaskOf, scheduleVerdict } from "./planned.ts";
 
 type Checked = Parameters<typeof plannedTaskOf>[0];
 
-function board(tasks: { id: string; files: string[]; build: "factory" | "person" }[]): Checked {
-  return { ok: true, board: { tasks } } as unknown as Checked;
+type Entry = { id: string; state: string; pr: number | null };
+
+function board(
+  tasks: { id: string; files: string[]; build: "factory" | "person" }[],
+  statusTasks: Entry[] | null = tasks.map((task) => ({ id: task.id, state: "in-review", pr: 7 })),
+): Checked {
+  const status = statusTasks && { tasks: statusTasks };
+  return { ok: true, board: { tasks }, status } as unknown as Checked;
 }
 
 describe("plannedTaskOf", () => {
-  const planned = { issue: 43, task: "t01" };
+  const planned = { issue: 43, task: "t01", pr: 7 };
+  const t01 = { id: "t01", files: ["docs/"], build: "factory" as const };
+  const unrecorded = {
+    ok: false,
+    reason:
+      "the plan board of issue #43 does not record this pull request for t01 (its status.json)",
+  };
 
   it("gives the task's files from the approved board", () => {
     const checked = board([{ id: "t01", files: ["docs/"], build: "factory" }]);
@@ -26,6 +38,40 @@ describe("plannedTaskOf", () => {
     expect(
       plannedTaskOf(board([{ id: "t01", files: ["docs/"], build: "person" }]), planned),
     ).toEqual({ ok: false, reason: "t01 is a person's to build, not the factory's" });
+  });
+
+  it("gives the files while the status names the pull request in a state that has one", () => {
+    for (const state of ["in-review", "fixing", "ready"]) {
+      expect(plannedTaskOf(board([t01], [{ id: "t01", state, pr: 7 }]), planned)).toEqual({
+        ok: true,
+        files: ["docs/"],
+      });
+    }
+  });
+
+  it("refuses a pull request from before a re-plan that changed the task", () => {
+    // carryStatus() resets a changed task: no pull request, until the scheduler rebuilds it.
+    expect(
+      plannedTaskOf(board([t01], [{ id: "t01", state: "waiting", pr: null }]), planned),
+    ).toEqual(unrecorded);
+    expect(
+      plannedTaskOf(board([t01], [{ id: "t01", state: "building", pr: null }]), planned),
+    ).toEqual(unrecorded);
+  });
+
+  it("refuses when the status names another pull request, none, or is missing", () => {
+    expect(
+      plannedTaskOf(board([t01], [{ id: "t01", state: "in-review", pr: 8 }]), planned),
+    ).toEqual(unrecorded);
+    for (const state of ["merged", "failed", "needs-person", "waiting", "building"]) {
+      expect(plannedTaskOf(board([t01], [{ id: "t01", state, pr: 7 }]), planned)).toEqual(
+        unrecorded,
+      );
+    }
+    expect(
+      plannedTaskOf(board([t01], [{ id: "t02", state: "in-review", pr: 7 }]), planned),
+    ).toEqual(unrecorded);
+    expect(plannedTaskOf(board([t01], null), planned)).toEqual(unrecorded);
   });
 });
 

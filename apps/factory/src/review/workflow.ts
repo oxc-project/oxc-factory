@@ -397,7 +397,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const links = kind ? await nonFilePaths(github, ref, [pr.headSha, baseSha], paths) : null;
     const plannedTask =
       pr.eligibility.eligible && pr.eligibility.as === "planned-task" && policy
-        ? await this.#readTask(github, pr.eligibility, policy)
+        ? await this.#readTask(github, { ...pr.eligibility, pr: pr.number }, policy)
         : null;
     const decision = mergeDecision({
       verdict,
@@ -421,7 +421,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   /** The planned task's entry on its approved board, read live against `policy`. */
   async #readTask(
     github: Octokit,
-    planned: { issue: number; task: string },
+    planned: Parameters<typeof readPlannedTask>[3],
     policy: Parameters<typeof readPlannedTask>[4],
   ): Promise<PlannedTask> {
     const { botLogin } = await connectApp(this.#creds, this.#repo);
@@ -631,7 +631,11 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const fileCount = { listed: files.length, changed: changedFiles };
     let refused = policyRefusal({ paths, policy, links, fileCount }, kind);
     if (!refused && pr.eligibility.eligible && pr.eligibility.as === "planned-task") {
-      const plannedTask = await this.#readTask(github, pr.eligibility, policy);
+      const plannedTask = await this.#readTask(
+        github,
+        { ...pr.eligibility, pr: pr.number },
+        policy,
+      );
       refused = plannedTaskRefusal({ paths, plannedTask });
     }
     if (!refused || refused.merge) return null;

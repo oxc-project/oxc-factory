@@ -7,22 +7,24 @@ import type { Octokit, RepoRef } from "../github.ts";
 import { checkApprovedBoard } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
 import { STATUS_CAPS, type ReviewVerdict } from "../plan/schedule.ts";
+import { STATUS_FILE, type TaskState } from "../plan/status.ts";
 import { POLICY_PATH, type ParsedPolicy } from "../policy.ts";
 import type { PlannedTask, Verdict } from "./report.ts";
 
 /**
- * Task `task` of the plan board on issue `issue`, read live as the builder reads it
- * (`readApprovedBoard()`, then `checkApprovedBoard()` against `policy`, the policy the merge is
- * decided under): its `files`, or why the factory must not merge it. Never cached: the board may
- * have been re-planned or its approval removed since the build. Fails closed on an invalid policy,
- * a board that is missing, unapproved or fails the factory's checks, a task the board no longer
- * has, and a person's task.
+ * Task `task` of the plan board on issue `issue`, read live from the board branch as the builder
+ * reads it (`readApprovedBoard()`, then `checkApprovedBoard()` against `policy`, the policy the
+ * merge is decided under): its `files`, or why the factory must not merge pull request `pr`. Never
+ * cached: the board may have been re-planned or its approval removed since the build. Fails closed
+ * on an invalid policy, a board that is missing, unapproved or fails the factory's checks, a task
+ * the board no longer has, a person's task, and a pull request the approved revision's
+ * `status.json` does not name for the task (`plannedTaskOf()`).
  */
 export async function readPlannedTask(
   github: Octokit,
   ref: RepoRef,
   repo: string,
-  planned: { issue: number; task: string },
+  planned: { issue: number; task: string; pr: number },
   policy: ParsedPolicy,
   botLogin: string,
 ): Promise<PlannedTask> {
@@ -48,13 +50,23 @@ export async function readPlannedTask(
   return plannedTaskOf(checked, planned);
 }
 
+/** The states in which `status.json` names the task's open pull request. */
+const OPEN_PR_STATES: readonly TaskState[] = ["in-review", "fixing", "ready"];
+
 /**
- * The `PlannedTask` that a checked approved board gives task `planned.task`. Pure, so it is
- * unit-tested.
+ * The `PlannedTask` that a checked approved board gives task `planned.task` for pull request
+ * `planned.pr`. The task's id ties the pull request to the task, and its entry in the approved
+ * revision's `status.json` ties it to that revision: `parseStatus()` has checked the status
+ * against the board's approved commit, and the scheduler records a pull request there only for a
+ * build of that revision (`carryStatus()` clears it when a re-plan changes the task). So it
+ * refuses unless the entry names this pull request in a state that has one, which keeps a pull
+ * request built from an earlier revision from merging under the new one's `files`. A review that
+ * finishes before the build's advance records the pull request is refused too; the task waits for
+ * a person or another review. Pure, so it is unit-tested.
  */
 export function plannedTaskOf(
   checked: ReturnType<typeof checkApprovedBoard>,
-  planned: { issue: number; task: string },
+  planned: { issue: number; task: string; pr: number },
 ): PlannedTask {
   if (!checked.ok) {
     return {
@@ -71,6 +83,13 @@ export function plannedTaskOf(
   }
   if (task.build === "person") {
     return { ok: false, reason: `${task.id} is a person's to build, not the factory's` };
+  }
+  const status = checked.status?.tasks.find((candidate) => candidate.id === task.id);
+  if (!status || status.pr !== planned.pr || !OPEN_PR_STATES.includes(status.state)) {
+    return {
+      ok: false,
+      reason: `the plan board of issue #${planned.issue} does not record this pull request for ${task.id} (its ${STATUS_FILE})`,
+    };
   }
   return { ok: true, files: [...task.files] };
 }
