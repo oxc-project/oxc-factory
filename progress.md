@@ -136,3 +136,4 @@
 - 2026-12-08 01:15Z: m4 landed 5781816 on factory-m1/m4-builder (1 commit on b78a52f, Dunqing/Dunqing; gate passed, worker-reported; builder not bound yet, fails closed; deviation: plan/webhook.ts re-exports buildBranch). Row 5/6/7 gotchas added to m5/m6/m7 briefs. rm4 claimed.
 - 2026-12-08 01:15Z: started rm4 (session_018ogydawxPR5MgaLm2MBYo3). Running: rm4. Next: fix rounds if needed, then restack. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:18Z: rm4 landed (no must-fix; 1 nit-bug: cleanup failure skips the hand-back, build/workflow.ts:123; 2 nits: budget ms 0 on prepare failure, missing build skill retried; 1 noting-only). Added fm4 (claimed) + rfm4; restack, m5 and pm2 depend on them.
+- 2026-12-08 01:19Z: started fm4 (session_018ogydZD5vAimKEuYf3GqMd). Running: fm4. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
