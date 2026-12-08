@@ -104,3 +104,8 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 
 - The user asked "why not use github runner as a sandbox ?" and, offered a design note by a worker after the #43 live test, said "yes, write the design note after #43".
 - Scope: a short design note (docs/design/) answering how the job gets commands from the Worker (control channel), which token it holds and what it can reach, and which repository its workflow lives in; plus a cost comparison per run against Cloudflare Containers. No implementation. Starts after the #43 live test finishes.
+
+## Plan feedback, built now (2026-12-08, report session r1)
+
+- After #43's first board had a wrong path (t06 `agents/` for `.agents/`), the user said "i think that adjust plan experience isn't good". Of the four options the coordinator proposed, it recommended (1) a validation check for patterns under a missing top-level directory, naming the near match, and (2) feedback on a single task by quote-reply (`> Task tNN:`), re-planning without a label like answers; the user replied "why no build now?".
+- Built now by worker session_018ogydZNqJG2BLgrqidFVYE, one PR. The #43 test holds at `plan: ready` and then uses the quote-reply flow on t06 (F2) and t04 (F3) once deployed. The runner-sandbox design note still waits until after #43.
