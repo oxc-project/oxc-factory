@@ -12,7 +12,7 @@ import {
 import { truncateHead } from "../tools.ts";
 import { hasLabel, isBot, labelNames } from "../webhook.ts";
 import { MAX_BODY_CHARS, MAX_COMMENTS, MAX_COMMENT_CHARS, type IssueContext } from "./context.ts";
-import { IMPLEMENT_LABEL } from "../plan/webhook.ts";
+import { FACTORY_LABELS } from "../labels.ts";
 import {
   SKIP_LABEL,
   STATE_LABELS,
@@ -67,7 +67,8 @@ export async function loadIssue(
     github,
     ref,
     repoLabels.map((label) => label.name),
-    [...Object.values(STATE_LABELS), IMPLEMENT_LABEL],
+    // Every label the factory routes on, so people can add the command and skip labels too.
+    FACTORY_LABELS,
   );
   const { data: open } = await github.rest.issues.listForRepo({
     ...ref,

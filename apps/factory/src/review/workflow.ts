@@ -13,6 +13,7 @@ import {
 } from "../github.ts";
 import { planAgent, rebaseQueueAgent } from "../agents.ts";
 import { parseBuildBranch } from "../branches.ts";
+import { ensureFactoryLabels } from "../labels.ts";
 import { describeError, log } from "../log.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { MERGE_LABEL } from "../rebase/webhook.ts";
@@ -247,6 +248,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         log("run-end", { runId, status: "skipped", reason: loaded.skip });
         return loaded;
       }
+      // Best effort: a missing label never stops a review.
+      await ensureFactoryLabels(github, this.#repo).catch((error: unknown) =>
+        log("labels-not-ensured", { runId, ...describeError(error) }, "warn"),
+      );
       log("pr-loaded", {
         runId,
         pr: loaded.pr.url,
