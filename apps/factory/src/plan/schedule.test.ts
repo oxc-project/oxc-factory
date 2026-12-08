@@ -227,7 +227,7 @@ describe("nextActions", () => {
     expect(kinds(next.actions)).toEqual(["notify needs-person"]);
   });
 
-  it("ends a fix round's task merged when its pull request merged, and charges a finished round", () => {
+  it("ends a fix round's task merged when its pull request merged, once the round ended", () => {
     const b = board([task("t01"), task("t02", ["t01"])]);
     const status = withTask(b, "t01", {
       state: "fixing",
@@ -238,14 +238,24 @@ describe("nextActions", () => {
       head: HEAD,
     });
     const merged = openPr({ state: "merged", head: HEAD2 });
+    // A round still running keeps the task `fixing`, so the time it ends with is charged.
+    const running = nextActions(
+      b,
+      status,
+      facts({ t01: { run: { kind: "running" }, pr: merged } }),
+      SHA,
+    );
+    expect(running.status.tasks[0]).toMatchObject({ state: "fixing", head: HEAD });
+    expect(running.actions).toEqual([]);
+    expect(running.changed).toBe(false);
     for (const run of [
-      { kind: "running" },
+      { kind: "none" },
       { kind: "succeeded", ms: 5 },
       { kind: "failed", ms: 5, retry: true },
     ] as const) {
-      const next = nextActions(b, status, facts({ t01: { run, pr: merged } }), SHA);
+      const next = nextActions(b, running.status, facts({ t01: { run, pr: merged } }), SHA);
       expect(next.status.tasks[0]).toMatchObject({ state: "merged", head: HEAD2, fix_cause: null });
-      expect(next.status.sandbox_ms).toBe(run.kind === "running" ? 0 : 5);
+      expect(next.status.sandbox_ms).toBe(run.kind === "none" ? 0 : 5);
       expect(kinds(next.actions)).toEqual(["build t02#1"]);
       expect(check(b, next.status)).toMatchObject({ ok: true });
     }
