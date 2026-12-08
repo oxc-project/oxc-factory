@@ -1,24 +1,33 @@
-# Handoff: factory-m1 report session → successor (2026-12-08)
+# Handoff: factory-m1 report session r1 → r2 (2026-12-08 07:20Z)
 
-From session_018ogydZuEASM2Bd7uvHEoM3 (👑 oxc-factory self-dev M1), rotated at the user's request.
-Read decisions.md (every user decision, quoted) and the end of progress.md first.
+From session_018ogydbDyocgLMmPPT83NrC (👑 oxc-factory self-dev M1 (r1)), rotated at 370k context.
+Read decisions.md (all user decisions, quoted) and the end of progress.md. Mode: conversation mode (no dispatcher).
 
 ## State
-- main at 42d1d20; deploy and CI passed. Everything from this run is merged: #41, #42, #44 (M1), #45, #47, #51–#58 (M2 stack #59, incl. m9 `implement: run`, which removed `triage: implement`).
-- Labels created: `plan: run`, `plan: approved`, `plan: stop`, `implement: run`. Deleted: `triage: implement`, `triage: feature proposed`. `plan: ready` / `plan: building` are created by the factory.
-- Board run finished (dispatcher 2 session_018ogydZZLaXJwuyvo3zgBdX sent its final report; no tasks running). No scheduled check-ins pending from the report session.
-- #50 is the user's POC; won't be merged; conflicts with main. Asked the user whether to close it (no answer yet).
+- main at 19abe34, deployed. Merged today: #60 (plan feedback: root-name check, `Task tNN:` quote-reply feedback, failure notice keeps board + names step/reason/number, comments amend direction), #61 (F6: trackSteps RPC stub), #62 (F7: unchosen recommendation not carried; reopen by rewording), #63 (`plan: planning` label), #64 (F9: review merges via merge queue, read live per repo), #65 (F11: classified planner failure cause in notice + `turn-error` log).
+- Live in production: answer ticks (q1 → d recorded in 22 s), task quote-reply feedback, `plan: planning`, failure notice placement, CAS board moves, labeler attribution, mergeable_state "clean" on the queue branch.
 
-## Next (with the user)
-1. #43 end-to-end live test (user's decision: "#43 issue is what we need to test with this design"). Open question for the user: widen `auto_merge["planned-task"]` to `docs/**/*.md` for the test (needs a PR to .agents/policy.json), or merge by hand. Checklist is in the dispatcher's final report (progress.md / its message): plan: run → status comment + factory/plan-43 + /plans/43 → answers → plan: approved → builds (≤3) → review/fix rounds → merges → dependents → board `done`. Record the §9 live checks: updateRefs CAS, labeler attribution, orphan-branch PR refusal, triage review hand-off; plus fm6's two untested GitHub calls.
-2. If a step stalls: read logs with `vpx apps/factory/scripts/logs.ts <id>`, workflow state with `vpx cf workflows instances get <id> --workflow-name <name>`; fix work goes to a worker, not the coordinator.
-3. Optional docs PR with the gotchas below (user hasn't answered).
-4. Branches for the user to delete: coord/factory-m1, factory-m1/* (all merged), wip/factory-m1-* (f04c, f04d, fm5, m0–m9, t01–t05). Earlier run: wip/factory-foundation-* except -t13, coord/factory-foundation.
-5. M3 (not scoped): /answer-free conversation, prose coordinator, cross-repo. Triage adding `plan: run` itself is deferred until M2 has built a few features (decisions.md).
+## Workers
+- #43 live test: session_018ogydZkEfAsn36dpKV6d7g (🛠️/🙋 oxc-factory #43 live test plan→build→merge). Holding #43 (open, `plan: ready`, board c6fba64, 10 tasks, its t04 duplicates F9 already on main). Its log is local only (pushes refused by its auto-mode check). It asks the user before comments, `plan: approved` and each merge (merges: `gh api -X PUT repos/oxc-project/oxc-factory/pulls/N/ccr/auto_merge -f merge_method=squash`).
+- All other workers of r1 are archived.
+
+## Open with the user
+1. F13 (06:33Z): re-plan plan-43-actions-48001825739 passed the planner but failed validation twice: `tasks.4.brief: Too big (<=4000 chars)`; the fix-plan round didn't shorten it. Asked the user: (a) factory fix worker (tell the planner the 4000-char cap up front, fix-plan names the task and length, maybe raise the cap) and (b) the user comments asking for shorter briefs / a split, then `plan: run` (the #43 worker has draft text in its session). r1 recommended both; no answer yet.
+2. F11 earlier failures ("planner did not finish" ~5 min in, 3/7 runs) are undiagnosed; with #65 the next one names its cause. Top candidate: context overflow (Think's reactive compaction off; Workers AI 413/3006 not matched).
+3. F8 questions-first design note: design/plan-questions-first @ 5998f2d (docs/design/plan-questions-first.md), four open questions with recommendations; user hasn't answered.
+4. Queued after #43: GitHub-runner-as-sandbox design note (decisions.md).
+5. Unverified for F9: whether the oxc-captain App needs the "Merge queues" permission; the first review-agent merge will show it.
+6. Still unanswered from r0: close #50 (user's POC)?
+7. User merge authority: per PR only ("merge it when ready" was given for #61, #62/#63 together, #64, #65). Ask for each new PR.
 
 ## Gotchas (dated 2026-12-08)
-- setup-repo: ERR_PNPM_BROKEN_LOCKFILE on main's lockfile; fix `npx -y pnpm@12.25.1 -C <dir> install --frozen-lockfile` from /tmp, then `vp run -r typegen`.
-- `vp check` misses some cloudflare.config.ts errors that `vp run ready` (typegen) catches; a new website route needs `vp build` before `vp check`.
-- Tests can't import modules that import cloudflare:workflows; keep pure helpers in sibling modules.
-- gh pr edit is GraphQL (blocked); use `gh api -X PATCH pulls/N`. The proxy footer on PR bodies is now accepted by the user's guide.
-- The auto-mode check refused relayed approvals for PR opening and force-pushes; the user approves in the worker's own session. A weekly usage limit paused the run Dec 4 12:46Z – Dec 8 01:00Z; workers resumed by message.
+- No Cloudflare access from these sessions (factory runs on another account); logs need the account owner. Diagnose from code, or improve the notice.
+- main requires a merge queue: direct merge 405; enqueue via ccr/auto_merge.
+- The Workflows `step` is an RPC stub: never .apply/.bind/Proxy its members (F6).
+- PR text must not put close/fix/resolve before an issue ref: "doesn't fix #43" in #65 closed #43 (F12).
+- Workers' auto-mode check refuses relayed approvals to open PRs sometimes, and refused the #43 worker's pushes of its log; the user's "merge it when ready" relayed with their words worked for opening PRs.
+- setup-repo: ERR_PNPM_BROKEN_LOCKFILE; workaround `npx -y pnpm@12.25.1 -C <dir> install --frozen-lockfile` from /tmp, then `vp run -r typegen`.
+- Review rounds on plan/answers code kept finding must-fixes in fixes (F4, F7); the user chose option A to stop.
+
+## Branches for the user to delete
+coord/factory-m1 (keep while this run lasts), plan-path-check-and-task-feedback, fix-plan-step-rpc-stub, fix/plan-unchosen-recommendation, feat/plan-progress-signal, fix/review-merge-queue, f11-planner-failure-detail, design/plan-questions-first (keep until the design is decided), plus the earlier list in git history of this file (factory-m1/*, wip/factory-m1-*, wip/factory-foundation-* except -t13, coord/factory-foundation).
