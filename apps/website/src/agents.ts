@@ -40,8 +40,15 @@ export const AGENTS: readonly Agent[] = [
     id: "plan",
     name: "plan",
     description:
-      "Turns a direction issue into a task board when a maintainer labels it plan: run: follows the repository's plan skill to write tasks with file areas and done conditions, commits the board to factory/plan-<number>, labels the issue plan: ready, and records a maintainer's plan: approved. It builds nothing yet.",
+      "Turns a direction issue into a task board when a maintainer labels it plan: run: follows the repository's plan skill to write tasks with file areas and done conditions, commits the board to factory/plan-<number>, and labels the issue plan: ready. A maintainer's plan: approved starts the build: plan schedules the board's tasks and records their progress in status.json, shown on the board page at /plans/<number>.",
     workflow: "plan",
+  },
+  {
+    id: "build",
+    name: "build",
+    description:
+      "Builds one task of an approved plan board: follows the repository's build skill to implement it within the task's file area, opens a pull request from factory/build-<number>-<task> for the review agent, and runs fix rounds on review findings or a conflict. The review agent merges a task only when the policy's auto_merge[\"planned-task\"] lists every path it changes; otherwise a person merges it.",
+    workflow: "build",
   },
 ];
 
