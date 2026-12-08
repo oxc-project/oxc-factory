@@ -214,3 +214,4 @@
 - 2026-12-08 07:18Z: 07:18 check-in: archived F7, progress, design-note, F9, F11 workers. F13 open with the user. r1 at 370k context: rotating; handoff.md rewritten.
 - 2026-12-08 07:25Z: report session r2 (session_018ogydZei2aRM2DRhXGkqWt) took over from r1. Told the #43 worker (session_018ogydZkEfAsn36dpKV6d7g) to report here; it holds at board c6fba64. Re-asked the user F13.
 - 2026-12-08 07:36Z: user: "1 and raise the cap to max" for F13 (decisions.md). Starting the F13 fix worker; #43 holds until it deploys.
+- 2026-12-08 09:36Z: F13 worker: fix/plan-brief-cap 156dd35, gate passed (worker-reported). User delegated bug-fix decisions until #43 finishes (decisions.md). Told the F13 worker to open its PR.
