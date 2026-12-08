@@ -83,3 +83,10 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 
 - The user said "triage: implement would be removed entirely later", then picked "Yes, label `implement: run` (Recommended)" for: "Add m9 to the M2 stack: a plan-free shortcut label (a writer adds it to a scoped feature issue; the factory makes a one-task board, the label counts as approval, M2's builder builds it; diff may touch anything but the protected paths; a person merges), and in the same layer remove `triage: implement` entirely?"
 - m9 (factory-m1/m9-implement-run) is the top layer of the M2 stack, after m8 and its rounds; reviewed as rm9 under the usual rounds; pm2 also covers m9.
+
+## End-to-end live test on #43 (2026-12-08, relayed by the report session)
+
+- The user asked "after all finished, can we make a issue to go through all process until merge?" and then said "#43 issue is what we need to test with this design".
+- After all M2 PRs (m2-m9) are merged and deployed, the end-to-end live test runs on issue #43: `plan: run`, then `plan: approved`, then build, review and fix rounds, then merge for every task, until the board is `done`. The user runs the labels and merges.
+- Open: whether `auto_merge["planned-task"]` is widened for the test; ask the user when the time comes.
+- The run's final report must include a checklist for that test.
