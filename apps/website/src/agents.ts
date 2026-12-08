@@ -50,6 +50,13 @@ export const AGENTS: readonly Agent[] = [
       "Builds one task of an approved plan board: follows the repository's build skill to implement it within the task's file area, opens a pull request from factory/build-<number>-<task> for the review agent, and runs fix rounds on review findings or a conflict. The review agent merges a task only when the policy's auto_merge[\"planned-task\"] lists every path it changes; otherwise a person merges it.",
     workflow: "build",
   },
+  {
+    id: "rebase",
+    name: "rebase",
+    description:
+      "Rebases a pull request onto the default branch's head when a writer labels it merge: run, resolving its conflicts while keeping both sides' intent, and hands the rebased head to the review agent. The review agent merges it only on the writer's label or the author's own push or /review, and through GitHub's merge queue where the branch requires one.",
+    workflow: "rebase",
+  },
 ];
 
 export function findAgent(id: string): Agent | undefined {
