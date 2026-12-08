@@ -1,0 +1,49 @@
+{
+  "task": "rm5",
+  "attempt": 1,
+  "status": "landed",
+  "reviewed": "factory-m1/m5-review-merge @ 53e94ae against factory-m1/m4r-builder @ e406f50",
+  "gate": "`vp run ready` (node_modules/.bin/vp after `pnpm@12.25.1 install --frozen-lockfile` and `vp run -r typegen`) exit 0 on 53e94ae: 529 tests pass, builds pass, 0 errors, 1 warning (the pre-existing one).",
+  "findings": [
+    {
+      "severity": "nit-bug",
+      "location": "apps/factory/src/review/planned.ts:65",
+      "summary": "plannedTaskOf() ties the pull request to its task by id only, not to the board revision or status the build came from.",
+      "failure_scenario": "t01 is built from revision A and its PR (factory/build-43-t01, App-only commits) is open. A writer stops the board, re-plans, and t01's brief and files change in revision B, which is approved. carryStatus() resets t01 to `waiting`, but until the scheduler rebuilds it the old PR stays open. A writer's /review (or any later review run) that approves it is merged by the factory under revision B's t01 files, although the code implements revision A's brief. The spec (§4) says the board 'still has this task'. No effect today: auto_merge[\"planned-task\"] is empty here.",
+      "suggested_fix": "Also refuse when status.json is present and t01's entry shows a state with no open pull request (`waiting`, `merged`, `failed`, `person-builds`) or names a different `pr`; allow `building` with pr null, so the race the deviations mention (review before the build's advance records the PR) still merges. Add plannedTaskOf() tests for a fresh-after-replan task and for a status naming another PR."
+    },
+    {
+      "severity": "nit",
+      "location": "apps/factory/src/review/report.ts:94",
+      "summary": "The doc says the board is read at the base commit, like the policy. readPlannedTask() reads the board from the tip of factory/plan-<n>, live, and checks it against the policy read at the base commit. AGENTS.md's review rule ('in merge-decision at the base commit') repeats the same wording.",
+      "failure_scenario": "A reader of AGENTS.md assumes a pull request's board check is pinned to the base commit and cannot change between review and merge; in fact it follows the board branch, which is the intended (stricter) behaviour.",
+      "suggested_fix": "Say 'read live from the board branch, against the policy at the base commit (and at the newest base commit before the merge)' in report.ts:94 and the AGENTS.md review bullet."
+    },
+    {
+      "severity": "noting-only",
+      "location": "apps/factory/src/review/workflow.ts:400",
+      "summary": "A board read error in merge-decision (readApprovedBoard()/treeFiles() throwing) fails the step after GITHUB_RETRY and ends the run before post-review, so no review is posted and no verdict recorded; the task reads `pending` until a writer comments /review.",
+      "failure_scenario": "A transient GitHub error on the board branch read leaves a planned task's PR without a review. Fails closed (nothing merges) and matches how a policy read error already behaves.",
+      "suggested_fix": "Optional: catch the error in #readTask at decision time and return { ok: false, reason: 'the factory could not read the plan board' }, so the review still posts and the merge is refused; keep the merge step's read throwing."
+    },
+    {
+      "severity": "noting-only",
+      "location": "apps/factory/src/review/pr.ts:167",
+      "summary": "Planned-task eligibility reuses the triage fix's App-commit check (commit.author.login === botLogin), which GitHub derives from the author email; it is weaker than isAppCommit() (App-authored, GitHub-committed and signed).",
+      "failure_scenario": "Someone who can push to factory/build-* writes a commit with the App's noreply author email; it counts as the App's. Needs write access, and is pre-existing for triage fixes.",
+      "suggested_fix": "Later, for both kinds: use isAppCommit() for the commit check."
+    }
+  ],
+  "checked_and_fine": [
+    "Fail closed: no plannedTask (null), an invalid or unread policy, a missing/unapproved/problem board, a board failing checkApprovedBoard() (including replan: true and a mismatched approved_sha), a missing task and a person's task all refuse; the board and policy are read again in the merge step at the newest base commit.",
+    "Gates not loosened: planned-task gets policyRefusal() (file count, triage_forbidden, auto_merge[\"planned-task\"] only, symbolic links), isSensitivePath and TRIAGE_FORBIDDEN_PREFIXES; tests show triage-fix and bump-deps lists do not let a planned task merge, and this repository's policy merges none.",
+    "Feature branches stay ineligible; fork PRs on a build-branch name are not eligible (sameRepo) and only get a harmless advance and a verdict in their own Durable Object, which Builder.review() never reads (it addresses the agent by the App's PR number).",
+    "The verdict is keyed by the reviewed head, so a push since the review reads `pending`; `build` triggers queue as events like `fix`.",
+    "No credentials leave steps; the board is read with the App client inside merge-decision and merge.",
+    "Docs and AGENTS.md updated for the new kind, steps and rules."
+  ],
+  "summary": "m5 is sound and fails closed: the planned-task merge rule holds a planned task to every triage-fix gate with its own empty-by-default list, plus its task on the live approved board. One nit-bug: the task is matched by id only, so after a re-plan that changes a task, an open PR from the earlier revision could merge under the new task's files once the list is widened. One doc nit, two noting-only.",
+  "gotchas": [
+    "setup-repo failed at session start; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, then `vp run ready` worked."
+  ]
+}
