@@ -106,4 +106,13 @@ describe("legacyOutcome", () => {
     expect(legacyOutcome(missing, opened, false)).toEqual({ kind: "none" });
     expect(legacyOutcome(missing, missing, true)).toEqual({ kind: "none" });
   });
+
+  it("sends a superseded legacy run's attempt again rather than count a failure", () => {
+    // A legacy trigger that starts after the deploy is superseded at load-task.
+    const superseded: RunRecord = {
+      recorded: { status: "superseded", reason: "legacy", ms: 0 },
+      live: { status: "missing" },
+    };
+    expect(legacyOutcome(missing, superseded, true)).toEqual({ kind: "none" });
+  });
 });

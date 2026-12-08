@@ -85,12 +85,15 @@ export interface RunRecord {
  * and only then is the attempt sent again. A legacy run that ended counts only when `proven`:
  * the task's progress record shows it ran on this revision. Otherwise its record may be a
  * replaced board's (the reused attempt numbers a re-plan restarts), and the attempt reads as
- * `none`, so the scheduler sends it again under its new id.
+ * `none`, so the scheduler sends it again under its new id. A legacy run that recorded
+ * `superseded` reads as `none` too: a legacy trigger that starts after the deploy is always
+ * superseded at load-task, and that must send the attempt again, not count a failure.
  */
 export function legacyOutcome(current: RunRecord, legacy: RunRecord, proven: boolean): RunOutcome {
   if (current.recorded || current.live.status !== "missing") {
     return runOutcome(current.recorded, current.live);
   }
   if (!legacy.recorded && ACTIVE.has(legacy.live.status)) return { kind: "running" };
-  return proven ? runOutcome(legacy.recorded, legacy.live) : { kind: "none" };
+  if (!proven || legacy.recorded?.status === "superseded") return { kind: "none" };
+  return runOutcome(legacy.recorded, legacy.live);
 }
