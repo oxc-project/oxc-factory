@@ -10,6 +10,7 @@
  * an inline code span, so nothing in it renders: never an error's text or a command's output.
  */
 import { inlineCode, neutralize } from "../markdown.ts";
+import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
 import type { LegacyBuildTrigger } from "./trigger.ts";
 
 /** Where a run is, in the order a run goes through them. */
@@ -37,6 +38,8 @@ export type FailureWhy =
   | { kind: "not-implemented"; reason?: string }
   /** Every implement turn, the first and each continuation, ran out of steps (`afterImplementTurn()`). */
   | { kind: "too-big"; turns: number; outOfTime?: boolean }
+  /** The last implement turn, and each before it, ended without a report (`afterImplementTurn()`). */
+  | { kind: "no-report"; turns: number; outOfSteps?: number; outOfTime?: boolean }
   | { kind: "moved-head" }
   | { kind: "no-changes" }
   | { kind: "unsupported" }
@@ -50,9 +53,68 @@ export type FailureWhy =
   | { kind: "incomplete-files" }
   | { kind: "already-on-default" }
   /** The run threw: in step `step` (the factory's own step name), or between steps. */
-  | { kind: "error"; step: string | null; timeout: boolean }
+  | { kind: "error"; step: string | null; timeout: boolean; cause?: PromptCause }
   /** A failure recorded without a reason the comment can name (a run started before this module). */
   | { kind: "unknown" };
+
+/**
+ * Why a `step.prompt` step failed: the class of the Workflow's own `ThinkPrompt*Error`, or, for the
+ * base class (the turn ended in an error), the agent's record of it (`TurnFailure`). Never the
+ * error's text.
+ */
+export type PromptCause =
+  | TurnFailure
+  | { kind: "schema" }
+  | { kind: "aborted" }
+  | { kind: "skipped" };
+
+/** The `ThinkPrompt*Error` subclasses, by name, that say why on their own. */
+const PROMPT_ERRORS: Readonly<Record<string, PromptCause>> = {
+  ThinkPromptValidationError: { kind: "schema" },
+  ThinkPromptAbortedError: { kind: "aborted" },
+  ThinkPromptSkippedError: { kind: "skipped" },
+};
+
+/**
+ * The cause of a prompt step's error named `name`: a subclass's own, or for `ThinkPromptError`,
+ * `turn`, what the agent recorded for its submission (`SandboxAgent.turnFailure()`), checked again
+ * here. Null when neither says more than "failed".
+ */
+export function promptCause(name: unknown, turn: unknown): PromptCause | null {
+  if (typeof name !== "string") return null;
+  if (Object.hasOwn(PROMPT_ERRORS, name)) return PROMPT_ERRORS[name] ?? null;
+  if (name !== "ThinkPromptError") return null;
+  const failure = parseTurnFailure(turn);
+  return failure === null || failure.kind === "other" ? null : failure;
+}
+
+/** A prompt step's cause as the comment shows it, a fixed phrase per kind, or "". */
+function causePhrase(cause: PromptCause): string {
+  switch (cause.kind) {
+    case "model-http":
+      return Number.isInteger(cause.status) ? `the model API returned ${cause.status}` : "";
+    case "model":
+      return "the model API call failed";
+    case "context-overflow":
+      return "the conversation outgrew the model's context window";
+    case "no-output":
+      return "the model ended its turn without returning its report";
+    case "output-too-large":
+      return "the report was too large to return";
+    case "interrupted":
+      return "the turn was interrupted and could not resume";
+    case "stalled":
+      return "the model's stream stalled";
+    case "schema":
+      return "the report did not match its schema";
+    case "aborted":
+      return "the turn was aborted";
+    case "skipped":
+      return "the turn was skipped";
+    default:
+      return "";
+  }
+}
 
 /** Up to `MAX_SHOWN_PATHS` paths, each cut to `MAX_PATH_CHARS`, and how many there were. */
 export interface PathList {
@@ -294,6 +356,17 @@ export function tooBigPhrase(turns: number, outOfTime = false): string {
   return `${ran}${left}; the task is likely too big for one build: split it with task feedback or build it yourself`;
 }
 
+/** Why an implement phase whose turns kept ending without a report failed; also its reason. */
+export function noReportPhrase(turns: number, outOfTime = false, outOfSteps = 0): string {
+  const left = outOfTime ? ", with too little time left for another" : "";
+  if (outOfSteps > 0) {
+    const ended = turns - outOfSteps;
+    return `the implementer's ${turns} turns fell short: ${ended} ended without a report and ${outOfSteps} ran out of steps${left}`;
+  }
+  const ended = turns === 1 ? "its turn" : `${turns} turns in a row`;
+  return `the model ended ${ended} without returning its report${left}`;
+}
+
 /** The fixed phrase for `why`. */
 export function failurePhrase(why: FailureWhy): string {
   switch (why.kind) {
@@ -313,6 +386,8 @@ export function failurePhrase(why: FailureWhy): string {
     }
     case "too-big":
       return tooBigPhrase(why.turns, why.outOfTime);
+    case "no-report":
+      return noReportPhrase(why.turns, why.outOfTime, why.outOfSteps);
     case "moved-head":
       return "the workspace moved off the cloned commit";
     case "no-changes":
@@ -344,11 +419,12 @@ export function failurePhrase(why: FailureWhy): string {
       return "GitHub's file list of the pull request may be incomplete";
     case "already-on-default":
       return "the default branch already has the same change";
-    case "error":
+    case "error": {
       if (why.step === null) return "the run failed between steps";
-      return why.timeout
-        ? `the ${inlineCode(why.step)} step timed out`
-        : `the ${inlineCode(why.step)} step failed`;
+      if (why.timeout) return `the ${inlineCode(why.step)} step timed out`;
+      const cause = why.cause ? causePhrase(why.cause) : "";
+      return `the ${inlineCode(why.step)} step failed${cause ? ` (${cause})` : ""}`;
+    }
     case "unknown":
       return "the run failed";
   }

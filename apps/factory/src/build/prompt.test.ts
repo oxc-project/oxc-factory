@@ -84,12 +84,21 @@ describe("budgetSection", () => {
   it("states the turn's step budget in the build and gate prompts", () => {
     expect(buildPrompt(input)).toContain("You have 175 tool steps for this turn");
     expect(gatePrompt("failed", 80)).toContain("You have 80 tool steps for this turn");
-    expect(continuePrompt(1, 2, 250)).toContain("You have 250 tool steps for this turn");
+    expect(continuePrompt(1, 2, 250, "steps")).toContain("You have 250 tool steps for this turn");
   });
 
-  it("tells a continuation which it is, and the last that nothing follows", () => {
-    expect(continuePrompt(1, 2, 250)).toContain("continuation 1 of at most 2");
-    expect(continuePrompt(1, 2, 250)).toContain("may continue once more");
-    expect(continuePrompt(2, 2, 250)).toContain("This is the last continuation");
+  it("asks for a tool call in every response, ending with the report tool", () => {
+    expect(buildPrompt(input)).toContain("Every response must call at least one tool");
+    expect(buildPrompt(input)).toContain("`think_final_answer`");
+  });
+
+  it("tells a continuation which it is, why, and the last that nothing follows", () => {
+    expect(continuePrompt(1, 2, 250, "steps")).toContain("continuation 1 of at most 2");
+    expect(continuePrompt(1, 2, 250, "steps")).toContain("ran out of tool steps");
+    expect(continuePrompt(1, 2, 250, "steps")).toContain("may continue once more");
+    expect(continuePrompt(1, 2, 250, "no-output")).toContain(
+      "ended with a text answer alone, without calling the `think_final_answer` tool",
+    );
+    expect(continuePrompt(2, 2, 250, "steps")).toContain("This is the last continuation");
   });
 });

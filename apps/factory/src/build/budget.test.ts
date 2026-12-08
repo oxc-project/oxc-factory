@@ -31,37 +31,73 @@ describe("ranOutOfSteps", () => {
 describe("afterImplementTurn", () => {
   const HOUR = 60 * 60 * 1000;
   const ranOut = { steps: 250, budget: 250 };
-  const base = { implemented: false, steps: ranOut, turns: 1, startedAt: 0, limitMs: 2 * HOUR };
+  const notBuilt = { kind: "report", implemented: false } as const;
+  const noOutput = { kind: "no-output" } as const;
+  const base = {
+    end: notBuilt,
+    earlier: [],
+    steps: ranOut,
+    turns: 1,
+    startedAt: 0,
+    limitMs: 2 * HOUR,
+  };
 
   it("verifies a turn that reported within its budget, or claims the task built", () => {
-    expect(afterImplementTurn({ ...base, steps: { steps: 40, budget: 250 }, now: HOUR })).toEqual({
-      kind: "done",
-    });
-    expect(afterImplementTurn({ ...base, implemented: true, now: HOUR })).toEqual({ kind: "done" });
-    expect(afterImplementTurn({ ...base, steps: null, now: HOUR })).toEqual({ kind: "done" });
+    const done = { kind: "done" };
+    expect(afterImplementTurn({ ...base, steps: { steps: 40, budget: 250 }, now: HOUR })).toEqual(
+      done,
+    );
+    expect(
+      afterImplementTurn({ ...base, end: { kind: "report", implemented: true }, now: HOUR }),
+    ).toEqual(done);
+    expect(afterImplementTurn({ ...base, steps: null, now: HOUR })).toEqual(done);
   });
 
   it("continues a turn that ran out, with what the phase's limit leaves", () => {
-    expect(afterImplementTurn({ ...base, now: HOUR })).toEqual({
+    const next = { kind: "continue", timeoutMs: HOUR, why: "steps" };
+    expect(afterImplementTurn({ ...base, now: HOUR })).toEqual(next);
+    expect(afterImplementTurn({ ...base, turns: MAX_CONTINUATIONS, now: HOUR })).toEqual(next);
+  });
+
+  it("continues a turn that ended without its report, whatever its step count", () => {
+    expect(
+      afterImplementTurn({ ...base, end: noOutput, steps: { steps: 1, budget: 250 }, now: HOUR }),
+    ).toEqual({ kind: "continue", timeoutMs: HOUR, why: "no-output" });
+    expect(afterImplementTurn({ ...base, end: noOutput, steps: null, now: HOUR })).toEqual({
       kind: "continue",
       timeoutMs: HOUR,
-    });
-    expect(afterImplementTurn({ ...base, turns: MAX_CONTINUATIONS, now: HOUR })).toEqual({
-      kind: "continue",
-      timeoutMs: HOUR,
+      why: "no-output",
     });
   });
 
-  it("calls the task too big after the last continuation, or with too little time left", () => {
-    expect(afterImplementTurn({ ...base, turns: MAX_CONTINUATIONS + 1, now: HOUR })).toEqual({
-      kind: "too-big",
-      turns: MAX_CONTINUATIONS + 1,
+  it("stops after the last continuation, or with too little time left, saying why", () => {
+    const turns = MAX_CONTINUATIONS + 1;
+    const earlierSteps = Array.from({ length: turns - 1 }, () => "steps" as const);
+    expect(afterImplementTurn({ ...base, earlier: earlierSteps, turns, now: HOUR })).toEqual({
+      kind: "stopped",
+      turns,
+      why: "steps",
+      outOfSteps: turns,
       outOfTime: false,
     });
     expect(afterImplementTurn({ ...base, now: 2 * HOUR - MIN_CONTINUATION_MS + 1 })).toEqual({
-      kind: "too-big",
+      kind: "stopped",
       turns: 1,
+      why: "steps",
+      outOfSteps: 1,
       outOfTime: true,
     });
+  });
+
+  it("calls the task too big only when every turn ran out of steps", () => {
+    const turns = 3;
+    // Two turns ran out, then the last gave no report: the model failed it, not the task's size.
+    expect(
+      afterImplementTurn({ ...base, end: noOutput, earlier: ["steps", "steps"], turns, now: HOUR }),
+    ).toEqual({ kind: "stopped", turns, why: "no-output", outOfSteps: 2, outOfTime: false });
+    // Two gave no report, then the last ran out: still not every turn.
+    expect(
+      afterImplementTurn({ ...base, earlier: ["no-output", "no-output"], turns, now: HOUR }),
+    ).toEqual({ kind: "stopped", turns, why: "no-output", outOfSteps: 1, outOfTime: false });
   });
 });
