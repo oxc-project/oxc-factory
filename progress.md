@@ -174,3 +174,4 @@
 - 2026-12-08 02:20Z: rm8 landed clean (3 noting-only). m8 final tip e05f397. m9 claimed.
 - 2026-12-08 02:20Z: started m9 (session_018ogydaHGDGA3dYsnVBc55J, from e05f397). Running: m9. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 02:28Z: check pass. m9 working (session_018ogydaHGDGA3dYsnVBc55J). Archived 12 idle workers (m4..fm6; m4 showed unpushed_work, its result and branch 4a124d4 are pushed). Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z. Blocked: none.
+- 2026-12-08 02:29Z: report session: user said "create a stack after all finished"; recorded in decisions.md; pm2 brief rewritten (one gh stack m2r..m9, ready, review: skip; #45 update dropped). Running: m9.
