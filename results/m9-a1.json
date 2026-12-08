@@ -1,0 +1,38 @@
+{
+  "task": "m9",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "3b2b13d4d4b15078aff0aa0ddc05265c7b6c941c",
+  "branch": "factory-m1/m9-implement-run",
+  "base": "factory-m1/m8-website @ e05f397",
+  "gate": "pass: vp run ready (node_modules/.bin/vp, pnpm 12.25.1), 7/7 tasks; factory tests 557 passed; vp check 0 errors (1 pre-existing warning in changes.test.ts)",
+  "summary": "One commit on e05f397. `implement: run` (plan/webhook.ts route, kind `implement`, IMPLEMENT_LABEL, isImplementLabel) starts PlanWorkflow#implement: load-implement (checkLabeler, changedAfterLabel, no board branch, policy, implementBoard() checked by checkBoard()) -> remove-implement-label -> publish-board (root revision) -> record (approval.json, now #recordApproval shared with #approve) -> status -> comment; the run's reconcile starts the build. New pure plan/implement.ts (implementBoard, changedAfterLabel, clip). board.ts: Board.source 'implement', IMPLEMENT_AREA '**', implementBoardErrors(); checkBoard sets build factory only for that exact shape. build: implementForbidden() (isSensitivePath) in refusedChange for implement boards, and an implement wording in the prompt. Triage: triage: implement removed (label, featureProposed state, route kind, workflow path, prompt, reports, approverGuidance, currentState, tests); triage skips implement: issues; triage still ensures the implement: run label exists. relay.yml forwards implement: run. Docs: plan.md 'implement: run' section, triage.md, build.md, review.md, README, AGENTS.md code map and rules, triage and build skills.",
+  "deviations": [
+    "branches.ts (featureBranch, isFeatureBranch) and review/pr.ts's refusal of factory/feature-<n> pull requests stay: both are outside m9's files, and the refusal keeps any open feature PR from the removed path unmergeable. AGENTS.md says so.",
+    "The task's merge field stays `person` on the board, as for every planned task; the actual merge rule (auto_merge['planned-task'] for every path) is the review agent's existing planned-task rule, unchanged.",
+    "The brief carries only the issue's title and body (pinned by the direction hash), not writers' comments; a body over 4000 characters is cut with a link to the issue, which the builder can fetch.",
+    "Added a fail-closed check not in the brief: the run refuses when the issue's updated_at is past the label's second (an edit after the writer's label); any later comment or label also trips it, which only means adding the label again.",
+    "index.ts's comment listing the plan labels is not updated (outside files); routing needs no change there."
+  ],
+  "live_checks": [
+    "implement: run reaches the factory through relay.yml's new clause, and checkLabeler reads the label's labeled event (same mechanism as plan labels).",
+    "Adding a label sets the issue's updated_at to the labeled event's created_at second (or earlier); if GitHub sets it later, every implement run is refused as 'changed after the label' (fails closed, visible on the first try).",
+    "The root board revision and the approval commit move factory/plan-<n> by updateRefs compare-and-swap (shared with plan boards, still untested live).",
+    "The implement run's reconcile starts the build: plan: building appears, factory/build-<n>-t01 opens, review runs, and the review's planned-task rule refuses an isSensitivePath change and merges only within auto_merge['planned-task']."
+  ],
+  "gotchas": [
+    "setup-repo failed again (ERR_PNPM_BROKEN_LOCKFILE); `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked.",
+    "A TriageAgent's pending trigger of the removed kind `implement`, persisted before deploy, would now run an ordinary triage (no approval path); harmless, but such an issue keeps its stale `triage: implement` label until a triage run's staleStateLabels() removes it.",
+    "A failed implement run posts no failure notice (as for approvals); if it fails after publish-board, the board stays unapproved and `implement: run` is refused for the existing branch; recover with plan: run.",
+    "The pre-commit hook runs vp check --fix on commit.",
+    "wip/factory-m1-m9 holds ec04362, an earlier draft; stale, can be deleted."
+  ],
+  "wip_branch": "wip/factory-m1-m9",
+  "plan": {
+    "base": "factory-m1/m8-website",
+    "head": "factory-m1/m9-implement-run @ 3b2b13d",
+    "title": "Build a scoped issue with implement: run, and drop triage: implement",
+    "body": "Row 9 of the M2 stack. Stacked on #NN (row 8).\n\nA small, well-scoped feature request still needed a whole plan run and a separate approval before the factory would build it, and triage's own `triage: implement` path built features outside the plan agent's board, status and fix rounds. This adds a plan-free shortcut and removes that path.\n\nA writer adds `implement: run` to an issue. The plan agent removes the label and, with no sandbox or planner, writes a one-task board to `factory/plan-<n>`: task `t01`, titled with the issue's title, its brief the issue's body (cut to 4,000 characters with a link to the rest), and its area every path (`**`). It records the label as the approval in `approval.json`, with the labeler and the label's event. Its reconcile then starts the build, so review, fix rounds, `plan: stop` and the status comment work as for any approved board. `checkBoard()` accepts the whole area only on a board of exactly that shape (`source: \"implement\"`), and only there sets `build: factory`; a planned task with `**` stays a person's.\n\nThe run refuses the label, with a comment, when:\n\n- the labeler checks fail (the issue's events must name the webhook's sender as the last adder, and they must be able to push);\n- the issue already has a board branch;\n- the issue's `updated_at` is past the label's second, since an edit after the label is not what the writer approved;\n- the default branch's policy is invalid.\n\nThe build of such a board refuses the floor, the policy's `triage_forbidden` and, on top, every file that runs in CI or at deploy time (`isSensitivePath()`). The review agent merges it only under the planned-task rule: a person merges unless `auto_merge[\"planned-task\"]` lists every changed path. Triage skips issues with an `implement:` label, and its `triage: implement` label, workflow path, prompt, reports, docs and tests are gone. Review still refuses old `factory/feature-<n>` pull requests.\n\nLive checks after deploy:\n\n- `implement: run` reaches the factory through the relay, and the labeler check reads the label's event.\n- Adding a label sets the issue's `updated_at` to the labeled event's second, or every implement run is refused as changed.\n- The board branch's root revision and the approval commit are written by `updateRefs` compare-and-swap (as for plan boards).\n- The reconcile after the run starts the build on the new board.\n\n`vp run ready` passes, with new tests for the route, the board and its shape checks, the build area and prompt, and the triage removal.",
+    "label": "review: skip"
+  }
+}
