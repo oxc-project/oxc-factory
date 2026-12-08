@@ -345,6 +345,15 @@ describe("failurePhrase", () => {
     expect(failurePhrase({ kind: "no-report", turns: 1, outOfTime: true })).toBe(
       "the model ended its turn without returning its report, with too little time left for another",
     );
+    expect(failurePhrase({ kind: "no-report", turns: 3, refused: 3 })).toBe(
+      "the implementer refused the task in each of 3 turns without enough work or a real reason",
+    );
+    expect(failurePhrase({ kind: "no-report", turns: 3, outOfSteps: 1, refused: 1 })).toBe(
+      "the implementer's 3 turns fell short: 1 ended without a report, 1 refused the task without enough work or a real reason and 1 ran out of steps",
+    );
+    expect(failurePhrase({ kind: "no-report", turns: 2, outOfSteps: 1, refused: 1 })).toBe(
+      "the implementer's 2 turns fell short: 1 refused the task without enough work or a real reason and 1 ran out of steps",
+    );
   });
 
   it("names why a prompt step failed, from the error's class or the agent's record only", () => {

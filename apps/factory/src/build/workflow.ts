@@ -51,6 +51,7 @@ import {
   GATE_STEP_BUDGET,
   MAX_CONTINUATIONS,
   afterImplementTurn,
+  credibleRefusal,
   implementStepBudget,
   ranOutOfSteps,
   type TurnDecision,
@@ -414,20 +415,24 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       }),
       limitMs,
     );
-    // A turn that ran out of steps, or ended without a report, continues in the same
-    // conversation and sandbox, read from the factory's own records, within the phase's limit;
-    // a retry would only start over.
+    // A turn that ran out of steps, refused the task without credibility, or ended without a
+    // report, continues in the same conversation and sandbox, read from the factory's own
+    // records, within the phase's limit; a retry would only start over.
     let built: BuildReport | null = null;
     const shortfalls: TurnShortfall[] = [];
+    // The model calls the phase's earlier turns made before their reports, so a refusal after work
+    // in them counts.
+    let earlierWork = 0;
     for (let turns = 1; ; turns++) {
       const end: TurnEnd = report
-        ? { kind: "report", implemented: report.implemented }
+        ? { kind: "report", implemented: report.implemented, reason: report.reason }
         : { kind: "no-output" };
       const next = await step.do(`implement-turn-${turns}`, async (): Promise<TurnDecision> => {
         const used = await this.agent.turnSteps();
         const decision = afterImplementTurn({
           end,
           earlier: shortfalls,
+          earlierWork,
           steps: used,
           turns,
           startedAt: implementAt,
@@ -442,18 +447,20 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         break;
       }
       if (next.kind === "stopped") {
-        const { turns: ran, outOfSteps, outOfTime } = next;
+        const { turns: ran, outOfSteps, refused, outOfTime } = next;
         // Out of steps every time, a retry would run out again; a model that gave no report may not.
         return next.why === "steps"
           ? failed(tooBigPhrase(ran, outOfTime), false, { kind: "too-big", turns: ran, outOfTime })
-          : failed(noReportPhrase(ran, outOfTime, outOfSteps), true, {
+          : failed(noReportPhrase(ran, outOfTime, outOfSteps, refused), true, {
               kind: "no-report",
               turns: ran,
               outOfSteps,
+              refused,
               outOfTime,
             });
       }
       shortfalls.push(next.why);
+      earlierWork = next.work ?? earlierWork;
       // Its own step, after the decision, so a retried decision still reads the turn's count.
       await step.do(`implement-budget-${turns}`, () => this.agent.setStepBudget(steps));
       report = await this.#turn(
@@ -485,10 +492,14 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       const gateRanOut = await step.do("fix-gate-turn", async () => {
         const turn = await this.agent.turnSteps();
         log("build-report", { runId, round: "fix-gate", ...gateReport, turn });
-        return gateReport === null || ranOutOfSteps(turn);
+        return (
+          gateReport === null ||
+          ranOutOfSteps(turn) ||
+          (!gateReport.implemented && !credibleRefusal(gateReport.reason, turn))
+        );
       });
-      // A report forced at the last step, or none, says nothing: the change is checked as it
-      // stands, and the pull request keeps the implement turn's report.
+      // A report forced at the last step, a refusal that is not credible, or none, says nothing:
+      // the change is checked as it stands, and the pull request keeps the implement turn's report.
       if (!gateRanOut && gateReport) report = gateReport;
       await this.#progress(step, "progress-verifying-again", progress, {
         stage: "verifying-again",
@@ -897,7 +908,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   /** The factory's own check of the agent's change: area, floor and policy, then the gate. */
   async #verify(
     report: BuildReport,
-    /** The turn ran out of steps, so its report was forced: check what it left as it is. */
+    /**
+     * The turn's report says nothing (forced at its last step, a refusal that is not credible, or
+     * none): check what it left as it is.
+     */
     ranOut: boolean,
     task: BoardTask,
     implement: boolean,
@@ -908,7 +922,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // Out of steps, Think lets the model only report, so a forced report's `implemented: false`
     // says nothing about the task: the fix-gate turn's change is checked as it stands.
     if (!report.implemented && !ranOut) {
-      // The implementer says the task cannot be built as approved: a person decides.
+      // The implementer says the task cannot be built as approved: a person decides. Only a
+      // credible refusal gets here (`afterImplementTurn()`, the fix-gate-turn step).
       return {
         ok: false,
         ended: failed("the implementer did not build it", false, {

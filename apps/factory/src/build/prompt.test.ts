@@ -99,6 +99,9 @@ describe("budgetSection", () => {
     expect(continuePrompt(1, 2, 250, "no-output")).toContain(
       "ended with a text answer alone, without calling the `think_final_answer` tool",
     );
+    expect(continuePrompt(1, 2, 250, "refused")).toContain(
+      "reported the task not built after almost no work, or without a real reason",
+    );
     expect(continuePrompt(2, 2, 250, "steps")).toContain("This is the last continuation");
   });
 });
