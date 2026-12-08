@@ -44,7 +44,7 @@ jobs:
               | {number, state, closed_at}' > alerts.jsonl
           issue=$(jq -rs 'map(select(.state == "open")) | sort_by(.number) | last | .number // empty' alerts.jsonl)
           closed=$(jq -rs 'map(.closed_at // empty) | max // empty' alerts.jsonl)
-          if [ -z "$issue" ] && [ -n "$closed" ] && [[ "$closed" > "$since" ]]; then since=$closed; fi
+          if [ -n "$closed" ] && [[ "$closed" > "$since" ]]; then since=$closed; fi
 
           gh api --paginate \
             "repos/$GH_REPO/actions/workflows/relay.yml/runs?created=%3E%3D$since&per_page=100" \
