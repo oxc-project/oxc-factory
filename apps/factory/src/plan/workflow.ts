@@ -96,7 +96,9 @@ import {
   renderProblem,
   renderRefused,
   renderStatus,
+  failureDetail,
   failureNotice,
+  type FailureCause,
   problemMarker,
   replanRefusalReason,
   runMarker,
@@ -230,6 +232,34 @@ function readQuoteReplies(
   return quoteReplies(comments, after, (login) => hasWriteAccess(github, ref, login));
 }
 
+/**
+ * The names at the root of the tree of commit `commit`, a directory's with a trailing `/`, for
+ * `validatePlan()`'s check that a task's patterns start with an existing root name or a new one,
+ * not a near miss of one. A read that fails throws, so the step retries it; it never counts as
+ * an empty root.
+ */
+async function rootNames(
+  github: Awaited<ReturnType<typeof connectApp>>["github"],
+  ref: RepoRef,
+  commit: string,
+): Promise<string[]> {
+  const { data } = await github.rest.git.getTree({ ...ref, tree_sha: commit });
+  if (data.truncated) throw new Error(`The tree of ${commit} is too large to list.`);
+  return data.tree.flatMap((entry) =>
+    entry.path ? [entry.type === "tree" ? `${entry.path}/` : entry.path] : [],
+  );
+}
+
+/** A board's `replan`, or null when its text is not a board's. */
+function boardReplan(text: string): boolean | null {
+  try {
+    const replan: unknown = (JSON.parse(text) as { replan?: unknown }).replan;
+    return typeof replan === "boolean" ? replan : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The status comment's URL on `issue`, or null if there is none yet. */
 async function findStatus(
   github: Awaited<ReturnType<typeof connectApp>>["github"],
@@ -247,6 +277,68 @@ async function findStatus(
     comments.find((comment) => comment.user?.login === botLogin && comment.body?.includes(marker))
       ?.html_url ?? null
   );
+}
+
+/**
+ * `step`, reporting the step in flight (`do`, `prompt`) to `inFlight`: its name when it starts,
+ * null once it settles successfully, so a failed run can say where it failed, and an error
+ * thrown between steps names none. Steps start in the same order on every replay, so the name
+ * recorded when the run throws is the same on every replay too.
+ *
+ * It also reports to `threw` what the newest attempt of a `do` callback did: null when the
+ * attempt starts, then its error if it throws (an older attempt still running after a timeout
+ * reports nothing). It sees only callbacks that run in this invocation, so a replay that gets a
+ * step's failure from the cache sees none: the run persists what it reads from it in a step.
+ */
+function trackSteps(
+  step: ThinkWorkflowStep,
+  inFlight: (name: string | null) => void,
+  threw: (name: string, error: unknown) => void,
+  attempt: { latest: number } = { latest: 0 },
+): ThinkWorkflowStep {
+  return new Proxy(step, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (typeof value !== "function") return value;
+      if (property === "do" || property === "prompt") {
+        return async (name: string, ...rest: unknown[]) => {
+          inFlight(name);
+          // A `do` callback's own error, as its code threw it: the error the step rethrows
+          // once its retries are spent may have lost fields such as a GitHub error's status.
+          const last = rest.at(-1);
+          if (property === "do" && typeof last === "function") {
+            const callback = last as (...args: unknown[]) => Promise<unknown>;
+            rest[rest.length - 1] = async (...args: unknown[]) => {
+              const id = ++attempt.latest;
+              threw(name, null);
+              try {
+                return await callback(...args);
+              } catch (error) {
+                if (id === attempt.latest) threw(name, error);
+                throw error;
+              }
+            };
+          }
+          const run = value as (...args: unknown[]) => Promise<unknown>;
+          const result = await run.apply(target, [name, ...rest]);
+          inFlight(null);
+          return result;
+        };
+      }
+      return (value as (...args: unknown[]) => unknown).bind(target);
+    },
+  });
+}
+
+/**
+ * Whether an error is a timeout, to choose among the factory's own failure phrases: by its name
+ * (`ThinkPromptTimeoutError` for a prompt step), or, for any other step, its message, since a
+ * prompt's error carries the agent's own text, which may mention a timeout.
+ */
+function timedOut(error: unknown, step: string | null): boolean {
+  const { name, message } = (error ?? {}) as { name?: unknown; message?: unknown };
+  if (/timeout/i.test(String(name))) return true;
+  return step !== "plan" && step !== "fix-plan" && /\btimed out\b/i.test(String(message));
 }
 
 /**
@@ -271,28 +363,48 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const trigger = event.payload;
     const runId = event.instanceId;
     let result: PlanResult;
-    let failed = false;
+    let failed: FailureCause | null = null;
+    let current: string | null = null;
+    let thrown: { step: string; error: unknown } | null = null;
+    // The steps in the finally block below are not tracked: they run after the cause is taken.
+    const tracked = trackSteps(
+      step,
+      (name) => {
+        current = name;
+      },
+      (name, error) => {
+        thrown = { step: name, error };
+      },
+    );
     try {
       result =
         trigger.kind === "advance"
-          ? await this.#advance(step, runId, trigger)
+          ? await this.#advance(tracked, runId, trigger)
           : trigger.kind === "answer"
-            ? await this.#answer(trigger, runId, step)
+            ? await this.#answer(trigger, runId, tracked)
             : trigger.kind === "approve"
-              ? await this.#approve(trigger as LabelTrigger, runId, step)
+              ? await this.#approve(trigger as LabelTrigger, runId, tracked)
               : trigger.kind === "implement"
-                ? await this.#implement(trigger as LabelTrigger, runId, step)
-                : await this.#plan(trigger as LabelTrigger, runId, step);
+                ? await this.#implement(trigger as LabelTrigger, runId, tracked)
+                : await this.#plan(trigger as LabelTrigger, runId, tracked);
     } catch (error) {
-      failed = true;
-      // Code outside steps reruns on every replay, and the steps below replay the run.
-      await step
+      const failedStep = current as string | null;
+      const late = timedOut(error, failedStep);
+      const own = thrown as { step: string; error: unknown } | null;
+      // Code outside steps reruns on every replay, and the steps below replay the run. The
+      // detail is read in a step, from the failing step's newest attempt's own error when this
+      // invocation ran it, so a replay reads the recorded value. A timeout has none.
+      const detail = await step
         .do("record-failure", async () => {
           log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+          if (late) return null;
+          return failureDetail(
+            own !== null && own.step === failedStep ? own.error : error,
+            failedStep,
+          );
         })
-        .catch(() => {
-          // Best effort; the run's own error is the one to report.
-        });
+        .catch(() => null);
+      failed = { step: failedStep, timedOut: late, detail: detail ?? null };
       throw error;
     } finally {
       // An approval or an advance never starts the sandbox; only a plan run cleans it up.
@@ -309,10 +421,24 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // (`failureNotice()`). An approval or an advance never renders a plan, so it leaves the
       // status comment as is.
       if (failed && (trigger.kind === "plan" || trigger.kind === "answer")) {
-        const notice = failureNotice(trigger.issue, runId, reconciled?.status === "advanced");
         try {
           await step.do("mark-failed", GITHUB_RETRY, async () => {
             const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+            // The notice must not replace a status comment that shows a board that can still be
+            // answered or approved. A failed read leaves the comment as it is.
+            let board: "shown" | "not-shown" | "unknown" = "unknown";
+            try {
+              board = await this.#boardShown(github, botLogin, trigger.issue);
+            } catch (error) {
+              log("mark-failed-read", { runId, ...describeError(error) }, "warn");
+            }
+            const notice = failureNotice({
+              issue: trigger.issue,
+              runId,
+              statusRendered: reconciled?.status === "advanced",
+              board,
+              cause: failed,
+            });
             await upsertMarkedComment(
               github,
               this.#repo,
@@ -330,6 +456,40 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     // After cleanup, so the issue's next queued run never meets this run's sandbox.
     await step.reportComplete(result);
     return result;
+  }
+
+  /**
+   * Whether the status comment shows a board that can still be answered or approved: the
+   * branch's tip, unless it waits for a re-plan (`replan: true`, which only a new plan run
+   * clears), or, on an approved branch, the revision `approval.json` approves.
+   */
+  async #boardShown(
+    github: Awaited<ReturnType<typeof connectApp>>["github"],
+    botLogin: string,
+    issue: number,
+  ): Promise<"shown" | "not-shown"> {
+    const tip = await branchTip(github, this.#repo, planBranch(issue));
+    if (tip === null) return "not-shown";
+    const comments = await github.paginate(github.rest.issues.listComments, {
+      ...this.#repo,
+      issue_number: issue,
+      per_page: 100,
+    });
+    const live = comments.find(
+      (comment) => comment.user?.login === botLogin && comment.body?.includes(statusMarker(issue)),
+    );
+    const shown = shownRevision(live?.body ?? "");
+    if (shown === null) return "not-shown";
+    const files = await treeFiles(github, this.#repo, tip);
+    const approvalBlob = files.get(APPROVAL_FILE);
+    if (approvalBlob !== undefined) {
+      const approval = parseApproval(await blobText(github, this.#repo, approvalBlob));
+      return approval !== null && shown === approval.approved_sha ? "shown" : "not-shown";
+    }
+    const boardBlob = files.get(BOARD_FILE);
+    if (shown !== tip || boardBlob === undefined) return "not-shown";
+    const board = boardReplan(await blobText(github, this.#repo, boardBlob));
+    return board === false ? "shown" : "not-shown";
   }
 
   /** Posts (or, on a retried step, updates) this run's own short comment. */
@@ -474,6 +634,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       );
     }
 
+    // The repository's root at the commit the planner reads, from the API, never the sandbox.
+    const root = await step.do("read-root", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      return rootNames(github, this.#repo, headSha);
+    });
+
     const skill = await step.do("read-skill", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
       const content = await readSkillAt(github, this.#repo, headSha, SKILL_PATH);
@@ -487,7 +653,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "60 minutes",
     });
     const first = await step.do("validate-plan", async () => {
-      const checked = validatePlan(output, policy.policy);
+      const checked = validatePlan(output, policy.policy, root);
       log("plan", { runId, ...output, valid: checked.ok });
       if (!checked.ok) log("plan-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
       return checked;
@@ -502,7 +668,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         timeout: "20 minutes",
       });
       const second = await step.do("validate-fixed-plan", async () => {
-        const checked = validatePlan(fixed, policy.policy);
+        const checked = validatePlan(fixed, policy.policy, root);
         log("plan", { runId, ...fixed, valid: checked.ok, attempt: 2 });
         if (!checked.ok) log("plan-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
         return checked;
@@ -789,6 +955,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tip: sha,
         questions: board.board.questions,
         answers: board.board.answers,
+        tasks: board.board.tasks,
+        plannedAt: board.board.planned_at,
+        feedback: board.board.feedback ?? [],
         expected: renderStatus({ repo, board: board.board, sha, branch, approval: null }),
         live: live?.body ?? null,
         quotes: replies.quotes,
@@ -804,7 +973,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       if (pending.length > 0) {
         return refuse(
-          `answers given on the issue are not all recorded on ${sha}; wait for the factory's answer run to post; if none comes (a tick by someone who cannot push, or one whose run was dropped), set the boxes back to the board's answers, or untick and tick a box again to answer it; then add \`${label}\` again`,
+          `answers or task feedback given on the issue are not all recorded on ${sha}; wait for the factory's answer run to post; if none comes (a tick by someone who cannot push, or one whose run was dropped), set the boxes back to the board's answers, or untick and tick a box again to answer it; then add \`${label}\` again`,
           pending,
         );
       }
@@ -1124,9 +1293,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
   /**
    * An answer run: records the answers writers gave since the board's last revision, the boxes
-   * the trigger's edit ticked in the status comment and the comments that quote-reply a question
-   * (`resolveAnswers()`), in a revision of its own (`replan: true`), then plans again with them
-   * (`#planFrom`). Answers that change nothing, or that may not be recorded, end the run with a
+   * the trigger's edit ticked in the status comment and the comments that quote-reply a question,
+   * and the task feedback of comments that quote-reply a task line (`resolveAnswers()`), in a
+   * revision of its own (`replan: true`), then plans again with them (`#planFrom`). Answers that change nothing, or that may not be recorded, end the run with a
    * note, and the status comment is rendered from the board again, which undoes stray ticks.
    */
   async #answer(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
@@ -1216,13 +1385,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       );
       if (unchecked) {
         notes.push(
-          `More than ${MAX_QUOTE_WRITERS} people who can push, or ${MAX_QUOTE_CHECKS} people in all, quote-replied a question since the answers were last recorded, so later quote-replies are not read yet; delete the ones that are not answers`,
+          `More than ${MAX_QUOTE_WRITERS} people who can push, or ${MAX_QUOTE_CHECKS} people in all, quote-replied a question or task since the answers were last recorded, so later quote-replies are not read yet; delete the ones that are not answers`,
         );
       }
       if (approval) {
         if ((edit && writer) || quotes.length > 0) {
           notes.push(
-            `The plan is approved at ${approval.sha}; these answers are not recorded on the approved board`,
+            `The plan is approved at ${approval.sha}; these answers and task feedback are not recorded on the approved board`,
           );
         }
         log("answers-resolved", { runId, tip, approved: true, notes });
@@ -1240,6 +1409,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tip,
         questions: board.questions,
         answers: board.answers,
+        tasks: board.tasks,
+        plannedAt: board.planned_at,
+        feedback: board.feedback ?? [],
         edit: edit && writer ? { ...edit, sender } : null,
         comments: quotes,
       });
@@ -1274,6 +1446,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         board: {
           ...board,
           answers: resolved.answers,
+          ...(resolved.feedback.length > 0 ? { feedback: resolved.feedback } : {}),
           replan: true,
           answers_read_through: readThrough,
         },
@@ -1357,7 +1530,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         files: { [BOARD_FILE]: boardText },
         message: `Record answers for #${trigger.issue}\n\nRun ${runId}.`,
       });
-      log("answers-recorded", { runId, branch, sha, answers: loaded.board.answers });
+      log("answers-recorded", {
+        runId,
+        branch,
+        sha,
+        answers: loaded.board.answers,
+        feedback: loaded.board.feedback ?? [],
+      });
       return sha;
     });
     await step.do("status-answers", GITHUB_RETRY, async () => {

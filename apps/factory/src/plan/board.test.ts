@@ -7,7 +7,9 @@ import {
   checkApprovedBoard,
   checkBoard,
   mayOverlap,
+  nearRootName,
   parseApproval,
+  rootError,
   validatePlan,
   type PlanOutput,
 } from "./board.ts";
@@ -73,6 +75,63 @@ describe("areaTouches and buildBy", () => {
   it("counts a symbolic link at the area's literal path", () => {
     expect(areaTouches("crates/oxc", "crates/*/src/")).toBe(true);
     expect(areaTouches("docs/", "crates/*/src/")).toBe(false);
+  });
+});
+
+const ROOT = [
+  ".agents/",
+  ".github/",
+  ".npmrc",
+  "apps/",
+  "docs/",
+  "README.md",
+  "package.json",
+  "scripts/",
+  "vite.config.js",
+];
+
+describe("nearRootName and rootError", () => {
+  it("names the existing entry a slip looks like", () => {
+    expect(nearRootName("agents", ROOT, true)).toBe(".agents/");
+    expect(nearRootName("Docs", ROOT, false)).toBe("docs/");
+    expect(nearRootName("readme.md", ROOT, false)).toBe("README.md");
+    expect(nearRootName("script", ROOT, true)).toBe("scripts/");
+    expect(nearRootName("appps", ROOT, true)).toBe("apps/");
+    expect(nearRootName("aps", ROOT, true)).toBeNull();
+    expect(nearRootName("tools", ROOT, true)).toBeNull();
+    expect(nearRootName("...", ROOT, true)).toBeNull();
+    // A file one character from another is often meant.
+    expect(nearRootName("vite.config.ts", ROOT, false)).toBeNull();
+    expect(nearRootName(".nvmrc", ROOT, false)).toBeNull();
+    expect(nearRootName("script", ROOT, false)).toBeNull();
+  });
+
+  it("refuses a near miss of a root name, and keeps new and existing paths", () => {
+    expect(rootError("agents/skills/rebase/SKILL.md", ROOT)).toBe(
+      "starts with agents/, which does not exist at the repository's root; did you mean .agents/? A new top-level name may not differ from an existing one only by case or a leading dot or underscore, nor a new directory from an existing one by one character",
+    );
+    expect(rootError("Docs", ROOT)).toContain("did you mean docs/?");
+    expect(rootError("vite.config.ts", ROOT)).toBeNull();
+    expect(rootError("README.md", ROOT)).toBeNull();
+    expect(rootError(".agents/skills/rebase/SKILL.md", ROOT)).toBeNull();
+    expect(rootError("apps/new-app/src/", ROOT)).toBeNull();
+    expect(rootError("docs/new-page.md", ROOT)).toBeNull();
+    expect(rootError("tools/", ROOT)).toBeNull();
+    expect(rootError("CHANGELOG.md", ROOT)).toBeNull();
+    expect(rootError("**/*.md", ROOT)).toBeNull();
+    expect(rootError("app*/", ROOT)).toBeNull();
+  });
+
+  it("is part of validatePlan only when the root is given", () => {
+    const input = plan([task("t01", ["apps/"]), task("t06", ["agents/skills/rebase/SKILL.md"])]);
+    const checked = validatePlan(input, NO_POLICY, ROOT);
+    expect(checked.ok ? [] : checked.errors).toEqual([
+      't06: the pattern "agents/skills/rebase/SKILL.md" starts with agents/, which does not exist at the repository\'s root; did you mean .agents/? A new top-level name may not differ from an existing one only by case or a leading dot or underscore, nor a new directory from an existing one by one character',
+    ]);
+    expect(validatePlan(input, NO_POLICY).ok).toBe(true);
+    expect(
+      validatePlan(plan([task("t01", [".agents/skills/rebase/SKILL.md"])]), NO_POLICY, ROOT).ok,
+    ).toBe(true);
   });
 });
 
@@ -219,6 +278,33 @@ describe("checkBoard", () => {
       ok: true,
       board: committed,
     });
+  });
+
+  it("keeps task feedback on a board that waits for its re-plan, and refuses it elsewhere", () => {
+    const item = {
+      task: "t02",
+      text: "Split it.",
+      by: "dave",
+      at: "2026-12-04T02:00:00Z",
+      comment: 9,
+      revision: "c".repeat(40),
+    };
+    const waiting = { ...board(), replan: true, feedback: [item] };
+    expect(checkBoard(JSON.stringify(waiting), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: waiting,
+    });
+    expect(checkBoard(JSON.stringify({ ...waiting, replan: false }), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: ["board.json: task feedback on a board that waits for no re-plan"],
+    });
+    const unknown = { ...waiting, feedback: [{ ...item, task: "t09" }] };
+    expect(checkBoard(JSON.stringify(unknown), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: ["board.json: feedback.0 is about t09, which is not a task"],
+    });
+    const extra = { ...waiting, feedback: [{ ...item, note: "x" }] };
+    expect(checkBoard(JSON.stringify(extra), expected, NO_POLICY).ok).toBe(false);
   });
 
   it("refuses a board the policy has since changed", () => {

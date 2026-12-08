@@ -120,7 +120,7 @@ export function isPlanLabel(name: string): boolean {
  * - `implement`: `implement: run` was added; the run writes a one-task board from the issue and
  *   records the label as its approval (`implementBoard()`), refusing an issue that has a board;
  * - `answer`: someone ticked a box in the status comment, or commented a quote-reply of a
- *   question; the run records the answers of writers and plans again;
+ *   question or a task; the run records the answers and task feedback of writers and plans again;
  * - `advance`: something an approved board's build waits for may have happened (`plan: stop`
  *   added, a build pull request closed, a person's task ticked done, a build run ended); the run
  *   recomputes the board's status from GitHub (`nextActions()`) and acts on it.
@@ -260,7 +260,7 @@ export function route(
  * - `edited`, of a bot's comment carrying the issue's status marker, where the edit ticked at
  *   least one box (`tickChanges()` of the event's `changes.body.from` and the new body); an
  *   edit that ticked only close-out boxes (`doneTicks()`) is a `close-out` advance instead;
- * - `created`, a comment that quote-replies a question line (`hasQuoteAnswer()`).
+ * - `created`, a comment that quote-replies a question or task line (`hasQuoteAnswer()`).
  * Everything else is ignored here, and goes on to triage's route, which skips issues with a
  * `plan:` label. The run checks the sender's write access, and that the comment is the App's
  * status comment, live.
@@ -281,7 +281,8 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
   const sender = payload.sender?.login;
   const base = { issue: issue.number, kind: "answer" as const, deliveryId, sender };
   if (action === "created") {
-    if (!hasQuoteAnswer(comment.body ?? "")) return { ignore: "comment quotes no question" };
+    if (!hasQuoteAnswer(comment.body ?? ""))
+      return { ignore: "comment quotes no question or task" };
     return { trigger: comment.id === undefined ? base : { ...base, comment: comment.id } };
   }
   if (!isBot(comment.user) || comment.id === undefined) {

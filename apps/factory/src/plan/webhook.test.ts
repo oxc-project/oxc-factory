@@ -244,6 +244,13 @@ describe("routeAnswer", () => {
     });
   });
 
+  it("turns a quote-reply of a task into an answer trigger", () => {
+    const reply = comment("created", "> Task t02: Add it\n\nSplit it in two.", { author: "bob" });
+    expect(route("issue_comment", reply, REPO, DELIVERY)).toEqual({
+      trigger: { issue: 42, kind: "answer", deliveryId: DELIVERY, sender: "bob", comment: 7 },
+    });
+  });
+
   it("ignores everything else", () => {
     const ignored = (payload: WebhookPayload) =>
       "ignore" in route("issue_comment", payload, REPO, DELIVERY);

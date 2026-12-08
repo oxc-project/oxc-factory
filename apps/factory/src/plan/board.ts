@@ -23,6 +23,9 @@ const MAX_ERRORS = 30;
 /** Most characters of an Other answer; a longer one is ignored with a note. */
 export const MAX_ANSWER_CHARS = 2000;
 
+/** Most pieces of task feedback a board holds while it waits for its re-plan. */
+export const MAX_FEEDBACK = 20;
+
 /** The letters a question's options take, in order. */
 export const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
 export type OptionLetter = (typeof OPTION_LETTERS)[number];
@@ -127,6 +130,21 @@ export interface BoardAnswer {
   comment: number | null;
 }
 
+/**
+ * A writer's feedback on a task: the text they wrote below a quote of its `Task tNN:` line
+ * (comment `comment`, by `by` at `at`), on the board revision `revision`, whose task `task` it is
+ * about. It waits on the board for the re-plan that the same run starts, which gets it with the
+ * previous board; the new board starts with none.
+ */
+export interface BoardFeedback {
+  task: string;
+  text: string;
+  by: string;
+  at: string;
+  comment: number;
+  revision: string;
+}
+
 /** The direction issue a plan was made from, pinned by a hash of its title and body. */
 export interface DirectionPin {
   title: string;
@@ -154,6 +172,11 @@ export interface Board extends ValidPlan {
   replan: boolean;
   /** The highest issue comment id an answer run has read for quote-replies. */
   answers_read_through: number;
+  /**
+   * Task feedback recorded since the tasks were planned (only with `replan: true`); absent on a
+   * board that has none.
+   */
+  feedback?: BoardFeedback[];
   /**
    * `implement` for a board the factory wrote straight from the issue when a writer added
    * `implement: run` (`implementBoard()`), without a planner run; absent for a planned board.
@@ -255,6 +278,62 @@ export function buildBy(files: readonly string[], policy: RepoPolicy): BoardTask
     : "factory";
 }
 
+/** A root name as `nearRootName()` compares it: lowercase, without leading dots or underscores. */
+function rootKey(name: string): string {
+  return name.replace(/^[._]+/, "").toLowerCase();
+}
+
+/** Whether `a` becomes `b` by inserting, deleting or replacing exactly one character. */
+function oneEditApart(a: string, b: string): boolean {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  return a.length < b.length ? a.slice(i) === b.slice(i + 1) : a.slice(i + 1) === b.slice(i);
+}
+
+/**
+ * The existing root entry that `name`, which is not one, looks like a slip of. `root` lists the
+ * root's names, a directory's with a trailing `/` (`.agents/`), and the result is one of them.
+ * A slip is the same name but for case or a leading dot or underscore (`agents` for `.agents/`,
+ * `readme.md` for `README.md`), or, for a directory (`dir`) of at least four characters, a
+ * directory one inserted, deleted or replaced character apart (`script` for `scripts/`). Files
+ * are not compared that way, since a new file one character from an existing one is often
+ * meant (`vite.config.ts` beside `vite.config.js`, `.nvmrc` beside `.npmrc`). Null when it looks
+ * like none, which is how a brand-new root entry looks.
+ */
+export function nearRootName(name: string, root: readonly string[], dir: boolean): string | null {
+  const key = rootKey(name);
+  if (key === "") return null;
+  const bare = (entry: string) => rootKey(entry.replace(/\/$/, ""));
+  const same = root.find((entry) => bare(entry) === key);
+  if (same !== undefined) return same;
+  if (!dir || key.length < 4) return null;
+  return (
+    root.find(
+      (entry) => entry.endsWith("/") && bare(entry).length >= 4 && oneEditApart(bare(entry), key),
+    ) ?? null
+  );
+}
+
+/**
+ * Why `pattern`'s first segment, a name at the repository's root, is likely a slip, or null: it
+ * names no entry in `root` (the root's names at the commit the planner read, a directory's with a
+ * trailing `/`) but looks like one (`nearRootName()`). A first segment with a wildcard is not checked. A brand-new root name that
+ * looks like no existing one passes: a plan may add a top-level directory or file, and the
+ * factory cannot tell that from a guess, while a near miss, such as `agents/` for `.agents/`,
+ * would build in the wrong place and may even change who builds the task (`buildBy()`).
+ */
+export function rootError(pattern: string, root: readonly string[]): string | null {
+  const [first = "", ...rest] = pattern.replace(/^(?:\.\/)+/, "").split("/");
+  if (first === "" || /[*?]/.test(first)) return null;
+  if (root.includes(first) || root.includes(`${first}/`)) return null;
+  const dir = rest.length > 0;
+  const near = nearRootName(first, root, dir);
+  if (near === null) return null;
+  return `starts with ${first}${dir ? "/" : ""}, which does not exist at the repository's root; did you mean ${near}? A new top-level name may not differ from an existing one only by case or a leading dot or underscore, nor a new directory from an existing one by one character`;
+}
+
 /** For each task, every task it depends on, directly or not; null if there is a cycle. */
 function dependencyClosure(tasks: readonly { id: string; depends_on: string[] }[]) {
   const byId = new Map(tasks.map((task) => [task.id, task]));
@@ -288,11 +367,17 @@ function dependencyClosure(tasks: readonly { id: string; depends_on: string[] }[
  * - task and question ids are unique, every `depends_on` names another task, and the
  *   dependencies have no cycle;
  * - every pattern is valid by `.agents/policy.json`'s rules;
+ * - with `root` (the names at the repository's root at the commit the planner read), no
+ *   pattern starts with a near miss of one of them (`rootError()`);
  * - a question's recommendation is one of its options;
  * - two tasks where neither depends on the other, even indirectly, have no patterns that may
  *   overlap (`mayOverlap`), so tasks that may run at once never share a file.
  */
-export function validatePlan(input: unknown, policy: RepoPolicy): PlanCheck {
+export function validatePlan(
+  input: unknown,
+  policy: RepoPolicy,
+  root?: readonly string[],
+): PlanCheck {
   const bytes = new TextEncoder().encode(JSON.stringify(input) ?? "").length;
   if (bytes > MAX_PLAN_BYTES) {
     return { ok: false, errors: [`the plan is ${bytes} bytes of JSON, over ${MAX_PLAN_BYTES}`] };
@@ -324,7 +409,10 @@ export function validatePlan(input: unknown, policy: RepoPolicy): PlanCheck {
     }
     for (const file of task.files) {
       const error = patternError(file);
-      if (error) errors.push(`${task.id}: the pattern ${JSON.stringify(file)} ${error}`);
+      const slip = error === null && root !== undefined ? rootError(file, root) : null;
+      if (error ?? slip) {
+        errors.push(`${task.id}: the pattern ${JSON.stringify(file)} ${error ?? slip}`);
+      }
     }
   }
   const questionIds = new Set<string>();
@@ -417,6 +505,21 @@ const boardMeta = z.object({
   ),
   replan: z.boolean(),
   answers_read_through: z.number().int().nonnegative(),
+  feedback: z
+    .array(
+      z
+        .object({
+          task: z.string(),
+          text: z.string().trim().min(1).max(MAX_ANSWER_CHARS),
+          by: z.string().min(1),
+          at: z.string().refine((at) => !Number.isNaN(Date.parse(at)), "must be a time"),
+          comment: z.number().int().positive(),
+          revision: z.string().regex(/^[0-9a-f]{40}$/),
+        })
+        .strict(),
+    )
+    .max(MAX_FEEDBACK)
+    .optional(),
   source: z.literal("implement").optional(),
 });
 
@@ -505,6 +608,10 @@ export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: strin
  * Checks a committed `board.json`, for an approval: it parses, names `repo` and `issue`, passes
  * `validatePlan()` against `policy` (the default branch's now), and records the `build` and
  * `merge` that check sets today, so a board the policy has since changed is never approved.
+ * It does not check the patterns against the repository's root (`rootError()`): that check helps
+ * the planner name existing paths, at the commit it read, and decides nothing about safety (the
+ * build is held to the area whether or not it exists), while the default branch may since have
+ * moved, so re-checking it here would put an approved board on hold for a rename.
  */
 export function checkBoard(
   text: string,
@@ -561,6 +668,15 @@ export function checkBoard(
     }
   }
   errors.push(...answerErrors(checked.plan.questions, board.answers));
+  const feedback = board.feedback ?? [];
+  if (feedback.length > 0 && !board.replan) {
+    errors.push(`${BOARD_FILE}: task feedback on a board that waits for no re-plan`);
+  }
+  for (const [index, item] of feedback.entries()) {
+    if (!checked.plan.tasks.some((task) => task.id === item.task)) {
+      errors.push(`${BOARD_FILE}: feedback.${index} is about ${item.task}, which is not a task`);
+    }
+  }
   if (errors.length > 0) return { ok: false, errors };
   const {
     version,
@@ -588,6 +704,7 @@ export function checkBoard(
       answers,
       replan,
       answers_read_through: readThrough,
+      ...(board.feedback !== undefined ? { feedback: board.feedback } : {}),
       ...(implement ? { source: "implement" as const } : {}),
     },
   };

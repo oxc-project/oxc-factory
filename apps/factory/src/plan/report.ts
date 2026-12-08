@@ -3,7 +3,7 @@
  * parsed back. Agent text reaches GitHub only through `src/markdown.ts`.
  */
 import { fence, inlineCode, neutralize } from "../markdown.ts";
-import { questionLine, revisionMarker } from "./answers.ts";
+import { questionLine, revisionMarker, taskLine } from "./answers.ts";
 import { BOARD_FILE, type Board, type BoardAnswer } from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
 import type { Notice } from "./schedule.ts";
@@ -200,7 +200,8 @@ export function renderStatus(input: {
   for (const task of board.tasks) {
     lines.push(
       "<details>",
-      `<summary>${cell(task.id)}: ${cell(task.title)}</summary>`,
+      // `taskLine()`, which a quote-reply of the summary quotes to give feedback on the task.
+      `<summary>${taskLine(cell(task.id))} ${cell(task.title)}</summary>`,
       "",
       `**Files:** ${task.files.map((file) => inlineCode(file, { comment: true })).join(", ")}`,
       "",
@@ -214,13 +215,34 @@ export function renderStatus(input: {
       "",
     );
   }
+  const feedback = board.feedback ?? [];
+  if (feedback.length > 0) {
+    lines.push(
+      "#### Task feedback",
+      "",
+      ...feedback.map(
+        (item) =>
+          `- ${cell(item.task)} (from ${inlineCode(item.by)} at ${item.at}): ${inline(item.text)}`,
+      ),
+      "",
+      "Feedback was recorded after these tasks were planned; the factory is planning again.",
+      "",
+    );
+  } else if (!approval && !board.replan) {
+    lines.push(
+      `To change a task, someone who can push quote-replies its line \`Task tNN:\` (select it in the task's summary, then Quote reply) and writes what should change below the quote; one comment can give feedback on several tasks. The factory records it and plans again, without a label.`,
+      "",
+    );
+  }
   if (board.questions.length > 0) {
     lines.push("#### Questions", "", ...questionLines(board));
     if (board.replan) {
-      lines.push(
-        "Answers were recorded after these tasks were planned; the factory is planning again.",
-        "",
-      );
+      if (feedback.length === 0) {
+        lines.push(
+          "Answers were recorded after these tasks were planned; the factory is planning again.",
+          "",
+        );
+      }
     } else if (!approval) {
       lines.push(
         `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for Other, quote-replies the line \`Question qN:\` and writes the answer below the quote (several questions can be answered in one comment); the factory records the answer and plans again. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
@@ -251,41 +273,163 @@ export function renderStatus(input: {
       "",
       `To approve this revision, someone who can push adds the \`${PLAN_LABELS.approved.name}\` label. It approves the latest revision committed before the label was added, and is refused if a newer one exists or a plan run is in progress.`,
       "",
-      `To change it, comment what should change, then add \`${PLAN_LABELS.run.name}\`. Nothing is built yet.`,
+      `To change more than a task, comment what should change, then add \`${PLAN_LABELS.run.name}\`. Nothing is built yet.`,
     );
   }
   return lines.join("\n");
 }
 
+/**
+ * A number the factory read from a failure, never its text: a GitHub API call's HTTP status, or
+ * a sandbox command's exit code (`failureDetail()`).
+ */
+export type FailureDetail = { kind: "github"; status: number } | { kind: "exit"; code: number };
+
+/** Where and why a run failed, in the factory's own words (`failureSummary()`). */
+export interface FailureCause {
+  /** The name of the last step the run started, a literal of the factory's. */
+  step: string | null;
+  /** Whether the error says it timed out. */
+  timedOut: boolean;
+  detail?: FailureDetail | null;
+}
+
+/** The plan workflow's one step that runs sandbox commands. */
+const SANDBOX_STEPS = new Set(["prepare"]);
+
+/**
+ * The number a failure in step `step` carries, or null:
+ * - outside the planner's own steps, an Octokit `RequestError`'s (`name` `HttpError`, with the
+ *   `request` it made) numeric `status`, an integer from 100 to 599;
+ * - in a step that runs sandbox commands, a command's exit code, an integer from 0 to 255, from
+ *   the first line of the sandbox's own error, `<command> failed with exit code <n>`, where
+ *   `<command>` is the factory's name for it (`#assertOk()` in `sandbox-agent.ts`). That error
+ *   reaches the Workflow over RPC as its message alone, so the code is read from that line;
+ *   nothing else of the message is used, and the command and its output are not.
+ */
+export function failureDetail(error: unknown, step: string | null): FailureDetail | null {
+  if (typeof error !== "object" || error === null) return null;
+  const { name, request, status, message } = error as {
+    name?: unknown;
+    request?: unknown;
+    status?: unknown;
+    message?: unknown;
+  };
+  if (
+    step !== "plan" &&
+    step !== "fix-plan" &&
+    name === "HttpError" &&
+    typeof request === "object" &&
+    request !== null &&
+    typeof status === "number" &&
+    Number.isInteger(status) &&
+    status >= 100 &&
+    status <= 599
+  ) {
+    return { kind: "github", status };
+  }
+  if (step === null || !SANDBOX_STEPS.has(step) || typeof message !== "string") return null;
+  const first = message.split("\n", 1)[0]!;
+  const match = /^[a-z][a-z -]{0,40} failed with exit code (\d{1,3})$/.exec(first);
+  if (!match) return null;
+  const code = Number(match[1]);
+  return Number.isInteger(code) && code <= 255 ? { kind: "exit", code } : null;
+}
+
+/** A failure's number as the notice shows it, or "". */
+function detailText(detail: FailureDetail | null | undefined): string {
+  if (!detail) return "";
+  if (detail.kind === "github") {
+    return Number.isInteger(detail.status) ? ` (GitHub API returned ${detail.status})` : "";
+  }
+  return Number.isInteger(detail.code) ? ` (a sandbox command exited ${detail.code})` : "";
+}
+
+/**
+ * Why a run failed, from a fixed set of the factory's own phrases chosen by the step it failed
+ * in: never the error's text, which may hold agent output or a service's response.
+ */
+export function failureSummary(cause: FailureCause): string {
+  const { step, timedOut } = cause;
+  const late = timedOut ? " (it timed out)" : "";
+  if (step === "plan" || step === "fix-plan") {
+    return timedOut ? "the planner timed out" : "the planner did not finish";
+  }
+  if (step === "prepare") return `the sandbox could not be prepared${late}`;
+  if (step === "read-skill") return `the plan skill could not be read${late}`;
+  if (step === "read-policy" || step === "read-root") {
+    return `the repository could not be read through the GitHub API${late}`;
+  }
+  if (step?.startsWith("load-")) return `the issue or its board could not be read${late}`;
+  if (step === "validate-plan" || step === "validate-fixed-plan") {
+    return `the plan could not be checked${late}`;
+  }
+  if (
+    step === "publish-board" ||
+    step === "record-answers" ||
+    step === "remove-run-label" ||
+    step === "labels" ||
+    step?.startsWith("status") ||
+    step === "comment" ||
+    step === "answer-notes"
+  ) {
+    return `writing to GitHub failed${late}`;
+  }
+  return `the run stopped unexpectedly${late}`;
+}
+
+/** Where and why, as a sentence's start: "This plan run failed at step `prepare`: ...". */
+function failedAt(subject: string, cause: FailureCause | null): string {
+  if (cause === null || cause.step === null) return `${subject} failed`;
+  return `${subject} failed at step ${inlineCode(cause.step)}: ${failureSummary(cause)}${detailText(cause.detail)}`;
+}
+
 /** The status comment of a run that failed. */
-export function renderStatusFailed(issue: number, runId: string): string {
+export function renderStatusFailed(
+  issue: number,
+  runId: string,
+  cause: FailureCause | null = null,
+): string {
   return [
     statusMarker(issue),
     "### Plan",
     "",
-    `The last plan run failed: see the run log (\`${runId}\`). Add \`${PLAN_LABELS.run.name}\` to try again.`,
+    `${failedAt("The last plan run", cause)}. See the run log (\`${runId}\`). Add \`${PLAN_LABELS.run.name}\` to try again.`,
   ].join("\n");
 }
 
 /**
- * Where a failed plan or answer run says it failed, and what it says. The run's reconcile step
- * runs first, and an advance that rendered the build status (`statusRendered`) owns the status
- * comment: the notice then goes in the run's own comment, so neither overwrites the other.
- * Otherwise it replaces the status comment, as before the board was approved.
+ * Where a failed plan or answer run says it failed, and what it says. The status comment keeps
+ * what it shows whenever it shows something worth keeping: the build status, when the run's
+ * reconcile step (which runs first) rendered it (`statusRendered`), or a board that can still be
+ * answered or approved (`board: "shown"`: the tip's, unless it waits for a re-plan, or the
+ * approved one). The notice then goes in the run's own comment, as it does when the comment
+ * could not be read (`"unknown"`). Otherwise (no board yet, a board that waits for a re-plan,
+ * or a run that committed a revision and failed before showing it) it replaces the status
+ * comment.
  */
-export function failureNotice(
-  issue: number,
-  runId: string,
-  statusRendered: boolean,
-): { marker: string; body: string } {
-  if (!statusRendered) {
-    return { marker: statusMarker(issue), body: renderStatusFailed(issue, runId) };
+export function failureNotice(input: {
+  issue: number;
+  runId: string;
+  statusRendered: boolean;
+  board: "shown" | "not-shown" | "unknown";
+  cause?: FailureCause | null;
+}): { marker: string; body: string } {
+  const { issue, runId, statusRendered, board } = input;
+  const cause = input.cause ?? null;
+  if (!statusRendered && board === "not-shown") {
+    return { marker: statusMarker(issue), body: renderStatusFailed(issue, runId, cause) };
   }
+  const kept = statusRendered
+    ? "The build status above is unchanged."
+    : board === "shown"
+      ? "The status comment shows the current board."
+      : "The status comment was left as it is.";
   return {
     marker: runMarker(runId),
     body: [
       runMarker(runId),
-      `This plan run failed: see the run log (\`${runId}\`). The build status above is unchanged. Add \`${PLAN_LABELS.run.name}\` to try again.`,
+      `${failedAt("This plan run", cause)}. See the run log (\`${runId}\`). ${kept} Add \`${PLAN_LABELS.run.name}\` to try again.`,
     ].join("\n"),
   };
 }
@@ -359,13 +503,14 @@ export function renderImplementing(
 }
 
 /**
- * The comment of an answer run that ignored answers. The notes name questions, comment ids and
- * logins, and quote nothing a person wrote; they go in a list, neutralized all the same.
+ * The comment of an answer run that ignored answers or task feedback. The notes name questions,
+ * tasks, comment ids and logins, and quote nothing a person wrote; they go in a list,
+ * neutralized all the same.
  */
 export function renderAnswerNotes(marker: string, notes: readonly string[]): string {
   return [
     marker,
-    "Some answers were not recorded:",
+    "Some answers or task feedback were not recorded:",
     "",
     ...notes.map((note) => `- ${inline(note)}`),
   ].join("\n");
