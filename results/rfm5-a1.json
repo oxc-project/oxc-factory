@@ -1,0 +1,27 @@
+{
+ "task": "rfm5",
+ "attempt": 1,
+ "status": "landed",
+ "reviewed": "factory-m1/m5-review-merge 53e94ae..2ff79dc (one commit) against results/rm5-a1.json",
+ "gate": "Smoke check on 2ff79dc: pnpm@12.25.1 install --frozen-lockfile, vp run -r typegen, vp test run src/review src/plan: 13 files / 245 tests pass. Full `vp run ready` not rerun (fm5 reports it exit 0 on this tree).",
+ "findings": [
+  {
+   "severity": "noting-only",
+   "location": "apps/factory/src/review/planned.ts:88",
+   "summary": "The stricter refusal of `building`/pr null makes the first review of a fresh build race the build's hand-back: BuildWorkflow enqueues the review (#requestReview) before #record, cleanup and #handBack, and status.json records the PR only when the resulting plan advance runs. A review whose merge-decision step runs first is refused for good (merge-decision is not re-evaluated), and the task then sits `ready` until a person merges it.",
+   "failure_scenario": "Once auto_merge[\"planned-task\"] lists paths: the plan agent's queue is busy (another advance or a plan run), so the advance recording t01's PR lands after the review's merge-decision; the review approves but refuses the merge, and the approved, in-list task needs a person. Fails closed; no effect today (the list is empty), and usually the review's prepare plus agent turn outlasts the advance. Fix rounds are not affected (`fixing` keeps the PR).",
+   "suggested_fix": "Optional, when the list is widened: have the scheduler's advance that moves a task to `ready` request one more review (or a merge-only re-check) when the recorded verdict approved but nothing merged; or have BuildWorkflow record and hand back before requesting review. Keep the refusal of pr null."
+  }
+ ],
+ "checked_and_fine": [
+  "rm5 nit-bug fixed: plannedTaskOf() requires the approved revision's status.json entry to name this PR in in-review, fixing or ready; status.json is parsed against the approved commit by checkApprovedBoard()/parseStatus(), and carryStatus() resets every non-merged task to a fresh entry (pr null), so a PR from before a re-plan is refused until the rebuild is recorded.",
+  "A rebuild force-moves the same branch and reuses the PR number, but with a new head: a review of the old head cannot merge (the merge is pinned to the reviewed sha and stopReason() stops on a push), and a review in merge-wait across a stop/re-plan is refused at the merge step's re-read (pr null, or an unapproved board).",
+  "No gate loosened: the check is added after the existing board/task/person checks, both call sites (merge-decision and the merge step) pass pr.number, and missing status, missing entry, other PR, pr null and other states all refuse; tests cover each.",
+  "rm5 doc nit fixed in report.ts:94, AGENTS.md, docs/agents/review.md and the M2 spec \u00a74/\u00a78.",
+  "Noting-only items (workflow.ts:400, pr.ts:167) left unchanged as briefed."
+ ],
+ "summary": "fm5 (2ff79dc) fixes rm5's nit-bug correctly and fails closed, and fixes the doc nit; no new bug and no loosened gate. One noting-only: refusing pr null makes a fresh build's first review race the hand-back that records the PR, which can leave an approved in-list task for a person once auto_merge[\"planned-task\"] is widened.",
+ "gotchas": [
+  "setup-repo failed again at session start; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked."
+ ]
+}
