@@ -6,7 +6,9 @@ import {
   MAX_SHOWN_RUNS,
   applyProgress,
   duration,
+  MAX_REASON_CHARS,
   failurePhrase,
+  implementerReason,
   pathList,
   progressComments,
   progressMarker,
@@ -308,6 +310,35 @@ describe("failurePhrase", () => {
     expect(failurePhrase({ kind: "error", step: null, timeout: false })).toBe(
       "the run failed between steps",
     );
+  });
+
+  it("says a task whose every turn ran out of steps is likely too big", () => {
+    expect(failurePhrase({ kind: "too-big", turns: 3 })).toBe(
+      "ran out of steps after 3 turns; the task is likely too big for one build: split it with task feedback or build it yourself",
+    );
+    expect(failurePhrase({ kind: "too-big", turns: 1, outOfTime: true })).toMatch(
+      /^ran out of steps after 1 turn, with too little time left for another; /,
+    );
+  });
+
+  it("quotes the implementer's reason in a code span on one line, or none for an old record", () => {
+    expect(failurePhrase({ kind: "not-implemented" })).toBe(
+      "the implementer said the task cannot be built as approved",
+    );
+    const phrase = failurePhrase({
+      kind: "not-implemented",
+      reason: implementerReason("See ![x](https://h/p.png) `<details>`\n\n@someone"),
+    });
+    expect(phrase).toBe(
+      "the implementer said the task cannot be built as approved: ``See ![x](https://h/p.png) `<details>` @someone``",
+    );
+  });
+
+  it("caps the implementer's reason", () => {
+    const reason = implementerReason(`${"😀".repeat(MAX_REASON_CHARS)} more`);
+    expect(Array.from(reason)).toHaveLength(MAX_REASON_CHARS);
+    expect(reason).not.toContain("more");
+    expect(implementerReason("  a\n\tb  ")).toBe("a b");
   });
 
   it("caps the paths it lists", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { BoardTask } from "../plan/board.ts";
-import { buildPrompt, fixSection } from "./prompt.ts";
+import { buildPrompt, continuePrompt, fixSection, gatePrompt } from "./prompt.ts";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -17,7 +17,15 @@ const task: BoardTask = {
   merge: "person",
 };
 
-const input = { repo: "o/r", headSha: HEAD, skill: "Skill.", issue: 42, summary: "Plan.", task };
+const input = {
+  repo: "o/r",
+  headSha: HEAD,
+  skill: "Skill.",
+  issue: 42,
+  summary: "Plan.",
+  task,
+  steps: 175,
+};
 
 describe("fixSection", () => {
   it("wraps the review's findings as data, so they cannot close the wrapper", () => {
@@ -69,5 +77,19 @@ describe("buildPrompt for an implement: run board", () => {
     expect(prompt).not.toContain("approved a plan");
     expect(prompt.match(/<\/task>/g)).toHaveLength(1);
     expect(buildPrompt(input)).toContain("- docs/");
+  });
+});
+
+describe("budgetSection", () => {
+  it("states the turn's step budget in the build and gate prompts", () => {
+    expect(buildPrompt(input)).toContain("You have 175 tool steps for this turn");
+    expect(gatePrompt("failed", 80)).toContain("You have 80 tool steps for this turn");
+    expect(continuePrompt(1, 2, 250)).toContain("You have 250 tool steps for this turn");
+  });
+
+  it("tells a continuation which it is, and the last that nothing follows", () => {
+    expect(continuePrompt(1, 2, 250)).toContain("continuation 1 of at most 2");
+    expect(continuePrompt(1, 2, 250)).toContain("may continue once more");
+    expect(continuePrompt(2, 2, 250)).toContain("This is the last continuation");
   });
 });
