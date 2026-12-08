@@ -96,6 +96,7 @@ import {
   renderProblem,
   renderRefused,
   renderStatus,
+  failureDetail,
   failureNotice,
   type FailureCause,
   problemMarker,
@@ -283,10 +284,17 @@ async function findStatus(
  * null once it settles successfully, so a failed run can say where it failed, and an error
  * thrown between steps names none. Steps start in the same order on every replay, so the name
  * recorded when the run throws is the same on every replay too.
+ *
+ * It also reports to `threw` what the newest attempt of a `do` callback did: null when the
+ * attempt starts, then its error if it throws (an older attempt still running after a timeout
+ * reports nothing). It sees only callbacks that run in this invocation, so a replay that gets a
+ * step's failure from the cache sees none: the run persists what it reads from it in a step.
  */
 function trackSteps(
   step: ThinkWorkflowStep,
   inFlight: (name: string | null) => void,
+  threw: (name: string, error: unknown) => void,
+  attempt: { latest: number } = { latest: 0 },
 ): ThinkWorkflowStep {
   return new Proxy(step, {
     get(target, property) {
@@ -295,6 +303,22 @@ function trackSteps(
       if (property === "do" || property === "prompt") {
         return async (name: string, ...rest: unknown[]) => {
           inFlight(name);
+          // A `do` callback's own error, as its code threw it: the error the step rethrows
+          // once its retries are spent may have lost fields such as a GitHub error's status.
+          const last = rest.at(-1);
+          if (property === "do" && typeof last === "function") {
+            const callback = last as (...args: unknown[]) => Promise<unknown>;
+            rest[rest.length - 1] = async (...args: unknown[]) => {
+              const id = ++attempt.latest;
+              threw(name, null);
+              try {
+                return await callback(...args);
+              } catch (error) {
+                if (id === attempt.latest) threw(name, error);
+                throw error;
+              }
+            };
+          }
           const run = value as (...args: unknown[]) => Promise<unknown>;
           const result = await run.apply(target, [name, ...rest]);
           inFlight(null);
@@ -341,10 +365,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     let result: PlanResult;
     let failed: FailureCause | null = null;
     let current: string | null = null;
+    let thrown: { step: string; error: unknown } | null = null;
     // The steps in the finally block below are not tracked: they run after the cause is taken.
-    const tracked = trackSteps(step, (name) => {
-      current = name;
-    });
+    const tracked = trackSteps(
+      step,
+      (name) => {
+        current = name;
+      },
+      (name, error) => {
+        thrown = { step: name, error };
+      },
+    );
     try {
       result =
         trigger.kind === "advance"
@@ -357,15 +388,23 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                 ? await this.#implement(trigger as LabelTrigger, runId, tracked)
                 : await this.#plan(trigger as LabelTrigger, runId, tracked);
     } catch (error) {
-      failed = { step: current, timedOut: timedOut(error, current) };
-      // Code outside steps reruns on every replay, and the steps below replay the run.
-      await step
+      const failedStep = current as string | null;
+      const late = timedOut(error, failedStep);
+      const own = thrown as { step: string; error: unknown } | null;
+      // Code outside steps reruns on every replay, and the steps below replay the run. The
+      // detail is read in a step, from the failing step's newest attempt's own error when this
+      // invocation ran it, so a replay reads the recorded value. A timeout has none.
+      const detail = await step
         .do("record-failure", async () => {
           log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+          if (late) return null;
+          return failureDetail(
+            own !== null && own.step === failedStep ? own.error : error,
+            failedStep,
+          );
         })
-        .catch(() => {
-          // Best effort; the run's own error is the one to report.
-        });
+        .catch(() => null);
+      failed = { step: failedStep, timedOut: late, detail: detail ?? null };
       throw error;
     } finally {
       // An approval or an advance never starts the sandbox; only a plan run cleans it up.

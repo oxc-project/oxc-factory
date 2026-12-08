@@ -279,12 +279,70 @@ export function renderStatus(input: {
   return lines.join("\n");
 }
 
+/**
+ * A number the factory read from a failure, never its text: a GitHub API call's HTTP status, or
+ * a sandbox command's exit code (`failureDetail()`).
+ */
+export type FailureDetail = { kind: "github"; status: number } | { kind: "exit"; code: number };
+
 /** Where and why a run failed, in the factory's own words (`failureSummary()`). */
 export interface FailureCause {
   /** The name of the last step the run started, a literal of the factory's. */
   step: string | null;
   /** Whether the error says it timed out. */
   timedOut: boolean;
+  detail?: FailureDetail | null;
+}
+
+/** The plan workflow's one step that runs sandbox commands. */
+const SANDBOX_STEPS = new Set(["prepare"]);
+
+/**
+ * The number a failure in step `step` carries, or null:
+ * - outside the planner's own steps, an Octokit `RequestError`'s (`name` `HttpError`, with the
+ *   `request` it made) numeric `status`, an integer from 100 to 599;
+ * - in a step that runs sandbox commands, a command's exit code, an integer from 0 to 255, from
+ *   the first line of the sandbox's own error, `<command> failed with exit code <n>`, where
+ *   `<command>` is the factory's name for it (`#assertOk()` in `sandbox-agent.ts`). That error
+ *   reaches the Workflow over RPC as its message alone, so the code is read from that line;
+ *   nothing else of the message is used, and the command and its output are not.
+ */
+export function failureDetail(error: unknown, step: string | null): FailureDetail | null {
+  if (typeof error !== "object" || error === null) return null;
+  const { name, request, status, message } = error as {
+    name?: unknown;
+    request?: unknown;
+    status?: unknown;
+    message?: unknown;
+  };
+  if (
+    step !== "plan" &&
+    step !== "fix-plan" &&
+    name === "HttpError" &&
+    typeof request === "object" &&
+    request !== null &&
+    typeof status === "number" &&
+    Number.isInteger(status) &&
+    status >= 100 &&
+    status <= 599
+  ) {
+    return { kind: "github", status };
+  }
+  if (step === null || !SANDBOX_STEPS.has(step) || typeof message !== "string") return null;
+  const first = message.split("\n", 1)[0]!;
+  const match = /^[a-z][a-z -]{0,40} failed with exit code (\d{1,3})$/.exec(first);
+  if (!match) return null;
+  const code = Number(match[1]);
+  return Number.isInteger(code) && code <= 255 ? { kind: "exit", code } : null;
+}
+
+/** A failure's number as the notice shows it, or "". */
+function detailText(detail: FailureDetail | null | undefined): string {
+  if (!detail) return "";
+  if (detail.kind === "github") {
+    return Number.isInteger(detail.status) ? ` (GitHub API returned ${detail.status})` : "";
+  }
+  return Number.isInteger(detail.code) ? ` (a sandbox command exited ${detail.code})` : "";
 }
 
 /**
@@ -323,7 +381,7 @@ export function failureSummary(cause: FailureCause): string {
 /** Where and why, as a sentence's start: "This plan run failed at step `prepare`: ...". */
 function failedAt(subject: string, cause: FailureCause | null): string {
   if (cause === null || cause.step === null) return `${subject} failed`;
-  return `${subject} failed at step ${inlineCode(cause.step)}: ${failureSummary(cause)}`;
+  return `${subject} failed at step ${inlineCode(cause.step)}: ${failureSummary(cause)}${detailText(cause.detail)}`;
 }
 
 /** The status comment of a run that failed. */

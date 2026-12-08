@@ -5,6 +5,7 @@ import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
 import { doneBoxes, doneLabel, shownStatus } from "./webhook.ts";
 import {
+  failureDetail,
   failureNotice,
   failureSummary,
   problemMarker,
@@ -461,6 +462,68 @@ describe("failureSummary", () => {
     expect(failureSummary({ step: "who-knows", timedOut: false })).toBe(
       "the run stopped unexpectedly",
     );
+  });
+
+  it("reads a GitHub status or a sandbox exit code, and nothing else", () => {
+    const http = (status: unknown) =>
+      Object.assign(new Error("Not Found - https://x/?token=secret"), {
+        name: "HttpError",
+        status,
+        request: { url: "https://x" },
+      });
+    expect(failureDetail(http(403), "read-policy")).toEqual({ kind: "github", status: 403 });
+    expect(
+      failureDetail(new Error("git clone failed with exit code 128\nfatal: x"), "prepare"),
+    ).toEqual({
+      kind: "exit",
+      code: 128,
+    });
+    // Not an Octokit error, not an integer, out of range, or from the planner's own steps.
+    expect(failureDetail({ status: 429 }, "read-policy")).toBeNull();
+    expect(failureDetail(http(403.5), "read-policy")).toBeNull();
+    expect(failureDetail(http("403"), "read-policy")).toBeNull();
+    expect(failureDetail(http(42), "read-policy")).toBeNull();
+    expect(failureDetail(http(429), "plan")).toBeNull();
+    // Not a sandbox step, not the factory's own line, or out of range.
+    expect(
+      failureDetail(new Error("git clone failed with exit code 1"), "publish-board"),
+    ).toBeNull();
+    expect(failureDetail(new Error("vp install failed with exit code 999"), "prepare")).toBeNull();
+    expect(failureDetail(new Error("x\ngit clone failed with exit code 1"), "prepare")).toBeNull();
+    expect(failureDetail(new Error("rm -rf / failed with exit code 1"), "prepare")).toBeNull();
+    expect(failureDetail(null, "prepare")).toBeNull();
+    expect(failureDetail("failed with exit code 1", "prepare")).toBeNull();
+  });
+
+  it("adds the number after the phrase, never the error's text", () => {
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+      cause: { step: "read-policy", timedOut: false, detail: { kind: "github", status: 502 } },
+    });
+    expect(notice.body).toContain(
+      "failed at step `read-policy`: the repository could not be read through the GitHub API (GitHub API returned 502). See",
+    );
+    const exit = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+      cause: { step: "prepare", timedOut: false, detail: { kind: "exit", code: 128 } },
+    });
+    expect(exit.body).toContain(
+      "the sandbox could not be prepared (a sandbox command exited 128). See",
+    );
+    const bogus = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+      cause: { step: "prepare", timedOut: false, detail: { kind: "exit", code: Number.NaN } },
+    });
+    expect(bogus.body).toContain("the sandbox could not be prepared. See");
   });
 
   it("names the step and the reason in both notices", () => {
