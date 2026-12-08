@@ -1,0 +1,37 @@
+{
+  "task": "m6",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "c1fa5583a34fd956cafa94fc7509b051b2db5653",
+  "branch": "factory-m1/m6-fix-rounds",
+  "base": "2ff79dc (factory-m1/m5-review-merge, m5's final tip after fm5)",
+  "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) exit 0 on c1fa558: 34 files / 541 tests pass, builds pass, 0 errors, 1 pre-existing lint warning (changes.test.ts).",
+  "summary": "One commit on 2ff79dc. BuildWorkflow runs fix rounds instead of refusing them: load-task checks the trigger against status.json (namesRun()) and the live PR (open, from the build branch, at the recorded head), and for a review round also the request-changes verdict recorded on that head, together with its findings. A review round fetches the PR head in prepare and commits on top of it; a conflict round resets to the default branch's head and rebuilds the task there. The pull-request step refuses a round whose PR has closed, and checks the area and policy again on every PR path. The review agent saves fixFindings() (summary plus blocking findings, capped) with the verdict. The scheduler marks a fixing task merged when its PR merged. Tests for namesRun, fixFindings, the fix prompt and the scheduler cases.",
+  "deviations": [
+    "review/planned.ts and review/workflow.ts (outside the task's files): RecordedVerdict gains `fix` (fixFindings()), saved in record-verdict, because the spec has the findings come from the review run's recorded output and the review agent's storage is where that output is kept.",
+    "build/prompt.ts and build/trigger.ts (+ a new prompt.test.ts): fixSection() and namesRun(). namesRun() lives in trigger.ts because workflow.ts imports cloudflare:workflows, which the Node tests cannot load.",
+    "plan/schedule.ts: the existing caps and fix dispatch were already in place (m1). The only change is that a `fixing` task whose PR merged becomes `merged`, before the running check, so a round still running is superseded before it pushes. Previously such a task went to needs-person.",
+    "A conflict round rebuilds from the default branch's head (spec §5) with the old PR head fetched as refs/remotes/origin/pull/<n> for the implementer to reapply. It does not merge the default branch into the PR.",
+    "A verdict recorded before this layer has no findings: its fix round is refused (failed, no retry), and the task goes to a person.",
+    "Fix rounds use a 1-hour implement step (FIX_STEP_MS), conflict rebuilds included.",
+    "README unchanged: it does not describe the build agent yet (row 7)."
+  ],
+  "live_checks": [
+    "§9.2 updateRefs compare-and-swap for moving factory/build-<n>-<task> in a fix round (forceBranch from the tip branchState read).",
+    "§9.5 the request-review hand-off for each fix round's new head, and the review agent saving the verdict and fixFindings() on that head (the fix round refuses when none is saved).",
+    "prepare fetching refs/pull/<n>/head with the clone token for a build PR (the same path review uses).",
+    "GitHub's mergeable: false on pulls.get triggers the conflict round; null (still computing) starts nothing."
+  ],
+  "gotchas": [
+    "setup-repo failed at session start again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked.",
+    "Pure helpers that workflow.ts needs go in trigger.ts, outcome.ts and similar modules: tests cannot import workflow.ts (cloudflare:workflows).",
+    "For row 7: the build skill should tell the implementer that a fix round's report summary replaces the PR description, and how to reapply a change in a conflict rebuild."
+  ],
+  "wip_branch": "wip/factory-m1-m6",
+  "plan": {
+    "title": "Run a planned task's fix rounds from recorded findings and conflicts",
+    "base": "factory-m1/m5-review-merge",
+    "head": "factory-m1/m6-fix-rounds",
+    "body": "A build pull request that the review blocks, or that conflicts with the default branch, now gets a fix round instead of going to a person. Until now, `BuildWorkflow` refused every `fix` trigger in load-task.\n\n- The review agent now saves the review's summary and its blocking findings together with the verdict on a build pull request (`fixFindings()`: every finding when none blocks, at most 20, each cut to 4000 code points). A fix round reads them from the review agent by the pull request's head, so they come from the review run's own output, never from comments. The prompt wraps them in `<review>` as data.\n- After a review, a fix round checks out the pull request's head and commits its change on top of it. After a conflict, it rebuilds the task on the default branch's head and keeps the old head in the clone for reference. The branch moves from the tip it read, as any build does.\n- load-task requires that `status.json` names the round exactly (`namesRun()`: `fixing`, attempt, round, cause, pull request and head), and that the pull request is still open from the build branch at that head. The pull-request step refuses a round whose pull request has closed, so a round never opens a second one. It also checks the area and the policy again on every path the pull request then changes.\n- The scheduler records a task as `merged` when the pull request of its fix round merged before the round was seen to end. Before this, such a task went to `needs-person`.\n\nFix rounds still do nothing in production until row 7 binds the build agent.\n\nLive checks (spec §9), all fail closed:\n- The updateRefs compare-and-swap moves `factory/build-<n>-<task>` for fix rounds, as it does for builds.\n- The review hand-off reaches the review agent for each new head, and its verdict and findings are saved on that head.\n- `refs/pull/<n>/head` can be fetched with the clone token in prepare, as review does.\n\nKnown gaps:\n- A round that is still running when its pull request merges does not count its sandbox time against the budget.\n- The pull request's earlier paths are checked again with `link: false`, because `pulls.listFiles` has no file modes. Each earlier commit was checked for symbolic links when it was built.\n\n`vp run ready` passes."
+  }
+}
