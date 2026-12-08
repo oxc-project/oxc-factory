@@ -173,3 +173,4 @@
 - 2026-12-08 02:18Z: started rm8 (session_018ogydZbP7HdAnFcYxDCP29). Running: rm8. Next: m9. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 02:20Z: rm8 landed clean (3 noting-only). m8 final tip e05f397. m9 claimed.
 - 2026-12-08 02:20Z: started m9 (session_018ogydaHGDGA3dYsnVBc55J, from e05f397). Running: m9. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
+- 2026-12-08 02:28Z: check pass. m9 working (session_018ogydaHGDGA3dYsnVBc55J). Archived 12 idle workers (m4..fm6; m4 showed unpushed_work, its result and branch 4a124d4 are pushed). Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z. Blocked: none.
