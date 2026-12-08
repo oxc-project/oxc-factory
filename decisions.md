@@ -143,3 +143,7 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 ## F14: the relay moves to pull_request (2026-12-08 ~12:20Z, report session r2)
 
 - Cause: GitHub's default Actions event policy blocks `pull_request_target` on public repositories ("GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy"). r2 offered A (an Actions policy allowing it for relay.yml only), B (move the relay's PR events to `pull_request`; fork PRs lose automatic review, `/review` still works) and C (App webhook, needs other accounts), recommending A. The user said "prefer B now. start a worker for it." Worker session_018ogydYaz2BYn11GHgFuZ5N; r2 decides its PR and merge (bug-fix delegation).
+
+## All agents on Claude Opus 5.5 (2026-12-08 ~12:40Z, report session r2)
+
+- Asked "shall we change a model, a stronger model now? What's AI Gateway provides?", r2 described AI Gateway's third-party models (Unified Billing or BYOK, `fallback`) and recommended Sonnet 5.5 with a GLM fallback. The user said: "Use Opus 5.5 for everything now, and change when we support different model for different tasks." One worker switches `MODEL` to Opus 5.5 through the gateway, keeping `@cf/zai-org/glm-5.3` as fallback (r2's addition, since the gateway account's billing and token permission are unverified), and logs which model served. Per-agent models stay #73.
