@@ -1,0 +1,357 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  MAX_KEPT_RUNS,
+  MAX_PROGRESS_CHARS,
+  MAX_SHOWN_PATHS,
+  MAX_SHOWN_RUNS,
+  applyProgress,
+  duration,
+  failurePhrase,
+  pathList,
+  progressComments,
+  progressMarker,
+  renderProgress,
+  websiteUrl,
+  type TaskProgress,
+} from "./progress.ts";
+import type { BuildTrigger } from "./trigger.ts";
+
+const REPO = "oxc-project/oxc-factory";
+const ZWSP = "​";
+const T0 = Date.UTC(2026, 11, 8, 10, 2);
+const MIN = 60_000;
+const SHA = "b".repeat(40);
+const build: BuildTrigger = { issue: 43, task: "t01", kind: "build", attempt: 1 };
+const fix: BuildTrigger = {
+  issue: 43,
+  task: "t01",
+  kind: "fix",
+  attempt: 1,
+  round: 2,
+  cause: "review",
+  pr: 70,
+  head: "a".repeat(40),
+};
+
+function apply(
+  current: TaskProgress | null,
+  update: Parameters<typeof applyProgress>[1]["update"],
+  options: {
+    trigger?: BuildTrigger;
+    runId?: string;
+    now?: number;
+    title?: string | null;
+    approvedSha?: string | null;
+  } = {},
+) {
+  return applyProgress(current, {
+    trigger: options.trigger ?? build,
+    runId: options.runId ?? "build-43-t01-a1",
+    approvedSha: options.approvedSha === undefined ? SHA : options.approvedSha,
+    title: options.title === undefined ? "Add the thing" : options.title,
+    startedAt: T0,
+    now: options.now ?? T0 + MIN,
+    update,
+  });
+}
+
+describe("applyProgress", () => {
+  it("adds a run at its first stage and moves it through the stages", () => {
+    const first = apply(null, { stage: "preparing" })!;
+    expect(first.runs).toHaveLength(1);
+    expect(first.runs[0]).toMatchObject({
+      attempt: 1,
+      round: null,
+      cause: null,
+      startedAt: T0,
+      stage: "preparing",
+      stageAt: T0 + MIN,
+      end: null,
+    });
+    const later = apply(first, { stage: "verifying" }, { now: T0 + 20 * MIN, title: null })!;
+    expect(later.title).toBe("Add the thing");
+    expect(later.runs[0]).toMatchObject({ stage: "verifying", stageAt: T0 + 20 * MIN });
+    const ended = apply(later, { end: { kind: "pr-opened", pr: 70 } }, { now: T0 + 30 * MIN })!;
+    expect(ended.runs[0]).toMatchObject({ stage: "verifying", endedAt: T0 + 30 * MIN });
+  });
+
+  it("ignores the end of a run that never started a stage", () => {
+    expect(apply(null, { end: { kind: "superseded" } })).toBeNull();
+  });
+
+  it("keeps a line per run and the comment's id", () => {
+    const first = { ...apply(null, { stage: "preparing" })!, commentId: 5 };
+    const second = apply(
+      first,
+      { stage: "implementing" },
+      {
+        trigger: fix,
+        runId: "build-43-t01-a1-f2",
+      },
+    )!;
+    expect(second.commentId).toBe(5);
+    expect(second.runs.map((run) => [run.runId, run.round, run.cause])).toEqual([
+      ["build-43-t01-a1", null, null],
+      ["build-43-t01-a1-f2", 2, "review"],
+    ]);
+  });
+
+  it("starts afresh for a re-planned board, keeping the comment", () => {
+    const old = { ...apply(null, { stage: "preparing" })!, commentId: 5 };
+    const ended = apply(old, {
+      end: { kind: "failed", retry: false, why: { kind: "no-changes" } },
+    })!;
+    const replanned = apply(ended, { stage: "preparing" }, { approvedSha: "c".repeat(40) })!;
+    expect(replanned.commentId).toBe(5);
+    expect(replanned.runs).toHaveLength(1);
+    expect(replanned.runs[0]!.end).toBeNull();
+    // An end before load-task read the board keeps the record.
+    expect(apply(ended, { end: { kind: "superseded" } }, { approvedSha: null })!.runs).toHaveLength(
+      1,
+    );
+  });
+
+  it("reads a stage after a run's end as a new run only from another instance", () => {
+    const ended = apply(apply(null, { stage: "verifying" })!, { end: { kind: "superseded" } })!;
+    // A timed-out write of the same run, landing late, changes nothing.
+    expect(apply(ended, { stage: "verifying" }, { now: T0 + 90 * MIN })).toBe(ended);
+    const again = applyProgress(ended, {
+      trigger: build,
+      runId: "build-43-t01-a1",
+      approvedSha: SHA,
+      title: null,
+      startedAt: T0 + 80 * MIN,
+      now: T0 + 90 * MIN,
+      update: { stage: "preparing" },
+    })!;
+    expect(again.runs).toHaveLength(1);
+    expect(again.runs[0]).toMatchObject({
+      stage: "preparing",
+      end: null,
+      startedAt: T0 + 80 * MIN,
+    });
+  });
+
+  it("ignores a late write of an earlier stage, and another instance's end", () => {
+    const verifying = apply(apply(null, { stage: "preparing" })!, { stage: "verifying" })!;
+    expect(apply(verifying, { stage: "implementing" })).toBe(verifying);
+    const other = applyProgress(verifying, {
+      trigger: build,
+      runId: "build-43-t01-a1",
+      approvedSha: null,
+      title: null,
+      startedAt: T0 + 80 * MIN,
+      now: T0 + 90 * MIN,
+      update: { end: { kind: "superseded" } },
+    });
+    expect(other).toBeNull();
+  });
+
+  it("keeps a record written before it knew the approved revision", () => {
+    const { approvedSha: _, ...legacy } = apply(null, { stage: "preparing" })!;
+    const next = apply(legacy, { stage: "preparing" }, { runId: "f", trigger: fix })!;
+    expect(next.runs).toHaveLength(2);
+    expect(next.approvedSha).toBe(SHA);
+  });
+
+  it("keeps at most MAX_KEPT_RUNS runs", () => {
+    let progress: TaskProgress | null = null;
+    for (let attempt = 1; attempt <= MAX_KEPT_RUNS + 3; attempt++) {
+      progress = apply(progress, { stage: "preparing" }, { runId: `run-${attempt}` });
+    }
+    expect(progress!.runs).toHaveLength(MAX_KEPT_RUNS);
+    expect(progress!.runs[0]!.runId).toBe("run-4");
+  });
+});
+
+describe("renderProgress", () => {
+  const render = (progress: TaskProgress, website: string | null = null) =>
+    renderProgress({ repo: REPO, issue: 43, task: "t01", progress, now: T0 + 15 * MIN, website });
+
+  it("shows the running step, its start and the time so far", () => {
+    const progress = apply(
+      apply(null, { stage: "preparing" })!,
+      { stage: "implementing" },
+      {
+        now: T0 + 3 * MIN,
+      },
+    )!;
+    const body = render(progress);
+    expect(body.startsWith(progressMarker(43, "t01"))).toBe(true);
+    expect(body).toContain("### Build of `t01`: Add the thing");
+    expect(body).toContain(
+      "- **Attempt 1**, started 2026-12-08 10:02 UTC: implementing the task since 10:05 UTC; 3 min in at 10:05 UTC.",
+    );
+    expect(body).toContain("Last updated 2026-12-08 10:17 UTC.");
+    expect(body).not.toContain("Board page");
+  });
+
+  it("links the website's run and board pages when it has one", () => {
+    const body = render(apply(null, { stage: "preparing" })!, "https://site.example");
+    expect(body).toContain("([log](https://site.example/agents/build/runs/build-43-t01-a1))");
+    expect(body).toContain("[board page](https://site.example/plans/43)");
+  });
+
+  it("shows a fix round's own phrases and the pull request it pushed to", () => {
+    const started = apply(null, { stage: "implementing" }, { trigger: fix, runId: "f" })!;
+    expect(render(started)).toContain(
+      "- **Attempt 1, fix round 2 (review findings)**, started 2026-12-08 10:02 UTC: fixing the review's findings since 10:03 UTC",
+    );
+    const ended = apply(
+      started,
+      { end: { kind: "pr-opened", pr: 70 } },
+      {
+        trigger: fix,
+        runId: "f",
+        now: T0 + 65 * MIN,
+      },
+    )!;
+    expect(render(ended)).toContain(
+      `**Pushed** to [#70](https://github.com/${REPO}/pull/70) after 1 h 05 min; the review agent reviews it next.`,
+    );
+  });
+
+  it("names why a run failed, with the paths the factory checked", () => {
+    const progress = apply(apply(null, { stage: "verifying" })!, {
+      end: {
+        kind: "failed",
+        retry: false,
+        why: {
+          kind: "area",
+          outside: pathList(["docs/x.md", "@alice`|"]),
+          links: pathList([]),
+        },
+      },
+    })!;
+    const body = render(progress);
+    expect(body).toContain(
+      "**Failed** after 1 min: area check: it changed paths outside the task's area: `docs/x.md`, ``@alice`|``. Another attempt would fail the same way; a person decides.",
+    );
+  });
+
+  it("says who acts on a failure that may change", () => {
+    const why = { kind: "gate", exitCode: 1 } as const;
+    const attempt = apply(apply(null, { stage: "verifying" })!, {
+      end: { kind: "failed", retry: true, why },
+    })!;
+    expect(render(attempt)).toContain(
+      "The scheduler starts another attempt if the task has one left.",
+    );
+    const round = apply(
+      apply(null, { stage: "verifying" }, { trigger: fix, runId: "f" })!,
+      { end: { kind: "failed", retry: true, why } },
+      { trigger: fix, runId: "f" },
+    )!;
+    expect(render(round)).toContain("The task goes to a person.");
+  });
+
+  it("drops the oldest runs until the comment fits", () => {
+    let progress: TaskProgress | null = null;
+    const long = Array.from({ length: 10 }, (_, index) => `${index}${"p".repeat(300)}`);
+    for (let attempt = 1; attempt <= MAX_SHOWN_RUNS; attempt++) {
+      const runId = `run-${attempt}`;
+      progress = apply(progress, { stage: "verifying" }, { runId });
+      progress = apply(
+        progress,
+        {
+          end: {
+            kind: "failed",
+            retry: false,
+            why: { kind: "area", outside: pathList(long), links: pathList(long) },
+          },
+        },
+        { runId },
+      );
+    }
+    const body = render(progress!);
+    expect(body.length).toBeLessThanOrEqual(MAX_PROGRESS_CHARS);
+    expect(body).toMatch(/^\d+ earlier runs are not shown\.$/m);
+  });
+
+  it("neutralizes the task's title", () => {
+    const body = render(apply(null, { stage: "preparing" }, { title: "Ping @alice\nfixes #1" })!);
+    expect(body).toContain(`### Build of \`t01\`: Ping @${ZWSP}alice f${ZWSP}ixes #1`);
+  });
+
+  it("shows only the newest MAX_SHOWN_RUNS runs", () => {
+    let progress: TaskProgress | null = null;
+    for (let attempt = 1; attempt <= MAX_SHOWN_RUNS + 2; attempt++) {
+      progress = apply(progress, { stage: "preparing" }, { runId: `run-${attempt}` });
+    }
+    const body = render(progress!);
+    expect(body).toContain("2 earlier runs are not shown.");
+    expect(body.match(/^- \*\*Attempt/gm)).toHaveLength(MAX_SHOWN_RUNS);
+  });
+});
+
+describe("failurePhrase", () => {
+  it("names the gate's exit code, or its timeout", () => {
+    expect(failurePhrase({ kind: "gate", exitCode: 1 })).toBe(
+      "`vp run ready` failed with exit code 1, and again after one round fixing it",
+    );
+    expect(failurePhrase({ kind: "gate", exitCode: 124 })).toBe(
+      "`vp run ready` ran out of time, after one round fixing it",
+    );
+    expect(failurePhrase({ kind: "gate", exitCode: null })).toBe(
+      "`vp run ready` failed, and again after one round fixing it",
+    );
+  });
+
+  it("names the step a run failed in, and a timeout", () => {
+    expect(failurePhrase({ kind: "error", step: "prepare", timeout: true })).toBe(
+      "the `prepare` step timed out",
+    );
+    expect(failurePhrase({ kind: "error", step: "verify", timeout: false })).toBe(
+      "the `verify` step failed",
+    );
+    expect(failurePhrase({ kind: "error", step: null, timeout: false })).toBe(
+      "the run failed between steps",
+    );
+  });
+
+  it("caps the paths it lists", () => {
+    const many = Array.from({ length: MAX_SHOWN_PATHS + 4 }, (_, index) => `f${index}`);
+    expect(failurePhrase({ kind: "forbidden", paths: pathList(many) })).toMatch(/`f9` and 4 more$/);
+  });
+});
+
+describe("duration", () => {
+  it("reads in seconds, minutes, or hours and minutes", () => {
+    expect(duration(45_000)).toBe("45 s");
+    expect(duration(12 * MIN)).toBe("12 min");
+    expect(duration(65 * MIN)).toBe("1 h 05 min");
+    expect(duration(-5)).toBe("0 s");
+  });
+});
+
+describe("progressComments", () => {
+  it("finds the App's newest progress comment for each task of the issue", () => {
+    const comments = [
+      { id: 1, user: { login: "someone" }, body: progressMarker(43, "t01") },
+      { id: 2, user: { login: "app[bot]" }, body: `${progressMarker(43, "t01")}\nx` },
+      { id: 3, user: { login: "app[bot]" }, body: progressMarker(43, "t01") },
+      { id: 4, user: { login: "app[bot]" }, body: progressMarker(44, "t02") },
+      { id: 5, user: { login: "app[bot]" }, body: progressMarker(43, "t02") },
+    ];
+    expect([...progressComments(comments, "app[bot]", 43)]).toEqual([
+      ["t01", 3],
+      ["t02", 5],
+    ]);
+  });
+});
+
+describe("websiteUrl", () => {
+  it("takes a plain https URL without its trailing slash", () => {
+    expect(websiteUrl("https://site.example/")).toBe("https://site.example");
+    expect(websiteUrl("https://site.example/app")).toBe("https://site.example/app");
+  });
+
+  it("refuses anything else", () => {
+    expect(websiteUrl(undefined)).toBeNull();
+    expect(websiteUrl("")).toBeNull();
+    expect(websiteUrl("http://site.example")).toBeNull();
+    expect(websiteUrl("https://site.example/a)b")).toBeNull();
+    expect(websiteUrl("https://site.example?x=1")).toBeNull();
+    expect(websiteUrl(`https://${"a".repeat(200)}`)).toBeNull();
+  });
+});

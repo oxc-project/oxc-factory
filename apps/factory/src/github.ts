@@ -240,9 +240,15 @@ export async function removeLabels(
   }
 }
 
+/** A comment as `issues.listComments` returns it. */
+export type IssueComment = Awaited<
+  ReturnType<Octokit["rest"]["issues"]["listComments"]>
+>["data"][number];
+
 /**
  * Updates the comment of `author` on `issue` that contains `marker`, or creates it. Looking
- * first makes a retried step update its comment instead of posting a second one.
+ * first makes a retried step update its comment instead of posting a second one. `render` may
+ * be a function of the issue's comments, read once for both.
  */
 export async function upsertMarkedComment(
   github: Octokit,
@@ -250,13 +256,14 @@ export async function upsertMarkedComment(
   issue: number,
   author: string,
   marker: string,
-  body: string,
+  render: string | ((comments: readonly IssueComment[]) => string),
 ): Promise<string> {
   const comments = await github.paginate(github.rest.issues.listComments, {
     ...ref,
     issue_number: issue,
     per_page: 100,
   });
+  const body = typeof render === "string" ? render : render(comments);
   const existing = comments.find(
     (comment) => comment.user?.login === author && comment.body?.includes(marker),
   );

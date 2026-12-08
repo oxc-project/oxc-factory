@@ -30,6 +30,7 @@ import {
 import { describeError, log } from "../log.ts";
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
+import { rejectedStep, trackSteps } from "../plan/track-steps.ts";
 import { STATUS_CAPS } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
@@ -47,6 +48,15 @@ import {
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations, implementForbidden } from "./area.ts";
 import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
+import {
+  pathList,
+  progressMarker,
+  renderProgress,
+  websiteUrl,
+  type FailureWhy,
+  type ProgressEnd,
+  type ProgressUpdate,
+} from "./progress.ts";
 import { SKILL_PATH, buildPrompt, gatePrompt, type FixRequest } from "./prompt.ts";
 import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
 import {
@@ -61,7 +71,11 @@ import {
 /** How a run ended, before its sandbox time is added (`BuildResult`). */
 type Ended =
   | { status: "pr-opened"; pr: number; url: string }
-  | { status: "failed"; retry: boolean; reason: string }
+  /**
+   * `why`: the reason for the progress comment, in the factory's fixed phrases; absent in a
+   * result a run cached before it existed.
+   */
+  | { status: "failed"; retry: boolean; reason: string; why?: FailureWhy }
   | { status: "superseded"; reason: string };
 
 /** The task a trigger names, read from the approved board, or why it is not built. */
@@ -83,9 +97,50 @@ type Verified =
   | { ok: true }
   | { ok: false; ended: Ended }
   /** Only the gate failed: the agent gets one chance to fix it. */
-  | { ok: false; gate: true; log: string };
+  | { ok: false; gate: true; log: string; exitCode?: number };
 
-const failed = (reason: string, retry: boolean): Ended => ({ status: "failed", retry, reason });
+const failed = (reason: string, retry: boolean, why: FailureWhy): Ended => ({
+  status: "failed",
+  retry,
+  reason,
+  why,
+});
+
+/**
+ * Progress writes: a few quick tries, then the build goes on without them. A step, so a replay
+ * never writes again what it wrote.
+ */
+const PROGRESS_STEP = {
+  retries: { limit: 2, delay: "5 seconds", backoff: "constant" },
+  timeout: "1 minute",
+} as const;
+
+/** What the run's progress writes need: the run, its start, and the task's title once read. */
+interface Progress {
+  trigger: BuildTrigger;
+  runId: string;
+  /** The Workflow event's time, the same on every replay. */
+  startedAt: number;
+  approvedSha: string | null;
+  title: string | null;
+}
+
+/** The progress comment's line for how a run ended. */
+function progressEnd(ended: Ended): ProgressEnd {
+  if (ended.status === "pr-opened") return { kind: "pr-opened", pr: ended.pr };
+  if (ended.status === "superseded") return { kind: "superseded" };
+  return { kind: "failed", retry: ended.retry, why: ended.why ?? { kind: "unknown" } };
+}
+
+/**
+ * Whether an error is a timeout: by its name (`ThinkPromptTimeoutError` for a prompt step), or,
+ * for any other step, its message, since a prompt's error carries the agent's own text.
+ */
+function timedOut(error: unknown, step: string | null): boolean {
+  const { name, message } = (error ?? {}) as { name?: unknown; message?: unknown };
+  if (/timeout/i.test(String(name))) return true;
+  return step !== "implement" && step !== "fix-gate" && /\btimed out\b/i.test(String(message));
+}
 
 /** The sandbox's start, set by the prepare-start step just before prepare (or its replay). */
 interface Clock {
@@ -111,17 +166,32 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
 
   override async run(
     event: AgentWorkflowEvent<BuildTrigger>,
-    step: ThinkWorkflowStep,
+    workflowStep: ThinkWorkflowStep,
   ): Promise<BuildResult> {
     const trigger = event.payload;
     const runId = event.instanceId;
     const clock: Clock = { startedAt: null };
+    // Which step a thrown error came from, for the progress comment (`rejectedStep()`).
+    const rejections = new Map<unknown, string>();
+    const step = trackSteps(
+      workflowStep,
+      (name, error) => rejections.set(error, name),
+      () => {},
+    );
+    const progress: Progress = {
+      trigger,
+      runId,
+      startedAt: event.timestamp.getTime(),
+      approvedSha: null,
+      title: null,
+    };
     let result: BuildResult | null = null;
     let failure: { error: unknown } | null = null;
     try {
-      const ended = await this.#build(trigger, runId, step, clock);
+      const ended = await this.#build(trigger, runId, step, clock, progress);
       if (ended.status === "pr-opened") await this.#requestReview(ended.pr, runId, step);
       result = await this.#record(step, "record", runId, clock, ended);
+      await this.#progress(step, "progress-end", progress, { end: progressEnd(ended) });
     } catch (error) {
       failure = { error };
       // Code outside steps reruns on every replay, and the steps below replay the run.
@@ -139,8 +209,16 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         "record-failed-run",
         runId,
         clock,
-        failed("the run failed", retryAfterError(error)),
+        failed("the run failed", retryAfterError(error), { kind: "unknown" }),
       ).catch(() => null);
+      const failedStep = rejectedStep(rejections, error);
+      await this.#progress(step, "progress-end-error", progress, {
+        end: {
+          kind: "failed",
+          retry: retryAfterError(error),
+          why: { kind: "error", step: failedStep, timeout: timedOut(error, failedStep) },
+        },
+      });
     } finally {
       try {
         await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
@@ -162,6 +240,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     runId: string,
     step: ThinkWorkflowStep,
     clock: Clock,
+    progress: Progress,
   ): Promise<Ended> {
     const repo = this.env.PLAN_REPO;
 
@@ -178,13 +257,16 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       });
       return loaded.kind === "superseded"
         ? { status: "superseded", reason: loaded.reason }
-        : failed(loaded.reason, false);
+        : failed(loaded.reason, false, { kind: "board" });
     }
     const { task, summary, implement, approvedSha, fix } = loaded;
+    progress.approvedSha = approvedSha;
+    progress.title = task.title;
 
     // A fresh conversation: earlier attempts are on GitHub, not in the agent's memory. A step,
     // so a replay never clears a prompt this run already submitted.
     await step.do("reset-conversation", () => this.agent.resetConversation());
+    await this.#progress(step, "progress-preparing", progress, { stage: "preparing" });
 
     // Its own step, before prepare, so a prepare that fails every retry still counts its sandbox
     // time against the board's budget.
@@ -216,7 +298,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         return ok;
       });
       if (!inClone) {
-        return failed(`the merge base ${fix.mergeBase} is not an ancestor of ${fix.head}`, false);
+        return failed(`the merge base ${fix.mergeBase} is not an ancestor of ${fix.head}`, false, {
+          kind: "merge-base",
+        });
       }
       await step.do("reset-workspace", PREPARE_STEP, () => this.agent.resetWorkspace(headSha));
     }
@@ -227,7 +311,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       return readPolicyFile(github, this.#repo, headSha, runId);
     });
     // The error itself stays in the `policy-invalid` log, since it can quote the file.
-    if (!policyRead.ok) return failed("the repository's policy file is invalid", false);
+    if (!policyRead.ok) {
+      return failed("the repository's policy file is invalid", false, { kind: "policy" });
+    }
     const policy = policyRead.policy;
 
     // From the default branch through the API, never from the sandbox.
@@ -246,9 +332,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       log("skill", { runId, path: SKILL_PATH, content });
       return { ok: true as const, content };
     });
-    if (!skillRead.ok) return failed(`${SKILL_PATH} is missing or invalid`, false);
+    if (!skillRead.ok)
+      return failed(`${SKILL_PATH} is missing or invalid`, false, { kind: "skill" });
     const skill = skillRead.content;
 
+    await this.#progress(step, "progress-implementing", progress, { stage: "implementing" });
     let report: BuildReport = await step.prompt("implement", {
       prompt: buildPrompt({
         repo,
@@ -264,6 +352,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       // BUILD_STEP_MS and FIX_STEP_MS in plan/schedule.ts.
       timeout: fix ? "1 hour" : "2 hours",
     });
+    await this.#progress(step, "progress-verifying", progress, { stage: "verifying" });
     // Do not take the agent's word for it.
     let verified: Verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
       log("build-report", { runId, ...report });
@@ -271,10 +360,14 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     });
     if (!verified.ok && "gate" in verified) {
       const failedGate = verified;
+      await this.#progress(step, "progress-fixing-gate", progress, { stage: "fixing-gate" });
       report = await step.prompt("fix-gate", {
         prompt: gatePrompt(failedGate.log),
         output: buildSchema,
         timeout: "1 hour",
+      });
+      await this.#progress(step, "progress-verifying-again", progress, {
+        stage: "verifying-again",
       });
       verified = await step.do("verify-again", { timeout: "40 minutes" }, async () => {
         log("build-report", { runId, round: "fix-gate", ...report });
@@ -283,19 +376,23 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     }
     if (!verified.ok) {
       return "gate" in verified
-        ? failed("`vp run ready` failed on it twice", true)
+        ? failed("`vp run ready` failed on it twice", true, {
+            kind: "gate",
+            exitCode: verified.exitCode ?? null,
+          })
         : verified.ended;
     }
     await step.do("build-verified", async () => {
       log("build-verified", { runId, task: task.id, headSha: base });
     });
 
+    await this.#progress(step, "progress-opening-pr", progress, { stage: "opening-pr" });
     const finalReport = report;
     return step.do("pull-request", GITHUB_RETRY, async (): Promise<Ended> => {
       // Checked again here because verification itself can move HEAD or change files.
       if (!(await this.agent.headDescendsFrom(base))) {
         log("build-moved-head", { runId, headSha: base }, "error");
-        return failed("it moved the workspace off the cloned commit", true);
+        return failed("it moved the workspace off the cloned commit", true, { kind: "moved-head" });
       }
       // Read and commit in one step so file contents never land in persisted step output.
       let files: FileChange[];
@@ -304,13 +401,15 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       } catch (error) {
         if (!isUnsupportedModeError(error)) throw error;
         log("unsupported-change-rejected", { runId, error: (error as Error).message }, "error");
-        return failed("it changed something that is not a file or a symbolic link", false);
+        return failed("it changed something that is not a file or a symbolic link", false, {
+          kind: "unsupported",
+        });
       }
       log("changed-files", { runId, files: describeChanges(files) });
       const changes = files.map((file) => ({ path: file.path, link: isLinkFileChange(file) }));
       const refused = refusedChange(changes, task, implement, policy, runId);
       if (refused) return refused;
-      if (files.length === 0) return failed("it changed no files", true);
+      if (files.length === 0) return failed("it changed no files", true, { kind: "no-changes" });
 
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       // The approval is checked again at the push, never cached.
@@ -320,7 +419,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
           current.kind === "ok" ? "the board was approved again since load-task" : current.reason;
         log("build-refused", { runId, at: "pull-request", reason }, "warn");
         return current.kind === "refused"
-          ? failed(reason, false)
+          ? failed(reason, false, { kind: "board" })
           : { status: "superseded", reason };
       }
 
@@ -342,7 +441,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       const theirs = open.find((pull) => pull.user?.login !== botLogin);
       if (theirs) {
         log("build-branch-has-other-pr", { runId, branch, url: theirs.html_url });
-        return failed("someone else has a pull request open from its branch", false);
+        return failed("someone else has a pull request open from its branch", false, {
+          kind: "other-pr",
+        });
       }
       // The branch is force-updated below; never drop someone's commits on it.
       const { tip, foreign } = await branchState(github, ref, {
@@ -352,7 +453,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       });
       if (foreign.length > 0) {
         log("build-branch-has-other-commits", { runId, branch, commits: foreign });
-        return failed("someone else committed to its branch", false);
+        return failed("someone else committed to its branch", false, { kind: "other-commits" });
       }
       let tipCommit: TipCommit | null = null;
       if (fix) {
@@ -382,7 +483,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         const incomplete = incompleteFileList(listed.length, pull.changed_files);
         if (incomplete) {
           log("build-refused", { runId, at: "pull-request", reason: incomplete }, "warn");
-          return failed(incomplete, false);
+          return failed(incomplete, false, { kind: "incomplete-files" });
         }
         const earlier = listed.flatMap((file) =>
           file.previous_filename ? [file.filename, file.previous_filename] : [file.filename],
@@ -406,7 +507,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         files,
         message: `${title}\n\nAutomated by the oxc-factory build agent (${runId}) for ${task.id} of #${trigger.issue}.`,
       });
-      if (!commit) return failed("GitHub saw no changes in it", true);
+      if (!commit) return failed("GitHub saw no changes in it", true, { kind: "no-changes" });
       if (fix && tip !== fix.head) {
         // The earlier push is replaced only by the same change.
         const { data } = await github.rest.git.getCommit({ ...ref, commit_sha: commit.sha });
@@ -428,7 +529,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         (await alreadyOnBranch(github, ref, defaultBranch, commit.entries))
       ) {
         log("already-on-default-branch", { runId, branch: defaultBranch });
-        return failed("the default branch already has the same change", false);
+        return failed("the default branch already has the same change", false, {
+          kind: "already-on-default",
+        });
       }
       const branchRef = { repositoryId: repository.node_id, branch };
       const restoreHead = async (move: HeadMove) => {
@@ -479,7 +582,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
           { runId, branch, url, restore },
           restore ? "warn" : "info",
         );
-        return failed("someone else has a pull request open from its branch", false);
+        return failed("someone else has a pull request open from its branch", false, {
+          kind: "other-pr",
+        });
       }
       if (fix && outcome.number !== fix.pr) {
         // The round's pull request closed or merged after the check above, so none was open and
@@ -637,25 +742,35 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
   ): Promise<Verified> {
     if (!report.implemented) {
       // The implementer says the task cannot be built as approved: a person decides.
-      return { ok: false, ended: failed("the implementer did not build it", false) };
+      return {
+        ok: false,
+        ended: failed("the implementer did not build it", false, { kind: "not-implemented" }),
+      };
     }
     // First, so a diff from another commit is reported as that, not as what it touches.
     if (!(await this.agent.headDescendsFrom(headSha))) {
       log("build-moved-head", { runId, headSha }, "error");
-      return { ok: false, ended: failed("it moved the workspace off the cloned commit", true) };
+      return {
+        ok: false,
+        ended: failed("it moved the workspace off the cloned commit", true, { kind: "moved-head" }),
+      };
     }
     const entries = await this.agent.changedPaths(headSha);
     const changes = entries.map((entry) => ({
       path: entry.path,
       link: isLinkChange(entry.oldMode, entry.newMode),
     }));
-    if (changes.length === 0) return { ok: false, ended: failed("it changed no files", true) };
+    if (changes.length === 0) {
+      return { ok: false, ended: failed("it changed no files", true, { kind: "no-changes" }) };
+    }
     const unsupported = unsupportedPaths(entries);
     if (unsupported.length > 0) {
       log("unsupported-change-rejected", { runId, paths: unsupported }, "error");
       return {
         ok: false,
-        ended: failed("it changed something that is not a file or a symbolic link", false),
+        ended: failed("it changed something that is not a file or a symbolic link", false, {
+          kind: "unsupported",
+        }),
       };
     }
     const refused = refusedChange(changes, task, implement, policy, runId);
@@ -666,7 +781,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       { runId, ok: result.ok, log: result.ok ? undefined : result.log },
       result.ok ? "info" : "warn",
     );
-    return result.ok ? { ok: true } : { ok: false, gate: true, log: result.log };
+    return result.ok
+      ? { ok: true }
+      : { ok: false, gate: true, log: result.log, exitCode: result.exitCode };
   }
 
   /** Records how the run ended in its agent, with its sandbox time, for `BuildAgent.outcome()`. */
@@ -679,11 +796,81 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
   ): Promise<BuildResult> {
     return step.do(name, GITHUB_RETRY, async () => {
       const ms = sandboxMs(clock.startedAt, Date.now());
-      const result: BuildResult = { ...ended, ms };
+      // `why` is for the progress comment only.
+      const result: BuildResult =
+        ended.status === "failed"
+          ? { status: "failed", retry: ended.retry, reason: ended.reason, ms }
+          : { ...ended, ms };
       await this.agent.recordResult(runId, result);
       log("run-end", { runId, ...result });
       return result;
     });
+  }
+
+  /**
+   * Records `update` in the task's build agent and shows it in the task's progress comment on the
+   * issue (`renderProgress()`): edited by the id the agent keeps, else found by its marker among
+   * the App's comments, else created. Best effort: a failed write never fails or retries the
+   * build. A step, so a replay never writes again; a retried step finds the comment it created.
+   */
+  async #progress(
+    step: ThinkWorkflowStep,
+    name: string,
+    progress: Progress,
+    update: ProgressUpdate,
+  ): Promise<void> {
+    const { trigger, runId } = progress;
+    await step
+      .do(name, PROGRESS_STEP, async () => {
+        const recorded = await this.agent.updateProgress({
+          trigger,
+          runId,
+          approvedSha: progress.approvedSha,
+          title: progress.title,
+          startedAt: progress.startedAt,
+          update,
+        });
+        if (!recorded) return;
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const body = renderProgress({
+          repo: this.env.PLAN_REPO,
+          issue: trigger.issue,
+          task: trigger.task,
+          progress: recorded,
+          now: Date.now(),
+          website: websiteUrl(this.env.WEBSITE_URL),
+        });
+        const id = await upsertProgressComment(github, this.#repo, {
+          issue: trigger.issue,
+          botLogin,
+          marker: progressMarker(trigger.issue, trigger.task),
+          known: recorded.commentId,
+          body,
+        });
+        if (id === recorded.commentId) return;
+        // A comment the agent did not know yet, which the status comment, rendered by the advance
+        // that started this run, may not link: another advance shows the link now. Before the id
+        // is recorded, so a retry after a failed request asks again; the delivery id, by run and
+        // comment, makes a repeat start nothing new.
+        const advance: PlanTrigger = {
+          issue: trigger.issue,
+          kind: "advance",
+          deliveryId: `${runId}-progress-${id}`,
+          reason: "build",
+        };
+        const result = await (await planAgent(this.env, trigger.issue)).enqueue(advance);
+        log("advance-requested", { runId, trigger: advance, ...result });
+        await this.agent.setProgressComment(id);
+      })
+      .catch(async (error: unknown) => {
+        // Best effort: the build goes on without its progress comment. Logged in a step, so a
+        // replay does not log it again.
+        await step
+          .do(`${name}-failed`, async () => {
+            log("progress-write-failed", { runId, step: name, ...describeError(error) }, "warn");
+          })
+          .catch(() => {});
+      });
   }
 
   /**
@@ -749,12 +936,19 @@ function refusedChange(
   const area = areaViolations(changes, task.files);
   if (area) {
     log("area-violation", { runId, task: task.id, ...area }, "error");
-    return failed("it changed paths outside the task's area, or a symbolic link", false);
+    return failed("it changed paths outside the task's area, or a symbolic link", false, {
+      kind: "area",
+      outside: pathList(area.outside),
+      links: pathList(area.links),
+    });
   }
   const forbidden = changes.filter(triageForbidden(policy)).map((change) => change.path);
   if (forbidden.length > 0) {
     log("protected-change-rejected", { runId, paths: forbidden }, "error");
-    return failed("it changed paths the factory never commits", false);
+    return failed("it changed paths the factory never commits", false, {
+      kind: "forbidden",
+      paths: pathList(forbidden),
+    });
   }
   const sensitive = implement ? implementForbidden(changes) : [];
   if (sensitive.length > 0) {
@@ -762,6 +956,7 @@ function refusedChange(
     return failed(
       "it changed files that run in CI or at deploy time, which an implement: run build never commits",
       false,
+      { kind: "sensitive", paths: pathList(sensitive) },
     );
   }
   return null;
@@ -782,4 +977,42 @@ async function readTipCommit(
     message: data.commit.message,
     tree: data.commit.tree.sha,
   };
+}
+
+/**
+ * Writes the task's progress comment: by `known`, the id the build agent kept, unless that
+ * comment is gone or is not the App's; else the App's newest comment with `marker`
+ * (`progressComments()` links the same one); else a new one. Returns its id.
+ */
+async function upsertProgressComment(
+  github: Octokit,
+  ref: RepoRef,
+  input: { issue: number; botLogin: string; marker: string; known: number | null; body: string },
+): Promise<number> {
+  const { issue, botLogin, marker, known, body } = input;
+  if (known !== null) {
+    try {
+      const { data } = await github.rest.issues.getComment({ ...ref, comment_id: known });
+      if (data.user?.login === botLogin && data.body?.includes(marker)) {
+        await github.rest.issues.updateComment({ ...ref, comment_id: known, body });
+        return known;
+      }
+    } catch (error) {
+      if ((error as { status?: unknown }).status !== 404) throw error;
+    }
+  }
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...ref,
+    issue_number: issue,
+    per_page: 100,
+  });
+  const existing = comments
+    .filter((comment) => comment.user?.login === botLogin && comment.body?.includes(marker))
+    .at(-1);
+  if (existing) {
+    await github.rest.issues.updateComment({ ...ref, comment_id: existing.id, body });
+    return existing.id;
+  }
+  const { data } = await github.rest.issues.createComment({ ...ref, issue_number: issue, body });
+  return data.id;
 }

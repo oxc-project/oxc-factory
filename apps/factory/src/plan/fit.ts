@@ -17,7 +17,8 @@ import {
   type ValidPlan,
 } from "./board.ts";
 import type { RepoPolicy } from "../policy.ts";
-import { renderStatus } from "./report.ts";
+import { MAX_WEBSITE_URL_CHARS } from "../build/progress.ts";
+import { renderStatus, type StatusLinks } from "./report.ts";
 import type { BuildStatus } from "./status.ts";
 
 /** GitHub's cap on a comment's body, in characters. Counted here in UTF-16 code units, which is never fewer. */
@@ -70,12 +71,23 @@ function worstBoard(plan: ValidPlan & { source?: "implement" }, answers: BoardAn
 }
 
 /**
+ * The longest links the status comment can show: a website URL at `MAX_WEBSITE_URL_CHARS`, and a
+ * progress comment for every task, with the largest comment id JavaScript holds exactly.
+ */
+function worstLinks(plan: ValidPlan): StatusLinks {
+  return {
+    website: `https://${"w".repeat(MAX_WEBSITE_URL_CHARS - "https://".length)}`,
+    progress: new Map(plan.tasks.map((task) => [task.id, Number.MAX_SAFE_INTEGER])),
+  };
+}
+
+/**
  * The longest status comment the factory shows for `plan`, but for `COMMENT_MARGIN`: the
  * largest of the board as published (waiting for approval, each question on its recommendation),
  * the board waiting for a re-plan with `MAX_FEEDBACK` pieces of task feedback (each shown up to
  * `SHOWN_TEXT_CHARS`) and the longest Other answers, and the approved board while it builds,
- * with those answers and each task's state cell at its longest (a needs-person reason, attempt
- * and pull request).
+ * with those answers and each task's state cell at its longest (a needs-person reason, attempt,
+ * pull request and progress link), each with the longest links (`worstLinks()`).
  */
 export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): number {
   const recommended = plan.questions.map((question): BoardAnswer => ({
@@ -94,6 +106,7 @@ export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): nu
     sha: SHA,
     branch: `factory/plan-${BIG}`,
     approval: null,
+    links: worstLinks(plan),
   });
   const other = plan.questions.map((question): BoardAnswer => ({
     question: question.id,
@@ -132,6 +145,7 @@ export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): nu
     branch: `factory/plan-${BIG}`,
     approval: { by: LOGIN, at: TIME, sha: SHA, commit: SHA },
     build: { status, tip: SHA },
+    links: worstLinks(plan),
   });
   // An implement board is approved as it is written, so it never takes feedback.
   if (plan.source === "implement") return Math.max(published.length, building.length);
@@ -150,6 +164,7 @@ export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): nu
     sha: SHA,
     branch: `factory/plan-${BIG}`,
     approval: null,
+    links: worstLinks(plan),
   });
   return Math.max(published.length, building.length, replanning.length);
 }

@@ -1,0 +1,394 @@
+/**
+ * A task's build progress comment on its direction issue: one comment per task, which every run
+ * of the task (each attempt and fix round) edits as it goes, with a line per run. Pure, so it is
+ * unit-tested; the build agent keeps the runs (`BuildAgent.updateProgress()`), and the build
+ * Workflow renders them and writes the comment in a best-effort step.
+ *
+ * The comment holds only the factory's fixed phrases, times, numbers, the task's title as the
+ * approved board has it (through `neutralize()`), and paths the factory checked (through
+ * `inlineCode()`): never an error's text, a command's output or a URL from the sandbox.
+ */
+import { inlineCode, neutralize } from "../markdown.ts";
+import type { BuildTrigger } from "./trigger.ts";
+
+/** Where a run is, in the order a run goes through them. */
+export const PROGRESS_STAGES = [
+  "preparing",
+  "implementing",
+  "verifying",
+  "fixing-gate",
+  "verifying-again",
+  "opening-pr",
+] as const;
+export type ProgressStage = (typeof PROGRESS_STAGES)[number];
+
+/** Why a run failed, as the factory checked it: a fixed phrase each, with paths or numbers. */
+export type FailureWhy =
+  | { kind: "board" }
+  | { kind: "policy" }
+  | { kind: "skill" }
+  | { kind: "merge-base" }
+  | { kind: "not-implemented" }
+  | { kind: "moved-head" }
+  | { kind: "no-changes" }
+  | { kind: "unsupported" }
+  | { kind: "area"; outside: PathList; links: PathList }
+  | { kind: "forbidden"; paths: PathList }
+  | { kind: "sensitive"; paths: PathList }
+  /** `vp run ready` failed in verify and again after the fix-gate turn. */
+  | { kind: "gate"; exitCode: number | null }
+  | { kind: "other-pr" }
+  | { kind: "other-commits" }
+  | { kind: "incomplete-files" }
+  | { kind: "already-on-default" }
+  /** The run threw: in step `step` (the factory's own step name), or between steps. */
+  | { kind: "error"; step: string | null; timeout: boolean }
+  /** A failure recorded without a reason the comment can name (a run started before this module). */
+  | { kind: "unknown" };
+
+/** Up to `MAX_SHOWN_PATHS` paths, each cut to `MAX_PATH_CHARS`, and how many there were. */
+export interface PathList {
+  shown: string[];
+  total: number;
+}
+
+/** How a run ended, for its line. */
+export type ProgressEnd =
+  | { kind: "pr-opened"; pr: number }
+  | { kind: "superseded" }
+  | { kind: "failed"; retry: boolean; why: FailureWhy };
+
+/** One run of the task, as the build agent keeps it. Times are epoch milliseconds. */
+export interface RunProgress {
+  runId: string;
+  attempt: number;
+  /** The fix round, for a fix run. */
+  round: number | null;
+  cause: "review" | "conflict" | null;
+  startedAt: number;
+  stage: ProgressStage | null;
+  stageAt: number;
+  updatedAt: number;
+  end: ProgressEnd | null;
+  endedAt: number | null;
+}
+
+/** What a step reports: the stage it starts, or how the run ended. */
+export type ProgressUpdate = { stage: ProgressStage } | { end: ProgressEnd };
+
+/**
+ * The task's record in the build agent: the approved board revision its runs build, its title,
+ * the comment, and its runs, oldest first.
+ */
+export interface TaskProgress {
+  /** Absent in a record written before it existed. */
+  approvedSha?: string | null;
+  title: string;
+  commentId: number | null;
+  runs: RunProgress[];
+}
+
+export const MAX_SHOWN_PATHS = 10;
+export const MAX_PATH_CHARS = 200;
+/** The runs the comment shows, newest last; older ones are counted. */
+export const MAX_SHOWN_RUNS = 30;
+/** The runs the agent keeps. */
+export const MAX_KEPT_RUNS = 50;
+/** The progress comment's budget: GitHub's comment cap, less a margin for its escapes. */
+export const MAX_PROGRESS_CHARS = 60_000;
+/** The longest website URL the factory links (`websiteUrl()`), so the status comment's bound holds. */
+export const MAX_WEBSITE_URL_CHARS = 200;
+
+/** `paths`, capped for the comment and storage. */
+export function pathList(paths: readonly string[]): PathList {
+  return {
+    shown: paths
+      .slice(0, MAX_SHOWN_PATHS)
+      .map((path) => (path.length > MAX_PATH_CHARS ? `${path.slice(0, MAX_PATH_CHARS)}…` : path)),
+    total: paths.length,
+  };
+}
+
+/** The progress comment's marker, by which a write finds it again. */
+export function progressMarker(issue: number, task: string): string {
+  return `<!-- oxc-factory:build-progress issue=${issue} task=${task} -->`;
+}
+
+/** The task's id in a progress comment's marker, or null when `body` holds none for `issue`. */
+export function progressTask(body: string, issue: number): string | null {
+  const match = new RegExp(
+    `<!-- oxc-factory:build-progress issue=${issue} task=(t\\d{2,3}) -->`,
+  ).exec(body);
+  return match?.[1] ?? null;
+}
+
+/**
+ * The build progress comments among `comments` on `issue`, by task id: only the App's (`botLogin`),
+ * the newest for each task, as a write finds it (`upsertProgressComment()`), so a duplicate a
+ * retried write created is the one linked and edited.
+ */
+export function progressComments(
+  comments: readonly { id: number; user?: { login: string } | null; body?: string | null }[],
+  botLogin: string,
+  issue: number,
+): Map<string, number> {
+  const found = new Map<string, number>();
+  for (const comment of comments) {
+    if (comment.user?.login !== botLogin) continue;
+    const task = progressTask(comment.body ?? "", issue);
+    if (task !== null && comment.id > (found.get(task) ?? -1)) found.set(task, comment.id);
+  }
+  return found;
+}
+
+/**
+ * The website's base URL from the `WEBSITE_URL` binding, or null when it is unset, too long, or
+ * not a plain `https` URL, so a link never carries anything but a host and a path.
+ */
+export function websiteUrl(value: string | undefined): string | null {
+  const url = (value ?? "").trim().replace(/\/+$/, "");
+  if (url.length === 0 || url.length > MAX_WEBSITE_URL_CHARS) return null;
+  return /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/[A-Za-z0-9._~-]+)*$/.test(url) ? url : null;
+}
+
+/**
+ * The task's record after `update` to run `trigger`'s `runId` at `now`. A run is added at its
+ * first stage, started at `startedAt` (the Workflow event's time, so a replay keeps it); an end
+ * for a run that never reached a stage (refused or superseded in load-task) changes nothing and
+ * returns null, so a repeated dispatch never posts a comment.
+ */
+export function applyProgress(
+  current: TaskProgress | null,
+  input: {
+    trigger: BuildTrigger;
+    runId: string;
+    /** The approved board revision, once load-task read it. */
+    approvedSha: string | null;
+    /** The task's title, once load-task read it; else the recorded one. */
+    title: string | null;
+    startedAt: number;
+    now: number;
+    update: ProgressUpdate;
+  },
+): TaskProgress | null {
+  const { trigger, runId, approvedSha, title, startedAt, now, update } = input;
+  // A re-plan's task reuses the id, and its runs their names: start its record afresh.
+  // A record written before `approvedSha` existed is kept.
+  const fresh =
+    approvedSha !== null &&
+    typeof current?.approvedSha === "string" &&
+    current.approvedSha !== approvedSha;
+  const runs = fresh ? [] : [...(current?.runs ?? [])];
+  let index = runs.findIndex((run) => run.runId === runId);
+  const found = index >= 0 ? runs[index]! : null;
+  if (found !== null && found.startedAt !== startedAt) {
+    // Another Workflow instance by the same name (a re-plan's task): its first stage starts a new
+    // line, and its end without one changes nothing.
+    if ("end" in update) return null;
+    runs.splice(index, 1);
+    index = -1;
+  } else if (found !== null && "stage" in update) {
+    // A timed-out write of this run landing late, after its end or a later stage, changes nothing.
+    const behind =
+      found.end !== null ||
+      (found.stage !== null &&
+        PROGRESS_STAGES.indexOf(update.stage) < PROGRESS_STAGES.indexOf(found.stage));
+    if (behind) return current;
+  }
+  if (index < 0) {
+    if ("end" in update) return null;
+    runs.push({
+      runId,
+      attempt: trigger.attempt,
+      round: trigger.kind === "fix" ? trigger.round : null,
+      cause: trigger.kind === "fix" ? trigger.cause : null,
+      startedAt,
+      stage: null,
+      stageAt: now,
+      updatedAt: now,
+      end: null,
+      endedAt: null,
+    });
+    index = runs.length - 1;
+  }
+  const run = runs[index]!;
+  runs[index] =
+    "stage" in update
+      ? { ...run, stage: update.stage, stageAt: now, updatedAt: now }
+      : { ...run, end: update.end, endedAt: now, updatedAt: now };
+  return {
+    approvedSha: approvedSha ?? current?.approvedSha ?? null,
+    title: title ?? current?.title ?? "",
+    commentId: current?.commentId ?? null,
+    runs: runs.slice(-MAX_KEPT_RUNS),
+  };
+}
+
+/** A UTC time, `2026-12-08 10:02 UTC`. */
+function utc(ms: number): string {
+  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** A UTC clock time, `10:02 UTC`. */
+function clock(ms: number): string {
+  return `${new Date(ms).toISOString().slice(11, 16)} UTC`;
+}
+
+/** A duration, `45 s`, `12 min` or `1 h 05 min`. */
+export function duration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
+}
+
+const STAGE_PHRASES: Record<ProgressStage, string> = {
+  preparing: "preparing the sandbox",
+  implementing: "implementing the task",
+  verifying: "verifying the change (area, policy, `vp run ready`)",
+  "fixing-gate": "fixing what `vp run ready` reported",
+  "verifying-again": "verifying the change again",
+  "opening-pr": "opening the pull request",
+};
+
+function stagePhrase(run: RunProgress): string {
+  if (run.stage === "implementing" && run.cause === "review") return "fixing the review's findings";
+  if (run.stage === "implementing" && run.cause === "conflict") {
+    return "building the task again on the default branch's head";
+  }
+  if (run.stage === "opening-pr" && run.round !== null) return "pushing to the pull request";
+  return run.stage === null ? "starting" : STAGE_PHRASES[run.stage];
+}
+
+function paths(list: PathList): string {
+  const shown = list.shown.map((path) => inlineCode(path, { comment: true })).join(", ");
+  const more = list.total - list.shown.length;
+  return more > 0 ? `${shown} and ${more} more` : shown;
+}
+
+/** The fixed phrase for `why`. */
+export function failurePhrase(why: FailureWhy): string {
+  switch (why.kind) {
+    case "board":
+      return "the approved board no longer allows this build";
+    case "policy":
+      return "the repository's policy file is invalid";
+    case "skill":
+      return "the build skill is missing or invalid";
+    case "merge-base":
+      return "the pull request's merge base is not in the clone";
+    case "not-implemented":
+      return "the implementer said the task cannot be built as approved";
+    case "moved-head":
+      return "the workspace moved off the cloned commit";
+    case "no-changes":
+      return "the change was empty";
+    case "unsupported":
+      return "it changed something that is not a file or a symbolic link";
+    case "area": {
+      const parts: string[] = [];
+      if (why.outside.total > 0) parts.push(`paths outside the task's area: ${paths(why.outside)}`);
+      if (why.links.total > 0) parts.push(`symbolic links: ${paths(why.links)}`);
+      return `area check: it changed ${parts.join("; ")}`;
+    }
+    case "forbidden":
+      return `it changed paths the factory never commits: ${paths(why.paths)}`;
+    case "sensitive":
+      return `it changed files that run in CI or at deploy time, which an \`implement: run\` build never commits: ${paths(why.paths)}`;
+    case "gate":
+      if (why.exitCode === 124 || why.exitCode === 137) {
+        return "`vp run ready` ran out of time, after one round fixing it";
+      }
+      return why.exitCode === null
+        ? "`vp run ready` failed, and again after one round fixing it"
+        : `\`vp run ready\` failed with exit code ${why.exitCode}, and again after one round fixing it`;
+    case "other-pr":
+      return "someone else has a pull request open from its branch";
+    case "other-commits":
+      return "someone else committed to its branch";
+    case "incomplete-files":
+      return "GitHub's file list of the pull request may be incomplete";
+    case "already-on-default":
+      return "the default branch already has the same change";
+    case "error":
+      if (why.step === null) return "the run failed between steps";
+      return why.timeout
+        ? `the ${inlineCode(why.step)} step timed out`
+        : `the ${inlineCode(why.step)} step failed`;
+    case "unknown":
+      return "the run failed";
+  }
+}
+
+function runLabel(run: RunProgress): string {
+  if (run.round === null) return `Attempt ${run.attempt}`;
+  const cause = run.cause === "conflict" ? "merge conflict" : "review findings";
+  return `Attempt ${run.attempt}, fix round ${run.round} (${cause})`;
+}
+
+function endPhrase(repo: string, run: RunProgress, end: ProgressEnd): string {
+  const took = `after ${duration((run.endedAt ?? run.updatedAt) - run.startedAt)}`;
+  switch (end.kind) {
+    case "pr-opened": {
+      const link = `[#${end.pr}](https://github.com/${repo}/pull/${end.pr})`;
+      return run.round === null
+        ? `**Opened** ${link} ${took}; the review agent reviews it next.`
+        : `**Pushed** to ${link} ${took}; the review agent reviews it next.`;
+    }
+    case "superseded":
+      return `**Superseded** ${took}: the board no longer names this run.`;
+    case "failed": {
+      // The scheduler sends every failed fix round to a person, and retries an attempt only
+      // while it has retries left, which the run does not know.
+      const next =
+        run.round !== null
+          ? "The task goes to a person."
+          : end.retry
+            ? "The scheduler starts another attempt if the task has one left."
+            : "Another attempt would fail the same way; a person decides.";
+      return `**Failed** ${took}: ${failurePhrase(end.why)}. ${next}`;
+    }
+  }
+}
+
+/**
+ * The progress comment for `task` of `issue` at `now`. `website` (from `websiteUrl()`) adds links
+ * to the board page and each run's page there.
+ */
+export function renderProgress(input: {
+  repo: string;
+  issue: number;
+  task: string;
+  progress: TaskProgress;
+  now: number;
+  website: string | null;
+}): string {
+  for (let shown = MAX_SHOWN_RUNS; ; shown--) {
+    const body = renderRuns(input, shown);
+    if (body.length <= MAX_PROGRESS_CHARS || shown <= 1) return body;
+  }
+}
+
+/** `renderProgress()` with the newest `shown` runs. */
+function renderRuns(input: Parameters<typeof renderProgress>[0], shown: number): string {
+  const { repo, issue, task, progress, now, website } = input;
+  const title = neutralize(progress.title.replaceAll(/\s+/g, " "), { comment: true });
+  const lines = [progressMarker(issue, task), `### Build of ${inlineCode(task)}: ${title}`, ""];
+  const runs = progress.runs.slice(-shown);
+  const hidden = progress.runs.length - runs.length;
+  if (hidden > 0) lines.push(`${hidden} earlier runs are not shown.`, "");
+  for (const run of runs) {
+    const page = website ? ` ([log](${website}/agents/build/runs/${run.runId}))` : "";
+    const state =
+      run.end !== null
+        ? endPhrase(repo, run, run.end)
+        : `${stagePhrase(run)} since ${clock(run.stageAt)}; ${duration(run.updatedAt - run.startedAt)} in at ${clock(run.updatedAt)}.`;
+    lines.push(`- **${runLabel(run)}**, started ${utc(run.startedAt)}${page}: ${state}`);
+  }
+  lines.push(
+    "",
+    `The factory edits this comment as each run of ${inlineCode(task)} goes: preparing the sandbox, implementing, verifying (the task's area, the policy, then \`vp run ready\`), and opening the pull request. Last updated ${utc(now)}.${website ? ` The [board page](${website}/plans/${issue}) shows every task.` : ""}`,
+  );
+  return lines.join("\n");
+}
