@@ -1,0 +1,123 @@
+/**
+ * Why an agent's turn ended in an error, as the factory's own classification: a kind from a
+ * fixed set and, for a model API error, the HTTP status it carried. Never the error's text, which
+ * may hold agent output or a service's response. `SandboxAgent.onChatError()` records it, and a
+ * Workflow's failure notice reads it back (`parseTurnFailure()`).
+ */
+export type TurnFailure =
+  /** A model call failed with an HTTP status (`CloudflareAIError`, the AI SDK's `APICallError`). */
+  | { kind: "model-http"; status: number }
+  /** A model call failed without a status the factory could read. */
+  | { kind: "model" }
+  /** The conversation outgrew the model's context window. */
+  | { kind: "context-overflow" }
+  /** The model ended the turn without calling the structured-output tool. */
+  | { kind: "no-output" }
+  /** The structured output was larger than a Workflow event holds. */
+  | { kind: "output-too-large" }
+  /** The turn was interrupted (its isolate restarted) and recovery gave up. */
+  | { kind: "interrupted" }
+  /** The model's stream sent nothing for too long. */
+  | { kind: "stalled" }
+  /** Anything else. */
+  | { kind: "other" };
+
+export type TurnFailureKind = TurnFailure["kind"];
+
+const KINDS: ReadonlySet<string> = new Set<TurnFailureKind>([
+  "model-http",
+  "model",
+  "context-overflow",
+  "no-output",
+  "output-too-large",
+  "interrupted",
+  "stalled",
+  "other",
+]);
+
+/** The names of the model client's errors that carry an HTTP status. */
+const MODEL_ERRORS: ReadonlySet<string> = new Set(["CloudflareAIError", "AI_APICallError"]);
+/** The AI SDK's error once its own retries are spent; the newest attempt is `lastError`. */
+const RETRY_ERROR = "AI_RetryError";
+
+/**
+ * Think's and the agents SDK's fixed sentences for a turn that was interrupted and not taken up
+ * again (`SUBMISSION_INTERRUPTED`, `TURN_NOT_CONTINUED`, `SUBMISSION_PARTLY_APPLIED`, chat recovery's default
+ * `terminalMessage`).
+ */
+const INTERRUPTED: ReadonlySet<string> = new Set([
+  "Submission was interrupted after messages were applied.",
+  "Submission was interrupted and automatic continuation was declined.",
+  "Submission was interrupted after messages were partially applied.",
+  "The assistant was interrupted and could not recover. Please try again.",
+]);
+
+/** Think's sentence when the model ends a structured-output turn without the output tool. */
+const NO_OUTPUT = /^Model ended the turn without calling the [\w-]{1,64} tool$/;
+/** Think's sentence for a structured output past a Workflow event's limit. */
+const TOO_LARGE = /^Structured output is \d+ bytes; a workflow event holds at most \d+$/;
+
+/** The agents SDK's stall watchdog's sentence (`chatStreamStalledMessage()`). */
+const STALLED =
+  /^Chat stream stalled: no activity for \d+ms; the turn was aborted by the stall watchdog\.$/;
+
+/** An integer HTTP status, or null. */
+function httpStatus(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value
+    : null;
+}
+
+/**
+ * Classify the error a turn ended with, as Think hands it to `onChatError()`. Think passes the
+ * thrown object (whose `cause` or, for a spent retry, `lastError` is read too) when the turn failed in this isolate, and otherwise an `Error` holding only the
+ * failure's text, which is matched against the libraries' fixed sentences above, whole, and never
+ * kept. `classification` is Think's own (`ChatErrorContext.classification`).
+ */
+export function classifyTurnError(error: unknown, classification?: string): TurnFailure {
+  if (classification === "context_overflow") return { kind: "context-overflow" };
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && typeof current === "object" && current !== null; depth++) {
+    const { name, statusCode, status, lastError, cause } = current as {
+      name?: unknown;
+      statusCode?: unknown;
+      status?: unknown;
+      lastError?: unknown;
+      cause?: unknown;
+    };
+    if (typeof name === "string" && MODEL_ERRORS.has(name)) {
+      const code = httpStatus(statusCode) ?? httpStatus(status);
+      return code === null ? { kind: "model" } : { kind: "model-http", status: code };
+    }
+    if (name === "ChatStreamStalledError" || name === "StreamStalledError")
+      return { kind: "stalled" };
+    current = name === RETRY_ERROR ? lastError : cause;
+  }
+  const message =
+    typeof error === "string"
+      ? error
+      : typeof error === "object" && error !== null
+        ? (error as { message?: unknown }).message
+        : undefined;
+  if (typeof message !== "string") return { kind: "other" };
+  if (NO_OUTPUT.test(message)) return { kind: "no-output" };
+  if (TOO_LARGE.test(message)) return { kind: "output-too-large" };
+  if (INTERRUPTED.has(message)) return { kind: "interrupted" };
+  if (STALLED.test(message)) return { kind: "stalled" };
+  return { kind: "other" };
+}
+
+/**
+ * A recorded `TurnFailure`, checked again where it is read: a known kind, and for `model-http`
+ * an integer status from 100 to 599. Anything else is null.
+ */
+export function parseTurnFailure(value: unknown): TurnFailure | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { kind, status } = value as { kind?: unknown; status?: unknown };
+  if (typeof kind !== "string" || !KINDS.has(kind)) return null;
+  if (kind === "model-http") {
+    const code = httpStatus(status);
+    return code === null ? null : { kind, status: code };
+  }
+  return { kind: kind as Exclude<TurnFailureKind, "model-http"> };
+}

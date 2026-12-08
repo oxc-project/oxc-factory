@@ -350,11 +350,31 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // invocation ran it, so a replay reads the recorded value. A timeout has none.
       const detail = await step
         .do("record-failure", async () => {
-          log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+          const { name, cause } = (error ?? {}) as { name?: unknown; cause?: unknown };
+          log(
+            "run-end",
+            {
+              runId,
+              status: "error",
+              step: failedStep,
+              name: typeof name === "string" ? name : undefined,
+              ...describeError(error),
+              ...(cause === undefined ? {} : { cause: describeError(cause) }),
+            },
+            "error",
+          );
           if (late) return null;
+          // The planner's turn runs in the agent, which recorded why it failed under the
+          // submission the prompt's error names: the error itself carries only its text.
+          const { submissionId } = (error ?? {}) as { submissionId?: unknown };
+          const turn =
+            (failedStep === "plan" || failedStep === "fix-plan") && typeof submissionId === "string"
+              ? await this.agent.turnFailure(submissionId).catch(() => null)
+              : null;
           return failureDetail(
             own !== null && own.step === failedStep ? own.error : error,
             failedStep,
+            turn,
           );
         })
         .catch(() => null);

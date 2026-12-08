@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vite-plus/test";
+import { classifyTurnError, parseTurnFailure } from "./turn-error.ts";
+
+const named = (name: string, fields: Record<string, unknown> = {}, message = "x") =>
+  Object.assign(new Error(message), { name, ...fields });
+
+describe("classifyTurnError", () => {
+  it("reads a model error's HTTP status, through a spent retry", () => {
+    expect(classifyTurnError(named("CloudflareAIError", { status: 529, statusCode: 529 }))).toEqual(
+      { kind: "model-http", status: 529 },
+    );
+    expect(classifyTurnError(named("AI_APICallError", { statusCode: 400 }))).toEqual({
+      kind: "model-http",
+      status: 400,
+    });
+    expect(
+      classifyTurnError(
+        named("AI_RetryError", { lastError: named("AI_APICallError", { statusCode: 503 }) }),
+      ),
+    ).toEqual({ kind: "model-http", status: 503 });
+    // A status that is not an integer HTTP status is no status.
+    expect(classifyTurnError(named("CloudflareAIError", { status: "529" }))).toEqual({
+      kind: "model",
+    });
+    expect(classifyTurnError(named("CloudflareAIError", { status: 99.5 }))).toEqual({
+      kind: "model",
+    });
+    // Another error's status is not a model's.
+    expect(classifyTurnError(named("HttpError", { status: 500 }))).toEqual({ kind: "other" });
+  });
+
+  it("matches Think's fixed sentences whole", () => {
+    expect(
+      classifyTurnError(new Error("Model ended the turn without calling the final_answer tool")),
+    ).toEqual({ kind: "no-output" });
+    expect(
+      classifyTurnError("Model ended the turn without calling the final_answer tool. Also: x"),
+    ).toEqual({ kind: "other" });
+    expect(
+      classifyTurnError(
+        new Error("Structured output is 2000000 bytes; a workflow event holds at most 1044480"),
+      ),
+    ).toEqual({ kind: "output-too-large" });
+    expect(
+      classifyTurnError(new Error("Submission was interrupted after messages were applied.")),
+    ).toEqual({ kind: "interrupted" });
+    expect(classifyTurnError(named("ChatStreamStalledError"))).toEqual({ kind: "stalled" });
+    expect(
+      classifyTurnError(named("Error", { cause: named("ChatStreamStalledError") }, "wrapped")),
+    ).toEqual({ kind: "stalled" });
+    expect(
+      classifyTurnError(
+        "Chat stream stalled: no activity for 90000ms; the turn was aborted by the stall watchdog.",
+      ),
+    ).toEqual({ kind: "stalled" });
+    expect(
+      classifyTurnError(
+        new Error("Submission was interrupted and automatic continuation was declined."),
+      ),
+    ).toEqual({ kind: "interrupted" });
+    expect(classifyTurnError(new Error("anything else"))).toEqual({ kind: "other" });
+    expect(classifyTurnError(null)).toEqual({ kind: "other" });
+  });
+
+  it("takes Think's context-overflow classification", () => {
+    expect(classifyTurnError("Context window exceeded.", "context_overflow")).toEqual({
+      kind: "context-overflow",
+    });
+  });
+});
+
+describe("parseTurnFailure", () => {
+  it("accepts only known kinds and integer statuses", () => {
+    expect(parseTurnFailure({ kind: "model-http", status: 529, runId: "r" })).toEqual({
+      kind: "model-http",
+      status: 529,
+    });
+    expect(parseTurnFailure({ kind: "no-output", extra: "text" })).toEqual({ kind: "no-output" });
+    expect(parseTurnFailure({ kind: "model-http", status: 529.5 })).toBeNull();
+    expect(parseTurnFailure({ kind: "model-http", status: 42 })).toBeNull();
+    expect(parseTurnFailure({ kind: "model-http" })).toBeNull();
+    expect(parseTurnFailure({ kind: "the model said hi" })).toBeNull();
+    expect(parseTurnFailure({ kind: "toString" })).toBeNull();
+    expect(parseTurnFailure("no-output")).toBeNull();
+    expect(parseTurnFailure(null)).toBeNull();
+  });
+});

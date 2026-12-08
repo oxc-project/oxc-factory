@@ -6,6 +6,7 @@ import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { questionLine, revisionMarker, taskLine } from "./answers.ts";
 import { BOARD_FILE, type Board, type BoardAnswer } from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
+import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
 import type { Notice } from "./schedule.ts";
 import { STATUS_FILE, type BuildStatus, type TaskStatus } from "./status.ts";
 import {
@@ -280,10 +281,30 @@ export function renderStatus(input: {
 }
 
 /**
- * A number the factory read from a failure, never its text: a GitHub API call's HTTP status, or
- * a sandbox command's exit code (`failureDetail()`).
+ * What the factory read from a failure, never its text: a GitHub API call's HTTP status, a
+ * sandbox command's exit code, or, in the planner's steps, why its turn failed (`failureDetail()`).
  */
-export type FailureDetail = { kind: "github"; status: number } | { kind: "exit"; code: number };
+export type FailureDetail =
+  | { kind: "github"; status: number }
+  | { kind: "exit"; code: number }
+  | { kind: "planner"; cause: PlannerCause };
+
+/**
+ * Why the planner's turn failed: the class of the Workflow's own `ThinkPrompt*Error`, or the
+ * agent's classification of the error the turn ended with (`TurnFailure`).
+ */
+export type PlannerCause =
+  | TurnFailure
+  | { kind: "schema" }
+  | { kind: "aborted" }
+  | { kind: "skipped" };
+
+/** The `ThinkPrompt*Error` classes the planner's step can throw, by name, that say why. */
+const PROMPT_ERRORS: Record<string, PlannerCause> = {
+  ThinkPromptValidationError: { kind: "schema" },
+  ThinkPromptAbortedError: { kind: "aborted" },
+  ThinkPromptSkippedError: { kind: "skipped" },
+};
 
 /** Where and why a run failed, in the factory's own words (`failureSummary()`). */
 export interface FailureCause {
@@ -298,8 +319,10 @@ export interface FailureCause {
 const SANDBOX_STEPS = new Set(["prepare"]);
 
 /**
- * The number a failure in step `step` carries, or null:
- * - outside the planner's own steps, an Octokit `RequestError`'s (`name` `HttpError`, with the
+ * What a failure in step `step` carries, or null:
+ * - in the planner's own steps (`plan`, `fix-plan`), why its turn failed (`plannerDetail()`),
+ *   from the error's class and `turn`, the agent's record for the run;
+ * - in any other step, an Octokit `RequestError`'s (`name` `HttpError`, with the
  *   `request` it made) numeric `status`, an integer from 100 to 599;
  * - in a step that runs sandbox commands, a command's exit code, an integer from 0 to 255, from
  *   the first line of the sandbox's own error, `<command> failed with exit code <n>`, where
@@ -307,8 +330,13 @@ const SANDBOX_STEPS = new Set(["prepare"]);
  *   reaches the Workflow over RPC as its message alone, so the code is read from that line;
  *   nothing else of the message is used, and the command and its output are not.
  */
-export function failureDetail(error: unknown, step: string | null): FailureDetail | null {
+export function failureDetail(
+  error: unknown,
+  step: string | null,
+  turn: unknown = null,
+): FailureDetail | null {
   if (typeof error !== "object" || error === null) return null;
+  if (step === "plan" || step === "fix-plan") return plannerDetail(error, turn);
   const { name, request, status, message } = error as {
     name?: unknown;
     request?: unknown;
@@ -316,8 +344,6 @@ export function failureDetail(error: unknown, step: string | null): FailureDetai
     message?: unknown;
   };
   if (
-    step !== "plan" &&
-    step !== "fix-plan" &&
     name === "HttpError" &&
     typeof request === "object" &&
     request !== null &&
@@ -336,11 +362,58 @@ export function failureDetail(error: unknown, step: string | null): FailureDetai
   return Number.isInteger(code) && code <= 255 ? { kind: "exit", code } : null;
 }
 
-/** A failure's number as the notice shows it, or "". */
+/**
+ * Why the planner's step failed: a `ThinkPrompt*Error` subclass's name, or, for the base class
+ * (the turn ended in an error), `turn`, the classification the agent recorded for the run
+ * (`SandboxAgent.turnFailure()`), checked again here. "other" is no detail.
+ */
+function plannerDetail(error: object, turn: unknown): FailureDetail | null {
+  const { name } = error as { name?: unknown };
+  if (typeof name !== "string") return null;
+  const own = Object.hasOwn(PROMPT_ERRORS, name) ? PROMPT_ERRORS[name] : undefined;
+  if (own) return { kind: "planner", cause: own };
+  if (name !== "ThinkPromptError") return null;
+  const cause = parseTurnFailure(turn);
+  return cause === null || cause.kind === "other" ? null : { kind: "planner", cause };
+}
+
+/** The planner's failure as the notice shows it, a fixed phrase per kind, or "". */
+function plannerText(cause: PlannerCause): string {
+  switch (cause.kind) {
+    case "model-http":
+      return Number.isInteger(cause.status) ? `the model API returned ${cause.status}` : "";
+    case "model":
+      return "the model API call failed";
+    case "context-overflow":
+      return "the conversation outgrew the model's context window";
+    case "no-output":
+      return "the model ended its turn without returning the plan";
+    case "output-too-large":
+      return "the plan was too large to return";
+    case "interrupted":
+      return "the turn was interrupted and could not resume";
+    case "stalled":
+      return "the model's stream stalled";
+    case "schema":
+      return "the plan did not match its schema";
+    case "aborted":
+      return "the turn was aborted";
+    case "skipped":
+      return "the turn was skipped";
+    default:
+      return "";
+  }
+}
+
+/** A failure's detail as the notice shows it, or "". */
 function detailText(detail: FailureDetail | null | undefined): string {
   if (!detail) return "";
   if (detail.kind === "github") {
     return Number.isInteger(detail.status) ? ` (GitHub API returned ${detail.status})` : "";
+  }
+  if (detail.kind === "planner") {
+    const text = plannerText(detail.cause);
+    return text === "" ? "" : ` (${text})`;
   }
   return Number.isInteger(detail.code) ? ` (a sandbox command exited ${detail.code})` : "";
 }
