@@ -125,20 +125,33 @@ export function parseTurnFailure(value: unknown): TurnFailure | null {
 /** How many times a turn that failed on a transient error is resumed before its failure stands. */
 export const TRANSIENT_RETRIES = 2;
 
-/** The wait before each resume, oldest first: long enough for a rate limit or a blip to pass. */
-export const TRANSIENT_BACKOFF = ["1 minute", "5 minutes"] as const;
+/**
+ * The wait before each resume, in milliseconds, oldest first: long enough for a rate limit or a
+ * blip to pass. An account quota that a 429 reports does not pass in that time, so it costs each
+ * turn these waits before the attempt fails as it would have.
+ */
+export const TRANSIENT_BACKOFF_MS = [60_000, 5 * 60_000] as const;
+
+/** The server errors a resume may get past: a gateway's or an overloaded server's. */
+const TRANSIENT_SERVER: ReadonlySet<number> = new Set([500, 502, 503, 504]);
 
 /**
  * Whether a turn that failed with `failure` may succeed if resumed as it is: a model API error
- * that is rate limiting, a timeout or the server's own (429, 408, 5xx), a model call that failed
- * without a status, a stalled stream, or an interrupted turn. Not a context overflow, a turn
- * without output, an oversized output or anything unknown, which a resume would only repeat.
+ * that is rate limiting (429), a timeout (408), a server or gateway error (500, 502–504, and
+ * Cloudflare's 52x), a model call that failed without a status, a stalled stream, or an
+ * interrupted turn. Not a context overflow, a turn without output, an oversized output, another
+ * status (a 501 or 505 among them) or anything unknown, which a resume would only repeat.
  */
 export function isTransient(failure: TurnFailure | null): boolean {
   if (failure === null) return false;
   switch (failure.kind) {
     case "model-http":
-      return failure.status === 408 || failure.status === 429 || failure.status >= 500;
+      return (
+        failure.status === 408 ||
+        failure.status === 429 ||
+        TRANSIENT_SERVER.has(failure.status) ||
+        (failure.status >= 520 && failure.status <= 530)
+      );
     case "model":
     case "stalled":
     case "interrupted":

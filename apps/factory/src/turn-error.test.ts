@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
-  TRANSIENT_BACKOFF,
+  TRANSIENT_BACKOFF_MS,
   TRANSIENT_RETRIES,
   classifyTurnError,
   isTransient,
@@ -94,7 +94,7 @@ describe("parseTurnFailure", () => {
 
 describe("isTransient", () => {
   it("resumes rate limits, timeouts, server errors, stalls and interruptions", () => {
-    for (const status of [408, 429, 500, 502, 503, 529]) {
+    for (const status of [408, 429, 500, 502, 503, 504, 520, 524, 529]) {
       expect(isTransient({ kind: "model-http", status })).toBe(true);
     }
     expect(isTransient({ kind: "model" })).toBe(true);
@@ -103,7 +103,7 @@ describe("isTransient", () => {
   });
 
   it("lets a failure a resume would repeat stand", () => {
-    for (const status of [400, 401, 403, 404, 413, 422]) {
+    for (const status of [400, 401, 403, 404, 413, 422, 501, 505]) {
       expect(isTransient({ kind: "model-http", status })).toBe(false);
     }
     for (const kind of ["context-overflow", "no-output", "output-too-large", "other"] as const) {
@@ -113,6 +113,6 @@ describe("isTransient", () => {
   });
 
   it("has a wait for every resume", () => {
-    expect(TRANSIENT_BACKOFF).toHaveLength(TRANSIENT_RETRIES);
+    expect(TRANSIENT_BACKOFF_MS).toHaveLength(TRANSIENT_RETRIES);
   });
 });

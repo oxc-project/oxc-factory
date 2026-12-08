@@ -80,6 +80,11 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
     }
   }
 
+  /** Whether run `runId` recorded how it ended (`recordResult()`). */
+  async hasResult(runId: string): Promise<boolean> {
+    return (await this.ctx.storage.get(`${RESULT_PREFIX}${runId}`)) !== undefined;
+  }
+
   /** Records how run `runId` ended. Called from its workflow, in a step, before it hands back. */
   async recordResult(runId: string, result: BuildResult): Promise<void> {
     await this.ctx.storage.put(`${RESULT_PREFIX}${runId}`, result);
