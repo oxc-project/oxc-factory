@@ -1,0 +1,17 @@
+{
+  "id": "rfm4",
+  "title": "Review of fix round 1 (fm4) on m4",
+  "depends_on": [
+    "fm4"
+  ],
+  "files": [],
+  "brief": "Read-only review of fm4: only the commits fm4 added on factory-m1/m4-builder on top of 5781816 (the tip is in results/fm4-a1.json), checked against the settled findings in results/rm4-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m4. Write findings to results/rfm4-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way.",
+  "status": "todo",
+  "attempts": 0,
+  "session": null,
+  "model": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}

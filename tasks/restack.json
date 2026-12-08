@@ -3,7 +3,9 @@
   "title": "Restack m2-m4 onto main after the squash merges",
   "depends_on": [
     "m4",
-    "rm4"
+    "rm4",
+    "fm4",
+    "rfm4"
   ],
   "files": [],
   "branches": [

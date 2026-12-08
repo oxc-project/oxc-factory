@@ -4,7 +4,9 @@
   "depends_on": [
     "m4",
     "rm4",
-    "restack"
+    "restack",
+    "fm4",
+    "rfm4"
   ],
   "files": [
     "apps/factory/src/review/",

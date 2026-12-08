@@ -1,0 +1,27 @@
+{
+  "id": "fm4",
+  "title": "Fix round 1 for m4: hand-back after cleanup failure, budget accounting, retry classification",
+  "depends_on": [
+    "rm4"
+  ],
+  "files": [
+    "apps/factory/src/build/",
+    "apps/factory/src/branches.ts",
+    "apps/factory/src/agents.ts",
+    "apps/factory/src/plan/workflow.ts",
+    "apps/factory/src/index.ts",
+    "AGENTS.md",
+    "README.md",
+    "docs/design/self-development-m2.md"
+  ],
+  "branch": "factory-m1/m4-builder",
+  "brief": "Fix round 1 for m4 (decisions.md: fix rounds). Check out factory-m1/m4-builder at 5781816 and add fast-forward commits only; never rebase. Fix the nit-bug and the two nits in results/rm4-a1.json, following its suggested fixes: (1) build/workflow.ts:123-128 a cleanup failure skips the hand-back, leaving a task 'building' with nothing to advance the board; (2) build/workflow.ts:166-171 a prepare step that fails every retry records ms: 0, so the sandbox time is not counted against the budget; (3) build/workflow.ts:118-121 a missing .agents/skills/build/SKILL.md is recorded as failed retry:true. Add tests. The noting-only item (outcome.ts:46) needs no change unless the fix is trivial and fails closed. Never loosen a security rule; fail closed. For each finding, report fixed (SHA), refuted with evidence, or won't-fix with reason. Run `vp check --fix`, then the gate `vp run ready` with node_modules/.bin/vp (pnpm 12.25.1). Commit as the user, exporting GIT_COMMITTER_* for every rebase or pull; never push main; plain fast-forward git push only. #50 is a POC the user won't merge: ignore it. Report the new tip sha and branch, live checks, and an updated PR body draft in plan. Skills: writing-commits-and-prs.",
+  "status": "running",
+  "attempts": 1,
+  "session": null,
+  "model": null,
+  "wip_branch": null,
+  "approval": null,
+  "blocked_by": null,
+  "archived": false
+}
