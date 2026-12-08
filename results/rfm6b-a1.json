@@ -1,0 +1,24 @@
+{
+  "task": "rfm6b",
+  "attempt": 1,
+  "status": "landed",
+  "reviewed": "56cdc75..2dd8e30 (factory-m1/m6-fix-rounds, one commit), against results/rm6-a1.json and results/rfm6-a1.json",
+  "gate": "Smoke check only (read-only review; fm6b ran the full `vp run ready`): `vp test run src/build` on 2dd8e30 after pnpm 12.25.1 install and `vp run -r typegen`: 5 files / 33 tests pass.",
+  "findings": [
+    {
+      "severity": "noting-only",
+      "file": "apps/factory/src/build/workflow.ts:406-418",
+      "summary": "If the second fixTipProblem check (with the new commit's tree) refuses, the round ends superseded while the PR already holds the earlier attempt's push, which then gets no review hand-off.",
+      "failure_scenario": "Needs a retried pull-request step whose workspace yields a different tree than the attempt that pushed. Within one step the sandbox and files are unchanged, so readChanges gives the same tree; this is practically unreachable, and the outcome (a person takes the task) is fail-closed.",
+      "suggested_fix": "None needed."
+    }
+  ],
+  "settled_findings": {
+    "nit-bug workflow.ts:355 (fixTipProblem refused the round's own earlier push)": "Fixed correctly. A tip other than fix.head is accepted only when it is the App's commit (isAppCommit: App author, web-flow committer, verified), has exactly one parent equal to `base` (fix.head for a review round, the cloned default-branch head for a conflict round, matching what commitChanges builds on), names `(<runId>)` in its message (runId is the Workflow instance id, unique per issue/task/attempt/round; the closing paren stops f1 matching f10), and, checked again after commitChanges, has the same tree as the retry's commit. An 'Update branch' merge (two parents), someone else's push (not the App's, or foreign in branchState first), or another round's commit (different runId and base) still supersedes. A planner-chosen task title that contains another run's id cannot widen this, because the tree check means the only commit that can be replaced is one on the same parent with the same content, so nothing is dropped. The move is still a CAS from that tip; an unreadable tip throws and retries (fail-closed). No gate is loosened: the exception applies only to fix rounds, after namesRun, fixPullProblem, the open-PR check and branchState, and before the area/policy/file-list checks, which still run.",
+    "noting-only workflow.ts:366-377 and 461-480": "Won't-fix per rfm6, unchanged by 2dd8e30."
+  },
+  "summary": "fm6b's commit 2dd8e30 fixes rfm6's only nit-bug correctly and adds no bug and loosens no gate: a retried pull-request step now accepts only its own earlier push (App commit, sole parent = the round's base, message naming the run id, same tree), and everything else still supersedes or fails closed. The test covers each rejection branch. AGENTS.md (code map and the fix-round rule) matches the code. One noting-only item (practically unreachable). No Known gaps to add from this round.",
+  "gotchas": [
+    "setup-repo failed at session start again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked."
+  ]
+}
