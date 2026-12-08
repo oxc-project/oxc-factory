@@ -184,3 +184,11 @@
 - 2026-12-08 02:40Z: rfm9 landed (1 doc nit: resuming an implement board needs plan: approved re-added, docs/agents/plan.md:26; 2 noting-only). No further round; nit becomes a Known gap. m9 final tip 927a12e. All M2 layers done. pm2 claimed.
 - 2026-12-08 02:40Z: started pm2 (session_018ogydYvRKR3CQTmfXPE33H). Running: pm2 (will block for the user's approval of the stack plan in its own session). Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z.
 - 2026-12-08 02:45Z: pm2 blocked: plan in results/pm2-a1.json, 8 stacked PRs (m2r 01207d5 on main .. m9 927a12e), ready, review: skip, via gh stack submit --auto --open; gate passed per layer (worker-reported). User approves in session_018ogydYvRKR3CQTmfXPE33H. SENT to report session 02:45Z. Nothing else running.
+- 2026-12-08 02:50Z: pm2 landed: stack #59 (https://github.com/oxc-project/oxc-factory/stack/59) with #51-#58, open, ready (not draft), review: skip, heads equal the final tips (verified via gh api): #51 m2r 01207d5 (base main), #52 m3r 4ac3b0f, #53 m4r e406f50, #54 m5 2ff79dc, #55 m6 2dd8e30, #56 m7 08193ca, #57 m8 e05f397, #58 m9 927a12e. Approved by the user in pm2's session ("yes"). Proxy footer on all eight bodies; local strip commands in results/pm2-a2.json (approved bodies in results/pm2-bodies/). Nothing running, nothing can start: run finished. Check trig_01Kfc9Egp9Ybu6nso8rSHPxR deleted. Archived rfm6, fm6b, rfm6b, m7, rm7, m8, rm8.
+
+## Measure (dispatcher 2, 2026-12-04 11:56Z - 2026-12-08 02:50Z)
+
+- Wall clock: 2026-12-04 11:56Z-12:46Z (m3 to m4 start), paused at the weekly limit until 2026-12-08 01:00Z, then 01:11Z-02:50Z: about 2.5 h of active time for m3-m9, restack and pm2.
+- Workers started by this dispatcher: 30 (m3..m9, 7 reviews, 11 fix rounds and their reviews, restack, pm2); total cost $73.74 (get_session, after each finished). Largest: m9 $8.14 (peak context 325k), m4 $6.74 (270k), m3 $5.98 (295k), m5 $4.70 (253k). Reviews $0.97-1.88, peak context 123k-170k.
+- Dispatcher 2: $21.42, context 467k at the finish (no compaction). Predecessor dispatcher 1: $28.61, 566k.
+- No baseline figures in board.json.
