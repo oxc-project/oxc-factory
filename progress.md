@@ -243,3 +243,4 @@
 - 2026-12-08 13:05Z: r2 at 400k context: rotating. Archived #74 worker ($5.94) and F14 worker ($2.73). handoff.md rewritten.
 - 2026-12-08 13:10Z: r3 took over (session_018ogydak4XLq2gxtf6vb8H8); sent its id to the #43 and Opus workers. #82 had already merged at 13:00Z as 32e5d9c; Deploy 48065405678 in progress. Next: the user's /triage on #76 Opus check.
 - 2026-12-08 13:15Z: Opus worker reported #82 deployed (Deploy 48065405678 success). User skipped the /triage check: "2, I'll re-add plan: approved now". t05's last attempt doubles as the Opus check; #43 worker watches model-served.
+- 2026-12-08 13:35Z: t05 attempt 3 opened #83 (head 969322d8, CI green; worker-reported), review pending. Opus not served (user); per-agent models decided (decisions.md). Starting the models worker.

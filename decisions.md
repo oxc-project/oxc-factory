@@ -147,3 +147,7 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 ## All agents on Claude Opus 5.5 (2026-12-08 ~12:40Z, report session r2)
 
 - Asked "shall we change a model, a stronger model now? What's AI Gateway provides?", r2 described AI Gateway's third-party models (Unified Billing or BYOK, `fallback`) and recommended Sonnet 5.5 with a GLM fallback. The user said: "Use Opus 5.5 for everything now, and change when we support different model for different tasks." One worker switches `MODEL` to Opus 5.5 through the gateway, keeping `@cf/zai-org/glm-5.3` as fallback (r2's addition, since the gateway account's billing and token permission are unverified), and logs which model served. Per-agent models stay #73.
+
+## 2026-12-08 13:35Z: models after Opus fell back (r3)
+- User: "we need to change a strong open source model now" (relayed by r2), then, after the Workers AI catalog showed no Kimi: "use deepseek for implement glm for plan".
+- Coordinator's reading for the unstated parts: build agent on `@cf/deepseek-ai/deepseek-v4.1-flash-1017` with GLM-5.3 fallback; plan agent on `@cf/zai-org/glm-5.3` with DeepSeek fallback; triage, review and bump-deps stay on GLM-5.3 (what served them in practice) with DeepSeek fallback. Opus dropped as primary until the gateway account can pay. Model change PR: the user approves it in the worker's session.
