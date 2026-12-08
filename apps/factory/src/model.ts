@@ -1,5 +1,7 @@
 import type { CloudflareLanguageModelId } from "agents/models/ai-sdk";
 import type { LanguageModelMiddleware } from "ai";
+import { classifyTurnError } from "./turn-error.ts";
+import type { ModelCall } from "./turn-metrics.ts";
 
 /** GLM-5.3 on Workers AI. */
 export const GLM_5_3: CloudflareLanguageModelId = "@cf/zai-org/glm-5.3";
@@ -36,29 +38,71 @@ export function servedModel(providerMetadata: unknown): string | null {
   return typeof model === "string" ? model : null;
 }
 
+/** A call's token counts and finish reason, from a result or a stream's `finish` part. */
+function answered(model: string | null, usage: unknown, finishReason: unknown): ModelCall {
+  const { inputTokens, outputTokens } = (usage ?? {}) as {
+    inputTokens?: { total?: unknown };
+    outputTokens?: { total?: unknown };
+  };
+  const total = (value: unknown) => (typeof value === "number" ? value : undefined);
+  const reason = (finishReason ?? {}) as { unified?: unknown };
+  return {
+    kind: "answered",
+    model,
+    inputTokens: total(inputTokens?.total),
+    outputTokens: total(outputTokens?.total),
+    finishReason: typeof reason.unified === "string" ? reason.unified : undefined,
+  };
+}
+
 /**
- * A middleware that reports the model that answered each call (`servedModel()`, or null), to
- * `onServed`: from a generated result, or from a stream's `finish` part. It changes nothing in the
- * call.
+ * A middleware that reports how each model call ended to `onCall`, once per call: the model that
+ * answered (`servedModel()`), its token counts and finish reason, from a generated result or a
+ * stream's `finish` part; or, when the call throws or its stream sends an error, the factory's
+ * classification of the error (`classifyTurnError()`). It changes nothing in the call.
  */
-export function servedModelMiddleware(
-  onServed: (model: string | null) => void,
-): LanguageModelMiddleware {
+export function modelCallMiddleware(onCall: (call: ModelCall) => void): LanguageModelMiddleware {
+  const failed = (error: unknown): ModelCall => ({
+    kind: "failed",
+    failure: classifyTurnError(error),
+  });
   return {
     specificationVersion: "v4",
     async wrapGenerate({ doGenerate }) {
-      const result = await doGenerate();
-      onServed(servedModel(result.providerMetadata));
+      let result;
+      try {
+        result = await doGenerate();
+      } catch (error) {
+        onCall(failed(error));
+        throw error;
+      }
+      onCall(answered(servedModel(result.providerMetadata), result.usage, result.finishReason));
       return result;
     },
     async wrapStream({ doStream }) {
-      const result = await doStream();
+      let result;
+      try {
+        result = await doStream();
+      } catch (error) {
+        onCall(failed(error));
+        throw error;
+      }
+      let reported = false;
+      const report = (call: ModelCall) => {
+        if (reported) return;
+        reported = true;
+        onCall(call);
+      };
       return {
         ...result,
         stream: result.stream.pipeThrough(
           new TransformStream({
             transform(part, controller) {
-              if (part.type === "finish") onServed(servedModel(part.providerMetadata));
+              if (part.type === "finish") {
+                report(answered(servedModel(part.providerMetadata), part.usage, part.finishReason));
+              } else if (part.type === "error") {
+                report(failed(part.error));
+              }
               controller.enqueue(part);
             },
           }),
