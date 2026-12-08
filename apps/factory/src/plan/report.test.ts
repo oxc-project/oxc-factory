@@ -390,17 +390,51 @@ describe("renderProblem and renderNotices", () => {
 // approved board, so a failed run's notice must not go there.
 describe("failureNotice", () => {
   it("replaces the status comment when the reconcile did not render the build status", () => {
-    const notice = failureNotice(42, "run-1", false);
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "not-shown",
+    });
     expect(notice.marker).toBe(statusMarker(42));
     expect(notice.body).toBe(renderStatusFailed(42, "run-1"));
   });
 
+  it("keeps a published board in the status comment, and says so in the run's comment", () => {
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+    });
+    expect(notice.marker).toBe(runMarker("run-1"));
+    expect(notice.body).not.toContain(statusMarker(42));
+    expect(notice.body).toContain("The status comment shows the current board.");
+  });
+
+  it("leaves a status comment it could not read as it is", () => {
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "unknown",
+    });
+    expect(notice.marker).toBe(runMarker("run-1"));
+    expect(notice.body).toContain("The status comment was left as it is.");
+  });
+
   it("goes in the run's own comment once the reconcile rendered the build status", () => {
-    const notice = failureNotice(42, "run-1", true);
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: true,
+      board: "shown",
+    });
     expect(notice.marker).toBe(runMarker("run-1"));
     expect(notice.body.startsWith(runMarker("run-1"))).toBe(true);
     expect(notice.body).not.toContain(statusMarker(42));
     expect(notice.body).toContain("`run-1`");
+    expect(notice.body).toContain("The build status above is unchanged.");
     expect(notice.body).toContain("`plan: run`");
   });
 });

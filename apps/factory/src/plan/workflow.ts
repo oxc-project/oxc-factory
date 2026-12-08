@@ -248,6 +248,16 @@ async function rootNames(
   );
 }
 
+/** A board's `replan`, or null when its text is not a board's. */
+function boardReplan(text: string): boolean | null {
+  try {
+    const replan: unknown = (JSON.parse(text) as { replan?: unknown }).replan;
+    return typeof replan === "boolean" ? replan : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The status comment's URL on `issue`, or null if there is none yet. */
 async function findStatus(
   github: Awaited<ReturnType<typeof connectApp>>["github"],
@@ -327,10 +337,23 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // (`failureNotice()`). An approval or an advance never renders a plan, so it leaves the
       // status comment as is.
       if (failed && (trigger.kind === "plan" || trigger.kind === "answer")) {
-        const notice = failureNotice(trigger.issue, runId, reconciled?.status === "advanced");
         try {
           await step.do("mark-failed", GITHUB_RETRY, async () => {
             const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+            // The notice must not replace a status comment that shows a board that can still be
+            // answered or approved. A failed read leaves the comment as it is.
+            let board: "shown" | "not-shown" | "unknown" = "unknown";
+            try {
+              board = await this.#boardShown(github, botLogin, trigger.issue);
+            } catch (error) {
+              log("mark-failed-read", { runId, ...describeError(error) }, "warn");
+            }
+            const notice = failureNotice({
+              issue: trigger.issue,
+              runId,
+              statusRendered: reconciled?.status === "advanced",
+              board,
+            });
             await upsertMarkedComment(
               github,
               this.#repo,
@@ -348,6 +371,40 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     // After cleanup, so the issue's next queued run never meets this run's sandbox.
     await step.reportComplete(result);
     return result;
+  }
+
+  /**
+   * Whether the status comment shows a board that can still be answered or approved: the
+   * branch's tip, unless it waits for a re-plan (`replan: true`, which only a new plan run
+   * clears), or, on an approved branch, the revision `approval.json` approves.
+   */
+  async #boardShown(
+    github: Awaited<ReturnType<typeof connectApp>>["github"],
+    botLogin: string,
+    issue: number,
+  ): Promise<"shown" | "not-shown"> {
+    const tip = await branchTip(github, this.#repo, planBranch(issue));
+    if (tip === null) return "not-shown";
+    const comments = await github.paginate(github.rest.issues.listComments, {
+      ...this.#repo,
+      issue_number: issue,
+      per_page: 100,
+    });
+    const live = comments.find(
+      (comment) => comment.user?.login === botLogin && comment.body?.includes(statusMarker(issue)),
+    );
+    const shown = shownRevision(live?.body ?? "");
+    if (shown === null) return "not-shown";
+    const files = await treeFiles(github, this.#repo, tip);
+    const approvalBlob = files.get(APPROVAL_FILE);
+    if (approvalBlob !== undefined) {
+      const approval = parseApproval(await blobText(github, this.#repo, approvalBlob));
+      return approval !== null && shown === approval.approved_sha ? "shown" : "not-shown";
+    }
+    const boardBlob = files.get(BOARD_FILE);
+    if (shown !== tip || boardBlob === undefined) return "not-shown";
+    const board = boardReplan(await blobText(github, this.#repo, boardBlob));
+    return board === false ? "shown" : "not-shown";
   }
 
   /** Posts (or, on a retried step, updates) this run's own short comment. */

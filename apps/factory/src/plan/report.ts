@@ -290,24 +290,35 @@ export function renderStatusFailed(issue: number, runId: string): string {
 }
 
 /**
- * Where a failed plan or answer run says it failed, and what it says. The run's reconcile step
- * runs first, and an advance that rendered the build status (`statusRendered`) owns the status
- * comment: the notice then goes in the run's own comment, so neither overwrites the other.
- * Otherwise it replaces the status comment, as before the board was approved.
+ * Where a failed plan or answer run says it failed, and what it says. The status comment keeps
+ * what it shows whenever it shows something worth keeping: the build status, when the run's
+ * reconcile step (which runs first) rendered it (`statusRendered`), or a board that can still be
+ * answered or approved (`board: "shown"`: the tip's, unless it waits for a re-plan, or the
+ * approved one). The notice then goes in the run's own comment, as it does when the comment
+ * could not be read (`"unknown"`). Otherwise (no board yet, a board that waits for a re-plan,
+ * or a run that committed a revision and failed before showing it) it replaces the status
+ * comment.
  */
-export function failureNotice(
-  issue: number,
-  runId: string,
-  statusRendered: boolean,
-): { marker: string; body: string } {
-  if (!statusRendered) {
+export function failureNotice(input: {
+  issue: number;
+  runId: string;
+  statusRendered: boolean;
+  board: "shown" | "not-shown" | "unknown";
+}): { marker: string; body: string } {
+  const { issue, runId, statusRendered, board } = input;
+  if (!statusRendered && board === "not-shown") {
     return { marker: statusMarker(issue), body: renderStatusFailed(issue, runId) };
   }
+  const kept = statusRendered
+    ? "The build status above is unchanged."
+    : board === "shown"
+      ? "The status comment shows the current board."
+      : "The status comment was left as it is.";
   return {
     marker: runMarker(runId),
     body: [
       runMarker(runId),
-      `This plan run failed: see the run log (\`${runId}\`). The build status above is unchanged. Add \`${PLAN_LABELS.run.name}\` to try again.`,
+      `This plan run failed: see the run log (\`${runId}\`). ${kept} Add \`${PLAN_LABELS.run.name}\` to try again.`,
     ].join("\n"),
   };
 }
