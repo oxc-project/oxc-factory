@@ -4,7 +4,7 @@
  */
 import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { questionLine, revisionMarker, taskLine } from "./answers.ts";
-import { BOARD_FILE, type Board, type BoardAnswer } from "./board.ts";
+import { BOARD_FILE, clip, type Board, type BoardAnswer } from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
 import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
 import type { Notice } from "./schedule.ts";
@@ -67,6 +67,30 @@ function commitLink(repo: string, sha: string): string {
   return `[\`${sha.slice(0, 12)}\`](https://github.com/${repo}/commit/${sha})`;
 }
 
+/**
+ * Most characters of an Other answer or a piece of task feedback the status comment shows, as
+ * shown (escaped); `board.json` keeps the whole text, and a longer one links to the comment it
+ * came from. Shown whole, `MAX_QUESTIONS` answers and `MAX_FEEDBACK` pieces of `MAX_ANSWER_CHARS`
+ * each, escaped, would take more than GitHub's comment limit, which the briefs share
+ * (`checkPlan()`).
+ */
+export const SHOWN_TEXT_CHARS = 300;
+
+/**
+ * A writer's `text` from comment `comment`, escaped (`inline()`), then cut to `SHOWN_TEXT_CHARS`
+ * with `…` and a link to the comment. Cut after escaping, so the cut bounds what is shown
+ * whatever the text holds; a `&lt;` the cut splits is dropped whole.
+ */
+function writerText(board: Board, text: string, comment: number | null): string {
+  const shown = inline(text);
+  if (shown.length <= SHOWN_TEXT_CHARS) return shown;
+  const cut = `${clip(shown, SHOWN_TEXT_CHARS)
+    .slice(0, -1)
+    .replace(/&(?:lt?)?$/, "")}…`;
+  if (comment === null) return cut;
+  return `${cut} ([all of it](https://github.com/${board.repo}/issues/${board.issue}#issuecomment-${comment}))`;
+}
+
 /** Who gave an answer, for the ticked box's line. */
 function answeredBy(answer: BoardAnswer): string {
   if (answer.by === null) return "";
@@ -92,7 +116,7 @@ function questionLines(board: Board): string[] {
     }
     if (answer?.kind === "other" && answer.text !== null) {
       lines.push(
-        `- [x] **${question.id} other.** Other${answeredBy(answer)}: ${inline(answer.text)}`,
+        `- [x] **${question.id} other.** Other${answeredBy(answer)}: ${writerText(board, answer.text, answer.comment)}`,
       );
     } else {
       lines.push(
@@ -223,7 +247,7 @@ export function renderStatus(input: {
       "",
       ...feedback.map(
         (item) =>
-          `- ${cell(item.task)} (from ${inlineCode(item.by)} at ${item.at}): ${inline(item.text)}`,
+          `- ${cell(item.task)} (from ${inlineCode(item.by)} at ${item.at}): ${writerText(board, item.text, item.comment)}`,
       ),
       "",
       "Feedback was recorded after these tasks were planned; the factory is planning again.",

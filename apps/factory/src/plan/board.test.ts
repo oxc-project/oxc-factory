@@ -222,12 +222,43 @@ describe("validatePlan", () => {
     expect(errors(plan([task("t01", ["a/"])], { questions }))).toEqual([
       expect.stringContaining("questions"),
     ]);
-    const huge = plan([{ ...task("t01", ["a/"]), brief: "x".repeat(MAX_PLAN_BYTES) }]);
-    expect(errors(huge)).toEqual([expect.stringContaining("bytes of JSON")]);
+    const huge = plan([
+      task("t01", ["a/"]),
+      { ...task("t02", ["b/"]), brief: "x".repeat(MAX_PLAN_BYTES) },
+    ]);
+    expect(errors(huge)).toEqual([
+      expect.stringMatching(
+        /^the plan is [\d,]+ bytes of JSON, over 65,536; cut at least [\d,]+ bytes, most of them from the longest briefs: t02's brief is 65,536 characters; t01's brief is 6 characters$/,
+      ),
+    ]);
     expect(errors(plan([{ ...task("t01", ["a/"]), title: "x".repeat(101) }]))).toHaveLength(1);
     expect(errors(plan([{ ...task("t01", ["a/"]), done: [] }]))).toHaveLength(1);
     expect(errors(plan([{ ...task("t01", ["a/"]), id: "task1" }]))).toHaveLength(1);
     expect(errors(plan([{ ...task("t01", ["a/"]), title: "   " }]))).toHaveLength(1);
+  });
+
+  it("has no cap of its own on a brief", () => {
+    expect(errors(plan([{ ...task("t01", ["a/"]), brief: "x".repeat(40_000) }]))).toEqual([]);
+  });
+
+  it("names the task, the field, its length and the limit, not the schema path", () => {
+    const tasks = [
+      task("t01", ["a/"]),
+      { ...task("t02", ["b/"]), title: "x".repeat(112), done: Array(9).fill("ok"), brief: " " },
+    ];
+    const q = { id: "q1", text: "x".repeat(1001), options: ["x"], recommended: "a" as const };
+    expect(errors(plan(tasks, { questions: [q], out_of_scope: ["x".repeat(301)] }))).toEqual([
+      "t02's title is 112 characters; the limit is 100",
+      "t02's brief is empty",
+      "t02's done has 9 items; the limit is 8",
+      "q1's text is 1,001 characters; the limit is 1,000",
+      "q1's options has 1 items; at least 2 are needed",
+      "out_of_scope item 1 is 301 characters; the limit is 300",
+    ]);
+    expect(errors(plan([{ ...task("bad", ["a/"]), title: "x".repeat(101) }]))).toEqual([
+      "task 1's id: must be t followed by two digits",
+      "task 1's title is 101 characters; the limit is 100",
+    ]);
   });
 
   it("refuses a recommendation that is not an option, and repeated question ids", () => {

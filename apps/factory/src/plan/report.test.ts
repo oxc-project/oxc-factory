@@ -16,6 +16,7 @@ import {
   renderPlanInvalid,
   renderPlanReady,
   renderRefused,
+  SHOWN_TEXT_CHARS,
   renderStatus,
   renderStatusFailed,
   replanRefusalReason,
@@ -217,6 +218,18 @@ describe("the questions", () => {
     expect(other).toContain("&lt;/details>");
   });
 
+  it("show a long Other answer cut, linking to its comment", () => {
+    const answer = board().answers[0]!;
+    const body = render({
+      answers: [
+        { ...answer, kind: "other", option: null, text: "y".repeat(2_000), by: "dave", comment: 9 },
+      ],
+    });
+    expect(body).toContain(
+      `: ${"y".repeat(SHOWN_TEXT_CHARS - 1)}… ([all of it](https://github.com/${REPO}/issues/42#issuecomment-9))`,
+    );
+  });
+
   it("round-trip: ticking a rendered box is the tick the factory reads", () => {
     const body = render();
     const ticked = body.replace("- [ ] **q1 a.**", "- [x] **q1 a.**");
@@ -254,6 +267,28 @@ describe("the questions", () => {
     expect(body).toContain("&lt;/details>");
     expect(body).toContain("Feedback was recorded after these tasks were planned");
     expect(body).not.toContain("Answers were recorded after");
+  });
+
+  it("show long task feedback cut, linking to the comment, since board.json keeps it whole", () => {
+    const text = "x".repeat(2_000);
+    const body = render({
+      replan: true,
+      feedback: [{ task: "t01", text, by: "dave", at: "t", comment: 9, revision: SHA }],
+    });
+    expect(body).toContain(
+      `): ${"x".repeat(SHOWN_TEXT_CHARS - 1)}… ([all of it](https://github.com/${REPO}/issues/42#issuecomment-9))`,
+    );
+    expect(body).not.toContain("x".repeat(SHOWN_TEXT_CHARS));
+    // Cut after escaping, never inside an entity.
+    const escaped = render({
+      replan: true,
+      feedback: [
+        { task: "t01", text: "<".repeat(2_000), by: "dave", at: "t", comment: 9, revision: SHA },
+      ],
+    });
+    const line = escaped.split("\n").find((l) => l.startsWith("- t01 (from"))!;
+    const shown = line.slice(line.indexOf("): ") + 3, line.indexOf("… ("));
+    expect(shown).toBe("&lt;".repeat(74));
   });
 
   it("say a re-plan is pending instead of how to answer", () => {

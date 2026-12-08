@@ -4,27 +4,11 @@
  * the label as its approval. M2's scheduler and builder then build it like any planned task. Pure,
  * so it is unit-tested; `PlanWorkflow` runs it.
  */
-import { IMPLEMENT_AREA, type Board, type DirectionPin } from "./board.ts";
+import { IMPLEMENT_AREA, MAX_PLAN_BYTES, clip, type Board, type DirectionPin } from "./board.ts";
+import { STATUS_BUDGET, worstStatusChars } from "./fit.ts";
 
-/** The task brief's cap (`validatePlan()`'s), in UTF-16 code units. */
-const MAX_BRIEF = 4000;
 /** The task title's cap. */
 const MAX_TITLE = 100;
-
-/**
- * `text` cut to at most `max` UTF-16 code units, at a code point boundary, with `…` when it was
- * cut. Trimmed, as `validatePlan()` reads it.
- */
-export function clip(text: string, max: number): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= max) return trimmed;
-  let out = "";
-  for (const char of trimmed) {
-    if (out.length + char.length > max - 1) break;
-    out += char;
-  }
-  return `${out.trimEnd()}…`;
-}
 
 export interface ImplementInput {
   repo: string;
@@ -41,24 +25,31 @@ export interface ImplementInput {
   plannedAt: string;
 }
 
+/** Whether `board` fits where it is kept and shown: `MAX_PLAN_BYTES` and the status comment. */
+function fits(board: Board): boolean {
+  const plan = {
+    summary: board.summary,
+    tasks: board.tasks,
+    questions: board.questions,
+    out_of_scope: board.out_of_scope,
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(plan)).length;
+  return bytes <= MAX_PLAN_BYTES && worstStatusChars(board) <= STATUS_BUDGET;
+}
+
 /**
  * The board an `implement: run` writes: one task, `t01`, whose title is the issue's title and
- * whose brief is its body (cut to the brief's cap, with a pointer to the issue), with
- * `IMPLEMENT_AREA` as its area. The factory builds it (`build: "factory"`), and a person merges it
- * unless the policy's `auto_merge["planned-task"]` lists every path it changes, as for any planned
- * task. It passes `checkBoard()` by construction; the workflow checks it there all the same.
+ * whose brief is its body, with `IMPLEMENT_AREA` as its area. A body too long for the board to
+ * fit its status comment or `MAX_PLAN_BYTES` (`checkPlan()`'s bounds) is cut to the longest
+ * prefix that fits, with a pointer to the issue. The factory builds it (`build: "factory"`), and
+ * a person merges it unless the policy's `auto_merge["planned-task"]` lists every path it
+ * changes, as for any planned task. It passes `checkBoard()` by construction; the workflow checks
+ * it there all the same.
  */
 export function implementBoard(input: ImplementInput): Board {
   const { issue } = input;
-  const note = `\n\n(The issue's body is longer than the brief: read all of it at ${input.url}.)`;
   const body = input.body.trim();
-  const brief =
-    body === ""
-      ? `Issue #${issue} has no body: its title is the whole task.`
-      : body.length <= MAX_BRIEF
-        ? body
-        : `${clip(body, MAX_BRIEF - note.length)}${note}`;
-  return {
+  const board = (brief: string): Board => ({
     version: 1,
     repo: input.repo,
     issue,
@@ -86,7 +77,21 @@ export function implementBoard(input: ImplementInput): Board {
     replan: false,
     answers_read_through: 0,
     source: "implement",
-  };
+  });
+  if (body === "") return board(`Issue #${issue} has no body: its title is the whole task.`);
+  const whole = board(body);
+  if (fits(whole)) return whole;
+  // The longest cut that fits, by bisection on its length: a longer prefix never renders shorter.
+  const note = `\n\n(The issue's body is longer than the brief: read all of it at ${input.url}.)`;
+  const cut = (max: number) => board(`${clip(body, max)}${note}`);
+  let low = 0;
+  let high = body.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(cut(mid))) low = mid;
+    else high = mid - 1;
+  }
+  return cut(low);
 }
 
 /**

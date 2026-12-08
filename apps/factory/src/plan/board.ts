@@ -52,7 +52,9 @@ export const planOutputSchema = z.object({
           ),
         brief: z
           .string()
-          .describe("Markdown, at most 4000 characters: the problem, and what to read first"),
+          .describe(
+            "Markdown: the problem, and what to read first. No cap of its own, but the status comment shows every brief whole and must fit GitHub's 65,536-character comment limit, so keep briefs to what the implementer needs",
+          ),
         done: z
           .array(z.string())
           .describe("1 to 8 checkable conditions, each at most 300 characters"),
@@ -217,7 +219,7 @@ const strictPlan = z.object({
         title: strictText(100),
         depends_on: z.array(z.string()).max(MAX_TASKS),
         files: z.array(z.string().min(1).max(200)).min(1).max(MAX_TASK_PATTERNS),
-        brief: strictText(4000),
+        brief: z.string().trim().min(1),
         done: z.array(strictText(300)).min(1).max(8),
         size: z.enum(["S", "M", "L"]),
       }),
@@ -361,6 +363,107 @@ function dependencyClosure(tasks: readonly { id: string; depends_on: string[] }[
 }
 
 /**
+ * `text` cut to at most `max` UTF-16 code units, at a code point boundary, with `…` when it was
+ * cut. Trimmed, as `validatePlan()` reads it.
+ */
+export function clip(text: string, max: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= max) return trimmed;
+  let out = "";
+  for (const char of trimmed) {
+    if (out.length + char.length > max - 1) break;
+    out += char;
+  }
+  return `${out.trimEnd()}…`;
+}
+
+/** `n` with commas between groups of three digits: 4,612. */
+export function thousands(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/** The value at `path` in `input`, or undefined. */
+function valueAt(input: unknown, path: readonly PropertyKey[]): unknown {
+  let value = input;
+  for (const key of path) {
+    if (typeof value !== "object" || value === null) return undefined;
+    value = (value as Record<PropertyKey, unknown>)[key];
+  }
+  return value;
+}
+
+/**
+ * Where a schema issue is, for the planner to find: a task or question by its id when it has one
+ * (`t05's brief`, not `tasks.4.brief`), else by its position (`task 5`).
+ */
+function issueWhere(path: readonly PropertyKey[], input: unknown): string {
+  const [list, index, ...rest] = path;
+  if ((list === "tasks" || list === "questions") && typeof index === "number") {
+    const id = valueAt(input, [list, index, "id"]);
+    const name =
+      typeof id === "string" && /^[tq]\d{1,2}$/.test(id)
+        ? id
+        : `${list === "tasks" ? "task" : "question"} ${index + 1}`;
+    if (rest.length === 0) return name;
+    const [field, item] = rest;
+    return typeof item === "number"
+      ? `${name}'s ${String(field)} item ${item + 1}`
+      : `${name}'s ${rest.map(String).join(".")}`;
+  }
+  if (path.length === 0) return "the plan";
+  const [field, item] = path;
+  return typeof item === "number" && path.length === 2
+    ? `${String(field)} item ${item + 1}`
+    : path.map(String).join(".");
+}
+
+/**
+ * A schema issue as the fix-plan round shows it: where, and for a length limit, the current
+ * length and the limit (`t05's title is 112 characters; the limit is 100`).
+ */
+function issueText(issue: z.core.$ZodIssue, input: unknown): string {
+  const where = issueWhere(issue.path, input);
+  const value = valueAt(input, issue.path);
+  if (issue.code === "too_big" && typeof issue.maximum === "number") {
+    if (typeof value === "string") {
+      return `${where} is ${thousands(value.trim().length)} characters; the limit is ${thousands(issue.maximum)}`;
+    }
+    if (Array.isArray(value)) {
+      return `${where} has ${value.length} items; the limit is ${issue.maximum}`;
+    }
+  }
+  if (issue.code === "too_small" && typeof issue.minimum === "number") {
+    if (typeof value === "string") return `${where} is empty`;
+    if (Array.isArray(value)) {
+      return `${where} has ${value.length} items; at least ${issue.minimum} are needed`;
+    }
+  }
+  return `${where}: ${issue.message}`;
+}
+
+/**
+ * "t03's brief is 20,112 characters", for the three longest briefs of a plan, which need not
+ * have passed the schema, longest first.
+ */
+export function longestBriefs(input: unknown): string[] {
+  const tasks = valueAt(input, ["tasks"]);
+  if (!Array.isArray(tasks)) return [];
+  return tasks
+    .map((task: unknown, index) => {
+      const id = valueAt(task, ["id"]);
+      const brief = valueAt(task, ["brief"]);
+      return {
+        name: typeof id === "string" && /^t\d{2}$/.test(id) ? id : `task ${index + 1}`,
+        length: typeof brief === "string" ? brief.length : 0,
+      };
+    })
+    .filter((task) => task.length > 0)
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 3)
+    .map((task) => `${task.name}'s brief is ${thousands(task.length)} characters`);
+}
+
+/**
  * Checks a plan and sets each task's `build` and `merge`. Fails closed, listing every error it
  * finds (up to a cap):
  * - the shape and limits of `strictPlan`, and at most `MAX_PLAN_BYTES` of JSON;
@@ -380,15 +483,19 @@ export function validatePlan(
 ): PlanCheck {
   const bytes = new TextEncoder().encode(JSON.stringify(input) ?? "").length;
   if (bytes > MAX_PLAN_BYTES) {
-    return { ok: false, errors: [`the plan is ${bytes} bytes of JSON, over ${MAX_PLAN_BYTES}`] };
+    const briefs = longestBriefs(input);
+    return {
+      ok: false,
+      errors: [
+        `the plan is ${thousands(bytes)} bytes of JSON, over ${thousands(MAX_PLAN_BYTES)}; cut at least ${thousands(bytes - MAX_PLAN_BYTES)} bytes${briefs.length > 0 ? `, most of them from the longest briefs: ${briefs.join("; ")}` : ""}`,
+      ],
+    };
   }
   const parsed = strictPlan.safeParse(input);
   if (!parsed.success) {
     return {
       ok: false,
-      errors: parsed.error.issues
-        .slice(0, MAX_ERRORS)
-        .map((issue) => `${issue.path.join(".") || "(plan)"}: ${issue.message}`),
+      errors: parsed.error.issues.slice(0, MAX_ERRORS).map((issue) => issueText(issue, input)),
     };
   }
   const plan = parsed.data;

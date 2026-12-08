@@ -1,0 +1,182 @@
+/**
+ * Whether a plan's board fits the status comment, the one place that shows every brief whole.
+ * GitHub refuses a comment body over `MAX_COMMENT_CHARS`, so a board whose status comment would
+ * be longer could be committed but never shown, approved or tracked. A brief has no cap of its
+ * own: the briefs share what the rest of the comment leaves. Pure, so it is unit-tested.
+ */
+import {
+  MAX_ANSWER_CHARS,
+  MAX_FEEDBACK,
+  longestBriefs,
+  thousands,
+  validatePlan,
+  type Board,
+  type BoardAnswer,
+  type BoardFeedback,
+  type PlanCheck,
+  type ValidPlan,
+} from "./board.ts";
+import type { RepoPolicy } from "../policy.ts";
+import { renderStatus } from "./report.ts";
+import type { BuildStatus } from "./status.ts";
+
+/** GitHub's cap on a comment's body, in characters. Counted here in UTF-16 code units, which is never fewer. */
+export const MAX_COMMENT_CHARS = 65_536;
+
+/**
+ * What the worst-case renders leave out: the close-out section, the stopped board's text, the
+ * markers and notes the scheduler adds, and the escapes `neutralize()` puts into agent text.
+ */
+export const COMMENT_MARGIN = 4_096;
+
+/** The longest names GitHub allows: a 39-character owner and a 100-character repository. */
+const REPO = `${"o".repeat(39)}/${"r".repeat(100)}`;
+const LOGIN = "u".repeat(39);
+const SHA = "f".repeat(40);
+const TIME = "2026-12-31T23:59:59.999Z";
+const BIG = 999_999_999;
+/**
+ * A writer's longest text. The comment shows at most `SHOWN_TEXT_CHARS` of it as escaped, so text
+ * that escapes to itself shows the most.
+ */
+const WORST_TEXT = "x".repeat(MAX_ANSWER_CHARS);
+/** A comment id longer than GitHub's, which are 10 digits now. */
+const COMMENT_ID = 999_999_999_999;
+/** The longest reason `status.json` holds (`parseStatus()`). */
+const MAX_REASON_CHARS = 500;
+
+/**
+ * A board around `plan`'s summary, tasks, questions and out-of-scope list, with the longest
+ * metadata the factory writes in place of its own (a `Board` passed in keeps only its `source`).
+ */
+function worstBoard(plan: ValidPlan & { source?: "implement" }, answers: BoardAnswer[]): Board {
+  return {
+    version: 1,
+    repo: REPO,
+    issue: BIG,
+    direction: { title: "", sha256: "0".repeat(64), updated_at: TIME },
+    base_sha: SHA,
+    plan_run: "",
+    planned_at: TIME,
+    summary: plan.summary,
+    tasks: plan.tasks,
+    questions: plan.questions,
+    out_of_scope: plan.out_of_scope,
+    answers,
+    replan: false,
+    answers_read_through: 0,
+    ...(plan.source === undefined ? {} : { source: plan.source }),
+  };
+}
+
+/**
+ * The longest status comment the factory shows for `plan`, but for `COMMENT_MARGIN`: the
+ * largest of the board as published (waiting for approval, each question on its recommendation),
+ * the board waiting for a re-plan with `MAX_FEEDBACK` pieces of task feedback (each shown up to
+ * `SHOWN_TEXT_CHARS`) and the longest Other answers, and the approved board while it builds,
+ * with those answers and each task's state cell at its longest (a needs-person reason, attempt
+ * and pull request).
+ */
+export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): number {
+  const recommended = plan.questions.map((question): BoardAnswer => ({
+    question: question.id,
+    asked_at: TIME,
+    kind: "recommended",
+    option: question.recommended,
+    text: null,
+    by: null,
+    at: null,
+    comment: null,
+  }));
+  const published = renderStatus({
+    repo: REPO,
+    board: worstBoard(plan, recommended),
+    sha: SHA,
+    branch: `factory/plan-${BIG}`,
+    approval: null,
+  });
+  const other = plan.questions.map((question): BoardAnswer => ({
+    question: question.id,
+    asked_at: TIME,
+    kind: "other",
+    option: null,
+    text: WORST_TEXT,
+    by: LOGIN,
+    at: TIME,
+    comment: COMMENT_ID,
+  }));
+  const status: BuildStatus = {
+    version: 1,
+    board_sha: SHA,
+    state: "building",
+    stopped: null,
+    sandbox_ms: BIG * 1000,
+    budget_ms: BIG * 1000,
+    handled_resume: BIG,
+    tasks: plan.tasks.map((task) => ({
+      id: task.id,
+      state: "needs-person",
+      attempt: BIG,
+      failures: BIG,
+      fix_rounds: BIG,
+      fix_cause: null,
+      pr: BIG,
+      head: SHA,
+      reason: "x".repeat(MAX_REASON_CHARS),
+    })),
+  };
+  const building = renderStatus({
+    repo: REPO,
+    board: worstBoard(plan, other),
+    sha: SHA,
+    branch: `factory/plan-${BIG}`,
+    approval: { by: LOGIN, at: TIME, sha: SHA, commit: SHA },
+    build: { status, tip: SHA },
+  });
+  // An implement board is approved as it is written, so it never takes feedback.
+  if (plan.source === "implement") return Math.max(published.length, building.length);
+  // Waiting for the re-plan that task feedback starts: every piece at its longest.
+  const feedback: BoardFeedback[] = Array.from({ length: MAX_FEEDBACK }, () => ({
+    task: plan.tasks[0]?.id ?? "t01",
+    text: WORST_TEXT,
+    by: LOGIN,
+    at: TIME,
+    comment: COMMENT_ID,
+    revision: SHA,
+  }));
+  const replanning = renderStatus({
+    repo: REPO,
+    board: { ...worstBoard(plan, other), replan: true, feedback },
+    sha: SHA,
+    branch: `factory/plan-${BIG}`,
+    approval: null,
+  });
+  return Math.max(published.length, building.length, replanning.length);
+}
+
+/** The status comment's budget for `worstStatusChars()`. */
+export const STATUS_BUDGET = MAX_COMMENT_CHARS - COMMENT_MARGIN;
+
+/**
+ * Why `plan`'s status comment would not fit (`worstStatusChars()` over `STATUS_BUDGET`), naming
+ * the longest briefs and how much to cut, for the fix-plan round; empty when it fits.
+ */
+export function statusSizeErrors(plan: ValidPlan): string[] {
+  const chars = worstStatusChars(plan);
+  if (chars <= STATUS_BUDGET) return [];
+  const over = chars - STATUS_BUDGET;
+  return [
+    `the plan is too long for its status comment, which shows every brief whole: it would be ${thousands(chars)} characters, and GitHub allows ${thousands(MAX_COMMENT_CHARS)}, of which the factory keeps ${thousands(COMMENT_MARGIN)} for what it adds later. Cut at least ${thousands(over)} characters, most of them from the longest briefs: ${longestBriefs(plan).join("; ")}`,
+  ];
+}
+
+/**
+ * `validatePlan()`, then `statusSizeErrors()`: every check a planner's plan must pass before the
+ * factory publishes it.
+ */
+export function checkPlan(input: unknown, policy: RepoPolicy, root?: readonly string[]): PlanCheck {
+  const checked = validatePlan(input, policy, root);
+  if (!checked.ok) return checked;
+  const errors = statusSizeErrors(checked.plan);
+  return errors.length > 0 ? { ok: false, errors } : checked;
+}
