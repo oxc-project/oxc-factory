@@ -255,6 +255,62 @@ export function buildBy(files: readonly string[], policy: RepoPolicy): BoardTask
     : "factory";
 }
 
+/** A root name as `nearRootName()` compares it: lowercase, without leading dots or underscores. */
+function rootKey(name: string): string {
+  return name.replace(/^[._]+/, "").toLowerCase();
+}
+
+/** Whether `a` becomes `b` by inserting, deleting or replacing exactly one character. */
+function oneEditApart(a: string, b: string): boolean {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  return a.length < b.length ? a.slice(i) === b.slice(i + 1) : a.slice(i + 1) === b.slice(i);
+}
+
+/**
+ * The existing root entry that `name`, which is not one, looks like a slip of. `root` lists the
+ * root's names, a directory's with a trailing `/` (`.agents/`), and the result is one of them.
+ * A slip is the same name but for case or a leading dot or underscore (`agents` for `.agents/`,
+ * `readme.md` for `README.md`), or, for a directory (`dir`) of at least four characters, a
+ * directory one inserted, deleted or replaced character apart (`script` for `scripts/`). Files
+ * are not compared that way, since a new file one character from an existing one is often
+ * meant (`vite.config.ts` beside `vite.config.js`, `.nvmrc` beside `.npmrc`). Null when it looks
+ * like none, which is how a brand-new root entry looks.
+ */
+export function nearRootName(name: string, root: readonly string[], dir: boolean): string | null {
+  const key = rootKey(name);
+  if (key === "") return null;
+  const bare = (entry: string) => rootKey(entry.replace(/\/$/, ""));
+  const same = root.find((entry) => bare(entry) === key);
+  if (same !== undefined) return same;
+  if (!dir || key.length < 4) return null;
+  return (
+    root.find(
+      (entry) => entry.endsWith("/") && bare(entry).length >= 4 && oneEditApart(bare(entry), key),
+    ) ?? null
+  );
+}
+
+/**
+ * Why `pattern`'s first segment, a name at the repository's root, is likely a slip, or null: it
+ * names no entry in `root` (the root's names at the commit the planner read, a directory's with a
+ * trailing `/`) but looks like one (`nearRootName()`). A first segment with a wildcard is not checked. A brand-new root name that
+ * looks like no existing one passes: a plan may add a top-level directory or file, and the
+ * factory cannot tell that from a guess, while a near miss, such as `agents/` for `.agents/`,
+ * would build in the wrong place and may even change who builds the task (`buildBy()`).
+ */
+export function rootError(pattern: string, root: readonly string[]): string | null {
+  const [first = "", ...rest] = pattern.replace(/^(?:\.\/)+/, "").split("/");
+  if (first === "" || /[*?]/.test(first)) return null;
+  if (root.includes(first) || root.includes(`${first}/`)) return null;
+  const dir = rest.length > 0;
+  const near = nearRootName(first, root, dir);
+  if (near === null) return null;
+  return `starts with ${first}${dir ? "/" : ""}, which does not exist at the repository's root; did you mean ${near}? A new top-level name may not differ from an existing one only by case or a leading dot or underscore, nor a new directory from an existing one by one character`;
+}
+
 /** For each task, every task it depends on, directly or not; null if there is a cycle. */
 function dependencyClosure(tasks: readonly { id: string; depends_on: string[] }[]) {
   const byId = new Map(tasks.map((task) => [task.id, task]));
@@ -288,11 +344,17 @@ function dependencyClosure(tasks: readonly { id: string; depends_on: string[] }[
  * - task and question ids are unique, every `depends_on` names another task, and the
  *   dependencies have no cycle;
  * - every pattern is valid by `.agents/policy.json`'s rules;
+ * - with `root` (the names at the repository's root at the commit the planner read), no
+ *   pattern starts with a near miss of one of them (`rootError()`);
  * - a question's recommendation is one of its options;
  * - two tasks where neither depends on the other, even indirectly, have no patterns that may
  *   overlap (`mayOverlap`), so tasks that may run at once never share a file.
  */
-export function validatePlan(input: unknown, policy: RepoPolicy): PlanCheck {
+export function validatePlan(
+  input: unknown,
+  policy: RepoPolicy,
+  root?: readonly string[],
+): PlanCheck {
   const bytes = new TextEncoder().encode(JSON.stringify(input) ?? "").length;
   if (bytes > MAX_PLAN_BYTES) {
     return { ok: false, errors: [`the plan is ${bytes} bytes of JSON, over ${MAX_PLAN_BYTES}`] };
@@ -324,7 +386,10 @@ export function validatePlan(input: unknown, policy: RepoPolicy): PlanCheck {
     }
     for (const file of task.files) {
       const error = patternError(file);
-      if (error) errors.push(`${task.id}: the pattern ${JSON.stringify(file)} ${error}`);
+      const slip = error === null && root !== undefined ? rootError(file, root) : null;
+      if (error ?? slip) {
+        errors.push(`${task.id}: the pattern ${JSON.stringify(file)} ${error ?? slip}`);
+      }
     }
   }
   const questionIds = new Set<string>();
@@ -505,6 +570,10 @@ export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: strin
  * Checks a committed `board.json`, for an approval: it parses, names `repo` and `issue`, passes
  * `validatePlan()` against `policy` (the default branch's now), and records the `build` and
  * `merge` that check sets today, so a board the policy has since changed is never approved.
+ * It does not check the patterns against the repository's root (`rootError()`): that check helps
+ * the planner name existing paths, at the commit it read, and decides nothing about safety (the
+ * build is held to the area whether or not it exists), while the default branch may since have
+ * moved, so re-checking it here would put an approved board on hold for a rename.
  */
 export function checkBoard(
   text: string,

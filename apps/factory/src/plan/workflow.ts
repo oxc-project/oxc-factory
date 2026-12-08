@@ -230,6 +230,24 @@ function readQuoteReplies(
   return quoteReplies(comments, after, (login) => hasWriteAccess(github, ref, login));
 }
 
+/**
+ * The names at the root of the tree of commit `commit`, a directory's with a trailing `/`, for
+ * `validatePlan()`'s check that a task's patterns start with an existing root name or a new one,
+ * not a near miss of one. A read that fails throws, so the step retries it; it never counts as
+ * an empty root.
+ */
+async function rootNames(
+  github: Awaited<ReturnType<typeof connectApp>>["github"],
+  ref: RepoRef,
+  commit: string,
+): Promise<string[]> {
+  const { data } = await github.rest.git.getTree({ ...ref, tree_sha: commit });
+  if (data.truncated) throw new Error(`The tree of ${commit} is too large to list.`);
+  return data.tree.flatMap((entry) =>
+    entry.path ? [entry.type === "tree" ? `${entry.path}/` : entry.path] : [],
+  );
+}
+
 /** The status comment's URL on `issue`, or null if there is none yet. */
 async function findStatus(
   github: Awaited<ReturnType<typeof connectApp>>["github"],
@@ -474,6 +492,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       );
     }
 
+    // The repository's root at the commit the planner reads, from the API, never the sandbox.
+    const root = await step.do("read-root", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      return rootNames(github, this.#repo, headSha);
+    });
+
     const skill = await step.do("read-skill", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
       const content = await readSkillAt(github, this.#repo, headSha, SKILL_PATH);
@@ -487,7 +511,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "60 minutes",
     });
     const first = await step.do("validate-plan", async () => {
-      const checked = validatePlan(output, policy.policy);
+      const checked = validatePlan(output, policy.policy, root);
       log("plan", { runId, ...output, valid: checked.ok });
       if (!checked.ok) log("plan-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
       return checked;
@@ -502,7 +526,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         timeout: "20 minutes",
       });
       const second = await step.do("validate-fixed-plan", async () => {
-        const checked = validatePlan(fixed, policy.policy);
+        const checked = validatePlan(fixed, policy.policy, root);
         log("plan", { runId, ...fixed, valid: checked.ok, attempt: 2 });
         if (!checked.ok) log("plan-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
         return checked;
