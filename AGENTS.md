@@ -94,8 +94,9 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - `apps/website`, a TanStack Start app deployed as the `oxc-factory` Worker:
   - `src/routes/`: the pages.
   - `src/agents.ts`: the agent registry.
-  - `src/server/`: Cloudflare API calls and server functions.
+  - `src/server/`: Cloudflare API calls and server functions; `plans.ts` reads a plan board from GitHub without credentials.
   - `src/run-view.ts`: the serializable view models.
+  - `src/plan-board.ts`: the board page (`/plans/$issue`): `PLAN_REPO`, `findRef()` for the board branch's tip in GitHub's ref advertisement, and `boardView()`, which reads `board.json`, `status.json` and `approval.json` at that tip. Pure, so it is unit-tested.
 - `.github/workflows/relay.yml`: forwards the repository's issue and pull request events to `POST /webhook`, signed like an App webhook delivery, with an Access service token when one is set.
 - `.github/ISSUE_TEMPLATE/direction.yml`: the issue form for a direction. It applies no labels: GitHub applies a form's labels for any author, so a `plan:` label there would let anyone opt an issue out of triage. A writer adds `plan: run`.
 - `.agents/skills/{bump-deps,triage,review,plan,build}/SKILL.md`: the skills the agents follow on this repository. Changing them changes what the agents do here.
@@ -212,6 +213,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - Pages under `/agents/$agent` are generic over `src/agents.ts`, so a new agent needs only an entry there.
 - Server functions must return plainly serializable types. Pass free-form values as JSON strings; see `src/run-view.ts`.
 - Render times in UTC, so server and client markup match during hydration.
+- The board page shows a board; it decides nothing. It reads the board branch without credentials (the repository must be public), all three files at the one tip it read, and refuses a `board.json` that is not `PLAN_REPO`'s board for that issue or does not have the factory's shape; a malformed `status.json` or `approval.json` is dropped with a warning. Keep `PLAN_REPO` in `src/plan-board.ts` equal to the factory's.
 
 ### Repository
 
