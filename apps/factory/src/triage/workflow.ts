@@ -1,7 +1,7 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { reviewAgent } from "../agents.ts";
-import { featureBranch, triageFixBranch } from "../branches.ts";
+import { triageFixBranch } from "../branches.ts";
 import {
   alreadyOnBranch,
   branchState,
@@ -21,7 +21,6 @@ import {
   fileAt,
   hasWriteAccess,
   parseRepo,
-  removeLabels,
   upsertMarkedComment,
   type AppCredentials,
   type FileChange,
@@ -42,30 +41,24 @@ import {
 } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import type { IssueContext } from "./context.ts";
-import { loadIssue, setState, type Approval } from "./issue.ts";
+import { loadIssue, setState } from "./issue.ts";
 import {
-  IMPLEMENT_LABEL,
   STATE_LABELS,
   finalState,
   selectClassificationLabels,
   type TriageState,
 } from "./labels.ts";
-import { SKILL_PATH, fixPrompt, implementPrompt, investigatePrompt } from "./prompt.ts";
+import { SKILL_PATH, fixPrompt, investigatePrompt } from "./prompt.ts";
 import {
   commentMarker,
-  featurePrTitle,
-  featureSchema,
   fixSchema,
   investigationSchema,
   isPolicyInvalid,
   noFixReason,
   prTitle,
   renderComment,
-  renderFeaturePrBody,
-  renderImplementComment,
   renderPrBody,
   shouldFix,
-  type FeatureReport,
   type FixOutcome,
   type Investigation,
   type OwnerOutcome,
@@ -85,15 +78,6 @@ export type TriageResult =
       pr: string | null;
       /** Who the run assigned the issue to, for a feature request. */
       owners: string[];
-      comment: string;
-    }
-  | {
-      status: "implemented" | "not-implemented";
-      approver: string;
-      state: TriageState;
-      fix: FixOutcome["status"];
-      policyInvalid: boolean;
-      pr: string | null;
       comment: string;
     };
 
@@ -220,7 +204,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       return loaded;
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
-    const { issue, approval, previousState } = loaded;
+    const { issue } = loaded;
 
     // Earlier runs are on the issue as comments; this run starts a fresh conversation. A step,
     // so a replay never clears a prompt this run already submitted.
@@ -235,10 +219,6 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       log("skill", { runId, path: SKILL_PATH, content });
       return content;
     });
-
-    if (approval) {
-      return this.#implement(issue, approval, previousState, headSha, skill, runId, step);
-    }
 
     const investigation = await step.prompt("investigate", {
       prompt: investigatePrompt({ repo, headSha, skill, issue }),
@@ -445,180 +425,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   }
 
   /**
-   * Implements a feature request its assignee approved: the agent builds it on the cloned
-   * commit, the factory verifies it and opens a pull request from `featureBranch()`, and asks
-   * the approver and the review agent to review it. Review never merges it (see
-   * `eligibility()`): the code owner does.
-   */
-  async #implement(
-    issue: IssueContext,
-    approval: Approval,
-    previousState: TriageState | null,
-    headSha: string,
-    skill: string,
-    runId: string,
-    step: ThinkWorkflowStep,
-  ): Promise<TriageResult> {
-    const repo = this.env.TRIAGE_REPO;
-    // From GitHub at the cloned commit, before the agent writes anything; see readPolicyFile().
-    const read = await step.do("read-policy", GITHUB_RETRY, async () => {
-      const { github } = await connectApp(this.#creds, this.#repo);
-      return readPolicyFile(github, this.#repo, headSha, runId);
-    });
-
-    let outcome: FixOutcome;
-    if (!read.ok) {
-      outcome = {
-        status: "not-attempted",
-        policyInvalid: true,
-        reason: `the repository's ${inlineCode(POLICY_PATH)} at ${headSha.slice(0, 7)} is invalid, so the factory cannot tell which paths a change may touch; fix it on the default branch`,
-      };
-    } else {
-      const policy = read.policy;
-      const report = await step.prompt("implement", {
-        prompt: implementPrompt({ repo, headSha, skill, issue, approval }),
-        output: featureSchema,
-        timeout: "3 hours",
-      });
-      // Do not take the agent's word for it.
-      const verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
-        log("feature-report", { runId, approver: approval.approver, ...report });
-        return this.#verify(report.implemented, report.reason, policy, headSha, runId);
-      });
-      const result = verified.ok
-        ? await this.#pullRequest(policy, headSha, runId, step, {
-            issue: issue.number,
-            branch: featureBranch(issue.number),
-            title: featurePrTitle(report, issue.title, issue.number),
-            body: (paths) =>
-              renderFeaturePrBody({
-                runId,
-                issue: issue.number,
-                repo,
-                headSha,
-                approver: approval.approver,
-                report,
-                paths,
-                sensitive: paths.filter(isSensitivePath),
-              }),
-          })
-        : verified.outcome;
-      outcome =
-        result.status === "up-to-date" ? { status: "discarded", reason: result.reason } : result;
-      if (outcome.status === "pr-opened") {
-        await this.#requestApproverReview(outcome.number, approval.approver, runId, step);
-        await this.#requestReview(outcome.number, runId, step);
-      }
-      await step.do("record-feature", async () => {
-        log("feature-outcome", { runId, status: outcome.status, notes: report.maintainerNotes });
-      });
-      return this.#reportImplement(
-        issue.number,
-        approval,
-        previousState,
-        headSha,
-        report,
-        outcome,
-        runId,
-        step,
-      );
-    }
-    return this.#reportImplement(
-      issue.number,
-      approval,
-      previousState,
-      headSha,
-      null,
-      outcome,
-      runId,
-      step,
-    );
-  }
-
-  /** Comments the implement run's outcome, sets the state, and uses up `triage: implement`. */
-  async #reportImplement(
-    issue: number,
-    approval: Approval,
-    previousState: TriageState | null,
-    headSha: string,
-    report: FeatureReport | null,
-    outcome: FixOutcome,
-    runId: string,
-    step: ThinkWorkflowStep,
-  ): Promise<TriageResult> {
-    const repo = this.env.TRIAGE_REPO;
-    // Opened: the feature is proposed. Otherwise the issue goes back to where it was.
-    const state: TriageState =
-      outcome.status === "pr-opened" ? "featureProposed" : (previousState ?? "discuss");
-    const comment = await step.do("comment", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const body = renderImplementComment({
-        runId,
-        repo,
-        headSha,
-        approver: approval.approver,
-        report,
-        outcome,
-      });
-      const url = await upsertMarkedComment(
-        github,
-        this.#repo,
-        issue,
-        botLogin,
-        commentMarker(runId),
-        body,
-      );
-      log("comment", { runId, url });
-      return url;
-    });
-    await step.do("labels", GITHUB_RETRY, async () => {
-      const { github } = await connectApp(this.#creds, this.#repo);
-      await setState(github, this.#repo, issue, state);
-      // The approval is used up; labeling the issue again retries.
-      await removeLabels(github, this.#repo, issue, [IMPLEMENT_LABEL.name]);
-      log("labels", { runId, state: STATE_LABELS[state].name, removed: [IMPLEMENT_LABEL.name] });
-      log("run-end", {
-        runId,
-        status: state,
-        fix: outcome.status,
-        policyInvalid: isPolicyInvalid(outcome),
-      });
-    });
-    return {
-      status: outcome.status === "pr-opened" ? "implemented" : "not-implemented",
-      approver: approval.approver,
-      state,
-      fix: outcome.status,
-      policyInvalid: isPolicyInvalid(outcome),
-      pr: outcome.status === "pr-opened" ? outcome.url : null,
-      comment,
-    };
-  }
-
-  /** Asks the approver to review the feature's pull request. Best effort. */
-  async #requestApproverReview(
-    pr: number,
-    approver: string,
-    runId: string,
-    step: ThinkWorkflowStep,
-  ): Promise<void> {
-    await step
-      .do("request-approver-review", GITHUB_RETRY, async () => {
-        const { github } = await connectApp(this.#creds, this.#repo);
-        await github.rest.pulls.requestReviewers({
-          ...this.#repo,
-          pull_number: pr,
-          reviewers: [approver],
-        });
-        log("approver-review-requested", { runId, pr, approver });
-      })
-      .catch(() => {
-        // The step's own error is recorded with the run; the pull request stands.
-      });
-  }
-
-  /**
-   * Commits a verified change (a fix, or an approved feature) on `headSha` to `pr.branch`, and
+   * Commits a verified fix on `headSha` to `pr.branch`, and
    * opens its pull request.
    */
   async #pullRequest(

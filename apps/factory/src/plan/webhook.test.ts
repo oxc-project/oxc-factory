@@ -6,6 +6,7 @@ import {
   doneBoxes,
   doneLabel,
   doneTicks,
+  isImplementLabel,
   isPlanLabel,
   parseBuildBranch,
   planAuthority,
@@ -130,6 +131,44 @@ describe("triggerLabel", () => {
   it("names the label each trigger adds", () => {
     expect(triggerLabel("plan")).toBe("plan: run");
     expect(triggerLabel("approve")).toBe("plan: approved");
+    expect(triggerLabel("implement")).toBe("implement: run");
+  });
+});
+
+describe("implement: run", () => {
+  it("starts an implement run, with the sender as the labeler the queue and the run check", () => {
+    const routed = route("issues", labeled("Implement: Run"), REPO, DELIVERY);
+    expect(routed).toEqual({
+      trigger: { issue: 42, kind: "implement", deliveryId: DELIVERY, labeler: "bob" },
+    });
+    const trigger = (routed as { trigger: PlanTrigger }).trigger;
+    expect(planAuthority(trigger)).toEqual({ kind: "writer", login: "bob" });
+    expect(planRunId(trigger)).toBe(`implement-42-${DELIVERY}`);
+    // A labeler who cannot push never takes or displaces the pending slot.
+    const busy = { active: "plan-42-a", pending: "plan-42-c" };
+    expect(decide(busy, planRunId(trigger), "writer", false)).toEqual({ action: "keep-pending" });
+  });
+
+  it("ignores a bot's label, a closed issue, a pull request and other implement: labels", () => {
+    expect(
+      route("issues", labeled("implement: run", { sender: "x[bot]" }), REPO, DELIVERY),
+    ).toEqual({ ignore: "sender x[bot] is a bot" });
+    expect(route("issues", labeled("implement: run", { state: "closed" }), REPO, DELIVERY)).toEqual(
+      { ignore: "issue is closed" },
+    );
+    expect(route("issues", labeled("implement: run", { pr: true }), REPO, DELIVERY)).toEqual({
+      ignore: "pull request",
+    });
+    expect(route("issues", labeled("implement: later"), REPO, DELIVERY)).toHaveProperty("ignore");
+  });
+
+  it("matches every implement: label, in any case", () => {
+    for (const name of ["implement: run", "Implement: Other", " IMPLEMENT:x"]) {
+      expect(isImplementLabel(name)).toBe(true);
+    }
+    for (const name of ["implement", "triage: implement", "plan: run"]) {
+      expect(isImplementLabel(name)).toBe(false);
+    }
   });
 });
 

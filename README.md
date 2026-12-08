@@ -8,13 +8,13 @@ An autonomous software factory for open source projects: AI agents that do a pro
 
 ## What it does
 
-| Agent                                 | Runs when                                            | What it does                                                                                                                                                                          |
-| ------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [bump-deps](docs/agents/bump-deps.md) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request. It merges automatically only if the repository policy allows every changed path and CI passes. |
-| [triage](docs/agents/triage.md)       | An issue is opened or reopened                       | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request, assigns it to its code owner, and implements it once they approve.                                    |
-| [review](docs/agents/review.md)       | A pull request is opened, pushed to, or marked ready | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                                                                                       |
-| [plan](docs/agents/plan.md)           | A maintainer labels an issue `plan: run`             | Turns a direction issue into a task board on a branch. Once a maintainer adds `plan: approved`, it schedules the board's tasks, in dependency order, until each is merged.            |
-| [build](docs/agents/build.md)         | The plan agent schedules a task                      | Builds one task of an approved board within its file area, opens a pull request for review, and runs fix rounds on review findings and conflicts. A person merges it by default.      |
+| Agent                                 | Runs when                                            | What it does                                                                                                                                                                                                                                   |
+| ------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [bump-deps](docs/agents/bump-deps.md) | Mondays at 02:00 UTC, or on demand                   | Upgrades dependencies and toolchain pins, fixes what breaks, and opens a pull request. It merges automatically only if the repository policy allows every changed path and CI passes.                                                          |
+| [triage](docs/agents/triage.md)       | An issue is opened or reopened                       | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request and assigns it to its code owner.                                                                                                                               |
+| [review](docs/agents/review.md)       | A pull request is opened, pushed to, or marked ready | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                                                                                                                                                |
+| [plan](docs/agents/plan.md)           | A maintainer labels an issue `plan: run`             | Turns a direction issue into a task board on a branch. Once a maintainer adds `plan: approved`, it schedules the board's tasks, in dependency order, until each is merged. `implement: run` builds a scoped issue as one task, without a plan. |
+| [build](docs/agents/build.md)         | The plan agent schedules a task                      | Builds one task of an approved board within its file area, opens a pull request for review, and runs fix rounds on review findings and conflicts. A person merges it by default.                                                               |
 
 Each agent follows a skill that the repository commits, `.agents/skills/<agent>/SKILL.md`, in the [Agent Skills](https://agentskills.io) format. The skill says what to do on that repository. The factory enforces the rules that hold on every repository:
 
@@ -39,7 +39,7 @@ How each agent works, and how to use it on a repository, is in [`docs/agents/`](
 
   - triage: comment `/triage` on the issue, or run the Run an agent workflow with the issue's number, which calls `POST /triage` with `{"issue": <number>}`. Both go through the issue's run queue.
   - review: comment `/review` on the pull request.
-  - plan: add the `plan: run` label to the issue. Approve with the `plan: approved` label, which starts building the board's tasks; `plan: stop` pauses it, and `plan: approved` again resumes it.
+  - plan: add the `plan: run` label to the issue. Approve with the `plan: approved` label, which starts building the board's tasks; `plan: stop` pauses it, and `plan: approved` again resumes it. For a scoped issue, the `implement: run` label writes a one-task board and builds it without a plan.
   - build: started only by the plan agent's scheduler, for a task of an approved board.
 
 - **Inspect a run in the terminal**, with your `cf` login (see [Your shell](#your-shell)):

@@ -1,8 +1,8 @@
 name: Factory relay
 
 # Forwards issue and pull request events to the factory's `POST /webhook`, signed with the
-# webhook secret the way a GitHub App delivery is: `plan: run`, `plan: approved` and `plan: stop`
-# added to an issue, a tick in a plan's status comment, a quote-reply of a plan's question and a
+# webhook secret the way a GitHub App delivery is: `plan: run`, `plan: approved`, `plan: stop` and
+# `implement: run` added to an issue, a tick in a plan's status comment, a quote-reply of a plan's question and a
 # build branch's pull request closing go to the plan agent, other issue events to triage, other
 # pull requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
@@ -29,7 +29,7 @@ jobs:
     if: >-
       github.event.sender.type != 'Bot' &&
       ((github.event_name == 'issues' &&
-      (github.event.action != 'labeled' || github.event.label.name == 'triage: implement' ||
+      (github.event.action != 'labeled' || github.event.label.name == 'implement: run' ||
       github.event.label.name == 'plan: run' || github.event.label.name == 'plan: approved' ||
       github.event.label.name == 'plan: stop')) ||
       (github.event_name == 'pull_request_target' && github.event.action != 'closed' &&

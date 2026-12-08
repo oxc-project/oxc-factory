@@ -46,11 +46,6 @@ export const STATE_LABELS = {
     color: "bfdadc",
     description: "This feature needs a maintainer's decision; its code owner decides",
   },
-  featureProposed: {
-    name: "triage: feature proposed",
-    color: "0e8a16",
-    description: "The factory opened a pull request implementing this approved feature",
-  },
   done: {
     name: "triage: done",
     color: "ededed",
@@ -68,16 +63,6 @@ export type TriageState = keyof typeof STATE_LABELS;
 /** Set by maintainers to keep the factory off an issue. The factory never adds it. */
 export const SKIP_LABEL = "triage: skip";
 
-/**
- * Added by an assignee who can push, to approve a feature request for implementation. The
- * factory removes it when the implement run ends, so adding it again retries.
- */
-export const IMPLEMENT_LABEL: LabelSpec = {
-  name: "triage: implement",
-  color: "5319e7",
-  description: "An assignee approved this feature; the factory implements it",
-};
-
 /** Labels starting with this belong to the factory; the agent may not choose them. */
 const TRIAGE_PREFIX = "triage:";
 
@@ -89,12 +74,9 @@ export function isTriageLabel(name: string): boolean {
 }
 
 /** Factory labels that maintainers set, which are not states. */
-const MAINTAINER_LABELS = [SKIP_LABEL, IMPLEMENT_LABEL.name].map((name) => name.toLowerCase());
+const MAINTAINER_LABELS = [SKIP_LABEL].map((name) => name.toLowerCase());
 
-/**
- * The state labels to remove so that only `state` remains. `triage: skip` and
- * `triage: implement` are kept.
- */
+/** The state labels to remove so that only `state` remains. `triage: skip` is kept. */
 export function staleStateLabels(current: readonly string[], state: TriageState): string[] {
   const keep = STATE_LABELS[state].name.toLowerCase();
   return current.filter(
@@ -103,16 +85,6 @@ export function staleStateLabels(current: readonly string[], state: TriageState)
       label.toLowerCase() !== keep &&
       !MAINTAINER_LABELS.includes(label.toLowerCase()),
   );
-}
-
-/** The issue's state label now, if it has one, ignoring `triage: in progress`. */
-export function currentState(labels: readonly string[]): TriageState | null {
-  for (const [state, spec] of Object.entries(STATE_LABELS)) {
-    if (state !== "inProgress" && labels.some((l) => l.toLowerCase() === spec.name)) {
-      return state as TriageState;
-    }
-  }
-  return null;
 }
 
 /** A feature request's state, by recommendation. One without a recommendation is discussed. */
