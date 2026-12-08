@@ -23,7 +23,7 @@ Each agent follows a skill that the repository commits, `.agents/skills/<agent>/
 - **The factory checks the agent's work.** It runs `vp run ready` itself before it opens a pull request.
 - **The factory decides what merges.** Without a human, it merges only approved pull requests from maintainers, and the triage and build agents' own pull requests where the repository's policy lists every changed path, and never a change to `.github/`, `.agents/` or `.vite-hooks/`.
 
-The model is GLM-5.3 on Workers AI, called through AI Gateway.
+The model is Claude Opus 5.5, called through AI Gateway, with GLM-5.3 on Workers AI as its fallback.
 
 How each agent works, and how to use it on a repository, is in [`docs/agents/`](docs/agents/).
 
@@ -86,7 +86,7 @@ Set the Actions secrets on the repository or the organization; a repository secr
 The AI Gateway, which serves the model calls:
 
 - `AI_GATEWAY_ACCOUNT_ID` (secret): the AI Gateway account's ID. The factory Worker (`src/sandbox-agent.ts`) makes every model call through that account's `default` gateway.
-- `AI_GATEWAY_API_TOKEN` (secret): an API token for the AI Gateway account, with **Workers AI: Read**, for the same calls.
+- `AI_GATEWAY_API_TOKEN` (secret): an API token for the AI Gateway account, with **Workers AI: Read**, for the same calls. That account pays for Claude Opus 5.5: its `default` gateway must be authenticated (the default for a new gateway), and the account needs [Unified Billing](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) credits, or an Anthropic key stored on that gateway under the `default` alias. Without them, every call falls back to GLM-5.3.
 
 Cloudflare, the account the Workers run in:
 
@@ -154,7 +154,7 @@ website Worker ─► Cloudflare API (read-only) ─► Workflows, Workers Logs
 - **[Workflows](https://developers.cloudflare.com/workflows/):** each run is a `ThinkWorkflow`. Its steps are durable and retried on their own, so a restarted run resumes where it stopped, and `step.prompt` runs an agent turn as a step and checks its output against a schema. bump-deps runs one at a time, triage, review and plan two each, build six (and at most three per board), and runs are kept for 30 days. Run ids make repeats harmless: a re-delivered cron joins that day's `bump-<date>` run, and a triage or review id includes the webhook delivery id, so a redelivery is a duplicate.
 - **[Containers](https://developers.cloudflare.com/containers/):** the sandboxes (`factory-bump-deps-sandbox`, `factory-triage-sandbox`, `factory-review-sandbox`, `factory-plan-sandbox` and `factory-build-sandbox`, instance type `standard-2`), from the Cloudflare-managed `cloudflare/debian-trixie` image, so there is no Dockerfile. Only a run's prepare step starts one. It stops after 30 idle minutes, and the run destroys it at cleanup.
 - **Container snapshots:** every run starts a fresh sandbox, destroying any left running. When it starts from the image, after installing git, libatomic1 and Vite+, the prepare step snapshots the sandbox before cloning, so the snapshot holds tools only. Later runs of the same agent, on any issue or pull request, restore it and skip the installs. It is keyed on the image and the install script, retaken weekly, and rebuilt if a restore fails. A repository with an [environment](#repository-environments) gets a second snapshot per agent, taken right after its setup ran on the default branch, before any pull request or agent code runs; the clone token is never in it.
-- **[Workers AI](https://developers.cloudflare.com/workers-ai/) and [AI Gateway](https://developers.cloudflare.com/ai-gateway/):** the model is GLM-5.3 (`@cf/zai-org/glm-5.3`), called over HTTPS through the AI Gateway account's `default` gateway. That account may differ from the one the Workers run in.
+- **[AI Gateway](https://developers.cloudflare.com/ai-gateway/) and [Workers AI](https://developers.cloudflare.com/workers-ai/):** the model is Claude Opus 5.5 (`anthropic/claude-opus-5.5`, from AI Gateway's catalog), called over HTTPS through the AI Gateway account's `default` gateway. That account may differ from the one the Workers run in. A model call that Opus fails before any output, for example because the account has no credits for it, goes to GLM-5.3 on Workers AI (`@cf/zai-org/glm-5.3`) instead. The `model-served` log names the model that answered a run, and is a warning when it is the fallback.
 - **[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/):** the factory writes structured events (`log(event, fields)`) tagged with the run id, and the website and `scripts/logs.ts` read them back per run.
 - **[Secrets](https://developers.cloudflare.com/workers/configuration/secrets/):** listed under [Configuration](#configuration). GitHub credentials are used only inside Workflow steps, and the AI Gateway token only for model calls. None reaches the sandbox or the agent's tools.
 
