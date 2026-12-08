@@ -1,10 +1,17 @@
 {
   "id": "restack",
   "title": "Restack m2-m4 onto main after the squash merges",
-  "depends_on": ["m4", "rm4"],
+  "depends_on": [
+    "m4",
+    "rm4"
+  ],
   "files": [],
-  "branches": ["factory-m1/m2r-status-json", "factory-m1/m3r-scheduler", "factory-m1/m4r-builder"],
-  "brief": "Restack task (decisions.md: 'Restack after the squash merges'). The user squash-merged #41, #42, #44, #45 and #47 into main (43a0efe when recorded; #48 and #49 on top), so m2 (factory-m1/m2-status-json, d38d5e0), m3 (factory-m1/m3-scheduler, b78a52f) and m4 (factory-m1/m4-builder, its final tip after any fm4/fm4b rounds, in results/m4-a1.json and fm4*/ results) sit on commits main holds only as squashes. Fetch origin/main. Rebase m2 with `git rebase --onto origin/main 8d60b51 <m2 tip>` (8d60b51 is m1's final tip, the base of m2), then each next layer onto the rebased one (m3: --onto <m2r tip> d38d5e0; m4: --onto <m3r tip> b78a52f). Push them to NEW branch names factory-m1/m2r-status-json, factory-m1/m3r-scheduler and factory-m1/m4r-builder (no force-push; never touch the old branches or main). Export GIT_AUTHOR_* and GIT_COMMITTER_* (Dunqing, per decisions.md) for every rebase, and check %an/%cn on every commit before pushing. Run `vp check --fix` only if the gate fails on formatting, and rerun the gate `vp run ready` (node_modules/.bin/vp, pnpm 12.25.1) on each restacked layer. Resolve conflicts with main only where they are mechanical; leave PR #50 (implement/standalone-feature, the user's own PR) alone. If a conflict is not mechanical, or a layer conflicts with #50's area (index.ts, agents.ts, cloudflare.config.ts, relay.yml, triage/, AGENTS.md, README.md), write status 'blocked' with the conflict and stop. Report each new SHA, each conflict and how it was resolved, and the gate result per layer. Open no PR.",
+  "branches": [
+    "factory-m1/m2r-status-json",
+    "factory-m1/m3r-scheduler",
+    "factory-m1/m4r-builder"
+  ],
+  "brief": "Restack task (decisions.md: 'Restack after the squash merges'). The user squash-merged #41, #42, #44, #45 and #47 into main (43a0efe when recorded; #48 and #49 on top), so m2 (factory-m1/m2-status-json, d38d5e0), m3 (factory-m1/m3-scheduler, b78a52f) and m4 (factory-m1/m4-builder, its final tip after any fm4/fm4b rounds, in results/m4-a1.json and fm4*/ results) sit on commits main holds only as squashes. Fetch origin/main. Rebase m2 with `git rebase --onto origin/main 8d60b51 <m2 tip>` (8d60b51 is m1's final tip, the base of m2), then each next layer onto the rebased one (m3: --onto <m2r tip> d38d5e0; m4: --onto <m3r tip> b78a52f). Push them to NEW branch names factory-m1/m2r-status-json, factory-m1/m3r-scheduler and factory-m1/m4r-builder (no force-push; never touch the old branches or main). Export GIT_AUTHOR_* and GIT_COMMITTER_* (Dunqing, per decisions.md) for every rebase, and check %an/%cn on every commit before pushing. Run `vp check --fix` only if the gate fails on formatting, and rerun the gate `vp run ready` (node_modules/.bin/vp, pnpm 12.25.1) on each restacked layer. Resolve conflicts with main only where they are mechanical; if a conflict is not mechanical, write status 'blocked' with the conflict and stop. Target origin/main only: PR #50 is a POC the user won't merge (decisions.md), so ignore it. Report each new SHA, each conflict and how it was resolved, and the gate result per layer. Open no PR.",
   "model": null,
   "status": "todo",
   "session": null,
