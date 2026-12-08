@@ -72,11 +72,12 @@ export interface MergeState {
 }
 
 /**
- * How a merge check ends before merging: `stopped` when another run or a person takes over
- * (a push starts its own run; a close, a draft or `review: skip` is a person's choice), and
- * `not-merged` when nothing else will act, so the run says why on the pull request.
+ * How a merge check ends before merging: `superseded` when someone pushed (the push's own run
+ * reviews the new head), `stopped` when a person's choice takes over (a close, a draft or
+ * `review: skip`), and `not-merged` when nothing else will act, so the run says why on the
+ * pull request.
  */
-export type MergeStop = { status: "stopped" | "not-merged"; reason: string };
+export type MergeStop = { status: "stopped" | "not-merged" | "superseded"; reason: string };
 
 /**
  * How the merge came about, for the checks only a person's instruction adds: `byLabel` when a
@@ -101,7 +102,11 @@ export function stopReason(
 ): MergeStop | null {
   const stopped = (reason: string): MergeStop => ({ status: "stopped", reason });
   if (!current.open) return stopped("it was closed");
-  if (current.headSha !== reviewed.headSha) return stopped("someone pushed to it");
+  // Their push starts its own run, so this one is superseded — as a push during the review
+  // is, and as the rebase queue words a branch that moved under its run.
+  if (current.headSha !== reviewed.headSha) {
+    return { status: "superseded", reason: "someone pushed to it" };
+  }
   if (current.baseRef !== reviewed.baseRef) {
     return { status: "not-merged", reason: retargetedReason(current.baseRef) };
   }
@@ -402,9 +407,11 @@ export interface QueueEnd {
 }
 
 /**
- * What a review run that ended `kind` reports to the rebase queue: a merge, a run someone took
- * over, or a run that failed, as itself; a run that approved the pull request and did not merge
- * it as `not-merged`; and a run that never reviewed it as `skipped`.
+ * What a review run that ended `kind` reports to the rebase queue: a merge, a branch that moved
+ * under the run (its `superseded`: a push) or a run that failed, as itself; a run that approved
+ * the pull request and did not merge it as `not-merged`; and a run that never reviewed it, or
+ * whose pull request no longer qualifies (its `stopped` ends: a close, a draft, `review: skip`
+ * or the merge label's withdrawal), as `skipped`.
  */
 export function queueEnd(kind: QueueEndKind): QueueEnd {
   switch (kind) {
@@ -415,8 +422,8 @@ export function queueEnd(kind: QueueEndKind): QueueEnd {
     case "not-eligible":
       return { outcome: "not-merged", comment: false };
     case "skipped":
-      return { outcome: "skipped", comment: false };
     case "stopped":
+      return { outcome: "skipped", comment: false };
     case "superseded":
       return { outcome: "superseded", comment: false };
     case "failed":

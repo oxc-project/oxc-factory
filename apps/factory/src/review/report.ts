@@ -9,6 +9,7 @@ import {
   autoMergeAllows,
   type PathChange,
 } from "../protected.ts";
+import { MERGE_LABEL } from "../rebase/webhook.ts";
 import { retargetedReason } from "./merge.ts";
 
 /** What the agent returns after reviewing. Every field is required; see the sentinels. */
@@ -413,16 +414,31 @@ export function mergeMarker(runId: string): string {
 }
 
 /**
- * The comment when a run promised to merge and then did not. `retry` says whether another
- * `/review` could merge it; a policy refusal (`policyRefusal`) leaves it to a person.
+ * Which retry a run that approved and did not merge names: the `/review` comment a maintainer
+ * reruns it with, the merge label the rebase queue carries, or nothing when the end is final.
+ */
+export type NotMergedRetry = "review" | "merge-label" | null;
+
+/**
+ * The comment when a run promised to merge and then did not. `retry` names whose retry it
+ * says: `review` when another `/review` could merge it, `merge-label` for a run the rebase queue
+ * handed over — its hand-back has just taken the merge label off, and on a head the factory
+ * rebased only the author's own `/review` lifts the refusal (`personInstructsMerge()`), so the
+ * queue's retry is the label — and nothing when a final refusal (`policyRefusal`) leaves it to
+ * a person.
  */
 export function renderNotMergedComment(
   runId: string,
   headSha: string,
   reason: string,
-  retry: boolean,
+  retry: NotMergedRetry,
 ): string {
-  const next = retry ? " Comment `/review` to try again." : "";
+  const next =
+    retry === "review"
+      ? " Comment `/review` to try again."
+      : retry === "merge-label"
+        ? ` Add the ${inlineCode(MERGE_LABEL, { comment: true })} label to try again.`
+        : "";
   return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason, { comment: true, ownTextAfter: true })}.${next}`;
 }
 

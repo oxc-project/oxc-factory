@@ -579,7 +579,12 @@ describe("paths in the review body", () => {
 
 describe("renderNotMergedComment", () => {
   it("carries the run's merge marker and neutralizes the reason", () => {
-    const comment = renderNotMergedComment("review-15-actions-1", SHA, "blocked by @alice", true);
+    const comment = renderNotMergedComment(
+      "review-15-actions-1",
+      SHA,
+      "blocked by @alice",
+      "review",
+    );
     expect(comment.startsWith("<!-- oxc-factory:review-merge run=review-15-actions-1 -->\n")).toBe(
       true,
     );
@@ -587,17 +592,29 @@ describe("renderNotMergedComment", () => {
   });
 
   it("offers /review only when another run could merge it", () => {
-    expect(renderNotMergedComment("r", SHA, "the checks failed", true)).toMatch(
+    expect(renderNotMergedComment("r", SHA, "the checks failed", "review")).toMatch(
       /failed\. Comment `\/review` to try again\.$/,
     );
-    expect(renderNotMergedComment("r", SHA, "a person must merge it", false)).toMatch(
+    expect(renderNotMergedComment("r", SHA, "a person must merge it", null)).toMatch(
+      /a person must merge it\.$/,
+    );
+  });
+
+  it("names the merge label, never /review, as a queue run's retry", () => {
+    expect(renderNotMergedComment("r", SHA, "the checks failed", "merge-label")).toMatch(
+      /failed\. Add the `merge: run` label to try again\.$/,
+    );
+    expect(renderNotMergedComment("r", SHA, "the checks failed", "merge-label")).not.toMatch(
+      /\/review/,
+    );
+    expect(renderNotMergedComment("r", SHA, "a person must merge it", null)).toMatch(
       /a person must merge it\.$/,
     );
   });
 
   it("keeps a branch name that ends in a closing keyword intact", () => {
     const reason = retargetedReason("release/fix");
-    expect(renderNotMergedComment("review-15-actions-1", SHA, reason, true)).toContain(
+    expect(renderNotMergedComment("review-15-actions-1", SHA, reason, "review")).toContain(
       "its base branch changed to `release/fix` after the review read the old one.",
     );
   });

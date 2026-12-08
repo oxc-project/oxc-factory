@@ -100,10 +100,12 @@ export type MergeOutcome =
   /** `final` when another `/review` cannot merge it either (`MergeDecision`'s `final`). */
   | { status: "not-merged"; reason: string; final?: true }
   /**
-   * Someone pushed (which starts its own run), closed it, made it a draft or labeled it
-   * `review: skip`: no comment. A retarget starts no run, so it ends as `not-merged`.
+   * Someone closed it, made it a draft or labeled it `review: skip`: no comment. A retarget
+   * starts no run, so it ends as `not-merged`.
    */
-  | { status: "stopped"; reason: string };
+  | { status: "stopped"; reason: string }
+  /** Someone pushed, which starts its own run: no comment. */
+  | { status: "superseded"; reason: string };
 
 /** What the merge step did: a `MergeOutcome`, or enqueued the reviewed commit (`nodeId`'s). */
 type Squashed = MergeOutcome | { status: "queued"; nodeId: string };
@@ -198,6 +200,16 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       try {
         merge = await this.#merge(pr, runId, step, order);
       } catch (error) {
+        // The queue's entry ends, so its next one starts now rather than on the queue's alarm,
+        // and the merge label comes off with it. Best effort, as the review catch above: the
+        // alarm settles the entry anyway.
+        if (order.byLabel) {
+          await this.#handBackQueue(step, pr.number, null, runId, { status: "failed" }).catch(
+            () => {
+              // Recorded with the run by the Workflows engine; the queue's alarm settles the entry.
+            },
+          );
+        }
         await logFailure(step, "record-merge-failure", runId, error);
         throw error;
       }
@@ -442,7 +454,12 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           pr,
           botLogin,
           mergeMarker(runId),
-          renderNotMergedComment(runId, headSha, end.reason ?? "", !end.final),
+          renderNotMergedComment(
+            runId,
+            headSha,
+            end.reason ?? "",
+            end.final ? null : "merge-label",
+          ),
         );
         log("queue-not-merged", { runId, pr, reason: end.reason, comment: url });
       });
@@ -636,7 +653,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         if (current.merged) {
           return { state: "done" as const, outcome: mergedOutcome(current.merge_commit_sha) };
         }
-        const end = (status: "not-merged" | "stopped", reason: string) => ({
+        const end = (status: "not-merged" | "stopped" | "superseded", reason: string) => ({
           state: "done" as const,
           outcome: { status, reason } satisfies MergeOutcome,
         });
@@ -693,7 +710,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           pr.number,
           botLogin,
           mergeMarker(runId),
-          renderNotMergedComment(runId, pr.headSha, reason, !final),
+          renderNotMergedComment(runId, pr.headSha, reason, final ? null : "review"),
         );
         log("merge-skipped", { runId, reason, comment: url });
       });
