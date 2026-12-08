@@ -215,3 +215,4 @@
 - 2026-12-08 07:25Z: report session r2 (session_018ogydZei2aRM2DRhXGkqWt) took over from r1. Told the #43 worker (session_018ogydZkEfAsn36dpKV6d7g) to report here; it holds at board c6fba64. Re-asked the user F13.
 - 2026-12-08 07:36Z: user: "1 and raise the cap to max" for F13 (decisions.md). Starting the F13 fix worker; #43 holds until it deploys.
 - 2026-12-08 09:36Z: F13 worker: fix/plan-brief-cap 156dd35, gate passed (worker-reported). User delegated bug-fix decisions until #43 finishes (decisions.md). Told the F13 worker to open its PR.
+- 2026-12-08 09:41Z: F13 #66 merged d1c78eb (user approved in the worker's session after the relay was refused); Deploy 48031482325 success (spot-checked). #43 worker told to add plan: run. Started bugs worker session_018ogydYx2YeC11KJmqDRVB8 (four pre-existing bugs from #66's review, one PR). F13 worker session_018ogydbyc9JQHcssHcHJ7zX done, to archive after 30 min idle. Branch to delete: fix/plan-brief-cap.
