@@ -28,12 +28,18 @@ export interface Trigger {
   kind: TriggerKind;
   /**
    * GitHub's `X-GitHub-Delivery`, or the hand-over id of the workflow handing it over:
-   * `fix-<sha>` or `build-<sha>` (`handOverId()`), or `rebase-<sha>`, the rebase queue's
+   * `fix-<sha>` or `build-<sha>` (`handOverId()`), or `rebase-<sha>-<entry delivery>`, the rebase queue's
    * (`handOverId()` in `src/rebase/webhook.ts`). Part of the run id, so redeliveries dedupe.
    */
   deliveryId: string;
   /** Who commented, for `command`. */
   commenter?: string;
+  /**
+   * For `rebase`: the id of the writer's `/merge` comment the queue entry came from, when it
+   * came from one rather than the merge label. Review reads it live as the merge instruction
+   * (`personInstructsMerge()` in `pr.ts`). Set only by the rebase queue's hand-over.
+   */
+  mergeCommand?: number;
 }
 
 export type Route = { trigger: Trigger } | { ignore: string };

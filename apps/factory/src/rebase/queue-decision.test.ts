@@ -3,7 +3,9 @@ import {
   admit,
   ENTRY_OUTCOMES,
   entryEnded,
+  entryTrigger,
   MAX_QUEUE_ENTRIES,
+  queueEntry,
   type QueueEntry,
 } from "./queue-decision.ts";
 
@@ -65,5 +67,30 @@ describe("entryEnded", () => {
     expect(entryEnded([entry(16), entry(15)], { pr: 15, outcome: "merged" })).toEqual({
       action: "none",
     });
+  });
+});
+
+describe("queueEntry and entryTrigger", () => {
+  it("keep a label entry's adder and a /merge entry's comment, and give the trigger back", () => {
+    const label = { pr: 15, kind: "merge-label" as const, deliveryId: "d1", labeler: "alice" };
+    expect(queueEntry(label)).toEqual({ pr: 15, deliveryId: "d1", labeler: "alice" });
+    expect(entryTrigger(queueEntry(label))).toEqual(label);
+    const command = {
+      pr: 16,
+      kind: "merge-command" as const,
+      deliveryId: "d2",
+      commenter: "bob",
+      commentId: 901,
+    };
+    expect(queueEntry(command)).toEqual({
+      pr: 16,
+      deliveryId: "d2",
+      command: { commenter: "bob", commentId: 901 },
+    });
+    expect(entryTrigger(queueEntry(command))).toEqual(command);
+  });
+
+  it("reads an entry stored before the command as the label's", () => {
+    expect(entryTrigger({ pr: 15, deliveryId: "d1", labeler: "alice" }).kind).toBe("merge-label");
   });
 });

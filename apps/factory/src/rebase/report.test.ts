@@ -105,7 +105,7 @@ describe("the run-end comments", () => {
     runId: "rebase-15-actions-48031726752",
     repo: "oxc-project/oxc-factory",
     headSha: SHA,
-    label: "merge: run",
+    via: "label" as const,
   };
 
   it("names why a skipped entry ended and that the merge label was removed", () => {
@@ -130,6 +130,20 @@ describe("the run-end comments", () => {
     expect(comment).toContain(
       "adds the `merge: run` label again, removing it first if it is still there",
     );
+  });
+
+  it("tells a /merge entry to comment again, and removes no label", () => {
+    const command = { ...END, via: "command" as const, reason: "it is a draft" };
+    const skipped = renderSkippedComment(command);
+    expect(skipped).toContain(
+      "I took this pull request out of the merge queue: it is a draft. To enter it again, someone who can push comments `/merge`.",
+    );
+    expect(skipped).not.toContain("label");
+    for (const render of [renderSupersededComment, renderFailedComment]) {
+      const comment = render(command);
+      expect(comment).toContain("someone who can push comments `/merge`.");
+      expect(comment).not.toContain("label");
+    }
   });
 
   it("says a failed run failed, and how to retry", () => {

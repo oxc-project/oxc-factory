@@ -123,7 +123,7 @@ describe("reviewRunId", () => {
       "actions-47026461958",
       handOverId("fix", sha),
       handOverId("build", sha),
-      rebaseHandOverId(sha),
+      rebaseHandOverId(sha, "actions-48031726752"),
     ]) {
       expect(reviewRunId({ pr: 123456, deliveryId })).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/);
     }
@@ -139,9 +139,13 @@ describe("handOverId", () => {
 
   it("takes the rebase queue's hand-over id as the rebase trigger's delivery id", () => {
     const sha = "0123456789abcdef0123456789abcdef01234567";
-    // The queue's own `handOverId()` in `src/rebase/webhook.ts`, which names the rebased head.
-    expect(rebaseHandOverId(sha)).toBe("rebase-0123456789ab");
-    const handOver: Trigger = { pr: 15, kind: "rebase", deliveryId: rebaseHandOverId(sha) };
-    expect(reviewRunId(handOver)).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/);
+    // The queue's own `handOverId()` in `src/rebase/webhook.ts`, which names the rebased head
+    // and the queue entry's delivery.
+    for (const delivery of ["actions-48031726752", "a".repeat(64)]) {
+      const deliveryId = rebaseHandOverId(sha, delivery);
+      expect(deliveryId.startsWith("rebase-0123456789ab-")).toBe(true);
+      const handOver: Trigger = { pr: 123456, kind: "rebase", deliveryId };
+      expect(reviewRunId(handOver)).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/);
+    }
   });
 });

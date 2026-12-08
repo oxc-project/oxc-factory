@@ -67,6 +67,8 @@ interface Mocked {
   files: unknown[];
   /** Who can push: `hasWriteAccess` answers "write" for these logins, "read" for everyone else. */
   writers: string[];
+  /** The comments `issues.getComment` answers, by id; any other id is a 404. */
+  comments: Record<number, unknown>;
 }
 
 /**
@@ -90,7 +92,14 @@ function mockGithub(mocked: Partial<Mocked> = {}) {
       listFiles: async () => ({ data: files }),
       listCommits: async () => ({ data: commits }),
     },
-    issues: { listEvents: async () => ({ data: events }) },
+    issues: {
+      listEvents: async () => ({ data: events }),
+      getComment: async ({ comment_id }: { comment_id: number }) => {
+        const comment = mocked.comments?.[comment_id];
+        if (!comment) throw Object.assign(new Error("Not Found"), { status: 404 });
+        return { data: comment };
+      },
+    },
     repos: {
       getCommit: async () => {
         getCommitCalls++;
@@ -118,8 +127,20 @@ function reader(records: Record<string, string> = {}): RebaseRunReader {
 const handOver: Trigger = {
   pr: 15,
   kind: "rebase",
-  deliveryId: `rebase-${HEAD.slice(0, 12)}`,
+  deliveryId: `rebase-${HEAD.slice(0, 12)}-actions-48031726752`,
 };
+
+/** The queue's hand-over of a pull request a writer's `/merge` comment entered. */
+const commandHandOver: Trigger = { ...handOver, mergeCommand: 901 };
+
+/** A `/merge` comment on pull request 15, as `issues.getComment` returns it. */
+function mergeComment(login: string, body = "/merge", type = "User") {
+  return {
+    body,
+    issue_url: "https://api.github.com/repos/oxc-project/oxc-factory/issues/15",
+    user: { login, type },
+  };
+}
 
 /** A push to the pull request's branch. */
 const push: Trigger = { pr: 15, kind: "synchronize", deliveryId: "72d3162e-cc78-11e3-81ab" };
@@ -231,6 +252,38 @@ describe("loadPullRequest", () => {
           { [HEAD]: RUN },
         )
       ).pr.eligibility,
+    ).toEqual(REFUSED);
+  });
+
+  it("lifts the refusal for the writer's /merge comment the queue entry came from", async () => {
+    const mocked = (comment: unknown, extra: Partial<Mocked> = {}) => ({
+      message: withRebaseTrailer("A change", RUN),
+      comments: comment ? { 901: comment } : {},
+      ...extra,
+    });
+    const records = { [HEAD]: RUN };
+    const eligibility = async (m: Partial<Mocked>, trigger: Trigger = commandHandOver) =>
+      (await load(m, trigger, records)).pr.eligibility;
+    expect(await eligibility(mocked(mergeComment("bob")))).toEqual({
+      eligible: true,
+      as: "maintainer",
+    });
+    // Deleted, edited, by someone who cannot push, or by a bot: the refusal stands.
+    expect(await eligibility(mocked(null))).toEqual(REFUSED);
+    expect(await eligibility(mocked(mergeComment("bob", "/merge later")))).toEqual(REFUSED);
+    expect(await eligibility(mocked(mergeComment("bob"), { writers: ["alice"] }))).toEqual(REFUSED);
+    expect(await eligibility(mocked(mergeComment("app[bot]", "/merge", "Bot")))).toEqual(REFUSED);
+    // A hand-over that names no comment reads none, however many `/merge` comments there are.
+    expect(await eligibility(mocked(mergeComment("bob")), handOver)).toEqual(REFUSED);
+    // The comment is the instruction, whatever labels the pull request has: the merge checks
+    // watch it, not the label.
+    expect(
+      await eligibility(
+        mocked(null, {
+          pr: { labels: [{ name: MERGE_LABEL }] },
+          events: [labeled(MERGE_LABEL, { login: "bob", type: "User" })],
+        }),
+      ),
     ).toEqual(REFUSED);
   });
 
