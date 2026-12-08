@@ -175,3 +175,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-08 16:33Z: E2 is a bug fix (r4)
 - User: "E2 counts as a bug fix, let it merge". Phase 0 E2 (transient retries) merges under Q2 without per-PR approval.
+
+## 2026-12-08 16:48Z: /merge comment command (r4)
+- pull_request_target relay runs still fail at startup (policy not fixed). User: "not fixed yet, we may also support comment command now". A `/merge` comment by a writer enters the rebase queue alongside the label (issue_comment runs from the default branch, also on conflicted PRs). Worker session_018ogydYZhNbeiRNRJ1dSRKQ; a feature, the user approves its PR.
