@@ -34,7 +34,13 @@ import { rejectedStep, trackSteps } from "../plan/track-steps.ts";
 import { BUILD_STEP_MS, FIX_STEP_MS, STATUS_CAPS } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
-import { isLinkChange, isSensitivePath, triageForbidden, type PathChange } from "../protected.ts";
+import {
+  isLinkChange,
+  isSensitivePath,
+  plannedForbidden,
+  triageForbidden,
+  type PathChange,
+} from "../protected.ts";
 import type { RepoPolicy } from "../policy.ts";
 import {
   CLEANUP_STEP,
@@ -1114,8 +1120,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
 
 /**
  * The run's end for a change that leaves the task's area, carries a symbolic link, or touches a
- * path no triage fix or planned task may change (the floor and the repository's policy), and, for
- * an `implement: run` board's task, a file that runs in CI or at deploy time, or null. A hard rule, independent of the prompt and the skill; no retry changes it.
+ * path the factory never commits from the task (the floor and the repository's policy:
+ * `plannedForbidden()`, which allows the skills, or, for an `implement: run` board's task,
+ * `triageForbidden()`), and, for that task, a file that runs in CI or at deploy time, or null. A hard rule, independent of the prompt and the skill; no retry changes it.
  */
 function refusedChange(
   changes: readonly PathChange[],
@@ -1133,7 +1140,10 @@ function refusedChange(
       links: pathList(area.links),
     });
   }
-  const forbidden = changes.filter(triageForbidden(policy)).map((change) => change.path);
+  // A planned task may write the skills (`plannedForbidden()`); an `implement: run` board keeps
+  // the triage floor, since no planner narrowed its area.
+  const bar = implement ? triageForbidden(policy) : plannedForbidden(policy);
+  const forbidden = changes.filter(bar).map((change) => change.path);
   if (forbidden.length > 0) {
     log("protected-change-rejected", { runId, paths: forbidden }, "error");
     return failed("it changed paths the factory never commits", false, {
