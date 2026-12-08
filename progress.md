@@ -182,3 +182,4 @@
 - 2026-12-08 02:38Z: fm9 landed 927a12e (1 ff commit on 3b2b13d, Dunqing/Dunqing; gate passed, worker-reported; 2 nit-bugs and nit fixed; the edit-time check uses GraphQL in production). rfm9 claimed.
 - 2026-12-08 02:38Z: started rfm9 (session_018ogydc9RydANgPK6ieBNS2). Running: rfm9. Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z.
 - 2026-12-08 02:40Z: rfm9 landed (1 doc nit: resuming an implement board needs plan: approved re-added, docs/agents/plan.md:26; 2 noting-only). No further round; nit becomes a Known gap. m9 final tip 927a12e. All M2 layers done. pm2 claimed.
+- 2026-12-08 02:40Z: started pm2 (session_018ogydYvRKR3CQTmfXPE33H). Running: pm2 (will block for the user's approval of the stack plan in its own session). Check trig_01Kfc9Egp9Ybu6nso8rSHPxR at 03:43Z.
