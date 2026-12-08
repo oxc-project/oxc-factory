@@ -99,3 +99,8 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 ## #43 merges by hand (2026-12-08, report session r1)
 
 - The user picked "Merge by hand (Recommended)" for: "For the #43 live test, how should planned-task PRs merge? Today auto_merge[\"planned-task\"] in .agents/policy.json is empty, so a person merges every planned task." So the policy stays empty and the user merges each task's PR after review; no policy PR.
+
+## GitHub runner as sandbox: design note after #43 (2026-12-08, report session r1)
+
+- The user asked "why not use github runner as a sandbox ?" and, offered a design note by a worker after the #43 live test, said "yes, write the design note after #43".
+- Scope: a short design note (docs/design/) answering how the job gets commands from the Worker (control channel), which token it holds and what it can reach, and which repository its workflow lives in; plus a cost comparison per run against Cloudflare Containers. No implementation. Starts after the #43 live test finishes.
