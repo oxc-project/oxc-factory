@@ -146,3 +146,4 @@
 - 2026-12-08 01:26Z: started m5 (session_018ogydbZsPD5mdJrLWygbzW, from e406f50). Running: m5. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:26Z: report session: recorded the #43 end-to-end live test decision (after m2-m9 merge and deploy; final report includes its checklist). No task changes. Running: m5.
 - 2026-12-08 01:33Z: m5 landed 53e94ae on factory-m1/m5-review-merge (1 commit on e406f50, Dunqing/Dunqing; gate passed, worker-reported; deviations: build/workflow.ts, builder.ts, plan/webhook.ts, docs/agents/ outside files, as briefed). Row 6 gotchas added to m6. rm5 claimed.
+- 2026-12-08 01:33Z: started rm5 (session_018ogydYcyaCPwPpsDtL897S). Running: rm5. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
