@@ -29,10 +29,16 @@ import {
   comparedFiles,
   mergeReadiness,
   needsCheckGate,
+  graphqlRefusal,
+  QUEUE_REMOVED_REASON,
+  queueProgress,
+  queueTimeoutReason,
+  refusedForMergeQueue,
   stopReason,
   toChangedFile,
   waitedReason,
   type MergeState,
+  type QueueState,
   type WaitedCheck,
 } from "./merge.ts";
 import {
@@ -40,6 +46,7 @@ import {
   isTransient,
   rateLimitWaitMs,
   loadCheckGate,
+  loadMergeQueue,
   loadPullRequest,
   type PullRequestContext,
 } from "./pr.ts";
@@ -79,6 +86,9 @@ const COMPARE_RATE_LIMIT_BUDGET_MS = 3 * 60_000;
 /** How long a run waits for the checks before it gives up on merging. */
 const MERGE_WAIT_MINUTES = 30;
 
+/** How long a run waits for the merge queue to merge what it enqueued before it takes it out. */
+const QUEUE_WAIT_MINUTES = 60;
+
 export type MergeOutcome =
   | { status: "merged"; sha: string }
   /** Something stopped the merge; the run says why on the pull request. */
@@ -89,6 +99,9 @@ export type MergeOutcome =
    * `review: skip`: no comment. A retarget starts no run, so it ends as `not-merged`.
    */
   | { status: "stopped"; reason: string };
+
+/** What the merge step did: a `MergeOutcome`, or enqueued the reviewed commit (`nodeId`'s). */
+type Squashed = MergeOutcome | { status: "queued"; nodeId: string };
 
 export type ReviewResult =
   | { status: "skipped"; reason: string }
@@ -575,8 +588,13 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         };
       });
       if (check.state === "done") outcome = check.outcome;
-      else if (check.state === "ready") outcome = await this.#squash(pr, runId, step);
-      else {
+      else if (check.state === "ready") {
+        const squashed = await this.#squash(pr, runId, step);
+        outcome =
+          squashed.status === "queued"
+            ? await this.#awaitQueue(pr, squashed.nodeId, runId, step)
+            : squashed;
+      } else {
         // A rate-limited read leaves the last state and check as they were.
         if (check.mergeableState !== null) {
           lastState = check.mergeableState;
@@ -607,6 +625,110 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       });
     }
     return outcome;
+  }
+
+  /**
+   * Waits, at most `QUEUE_WAIT_MINUTES`, for the merge queue to merge the commit the merge step
+   * enqueued, so the run reports a merge (and hands a build pull request's board back) only once
+   * GitHub has merged it. Each queue check stops as a merge check does (`stopReason()`), and
+   * checks the policy again for the App's pull requests; on a stop, a refusal, a timeout or a
+   * failure, it takes the pull request out of the queue. The queue's merge is attributed to the
+   * App, whose events the relay skips, so nothing else tells the plan agent.
+   */
+  async #awaitQueue(
+    pr: PullRequestContext,
+    nodeId: string,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<MergeOutcome> {
+    const ref = this.#repo;
+    try {
+      let removed = 0;
+      for (let minute = 1; minute <= QUEUE_WAIT_MINUTES; minute++) {
+        const check = await step.do(
+          `queue-check-${minute}`,
+          GITHUB_RETRY,
+          async (): Promise<MergeOutcome | "removed" | null> => {
+            const { github } = await connectApp(this.#creds, ref);
+            const current = await github.rest.pulls.get({ ...ref, pull_number: pr.number }).then(
+              ({ data }) => data,
+              (error: unknown) => {
+                if (!isRateLimited(error)) throw error;
+                log("merge-rate-limited", { runId, minute, ...describeError(error) }, "warn");
+                return undefined;
+              },
+            );
+            if (!current) return null;
+            if (current.merged) {
+              log("merged", {
+                runId,
+                pr: pr.url,
+                reviewed: pr.headSha,
+                commit: current.merge_commit_sha,
+              });
+              return mergedOutcome(current.merge_commit_sha);
+            }
+            const stop = stopReason(mergeState(current), pr);
+            if (stop) {
+              log("merge-stopped", { runId, queue: true, ...stop });
+              return leaveQueue(github, nodeId, runId, stop);
+            }
+            const kind = appKind(pr.eligibility);
+            const refused = kind
+              ? await this.#policyAtMerge(
+                  github,
+                  pr,
+                  kind,
+                  current.base.ref,
+                  current.changed_files,
+                  runId,
+                )
+              : null;
+            if (refused) return leaveQueue(github, nodeId, runId, refused);
+            const progress = queueProgress(await queueState(github, nodeId));
+            if (progress.state === "merged") {
+              log("merged", { runId, pr: pr.url, reviewed: pr.headSha, commit: progress.sha });
+              return mergedOutcome(progress.sha);
+            }
+            if (progress.state === "removed") {
+              log("dequeued-by-github", { runId, confirmed: removed > 0 });
+              return "removed";
+            }
+            return null;
+          },
+        );
+        if (check === "removed" && ++removed >= 2) {
+          return { status: "not-merged", reason: QUEUE_REMOVED_REASON };
+        }
+        if (check !== "removed") removed = 0;
+        if (check && check !== "removed") return check;
+        await step.sleep(`queue-wait-${minute}`, "1 minute");
+      }
+      return await step.do("queue-timeout", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, ref);
+        return leaveQueue(github, nodeId, runId, {
+          status: "not-merged",
+          reason: queueTimeoutReason(QUEUE_WAIT_MINUTES),
+        });
+      });
+    } catch (error) {
+      // Nothing may merge after the run ends without reporting it: leave the queue, and say why
+      // on the pull request. If that fails too, the run fails with the wait's error.
+      const fields = describeError(error);
+      return await step
+        .do("leave-queue", GITHUB_RETRY, async () => {
+          log("merge-queue-wait-failed", { runId, ...fields }, "error");
+          const { github } = await connectApp(this.#creds, ref);
+          return leaveQueue(github, nodeId, runId, {
+            status: "not-merged",
+            reason:
+              "the run failed while it waited for the merge queue, so I removed it from the queue",
+          });
+        })
+        .catch(() => {
+          throw error;
+        });
+    }
   }
 
   /**
@@ -648,9 +770,14 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     return { status: "not-merged", reason: refused.reason, ...(refused.final && { final: true }) };
   }
 
+  /**
+   * Squash-merges the reviewed commit, or, when the base branch requires a merge queue
+   * (`loadMergeQueue()`, or a direct merge refused by its rule), adds exactly that commit to the
+   * queue, after the same stop and policy checks.
+   */
   async #squash(pr: PullRequestContext, runId: string, step: ThinkWorkflowStep) {
     const ref = this.#repo;
-    return step.do("merge", GITHUB_RETRY, async (): Promise<MergeOutcome> => {
+    return step.do("merge", GITHUB_RETRY, async (): Promise<Squashed> => {
       const { github } = await connectApp(this.#creds, ref);
       // A retry after a merge that went through, but whose answer was lost.
       const { data: current } = await github.rest.pulls.get({ ...ref, pull_number: pr.number });
@@ -676,6 +803,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         );
         if (refused) return refused;
       }
+      if (await loadMergeQueue(github, ref, current.base.ref)) {
+        return enqueue(github, pr, current.node_id, runId);
+      }
       try {
         // `sha` makes GitHub refuse if the head is no longer the commit that was reviewed.
         const { data } = await github.rest.pulls.merge({
@@ -688,10 +818,15 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         return mergedOutcome(data.sha);
       } catch (error) {
         const code = httpStatus(error);
+        const message = error instanceof Error ? error.message : String(error);
+        // A merge queue the rules did not show: enqueue instead, once.
+        if (refusedForMergeQueue(code, message)) {
+          log("merge-queue-required", { runId, ...describeError(error) }, "warn");
+          return enqueue(github, pr, current.node_id, runId);
+        }
         // 405: not mergeable (a rule or check), 409: the head moved, 422: invalid.
         if (code !== 405 && code !== 409 && code !== 422) throw error;
         log("merge-refused", { runId, status: code, ...describeError(error) }, "warn");
-        const message = error instanceof Error ? error.message : String(error);
         return {
           status: "not-merged",
           reason: `GitHub refused the merge (HTTP ${code}: ${message})`,
@@ -699,6 +834,98 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       }
     });
   }
+}
+
+/** The merge queue state of the pull request with node id `nodeId`. */
+async function queueState(github: Octokit, nodeId: string): Promise<QueueState> {
+  const { node } = await github.graphql<{
+    node: { merged: boolean; mergeCommit: { oid: string } | null; isInMergeQueue: boolean } | null;
+  }>(
+    `query ($id: ID!) {
+      node(id: $id) {
+        ... on PullRequest { merged mergeCommit { oid } isInMergeQueue }
+      }
+    }`,
+    { id: nodeId },
+  );
+  if (!node) throw new Error(`pull request ${nodeId} not found`);
+  return {
+    merged: node.merged,
+    mergeCommit: node.mergeCommit?.oid ?? null,
+    isInMergeQueue: node.isInMergeQueue,
+  };
+}
+
+/**
+ * Adds the reviewed commit to the base branch's merge queue. `expectedHeadOid` makes GitHub
+ * refuse if the head is no longer that commit, as `sha` does for a direct merge, and a push
+ * after it takes the pull request out of the queue. A retry that finds it merged or queued
+ * already returns that.
+ */
+async function enqueue(
+  github: Octokit,
+  pr: PullRequestContext,
+  nodeId: string,
+  runId: string,
+): Promise<Squashed> {
+  const state = await queueState(github, nodeId);
+  if (state.merged) return mergedOutcome(state.mergeCommit);
+  if (state.isInMergeQueue) {
+    log("enqueued", { runId, pr: pr.url, reviewed: pr.headSha, retried: true });
+    return { status: "queued", nodeId };
+  }
+  try {
+    await github.graphql(
+      `mutation ($id: ID!, $head: GitObjectID!) {
+        enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) {
+          mergeQueueEntry { position }
+        }
+      }`,
+      { id: nodeId, head: pr.headSha },
+    );
+  } catch (error) {
+    const refusal = graphqlRefusal(error);
+    if (refusal === null) throw error;
+    log("merge-refused", { runId, queue: true, ...describeError(error) }, "warn");
+    return {
+      status: "not-merged",
+      reason: `GitHub refused to add it to the merge queue (${refusal})`,
+    };
+  }
+  log("enqueued", { runId, pr: pr.url, reviewed: pr.headSha });
+  return { status: "queued", nodeId };
+}
+
+/**
+ * Takes the pull request out of the merge queue, and returns `outcome`, or the merge if the
+ * queue merged it first. Throws while it is still queued, so the step retries.
+ */
+async function leaveQueue(
+  github: Octokit,
+  nodeId: string,
+  runId: string,
+  outcome: MergeOutcome,
+): Promise<MergeOutcome> {
+  let state = await queueState(github, nodeId);
+  if (state.isInMergeQueue) {
+    try {
+      await github.graphql(
+        `mutation ($id: ID!) {
+          dequeuePullRequest(input: { id: $id }) { clientMutationId }
+        }`,
+        { id: nodeId },
+      );
+      log("dequeued", { runId, reason: outcome.status === "merged" ? null : outcome.reason });
+    } catch (error) {
+      if (graphqlRefusal(error) === null) throw error;
+      log("dequeue-refused", { runId, ...describeError(error) }, "warn");
+    }
+    state = await queueState(github, nodeId);
+    if (state.isInMergeQueue && !state.merged) {
+      throw new Error("the pull request is still in the merge queue");
+    }
+  }
+  return state.merged ? mergedOutcome(state.mergeCommit) : outcome;
 }
 
 /**

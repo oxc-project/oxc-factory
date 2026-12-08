@@ -4,7 +4,12 @@ import {
   commitStatusResults,
   COMPARE_FILE_CAP,
   comparedFiles,
+  graphqlRefusal,
   hasRequiredChecks,
+  QUEUE_REMOVED_REASON,
+  queueProgress,
+  refusedForMergeQueue,
+  requiresMergeQueue,
   mergeReadiness,
   needsCheckGate,
   NO_CHECKS_GRACE_CHECKS,
@@ -292,5 +297,80 @@ describe("waitedReason", () => {
     expect(waitedReason("unstable", 30, { name: "lint`\n@x", failed: true })).toMatch(
       /check ``lint` @x`` failed and had not passed on a re-run after 30/,
     );
+  });
+});
+
+describe("requiresMergeQueue", () => {
+  it("finds a merge_queue rule among the branch's rules", () => {
+    expect(
+      requiresMergeQueue([
+        { type: "required_status_checks" },
+        { type: "merge_queue", parameters: { merge_method: "SQUASH" } },
+      ] as { type: string }[]),
+    ).toBe(true);
+  });
+
+  it("is false without one, and for unreadable rules (an empty list)", () => {
+    expect(requiresMergeQueue([{ type: "pull_request" }, { type: "deletion" }])).toBe(false);
+    expect(requiresMergeQueue([])).toBe(false);
+  });
+});
+
+describe("refusedForMergeQueue", () => {
+  const message =
+    "Repository rule violations found\n\nChanges must be made through the merge queue";
+
+  it("falls back to the queue only on the merge queue rule's 405", () => {
+    expect(refusedForMergeQueue(405, message)).toBe(true);
+    expect(refusedForMergeQueue(405, "Pull Request is not mergeable")).toBe(false);
+    expect(refusedForMergeQueue(409, message)).toBe(false);
+    expect(refusedForMergeQueue(undefined, message)).toBe(false);
+  });
+});
+
+describe("queueProgress", () => {
+  it("reports a merge only once GitHub has merged it", () => {
+    expect(queueProgress({ merged: true, mergeCommit: SHA, isInMergeQueue: false })).toEqual({
+      state: "merged",
+      sha: SHA,
+    });
+    expect(queueProgress({ merged: false, mergeCommit: null, isInMergeQueue: true })).toEqual({
+      state: "queued",
+    });
+  });
+
+  it("reads an unmerged pull request out of the queue as removed", () => {
+    expect(queueProgress({ merged: false, mergeCommit: null, isInMergeQueue: false })).toEqual({
+      state: "removed",
+      reason: QUEUE_REMOVED_REASON,
+    });
+  });
+});
+
+describe("graphqlRefusal", () => {
+  const graphqlError = (errors: { type?: string; message?: string }[]) =>
+    Object.assign(new Error("Request failed"), { name: "GraphqlResponseError", errors });
+
+  it("returns GitHub's messages for a refused request", () => {
+    expect(
+      graphqlRefusal(graphqlError([{ type: "UNPROCESSABLE", message: "Head ref is outdated" }])),
+    ).toBe("Head ref is outdated");
+  });
+
+  it("leaves rate limits and other errors to the step's retries", () => {
+    expect(graphqlRefusal(graphqlError([{ type: "RATE_LIMITED", message: "slow down" }]))).toBe(
+      null,
+    );
+    expect(graphqlRefusal(graphqlError([{ message: "Something went wrong" }]))).toBe(null);
+    expect(
+      graphqlRefusal(
+        graphqlError([
+          { type: "UNPROCESSABLE", message: "a" },
+          { type: "INTERNAL", message: "b" },
+        ]),
+      ),
+    ).toBe(null);
+    expect(graphqlRefusal(new Error("socket hang up"))).toBe(null);
+    expect(graphqlRefusal("nope")).toBe(null);
   });
 });
