@@ -10,6 +10,9 @@ import {
   parseBuildBranch,
 } from "../branches.ts";
 import { hasWriteAccess, httpStatus, type Octokit, type RepoRef } from "../github.ts";
+import { readLabeled } from "../plan/direction.ts";
+import { isFactoryRebase, parseRebaseTrailer } from "../rebase/marker.ts";
+import { MERGE_LABEL } from "../rebase/webhook.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import {
@@ -47,6 +50,13 @@ export interface PullRequestContext {
 }
 
 /**
+ * The rebase run the factory's record names for a head commit, or null when it records none for
+ * it (`ReviewAgent.rebase()`). Injected, so this module keeps no Durable Object types: the
+ * workflow passes the agent's reader, tests a stub.
+ */
+export type RebaseRunReader = (headSha: string) => Promise<string | null>;
+
+/**
  * Loads the pull request as it is now (not as the webhook described it), or says why this run
  * should not review it.
  */
@@ -55,6 +65,7 @@ export async function loadPullRequest(
   ref: RepoRef,
   trigger: Trigger,
   botLogin: string,
+  rebaseRun: RebaseRunReader,
 ): Promise<{ skip: string } | { pr: PullRequestContext }> {
   const { data: pr } = await github.rest.pulls.get({ ...ref, pull_number: trigger.pr });
   if (pr.state !== "open") return { skip: "the pull request is closed" };
@@ -80,6 +91,9 @@ export async function loadPullRequest(
     pull_number: pr.number,
     per_page: 100,
   });
+  // The head commit itself, read once here: eligibility tells the factory's rebase from a
+  // person's push by the trailer on the head the rebase created.
+  const { data: head } = await github.rest.repos.getCommit({ ...ref, ref: pr.head.sha });
   const author = pr.user.login;
   const ownPullRequest = author === botLogin;
   return {
@@ -96,14 +110,23 @@ export async function loadPullRequest(
       baseRef: pr.base.ref,
       labels,
       files: files.map(toChangedFile),
-      eligibility: await eligibility(github, ref, {
-        number: pr.number,
-        author,
-        botLogin,
-        sameRepo,
-        headOwner: pr.head.repo?.owner.login ?? null,
-        headRef: pr.head.ref,
-      }),
+      eligibility: await eligibility(
+        github,
+        ref,
+        {
+          number: pr.number,
+          author,
+          botLogin,
+          sameRepo,
+          headOwner: pr.head.repo?.owner.login ?? null,
+          headRef: pr.head.ref,
+          headSha: pr.head.sha,
+          headMessage: head.commit.message,
+          labels,
+        },
+        trigger,
+        rebaseRun,
+      ),
     },
   };
 }
@@ -133,6 +156,10 @@ export function headControlledByAuthor(pr: {
  *   (`factory/build-<n>-<task id>`) in this repository, with every commit authored by the App.
  *   Whether its task is still on the approved board is read with the policy when the review
  *   decides, and again before the merge (`readPlannedTask()`).
+ *
+ * Before all of these: a head the factory itself rebased holds the conflict resolutions its
+ * agent chose, code the pull request's author never wrote, so it is refused however eligible
+ * the author is, until a person takes the merge over (`personInstructsMerge()`).
  */
 async function eligibility(
   github: Octokit,
@@ -144,8 +171,24 @@ async function eligibility(
     sameRepo: boolean;
     headOwner: string | null;
     headRef: string;
+    headSha: string;
+    /** The head commit's message, as `loadPullRequest` read it (`repos.getCommit`). */
+    headMessage: string;
+    /** The pull request's labels, for the merge label. */
+    labels: string[];
   },
+  trigger: Trigger,
+  rebaseRun: RebaseRunReader,
 ): Promise<Eligibility> {
+  if (
+    (await rebasedByFactory(rebaseRun, pr.headSha, pr.headMessage)) &&
+    !(await personInstructsMerge(github, ref, pr, trigger))
+  ) {
+    return {
+      eligible: false,
+      reason: "the factory rebased its conflicts, so a person merges it",
+    };
+  }
   if (pr.author === pr.botLogin) {
     if (pr.sameRepo && isFeatureBranch(pr.headRef)) {
       return {
@@ -180,6 +223,49 @@ async function eligibility(
     eligible: false,
     reason: `its author cannot push to the repository, so a maintainer merges it`,
   };
+}
+
+/**
+ * Whether the factory's own rebase wrote the head commit at `headSha`: the trailer its message
+ * carries (`parseRebaseTrailer`) names the run the factory recorded for exactly that head
+ * (`isFactoryRebase`). Neither half alone decides: the trailer is anyone's to write into a
+ * commit of their own, and the record names the head the run created, so an author's own push,
+ * which moves the head, leaves no record standing for the new one.
+ */
+async function rebasedByFactory(
+  rebaseRun: RebaseRunReader,
+  headSha: string,
+  message: string,
+): Promise<boolean> {
+  if (parseRebaseTrailer(message) === null) return false;
+  const runId = await rebaseRun(headSha);
+  return isFactoryRebase(message, headSha, runId === null ? [] : [{ head: headSha, runId }]);
+}
+
+/**
+ * Whether a person has taken the merge of the factory's rebased head over, which the refusal in
+ * `eligibility()` waits for:
+ *
+ * - the writer's merge label, whose adder the pull request's label events name, live
+ *   (`readLabeled()`), and who must be a person who can push. The queue enters the pull request
+ *   by it, and it stands as the writer's merge instruction;
+ * - the author's own `/review` command, which `loadPullRequest` has already checked can push.
+ *
+ * The author's own push is the third way, and needs nothing here: it moves the head, taking it
+ * off the rebase, so `eligibility()` no longer sees a head the factory rebased. Nothing else
+ * lifts the refusal: not the queue's hand-over, nor another commenter's `/review`.
+ */
+async function personInstructsMerge(
+  github: Octokit,
+  ref: RepoRef,
+  pr: { number: number; author: string; labels: string[] },
+  trigger: Trigger,
+): Promise<boolean> {
+  if (trigger.kind === "command" && trigger.commenter === pr.author) return true;
+  if (!hasLabel(pr.labels, MERGE_LABEL)) return false;
+  const labeled = await readLabeled(github, ref, pr.number, MERGE_LABEL);
+  const adder = labeled && !labeled.bot && labeled.actor ? labeled.actor : null;
+  return adder !== null && (await hasWriteAccess(github, ref, adder));
 }
 
 /**
