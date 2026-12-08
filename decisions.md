@@ -95,3 +95,7 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 
 - The user said "create a stack after all finished". pm2 opens the M2 PRs as one native GitHub stack with `gh stack` (REST build; skills stacked-prs and gh-stack): m2r (base main) -> m3r -> m4r -> m5 -> m6 -> m7 -> m8 -> m9, each labeled `review: skip` and opened ready for review, not as drafts.
 - pm2 starts only after m9's rounds are done. It runs the stacked-prs per-layer verification, writes the branch/SHA manifest, and blocks with one exact plan (each layer's branch, SHA, base, title, body, and the `gh stack submit` command) for the user to approve in its own session. The #45 body update is dropped (#45 is merged). After submitting, it checks each body for the proxy footer and gives local `gh pr edit` commands if needed.
+
+## #43 merges by hand (2026-12-08, report session r1)
+
+- The user picked "Merge by hand (Recommended)" for: "For the #43 live test, how should planned-task PRs merge? Today auto_merge[\"planned-task\"] in .agents/policy.json is empty, so a person merges every planned task." So the policy stays empty and the user merges each task's PR after review; no policy PR.

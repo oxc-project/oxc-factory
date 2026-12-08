@@ -193,3 +193,4 @@
 - Dispatcher 2: $21.42, context 467k at the finish (no compaction). Predecessor dispatcher 1: $28.61, 566k.
 - No baseline figures in board.json.
 - 2026-12-08 02:52Z: final report SENT to report session (results, Known gaps, gotchas, #43 live-test checklist, branches to delete, sessions to archive, Measure). Dispatcher stops.
+- 2026-12-08: report session r1 (session_018ogydbDyocgLMmPPT83NrC) took over. User decided #43 merges by hand (decisions.md). Waiting on the user to start #43 (plan: run). #50 close still unanswered.
