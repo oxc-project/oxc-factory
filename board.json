@@ -231,11 +231,11 @@
     {
       "question": "q1",
       "asked_at": "2026-12-08T03:25:39.508Z",
-      "kind": "recommended",
-      "option": "a",
+      "kind": "option",
+      "option": "d",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Dunqing",
+      "at": "2026-12-08T05:23:36Z",
       "comment": null
     },
     {
@@ -249,6 +249,6 @@
       "comment": null
     }
   ],
-  "replan": false,
-  "answers_read_through": 0
+  "replan": true,
+  "answers_read_through": 7506854287
 }
