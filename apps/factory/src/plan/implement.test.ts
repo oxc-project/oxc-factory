@@ -8,7 +8,7 @@ import {
   validatePlan,
   type Board,
 } from "./board.ts";
-import { STATUS_BUDGET, checkPlan, worstStatusChars } from "./fit.ts";
+import { STATUS_BUDGET, worstStatusBytes } from "./fit.ts";
 import {
   changedAfterLabel,
   editedSinceLabel,
@@ -67,20 +67,16 @@ describe("implementBoard", () => {
     expect(checkBoard(text(board), { repo: REPO, issue: 43 }, NO_POLICY).ok).toBe(true);
   });
 
-  it("cuts a body too long for the status comment, and a long title, pointing at the issue", () => {
+  it("cuts a body too long for the plan's byte cap, and a long title, pointing at the issue", () => {
     const board = implementBoard({ ...input, title: "é".repeat(150), body: "x".repeat(65_536) });
     const [task] = board.tasks;
     expect(task!.title.length).toBeLessThanOrEqual(100);
     expect(task!.title.endsWith("…")).toBe(true);
     expect(task!.brief).toContain(`read all of it at ${input.url}`);
-    expect(worstStatusChars(board)).toBeLessThanOrEqual(STATUS_BUDGET);
-    // Cut to fill the budget, not to a fixed cap.
-    expect(worstStatusChars(board)).toBeGreaterThan(STATUS_BUDGET - 100);
-    expect(task!.brief.length).toBeGreaterThan(50_000);
+    // The status comment does not show the brief, so only the byte cap cuts it.
+    expect(worstStatusBytes(board)).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(task!.brief.length).toBeGreaterThan(60_000);
     expect(checkBoard(text(board), { repo: REPO, issue: 43 }, NO_POLICY).ok).toBe(true);
-    // checkPlan() sizes a planned board, which can still take task feedback; an implement board
-    // is approved as written and takes none, so it may fill the room checkPlan() keeps for it.
-    expect(checkPlan(board, NO_POLICY).ok).toBe(false);
   });
 
   it("cuts a body whose UTF-8 would pass the plan's byte cap, though its characters fit", () => {

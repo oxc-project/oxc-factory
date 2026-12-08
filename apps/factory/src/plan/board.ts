@@ -53,7 +53,7 @@ export const planOutputSchema = z.object({
         brief: z
           .string()
           .describe(
-            "Markdown: the problem, and what to read first. No cap of its own, but the status comment shows every brief whole and must fit GitHub's 65,536-character comment limit, so keep briefs to what the implementer needs",
+            "Markdown: the problem, and what to read first. No cap of its own, but every brief shares the plan's 64 KiB of JSON, so keep briefs to what the implementer needs. The status comment does not show briefs; the board page does",
           ),
         done: z
           .array(z.string())

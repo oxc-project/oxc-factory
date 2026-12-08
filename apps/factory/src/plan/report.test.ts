@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import { boxes, hasQuoteAnswer, shownRevision, tickChanges } from "./answers.ts";
+import {
+  boxes,
+  hasQuoteAnswer,
+  quoteFeedback,
+  sameTitle,
+  shownRevision,
+  tickChanges,
+} from "./answers.ts";
 import type { Board } from "./board.ts";
 import type { PlannerCause } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
@@ -16,6 +23,7 @@ import {
   renderPlanInvalid,
   renderPlanReady,
   renderRefused,
+  SHOWN_REASON_CHARS,
   SHOWN_TEXT_CHARS,
   renderStatus,
   renderStatusFailed,
@@ -95,7 +103,9 @@ describe("renderStatus", () => {
     expect(body).toContain("then add `plan: run`");
     expect(body).not.toContain("/approve");
     expect(body).not.toContain("`/plan`");
-    expect(body).toContain("| t02 | Then this | t01 | S | person | person |");
+    expect(body).toContain(
+      `| [t02](https://github.com/${REPO}/blob/${SHA}/board.json) | Then this | t01 | S | person | person |`,
+    );
     expect(body).toContain(`https://github.com/${REPO}/blob/${SHA}/board.json`);
     expect(body).toContain("(recommended)");
     expect(body).toContain("Everything else");
@@ -111,7 +121,9 @@ describe("renderStatus", () => {
     expect(body.split("<!--").length).toBe(3);
     // A pipe in a title cannot add a table cell.
     expect(body).toContain("Add a \\| b");
-    expect(body).toContain("``a`b``");
+    // The briefs and files are on the board page, not in the comment.
+    expect(body).not.toContain("Ping");
+    expect(body).not.toContain("a`b");
   });
 
   it("keeps agent text from restructuring the comment", () => {
@@ -134,12 +146,12 @@ describe("renderStatus", () => {
     });
     expect(body).not.toContain("</summary></details>Approved");
     expect(body).toContain("&lt;/summary>&lt;/details>Approved");
-    expect(body).toContain("&lt;details>&lt;summary>x");
+    expect(body).not.toContain("<summary>x");
     expect(body).toContain("- &lt;/details>");
     // The summary's fence is inside a longer one, so the board's SHA stays outside any code block.
     expect(body).toContain("````\nEnds with an open fence\n```\n````");
     expect(body).toMatch(new RegExp(`\n\nBoard revision: \`${SHA}\`\\.\n`));
-    expect(body.split("</details>").length).toBe(base.tasks.length + 1);
+    expect(body).not.toContain("</details>");
   });
 
   it("says who approved, from the factory's own record", () => {
@@ -236,10 +248,15 @@ describe("the questions", () => {
     expect(tickChanges(body, ticked)).toEqual([{ question: "q1", choice: "a" }]);
   });
 
-  it("render each task's summary as a quotable line, and how to give feedback", () => {
+  it("render each task as a quotable line, and how to give feedback", () => {
     const body = render();
+    expect(body).toContain("\n\nTask t02: Then this\n\n");
     for (const task of board().tasks) {
-      expect(body).toContain(`<summary>Task ${task.id}: `);
+      expect(body).toMatch(new RegExp(`\n\nTask ${task.id}: [^\n]*\n\n`));
+      // A quote-reply of the line names the task by its title (`sameTitle()`).
+      const line = body.split("\n").find((l) => l.startsWith(`Task ${task.id}: `))!;
+      const [quoted] = quoteFeedback(`> ${line}\n\nSmaller.`);
+      expect(quoted && sameTitle(quoted.title, task.title)).toBe(true);
       expect(hasQuoteAnswer(`> Task ${task.id}: x`)).toBe(true);
     }
     expect(body).toContain("quote-replies its line `Task tNN:`");
@@ -353,10 +370,26 @@ describe("renderStatus with a build status", () => {
     expect(body).toContain(
       `| needs-person (attempt 2) [#9](https://github.com/${REPO}/pull/9): the review \\| still blocks @${ZWSP}alice |`,
     );
-    expect(body).toContain("| t02 | Then this | t01 | S | person | person | person-builds |");
+    expect(body).toContain(
+      `| [t02](https://github.com/${REPO}/blob/${SHA}/board.json) | Then this | t01 | S | person | person | person-builds |`,
+    );
     expect(body).toContain("**Building**. 0 of 2 tasks merged; sandbox time 0.0 h of 12.0 h.");
     expect(body).toContain("adds `plan: stop`");
     expect(body).not.toContain("Nothing is built yet");
+    // The approved board takes no task feedback, so it shows no task lines.
+    expect(body).not.toContain("Task t01:");
+  });
+
+  it("cuts a long reason in the state cell, never through an escape", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, {
+      state: "needs-person",
+      attempt: 1,
+      reason: `${"r".repeat(SHOWN_REASON_CHARS - 2)}|${"s".repeat(500)}`,
+    });
+    const body = render(status);
+    expect(body).toContain(`| needs-person: ${"r".repeat(SHOWN_REASON_CHARS - 2)}… |`);
+    expect(body).not.toContain("sss");
   });
 
   it("links the board page and a task's progress comment", () => {
@@ -374,8 +407,13 @@ describe("renderStatus with a build status", () => {
     expect(body).toContain(
       `| building · [progress](https://github.com/${REPO}/issues/42#issuecomment-77) |`,
     );
-    expect(body).toContain("| t02 | Then this | t01 | S | person | person | person-builds |");
+    expect(body).toContain(
+      "| [t02](https://site.example/plans/42#t02) | Then this | t01 | S | person | person | person-builds |",
+    );
     expect(body).toContain("[Board page](https://site.example/plans/42).");
+    expect(body).toContain(
+      `on [the board page](https://site.example/plans/42), which shows the board branch's newest revision, and in [\`board.json\`](https://github.com/${REPO}/blob/${SHA}/board.json) at this one;`,
+    );
     expect(render(status)).not.toContain("Board page");
   });
 
