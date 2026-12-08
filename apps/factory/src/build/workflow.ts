@@ -10,6 +10,7 @@ import {
   commitChanges,
   describeChanges,
   forceBranch,
+  isAppCommit,
   isLinkFileChange,
   isUnsupportedModeError,
   openOrUpdatePullRequest,
@@ -51,6 +52,7 @@ import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "
 import {
   fixPullProblem,
   fixTipProblem,
+  type TipCommit,
   incompleteFileList,
   namesRun,
   type BuildTrigger,
@@ -349,10 +351,14 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         log("build-branch-has-other-commits", { runId, branch, commits: foreign });
         return failed("someone else committed to its branch", false);
       }
+      let tipCommit: TipCommit | null = null;
       if (fix) {
         // The round's change is on top of (or replaces) the head load-task read; moving from any
         // other tip would drop it, such as an "Update branch" merge pushed during the round.
-        const moved = fixTipProblem(fix, tip);
+        // A retried step finds its own earlier push there; read it to tell it apart.
+        tipCommit =
+          tip && tip !== fix.head ? await readTipCommit(github, ref, tip, botLogin) : null;
+        const moved = fixTipProblem(fix, tip, { commit: tipCommit, base, runId });
         if (moved) {
           log("build-refused", { runId, at: "pull-request", reason: moved, pr: fix.pr }, "warn");
           return { status: "superseded", reason: moved };
@@ -397,6 +403,20 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         message: `${title}\n\nAutomated by the oxc-factory build agent (${runId}) for ${task.id} of #${trigger.issue}.`,
       });
       if (!commit) return failed("GitHub saw no changes in it", true);
+      if (fix && tip !== fix.head) {
+        // The earlier push is replaced only by the same change.
+        const { data } = await github.rest.git.getCommit({ ...ref, commit_sha: commit.sha });
+        const moved = fixTipProblem(fix, tip, {
+          commit: tipCommit,
+          base,
+          runId,
+          tree: data.tree.sha,
+        });
+        if (moved) {
+          log("build-refused", { runId, at: "pull-request", reason: moved, pr: fix.pr }, "warn");
+          return { status: "superseded", reason: moved };
+        }
+      }
       // A review's fix round commits only its own change, which says nothing about the default
       // branch.
       if (
@@ -730,4 +750,21 @@ function refusedChange(
     return failed("it changed paths the factory never commits", false);
   }
   return null;
+}
+
+/** The commit at `tip`, for `fixTipProblem()` to tell the round's own earlier push apart. */
+async function readTipCommit(
+  github: Octokit,
+  ref: RepoRef,
+  tip: string,
+  botLogin: string,
+): Promise<TipCommit> {
+  const { data } = await github.rest.repos.getCommit({ ...ref, ref: tip });
+  return {
+    sha: data.sha,
+    app: isAppCommit(data, botLogin),
+    parents: data.parents.map((parent) => parent.sha),
+    message: data.commit.message,
+    tree: data.commit.tree.sha,
+  };
 }

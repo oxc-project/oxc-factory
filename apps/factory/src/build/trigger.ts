@@ -119,19 +119,45 @@ export function fixPullProblem(
   return null;
 }
 
+/** The branch tip's commit, as `repos.getCommit` reads it, when the tip is not the round's head. */
+export interface TipCommit {
+  sha: string;
+  /** Whether the App made it (`isAppCommit`). */
+  app: boolean;
+  parents: readonly string[];
+  message: string;
+  tree: string;
+}
+
 /**
  * Why a fix round must not move its build branch from `tip`, the branch's tip read at the push,
  * or null. The round's change is made on (a review's) or replaces (a conflict's) `fix.head`, so
  * any other tip, such as an "Update branch" merge pushed during the round, would be dropped.
+ * The one exception is the round's own earlier push, which a retried pull-request step finds:
+ * `own.commit` is then the App's, with `own.base` (the commit the round builds on) as its only
+ * parent, a message that names `own.runId`, and, once the retry has made its commit, the same
+ * tree (`own.tree`). Anything else, or a tip commit that could not be read, fails closed.
  * Pure, so it is unit-tested.
  */
 export function fixTipProblem(
   fix: { pr: number; head: string },
   tip: string | null,
+  own?: { commit: TipCommit | null; base: string; runId: string; tree?: string },
 ): string | null {
-  return tip === fix.head
-    ? null
-    : `the branch of pull request #${fix.pr} moved to ${tip ?? "nothing"} since load-task`;
+  if (tip === fix.head) return null;
+  const commit = own?.commit;
+  if (
+    tip !== null &&
+    commit?.sha === tip &&
+    commit.app &&
+    commit.parents.length === 1 &&
+    commit.parents[0] === own!.base &&
+    commit.message.includes(`(${own!.runId})`) &&
+    (own!.tree === undefined || commit.tree === own!.tree)
+  ) {
+    return null;
+  }
+  return `the branch of pull request #${fix.pr} moved to ${tip ?? "nothing"} since load-task`;
 }
 
 /**

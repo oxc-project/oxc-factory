@@ -10,6 +10,7 @@ import {
   namesRun,
   type BuildTrigger,
   type FixPull,
+  type TipCommit,
 } from "./trigger.ts";
 
 const task = (state: TaskStatus["state"]): TaskStatus => ({
@@ -157,6 +158,36 @@ describe("fix rounds' live checks", () => {
     // An "Update branch" merge pushed during the round would be dropped.
     expect(fixTipProblem(fix, "c".repeat(40))).toContain("moved to cccc");
     expect(fixTipProblem(fix, null)).toContain("moved to nothing");
+  });
+
+  it("accepts only the round's own earlier push from a retried step", () => {
+    const C1 = "c".repeat(40);
+    const tree = "e".repeat(40);
+    const runId = "build-25-t1-a1-f1";
+    const commit: TipCommit = {
+      sha: C1,
+      app: true,
+      parents: [HEAD],
+      message: `Fix it\n\nAutomated by the oxc-factory build agent (${runId}) for t1 of #25.`,
+      tree,
+    };
+    const own = { commit, base: HEAD, runId };
+    expect(fixTipProblem(fix, C1, own)).toBeNull();
+    expect(fixTipProblem(fix, C1, { ...own, tree })).toBeNull();
+    // Someone else's commit, or another run's, on top of the head.
+    expect(fixTipProblem(fix, C1, { ...own, commit: { ...commit, app: false } })).not.toBeNull();
+    expect(fixTipProblem(fix, C1, { ...own, runId: "build-25-t1-a1-f2" })).not.toBeNull();
+    expect(fixTipProblem(fix, C1, { ...own, runId: "build-25-t1-a1-f" })).not.toBeNull();
+    // Not built on the round's base, a merge, or a different change.
+    expect(fixTipProblem(fix, C1, { ...own, base: "d".repeat(40) })).not.toBeNull();
+    expect(
+      fixTipProblem(fix, C1, { ...own, commit: { ...commit, parents: [HEAD, "d".repeat(40)] } }),
+    ).not.toBeNull();
+    expect(fixTipProblem(fix, C1, { ...own, tree: "f".repeat(40) })).not.toBeNull();
+    // The commit read is not the tip, or none was read.
+    expect(fixTipProblem(fix, "d".repeat(40), own)).not.toBeNull();
+    expect(fixTipProblem(fix, C1, { ...own, commit: null })).not.toBeNull();
+    expect(fixTipProblem(fix, null, own)).not.toBeNull();
   });
 
   it("refuses a file list that may be incomplete", () => {
