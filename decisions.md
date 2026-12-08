@@ -161,5 +161,5 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 - Q2 (factory bug fixes merge without per-PR approval): "yes". Standing: a factory bug fix merges once its gate, CI and review pass; features and design changes still go to the user.
 - Q3 (factory drafts `.agents/skills/` tasks, person merges; `.github/` stays a person's): "agree".
 - Q4 (questions-first note's own recommendations): "yes".
-- Q5 (staging repository): user asked what it is; explained, unanswered.
+- Q5 (staging repository, staging App and Worker): "no, i don't want to do this" (after the setup steps were explained). No staging. Phase 1 keeps only what needs no setup (Workers-runtime tests); Q6's staging live test becomes a small 3–5 task direction in production.
 - Q6 (next live test: 3–5 tasks on staging after phase 1): "ok".
