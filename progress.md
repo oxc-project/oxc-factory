@@ -170,3 +170,4 @@
 - 2026-12-08 02:12Z: rm7 landed (no must-fix/nit-bug: 2 nits (website says plan builds nothing; README plan concurrency), 3 noting-only). No fix round; nits passed to m8. m7 final tip 08193ca. m8 claimed.
 - 2026-12-08 02:13Z: started m8 (session_018ogydbXPZ3ngKEnNhFHuaj, from 08193ca). Running: m8. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 02:17Z: m8 landed e05f397 on factory-m1/m8-website (1 commit on 08193ca, Dunqing/Dunqing; gate passed, worker-reported; rm7 nits fixed; route /plans/$issue (spec said /plans/$repo/$issue); wip/factory-m1-m8 stale). rm8 claimed.
+- 2026-12-08 02:18Z: started rm8 (session_018ogydZbP7HdAnFcYxDCP29). Running: rm8. Next: m9. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
