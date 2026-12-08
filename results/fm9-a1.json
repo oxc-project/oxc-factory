@@ -1,0 +1,25 @@
+{
+  "task": "fm9",
+  "attempt": 1,
+  "status": "landed",
+  "sha": "927a12efd8d4b10eeac269e31cff1a8fa11d05fe",
+  "branch": "factory-m1/m9-implement-run",
+  "gate": "pass: vp run ready (node_modules/.bin/vp, pnpm 12.25.1) at 927a12e; factory tests 561 passed; vp check 0 errors (1 pre-existing warning)",
+  "summary": "One fast-forward commit 927a12e on 3b2b13d. (1) triage/webhook.ts:74 nit-bug: fixed in 927a12e: remove-implement-label now adds `plan: approved` before removing `implement: run`, so the issue keeps a plan: label (isPlanLabel) after the build ends or holds; the App's own label event is ignored by route() (bot) and resumeFact/stopFact (added() skips bots), so it approves or resumes nothing. Triage route test added. (2) plan/implement.ts:103 nit-bug: fixed in 927a12e: load-implement also reads the body's lastEditedAt and newest RenamedTitleEvent through GraphQL (direction.ts readEditTimes, after issues.get) and refuses via editedSinceLabel() when either is in or after the label's second (fail closed); unit tests for both. changedAfterLabel stays for later labels/comments. (3) AGENTS.md:102 nit: fixed in 927a12e, also docs/agents/plan.md:43. Noting-only item: no change.",
+  "live_checks": [
+    "GraphQL lastEditedAt and RenamedTitleEvent.createdAt reflect body and title edits; a failing query fails the step (retried), never builds.",
+    "The App's `plan: approved` is ignored by the plan route and by resume/stop facts (bot actor), as the unit-tested code assumes."
+  ],
+  "gotchas": [
+    "setup-repo failed again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked.",
+    "A failed implement run after remove-implement-label now leaves `plan: approved` on the issue with no approval.json; it approves nothing, triage stays off the issue, and `plan: run` removes it."
+  ],
+  "wip_branch": null,
+  "plan": {
+    "base": "factory-m1/m8-website",
+    "head": "factory-m1/m9-implement-run @ 927a12e",
+    "title": "Build a scoped issue with implement: run, and drop triage: implement",
+    "body": "Row 9 of the M2 stack. Stacked on #NN (row 8).\n\nA small, well-scoped feature request still needed a whole plan run and a separate approval before the factory would build it, and triage's own `triage: implement` path built features outside the plan agent's board, status and fix rounds. This adds a plan-free shortcut and removes that path.\n\nA writer adds `implement: run` to an issue. The plan agent replaces the label with `plan: approved`, which keeps triage off the issue after the build, and, with no sandbox or planner, writes a one-task board to `factory/plan-<n>`: task `t01`, titled with the issue's title, its brief the issue's body (cut to 4,000 characters with a link to the rest), and its area every path (`**`). It records the label as the approval in `approval.json`, with the labeler and the label's event. Its reconcile then starts the build, so review, fix rounds, `plan: stop` and the status comment work as for any approved board. `checkBoard()` accepts the whole area only on a board of exactly that shape (`source: \"implement\"`), and only there sets `build: factory`; a planned task with `**` stays a person's.\n\nThe run refuses the label, with a comment, when:\n\n- the labeler checks fail (the issue's events must name the webhook's sender as the last adder, and they must be able to push);\n- the issue already has a board branch;\n- the issue's `updated_at` is past the label's second, or its title or body was edited in that second or later (GraphQL's `lastEditedAt` and the newest title rename; the label's own second counts as after), since an edit after the label is not what the writer approved;\n- the default branch's policy is invalid.\n\nThe build of such a board refuses the floor, the policy's `triage_forbidden` and, on top, every file that runs in CI or at deploy time (`isSensitivePath()`). The review agent merges it only under the planned-task rule: a person merges unless `auto_merge[\"planned-task\"]` lists every changed path. Triage skips issues with an `implement:` label, and its `triage: implement` label, workflow path, prompt, reports, docs and tests are gone. Review still refuses old `factory/feature-<n>` pull requests.\n\nLive checks after deploy:\n\n- `implement: run` reaches the factory through the relay, and the labeler check reads the label's event.\n- Adding a label sets the issue's `updated_at` to the labeled event's second, or every implement run is refused as changed.\n- GraphQL's `lastEditedAt` and `RenamedTitleEvent` times reflect body and title edits (if the query fails, the run fails rather than builds).\n- The board branch's root revision and the approval commit are written by `updateRefs` compare-and-swap (as for plan boards).\n- The reconcile after the run starts the build on the new board.\n\n`vp run ready` passes, with new tests for the route, the board and its shape checks, the build area and prompt, and the triage removal.",
+    "label": "review: skip"
+  }
+}
