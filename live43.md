@@ -28,3 +28,4 @@ See handoff-live43.md. F8 UX list: design questions after the full plan; comment
 - 14:58:40 Ticked via API as Dunqing (PATCH, one-character change), user-approved; the proxy appended its footer to the status comment (F10 again). Relay 14:58:44 → board a3799ef 14:59: t07 merged, t08 building (attempt 1).
 - 15:06 t08 a1 → #90 (4825dfc), 3 files, exactly t08's area; CI green. 15:12 review approved (COMMENT), no blocking finding, 2 suggestions (docs/agents/README.md index line + review.md trigger list, both outside the area; rebase.md:9 attributes the admission check to label events instead of the delivery's sender). Board: t08 ready. No fix round.
 - 15:13 user-approved auto_merge on #90; merged 15:15:02 as 3a55dc3; board advanced by itself to t08 merged. Left: t09 (person's, waits on the Actions policy).
+- 15:26 t09 merged as #92 (b3dc550, person's; relay.yml + the #90 review suggestions and #83 leftovers). Asked the user for t09's close-out.
