@@ -5,15 +5,17 @@ import {
   connectApp,
   httpStatus,
   parseRepo,
+  removeLabels,
   upsertMarkedComment,
   type AppCredentials,
   type Octokit,
   type RepoRef,
 } from "../github.ts";
-import { planAgent } from "../agents.ts";
+import { planAgent, rebaseQueueAgent } from "../agents.ts";
 import { parseBuildBranch } from "../branches.ts";
 import { describeError, log } from "../log.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
+import { MERGE_LABEL } from "../rebase/webhook.ts";
 import {
   CLEANUP_STEP,
   GITHUB_RETRY,
@@ -31,13 +33,16 @@ import {
   needsCheckGate,
   graphqlRefusal,
   QUEUE_REMOVED_REASON,
+  queueEnd,
   queueProgress,
   queueTimeoutReason,
   refusedForMergeQueue,
   stopReason,
   toChangedFile,
   waitedReason,
+  type MergeOrder,
   type MergeState,
+  type QueueEndKind,
   type QueueState,
   type WaitedCheck,
 } from "./merge.ts";
@@ -124,9 +129,12 @@ type Posted =
   | { status: "superseded"; reason: string }
   | { status: "posted"; url: string; verdict: Verdict; decision: MergeDecision };
 
+/** A run's end, as the rebase queue's report of the entry it was handed needs it. */
+type QueueEnded = { status: QueueEndKind; reason?: string; final?: true };
+
 /** A run that ended before the merge, or the review it posted. */
 type Reviewed =
-  | { done: ReviewResult }
+  | { done: Extract<ReviewResult, { status: "skipped" | "superseded" }> }
   | { pr: PullRequestContext; posted: Extract<Posted, { status: "posted" }> };
 
 /**
@@ -150,11 +158,21 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   ): Promise<ReviewResult> {
     const trigger = event.payload;
     const runId = event.instanceId;
+    // A `rebase` trigger is the rebase queue's merge of a pull request a writer labeled: the run
+    // merges under that label (`MergeOrder`), and reports its end to the queue.
+    const order: MergeOrder = { byLabel: trigger.kind === "rebase" };
     let reviewed: Reviewed;
     try {
       reviewed = await this.#review(trigger, runId, step);
     } catch (error) {
-      // Reached once, when a step has run out of retries and the run is failing.
+      // Reached once, when a step has run out of retries and the run is failing. The queue's entry
+      // ends, so its next one starts now rather than on the queue's alarm. Best effort: the alarm
+      // settles the entry anyway.
+      if (order.byLabel) {
+        await this.#handBackQueue(step, trigger.pr, null, runId, { status: "failed" }).catch(() => {
+          // Recorded with the run by the Workflows engine; the queue's alarm settles the entry.
+        });
+      }
       await logFailure(step, "record-failure", runId, error);
       throw error;
     } finally {
@@ -163,6 +181,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     // After cleanup, so no sandbox waits on the checks, and the next queued run on this pull
     // request never meets this run's sandbox.
     if ("done" in reviewed) {
+      // The queue's entry ends however its review run did, so the next entry starts.
+      if (order.byLabel) {
+        await this.#handBackQueue(step, trigger.pr, null, runId, reviewed.done);
+      }
       await step.reportComplete(reviewed.done);
       return reviewed.done;
     }
@@ -174,7 +196,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     let merge: Extract<ReviewResult, { status: "reviewed" }>["merge"];
     if (posted.decision.merge) {
       try {
-        merge = await this.#merge(pr, runId, step);
+        merge = await this.#merge(pr, runId, step, order);
       } catch (error) {
         await logFailure(step, "record-merge-failure", runId, error);
         throw error;
@@ -184,6 +206,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     }
     // A merge by the App sends no webhook the relay forwards (`routeBuildClosed()` never sees it).
     if (merge.status === "merged") await this.#handBack(step, "hand-back-merge", pr, runId);
+    // What GitHub reported of the merge, never what the merge call returned: the queue's head
+    // moves on to its next entry on it.
+    if (order.byLabel) await this.#handBackQueue(step, pr.number, pr.headSha, runId, merge);
     await step.do("finish", async () => {
       log("run-end", { runId, status: "reviewed", verdict: posted.verdict, merge });
     });
@@ -385,6 +410,50 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   /**
+   * Hands a `rebase`-triggered run's end back to the rebase queue: what GitHub reported of the
+   * merge — `merged`, or out of its queue unmerged — never what the enqueue call returned, so
+   * the queue's head moves on to its next entry. An end without a merge takes the merge label
+   * off, the writer's instruction being spent, and says why when the run has something to say
+   * (`queueEnd()`): the run's own comment, by the marker `#merge` would use. Both are idempotent:
+   * a retried removal finds no label, and a retried comment updates its own. The report names the
+   * run the queue waits for, which the queue ignores once the entry has ended.
+   */
+  async #handBackQueue(
+    step: ThinkWorkflowStep,
+    pr: number,
+    headSha: string | null,
+    runId: string,
+    end: QueueEnded,
+  ): Promise<void> {
+    const { outcome, comment } = queueEnd(end.status);
+    if (outcome !== "merged") {
+      await step.do("remove-merge-label", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        await removeLabels(github, this.#repo, pr, [MERGE_LABEL]);
+        log("merge-label-removed", { runId, pr });
+      });
+    }
+    if (comment && headSha) {
+      await step.do("say-not-merged", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const url = await upsertMarkedComment(
+          github,
+          this.#repo,
+          pr,
+          botLogin,
+          mergeMarker(runId),
+          renderNotMergedComment(runId, headSha, end.reason ?? "", !end.final),
+        );
+        log("queue-not-merged", { runId, pr, reason: end.reason, comment: url });
+      });
+    }
+    await step.do("queue-end", GITHUB_RETRY, async () => {
+      await rebaseQueueAgent(this.env).entryDone(pr, outcome, { workflow: "review", runId });
+      log("rebase-queue-end", { runId, pr, outcome });
+    });
+  }
+
+  /**
    * Decides whether to merge, from the paths the reviewed commit changes against the base
    * commit the review read. A list GitHub may have cut short, or could not make, never merges.
    */
@@ -536,12 +605,14 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   /**
    * Waits for the required checks on the reviewed commit (every check, when the base branch
    * requires none), then squash-merges exactly that commit. Stops when anyone pushes, closes
-   * the pull request, retargets it, makes it a draft or labels it `review: skip` first.
+   * the pull request, retargets it, makes it a draft or labels it `review: skip` first, or, for
+   * the merge a writer's merge label ordered, takes that label off (`stopReason()`).
    */
   async #merge(
     pr: PullRequestContext,
     runId: string,
     step: ThinkWorkflowStep,
+    order: MergeOrder,
   ): Promise<MergeOutcome> {
     const ref = this.#repo;
     let outcome: MergeOutcome | null = null;
@@ -569,7 +640,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           state: "done" as const,
           outcome: { status, reason } satisfies MergeOutcome,
         });
-        const stop = stopReason(mergeState(current), pr);
+        const stop = stopReason(mergeState(current), pr, order);
         if (stop) return end(stop.status, stop.reason);
         // `unstable` means the required checks passed only if the base branch has some;
         // without them, the merge waits for every check on the reviewed commit.
@@ -591,10 +662,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       });
       if (check.state === "done") outcome = check.outcome;
       else if (check.state === "ready") {
-        const squashed = await this.#squash(pr, runId, step);
+        const squashed = await this.#squash(pr, runId, step, order);
         outcome =
           squashed.status === "queued"
-            ? await this.#awaitQueue(pr, squashed.nodeId, runId, step)
+            ? await this.#awaitQueue(pr, squashed.nodeId, runId, step, order)
             : squashed;
       } else {
         // A rate-limited read leaves the last state and check as they were.
@@ -611,7 +682,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       reason: waitedReason(lastState, MERGE_WAIT_MINUTES, lastCheck),
     };
 
-    if (outcome.status === "not-merged") {
+    // A queue run says why in its hand-back, with the merge label's removal (`#handBackQueue()`).
+    if (outcome.status === "not-merged" && !order.byLabel) {
       const { reason, final = false } = outcome;
       await step.do("report-not-merged", GITHUB_RETRY, async () => {
         const { github, botLogin } = await connectApp(this.#creds, ref);
@@ -642,6 +714,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     nodeId: string,
     runId: string,
     step: ThinkWorkflowStep,
+    order: MergeOrder,
   ): Promise<MergeOutcome> {
     const ref = this.#repo;
     try {
@@ -670,7 +743,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
               });
               return mergedOutcome(current.merge_commit_sha);
             }
-            const stop = stopReason(mergeState(current), pr);
+            const stop = stopReason(mergeState(current), pr, order);
             if (stop) {
               log("merge-stopped", { runId, queue: true, ...stop });
               return leaveQueue(github, nodeId, runId, stop);
@@ -777,7 +850,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
    * (`loadMergeQueue()`, or a direct merge refused by its rule), adds exactly that commit to the
    * queue, after the same stop and policy checks.
    */
-  async #squash(pr: PullRequestContext, runId: string, step: ThinkWorkflowStep) {
+  async #squash(pr: PullRequestContext, runId: string, step: ThinkWorkflowStep, order: MergeOrder) {
     const ref = this.#repo;
     return step.do("merge", GITHUB_RETRY, async (): Promise<Squashed> => {
       const { github } = await connectApp(this.#creds, ref);
@@ -785,7 +858,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       const { data: current } = await github.rest.pulls.get({ ...ref, pull_number: pr.number });
       if (current.merged) return mergedOutcome(current.merge_commit_sha);
       // Anything may have changed since the last check; `sha` below only covers a push.
-      const stop = stopReason(mergeState(current), pr);
+      const stop = stopReason(mergeState(current), pr, order);
       if (stop) {
         log("merge-stopped", { runId, ...stop });
         return stop;

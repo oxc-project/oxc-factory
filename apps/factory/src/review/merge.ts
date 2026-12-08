@@ -4,6 +4,8 @@
  * calls them with what it reads from GitHub.
  */
 import { inlineCode } from "../markdown.ts";
+import type { EntryOutcome } from "../rebase/queue-decision.ts";
+import { MERGE_LABEL } from "../rebase/webhook.ts";
 import { hasLabel } from "../webhook.ts";
 import { SKIP_LABEL } from "./webhook.ts";
 
@@ -77,14 +79,25 @@ export interface MergeState {
 export type MergeStop = { status: "stopped" | "not-merged"; reason: string };
 
 /**
+ * How the merge came about, for the checks only a person's instruction adds: `byLabel` when a
+ * writer's merge label (`merge: run`) is what merges the pull request, which the rebase queue
+ * carries out (`src/rebase/`), so that withdrawing the label withdraws the merge.
+ */
+export interface MergeOrder {
+  byLabel: boolean;
+}
+
+/**
  * Why the run must not merge the reviewed commit any more, or null: someone closed the pull
  * request, pushed to it (the push's own run reviews the new head), made it a draft, labeled
- * it `review: skip`, or retargeted it to another base branch. The review read the old base's
- * skill and diff, and no run starts for a retarget, so that one ends as `not-merged`.
+ * it `review: skip`, retargeted it to another base branch, or, for a merge a person ordered
+ * with the merge label, took that label off. The review read the old base's skill and diff, and
+ * no run starts for a retarget, so that one ends as `not-merged`.
  */
 export function stopReason(
   current: MergeState,
   reviewed: { headSha: string; baseRef: string },
+  order: MergeOrder = { byLabel: false },
 ): MergeStop | null {
   const stopped = (reason: string): MergeStop => ({ status: "stopped", reason });
   if (!current.open) return stopped("it was closed");
@@ -94,6 +107,11 @@ export function stopReason(
   }
   if (current.draft) return stopped("it became a draft");
   if (hasLabel(current.labels, SKIP_LABEL)) return stopped(`it was labeled ${SKIP_LABEL}`);
+  // The writer withdrew the instruction the run merges under: a person's choice, like
+  // `review: skip`, so the run stays silent.
+  if (order.byLabel && !hasLabel(current.labels, MERGE_LABEL)) {
+    return stopped(`it is no longer labeled ${MERGE_LABEL}`);
+  }
   return null;
 }
 
@@ -358,6 +376,52 @@ export function queueProgress(state: QueueState): QueueProgress {
   if (state.merged) return { state: "merged", sha: state.mergeCommit ?? "" };
   if (state.isInMergeQueue) return { state: "queued" };
   return { state: "removed", reason: QUEUE_REMOVED_REASON };
+}
+
+/** How a review run ended, as the rebase queue's report of the entry it was handed needs it. */
+export type QueueEndKind =
+  | "merged"
+  | "not-merged"
+  | "not-eligible"
+  | "stopped"
+  | "skipped"
+  | "superseded"
+  | "failed";
+
+/** What the rebase queue records for an entry whose review run ended, and whether it says why. */
+export interface QueueEnd {
+  /** The entry's end, which frees the queue's head for the next entry. */
+  outcome: EntryOutcome;
+  /**
+   * Whether the run states its reason on the pull request. Only a merge it approved and did not
+   * get does: an end someone else caused (a push, a close, a draft, `review: skip`, or the merge
+   * label's withdrawal) stays silent, as review's `stopped` ends do, and a run that never got to
+   * approve the pull request has already said why in its review, or says nothing by convention.
+   */
+  comment: boolean;
+}
+
+/**
+ * What a review run that ended `kind` reports to the rebase queue: a merge, a run someone took
+ * over, or a run that failed, as itself; a run that approved the pull request and did not merge
+ * it as `not-merged`; and a run that never reviewed it as `skipped`.
+ */
+export function queueEnd(kind: QueueEndKind): QueueEnd {
+  switch (kind) {
+    case "merged":
+      return { outcome: "merged", comment: false };
+    case "not-merged":
+      return { outcome: "not-merged", comment: true };
+    case "not-eligible":
+      return { outcome: "not-merged", comment: false };
+    case "skipped":
+      return { outcome: "skipped", comment: false };
+    case "stopped":
+    case "superseded":
+      return { outcome: "superseded", comment: false };
+    case "failed":
+      return { outcome: "failed", comment: false };
+  }
 }
 
 /** Why a run that waited `minutes` for the merge queue took the pull request out of it. */
