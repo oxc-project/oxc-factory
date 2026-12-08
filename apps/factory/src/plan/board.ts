@@ -154,6 +154,11 @@ export interface Board extends ValidPlan {
   replan: boolean;
   /** The highest issue comment id an answer run has read for quote-replies. */
   answers_read_through: number;
+  /**
+   * `implement` for a board the factory wrote straight from the issue when a writer added
+   * `implement: run` (`implementBoard()`), without a planner run; absent for a planned board.
+   */
+  source?: "implement";
 }
 
 /** The board's file, alone in each revision's tree. */
@@ -412,7 +417,43 @@ const boardMeta = z.object({
   ),
   replan: z.boolean(),
   answers_read_through: z.number().int().nonnegative(),
+  source: z.literal("implement").optional(),
 });
+
+/** The one task's area on an `implement: run` board: every path (see `implementBoardErrors()`). */
+export const IMPLEMENT_AREA = "**";
+
+/**
+ * Why a board with `source: "implement"` is not the one shape `implementBoard()` writes: one
+ * task, `t01`, with no dependencies and `IMPLEMENT_AREA` as its whole area, no questions, no
+ * answers, and no re-plan. Its area names every path, but the build refuses the floor, the
+ * policy's `triage_forbidden` and every file that runs in CI or at deploy (`implementForbidden()`
+ * in `src/build/area.ts`), so the factory builds it: no other board gets an area this wide.
+ */
+export function implementBoardErrors(board: {
+  tasks: readonly Record<string, unknown>[];
+  questions: readonly unknown[];
+  answers: readonly unknown[];
+  replan: boolean;
+}): string[] {
+  const errors: string[] = [];
+  const [task] = board.tasks;
+  if (board.tasks.length !== 1 || task?.id !== "t01") {
+    errors.push(`${BOARD_FILE}: an implement board has exactly one task, t01`);
+  } else {
+    if (!Array.isArray(task.depends_on) || task.depends_on.length !== 0) {
+      errors.push(`${BOARD_FILE}: t01 of an implement board depends on nothing`);
+    }
+    if (!Array.isArray(task.files) || task.files.length !== 1 || task.files[0] !== IMPLEMENT_AREA) {
+      errors.push(`${BOARD_FILE}: t01 of an implement board has the area ["${IMPLEMENT_AREA}"]`);
+    }
+  }
+  if (board.questions.length > 0 || board.answers.length > 0) {
+    errors.push(`${BOARD_FILE}: an implement board asks no questions`);
+  }
+  if (board.replan) errors.push(`${BOARD_FILE}: an implement board is never re-planned`);
+  return errors;
+}
 
 /**
  * Why `answers` are not one well-formed answer per question, in order: a `recommended` answer
@@ -498,11 +539,18 @@ export function checkBoard(
     questions.push({ ...question, options: Object.values(question.options) });
   }
   const tasks = board.tasks.map(({ build: _build, merge: _merge, ...task }) => task);
+  const implement = board.source === "implement";
+  if (implement) {
+    const shape = implementBoardErrors(board);
+    if (shape.length > 0) return { ok: false, errors: shape };
+  }
   const checked = validatePlan(
     { summary: board.summary, tasks, questions, out_of_scope: board.out_of_scope },
     policy,
   );
   if (!checked.ok) return checked;
+  // An implement board's area leaves out what the build refuses (`implementBoardErrors()`).
+  if (implement) for (const task of checked.plan.tasks) task.build = "factory";
   const errors: string[] = [];
   for (const [index, task] of checked.plan.tasks.entries()) {
     const recorded = board.tasks[index]!;
@@ -540,6 +588,7 @@ export function checkBoard(
       answers,
       replan,
       answers_read_through: readThrough,
+      ...(implement ? { source: "implement" as const } : {}),
     },
   };
 }

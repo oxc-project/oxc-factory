@@ -338,6 +338,20 @@ export function renderApproved(
   ].join("\n");
 }
 
+/** The comment of an implement run, which wrote the board from the issue and approved it. */
+export function renderImplementing(
+  runId: string,
+  repo: string,
+  by: string,
+  sha: string,
+  statusUrl: string,
+) {
+  return [
+    runMarker(runId),
+    `${inlineCode(by)} added \`implement: run\`: the factory wrote this issue as a one-task board, ${commitLink(repo, sha)}, approved by that label, and builds it. A person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["planned-task"]\`. See [the plan](${statusUrl}).`,
+  ].join("\n");
+}
+
 /**
  * The comment of an answer run that ignored answers. The notes name questions, comment ids and
  * logins, and quote nothing a person wrote; they go in a list, neutralized all the same.

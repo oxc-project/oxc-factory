@@ -4,7 +4,7 @@
  * Pure, so it is unit-tested; the build workflow runs it in verify and again in pull-request.
  */
 import { withinPattern } from "../policy.ts";
-import type { PathChange } from "../protected.ts";
+import { isSensitivePath, type PathChange } from "../protected.ts";
 
 export interface AreaViolations {
   /** Changed paths within none of the task's `files`. */
@@ -39,4 +39,14 @@ export function areaViolations(
     .map((change) => change.path);
   const links = changes.filter((change) => change.link).map((change) => change.path);
   return outside.length === 0 && links.length === 0 ? null : { outside, links };
+}
+
+/**
+ * What in `changes` the one task of an `implement: run` board may not commit, beyond
+ * `areaViolations()` and the floor and policy bars every build checks: a file that runs in CI or
+ * at deploy time (`isSensitivePath()`), since that board's area (`IMPLEMENT_AREA`) names every
+ * path and no planner narrowed it. Deleted paths count like any other.
+ */
+export function implementForbidden(changes: readonly PathChange[]): string[] {
+  return changes.filter((change) => isSensitivePath(change.path)).map((change) => change.path);
 }

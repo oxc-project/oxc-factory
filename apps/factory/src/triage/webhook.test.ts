@@ -94,19 +94,14 @@ describe("route", () => {
     ).toHaveProperty("ignore");
   });
 
-  it("turns triage: implement into an approval the workflow checks", () => {
-    const labeled = (name: string, sender = "bob") =>
-      issuePayload({ action: "labeled", label: { name }, sender: { login: sender, type: "User" } });
-    expect(route("issues", labeled("Triage: Implement"), REPO, DELIVERY)).toEqual({
-      trigger: { issue: 7, kind: "implement", deliveryId: DELIVERY, commenter: "bob" },
-    });
-    expect(route("issues", labeled("enhancement"), REPO, DELIVERY)).toHaveProperty("ignore");
-    expect(
-      route("issues", labeled("triage: implement", "oxc-captain[bot]"), REPO, DELIVERY),
-    ).toHaveProperty("ignore");
-    expect(
-      route("issue_comment", commentPayload("/implement", "bob"), REPO, DELIVERY),
-    ).toHaveProperty("ignore");
+  it("starts nothing when a label is added, triage: implement included", () => {
+    const labeled = (name: string) =>
+      issuePayload({ action: "labeled", label: { name }, sender: { login: "bob", type: "User" } });
+    for (const name of ["triage: implement", "enhancement", "implement: run"]) {
+      expect(route("issues", labeled(name), REPO, DELIVERY)).toEqual({
+        ignore: "issues.labeled",
+      });
+    }
   });
 
   it("reruns on the author's reply only while the issue needs info", () => {
@@ -128,8 +123,15 @@ describe("route", () => {
     expect(route("issue_comment", edited, REPO, DELIVERY)).toHaveProperty("ignore");
   });
 
-  it("leaves issues with any plan: label to the plan agent", () => {
-    for (const label of ["plan: run", "Plan: Ready", "plan: approved", "plan: other"]) {
+  it("leaves issues with any plan: or implement: label to the plan agent", () => {
+    for (const label of [
+      "plan: run",
+      "Plan: Ready",
+      "plan: approved",
+      "plan: other",
+      "implement: run",
+      "Implement: Other",
+    ]) {
       const direction = issuePayload({
         issue: { number: 7, state: "open", labels: [{ name: label }] },
       });

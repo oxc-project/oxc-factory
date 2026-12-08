@@ -45,7 +45,7 @@ import {
   readSkillAt,
 } from "../steps.ts";
 import type { BuildAgent } from "./agent.ts";
-import { areaViolations } from "./area.ts";
+import { areaViolations, implementForbidden } from "./area.ts";
 import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
 import { SKILL_PATH, buildPrompt, gatePrompt, type FixRequest } from "./prompt.ts";
 import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
@@ -70,6 +70,8 @@ type LoadedTask =
       kind: "ok";
       task: BoardTask;
       summary: string;
+      /** Whether the board is an `implement: run` board (`implementForbidden()` applies). */
+      implement: boolean;
       approvedSha: string;
       /** For a `fix` trigger, what the round fixes; set by `#loadFix()` in load-task. */
       fix: FixRequest | null;
@@ -178,7 +180,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         ? { status: "superseded", reason: loaded.reason }
         : failed(loaded.reason, false);
     }
-    const { task, summary, approvedSha, fix } = loaded;
+    const { task, summary, implement, approvedSha, fix } = loaded;
 
     // A fresh conversation: earlier attempts are on GitHub, not in the agent's memory. A step,
     // so a replay never clears a prompt this run already submitted.
@@ -255,6 +257,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         issue: trigger.issue,
         summary,
         task,
+        implement,
         ...(fix ? { fix } : {}),
       }),
       output: buildSchema,
@@ -264,7 +267,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     // Do not take the agent's word for it.
     let verified: Verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
       log("build-report", { runId, ...report });
-      return this.#verify(report, task, policy, base, runId);
+      return this.#verify(report, task, implement, policy, base, runId);
     });
     if (!verified.ok && "gate" in verified) {
       const failedGate = verified;
@@ -275,7 +278,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       });
       verified = await step.do("verify-again", { timeout: "40 minutes" }, async () => {
         log("build-report", { runId, round: "fix-gate", ...report });
-        return this.#verify(report, task, policy, base, runId);
+        return this.#verify(report, task, implement, policy, base, runId);
       });
     }
     if (!verified.ok) {
@@ -305,7 +308,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       }
       log("changed-files", { runId, files: describeChanges(files) });
       const changes = files.map((file) => ({ path: file.path, link: isLinkFileChange(file) }));
-      const refused = refusedChange(changes, task, policy, runId);
+      const refused = refusedChange(changes, task, implement, policy, runId);
       if (refused) return refused;
       if (files.length === 0) return failed("it changed no files", true);
 
@@ -388,6 +391,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         const all = refusedChange(
           paths.map((path) => ({ path, link: false })),
           task,
+          implement,
           policy,
           runId,
         );
@@ -561,6 +565,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       kind: "ok",
       task,
       summary: checked.board.summary,
+      implement: checked.board.source === "implement",
       approvedSha: read.approvedSha,
       fix: null,
     };
@@ -625,6 +630,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
   async #verify(
     report: BuildReport,
     task: BoardTask,
+    implement: boolean,
     policy: RepoPolicy,
     headSha: string,
     runId: string,
@@ -652,7 +658,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         ended: failed("it changed something that is not a file or a symbolic link", false),
       };
     }
-    const refused = refusedChange(changes, task, policy, runId);
+    const refused = refusedChange(changes, task, implement, policy, runId);
     if (refused) return { ok: false, ended: refused };
     const result = await this.agent.verify();
     log(
@@ -730,12 +736,13 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
 
 /**
  * The run's end for a change that leaves the task's area, carries a symbolic link, or touches a
- * path no triage fix or planned task may change (the floor and the repository's policy), or null.
- * A hard rule, independent of the prompt and the skill; no retry changes it.
+ * path no triage fix or planned task may change (the floor and the repository's policy), and, for
+ * an `implement: run` board's task, a file that runs in CI or at deploy time, or null. A hard rule, independent of the prompt and the skill; no retry changes it.
  */
 function refusedChange(
   changes: readonly PathChange[],
   task: BoardTask,
+  implement: boolean,
   policy: RepoPolicy,
   runId: string,
 ): Ended | null {
@@ -748,6 +755,14 @@ function refusedChange(
   if (forbidden.length > 0) {
     log("protected-change-rejected", { runId, paths: forbidden }, "error");
     return failed("it changed paths the factory never commits", false);
+  }
+  const sensitive = implement ? implementForbidden(changes) : [];
+  if (sensitive.length > 0) {
+    log("sensitive-change-rejected", { runId, paths: sensitive }, "error");
+    return failed(
+      "it changed files that run in CI or at deploy time, which an implement: run build never commits",
+      false,
+    );
   }
   return null;
 }
