@@ -160,3 +160,4 @@
 - 2026-12-08 01:57Z: fm6 landed 56cdc75 (1 ff commit on c1fa558, Dunqing/Dunqing; gate passed, worker-reported; must-fix, 2 nit-bugs, 2 nits fixed). rfm6 claimed.
 - 2026-12-08 01:57Z: started rfm6 (session_018ogydZJoTTpKRjny5CiEJX). Running: rfm6. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:59Z: rfm6 landed (must-fix confirmed fixed, reproduced; 1 new nit-bug: retried pull-request step refuses its own earlier push, workflow.ts:355; 2 noting-only). Added fm6b (claimed) + rfm6b, the last round for m6; m7 and pm2 depend on them.
+- 2026-12-08 02:00Z: started fm6b (session_018ogydYVuvDh6u8B7s6w5e3). Running: fm6b. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
