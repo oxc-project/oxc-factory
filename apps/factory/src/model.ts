@@ -1,18 +1,27 @@
+import type { CloudflareLanguageModelId } from "agents/models/ai-sdk";
 import type { LanguageModelMiddleware } from "ai";
 
-/**
- * The model every agent runs on: Claude Opus 5.5 from AI Gateway's catalog, in the catalog's
- * spelling (`claude-opus-5.5`, not the vendor's `claude-opus-5-5`). The gateway account pays for it
- * through Unified Billing, or a key stored on its `default` gateway.
- */
-export const MODEL = "anthropic/claude-opus-5.5";
+/** GLM-5.3 on Workers AI. */
+export const GLM_5_3: CloudflareLanguageModelId = "@cf/zai-org/glm-5.3";
+
+/** DeepSeek V4.1 Flash on Workers AI. */
+export const DEEPSEEK_V4_1_FLASH: CloudflareLanguageModelId =
+  "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
 /**
- * GLM-5.3 on Workers AI, called when `MODEL` fails before it produces any output: the gateway
- * account has no credits or key for Anthropic, its token is refused, or Anthropic is down. Each
- * model call tries `MODEL` first.
+ * The models an agent runs on: each call tries `primary` first, and goes to `fallback` when
+ * `primary` fails before it produces any output.
  */
-export const FALLBACK_MODEL = "@cf/zai-org/glm-5.3";
+export interface AgentModels {
+  readonly primary: CloudflareLanguageModelId;
+  readonly fallback: CloudflareLanguageModelId;
+}
+
+/** Every other agent's models (plan, triage, review, rebase, bump-deps): GLM-5.3, then DeepSeek. */
+export const DEFAULT_MODELS: AgentModels = { primary: GLM_5_3, fallback: DEEPSEEK_V4_1_FLASH };
+
+/** The build agent's models, for implementing a task and its fix rounds: DeepSeek, then GLM. */
+export const BUILD_MODELS: AgentModels = { primary: DEEPSEEK_V4_1_FLASH, fallback: GLM_5_3 };
 
 /**
  * The model that answered a call, from the `providerMetadata.cloudflare.model` that

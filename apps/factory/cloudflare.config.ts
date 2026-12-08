@@ -172,8 +172,8 @@ export default defineConfig({
       /** Cloudflare account that owns the AI Gateway; not necessarily the one this Worker runs in. */
       AI_GATEWAY_ACCOUNT_ID: bindings.secret(),
       /**
-       * API token for the gateway account, with Workers AI Read: it calls Claude Opus 5.5 from the
-       * gateway's catalog, paid by the account's Unified Billing credits or stored Anthropic key.
+       * API token for the gateway account, with Workers AI Read: it calls each agent's Workers AI
+       * models (`src/model.ts`), paid by that account.
        */
       AI_GATEWAY_API_TOKEN: bindings.secret(),
       /** The GitHub App installed on TARGET_REPO, TRIAGE_REPO, REVIEW_REPO, PLAN_REPO and REBASE_REPO. */

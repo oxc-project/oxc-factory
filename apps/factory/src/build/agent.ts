@@ -1,4 +1,5 @@
 import type { PrepareStepContext, TurnConfig, TurnContext } from "@cloudflare/think";
+import { BUILD_MODELS } from "../model.ts";
 import type { RunOutcome } from "../plan/schedule.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
@@ -31,6 +32,7 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
   protected readonly snapshotName = "build";
   protected readonly workflow: string = "BUILD_WORKFLOW";
   protected readonly agentName = "build";
+  protected override readonly models = BUILD_MODELS;
 
   override getSystemPrompt() {
     return SYSTEM_PROMPT;
