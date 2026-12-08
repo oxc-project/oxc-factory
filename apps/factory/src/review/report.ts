@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { agentMarkdown, blobLink, inlineCode, neutralize, repoPath } from "../markdown.ts";
-import { POLICY_PATH, type ParsedPolicy, type RepoPolicy } from "../policy.ts";
+import { areaViolations } from "../build/area.ts";
+import { POLICY_PATH, type AutoMergeKind, type ParsedPolicy, type RepoPolicy } from "../policy.ts";
 import {
   isSensitivePath,
   isTriageForbiddenPath,
@@ -89,14 +90,39 @@ export interface MergeInput {
    * base's skill and diff; null when it did not.
    */
   retargetedTo: string | null;
+  /**
+   * For a planned task: its task on the issue's approved board, read live from the board branch
+   * against the policy at the base commit (and again, at the merge, against the policy at the base
+   * branch's newest commit) (`readPlannedTask()`), or why it cannot be merged by the factory; null
+   * when it was not read. Only a planned task needs it, and none merges without its task's `files`.
+   */
+  plannedTask: PlannedTask | null;
 }
+
+/**
+ * A planned task's entry on its approved board as the merge rule reads it: the task's `files`, or
+ * why the board no longer stands for it (gone, unapproved, failing the factory's checks, a
+ * person's task).
+ */
+export type PlannedTask = { ok: true; files: string[] } | { ok: false; reason: string };
 
 /** The most files `pulls.listFiles` lists for one pull request. */
 export const LIST_FILES_LIMIT = 3000;
 
 export type Eligibility =
   | { eligible: true; as: "maintainer" | "triage-fix" }
+  /** The build agent's pull request for task `task` of the plan board on issue `issue`. */
+  | { eligible: true; as: "planned-task"; issue: number; task: string }
   | { eligible: false; reason: string };
+
+/** The App's own pull requests that merge only within the policy's `auto_merge` for their kind. */
+export type AppKind = Extract<AutoMergeKind, "triage-fix" | "planned-task">;
+
+/** How a merge refusal names the pull request of `kind`. */
+const KIND_NAME: Record<AppKind, string> = {
+  "triage-fix": "triage fix",
+  "planned-task": "planned task",
+};
 
 /**
  * `final` marks a refusal that another review cannot change: the policy leaves the pull request
@@ -122,7 +148,10 @@ function listPaths(paths: readonly string[]): string {
  *   or at deploy time (`isSensitivePath`), nor a path the base commit's policy forbids a triage
  *   fix (`triageForbidden`), and merges only when that policy lists every changed path under
  *   `auto_merge["triage-fix"]` (`autoMergeAllows`), none a symbolic link, so a person merges
- *   every triage fix by default; never when that policy is invalid or unread.
+ *   every triage fix by default; never when that policy is invalid or unread;
+ * - a planned task, built from an approved plan board, is held to the same rules as a triage fix,
+ *   with `auto_merge["planned-task"]` in place of `auto_merge["triage-fix"]`, and merges only when
+ *   its task is still on the approved board and every changed path is within the task's `files`.
  */
 export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.verdict !== "approve") return { merge: false, reason: "the review did not approve" };
@@ -148,14 +177,16 @@ export function mergeDecision(input: MergeInput): MergeDecision {
       reason: `it changes ${listPaths(forbidden)}, which only a maintainer merges`,
     };
   }
-  if (input.eligibility.as === "triage-fix") {
-    const refused = policyRefusal(input);
+  const kind = input.eligibility.as;
+  if (kind === "triage-fix" || kind === "planned-task") {
+    const refused =
+      policyRefusal(input, kind) ?? (kind === "planned-task" ? plannedTaskRefusal(input) : null);
     if (refused) return refused;
     const sensitive = input.paths.filter(isSensitivePath);
     if (sensitive.length > 0) {
       return {
         merge: false,
-        reason: `this triage fix changes ${listPaths(sensitive)}, which run in CI or at deploy time`,
+        reason: `this ${KIND_NAME[kind]} changes ${listPaths(sensitive)}, which run in CI or at deploy time`,
       };
     }
   }
@@ -163,8 +194,34 @@ export function mergeDecision(input: MergeInput): MergeDecision {
 }
 
 /**
- * Why the repository's policy (`policy`, read at the base commit) refuses to merge a triage fix
- * that changes `paths`, or null if it allows it. It refuses a file list that may be incomplete
+ * Why a planned task that changes `paths` must not be merged by the factory under its approved
+ * board (`plannedTask`), or null: the board was not read, no longer stands for the task, or a path
+ * is outside the task's `files` (`areaViolations()`, as the build agent checks before it commits).
+ * Read at the base commit when the review decides, and again at the newest one before the merge.
+ */
+export function plannedTaskRefusal(
+  input: Pick<MergeInput, "paths" | "plannedTask">,
+): MergeDecision | null {
+  const task = input.plannedTask;
+  if (!task) return { merge: false, reason: "the factory could not read the task's plan board" };
+  if (!task.ok) return { merge: false, reason: task.reason };
+  const area = areaViolations(
+    input.paths.map((path) => ({ path, link: false })),
+    task.files,
+  );
+  if (area) {
+    return {
+      merge: false,
+      reason: `this planned task changes ${listPaths(area.outside)}, outside the task's files on the approved board`,
+      final: true,
+    };
+  }
+  return null;
+}
+
+/**
+ * Why the repository's policy (`policy`, read at the base commit) refuses to merge an App pull
+ * request of `kind` (a triage fix or a planned task) that changes `paths`, or null if it allows it. It refuses a file list that may be incomplete
  * (`fileCount`: GitHub lists at most `LIST_FILES_LIMIT` files), an invalid or unread policy, a path
  * the policy forbids a triage fix, or a symbolic link (`links`) that can stand in for one, as
  * `touchesPattern` explains, and then any path its `auto_merge["triage-fix"]` does not list
@@ -173,12 +230,13 @@ export function mergeDecision(input: MergeInput): MergeDecision {
  */
 export function policyRefusal(
   input: Pick<MergeInput, "paths" | "policy" | "links" | "fileCount">,
+  kind: AppKind,
 ): MergeDecision | null {
   const { listed, changed } = input.fileCount;
   if (listed >= LIST_FILES_LIMIT || listed !== changed) {
     return {
       merge: false,
-      reason: `GitHub listed ${listed} of the ${changed} files this triage fix changes, so the factory cannot check them all`,
+      reason: `GitHub listed ${listed} of the ${changed} files this ${KIND_NAME[kind]} changes, so the factory cannot check them all`,
     };
   }
   if (!input.policy?.ok) {
@@ -189,29 +247,32 @@ export function policyRefusal(
     matchRefusal(
       input,
       triageForbidden(input.policy.policy),
-      "the repository's policy forbids a triage fix",
-    ) ?? autoMergeRefusal(input, input.policy.policy)
+      `the repository's policy forbids a ${KIND_NAME[kind]}`,
+      kind,
+    ) ?? autoMergeRefusal(input, input.policy.policy, kind)
   );
 }
 
 /**
- * Why a triage fix that changes `paths` must be merged by a person under `policy`, which must
- * list each of them under `auto_merge["triage-fix"]`, or null if none must. A symbolic link (by
+ * Why an App pull request of `kind` that changes `paths` must be merged by a person under
+ * `policy`, which must list each of them under `auto_merge[kind]`, or null if none must. A symbolic link (by
  * `links`, or any path when they are unknown) never merges without a person.
  */
 function autoMergeRefusal(
   input: Pick<MergeInput, "paths" | "links">,
   policy: RepoPolicy,
+  kind: AppKind,
 ): MergeDecision | null {
-  const allows = autoMergeAllows(policy, "triage-fix");
-  const listed = policy.auto_merge["triage-fix"].length > 0;
+  const allows = autoMergeAllows(policy, kind);
+  const listed = policy.auto_merge[kind].length > 0;
+  const name = KIND_NAME[kind];
   const outside = input.paths.filter((path) => !allows({ path, link: false }));
   if (outside.length > 0) {
     return {
       merge: false,
       reason: listed
-        ? `this triage fix changes ${listPaths(outside)}, which the repository's policy does not list under \`auto_merge.triage-fix\`, so a person must merge this pull request`
-        : "the repository's policy lists no path under `auto_merge.triage-fix`, so a person merges every triage fix",
+        ? `this ${name} changes ${listPaths(outside)}, which the repository's policy does not list under \`auto_merge.${kind}\`, so a person must merge this pull request`
+        : `the repository's policy lists no path under \`auto_merge.${kind}\`, so a person merges every ${name}`,
       final: true,
     };
   }
@@ -221,11 +282,11 @@ function autoMergeRefusal(
     return links === null
       ? {
           merge: false,
-          reason: `this triage fix changes ${listPaths(linked)}, each of which may be a symbolic link (the factory could not read their modes), and a symbolic link never merges without a person`,
+          reason: `this ${name} changes ${listPaths(linked)}, each of which may be a symbolic link (the factory could not read their modes), and a symbolic link never merges without a person`,
         }
       : {
           merge: false,
-          reason: `this triage fix changes ${listPaths(linked)}, a symbolic link or other non-file, so a person must merge this pull request`,
+          reason: `this ${name} changes ${listPaths(linked)}, a symbolic link or other non-file, so a person must merge this pull request`,
           final: true,
         };
   }
@@ -240,12 +301,13 @@ function matchRefusal(
   input: Pick<MergeInput, "paths" | "links">,
   matches: (change: PathChange) => boolean,
   what: string,
+  kind: AppKind,
 ): MergeDecision | null {
   const direct = input.paths.filter((path) => matches({ path, link: false }));
   if (direct.length > 0) {
     return {
       merge: false,
-      reason: `this triage fix changes ${listPaths(direct)}, which ${what}`,
+      reason: `this ${KIND_NAME[kind]} changes ${listPaths(direct)}, which ${what}`,
       final: true,
     };
   }
@@ -254,13 +316,13 @@ function matchRefusal(
     (path) => (links === null || links.has(path)) && matches({ path, link: true }),
   );
   if (linked.length > 0) {
-    const kind =
+    const modes =
       links === null
         ? "each of which may be a symbolic link (the factory could not read their modes)"
         : "a symbolic link or other non-file";
     return {
       merge: false,
-      reason: `this triage fix changes ${listPaths(linked)}, ${kind}, which can stand in for a path ${what}`,
+      reason: `this ${KIND_NAME[kind]} changes ${listPaths(linked)}, ${modes}, which can stand in for a path ${what}`,
       ...(links === null ? {} : { final: true as const }),
     };
   }

@@ -3,9 +3,10 @@
  * runs are named by task, attempt and fix round (`buildRunId()`), so a repeated dispatch starts
  * nothing new.
  */
-import { buildAgent, hasBuildAgent } from "../agents.ts";
+import { buildAgent, hasBuildAgent, reviewAgent } from "../agents.ts";
 import { log } from "../log.ts";
 import type { Builder } from "../plan/advance.ts";
+import { scheduleVerdict } from "../review/planned.ts";
 import { buildTrigger, currentRunId } from "./trigger.ts";
 
 /**
@@ -20,12 +21,13 @@ export function createBuilder(env: Env): Builder | null {
       return agent.outcome(currentRunId(issue, task));
     },
     /**
-     * The review agent's recorded verdict. Row 5 of the spec's §8 hands builds to the review agent
-     * and records its verdict; until then every open pull request reads as `pending`, so the
-     * scheduler neither calls it ready nor starts a fix round from it.
+     * The verdict the review agent recorded on the pull request's head (`scheduleVerdict()`):
+     * `pending` until a review of that commit posts one, so a push since the review is never
+     * ready on the old commit's approval.
      */
-    async review() {
-      return "pending";
+    async review(_issue, _task, pr, head) {
+      const agent = await reviewAgent(env, pr);
+      return scheduleVerdict(await agent.verdict(head));
     },
     async dispatch(issue, action) {
       const trigger = buildTrigger(issue, action);

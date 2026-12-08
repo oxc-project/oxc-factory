@@ -62,13 +62,20 @@ const pattern = z
 
 const patterns = z.array(pattern).max(MAX_PATTERNS);
 
-/** The kinds of the App's own pull requests that can merge without a person. */
-export const AUTO_MERGE_KINDS = ["triage-fix", "bump-deps"] as const;
+/**
+ * The kinds of the App's own pull requests that can merge without a person: a triage fix, a
+ * bump-deps pull request, and a planned task the build agent opened from an approved plan board.
+ */
+export const AUTO_MERGE_KINDS = ["triage-fix", "bump-deps", "planned-task"] as const;
 
 export type AutoMergeKind = (typeof AUTO_MERGE_KINDS)[number];
 
 const autoMerge = z
-  .object({ "triage-fix": patterns.default([]), "bump-deps": patterns.default([]) })
+  .object({
+    "triage-fix": patterns.default([]),
+    "bump-deps": patterns.default([]),
+    "planned-task": patterns.default([]),
+  })
   .strict();
 
 const policySchema = z
@@ -82,7 +89,7 @@ const policySchema = z
      * person (`withinPattern`). A missing kind, or a missing field, lists none: a person merges
      * every such pull request.
      */
-    auto_merge: autoMerge.default({ "triage-fix": [], "bump-deps": [] }),
+    auto_merge: autoMerge.default({ "triage-fix": [], "bump-deps": [], "planned-task": [] }),
     /**
      * The repository runs its tests and build configs where its deploy credentials are (CI that
      * deploys after the tests, a deploy that builds with the configs). bump-deps then may not
@@ -99,7 +106,7 @@ export type RepoPolicy = z.infer<typeof policySchema>;
 export const NO_POLICY: RepoPolicy = {
   bump_deps_forbidden: [],
   triage_forbidden: [],
-  auto_merge: { "triage-fix": [], "bump-deps": [] },
+  auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [] },
   tests_and_build_configs_run_at_deploy: false,
 };
 

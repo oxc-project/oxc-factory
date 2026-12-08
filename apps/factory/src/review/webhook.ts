@@ -7,15 +7,26 @@ import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts"
 
 /**
  * What started a review run. `command` is checked again by the workflow; `fix` is the triage
- * workflow handing over the fix pull request it just pushed.
+ * workflow handing over the fix pull request it just pushed, and `build` the build workflow
+ * handing over a planned task's.
  */
-export type TriggerKind = "opened" | "reopened" | "synchronize" | "ready" | "command" | "fix";
+export type TriggerKind =
+  | "opened"
+  | "reopened"
+  | "synchronize"
+  | "ready"
+  | "command"
+  | "fix"
+  | "build";
 
 /** A request to review one pull request; also the ReviewWorkflow's params. */
 export interface Trigger {
   pr: number;
   kind: TriggerKind;
-  /** GitHub's `X-GitHub-Delivery`, or `fix-<sha>`. Part of the run id, so redeliveries dedupe. */
+  /**
+   * GitHub's `X-GitHub-Delivery`, or `fix-<sha>` or `build-<sha>` (`handOverId()`). Part of the
+   * run id, so redeliveries dedupe.
+   */
   deliveryId: string;
   /** Who commented, for `command`. */
   commenter?: string;
@@ -32,6 +43,14 @@ export const SKIP_LABEL = "review: skip";
 /** The Workflow instance id for a trigger: `[A-Za-z0-9_-]`, at most 100 characters. */
 export function reviewRunId(trigger: Pick<Trigger, "pr" | "deliveryId">): string {
   return `review-${trigger.pr}-${trigger.deliveryId}`;
+}
+
+/**
+ * The delivery id of a hand-over from the factory's own workflows: `kind` and the head commit, so
+ * a retried hand-over finds its run instead of starting another, and a new head gets a new one.
+ */
+export function handOverId(kind: "fix" | "build", headSha: string): string {
+  return `${kind}-${headSha.slice(0, 12)}`;
 }
 
 const PR_ACTIONS: Record<string, TriggerKind> = {

@@ -10,7 +10,10 @@ import {
   type Octokit,
   type RepoRef,
 } from "../github.ts";
+import { planAgent } from "../agents.ts";
+import { parseBuildBranch } from "../branches.ts";
 import { describeError, log } from "../log.ts";
+import type { PlanTrigger } from "../plan/webhook.ts";
 import {
   CLEANUP_STEP,
   GITHUB_RETRY,
@@ -40,6 +43,7 @@ import {
   loadPullRequest,
   type PullRequestContext,
 } from "./pr.ts";
+import { readPlannedTask } from "./planned.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
   diffLines,
@@ -53,7 +57,11 @@ import {
   reviewEvent,
   reviewMarker,
   reviewSchema,
+  plannedTaskRefusal,
+  type AppKind,
+  type Eligibility,
   type MergeDecision,
+  type PlannedTask,
   type Review,
   type Verdict,
 } from "./report.ts";
@@ -147,6 +155,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     }
 
     const { pr, posted } = reviewed;
+    // The scheduler reads the verdict recorded in post-review; the relay skips the App's events,
+    // so nothing else tells it a review ended.
+    await this.#handBack(step, "hand-back-review", pr, runId);
     let merge: Extract<ReviewResult, { status: "reviewed" }>["merge"];
     if (posted.decision.merge) {
       try {
@@ -158,6 +169,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     } else {
       merge = { status: "not-eligible", reason: posted.decision.reason };
     }
+    // A merge by the App sends no webhook the relay forwards (`routeBuildClosed()` never sees it).
+    if (merge.status === "merged") await this.#handBack(step, "hand-back-merge", pr, runId);
     await step.do("finish", async () => {
       log("run-end", { runId, status: "reviewed", verdict: posted.verdict, merge });
     });
@@ -297,7 +310,58 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     if (posted.status === "superseded") {
       return { done: { status: "superseded", reason: posted.reason } };
     }
+    if (this.#planned(pr)) {
+      // For the scheduler (`Builder.review()`), by the commit reviewed: a later push has no
+      // verdict until its own review records one.
+      await step.do("record-verdict", async () => {
+        await this.agent.recordVerdict(pr.headSha, { verdict: posted.verdict, runId });
+        log("verdict-recorded", { runId, headSha: pr.headSha, verdict: posted.verdict });
+      });
+    }
     return { pr, posted };
+  }
+
+  /**
+   * The plan board issue and task of a build pull request (`factory/build-<n>-<task id>`), or null.
+   * Only when the plan agent works on this repository; whose pull request it is does not matter,
+   * since an advance only makes the scheduler read GitHub again.
+   */
+  #planned(pr: PullRequestContext): { issue: number; task: string } | null {
+    if (this.env.PLAN_REPO.toLowerCase() !== this.env.REVIEW_REPO.toLowerCase()) return null;
+    return parseBuildBranch(pr.headRef);
+  }
+
+  /**
+   * Hands a build pull request's board back to the scheduler: an `advance` on its issue's plan
+   * agent, named after this run and step, so a retried step finds its advance instead of starting
+   * another. Best effort: the next advance reads the same.
+   */
+  async #handBack(
+    step: ThinkWorkflowStep,
+    name: "hand-back-review" | "hand-back-merge",
+    pr: PullRequestContext,
+    runId: string,
+  ): Promise<void> {
+    const planned = this.#planned(pr);
+    if (!planned) return;
+    await step
+      .do(name, GITHUB_RETRY, async () => {
+        const advance: PlanTrigger =
+          name === "hand-back-merge"
+            ? {
+                issue: planned.issue,
+                kind: "advance",
+                reason: "pr-closed",
+                pr: pr.number,
+                deliveryId: `${runId}-merged`,
+              }
+            : { issue: planned.issue, kind: "advance", reason: "review", deliveryId: runId };
+        const result = await (await planAgent(this.env, planned.issue)).enqueue(advance);
+        log("advance-requested", { runId, trigger: advance, ...result });
+      })
+      .catch(() => {
+        // The step's own error is recorded with the run; the next advance reads the same.
+      });
   }
 
   /**
@@ -324,12 +388,17 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     }
 
     const verdict = effectiveVerdict(review);
-    // A triage fix must also obey the repository's policy, read from the base commit like the
-    // skill, so the pull request cannot change the rules it is merged under.
+    // A triage fix or a planned task must also obey the repository's policy, read from the base
+    // commit like the skill, so the pull request cannot change the rules it is merged under; a
+    // planned task also its approved board, read against that policy.
     const paths = changedPaths(files);
-    const triageFix = pr.eligibility.eligible && pr.eligibility.as === "triage-fix";
-    const policy = triageFix ? await readPolicyFile(github, ref, baseSha, runId) : null;
-    const links = triageFix ? await nonFilePaths(github, ref, [pr.headSha, baseSha], paths) : null;
+    const kind = appKind(pr.eligibility);
+    const policy = kind ? await readPolicyFile(github, ref, baseSha, runId) : null;
+    const links = kind ? await nonFilePaths(github, ref, [pr.headSha, baseSha], paths) : null;
+    const plannedTask =
+      pr.eligibility.eligible && pr.eligibility.as === "planned-task" && policy
+        ? await this.#readTask(github, { ...pr.eligibility, pr: pr.number }, policy)
+        : null;
     const decision = mergeDecision({
       verdict,
       eligibility: pr.eligibility,
@@ -343,9 +412,20 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       fileCount: { listed: files.length, changed: current.changed_files },
       // No run starts for a retarget, so the decision posted with this review says it.
       retargetedTo: current.base.ref === pr.baseRef ? null : current.base.ref,
+      plannedTask,
     });
     log("merge-decision", { runId, files: files.length, complete, compareError: error, decision });
     return { status: "decided", verdict, decision };
+  }
+
+  /** The planned task's entry on its approved board, read live against `policy`. */
+  async #readTask(
+    github: Octokit,
+    planned: Parameters<typeof readPlannedTask>[3],
+    policy: Parameters<typeof readPlannedTask>[4],
+  ): Promise<PlannedTask> {
+    const { botLogin } = await connectApp(this.#creds, this.#repo);
+    return readPlannedTask(github, this.#repo, this.env.PLAN_REPO, planned, policy, botLogin);
   }
 
   /** Why the reviewed commit is no longer the pull request's head, or null. */
@@ -525,12 +605,14 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   /**
-   * `policyRefusal()` for a triage fix against the policy at the tip of `baseRef` now, or null
-   * if that policy allows it.
+   * `policyRefusal()` for a triage fix or a planned task against the policy at the tip of
+   * `baseRef` now, and for a planned task `plannedTaskRefusal()` against its approved board read
+   * now under that policy, or null if they allow it.
    */
   async #policyAtMerge(
     github: Octokit,
     pr: PullRequestContext,
+    kind: AppKind,
     baseRef: string,
     changedFiles: number,
     runId: string,
@@ -547,7 +629,15 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const policy = await readPolicyFile(github, ref, baseSha, runId);
     const links = await nonFilePaths(github, ref, [pr.headSha, baseSha], paths);
     const fileCount = { listed: files.length, changed: changedFiles };
-    const refused = policyRefusal({ paths, policy, links, fileCount });
+    let refused = policyRefusal({ paths, policy, links, fileCount }, kind);
+    if (!refused && pr.eligibility.eligible && pr.eligibility.as === "planned-task") {
+      const plannedTask = await this.#readTask(
+        github,
+        { ...pr.eligibility, pr: pr.number },
+        policy,
+      );
+      refused = plannedTaskRefusal({ paths, plannedTask });
+    }
     if (!refused || refused.merge) return null;
     log("merge-policy-refused", { runId, base: baseSha, reason: refused.reason }, "warn");
     return { status: "not-merged", reason: refused.reason, ...(refused.final && { final: true }) };
@@ -566,12 +656,15 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         log("merge-stopped", { runId, ...stop });
         return stop;
       }
-      if (pr.eligibility.eligible && pr.eligibility.as === "triage-fix") {
-        // The policy may have changed on the default branch while the checks ran: check the
-        // fix against the policy it is about to be merged under.
+      const kind = appKind(pr.eligibility);
+      if (kind) {
+        // The policy (and a planned task's board) may have changed on the default branch while
+        // the checks ran: check the pull request against the policy it is about to be merged
+        // under.
         const refused = await this.#policyAtMerge(
           github,
           pr,
+          kind,
           current.base.ref,
           current.changed_files,
           runId,
@@ -631,6 +724,12 @@ async function nonFilePaths(
     }
   }
   return links;
+}
+
+/** The kind of App pull request the policy's `auto_merge` must allow, or null for a maintainer's. */
+function appKind(eligibility: Eligibility): AppKind | null {
+  if (!eligibility.eligible || eligibility.as === "maintainer") return null;
+  return eligibility.as;
 }
 
 function mergedOutcome(sha: string | null): MergeOutcome {
