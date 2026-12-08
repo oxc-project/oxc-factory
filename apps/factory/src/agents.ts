@@ -40,8 +40,8 @@ function buildNamespace(env: Env): DurableObjectNamespace<BuildAgent> | null {
 }
 
 /**
- * Whether the Worker binds the build agent. Row 7 of the M2 spec's §8 adds the binding; until
- * then the scheduler has no builder and builds nothing.
+ * Whether the Worker binds the build agent. Without the `BUILD_AGENT` binding the scheduler has
+ * no builder and builds nothing.
  */
 export function hasBuildAgent(env: Env): boolean {
   return buildNamespace(env) !== null;

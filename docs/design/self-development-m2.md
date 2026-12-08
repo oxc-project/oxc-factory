@@ -135,6 +135,8 @@ Row 6 runs fix rounds. The review agent records, with the verdict, the review's 
 
 Row 7 binds `BuildAgent` (`BUILD_AGENT`, its own `factory-build-sandbox`) and `BuildWorkflow` (`BUILD_WORKFLOW`, the `build` Workflow, at most 6 runs at once, each with one sandbox; a Durable Object-managed container takes no `maxInstances`, so this is the §3 cap of 6), so `hasBuildAgent()` is true and an approval starts building. It adds this repository's build skill, `.agents/skills/build/SKILL.md`, which every attempt reads (without one, each fails), the build agent's page in `docs/agents/build.md`, and the plan page's building section. `createBuilder()` still returns null without the binding, so a Worker deployed without it builds nothing.
 
+Row 8 adds the website's `build` agent and the board page at `/plans/$issue` (one segment: the factory plans one repository, `PLAN_REPO`, which the website names in `src/plan-board.ts`). It reads the board branch's tip from GitHub's ref advertisement and `board.json`, `status.json` and `approval.json` at that commit from raw.githubusercontent.com, without credentials, so the repository must be public; it links each task's pull request and build runs, and decides nothing.
+
 Done when `vp run ready` passes, and after a deploy a two-task test direction (t02 depends on t01, both in `docs/`) builds t01, gets it reviewed and merged by a person, then builds t02, and the board ends `done`; and a task given a file outside its area fails verify.
 
 ## 9. What M1's live test must confirm first
