@@ -5,15 +5,19 @@ name: Factory relay watch
 # (A change to GitHub's default Actions policy once blocked every `pull_request_target` run this
 # way for a day.)
 #
-# Every hour it lists the relay's runs of the last day and, for each `startup_failure` it has not
-# reported yet, comments on one open alert issue, opening it first when there is none (runs from
-# before the newest alert issue was closed are not reported again). The issue
-# is opened by `github-actions[bot]`, whose events the factory's routes ignore, so it starts no
-# triage run. Close the issue once the cause is fixed; the next failure opens a new one.
+# Every hour it reads the relay's runs of the last day (since the newest alert issue was closed,
+# when that is later) and keeps one open alert issue's body up to date: per event, how many runs
+# failed at startup, the first and the latest. Editing the body notifies no one, so a failure that
+# lasts does not flood. It opens the issue when there is none, and comments on it, failing its own
+# run so the failure shows in Actions too, only when an event starts failing that the issue did
+# not name. The issue is opened by `github-actions[bot]`, whose events the factory's routes
+# ignore, so it starts no triage run. Close it once the cause is fixed; a later failure opens a
+# new one.
 #
 # It needs no secrets and checks out nothing. Run titles and branch names come from pull
-# requests anyone can open, so only run ids, events, times and URLs reach the commands and the
-# issue, as JSON through jq, never through `${{ }}` in a command.
+# requests anyone can open, so only run events, times and URLs reach the commands and the issue,
+# as JSON through jq, never through `${{ }}` in a command.
+
 on:
   schedule:
     - cron: "41 * * * *"
@@ -38,10 +42,10 @@ jobs:
           set -euo pipefail
           since=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
           # The alert issues, by their exact title and author: the open one, and when the newest
-          # was closed, since runs before that were reported (or fixed) already.
+          # was closed, since the failures before that were reported (and fixed) already.
           gh api --paginate "repos/$GH_REPO/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
             --jq '.[] | select(.pull_request == null and .title == env.TITLE)
-              | {number, state, closed_at}' > alerts.jsonl
+              | {number, state, closed_at, body}' > alerts.jsonl
           issue=$(jq -rs 'map(select(.state == "open")) | sort_by(.number) | last | .number // empty' alerts.jsonl)
           closed=$(jq -rs 'map(.closed_at // empty) | max // empty' alerts.jsonl)
           if [ -n "$closed" ] && [[ "$closed" > "$since" ]]; then since=$closed; fi
@@ -49,43 +53,36 @@ jobs:
           gh api --paginate \
             "repos/$GH_REPO/actions/workflows/relay.yml/runs?created=%3E%3D$since&per_page=100" \
             --jq '.workflow_runs[] | select(.conclusion == "startup_failure")
-              | {id, event, created_at, html_url}' > failed.jsonl
+              | {event, created_at, html_url}' > failed.jsonl
           if [ ! -s failed.jsonl ]; then
             echo "No relay run failed at startup since $since."
             exit 0
           fi
 
-          # Runs the open issue already names, so each failure is reported once.
-          : > reported.txt
-          if [ -n "$issue" ]; then
-            gh api "repos/$GH_REPO/issues/$issue" --jq '.body // ""' > texts.txt
-            gh api --paginate "repos/$GH_REPO/issues/$issue/comments?per_page=100" \
-              --jq '.[] | select(.user.login == "github-actions[bot]") | .body' >> texts.txt
-            { grep -oE 'actions/runs/[0-9]+' texts.txt || true; } | sort -u > reported.txt
-          fi
-          jq -c --rawfile reported reported.txt \
-            'select(.id as $id | $reported | contains("actions/runs/\($id)\n") | not)' \
-            failed.jsonl > unreported.jsonl
-          # At most 200 per comment, oldest first, so it stays within GitHub's comment limit; the
-          # next run reports the rest.
-          jq -cs 'sort_by(.created_at) | .[:200][]' unreported.jsonl > new.jsonl
-          left=$(( $(wc -l < unreported.jsonl) - $(wc -l < new.jsonl) ))
-          if [ ! -s new.jsonl ]; then
-            echo "Every relay run that failed at startup is already reported in #$issue."
-            exit 0
-          fi
+          # One line per event: the count, the first failure and the latest.
+          jq -s 'group_by(.event) | map(sort_by(.created_at) | {
+              event: .[0].event, count: length, first: .[0], latest: .[-1]})' failed.jsonl > events.json
+          jq -r '
+            "Factory relay runs ended in `startup_failure` since \($since), so the events they were for never reached the factory:\n\n"
+            + (map("- `\(.event)`: \(.count) run(s), first \(.first.created_at), latest \(.latest.created_at): \(.latest.html_url)") | join("\n"))
+            + "\n\nThe run page names the cause, such as an Actions policy that blocks the event. Once it is fixed, send the events again (re-add the label, comment again, or push again) and close this issue. This body is updated every hour."
+          ' --arg since "$since" events.json > body.md
 
-          jq -rs '
-            "These Factory relay runs ended in `startup_failure`, so the events they were for never reached the factory:\n\n"
-            + (map("- \(.created_at) `\(.event)`: \(.html_url)") | join("\n"))
-            + (if $left > 0 then "\n\n\($left) more follow in the next comment." else "" end)
-            + "\n\nThe run page names the cause, such as an Actions policy that blocks the workflow'"'"'s event. Once it is fixed, the events can be sent again: re-add the label, comment again, or push again."
-          ' --argjson left "$left" new.jsonl > body.md
-          if [ -n "$issue" ]; then
-            gh api "repos/$GH_REPO/issues/$issue/comments" -F body=@body.md --jq .html_url
-          else
+          if [ -z "$issue" ]; then
             gh api "repos/$GH_REPO/issues" -f title="$TITLE" -F body=@body.md --jq .html_url
+            echo "::error::Relay runs fail at startup; opened an alert issue."
+            exit 1
           fi
-          # Fail the run too, so the failure shows in Actions and its notifications.
-          echo "::error::$(wc -l < new.jsonl) relay run(s) failed at startup."
-          exit 1
+          # The events the open issue already names, from its own body.
+          jq -rs --argjson n "$issue" 'map(select(.number == $n))[0].body // ""' alerts.jsonl \
+            | { grep -oE '^- `[a-z_]+`' || true; } | sed 's/^- `//; s/`$//' | sort -u > named.txt
+          jq -r '.[].event' events.json | sort -u > events.txt
+          new=$(comm -13 named.txt events.txt | paste -sd, -)
+          gh api -X PATCH "repos/$GH_REPO/issues/$issue" -F body=@body.md --silent
+          if [ -n "$new" ]; then
+            jq -n --arg new "$new" '"Relay runs on another event now fail at startup too: `\($new)`. The issue body lists every failing event."' -r > comment.md
+            gh api "repos/$GH_REPO/issues/$issue/comments" -F body=@comment.md --jq .html_url
+            echo "::error::Relay runs on $new fail at startup."
+            exit 1
+          fi
+          echo "Updated #$issue; no new event fails."
