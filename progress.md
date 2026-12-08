@@ -157,3 +157,4 @@
 - 2026-12-08 01:49Z: started rm6 (session_018ogydYoqvNb5SrBf9PLXDK). Running: rm6. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:52Z: rm6 landed (1 must-fix: conflict-round diff wrong in the shallow clone, can revert main's changes, build/prompt.ts:79, reproduced; 2 nit-bugs: no tip==fix.head at push for review rounds, stray second PR after a close; 2 nits; 2 noting-only). Added fm6 (claimed) + rfm6; m7 and pm2 depend on them.
 - 2026-12-08 01:53Z: started fm6 (session_018ogydYmW3Huo6cGZHFHD6f). Running: fm6. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
+- 2026-12-08 01:57Z: fm6 landed 56cdc75 (1 ff commit on c1fa558, Dunqing/Dunqing; gate passed, worker-reported; must-fix, 2 nit-bugs, 2 nits fixed). rfm6 claimed.
