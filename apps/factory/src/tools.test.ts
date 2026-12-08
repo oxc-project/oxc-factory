@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vite-plus/test";
-import { parseRawDiffZ } from "./tools.ts";
+import { parseNumstatBinary, parseRawDiffZ } from "./tools.ts";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 const ZERO = "0".repeat(40);
+
+describe("parseNumstatBinary", () => {
+  it("names the paths git shows as binary, deleted ones included, and refuses anything else", () => {
+    expect(
+      parseNumstatBinary("3\t1\t.github/a.yml\x00-\t-\t.github/logo.png\x000\t-\tb\x00"),
+    ).toEqual([".github/logo.png", "b"]);
+    expect(parseNumstatBinary("")).toEqual([]);
+    expect(() => parseNumstatBinary("garbage\0")).toThrow();
+  });
+});
 
 describe("parseRawDiffZ", () => {
   it("reads added, modified, deleted, mode and type changes", () => {

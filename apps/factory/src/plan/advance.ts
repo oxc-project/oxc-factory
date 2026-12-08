@@ -250,7 +250,7 @@ const looseTask = z.object({
   files: z.array(z.string()),
   brief: z.string(),
   done: z.array(z.string()),
-  build: z.enum(["factory", "person"]),
+  build: z.enum(["factory", "person", "draft"]),
 });
 
 /**

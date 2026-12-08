@@ -130,6 +130,30 @@ export interface PathChange {
 export const PLANNED_SKILLS_PREFIX = ".agents/skills/";
 
 /**
+ * Where a draft task's change lies (`build: "draft"` on a plan board): the factory builds it in the
+ * sandbox but never commits or pushes it, since a workflow on a pushed branch runs with the
+ * repository's secrets; it posts the diff on the issue for a person to apply.
+ */
+export const DRAFT_PREFIX = ".github/";
+
+/**
+ * Whether a draft task may not change `path` in the sandbox: anything not inside `DRAFT_PREFIX` as
+ * written (with no empty, `.` or `..` segment), or anything the policy's `triage_forbidden`
+ * names. Nothing of a draft is committed; this keeps the posted diff to what the task names.
+ */
+export function draftForbidden(policy: RepoPolicy): (change: PathChange) => boolean {
+  return ({ path, link }) => {
+    const trimmed = path.replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+    const rest = trimmed.startsWith(DRAFT_PREFIX) ? trimmed.slice(DRAFT_PREFIX.length) : null;
+    return (
+      rest === null ||
+      rest.split("/").some((segment) => segment === "" || segment === "." || segment === "..") ||
+      policy.triage_forbidden.some((pattern) => touchesPattern(path, pattern, link))
+    );
+  };
+}
+
+/**
  * Whether `path` is inside `PLANNED_SKILLS_PREFIX`, as written: never the directory's own path,
  * where a file would replace every skill, and no empty, `.` or `..` segment.
  */

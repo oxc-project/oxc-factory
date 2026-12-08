@@ -9,6 +9,8 @@ import type { RunOutcome } from "../plan/schedule.ts";
 /** A run's own record of how it ended. `ms` is its sandbox time, from prepare to its end. */
 export type BuildResult =
   | { status: "pr-opened"; pr: number; url: string; ms: number }
+  /** A draft task's diff, posted as comment `comment` on the issue; nothing was committed. */
+  | { status: "drafted"; comment: number; url: string; ms: number }
   /** `retry`: whether another attempt from a newer head could change it. */
   | { status: "failed"; retry: boolean; reason: string; ms: number }
   /** The status no longer names this attempt or round, or names no approved board now. */
@@ -40,6 +42,9 @@ const ACTIVE = new Set(["queued", "running", "paused", "waiting", "waitingForPau
 export function runOutcome(recorded: BuildResult | null, live: LiveRun): RunOutcome {
   if (recorded) {
     if (recorded.status === "pr-opened") return { kind: "succeeded", ms: recorded.ms };
+    if (recorded.status === "drafted") {
+      return { kind: "succeeded", ms: recorded.ms, drafted: true };
+    }
     return {
       kind: "failed",
       ms: recorded.ms,

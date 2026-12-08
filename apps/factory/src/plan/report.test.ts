@@ -417,6 +417,37 @@ describe("renderStatus with a build status", () => {
     expect(render(status)).not.toContain("Board page");
   });
 
+  it("links a drafted task's diff, and shows its close-out box", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, { state: "drafted", attempt: 1 });
+    const body = renderStatus({
+      repo: REPO,
+      board: board(),
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval,
+      build: { status, tip: TIP },
+      links: { website: null, progress: new Map([["t01", 77]]), drafts: new Map([["t01", 78]]) },
+    });
+    expect(body).toContain(
+      `| drafted · [diff](https://github.com/${REPO}/issues/42#issuecomment-78) · [progress](https://github.com/${REPO}/issues/42#issuecomment-77) |`,
+    );
+    expect(body).toContain("- [ ] **t01 done.** My pull request for t01 is merged");
+    // A draft link shows only beside a drafted task.
+    Object.assign(status.tasks[0]!, { state: "building" });
+    expect(
+      renderStatus({
+        repo: REPO,
+        board: board(),
+        sha: SHA,
+        branch: "factory/plan-42",
+        approval,
+        build: { status, tip: TIP },
+        links: { website: null, progress: new Map(), drafts: new Map([["t01", 78]]) },
+      }),
+    ).not.toContain("[diff]");
+  });
+
   it("shows a person's close-out box only once its dependencies are merged", () => {
     const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
     expect(doneBoxes(render(status)).size).toBe(0);

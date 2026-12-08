@@ -215,6 +215,15 @@ describe("renderProgress", () => {
     );
   });
 
+  it("links a draft's diff", () => {
+    const ended = apply(apply(null, { stage: "drafting" })!, {
+      end: { kind: "drafted", comment: 88 },
+    })!;
+    expect(render(ended)).toContain(
+      `**Drafted** after 1 min: [the diff](https://github.com/${REPO}/issues/43#issuecomment-88) waits for a person to apply it`,
+    );
+  });
+
   it("names why a run failed, with the paths the factory checked", () => {
     const progress = apply(apply(null, { stage: "verifying" })!, {
       end: {

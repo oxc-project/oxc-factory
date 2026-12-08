@@ -434,6 +434,39 @@ describe("nextActions", () => {
     expect(check(b, shown.status)).toMatchObject({ ok: true });
   });
 
+  it("drafts a draft task's change, and closes it out once a writer ticks the box it showed", () => {
+    const draft = { build: "draft" as const, files: [".github/workflows/"] };
+    const b = board([task("t01", [], draft), task("t02", ["t01"])]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const done = facts({ t01: { run: { kind: "succeeded", ms: 500, drafted: true } } });
+    const drafted = nextActions(b, status, done, SHA);
+    expect(drafted.status.tasks.map((t) => t.state)).toEqual(["drafted", "waiting"]);
+    expect(drafted.status.tasks[0]).toMatchObject({ pr: null, head: null });
+    expect(drafted.status.sandbox_ms).toBe(500);
+    expect(kinds(drafted.actions)).toEqual(["notify drafted"]);
+    expect(check(b, drafted.status)).toMatchObject({ ok: true });
+    // A tick read with the status that was still building never showed the box.
+    const early = nextActions(b, status, { ...done, closedOut: ["t01"] }, SHA);
+    expect(early.status.tasks[0]!.state).toBe("drafted");
+    const closed = nextActions(b, drafted.status, facts({}, { closedOut: ["t01"] }), SHA);
+    expect(closed.status.tasks.map((t) => t.state)).toEqual(["merged", "building"]);
+    expect(kinds(closed.actions)).toEqual(["build t02#1"]);
+    expect(check(b, closed.status)).toMatchObject({ ok: true });
+  });
+
+  it("fails a draft task whose run succeeded without posting a draft, and retries a failed one", () => {
+    const b = board([task("t01", [], { build: "draft", files: [".github/"] })]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const none = nextActions(b, status, facts({ t01: { run: { kind: "succeeded", ms: 1 } } }), SHA);
+    expect(none.status.tasks[0]).toMatchObject({ state: "failed", pr: null });
+    expect(kinds(none.actions)).toEqual(["notify failed"]);
+    const failed = facts({ t01: { run: { kind: "failed", ms: 1, retry: true } } });
+    expect(nextActions(b, status, failed, SHA).status.tasks[0]).toMatchObject({
+      state: "building",
+      attempt: 2,
+    });
+  });
+
   it("closes out a chain of person tasks one layer per advance, in any board order", () => {
     const b = board([task("p2", ["p1"], { build: "person" }), task("p1", [], { build: "person" })]);
     const both = { ...QUIET, closedOut: ["p2", "p1"] };
@@ -508,6 +541,26 @@ describe("parseStatus", () => {
     expect(errors(at(0, { state: "building" }))).not.toEqual([]);
     expect(errors({ ...base, state: "done" })).not.toEqual([]);
     expect(errors({ ...base, stopped: "budget" })).not.toEqual([]);
+  });
+
+  it("keeps a draft task without a pull request, and drafted to draft tasks", () => {
+    const d = board([task("t01", [], { build: "draft", files: [".github/"] }), task("t02")]);
+    const base = initialStatus(d, SHA, BOARD_BUDGET_MS);
+    const at = (i: number, patch: object) => ({
+      ...base,
+      tasks: base.tasks.map((t, j) => (j === i ? { ...t, ...patch } : t)),
+    });
+    const draftErrors = (status: unknown) => {
+      const result = parseStatus(JSON.stringify(status), d, SHA, STATUS_CAPS);
+      return result.ok ? [] : result.errors;
+    };
+    expect(draftErrors(at(0, { state: "drafted", attempt: 1 }))).toEqual([]);
+    expect(draftErrors(at(1, { state: "drafted", attempt: 1 }))).not.toEqual([]);
+    expect(draftErrors(at(0, { state: "in-review", attempt: 1, pr: 1, head: HEAD }))).not.toEqual(
+      [],
+    );
+    expect(draftErrors(at(0, { state: "needs-person", reason: "x" }))).not.toEqual([]);
+    expect(draftErrors(at(0, { state: "person-builds" }))).not.toEqual([]);
   });
 });
 

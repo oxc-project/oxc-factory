@@ -8,6 +8,7 @@ import {
   neutralize,
   neutralizeAfterKeyword,
   neutralizeTitle,
+  verbatimFence,
 } from "./markdown.ts";
 
 describe("absolutize", () => {
@@ -473,6 +474,14 @@ describe("neutralizeAfterKeyword", () => {
       expect(neutralizeAfterKeyword(text)).toBe(text);
     }
     expect(neutralizeAfterKeyword("fixes #3")).toBe("f\u200bixes #3");
+  });
+});
+
+describe("verbatimFence", () => {
+  it("keeps the text exactly, and cannot be closed by it", () => {
+    const text = " ```\n-<!-- x -->\n \n";
+    expect(verbatimFence(text, "diff")).toBe(`\`\`\`\`diff\n${text}\`\`\`\``);
+    expect(verbatimFence("a")).toBe("```\na\n```");
   });
 });
 

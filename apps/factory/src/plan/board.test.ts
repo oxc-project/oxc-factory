@@ -99,6 +99,26 @@ describe("areaTouches and buildBy", () => {
     }
   });
 
+  it("drafts a task whose every area lies within .github/", () => {
+    expect(buildBy([".github/workflows/ci.yml"], NO_POLICY)).toBe("draft");
+    expect(buildBy([".github/workflows/", ".github/CODEOWNERS"], NO_POLICY)).toBe("draft");
+    expect(buildBy([".github/**"], NO_POLICY)).toBe("draft");
+    for (const files of [
+      [".github/workflows/", "docs/"],
+      [".github"],
+      [".git*"],
+      [".GitHub/workflows/"],
+      [".github/../src/"],
+      [".github/", ".agents/skills/plan/"],
+    ]) {
+      expect(buildBy(files, NO_POLICY), files.join(",")).toBe("person");
+    }
+    // The policy can keep the factory off drafts too.
+    const barred = { ...NO_POLICY, triage_forbidden: [".github/workflows/"] };
+    expect(buildBy([".github/workflows/ci.yml"], barred)).toBe("person");
+    expect(buildBy([".github/CODEOWNERS"], barred)).toBe("draft");
+  });
+
   it("counts a symbolic link at the area's literal path", () => {
     expect(areaTouches("crates/oxc", "crates/*/src/")).toBe(true);
     expect(areaTouches("docs/", "crates/*/src/")).toBe(false);
@@ -180,7 +200,7 @@ describe("validatePlan", () => {
         ],
         tasks: [
           { ...task("t01", ["apps/website/"]), build: "factory", merge: "person" },
-          { ...task("t02", [".github/"], ["t01"]), build: "person", merge: "person" },
+          { ...task("t02", [".github/"], ["t01"]), build: "draft", merge: "person" },
         ],
       },
     });

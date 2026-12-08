@@ -11,6 +11,8 @@ For each attempt:
 5. It commits the change on the cloned commit, to `factory/build-<issue>-<task id>`, and opens or updates a pull request from it, after checking the approval again. Someone else's commit or pull request on the branch fails the attempt; the factory never moves the branch over it. The pull request links the board and lists the done conditions; it has no closing keyword, since the issue stays open until the board is done.
 6. It asks the [review](review.md) agent to review the pull request, records how the attempt ended, and has the scheduler advance the board.
 
+A draft task's attempt goes differently after step 3; see [Drafts](#drafts).
+
 A failed attempt is retried once, from the default branch's newest head; a second failure marks the task failed. A writer's `plan: approved` on the issue resumes it with one more attempt.
 
 ## Progress on the issue
@@ -18,6 +20,16 @@ A failed attempt is retried once, from the default branch's newest head; a secon
 Each task has one progress comment on the direction issue, which every run of the task edits as it goes, with a line per attempt and fix round: when it started, the step it is in (preparing the sandbox, implementing, verifying, fixing what `vp run ready` reported, opening the pull request) since when, and the time so far. When a run ends, its line shows the pull request it opened or pushed to, or why it failed: the agent's own reason when it said the task cannot be built (on one line, cut to 300 characters, as inline code so nothing in it renders), that it kept running out of steps, the model kept ending its turns without a report, or refusing the task without enough work or a real reason, the check that refused the change (the area check with the paths outside the area, a path the factory never commits, `vp run ready` failing with its exit code or running out of time), or the step it failed or timed out in, with the cause for a model turn (such as the model API's status, or the model ending its turn without a report). Beside that reason, it holds only the factory's own phrases, times, numbers, the task's title and paths it checked, never an error's text or a command's output; the full log is on the [website](../../README.md#running-and-inspecting), which each line links when the Worker's `WEBSITE_URL` is set. The status comment's state cell links each task's progress comment.
 
 The writes are best effort: a failed write is logged (`progress-write-failed`) and never fails or retries the build. A run that stops before it starts preparing (superseded or refused when it reads the board) adds no line. A re-planned board's task starts its lines afresh in the same comment. When a run creates the comment (or finds one its agent did not know), it asks the scheduler to show the status comment again, so the link appears while the run is going.
+
+## Drafts
+
+A task whose area lies within `.github/` is a draft (`build: "draft"` on the board, see [plan](plan.md)). The factory never commits or pushes under `.github/`: a workflow on a pushed branch runs with the repository's secrets before anyone reviews it. So the agent builds the task in its sandbox as usual, and then:
+
+1. The factory stages the change as one tree, and checks that tree: every path within the task's area and inside `.github/` as written, no symbolic link, no file git shows as binary (deleted ones included), nothing the policy's `triage_forbidden` names, and no text that starts like one of the factory's comment markers, since the diff is shown exactly as it is. `vp run ready` does not run, since it runs no workflow; the prompt asks the agent to check the files' syntax itself.
+2. It checks the approval again, and posts that tree's diff (`git diff` against the cloned commit, verbatim in a code block, so it applies as shown) in the task's draft comment on the issue, with the agent's summary, the run and the approved revision; a later attempt edits the same comment. A diff too long for a comment fails the attempt without a retry.
+3. The task's state becomes `drafted`, and the status comment links the diff and shows the task's done box. Someone who can push reviews the diff, applies it (`git apply`) in a pull request of their own, and ticks the box once that is merged. GitHub shows who edited a comment: apply only a revision the factory wrote.
+
+A draft has no pull request, so it gets no review and no fix round.
 
 ## Fix rounds
 

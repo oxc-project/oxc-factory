@@ -12,7 +12,7 @@ type Checked = Parameters<typeof plannedTaskOf>[0];
 type Entry = { id: string; state: string; pr: number | null };
 
 function board(
-  tasks: { id: string; files: string[]; build: "factory" | "person" }[],
+  tasks: { id: string; files: string[]; build: "factory" | "person" | "draft" }[],
   statusTasks: Entry[] | null = tasks.map((task) => ({ id: task.id, state: "in-review", pr: 7 })),
 ): Checked {
   const status = statusTasks && { tasks: statusTasks };

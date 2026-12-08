@@ -21,6 +21,7 @@ export const PROGRESS_STAGES = [
   "fixing-gate",
   "verifying-again",
   "opening-pr",
+  "drafting",
 ] as const;
 export type ProgressStage = (typeof PROGRESS_STAGES)[number];
 
@@ -59,6 +60,14 @@ export type FailureWhy =
   | { kind: "other-commits" }
   | { kind: "incomplete-files" }
   | { kind: "already-on-default" }
+  /** A draft whose comment would be longer than GitHub allows (`MAX_DRAFT_CHARS`). */
+  | { kind: "draft-too-big" }
+  /** A draft that changes a file that is not text, which a diff in a comment cannot carry. */
+  | { kind: "draft-binary"; paths: PathList }
+  /** A draft whose diff holds the factory's comment markers, which it shows verbatim. */
+  | { kind: "draft-markers" }
+  /** A draft that changed paths outside `.github/` or ones the policy forbids. */
+  | { kind: "draft-outside"; paths: PathList }
   /** The run threw: in step `step` (the factory's own step name), or between steps. */
   | { kind: "error"; step: string | null; timeout: boolean; cause?: PromptCause }
   /** A failure recorded without a reason the comment can name (a run started before this module). */
@@ -132,6 +141,8 @@ export interface PathList {
 /** How a run ended, for its line. */
 export type ProgressEnd =
   | { kind: "pr-opened"; pr: number }
+  /** A draft task's diff, posted as the issue's comment `comment`. */
+  | { kind: "drafted"; comment: number }
   | { kind: "superseded" }
   | { kind: "failed"; retry: boolean; why: FailureWhy };
 
@@ -339,6 +350,7 @@ const STAGE_PHRASES: Record<ProgressStage, string> = {
   "fixing-gate": "fixing what `vp run ready` reported",
   "verifying-again": "verifying the change again",
   "opening-pr": "opening the pull request",
+  drafting: "posting the drafted diff",
 };
 
 function stagePhrase(run: RunProgress): string {
@@ -442,6 +454,14 @@ export function failurePhrase(why: FailureWhy): string {
       return "GitHub's file list of the pull request may be incomplete";
     case "already-on-default":
       return "the default branch already has the same change";
+    case "draft-too-big":
+      return "its diff is too long for a comment, so a person builds it";
+    case "draft-markers":
+      return "its diff holds the factory's comment markers, which a drafted diff cannot show";
+    case "draft-outside":
+      return `it changed paths a draft may not change (outside \`.github/\`, or ones the policy forbids): ${paths(why.paths)}`;
+    case "draft-binary":
+      return `it changed files that are not text, which a drafted diff cannot carry: ${paths(why.paths)}`;
     case "error": {
       if (why.step === null) return "the run failed between steps";
       if (why.timeout) return `the ${inlineCode(why.step)} step timed out`;
@@ -459,7 +479,7 @@ function runLabel(run: RunProgress): string {
   return `Attempt ${run.attempt}, fix round ${run.round} (${cause})`;
 }
 
-function endPhrase(repo: string, run: RunProgress, end: ProgressEnd): string {
+function endPhrase(repo: string, issue: number, run: RunProgress, end: ProgressEnd): string {
   const took = `after ${duration((run.endedAt ?? run.updatedAt) - run.startedAt)}`;
   switch (end.kind) {
     case "pr-opened": {
@@ -467,6 +487,10 @@ function endPhrase(repo: string, run: RunProgress, end: ProgressEnd): string {
       return run.round === null
         ? `**Opened** ${link} ${took}; the review agent reviews it next.`
         : `**Pushed** to ${link} ${took}; the review agent reviews it next.`;
+    }
+    case "drafted": {
+      const link = `https://github.com/${repo}/issues/${issue}#issuecomment-${end.comment}`;
+      return `**Drafted** ${took}: [the diff](${link}) waits for a person to apply it; the factory commits nothing under \`.github/\`.`;
     }
     case "superseded":
       return `**Superseded** ${took}: the board no longer names this run.`;
@@ -514,7 +538,7 @@ function renderRuns(input: Parameters<typeof renderProgress>[0], shown: number):
     const page = website ? ` ([log](${website}/agents/build/runs/${run.runId}))` : "";
     const state =
       run.end !== null
-        ? endPhrase(repo, run, run.end)
+        ? endPhrase(repo, issue, run, run.end)
         : `${stagePhrase(run)} since ${clock(run.stageAt)}; ${duration(run.updatedAt - run.startedAt)} in at ${clock(run.updatedAt)}.`;
     lines.push(`- **${runLabel(run)}**, started ${utc(run.startedAt)}${page}: ${state}`);
   }
