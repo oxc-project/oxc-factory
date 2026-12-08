@@ -204,10 +204,13 @@ export function continuePrompt(
   steps: number,
   why: TurnShortfall,
 ): string {
-  const previous =
-    why === "steps"
-      ? "Your previous turn ran out of tool steps before you finished, so the factory ignored its report."
-      : `Your previous turn ended with a text answer alone, without calling the \`${REPORT_TOOL}\` tool, so the factory got no report.`;
+  const previous = {
+    steps:
+      "Your previous turn ran out of tool steps before you finished, so the factory ignored its report.",
+    "no-output": `Your previous turn ended with a text answer alone, without calling the \`${REPORT_TOOL}\` tool, so the factory got no report.`,
+    refused:
+      "Your previous turn reported the task not built after almost no work, or without a real reason, so the factory ignored its report. Work on the task; report it not built only after investigating, with the specific reason.",
+  }[why];
   return [
     `${previous} This is continuation ${index} of at most ${max}. The workspace still holds everything you changed, and the conversation what you read; carry on with the task from where you stopped, without starting over.`,
     "",

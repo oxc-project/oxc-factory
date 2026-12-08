@@ -2,8 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   MAX_CONTINUATIONS,
   MIN_CONTINUATION_MS,
+  MIN_REASON_CHARS,
+  MIN_REFUSAL_WORK,
   STEP_BUDGETS,
   afterImplementTurn,
+  credibleRefusal,
+  workSteps,
   implementStepBudget,
   ranOutOfSteps,
 } from "./budget.ts";
@@ -28,10 +32,49 @@ describe("ranOutOfSteps", () => {
   });
 });
 
+describe("credibleRefusal", () => {
+  const reason = "The task needs the board to name the API first; which one?";
+  const worked = { steps: 40, budget: 250 };
+
+  it("honors a refusal with a reason after some work", () => {
+    expect(credibleRefusal(reason, worked)).toBe(true);
+    expect(credibleRefusal(reason, { steps: MIN_REFUSAL_WORK + 1, budget: 250 })).toBe(true);
+    expect(credibleRefusal("x".repeat(MIN_REASON_CHARS), worked)).toBe(true);
+  });
+
+  it("refuses one made after almost no steps, by the agent's count, or of an unknown count", () => {
+    expect(credibleRefusal(reason, { steps: MIN_REFUSAL_WORK, budget: 250 })).toBe(false);
+    expect(credibleRefusal(reason, { steps: 1, budget: 250 })).toBe(false);
+    expect(credibleRefusal(reason, null)).toBe(false);
+  });
+
+  it("counts the work of the phase's earlier turns, but no turn's own report", () => {
+    // A continuation restarts the count: a refusal right after earlier turns' work counts.
+    expect(credibleRefusal(reason, { steps: 1, budget: 250 }, 249)).toBe(true);
+    expect(credibleRefusal(reason, { steps: 1, budget: 250 }, MIN_REFUSAL_WORK - 1)).toBe(false);
+    expect(credibleRefusal("Placeholder", { steps: 1, budget: 250 }, 249)).toBe(false);
+    expect(workSteps({ steps: 1, budget: 250 })).toBe(0);
+    expect(workSteps({ steps: 0, budget: 250 })).toBe(0);
+    expect(workSteps(null)).toBe(0);
+  });
+
+  it("refuses an empty or placeholder reason", () => {
+    expect(credibleRefusal("", worked)).toBe(false);
+    expect(credibleRefusal(" \n\t ", worked)).toBe(false);
+    // t06 of #43: the fallback model reported "Placeholder" 20 seconds into the turn.
+    expect(credibleRefusal("Placeholder", worked)).toBe(false);
+    expect(credibleRefusal(`  ${"a  ".repeat(9)}`, worked)).toBe(false);
+  });
+});
+
 describe("afterImplementTurn", () => {
   const HOUR = 60 * 60 * 1000;
   const ranOut = { steps: 250, budget: 250 };
-  const notBuilt = { kind: "report", implemented: false } as const;
+  const notBuilt = {
+    kind: "report",
+    implemented: false,
+    reason: "The task needs the board to name the API first; which one?",
+  } as const;
   const noOutput = { kind: "no-output" } as const;
   const base = {
     end: notBuilt,
@@ -48,22 +91,111 @@ describe("afterImplementTurn", () => {
       done,
     );
     expect(
-      afterImplementTurn({ ...base, end: { kind: "report", implemented: true }, now: HOUR }),
+      afterImplementTurn({
+        ...base,
+        end: { kind: "report", implemented: true, reason: "" },
+        steps: { steps: 1, budget: 250 },
+        now: HOUR,
+      }),
     ).toEqual(done);
-    expect(afterImplementTurn({ ...base, steps: null, now: HOUR })).toEqual(done);
+  });
+
+  it("continues a refusal that is not credible, as a turn without a report", () => {
+    const next = { kind: "continue", timeoutMs: HOUR, why: "refused" };
+    // t06 of #43: a placeholder reason, almost no steps.
+    const placeholder = { kind: "report", implemented: false, reason: "Placeholder" } as const;
+    expect(
+      afterImplementTurn({
+        ...base,
+        end: placeholder,
+        steps: { steps: 1, budget: 250 },
+        now: HOUR,
+      }),
+    ).toMatchObject(next);
+    expect(
+      afterImplementTurn({
+        ...base,
+        end: placeholder,
+        steps: { steps: 40, budget: 250 },
+        now: HOUR,
+      }),
+    ).toMatchObject(next);
+    expect(
+      afterImplementTurn({ ...base, steps: { steps: 2, budget: 250 }, now: HOUR }),
+    ).toMatchObject(next);
+    expect(afterImplementTurn({ ...base, steps: null, now: HOUR })).toMatchObject(next);
+    // And never as too big: the last one stops as `no-output`, which retries.
+    const turns = MAX_CONTINUATIONS + 1;
+    expect(
+      afterImplementTurn({
+        ...base,
+        end: placeholder,
+        earlier: ["steps", "refused"],
+        steps: { steps: 1, budget: 250 },
+        turns,
+        now: HOUR,
+      }),
+    ).toEqual({
+      kind: "stopped",
+      turns,
+      why: "no-output",
+      outOfSteps: 1,
+      refused: 2,
+      outOfTime: false,
+    });
+  });
+
+  it("honors a refusal in a continuation after the phase's earlier work, and sums the steps", () => {
+    // The first turn ran out of steps after 250; the continuation refuses at once.
+    const first = afterImplementTurn({ ...base, now: HOUR });
+    expect(first).toEqual({ kind: "continue", timeoutMs: HOUR, why: "steps", work: 249 });
+    const work = first.kind === "continue" ? first.work : undefined;
+    expect(
+      afterImplementTurn({
+        ...base,
+        earlier: ["steps"],
+        earlierWork: work,
+        steps: { steps: 1, budget: 250 },
+        turns: 2,
+        now: HOUR,
+      }),
+    ).toEqual({ kind: "done" });
+    expect(
+      afterImplementTurn({
+        ...base,
+        end: noOutput,
+        earlierWork: 3,
+        steps: { steps: 4, budget: 250 },
+        now: HOUR,
+      }),
+    ).toMatchObject({ work: 6 });
+    // Bare reports in three turns are no work: the last still continues, or stops as no report.
+    const bare = { steps: 1, budget: 250 };
+    expect(
+      afterImplementTurn({
+        ...base,
+        earlier: ["refused", "refused"],
+        earlierWork: 0,
+        steps: bare,
+        turns: 3,
+        now: HOUR,
+      }),
+    ).toMatchObject({ kind: "stopped", why: "no-output", refused: 3 });
   });
 
   it("continues a turn that ran out, with what the phase's limit leaves", () => {
     const next = { kind: "continue", timeoutMs: HOUR, why: "steps" };
-    expect(afterImplementTurn({ ...base, now: HOUR })).toEqual(next);
-    expect(afterImplementTurn({ ...base, turns: MAX_CONTINUATIONS, now: HOUR })).toEqual(next);
+    expect(afterImplementTurn({ ...base, now: HOUR })).toMatchObject(next);
+    expect(afterImplementTurn({ ...base, turns: MAX_CONTINUATIONS, now: HOUR })).toMatchObject(
+      next,
+    );
   });
 
   it("continues a turn that ended without its report, whatever its step count", () => {
     expect(
       afterImplementTurn({ ...base, end: noOutput, steps: { steps: 1, budget: 250 }, now: HOUR }),
-    ).toEqual({ kind: "continue", timeoutMs: HOUR, why: "no-output" });
-    expect(afterImplementTurn({ ...base, end: noOutput, steps: null, now: HOUR })).toEqual({
+    ).toMatchObject({ kind: "continue", timeoutMs: HOUR, why: "no-output" });
+    expect(afterImplementTurn({ ...base, end: noOutput, steps: null, now: HOUR })).toMatchObject({
       kind: "continue",
       timeoutMs: HOUR,
       why: "no-output",
@@ -78,6 +210,7 @@ describe("afterImplementTurn", () => {
       turns,
       why: "steps",
       outOfSteps: turns,
+      refused: 0,
       outOfTime: false,
     });
     expect(afterImplementTurn({ ...base, now: 2 * HOUR - MIN_CONTINUATION_MS + 1 })).toEqual({
@@ -85,6 +218,7 @@ describe("afterImplementTurn", () => {
       turns: 1,
       why: "steps",
       outOfSteps: 1,
+      refused: 0,
       outOfTime: true,
     });
   });
@@ -94,10 +228,24 @@ describe("afterImplementTurn", () => {
     // Two turns ran out, then the last gave no report: the model failed it, not the task's size.
     expect(
       afterImplementTurn({ ...base, end: noOutput, earlier: ["steps", "steps"], turns, now: HOUR }),
-    ).toEqual({ kind: "stopped", turns, why: "no-output", outOfSteps: 2, outOfTime: false });
+    ).toEqual({
+      kind: "stopped",
+      turns,
+      why: "no-output",
+      outOfSteps: 2,
+      refused: 0,
+      outOfTime: false,
+    });
     // Two gave no report, then the last ran out: still not every turn.
     expect(
       afterImplementTurn({ ...base, earlier: ["no-output", "no-output"], turns, now: HOUR }),
-    ).toEqual({ kind: "stopped", turns, why: "no-output", outOfSteps: 1, outOfTime: false });
+    ).toEqual({
+      kind: "stopped",
+      turns,
+      why: "no-output",
+      outOfSteps: 1,
+      refused: 0,
+      outOfTime: false,
+    });
   });
 });

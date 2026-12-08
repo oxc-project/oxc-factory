@@ -39,7 +39,14 @@ export type FailureWhy =
   /** Every implement turn, the first and each continuation, ran out of steps (`afterImplementTurn()`). */
   | { kind: "too-big"; turns: number; outOfTime?: boolean }
   /** The last implement turn, and each before it, ended without a report (`afterImplementTurn()`). */
-  | { kind: "no-report"; turns: number; outOfSteps?: number; outOfTime?: boolean }
+  | {
+      kind: "no-report";
+      turns: number;
+      outOfSteps?: number;
+      /** Of the turns, those that refused the task without credibility (`credibleRefusal()`). */
+      refused?: number;
+      outOfTime?: boolean;
+    }
   | { kind: "moved-head" }
   | { kind: "no-changes" }
   | { kind: "unsupported" }
@@ -357,11 +364,27 @@ export function tooBigPhrase(turns: number, outOfTime = false): string {
 }
 
 /** Why an implement phase whose turns kept ending without a report failed; also its reason. */
-export function noReportPhrase(turns: number, outOfTime = false, outOfSteps = 0): string {
+export function noReportPhrase(
+  turns: number,
+  outOfTime = false,
+  outOfSteps = 0,
+  refused = 0,
+): string {
   const left = outOfTime ? ", with too little time left for another" : "";
-  if (outOfSteps > 0) {
-    const ended = turns - outOfSteps;
-    return `the implementer's ${turns} turns fell short: ${ended} ended without a report and ${outOfSteps} ran out of steps${left}`;
+  if (refused === turns) {
+    const each = turns === 1 ? "" : ` in each of ${turns} turns`;
+    return `the implementer refused the task${each} without enough work or a real reason${left}`;
+  }
+  if (outOfSteps > 0 || refused > 0) {
+    const ended = turns - outOfSteps - refused;
+    const parts = [
+      ...(ended > 0 ? [`${ended} ended without a report`] : []),
+      ...(refused > 0 ? [`${refused} refused the task without enough work or a real reason`] : []),
+      ...(outOfSteps > 0 ? [`${outOfSteps} ran out of steps`] : []),
+    ];
+    const listed =
+      parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+    return `the implementer's ${turns} turns fell short: ${listed}${left}`;
   }
   const ended = turns === 1 ? "its turn" : `${turns} turns in a row`;
   return `the model ended ${ended} without returning its report${left}`;
@@ -387,7 +410,7 @@ export function failurePhrase(why: FailureWhy): string {
     case "too-big":
       return tooBigPhrase(why.turns, why.outOfTime);
     case "no-report":
-      return noReportPhrase(why.turns, why.outOfTime, why.outOfSteps);
+      return noReportPhrase(why.turns, why.outOfTime, why.outOfSteps, why.refused);
     case "moved-head":
       return "the workspace moved off the cloned commit";
     case "no-changes":

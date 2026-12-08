@@ -36,6 +36,36 @@ export function ranOutOfSteps(turn: TurnSteps | null): boolean {
   return turn !== null && turn.budget > 0 && turn.steps >= turn.budget;
 }
 
+/**
+ * Model calls the implementer must have made before its reports, summed over the phase's turns,
+ * for a refusal to count (`workSteps()`), so it read something before saying the task cannot be
+ * built. Each turn's own last call, its report or text answer, is not work.
+ */
+export const MIN_REFUSAL_WORK = 2;
+
+/** Characters, whitespace collapsed, a refusal's reason must have, so it says something. */
+export const MIN_REASON_CHARS = 20;
+
+/** The model calls a turn made before its last one, by the agent's count; none when unknown. */
+export function workSteps(turn: TurnSteps | null): number {
+  return Math.max(0, (turn?.steps ?? 0) - 1);
+}
+
+/**
+ * Whether a report that says the task was not built, given in a turn that did not run out of
+ * steps, is a refusal the factory honors: by the agent's own count, this turn (`turn`) and the
+ * earlier turns of its phase (`earlierWork`, their `workSteps()` summed) made `MIN_REFUSAL_WORK`
+ * model calls before their reports, and the reason is at least `MIN_REASON_CHARS` long. A model
+ * that answers with no work, or fills the report with an empty or placeholder reason, has refused
+ * nothing, so the factory treats the turn as one that ended without a report. Only the reason's
+ * length is read, never its meaning. An unknown count (`null`) is no evidence of work. The
+ * implement phase passes its earlier turns' work; the fix-gate turn is counted on its own.
+ */
+export function credibleRefusal(reason: string, turn: TurnSteps | null, earlierWork = 0): boolean {
+  if (earlierWork + workSteps(turn) < MIN_REFUSAL_WORK) return false;
+  return Array.from(reason.replaceAll(/\s+/g, " ").trim()).length >= MIN_REASON_CHARS;
+}
+
 /** Continuation turns an implement phase may start after its first turn runs out of steps. */
 export const MAX_CONTINUATIONS = 2;
 
@@ -51,33 +81,54 @@ export type TurnShortfall =
    * `no-output`): the model answered with text alone, which ends a turn whatever `toolChoice`
    * asked for.
    */
-  | "no-output";
+  | "no-output"
+  /**
+   * It reported the task not built within its budget, but not credibly (`credibleRefusal()`):
+   * after almost no steps, or with an empty or placeholder reason.
+   */
+  | "refused";
 
 /** How an implement turn ended, as the factory read it. */
-export type TurnEnd = { kind: "report"; implemented: boolean } | { kind: "no-output" };
+export type TurnEnd =
+  | { kind: "report"; implemented: boolean; reason: string }
+  | { kind: "no-output" };
 
 /** What follows an implement turn (`afterImplementTurn()`). */
 export type TurnDecision =
-  /** Verify what the turn left: it reported, within its budget or claiming the task built. */
+  /**
+   * Verify what the turn left: it claims the task built, or refused it credibly within its budget.
+   */
   | { kind: "done" }
   /** Continue in the same conversation and sandbox, within what the phase's limit leaves. */
-  | { kind: "continue"; timeoutMs: number; why: TurnShortfall }
+  | {
+      kind: "continue";
+      timeoutMs: number;
+      why: TurnShortfall;
+      /**
+       * The `workSteps()` of the phase's turns so far, this one's included, for the next turn's
+       * `earlierWork`. Absent from decisions recorded before it was kept.
+       */
+      work?: number;
+    }
   /**
    * Every turn fell short, or no time is left for another (`outOfTime`). `why` is `steps` only
    * when every turn ran out of steps: then the task is too big for one build. Otherwise the model
-   * failed it, `outOfSteps` of the `turns` having run out of steps.
+   * failed it, `outOfSteps` of the `turns` having run out of steps and `refused` of them having
+   * refused it without credibility.
    */
   | {
       kind: "stopped";
       turns: number;
-      why: TurnShortfall;
+      why: Exclude<TurnShortfall, "refused">;
       outOfSteps: number;
+      refused: number;
       outOfTime: boolean;
     };
 
 /**
- * What follows the implement phase's `turns`-th turn. A turn that ran out of steps and reports
- * the task not built, or that ended without a report, gets a continuation, up to
+ * What follows the implement phase's `turns`-th turn. A turn that reports the task not built
+ * after running out of steps or without credibility (`credibleRefusal()`), or that ended without
+ * a report, gets a continuation, up to
  * `MAX_CONTINUATIONS`, while the phase, started at `startedAt` with `limitMs` in all, has
  * `MIN_CONTINUATION_MS` left. A retry would start over, so continuing keeps what the turn did.
  */
@@ -85,6 +136,8 @@ export function afterImplementTurn(input: {
   end: TurnEnd;
   /** How each earlier turn of the phase fell short, oldest first. */
   earlier: readonly TurnShortfall[];
+  /** The `workSteps()` of the phase's earlier turns, the last `continue` decision's `work`. */
+  earlierWork?: number;
   steps: TurnSteps | null;
   turns: number;
   startedAt: number;
@@ -94,16 +147,20 @@ export function afterImplementTurn(input: {
   const { end } = input;
   let why: TurnShortfall;
   if (end.kind === "no-output") why = "no-output";
-  else if (!end.implemented && ranOutOfSteps(input.steps)) why = "steps";
+  else if (end.implemented) return { kind: "done" };
+  else if (ranOutOfSteps(input.steps)) why = "steps";
+  else if (!credibleRefusal(end.reason, input.steps, input.earlierWork)) why = "refused";
   else return { kind: "done" };
   const stopped = (outOfTime: boolean): TurnDecision => {
     const all = [...input.earlier, why];
     const outOfSteps = all.filter((each) => each === "steps").length;
+    const refused = all.filter((each) => each === "refused").length;
     const kind = outOfSteps === all.length ? "steps" : "no-output";
-    return { kind: "stopped", turns: all.length, why: kind, outOfSteps, outOfTime };
+    return { kind: "stopped", turns: all.length, why: kind, outOfSteps, refused, outOfTime };
   };
   if (input.turns > MAX_CONTINUATIONS) return stopped(false);
   const remaining = input.startedAt + input.limitMs - input.now;
   if (remaining < MIN_CONTINUATION_MS) return stopped(true);
-  return { kind: "continue", timeoutMs: remaining, why };
+  const work = (input.earlierWork ?? 0) + workSteps(input.steps);
+  return { kind: "continue", timeoutMs: remaining, why, work };
 }
