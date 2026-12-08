@@ -53,16 +53,20 @@ describe("stopReason", () => {
     expect(stopReason(state(), REVIEWED)).toBeNull();
   });
 
-  it("stops on a close, a push, a draft or review: skip", () => {
+  it("stops on a close, a draft or review: skip", () => {
     const stopped = (reason: string) => ({ status: "stopped", reason });
     expect(stopReason(state({ open: false }), REVIEWED)).toEqual(stopped("it was closed"));
-    expect(stopReason(state({ headSha: "0".repeat(40) }), REVIEWED)).toEqual(
-      stopped("someone pushed to it"),
-    );
     expect(stopReason(state({ draft: true }), REVIEWED)).toEqual(stopped("it became a draft"));
     expect(stopReason(state({ labels: ["Review: Skip"] }), REVIEWED)).toEqual(
       stopped("it was labeled review: skip"),
     );
+  });
+
+  it("is superseded by a push, whose own run reviews the new head", () => {
+    expect(stopReason(state({ headSha: "0".repeat(40) }), REVIEWED)).toEqual({
+      status: "superseded",
+      reason: "someone pushed to it",
+    });
   });
 
   it("does not merge a retargeted pull request, and says why, since no run starts for it", () => {
@@ -370,7 +374,7 @@ describe("queueEnd", () => {
     expect(queueEnd("not-merged")).toEqual({ outcome: "not-merged", comment: true });
     expect(queueEnd("not-eligible")).toEqual({ outcome: "not-merged", comment: false });
     expect(queueEnd("skipped")).toEqual({ outcome: "skipped", comment: false });
-    expect(queueEnd("stopped")).toEqual({ outcome: "superseded", comment: false });
+    expect(queueEnd("stopped")).toEqual({ outcome: "skipped", comment: false });
     expect(queueEnd("superseded")).toEqual({ outcome: "superseded", comment: false });
     expect(queueEnd("failed")).toEqual({ outcome: "failed", comment: false });
   });
