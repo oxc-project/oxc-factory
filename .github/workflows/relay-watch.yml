@@ -1,0 +1,80 @@
+name: Factory relay watch
+
+# Alerts when the Factory relay stops reaching the factory: a relay run that ended in
+# `startup_failure` never ran, so the event it was for never arrived, and nothing else shows it.
+# (A change to GitHub's default Actions policy once blocked every `pull_request_target` run this
+# way for a day.)
+#
+# Every hour it lists the relay's runs of the last day and, for each `startup_failure` it has not
+# reported yet, comments on one open alert issue, opening it first when there is none. The issue
+# is opened by `github-actions[bot]`, whose events the factory's routes ignore, so it starts no
+# triage run. Close the issue once the cause is fixed; the next failure opens a new one.
+#
+# It needs no secrets and checks out nothing. Run titles and branch names come from pull
+# requests anyone can open, so only run ids, events, times and URLs reach the commands and the
+# issue, as JSON through jq, never through `${{ }}` in a command.
+on:
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: "Factory relay runs fail at startup"
+    steps:
+      - name: Report relay runs that failed at startup
+        run: |
+          set -euo pipefail
+          since=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate \
+            "repos/$GH_REPO/actions/workflows/relay.yml/runs?created=%3E%3D$since&per_page=100" \
+            --jq '.workflow_runs[] | select(.conclusion == "startup_failure")
+              | {id, event, created_at, html_url}' > failed.jsonl
+          if [ ! -s failed.jsonl ]; then
+            echo "No relay run failed at startup since $since."
+            exit 0
+          fi
+
+          # The open alert issue, by its exact title and author.
+          issue=$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq "[.[] | select(.pull_request == null and .title == env.TITLE)][0].number // empty")
+
+          # Runs the issue already names, so each failure is reported once.
+          : > reported.txt
+          if [ -n "$issue" ]; then
+            {
+              gh api "repos/$GH_REPO/issues/$issue" --jq '.body // ""'
+              gh api --paginate "repos/$GH_REPO/issues/$issue/comments?per_page=100" \
+                --jq '.[] | select(.user.login == "github-actions[bot]") | .body'
+            } | grep -oE 'actions/runs/[0-9]+' | sort -u > reported.txt || true
+          fi
+          jq -c --rawfile reported reported.txt \
+            'select(.id as $id | $reported | contains("actions/runs/\($id)\n") | not)' failed.jsonl > new.jsonl
+          if [ ! -s new.jsonl ]; then
+            echo "Every relay run that failed at startup is already reported in #$issue."
+            exit 0
+          fi
+
+          jq -rs '
+            "These Factory relay runs ended in `startup_failure`, so the events they were for never reached the factory:\n\n"
+            + (map("- \(.created_at) `\(.event)`: \(.html_url)") | join("\n"))
+            + "\n\nThe run page names the cause, such as an Actions policy that blocks the workflow'"'"'s event. Once it is fixed, the events can be sent again: re-add the label, comment again, or push again."
+          ' new.jsonl > body.md
+          if [ -n "$issue" ]; then
+            gh api "repos/$GH_REPO/issues/$issue/comments" -F body=@body.md --jq .html_url
+          else
+            gh api "repos/$GH_REPO/issues" -f title="$TITLE" -F body=@body.md --jq .html_url
+          fi
+          # Fail the run too, so the failure shows in Actions and its notifications.
+          echo "::error::$(wc -l < new.jsonl) relay run(s) failed at startup."
+          exit 1
