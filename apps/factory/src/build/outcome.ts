@@ -51,3 +51,21 @@ export function runOutcome(recorded: BuildResult | null, live: LiveRun): RunOutc
   const ms = "elapsedMs" in live && live.elapsedMs !== null ? live.elapsedMs : UNKNOWN_RUN_MS;
   return { kind: "failed", ms, retry: true };
 }
+
+/**
+ * A run's sandbox time: from the prepare-start step, just before prepare, to its end. None for a
+ * run that never reached prepare; never negative, whatever the clocks say.
+ */
+export function sandboxMs(startedAt: number | null, now: number): number {
+  return startedAt === null ? 0 : Math.max(0, now - startedAt);
+}
+
+/**
+ * Whether another attempt could change a run that threw `error`: not when a step gave up with a
+ * `NonRetryableError` (a missing skill, a change the factory does not commit), which fails the
+ * same way from any head. Read by name, since the class comes from `cloudflare:workflows`; any
+ * other error may be transient.
+ */
+export function retryAfterError(error: unknown): boolean {
+  return !(error instanceof Error && error.name === "NonRetryableError");
+}
