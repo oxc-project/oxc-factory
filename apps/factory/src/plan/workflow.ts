@@ -80,6 +80,7 @@ import {
   loadDirection,
   readDirection,
   readEditTimes,
+  readLabeled,
   type Direction,
   type Labeled,
   type ListedEvent,
@@ -114,7 +115,7 @@ import {
   type TaskFacts,
 } from "./schedule.ts";
 import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
-import { trackSteps } from "./track-steps.ts";
+import { rejectedStep, trackSteps } from "./track-steps.ts";
 import { checkPlan } from "./fit.ts";
 import { changedAfterLabel, editedSinceLabel, implementBoard } from "./implement.ts";
 import {
@@ -318,13 +319,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     this.#planning = false;
     let result: PlanResult;
     let failed: FailureCause | null = null;
-    let current: string | null = null;
+    // Every step's rejection this invocation saw, by error: a step that fails after one the run
+    // caught (a clean-up's) leaves the run's own error named.
+    const rejections = new Map<unknown, string>();
     let thrown: { step: string; error: unknown } | null = null;
     // The steps in the finally block below are not tracked: they run after the cause is taken.
     const tracked = trackSteps(
       step,
-      (name) => {
-        current = name;
+      (name, error) => {
+        rejections.set(error, name);
       },
       (name, error) => {
         thrown = { step: name, error };
@@ -342,7 +345,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                 ? await this.#implement(trigger as LabelTrigger, runId, tracked)
                 : await this.#plan(trigger as LabelTrigger, runId, tracked);
     } catch (error) {
-      const failedStep = current as string | null;
+      const failedStep = rejectedStep(rejections, error);
       const late = timedOut(error, failedStep);
       const own = thrown as { step: string; error: unknown } | null;
       // Code outside steps reruns on every replay, and the steps below replay the run. The
@@ -1064,7 +1067,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     type Load =
       | { skip: string }
       | { refuse: string; details?: string[] }
-      | { labeled: Labeled; text: string };
+      | { labeled: Labeled; text: string; hadApproved: boolean };
     const loaded = await step.do("load-implement", GITHUB_RETRY, async (): Promise<Load> => {
       log("implement-start", { runId, repo, trigger });
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
@@ -1144,13 +1147,27 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         Object.values(PLAN_LABELS),
       );
       log("implement-loaded", { runId, by: labeled.actor, sha256: board.direction.sha256, head });
-      return { labeled, text };
+      const approved = PLAN_LABELS.approved.name.toLowerCase();
+      const hadApproved = labelNames(issue.labels).some((name) => name.toLowerCase() === approved);
+      return { labeled, text, hadApproved };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     if ("refuse" in loaded) {
       return this.#refuseLabel(step, runId, trigger, loaded.refuse, loaded.details ?? []);
     }
     const { labeled, text } = loaded;
+    // A run that writes no board takes back the `plan: approved` that remove-implement-label
+    // added: left on, it would keep triage off an issue that has no approved board.
+    const dropApproved = () =>
+      step.do("remove-approved-label", GITHUB_RETRY, async () => {
+        // Kept when the issue had it before this run, or a person added it since the label.
+        if (loaded.hadApproved) return;
+        const { github } = await connectApp(this.#creds, this.#repo);
+        const approved = PLAN_LABELS.approved.name;
+        const last = await readLabeled(github, this.#repo, trigger.issue, approved);
+        if (last !== null && !last.bot && Date.parse(last.at) >= Date.parse(labeled.at)) return;
+        await removeLabels(github, this.#repo, trigger.issue, [approved]);
+      });
     // Removed once the labeler is checked, so adding it again tries again. `plan: approved` goes
     // on first and stays, as on an approved plan board: it keeps triage off the issue
     // (`isPlanLabel()`) once the build ends or holds and `plan: building` is gone. Added by the
@@ -1165,45 +1182,54 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       await removeLabels(github, this.#repo, trigger.issue, [label]);
     });
 
-    const published = await step.do("publish-board", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
-      let sha: string;
-      if (current.tip === null) {
-        sha = await writeRevision(github, this.#repo, {
-          repositoryId: (await github.rest.repos.get(this.#repo)).data.node_id,
-          issue: trigger.issue,
-          from: null,
-          parent: null,
-          files: { [BOARD_FILE]: text },
-          message: `Implement #${trigger.issue}\n\nRun ${runId}: \`${label}\` added by ${labeled.actor}.`,
-        });
-      } else {
-        // A retry after the move finds this very revision, a root holding this board; a board
-        // anyone else wrote since load-implement refuses.
-        const { data: tipCommit } = await github.rest.git.getCommit({
-          ...this.#repo,
-          commit_sha: current.tip,
-        });
-        const { data: tree } = await github.rest.git.createTree({
-          ...this.#repo,
-          tree: [{ path: BOARD_FILE, mode: "100644", type: "blob", content: text }],
-        });
-        const mine =
-          current.problem === null &&
-          isOwnRevision(
-            { parents: tipCommit.parents.map((commit) => commit.sha), tree: tipCommit.tree.sha },
-            { parent: null, tree: tree.sha },
-          );
-        if (!mine) return { ok: false as const, refused: `\`${branch}\` appeared meanwhile` };
-        sha = current.tip;
-      }
-      const blob = (await treeFiles(github, this.#repo, sha)).get(BOARD_FILE);
-      if (blob === undefined) throw new Error(`${sha} has no ${BOARD_FILE}`);
-      log("board-published", { runId, branch, sha, implement: true });
-      return { ok: true as const, sha, blob };
-    });
-    if (!published.ok) return this.#refusePlan(step, runId, trigger.issue, published.refused);
+    const published = await step
+      .do("publish-board", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+        let sha: string;
+        if (current.tip === null) {
+          sha = await writeRevision(github, this.#repo, {
+            repositoryId: (await github.rest.repos.get(this.#repo)).data.node_id,
+            issue: trigger.issue,
+            from: null,
+            parent: null,
+            files: { [BOARD_FILE]: text },
+            message: `Implement #${trigger.issue}\n\nRun ${runId}: \`${label}\` added by ${labeled.actor}.`,
+          });
+        } else {
+          // A retry after the move finds this very revision, a root holding this board; a board
+          // anyone else wrote since load-implement refuses.
+          const { data: tipCommit } = await github.rest.git.getCommit({
+            ...this.#repo,
+            commit_sha: current.tip,
+          });
+          const { data: tree } = await github.rest.git.createTree({
+            ...this.#repo,
+            tree: [{ path: BOARD_FILE, mode: "100644", type: "blob", content: text }],
+          });
+          const mine =
+            current.problem === null &&
+            isOwnRevision(
+              { parents: tipCommit.parents.map((commit) => commit.sha), tree: tipCommit.tree.sha },
+              { parent: null, tree: tree.sha },
+            );
+          if (!mine) return { ok: false as const, refused: `\`${branch}\` appeared meanwhile` };
+          sha = current.tip;
+        }
+        const blob = (await treeFiles(github, this.#repo, sha)).get(BOARD_FILE);
+        if (blob === undefined) throw new Error(`${sha} has no ${BOARD_FILE}`);
+        log("board-published", { runId, branch, sha, implement: true });
+        return { ok: true as const, sha, blob };
+      })
+      .catch(async (error: unknown) => {
+        // Best effort: the run's own error is the one reported.
+        await dropApproved().catch(() => {});
+        throw error;
+      });
+    if (!published.ok) {
+      await dropApproved();
+      return this.#refusePlan(step, runId, trigger.issue, published.refused);
+    }
     const { sha } = published;
 
     const record: ApprovalRecord = {

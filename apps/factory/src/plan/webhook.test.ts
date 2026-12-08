@@ -396,9 +396,22 @@ describe("close-out boxes", () => {
     });
   });
 
-  it("keeps an edit that also ticks an answer an answer", () => {
+  it("keeps a close-out ticked with an answer, which an approved board no longer records", () => {
     const both = ticked.replace("- [x] **q1 b.**", "- [ ] **q1 b.**\n- [x] **q1 a.**");
     const routed = route("issue_comment", edit(status, both), REPO, DELIVERY);
+    expect((routed as { trigger: PlanTrigger }).trigger).toMatchObject({
+      kind: "advance",
+      reason: "close-out",
+      closeOut: { comment: 7, status: TIP, tasks: ["t02"] },
+    });
+  });
+
+  it("keeps an answer ticked with a close-out box on a comment that shows no build status", () => {
+    const unbuilt = status.replace(`${statusRevisionMarker(TIP)}\n`, "");
+    const both = unbuilt
+      .replace(`- [ ] ${doneLabel("t02")}`, `- [x] ${doneLabel("t02")}`)
+      .replace("- [x] **q1 b.**", "- [ ] **q1 b.**\n- [x] **q1 a.**");
+    const routed = route("issue_comment", edit(unbuilt, both), REPO, DELIVERY);
     expect((routed as { trigger: PlanTrigger }).trigger.kind).toBe("answer");
   });
 });

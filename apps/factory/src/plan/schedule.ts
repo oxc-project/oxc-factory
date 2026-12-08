@@ -266,8 +266,10 @@ export function nextActions(
     const { run, pr, review } = factsOf(task.id);
     if (task.state === "fixing" && pr && pr.number === task.pr && pr.state === "merged") {
       // Merged during its fix round (a review of an earlier round's head, or a person): the work
-      // is in, whatever the round does. Recording it now also makes a round still running find
-      // itself superseded before it pushes (the builder checks the status at the push).
+      // is in, whatever the round does. A round still running stays `fixing` until it ends, so
+      // its sandbox time is counted: it cannot push meanwhile, since the builder refuses a pull
+      // request that is no longer open, and it hands the board back when it ends.
+      if (run.kind === "running") continue;
       if (run.kind === "succeeded" || run.kind === "failed") s.sandbox_ms += run.ms;
       Object.assign(task, { state: "merged", head: pr.head, fix_cause: null, reason: null });
       continue;

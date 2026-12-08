@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { ThinkWorkflowStep } from "@cloudflare/think/workflows";
-import { trackSteps } from "./track-steps.ts";
+import { rejectedStep, trackSteps } from "./track-steps.ts";
 
 /**
  * A method of a JS RPC stub, as workerd makes it: callable, but reading any property of it
@@ -34,10 +34,10 @@ function stubStep(calls: unknown[][]): ThinkWorkflowStep {
 describe("trackSteps", () => {
   test("calls the methods of an RPC stub step", async () => {
     const calls: unknown[][] = [];
-    const inFlight: (string | null)[] = [];
+    const failed: [string, unknown][] = [];
     const tracked = trackSteps(
       stubStep(calls),
-      (name) => inFlight.push(name),
+      (name, error) => failed.push([name, error]),
       () => {},
     );
     const config = { retries: { limit: 1, delay: "1 second" as const } };
@@ -49,15 +49,15 @@ describe("trackSteps", () => {
       ["do", "load-direction", config],
       ["sleep", "wait", 1],
     ]);
-    expect(inFlight).toEqual(["load-direction", null]);
+    expect(failed).toEqual([]);
   });
 
   test("reports the step in flight and its callback's own error", async () => {
     const thrown: [string, unknown][] = [];
-    const inFlight: (string | null)[] = [];
+    const failed: [string, unknown][] = [];
     const tracked = trackSteps(
       stubStep([]),
-      (name) => inFlight.push(name),
+      (name, error) => failed.push([name, error]),
       (name, error) => thrown.push([name, error]),
     );
     const error = Object.assign(new Error("Not Found"), { status: 404 });
@@ -66,10 +66,35 @@ describe("trackSteps", () => {
         throw error;
       }),
     ).rejects.toBe(error);
-    expect(inFlight).toEqual(["load-direction"]);
+    expect(failed).toEqual([["load-direction", error]]);
     expect(thrown).toEqual([
       ["load-direction", null],
       ["load-direction", error],
     ]);
+  });
+
+  test("names no step for an error thrown after a caught step failure", async () => {
+    const rejections = new Map<unknown, string>();
+    const tracked = trackSteps(
+      stubStep([]),
+      (step, error) => rejections.set(error, step),
+      () => {},
+    );
+    const caught = new Error("label failed");
+    await tracked
+      .do("planning-label-on", async () => {
+        throw caught;
+      })
+      .catch(() => {});
+    const later = new Error("between steps");
+    expect(rejectedStep(rejections, later)).toBe(null);
+    expect(rejectedStep(rejections, caught)).toBe("planning-label-on");
+    // A step that fails after it, such as a clean-up, leaves the caught error's step named.
+    await tracked
+      .do("remove-approved-label", async () => {
+        throw new Error("clean-up failed");
+      })
+      .catch(() => {});
+    expect(rejectedStep(rejections, caught)).toBe("planning-label-on");
   });
 });

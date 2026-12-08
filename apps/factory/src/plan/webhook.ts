@@ -264,7 +264,8 @@ export function route(
  * (not a pull request) in `repo` with a `plan:` label, by someone who is not a bot:
  * - `edited`, of a bot's comment carrying the issue's status marker, where the edit ticked at
  *   least one box (`tickChanges()` of the event's `changes.body.from` and the new body); an
- *   edit that ticked only close-out boxes (`doneTicks()`) is a `close-out` advance instead;
+ *   edit that ticked only close-out boxes (`doneTicks()`), or ticked one on a comment that
+ *   showed a build status (`shownStatus()`), is a `close-out` advance instead;
  * - `created`, a comment that quote-replies a question or task line (`hasQuoteAnswer()`).
  * Everything else is ignored here, and goes on to triage's route, which skips issues with a
  * `plan:` label. The run checks the sender's write access, and that the comment is the App's
@@ -303,7 +304,10 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
   if (ticks.length === 0 && done.length === 0) return { ignore: "edit ticked no box" };
   // When the box was ticked: without it, the answer has no time to record.
   if (!comment.updated_at) return { ignore: "edit with no time" };
-  if (ticks.length === 0) {
+  // Close-out boxes show only under an approved board's build status, where answers are no
+  // longer recorded: an edit that ticked one there is a close-out, whatever else it ticked.
+  const status = shownStatus(from);
+  if (ticks.length === 0 || (done.length > 0 && status !== null)) {
     return {
       trigger: {
         ...base,
@@ -311,7 +315,7 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
         reason: "close-out",
         closeOut: {
           comment: comment.id,
-          status: shownStatus(from),
+          status,
           tasks: done,
           at: comment.updated_at,
         },

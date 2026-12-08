@@ -332,7 +332,7 @@ const PROMPT_ERRORS: Record<string, PlannerCause> = {
 
 /** Where and why a run failed, in the factory's own words (`failureSummary()`). */
 export interface FailureCause {
-  /** The name of the last step the run started, a literal of the factory's. */
+  /** The step whose failure ended the run (`rejectedStep()`), a literal of the factory's. */
   step: string | null;
   /** Whether the error says it timed out. */
   timedOut: boolean;
