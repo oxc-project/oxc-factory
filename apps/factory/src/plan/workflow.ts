@@ -97,6 +97,7 @@ import {
   renderRefused,
   renderStatus,
   failureNotice,
+  type FailureCause,
   problemMarker,
   replanRefusalReason,
   runMarker,
@@ -278,6 +279,45 @@ async function findStatus(
 }
 
 /**
+ * `step`, reporting the step in flight (`do`, `prompt`) to `inFlight`: its name when it starts,
+ * null once it settles successfully, so a failed run can say where it failed, and an error
+ * thrown between steps names none. Steps start in the same order on every replay, so the name
+ * recorded when the run throws is the same on every replay too.
+ */
+function trackSteps(
+  step: ThinkWorkflowStep,
+  inFlight: (name: string | null) => void,
+): ThinkWorkflowStep {
+  return new Proxy(step, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (typeof value !== "function") return value;
+      if (property === "do" || property === "prompt") {
+        return async (name: string, ...rest: unknown[]) => {
+          inFlight(name);
+          const run = value as (...args: unknown[]) => Promise<unknown>;
+          const result = await run.apply(target, [name, ...rest]);
+          inFlight(null);
+          return result;
+        };
+      }
+      return (value as (...args: unknown[]) => unknown).bind(target);
+    },
+  });
+}
+
+/**
+ * Whether an error is a timeout, to choose among the factory's own failure phrases: by its name
+ * (`ThinkPromptTimeoutError` for a prompt step), or, for any other step, its message, since a
+ * prompt's error carries the agent's own text, which may mention a timeout.
+ */
+function timedOut(error: unknown, step: string | null): boolean {
+  const { name, message } = (error ?? {}) as { name?: unknown; message?: unknown };
+  if (/timeout/i.test(String(name))) return true;
+  return step !== "plan" && step !== "fix-plan" && /\btimed out\b/i.test(String(message));
+}
+
+/**
  * One run of a direction issue's plan agent. A `plan` run (`plan: run` added) reads the
  * direction and the code, has the planner write a plan, checks it (`validatePlan()`), commits it
  * to the board branch and labels the issue `plan: ready`; an `approve` run (`plan: approved`
@@ -299,20 +339,25 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const trigger = event.payload;
     const runId = event.instanceId;
     let result: PlanResult;
-    let failed = false;
+    let failed: FailureCause | null = null;
+    let current: string | null = null;
+    // The steps in the finally block below are not tracked: they run after the cause is taken.
+    const tracked = trackSteps(step, (name) => {
+      current = name;
+    });
     try {
       result =
         trigger.kind === "advance"
-          ? await this.#advance(step, runId, trigger)
+          ? await this.#advance(tracked, runId, trigger)
           : trigger.kind === "answer"
-            ? await this.#answer(trigger, runId, step)
+            ? await this.#answer(trigger, runId, tracked)
             : trigger.kind === "approve"
-              ? await this.#approve(trigger as LabelTrigger, runId, step)
+              ? await this.#approve(trigger as LabelTrigger, runId, tracked)
               : trigger.kind === "implement"
-                ? await this.#implement(trigger as LabelTrigger, runId, step)
-                : await this.#plan(trigger as LabelTrigger, runId, step);
+                ? await this.#implement(trigger as LabelTrigger, runId, tracked)
+                : await this.#plan(trigger as LabelTrigger, runId, tracked);
     } catch (error) {
-      failed = true;
+      failed = { step: current, timedOut: timedOut(error, current) };
       // Code outside steps reruns on every replay, and the steps below replay the run.
       await step
         .do("record-failure", async () => {
@@ -353,6 +398,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               runId,
               statusRendered: reconciled?.status === "advanced",
               board,
+              cause: failed,
             });
             await upsertMarkedComment(
               github,

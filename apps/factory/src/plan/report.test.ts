@@ -6,6 +6,7 @@ import { initialStatus } from "./status.ts";
 import { doneBoxes, doneLabel, shownStatus } from "./webhook.ts";
 import {
   failureNotice,
+  failureSummary,
   problemMarker,
   renderNotices,
   renderProblem,
@@ -436,6 +437,54 @@ describe("failureNotice", () => {
     expect(notice.body).toContain("`run-1`");
     expect(notice.body).toContain("The build status above is unchanged.");
     expect(notice.body).toContain("`plan: run`");
+  });
+});
+
+describe("failureSummary", () => {
+  it("says why in the factory's own words, by step", () => {
+    expect(failureSummary({ step: "plan", timedOut: true })).toBe("the planner timed out");
+    expect(failureSummary({ step: "fix-plan", timedOut: false })).toBe(
+      "the planner did not finish",
+    );
+    expect(failureSummary({ step: "prepare", timedOut: false })).toBe(
+      "the sandbox could not be prepared",
+    );
+    expect(failureSummary({ step: "read-root", timedOut: true })).toBe(
+      "the repository could not be read through the GitHub API (it timed out)",
+    );
+    expect(failureSummary({ step: "status-answers", timedOut: false })).toBe(
+      "writing to GitHub failed",
+    );
+    expect(failureSummary({ step: "load-answers", timedOut: false })).toBe(
+      "the issue or its board could not be read",
+    );
+    expect(failureSummary({ step: "who-knows", timedOut: false })).toBe(
+      "the run stopped unexpectedly",
+    );
+  });
+
+  it("names the step and the reason in both notices", () => {
+    const cause = { step: "prepare", timedOut: false };
+    const status = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "not-shown",
+      cause,
+    });
+    expect(status.body).toContain(
+      "The last plan run failed at step `prepare`: the sandbox could not be prepared. See the run log (`run-1`).",
+    );
+    const own = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+      cause,
+    });
+    expect(own.body).toContain(
+      "This plan run failed at step `prepare`: the sandbox could not be prepared. See the run log",
+    );
   });
 });
 

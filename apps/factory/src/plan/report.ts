@@ -279,13 +279,64 @@ export function renderStatus(input: {
   return lines.join("\n");
 }
 
+/** Where and why a run failed, in the factory's own words (`failureSummary()`). */
+export interface FailureCause {
+  /** The name of the last step the run started, a literal of the factory's. */
+  step: string | null;
+  /** Whether the error says it timed out. */
+  timedOut: boolean;
+}
+
+/**
+ * Why a run failed, from a fixed set of the factory's own phrases chosen by the step it failed
+ * in: never the error's text, which may hold agent output or a service's response.
+ */
+export function failureSummary(cause: FailureCause): string {
+  const { step, timedOut } = cause;
+  const late = timedOut ? " (it timed out)" : "";
+  if (step === "plan" || step === "fix-plan") {
+    return timedOut ? "the planner timed out" : "the planner did not finish";
+  }
+  if (step === "prepare") return `the sandbox could not be prepared${late}`;
+  if (step === "read-skill") return `the plan skill could not be read${late}`;
+  if (step === "read-policy" || step === "read-root") {
+    return `the repository could not be read through the GitHub API${late}`;
+  }
+  if (step?.startsWith("load-")) return `the issue or its board could not be read${late}`;
+  if (step === "validate-plan" || step === "validate-fixed-plan") {
+    return `the plan could not be checked${late}`;
+  }
+  if (
+    step === "publish-board" ||
+    step === "record-answers" ||
+    step === "remove-run-label" ||
+    step === "labels" ||
+    step?.startsWith("status") ||
+    step === "comment" ||
+    step === "answer-notes"
+  ) {
+    return `writing to GitHub failed${late}`;
+  }
+  return `the run stopped unexpectedly${late}`;
+}
+
+/** Where and why, as a sentence's start: "This plan run failed at step `prepare`: ...". */
+function failedAt(subject: string, cause: FailureCause | null): string {
+  if (cause === null || cause.step === null) return `${subject} failed`;
+  return `${subject} failed at step ${inlineCode(cause.step)}: ${failureSummary(cause)}`;
+}
+
 /** The status comment of a run that failed. */
-export function renderStatusFailed(issue: number, runId: string): string {
+export function renderStatusFailed(
+  issue: number,
+  runId: string,
+  cause: FailureCause | null = null,
+): string {
   return [
     statusMarker(issue),
     "### Plan",
     "",
-    `The last plan run failed: see the run log (\`${runId}\`). Add \`${PLAN_LABELS.run.name}\` to try again.`,
+    `${failedAt("The last plan run", cause)}. See the run log (\`${runId}\`). Add \`${PLAN_LABELS.run.name}\` to try again.`,
   ].join("\n");
 }
 
@@ -304,10 +355,12 @@ export function failureNotice(input: {
   runId: string;
   statusRendered: boolean;
   board: "shown" | "not-shown" | "unknown";
+  cause?: FailureCause | null;
 }): { marker: string; body: string } {
   const { issue, runId, statusRendered, board } = input;
+  const cause = input.cause ?? null;
   if (!statusRendered && board === "not-shown") {
-    return { marker: statusMarker(issue), body: renderStatusFailed(issue, runId) };
+    return { marker: statusMarker(issue), body: renderStatusFailed(issue, runId, cause) };
   }
   const kept = statusRendered
     ? "The build status above is unchanged."
@@ -318,7 +371,7 @@ export function failureNotice(input: {
     marker: runMarker(runId),
     body: [
       runMarker(runId),
-      `This plan run failed: see the run log (\`${runId}\`). ${kept} Add \`${PLAN_LABELS.run.name}\` to try again.`,
+      `${failedAt("This plan run", cause)}. See the run log (\`${runId}\`). ${kept} Add \`${PLAN_LABELS.run.name}\` to try again.`,
     ].join("\n"),
   };
 }
