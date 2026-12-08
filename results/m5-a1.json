@@ -1,0 +1,37 @@
+{
+ "task": "m5",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "53e94ae0b5ae109e7e940de108ea722dcdbdd752",
+ "branch": "factory-m1/m5-review-merge",
+ "base": "e406f50 (factory-m1/m4r-builder)",
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1) exit 0 on 53e94ae: 33 files / 529 tests pass, builds pass, 0 errors, 1 pre-existing lint warning.",
+ "summary": "One commit on e406f50. BuildWorkflow requests a `build` review after pull-request. The review agent records its verdict by reviewed commit on build PRs, Builder.review() returns it (scheduleVerdict), and the review run advances the board after posting and after merging. `planned-task` eligibility and merge rule: the triage fix's floors with auto_merge[\"planned-task\"] (new kind, empty by default and here), plus the task still on the approved board with every path within its files, checked at decision and again at merge.",
+ "deviations": [
+  "build/workflow.ts and build/builder.ts (outside the task's files) gain request-review and the recorded verdict, as the brief asked (m4 gotchas).",
+  "plan/webhook.ts: AdvanceReason gains \"review\" (one word) for the review agent's hand-back; the merge hand-back reuses \"pr-closed\".",
+  "docs/agents/policy.md and docs/agents/review.md are updated for the new kind and rule (outside the listed files, required by AGENTS.md for behaviour changes). README unchanged: none of its sections cover auto_merge, and nothing users see changes until row 7.",
+  "protected.ts unchanged: autoMergeAllows() is already generic over AutoMergeKind.",
+  "plan/board.ts not changed: validatePlan() keeps merge: \"person\" on every task (spec §4 had it set `factory` when every pattern is listed). The merge-time check on actual paths is what counts. The spec's §8 note says so.",
+  "The merge rule does not require status.json to name the PR: the review can finish before the build's hand-back advance records it. The branch name and App-only commits tie the PR to the task.",
+  "A `comment` verdict maps to `none` (task stays in-review for a person), and an unrecorded head to `pending`.",
+  "The verdict is recorded and the advance sent for any reviewed build-branch PR (e.g. after a writer's /review), not only eligible ones; an advance only makes the scheduler re-read GitHub."
+ ],
+ "live_checks": [
+  "§9.5 the request-review hand-off reaches the review agent (now for builds too), and the merge gate refuses an App PR outside the allowlist (auto_merge[\"planned-task\"] is empty).",
+  "§9.2 readApprovedBoard()'s App-only history (kept by updateRefs CAS) for the merge-time board read; failure merges nothing.",
+  "An advance enqueued from the review workflow reaches the plan agent (the relay never forwards the App's own merge)."
+ ],
+ "gotchas": [
+  "setup-repo failed again; `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked.",
+  "For row 6: the fix prompt's findings can come from the review run named in the recorded verdict (RecordedVerdict.runId); BuildWorkflow still refuses `fix` in load-task.",
+  "If a build's request-review step fails, the task stays in-review (`pending`) until a writer comments /review; the scheduler does not re-request reviews."
+ ],
+ "wip_branch": "wip/factory-m1-m5",
+ "plan": {
+  "base": "factory-m1/m4r-builder",
+  "head": "factory-m1/m5-review-merge @ 53e94ae",
+  "title": "Hand a build to review, and merge a planned task under its own list",
+  "body": "Row 5 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #NN (row 4).\n\nHands a planned task's pull request to the review agent, feeds the review's verdict back to the scheduler, and adds the merge rule for planned tasks. Nothing builds yet: `BuildAgent` is bound in row 7.\n\n- **Hand-off.** After pull-request, `BuildWorkflow` enqueues a `build` review trigger named after the head commit (`handOverId()`), as triage does for its fixes.\n- **Verdict.** On a pull request from `factory/build-<n>-<task id>`, the review run records the verdict it posted by the reviewed commit (`ReviewAgent.recordVerdict()`). `Builder.review()` reads it through `scheduleVerdict()`: `pending` until a review of that head records one, `approve`, `blocking` for requested changes, and `none` for a comment, so a person decides.\n- **Advance.** The review run enqueues an `advance` on the plan agent after the review is posted, and a `pr-closed` advance after it merges a build pull request. The relay skips the App's own events, so `routeBuildClosed()` never sees a factory merge.\n- **Merge rule.** `eligibility()` makes an App pull request from a build branch, with only App commits, a `planned-task`. `mergeDecision()` holds it to the triage fix's rules (`policyRefusal()`, `isSensitivePath`, file counts, no symbolic links), with `auto_merge[\"planned-task\"]` in place of `auto_merge[\"triage-fix\"]`. It also requires the task to still be on the issue's approved board as a factory task, with every changed path within its `files` (`plannedTaskRefusal()`, `readPlannedTask()`). The board and policy are read at the base commit and again at the base branch's newest commit before the merge.\n- **Policy.** `AUTO_MERGE_KINDS` gains `planned-task`, empty by default. This repository lists nothing under it, so a person merges every planned task.\n\n`validatePlan()` still sets `merge: \"person\"` on every task: the rule applies at merge time to the actual paths, not on the board.\n\n`vp run ready` passes; new tests cover the planned-task merge rule, the board lookup and the verdict mapping.\n\n## Live checks\n\n- §9.5: triage's `request-review` hand-off reaches the review agent. The build hand-off uses the same path, and the merge gate refuses a planned task outside `auto_merge[\"planned-task\"]`, which is empty.\n- §9.2: the board is read through `readApprovedBoard()`, which relies on the App-only history that `moveBranch()`'s compare-and-swap keeps. A board that fails the checks merges nothing.\n- A plan agent advance enqueued from the review workflow reaches the scheduler, since the relay never forwards the App's merge."
+ }
+}
