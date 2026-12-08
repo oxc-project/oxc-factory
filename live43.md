@@ -19,3 +19,6 @@ Deployed main at start: 42d1d20. Evidence from GitHub only.
 
 ## Findings
 See handoff-live43.md. F8 UX list: design questions after the full plan; comment not followed; no progress signal; full re-plan per answer; a 24–33 KB status comment; dead runs. F10: the proxy footer lands in feedback text.
+
+## Takeover (session_018ogydabb2wKWhsVLkswcyA, from 14:50Z)
+- 15:0x State confirmed: main d3e4dec (#86); status.json t01–t06 merged, t07/t09 person-builds, t08 waiting. Drafted the #86 follow-up issue; asked the user.
