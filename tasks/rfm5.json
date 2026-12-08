@@ -5,9 +5,9 @@
     "fm5"
   ],
   "files": [],
-  "brief": "Read-only review of fm5: only the commits fm5 added on factory-m1/m5-review-merge on top of 53e94ae (the tip is in results/fm5-a1.json), checked against the settled findings in results/rm5-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m5. Write findings to results/rfm5-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way.",
-  "status": "todo",
-  "attempts": 0,
+  "brief": "Read-only review of fm5: only the commits fm5 added on factory-m1/m5-review-merge on top of 53e94ae (53e94ae..2ff79dc), checked against the settled findings in results/rm5-a1.json (were they fixed correctly; did the fix add a bug or loosen a gate). Do not re-review the rest of m5. Write findings to results/rfm5-a<n>.json as a `findings` list, each with severity (must-fix | nit-bug | nit | noting-only), file:line, a failure scenario and a suggested fix. Push nothing but the result file. Status 'landed' either way.",
+  "status": "running",
+  "attempts": 1,
   "session": null,
   "model": null,
   "wip_branch": null,
