@@ -153,3 +153,4 @@
 - 2026-12-08 01:39Z: started rfm5 (session_018ogydb9jK26KWshrjBbkzi). Running: rfm5. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
 - 2026-12-08 01:40Z: rfm5 landed clean (1 noting-only, passed to m6). m5 final tip 2ff79dc. m6 claimed.
 - 2026-12-08 01:41Z: started m6 (session_018ogydZ54xzZ6aovANMxLtV, from 2ff79dc). Running: m6. Check trig_01WZbNbqxXAnLCfXNttaPg7Q at 02:27Z.
+- 2026-12-08 01:48Z: m6 landed c1fa558 on factory-m1/m6-fix-rounds (1 commit on 2ff79dc, Dunqing/Dunqing; gate passed, worker-reported; deviations: review/planned.ts, review/workflow.ts, build/ outside files). Row 7 gotchas added to m7. rm6 claimed.
