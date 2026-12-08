@@ -97,9 +97,12 @@ export type Notice =
   | { kind: "done" };
 
 export type Action =
-  /** Start build attempt `attempt` from the default branch's head; a repeat starts nothing new. */
-  | { kind: "build"; task: string; attempt: number }
-  /** Start fix round `round` on the task's pull request, at `head`. */
+  /**
+   * Start build attempt `attempt` of board revision `board`, from the default branch's head;
+   * a repeat starts nothing new.
+   */
+  | { kind: "build"; task: string; attempt: number; board: string }
+  /** Start fix round `round` of board revision `board`, on the task's pull request, at `head`. */
   | {
       kind: "fix";
       task: string;
@@ -108,6 +111,7 @@ export type Action =
       cause: "review" | "conflict";
       pr: number;
       head: string;
+      board: string;
     }
   | { kind: "notify"; notice: Notice }
   /** Remove `plan: stop`, once the stop it asked for is recorded. */
@@ -356,8 +360,9 @@ export function nextActions(
       const run = factsOf(task.id).run;
       if (RUNNING_STATES.includes(task.state) && run.kind === "none") {
         // A run the scheduler started but cannot find: send its trigger again. The trigger is named
-        // by its attempt and round, so a repeat of one that did arrive starts nothing new.
-        actions.push(dispatch(task));
+        // by its board revision, attempt and round, so a repeat of one that did arrive starts
+        // nothing new.
+        actions.push(dispatch(task, boardSha));
         continue;
       }
       if (running >= MAX_RUNNING_TASKS) continue;
@@ -366,12 +371,12 @@ export function nextActions(
         task.state = "fixing";
         task.fix_rounds += 1;
         task.fix_cause = cause;
-        actions.push(dispatch(task));
+        actions.push(dispatch(task, boardSha));
         running += 1;
       } else if (task.state === "waiting" && unblocked(board, s, task.id)) {
         task.state = "building";
         task.attempt += 1;
-        actions.push(dispatch(task));
+        actions.push(dispatch(task, boardSha));
         running += 1;
       }
     }
@@ -386,8 +391,11 @@ export function nextActions(
   };
 }
 
-/** The trigger that starts (or restarts) the task's current run. */
-function dispatch(task: TaskStatus): Action {
+/**
+ * The trigger that starts (or restarts) the task's current run, of board revision `board`: the
+ * run is named by the revision (`buildRunId()`), so a re-plan never reuses the replaced board's.
+ */
+function dispatch(task: TaskStatus, board: string): Action {
   if (task.state === "fixing") {
     return {
       kind: "fix",
@@ -397,7 +405,8 @@ function dispatch(task: TaskStatus): Action {
       cause: task.fix_cause!,
       pr: task.pr!,
       head: task.head!,
+      board,
     };
   }
-  return { kind: "build", task: task.id, attempt: task.attempt };
+  return { kind: "build", task: task.id, attempt: task.attempt, board };
 }

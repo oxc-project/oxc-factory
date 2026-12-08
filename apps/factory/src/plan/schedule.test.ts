@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { buildRunId, buildTrigger } from "../build/trigger.ts";
 import type { Board, BoardTask } from "./board.ts";
 import {
   BOARD_BUDGET_MS,
@@ -543,6 +544,26 @@ describe("carryStatus", () => {
     const advance = nextActions(next, carried, { ...QUIET, resume: 9 }, HEAD2);
     expect(advance.status.state).toBe("building");
     expect(kinds(advance.actions)).toEqual(["build t01#1"]);
+  });
+
+  it("dispatches a re-planned task's restart under the new board's revision", () => {
+    const old = board([task("t01")]);
+    const status = withTask(old, "t01", { state: "failed", attempt: 1, failures: 1, reason: "x" });
+    const next = board([task("t01", [], { brief: "Do it better." })]);
+    const carried = carryStatus({ board: old, status }, next, HEAD2, BOARD_BUDGET_MS);
+    const advance = nextActions(next, carried, QUIET, HEAD2);
+    expect(kinds(advance.actions)).toEqual(["build t01#1"]);
+    const action = advance.actions.find(
+      (a): a is Extract<Action, { kind: "build" }> => a.kind === "build",
+    )!;
+    // The restart is named under the new revision, never as the old board's first attempt of the
+    // same task id, whose run id the task's build agent already holds (`buildRunId()`).
+    expect(action.board).toBe(HEAD2);
+    const trigger = buildTrigger(42, action);
+    expect(buildRunId(trigger)).toBe(`build-42-t01-${HEAD2.slice(0, 12)}-a1`);
+    expect(buildRunId(trigger)).not.toBe(
+      buildRunId({ issue: 42, task: "t01", kind: "build", attempt: 1, board: SHA }),
+    );
   });
 });
 

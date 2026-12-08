@@ -10,10 +10,16 @@ import { LIST_FILES_LIMIT } from "../review/report.ts";
 /**
  * A request to the task's build agent; also the BuildWorkflow's params.
  * - `build`: build attempt `attempt` from the default branch's head;
- * - `fix`: fix round `round` of attempt `attempt` on the task's pull request `pr` at `head`.
+ * - `fix`: fix round `round` of attempt `attempt` on the task's pull request `pr` at `head`;
+ * - `board`: the approved board revision the run builds, as `status.json` names it
+ *   (`board_sha`). A re-plan reuses task ids and restarts their attempts, so the revision is
+ *   what tells one board's runs, and their recorded results, from another's.
+ *
+ * A trigger stored before runs were named by revision (the queue's pending slot) has no `board`:
+ * see `LegacyBuildTrigger`.
  */
 export type BuildTrigger =
-  | { issue: number; task: string; kind: "build"; attempt: number }
+  | { issue: number; task: string; kind: "build"; attempt: number; board: string }
   | {
       issue: number;
       task: string;
@@ -23,34 +29,75 @@ export type BuildTrigger =
       cause: "review" | "conflict";
       pr: number;
       head: string;
+      board: string;
     };
+
+/**
+ * A `BuildTrigger` as the build agent may read it back: one stored, or started, before runs were
+ * named by board revision has no `board`. It keeps its old run id (`buildRunId()`), so the queue
+ * neither throws on it nor takes it for a new run, and it names no run (`namesRun()`), so it is
+ * superseded at load-task and the scheduler dispatches the attempt again under its new id. A run
+ * that passed load-task before the change was deployed goes on under its old id; the build agent's
+ * `outcome()` reads it there (`legacyOutcome()`).
+ */
+export type LegacyBuildTrigger = BuildTrigger | DistributiveOmit<BuildTrigger, "board">;
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 /** The trigger that starts `action` on `issue`'s board. */
 export function buildTrigger(issue: number, action: BuildAction): BuildTrigger {
   if (action.kind === "build") {
-    return { issue, task: action.task, kind: "build", attempt: action.attempt };
+    return {
+      issue,
+      task: action.task,
+      kind: "build",
+      attempt: action.attempt,
+      board: action.board,
+    };
   }
-  const { task, attempt, round, cause, pr, head } = action;
-  return { issue, task, kind: "fix", attempt, round, cause, pr, head };
+  const { task, attempt, round, cause, pr, head, board } = action;
+  return { issue, task, kind: "fix", attempt, round, cause, pr, head, board };
+}
+
+/** How many of the revision's sha characters a run id keeps (`boardTag()`). */
+export const BOARD_TAG_CHARS = 12;
+
+/**
+ * The run id's piece for the approved board revision `boardSha`: the first 12 characters of its
+ * sha. Every approved revision is its own commit, so a re-plan's differs from the board it
+ * replaced, and, with 48 bits over at most `MAX_REVISIONS` revisions, their runs never share an
+ * id. The website shortens it the same way (`taskRuns()` in `apps/website/src/plan-board.ts`).
+ */
+export function boardTag(boardSha: string): string {
+  return boardSha.slice(0, BOARD_TAG_CHARS);
 }
 
 /**
  * The Workflow instance id of a trigger: `[A-Za-z0-9_-]`, at most 100 characters. Named by
- * issue, task, attempt and fix round only, so the same attempt or round always gets the same id
- * and a repeated dispatch starts nothing new.
+ * issue, task, board revision, attempt and fix round, so the same attempt or round of the same
+ * revision always gets the same id and a repeated dispatch starts nothing new, while a re-plan,
+ * which restarts a reused task id's attempts, gets ids of its own.
  */
 export function buildRunId(
-  trigger: Pick<BuildTrigger, "issue" | "task" | "attempt"> & { kind: string; round?: number },
+  trigger: Pick<BuildTrigger, "issue" | "task" | "attempt"> & {
+    kind: string;
+    round?: number;
+    /** Absent on a `LegacyBuildTrigger`, which keeps the id it had: no board piece. */
+    board?: string;
+  },
 ): string {
-  const base = `build-${trigger.issue}-${trigger.task}-a${trigger.attempt}`;
+  const board =
+    "board" in trigger && trigger.board !== undefined ? `-${boardTag(trigger.board)}` : "";
+  const base = `build-${trigger.issue}-${trigger.task}${board}-a${trigger.attempt}`;
   return trigger.kind === "fix" ? `${base}-f${trigger.round}` : base;
 }
 
 /**
- * The run id of the task's current run, as `status.json` names it: fix round `fix_rounds` while
- * the task is `fixing`, else build attempt `attempt`.
+ * The run id of the task's current run on board revision `board`, as `status.json` names it:
+ * fix round `fix_rounds` while the task is `fixing`, else build attempt `attempt`. Without
+ * `board`, the id the run had before runs were named by revision (`LegacyBuildTrigger`).
  */
-export function currentRunId(issue: number, task: TaskStatus): string {
+export function currentRunId(issue: number, board: string | undefined, task: TaskStatus): string {
   return task.state === "fixing"
     ? buildRunId({
         issue,
@@ -58,19 +105,23 @@ export function currentRunId(issue: number, task: TaskStatus): string {
         kind: "fix",
         attempt: task.attempt,
         round: task.fix_rounds,
+        board,
       })
-    : buildRunId({ issue, task: task.id, kind: "build", attempt: task.attempt });
+    : buildRunId({ issue, task: task.id, kind: "build", attempt: task.attempt, board });
 }
 
 /**
- * Whether the task's `status.json` entry names `trigger` as its current run: `building` at this
- * attempt, or `fixing` at this attempt and round, for the same cause, pull request and head.
- * Pure, so it is unit-tested.
+ * Whether the task's `status.json` entry, on the approved board revision `board` that the status
+ * tracks, names `trigger` as its current run: `building` at this attempt, or `fixing` at this
+ * attempt and round, for the same cause, pull request and head. A `LegacyBuildTrigger` names
+ * none. Pure, so it is unit-tested.
  */
 export function namesRun(
   current: Pick<TaskStatus, "state" | "attempt" | "fix_rounds" | "fix_cause" | "pr" | "head">,
-  trigger: BuildTrigger,
+  board: string,
+  trigger: LegacyBuildTrigger,
 ): boolean {
+  if (!("board" in trigger) || board !== trigger.board) return false;
   if (current.attempt !== trigger.attempt) return false;
   if (trigger.kind === "build") return current.state === "building";
   return (
@@ -80,6 +131,24 @@ export function namesRun(
     current.pr === trigger.pr &&
     current.head === trigger.head
   );
+}
+
+/**
+ * Why the status does not name `trigger` (`namesRun()` false), for the superseded run's record:
+ * the board revision when that is what differs, else the task's state, attempt and fix round.
+ */
+export function supersededReason(
+  current: Pick<TaskStatus, "id" | "state" | "attempt" | "fix_rounds">,
+  board: string,
+  trigger: LegacyBuildTrigger,
+): string {
+  if (!("board" in trigger)) {
+    return "the trigger was sent before build runs were named by board revision";
+  }
+  if (trigger.board !== board) {
+    return `the status tracks board revision ${boardTag(board)}, not ${boardTag(trigger.board)}`;
+  }
+  return `the status shows ${current.id} ${current.state}, attempt ${current.attempt}, fix round ${current.fix_rounds}`;
 }
 
 /** What `fixPullProblem()` reads of the round's pull request (`pulls.get`). */
@@ -99,7 +168,7 @@ export interface FixPull {
  */
 export function fixPullProblem(
   pull: FixPull,
-  trigger: Extract<BuildTrigger, { kind: "fix" }>,
+  trigger: Extract<LegacyBuildTrigger, { kind: "fix" }>,
   expected: { branch: string; repo: string; botLogin: string },
 ): { kind: "refused" | "superseded"; reason: string } | null {
   const { pr, head } = trigger;

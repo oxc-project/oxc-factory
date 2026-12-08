@@ -58,16 +58,30 @@ test("parseIssue takes plain positive numbers only", () => {
 });
 
 test("taskRuns names every attempt and the current fix round", () => {
-  expect(taskRuns(7, { id: "t01", state: "waiting", attempt: 0, fixRounds: 0 })).toEqual([]);
-  expect(taskRuns(7, { id: "t01", state: "in-review", attempt: 2, fixRounds: 1 })).toEqual([
-    "build-7-t01-a1",
-    "build-7-t01-a2",
+  expect(taskRuns(7, A, { id: "t01", state: "waiting", attempt: 0, fixRounds: 0 })).toEqual([]);
+  expect(taskRuns(7, A, { id: "t01", state: "in-review", attempt: 2, fixRounds: 1 })).toEqual([
+    `build-7-t01-${A.slice(0, 12)}-a1`,
+    `build-7-t01-${A.slice(0, 12)}-a2`,
   ]);
-  expect(taskRuns(7, { id: "t02", state: "fixing", attempt: 1, fixRounds: 2 })).toEqual([
-    "build-7-t02-a1",
-    "build-7-t02-a1-f2",
+  expect(taskRuns(7, A, { id: "t02", state: "fixing", attempt: 1, fixRounds: 2 })).toEqual([
+    `build-7-t02-${A.slice(0, 12)}-a1`,
+    `build-7-t02-${A.slice(0, 12)}-a1-f2`,
   ]);
-  expect(taskRuns(7, { id: "../x", state: "building", attempt: 1, fixRounds: 0 })).toEqual([]);
+  expect(taskRuns(7, A, { id: "../x", state: "building", attempt: 1, fixRounds: 0 })).toEqual([]);
+});
+
+test("taskRuns names a re-plan's runs apart from the replaced board's", () => {
+  // The factory's buildRunId() takes the board revision into the run id, so the restart of a
+  // reused task id never lands on the old board's runs.
+  expect(taskRuns(7, A, { id: "t01", state: "building", attempt: 1, fixRounds: 0 })).toEqual([
+    `build-7-t01-${A.slice(0, 12)}-a1`,
+  ]);
+  expect(taskRuns(7, C, { id: "t01", state: "building", attempt: 1, fixRounds: 0 })).toEqual([
+    `build-7-t01-${C.slice(0, 12)}-a1`,
+  ]);
+  expect(taskRuns(7, A, { id: "t01", state: "building", attempt: 1, fixRounds: 0 })).not.toEqual(
+    taskRuns(7, C, { id: "t01", state: "building", attempt: 1, fixRounds: 0 }),
+  );
 });
 
 function task(id: string, depends_on: string[] = []) {
@@ -176,7 +190,7 @@ describe("boardView", () => {
     expect(view.tasks[0]?.status).toMatchObject({
       state: "in-review",
       pr: 50,
-      runs: ["build-43-t01-a1"],
+      runs: [`build-43-t01-${B.slice(0, 12)}-a1`],
     });
     expect(view.tasks[1]?.status).toMatchObject({ state: "waiting", runs: [] });
   });

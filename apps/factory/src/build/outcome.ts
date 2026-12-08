@@ -69,3 +69,31 @@ export function sandboxMs(startedAt: number | null, now: number): number {
 export function retryAfterError(error: unknown): boolean {
   return !(error instanceof Error && error.name === "NonRetryableError");
 }
+
+/** What the build agent holds of one run id: its recorded result and the Workflow's live view. */
+export interface RunRecord {
+  recorded: BuildResult | null;
+  live: LiveRun;
+}
+
+/**
+ * The outcome of the task's current run on its board revision, across the deploy that named runs
+ * by revision (`LegacyBuildTrigger`): `current` is the run under its new id, `legacy` under the
+ * id the same attempt or round had before. The new id wins whenever it has a record or an
+ * instance. Else a legacy run that is still active counts as running, whichever board it builds,
+ * so nothing starts beside it: a replaced board's run is superseded at load-task or at its push,
+ * and only then is the attempt sent again. A legacy run that ended counts only when `proven`:
+ * the task's progress record shows it ran on this revision. Otherwise its record may be a
+ * replaced board's (the reused attempt numbers a re-plan restarts), and the attempt reads as
+ * `none`, so the scheduler sends it again under its new id. A legacy run that recorded
+ * `superseded` reads as `none` too: a legacy trigger that starts after the deploy is always
+ * superseded at load-task, and that must send the attempt again, not count a failure.
+ */
+export function legacyOutcome(current: RunRecord, legacy: RunRecord, proven: boolean): RunOutcome {
+  if (current.recorded || current.live.status !== "missing") {
+    return runOutcome(current.recorded, current.live);
+  }
+  if (!legacy.recorded && ACTIVE.has(legacy.live.status)) return { kind: "running" };
+  if (!proven || legacy.recorded?.status === "superseded") return { kind: "none" };
+  return runOutcome(legacy.recorded, legacy.live);
+}

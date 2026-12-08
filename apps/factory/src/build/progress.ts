@@ -9,7 +9,7 @@
  * `inlineCode()`): never an error's text, a command's output or a URL from the sandbox.
  */
 import { inlineCode, neutralize } from "../markdown.ts";
-import type { BuildTrigger } from "./trigger.ts";
+import type { LegacyBuildTrigger } from "./trigger.ts";
 
 /** Where a run is, in the order a run goes through them. */
 export const PROGRESS_STAGES = [
@@ -160,7 +160,7 @@ export function websiteUrl(value: string | undefined): string | null {
 export function applyProgress(
   current: TaskProgress | null,
   input: {
-    trigger: BuildTrigger;
+    trigger: LegacyBuildTrigger;
     runId: string;
     /** The approved board revision, once load-task read it. */
     approvedSha: string | null;
@@ -172,7 +172,7 @@ export function applyProgress(
   },
 ): TaskProgress | null {
   const { trigger, runId, approvedSha, title, startedAt, now, update } = input;
-  // A re-plan's task reuses the id, and its runs their names: start its record afresh.
+  // A re-plan's task reuses the id: start its record afresh.
   // A record written before `approvedSha` existed is kept.
   const fresh =
     approvedSha !== null &&

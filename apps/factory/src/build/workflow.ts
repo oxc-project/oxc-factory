@@ -65,7 +65,9 @@ import {
   type TipCommit,
   incompleteFileList,
   namesRun,
-  type BuildTrigger,
+  supersededReason,
+  buildRunId,
+  type LegacyBuildTrigger,
 } from "./trigger.ts";
 
 /** How a run ended, before its sandbox time is added (`BuildResult`). */
@@ -117,12 +119,22 @@ const PROGRESS_STEP = {
 
 /** What the run's progress writes need: the run, its start, and the task's title once read. */
 interface Progress {
-  trigger: BuildTrigger;
+  trigger: LegacyBuildTrigger;
   runId: string;
   /** The Workflow event's time, the same on every replay. */
   startedAt: number;
   approvedSha: string | null;
   title: string | null;
+}
+
+/**
+ * The id a `LegacyBuildTrigger`'s run also records its result under: its run id on the board
+ * revision load-task read, which the build agent's `outcome()` asks for. Null for any other run,
+ * or one that never passed load-task.
+ */
+function aliasId(trigger: LegacyBuildTrigger, progress: Progress): string | null {
+  if ("board" in trigger || progress.approvedSha === null) return null;
+  return buildRunId({ ...trigger, board: progress.approvedSha });
 }
 
 /** The progress comment's line for how a run ended. */
@@ -155,7 +167,7 @@ interface Clock {
  * happens in a step here. Every run records how it ended in its agent (`BuildAgent.outcome()`),
  * then hands the board back to the scheduler with an `advance`.
  */
-export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
+export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger> {
   get #repo(): RepoRef {
     return parseRepo(this.env.PLAN_REPO);
   }
@@ -165,7 +177,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
   }
 
   override async run(
-    event: AgentWorkflowEvent<BuildTrigger>,
+    event: AgentWorkflowEvent<LegacyBuildTrigger>,
     workflowStep: ThinkWorkflowStep,
   ): Promise<BuildResult> {
     const trigger = event.payload;
@@ -190,7 +202,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     try {
       const ended = await this.#build(trigger, runId, step, clock, progress);
       if (ended.status === "pr-opened") await this.#requestReview(ended.pr, runId, step);
-      result = await this.#record(step, "record", runId, clock, ended);
+      result = await this.#record(step, "record", runId, clock, ended, aliasId(trigger, progress));
       await this.#progress(step, "progress-end", progress, { end: progressEnd(ended) });
     } catch (error) {
       failure = { error };
@@ -210,6 +222,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         runId,
         clock,
         failed("the run failed", retryAfterError(error), { kind: "unknown" }),
+        aliasId(trigger, progress),
       ).catch(() => null);
       const failedStep = rejectedStep(rejections, error);
       await this.#progress(step, "progress-end-error", progress, {
@@ -236,7 +249,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
   }
 
   async #build(
-    trigger: BuildTrigger,
+    trigger: LegacyBuildTrigger,
     runId: string,
     step: ThinkWorkflowStep,
     clock: Clock,
@@ -412,8 +425,15 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       if (files.length === 0) return failed("it changed no files", true, { kind: "no-changes" });
 
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      // The approval is checked again at the push, never cached.
-      const current = await this.#loadTask(github, botLogin, trigger, runId);
+      // The approval is checked again at the push, never cached. A run that passed load-task
+      // under a `LegacyBuildTrigger` (before the change was deployed) is checked on the revision
+      // load-task read, which the check below requires anyway.
+      const current = await this.#loadTask(
+        github,
+        botLogin,
+        "board" in trigger ? trigger : { ...trigger, board: approvedSha },
+        runId,
+      );
       if (current.kind !== "ok" || current.approvedSha !== approvedSha) {
         const reason =
           current.kind === "ok" ? "the board was approved again since load-task" : current.reason;
@@ -623,7 +643,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
   async #loadTask(
     github: Octokit,
     botLogin: string,
-    trigger: BuildTrigger,
+    trigger: LegacyBuildTrigger,
     runId: string,
   ): Promise<LoadedTask> {
     const repo = this.env.PLAN_REPO;
@@ -657,13 +677,15 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     if (task.build === "person") {
       return { kind: "refused", reason: `${task.id} is a person's to build` };
     }
-    const current = checked.status?.tasks.find((candidate) => candidate.id === trigger.task);
-    if (!current || !namesRun(current, trigger)) {
+    const status = checked.status;
+    const current = status?.tasks.find((candidate) => candidate.id === trigger.task);
+    if (!status || !current || !namesRun(current, status.board_sha, trigger)) {
       return {
         kind: "superseded",
-        reason: current
-          ? `the status shows ${task.id} ${current.state}, attempt ${current.attempt}, fix round ${current.fix_rounds}`
-          : "the board has no status yet",
+        reason:
+          status && current
+            ? supersededReason(current, status.board_sha, trigger)
+            : "the board has no status yet",
       };
     }
     return {
@@ -686,7 +708,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
   async #loadFix(
     github: Octokit,
     botLogin: string,
-    trigger: Extract<BuildTrigger, { kind: "fix" }>,
+    trigger: Extract<LegacyBuildTrigger, { kind: "fix" }>,
     loaded: Extract<LoadedTask, { kind: "ok" }>,
     runId: string,
   ): Promise<LoadedTask> {
@@ -793,6 +815,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     runId: string,
     clock: Clock,
     ended: Ended,
+    alias: string | null,
   ): Promise<BuildResult> {
     return step.do(name, GITHUB_RETRY, async () => {
       const ms = sandboxMs(clock.startedAt, Date.now());
@@ -802,7 +825,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
           ? { status: "failed", retry: ended.retry, reason: ended.reason, ms }
           : { ...ended, ms };
       await this.agent.recordResult(runId, result);
-      log("run-end", { runId, ...result });
+      if (alias !== null) await this.agent.recordResult(alias, result);
+      log("run-end", { runId, ...result, ...(alias !== null ? { alias } : {}) });
       return result;
     });
   }
@@ -903,7 +927,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
    * this run's recorded result and GitHub again. Named after the run, so a retried step finds its
    * advance instead of starting another. Best effort: the next advance reads the same.
    */
-  async #handBack(step: ThinkWorkflowStep, trigger: BuildTrigger, runId: string): Promise<void> {
+  async #handBack(
+    step: ThinkWorkflowStep,
+    trigger: LegacyBuildTrigger,
+    runId: string,
+  ): Promise<void> {
     await step
       .do("hand-back", GITHUB_RETRY, async () => {
         const advance: PlanTrigger = {

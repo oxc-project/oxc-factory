@@ -8,10 +8,16 @@ import {
   fixTipProblem,
   incompleteFileList,
   namesRun,
+  supersededReason,
   type BuildTrigger,
+  type LegacyBuildTrigger,
   type FixPull,
   type TipCommit,
 } from "./trigger.ts";
+
+/** The approved board revision a run builds; `NEXT` the one a re-plan approved in its place. */
+const BOARD = "b".repeat(40);
+const NEXT = "c".repeat(40);
 
 const task = (state: TaskStatus["state"]): TaskStatus => ({
   id: "t02",
@@ -26,10 +32,10 @@ const task = (state: TaskStatus["state"]): TaskStatus => ({
 });
 
 describe("build triggers", () => {
-  it("names a run by issue, task, attempt and fix round", () => {
-    const build = buildTrigger(42, { kind: "build", task: "t02", attempt: 2 });
-    expect(build).toEqual({ issue: 42, task: "t02", kind: "build", attempt: 2 });
-    expect(buildRunId(build)).toBe("build-42-t02-a2");
+  it("names a run by issue, task, board revision, attempt and fix round", () => {
+    const build = buildTrigger(42, { kind: "build", task: "t02", attempt: 2, board: BOARD });
+    expect(build).toEqual({ issue: 42, task: "t02", kind: "build", attempt: 2, board: BOARD });
+    expect(buildRunId(build)).toBe("build-42-t02-bbbbbbbbbbbb-a2");
     const fix = buildTrigger(42, {
       kind: "fix",
       task: "t02",
@@ -38,13 +44,26 @@ describe("build triggers", () => {
       cause: "conflict",
       pr: 9,
       head: "a".repeat(40),
+      board: BOARD,
     });
-    expect(buildRunId(fix)).toBe("build-42-t02-a2-f1");
+    expect(buildRunId(fix)).toBe("build-42-t02-bbbbbbbbbbbb-a2-f1");
+  });
+
+  it("names a re-plan's attempt apart from the replaced board's, and a repeat alike", () => {
+    const old = { issue: 42, task: "t01", kind: "build" as const, attempt: 1, board: BOARD };
+    const replanned = { ...old, board: NEXT };
+    expect(buildRunId(old)).toBe("build-42-t01-bbbbbbbbbbbb-a1");
+    expect(buildRunId(replanned)).toBe("build-42-t01-cccccccccccc-a1");
+    // A re-plan restarts a reused task id's attempts; the revision keeps the runs, and the
+    // results the build agent records under them, apart.
+    expect(buildRunId(old)).not.toBe(buildRunId(replanned));
+    // A repeated dispatch of the same attempt still starts nothing new.
+    expect(buildRunId(replanned)).toBe(buildRunId({ ...replanned }));
   });
 
   it("finds the current run's id from the status", () => {
-    expect(currentRunId(42, task("building"))).toBe("build-42-t02-a2");
-    expect(currentRunId(42, task("fixing"))).toBe("build-42-t02-a2-f1");
+    expect(currentRunId(42, BOARD, task("building"))).toBe("build-42-t02-bbbbbbbbbbbb-a2");
+    expect(currentRunId(42, BOARD, task("fixing"))).toBe("build-42-t02-bbbbbbbbbbbb-a2-f1");
   });
 
   it("keeps run ids within the Workflows limit", () => {
@@ -54,6 +73,7 @@ describe("build triggers", () => {
       kind: "fix",
       attempt: 99,
       round: 9,
+      board: "d".repeat(40),
     });
     expect(id).toMatch(/^[A-Za-z0-9_-]{1,100}$/);
   });
@@ -76,23 +96,32 @@ describe("namesRun", () => {
     cause: "review",
     pr: 7,
     head: HEAD,
+    board: BOARD,
   };
 
   it("names a build only while the attempt is building", () => {
-    const build: BuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2 };
-    expect(namesRun(task("building"), build)).toBe(true);
-    expect(namesRun(task("building"), { ...build, attempt: 1 })).toBe(false);
-    expect(namesRun(fixing, build)).toBe(false);
+    const build: BuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2, board: BOARD };
+    expect(namesRun(task("building"), BOARD, build)).toBe(true);
+    expect(namesRun(task("building"), BOARD, { ...build, attempt: 1 })).toBe(false);
+    expect(namesRun(fixing, BOARD, build)).toBe(false);
+  });
+
+  it("names a run only on the board revision the status tracks", () => {
+    const build: BuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2, board: BOARD };
+    // A re-plan's status, which restarts the task's attempts, never names the replaced board's.
+    expect(namesRun(task("building"), NEXT, build)).toBe(false);
+    expect(namesRun(task("building"), BOARD, { ...build, board: NEXT })).toBe(false);
+    expect(namesRun(fixing, NEXT, fix)).toBe(false);
   });
 
   it("names a fix round only for the same round, cause, pull request and head", () => {
-    expect(namesRun(fixing, fix)).toBe(true);
-    expect(namesRun(task("in-review"), fix)).toBe(false);
-    expect(namesRun(fixing, { ...fix, round: 2 })).toBe(false);
-    expect(namesRun(fixing, { ...fix, cause: "conflict" })).toBe(false);
-    expect(namesRun(fixing, { ...fix, pr: 8 })).toBe(false);
-    expect(namesRun(fixing, { ...fix, head: "b".repeat(40) })).toBe(false);
-    expect(namesRun(fixing, { ...fix, attempt: 1 })).toBe(false);
+    expect(namesRun(fixing, BOARD, fix)).toBe(true);
+    expect(namesRun(task("in-review"), BOARD, fix)).toBe(false);
+    expect(namesRun(fixing, BOARD, { ...fix, round: 2 })).toBe(false);
+    expect(namesRun(fixing, BOARD, { ...fix, cause: "conflict" })).toBe(false);
+    expect(namesRun(fixing, BOARD, { ...fix, pr: 8 })).toBe(false);
+    expect(namesRun(fixing, BOARD, { ...fix, head: "b".repeat(40) })).toBe(false);
+    expect(namesRun(fixing, BOARD, { ...fix, attempt: 1 })).toBe(false);
   });
 });
 
@@ -107,6 +136,7 @@ describe("fix rounds' live checks", () => {
     cause: "review",
     pr: 7,
     head: HEAD,
+    board: BOARD,
   } as const;
   const expected = { branch: "factory/build-42-t02", repo: "o/r", botLogin: "factory[bot]" };
   const pull: FixPull = {
@@ -198,5 +228,58 @@ describe("fix rounds' live checks", () => {
       "GitHub listed 3000 of the 4500 files the pull request changes, so the factory cannot check them all",
     );
     expect(incompleteFileList(11, 12)).not.toBeNull();
+  });
+});
+
+describe("triggers stored before runs were named by board revision", () => {
+  // The queue's pending slot can hold one across the deploy: it has no `board`.
+  const legacyBuild: LegacyBuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2 };
+  const legacyFix: LegacyBuildTrigger = {
+    issue: 42,
+    task: "t02",
+    kind: "fix",
+    attempt: 2,
+    round: 1,
+    cause: "review",
+    pr: 9,
+    head: "a".repeat(40),
+  };
+
+  it("keep the id they had, without throwing", () => {
+    expect(buildRunId(legacyBuild)).toBe("build-42-t02-a2");
+    expect(buildRunId(legacyFix)).toBe("build-42-t02-a2-f1");
+    expect(currentRunId(42, undefined, task("building"))).toBe("build-42-t02-a2");
+    expect(currentRunId(42, undefined, task("fixing"))).toBe("build-42-t02-a2-f1");
+    // Never the id of the same attempt on any revision, so the queue never reads it as a repeat.
+    expect(buildRunId(legacyBuild)).not.toBe(currentRunId(42, BOARD, task("building")));
+  });
+
+  it("name no run, so load-task supersedes them and says why", () => {
+    expect(namesRun(task("building"), BOARD, legacyBuild)).toBe(false);
+    expect(namesRun(task("fixing"), BOARD, legacyFix)).toBe(false);
+    expect(supersededReason(task("building"), BOARD, legacyBuild)).toBe(
+      "the trigger was sent before build runs were named by board revision",
+    );
+  });
+
+  it("are checked at the push on the revision load-task read", () => {
+    expect(namesRun(task("building"), BOARD, { ...legacyBuild, board: BOARD })).toBe(true);
+    expect(namesRun(task("building"), NEXT, { ...legacyBuild, board: BOARD })).toBe(false);
+  });
+});
+
+describe("supersededReason", () => {
+  const build: BuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2, board: BOARD };
+
+  it("names the board revision when that is what differs", () => {
+    expect(supersededReason(task("building"), NEXT, build)).toBe(
+      "the status tracks board revision cccccccccccc, not bbbbbbbbbbbb",
+    );
+  });
+
+  it("names the task's state otherwise", () => {
+    expect(supersededReason(task("waiting"), BOARD, build)).toBe(
+      "the status shows t02 waiting, attempt 2, fix round 1",
+    );
   });
 });

@@ -1769,7 +1769,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const tasks: Record<string, TaskFacts> = {};
       for (const task of status?.tasks ?? []) {
         const run: RunOutcome = RUNNING_STATES.includes(task.state)
-          ? await builder.outcome(issue, task)
+          ? await builder.outcome(issue, read.approvedSha, task, approval.at)
           : { kind: "none" };
         const taskBranch = buildBranch(issue, task.id);
         let pull: ListedPull | null = null;
@@ -1895,8 +1895,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     );
     if (builds.length > 0) {
       await step.do("advance-dispatch", GITHUB_RETRY, async () => {
-        for (const action of builds) await builder.dispatch(issue, action);
-        log("advance-dispatched", { runId, issue, actions: builds });
+        // An advance replayed across the deploy that named runs by revision has cached actions
+        // without one: they build the revision this advance read.
+        const actions = builds.map((action) =>
+          "board" in action ? action : { ...(action as BuildAction), board: advanced.approvedSha },
+        );
+        for (const action of actions) await builder.dispatch(issue, action);
+        log("advance-dispatched", { runId, issue, actions });
       });
     }
     await step.do("advance-labels", GITHUB_RETRY, async () => {
