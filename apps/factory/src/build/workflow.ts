@@ -1,0 +1,522 @@
+import { NonRetryableError } from "cloudflare:workflows";
+import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
+import type { AgentWorkflowEvent } from "agents/workflows";
+import { planAgent } from "../agents.ts";
+import { buildBranch } from "../branches.ts";
+import {
+  alreadyOnBranch,
+  branchState,
+  branchTip,
+  commitChanges,
+  describeChanges,
+  forceBranch,
+  isLinkFileChange,
+  isUnsupportedModeError,
+  openOrUpdatePullRequest,
+  restoreBranch,
+  unsupportedPaths,
+} from "../changes.ts";
+import {
+  appCredentials,
+  connectApp,
+  parseRepo,
+  type AppCredentials,
+  type FileChange,
+  type Octokit,
+  type RepoRef,
+} from "../github.ts";
+import { describeError, log } from "../log.ts";
+import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
+import { readApprovedBoard } from "../plan/branch.ts";
+import { STATUS_CAPS } from "../plan/schedule.ts";
+import type { PlanTrigger } from "../plan/webhook.ts";
+import { isLinkChange, isSensitivePath, triageForbidden, type PathChange } from "../protected.ts";
+import type { RepoPolicy } from "../policy.ts";
+import {
+  CLEANUP_STEP,
+  GITHUB_RETRY,
+  PREPARE_STEP,
+  prepareSandbox,
+  readChanges,
+  readPolicyFile,
+  readSkillAt,
+} from "../steps.ts";
+import type { BuildAgent } from "./agent.ts";
+import { areaViolations } from "./area.ts";
+import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
+import { SKILL_PATH, buildPrompt, gatePrompt } from "./prompt.ts";
+import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
+import type { BuildTrigger } from "./trigger.ts";
+
+/** How a run ended, before its sandbox time is added (`BuildResult`). */
+type Ended =
+  | { status: "pr-opened"; pr: number; url: string }
+  | { status: "failed"; retry: boolean; reason: string }
+  | { status: "superseded"; reason: string };
+
+/** The task a trigger names, read from the approved board, or why it is not built. */
+type LoadedTask =
+  | { kind: "ok"; task: BoardTask; summary: string; approvedSha: string }
+  | { kind: "superseded"; reason: string }
+  | { kind: "refused"; reason: string };
+
+type Verified =
+  | { ok: true }
+  | { ok: false; ended: Ended }
+  /** Only the gate failed: the agent gets one chance to fix it. */
+  | { ok: false; gate: true; log: string };
+
+const failed = (reason: string, retry: boolean): Ended => ({ status: "failed", retry, reason });
+
+/** The sandbox's start, set by the prepare-start step just before prepare (or its replay). */
+interface Clock {
+  startedAt: number | null;
+}
+
+/**
+ * One build attempt of one planned task (`docs/design/self-development-m2.md` §2): check the
+ * approved board still names this attempt, have the implementer build the task in the sandbox,
+ * check the change in code (its area, the floor and policy, the gate), and open the task's pull
+ * request from `factory/build-<n>-<task id>`. The implementer never writes to GitHub; every write
+ * happens in a step here. Every run records how it ended in its agent (`BuildAgent.outcome()`),
+ * then hands the board back to the scheduler with an `advance`.
+ */
+export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
+  get #repo(): RepoRef {
+    return parseRepo(this.env.PLAN_REPO);
+  }
+
+  get #creds(): AppCredentials {
+    return appCredentials(this.env);
+  }
+
+  override async run(
+    event: AgentWorkflowEvent<BuildTrigger>,
+    step: ThinkWorkflowStep,
+  ): Promise<BuildResult> {
+    const trigger = event.payload;
+    const runId = event.instanceId;
+    const clock: Clock = { startedAt: null };
+    let result: BuildResult | null = null;
+    let failure: { error: unknown } | null = null;
+    try {
+      const ended = await this.#build(trigger, runId, step, clock);
+      result = await this.#record(step, "record", runId, clock, ended);
+    } catch (error) {
+      failure = { error };
+      // Code outside steps reruns on every replay, and the steps below replay the run.
+      await step
+        .do("record-failure", async () => {
+          log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+        })
+        .catch(() => {
+          // Best effort; the run's own error is the one to report.
+        });
+      // Best effort: without a record, the scheduler reads the run's failure from the Workflows
+      // API, and counts its time from the agent's tracking.
+      await this.#record(
+        step,
+        "record-failed-run",
+        runId,
+        clock,
+        failed("the run failed", retryAfterError(error)),
+      ).catch(() => null);
+    } finally {
+      try {
+        await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
+      } finally {
+        // After the record, so the advance reads it; after cleanup, so the task's next queued
+        // run never meets this run's sandbox. Even when cleanup fails: the result is recorded,
+        // and nothing else advances the board for a build that opened no pull request. The next
+        // run's prepare destroys a sandbox cleanup left behind.
+        await this.#handBack(step, trigger, runId);
+      }
+    }
+    if (failure !== null || result === null) throw failure?.error;
+    await step.reportComplete(result);
+    return result;
+  }
+
+  async #build(
+    trigger: BuildTrigger,
+    runId: string,
+    step: ThinkWorkflowStep,
+    clock: Clock,
+  ): Promise<Ended> {
+    const repo = this.env.PLAN_REPO;
+
+    const loaded = await step.do("load-task", GITHUB_RETRY, async (): Promise<LoadedTask> => {
+      log("build-start", { runId, repo, trigger });
+      // Row 6 of the M2 spec's §8 builds fix rounds; until then one fails without retries, and
+      // the scheduler leaves the task to a person.
+      if (trigger.kind === "fix") {
+        return { kind: "refused", reason: "the factory does not run fix rounds yet" };
+      }
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      return this.#loadTask(github, botLogin, trigger, runId);
+    });
+    if (loaded.kind !== "ok") {
+      await step.do("load-task-refused", async () => {
+        log("build-refused", { runId, kind: loaded.kind, reason: loaded.reason }, "warn");
+      });
+      return loaded.kind === "superseded"
+        ? { status: "superseded", reason: loaded.reason }
+        : failed(loaded.reason, false);
+    }
+    const { task, summary, approvedSha } = loaded;
+
+    // A fresh conversation: earlier attempts are on GitHub, not in the agent's memory. A step,
+    // so a replay never clears a prompt this run already submitted.
+    await step.do("reset-conversation", () => this.agent.resetConversation());
+
+    // Its own step, before prepare, so a prepare that fails every retry still counts its sandbox
+    // time against the board's budget.
+    clock.startedAt = await step.do("prepare-start", async () => Date.now());
+    const { headSha } = await step.do("prepare", PREPARE_STEP, () =>
+      prepareSandbox(this.agent, this.#creds, repo, runId),
+    );
+
+    // From GitHub at the cloned commit, before the agent writes anything; see readPolicyFile().
+    const policyRead = await step.do("read-policy", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      return readPolicyFile(github, this.#repo, headSha, runId);
+    });
+    // The error itself stays in the `policy-invalid` log, since it can quote the file.
+    if (!policyRead.ok) return failed("the repository's policy file is invalid", false);
+    const policy = policyRead.policy;
+
+    // From the default branch through the API, never from the sandbox.
+    const skillRead = await step.do("read-skill", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      let content: string;
+      try {
+        content = await readSkillAt(github, this.#repo, headSha, SKILL_PATH);
+      } catch (error) {
+        // A missing, empty or oversized skill: the same on every attempt until someone commits
+        // one, so it fails without spending the task's retry.
+        if (!(error instanceof NonRetryableError)) throw error;
+        log("skill-invalid", { runId, path: SKILL_PATH, error: error.message }, "error");
+        return { ok: false as const };
+      }
+      log("skill", { runId, path: SKILL_PATH, content });
+      return { ok: true as const, content };
+    });
+    if (!skillRead.ok) return failed(`${SKILL_PATH} is missing or invalid`, false);
+    const skill = skillRead.content;
+
+    let report: BuildReport = await step.prompt("implement", {
+      prompt: buildPrompt({ repo, headSha, skill, issue: trigger.issue, summary, task }),
+      output: buildSchema,
+      timeout: "2 hours",
+    });
+    // Do not take the agent's word for it.
+    let verified: Verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
+      log("build-report", { runId, ...report });
+      return this.#verify(report, task, policy, headSha, runId);
+    });
+    if (!verified.ok && "gate" in verified) {
+      const failedGate = verified;
+      report = await step.prompt("fix-gate", {
+        prompt: gatePrompt(failedGate.log),
+        output: buildSchema,
+        timeout: "1 hour",
+      });
+      verified = await step.do("verify-again", { timeout: "40 minutes" }, async () => {
+        log("build-report", { runId, round: "fix-gate", ...report });
+        return this.#verify(report, task, policy, headSha, runId);
+      });
+    }
+    if (!verified.ok) {
+      return "gate" in verified
+        ? failed("`vp run ready` failed on it twice", true)
+        : verified.ended;
+    }
+    await step.do("build-verified", async () => {
+      log("build-verified", { runId, task: task.id, headSha });
+    });
+
+    const finalReport = report;
+    return step.do("pull-request", GITHUB_RETRY, async (): Promise<Ended> => {
+      // Checked again here because verification itself can move HEAD or change files.
+      if (!(await this.agent.headDescendsFrom(headSha))) {
+        log("build-moved-head", { runId, headSha }, "error");
+        return failed("it moved the workspace off the cloned commit", true);
+      }
+      // Read and commit in one step so file contents never land in persisted step output.
+      let files: FileChange[];
+      try {
+        files = await readChanges(this.agent, headSha);
+      } catch (error) {
+        if (!isUnsupportedModeError(error)) throw error;
+        log("unsupported-change-rejected", { runId, error: (error as Error).message }, "error");
+        return failed("it changed something that is not a file or a symbolic link", false);
+      }
+      log("changed-files", { runId, files: describeChanges(files) });
+      const changes = files.map((file) => ({ path: file.path, link: isLinkFileChange(file) }));
+      const refused = refusedChange(changes, task, policy, runId);
+      if (refused) return refused;
+      if (files.length === 0) return failed("it changed no files", true);
+
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      // The approval is checked again at the push, never cached.
+      const current = await this.#loadTask(github, botLogin, trigger, runId);
+      if (current.kind !== "ok" || current.approvedSha !== approvedSha) {
+        const reason =
+          current.kind === "ok" ? "the board was approved again since load-task" : current.reason;
+        log("build-refused", { runId, at: "pull-request", reason }, "warn");
+        return current.kind === "refused"
+          ? failed(reason, false)
+          : { status: "superseded", reason };
+      }
+
+      const ref = this.#repo;
+      const branch = buildBranch(trigger.issue, task.id);
+      const { data: repository } = await github.rest.repos.get(ref);
+      const base = repository.default_branch;
+      // A person's open pull request from the branch is theirs, whatever commits it holds.
+      const { data: open } = await github.rest.pulls.list({
+        ...ref,
+        state: "open",
+        head: `${ref.owner}:${branch}`,
+      });
+      const theirs = open.find((pull) => pull.user?.login !== botLogin);
+      if (theirs) {
+        log("build-branch-has-other-pr", { runId, branch, url: theirs.html_url });
+        return failed("someone else has a pull request open from its branch", false);
+      }
+      // The branch is force-updated below; never drop someone's commits on it.
+      const { tip, foreign } = await branchState(github, ref, { branch, base, botLogin });
+      if (foreign.length > 0) {
+        log("build-branch-has-other-commits", { runId, branch, commits: foreign });
+        return failed("someone else committed to its branch", false);
+      }
+
+      const title = buildPrTitle(task, trigger.issue);
+      // Built on the cloned commit, so the default branch's newer commits are merged, never
+      // reverted.
+      const commit = await commitChanges(github, ref, {
+        base: headSha,
+        files,
+        message: `${title}\n\nAutomated by the oxc-factory build agent (${runId}) for ${task.id} of #${trigger.issue}.`,
+      });
+      if (!commit) return failed("GitHub saw no changes in it", true);
+      if (await alreadyOnBranch(github, ref, base, commit.entries)) {
+        log("already-on-default-branch", { runId, branch: base });
+        return failed("the default branch already has the same change", false);
+      }
+      const paths = files.map((file) => file.path);
+      const branchRef = { repositoryId: repository.node_id, branch };
+      // Moves the branch only from the tip read above, so a push since then fails the step and
+      // its retry finds that push; and only if no one else has a pull request open from it.
+      const outcome = await openOrUpdatePullRequest(github, ref, {
+        head: branch,
+        base,
+        title,
+        body: renderBuildPrBody({
+          runId,
+          repo,
+          issue: trigger.issue,
+          approvedSha,
+          headSha,
+          task,
+          report: finalReport,
+          paths,
+          sensitive: paths.filter(isSensitivePath),
+        }),
+        botLogin,
+        moveHead: () => forceBranch(github, { ...branchRef, from: tip, sha: commit.sha }),
+        restoreHead: async (move) => {
+          try {
+            const restore = await restoreBranch(github, ref, { ...branchRef, move });
+            log("branch-restore", { runId, ...move, restore });
+            return restore;
+          } catch (error) {
+            log(
+              "branch-restore",
+              { runId, ...move, restore: "failed", ...describeError(error) },
+              "error",
+            );
+            throw error;
+          }
+        },
+      });
+      if (outcome.status === "human-pr") {
+        const { url, restore } = outcome;
+        log(
+          "build-branch-has-other-pr",
+          { runId, branch, url, restore },
+          restore ? "warn" : "info",
+        );
+        return failed("someone else has a pull request open from its branch", false);
+      }
+      log("build-pr", { runId, number: outcome.number, url: outcome.html_url, commit: commit.sha });
+      return { status: "pr-opened", pr: outcome.number, url: outcome.html_url };
+    });
+  }
+
+  /**
+   * The task `trigger` names, from the issue's approved board as the scheduler reads it, never
+   * cached: the App's own history with the approval on top (`readApprovedBoard()`), checked
+   * against the default branch's policy now (`checkApprovedBoard()`). Refused when the approval is
+   * gone, the board fails those checks, or the task is a person's; superseded when `status.json`
+   * does not name this attempt as the task's running build.
+   */
+  async #loadTask(
+    github: Octokit,
+    botLogin: string,
+    trigger: BuildTrigger,
+    runId: string,
+  ): Promise<LoadedTask> {
+    const repo = this.env.PLAN_REPO;
+    const read = await readApprovedBoard(github, this.#repo, trigger.issue, botLogin);
+    if (read.kind === "missing" || read.kind === "unapproved") {
+      return { kind: "refused", reason: "the issue has no approved board" };
+    }
+    if (read.kind === "problem") return { kind: "refused", reason: read.problem };
+    const { data: repository } = await github.rest.repos.get(this.#repo);
+    const head = await branchTip(github, this.#repo, repository.default_branch);
+    if (head === null)
+      throw new Error(`The default branch ${repository.default_branch} is missing`);
+    const policy = await readPolicyFile(github, this.#repo, head, runId);
+    if (!policy.ok) {
+      return { kind: "refused", reason: "the default branch's policy file is invalid" };
+    }
+    const checked = checkApprovedBoard(
+      { board: read.board, approval: read.approval, status: read.status },
+      { repo, issue: trigger.issue, approvedSha: read.approvedSha },
+      policy.policy,
+      STATUS_CAPS,
+    );
+    if (!checked.ok) {
+      return {
+        kind: "refused",
+        reason: `the approved board fails the factory's checks: ${checked.errors.join("; ")}`,
+      };
+    }
+    const task = checked.board.tasks.find((candidate) => candidate.id === trigger.task);
+    if (!task) return { kind: "refused", reason: `the approved board has no task ${trigger.task}` };
+    if (task.build === "person") {
+      return { kind: "refused", reason: `${task.id} is a person's to build` };
+    }
+    const current = checked.status?.tasks.find((candidate) => candidate.id === trigger.task);
+    if (!current || current.state !== "building" || current.attempt !== trigger.attempt) {
+      return {
+        kind: "superseded",
+        reason: current
+          ? `the status shows ${task.id} ${current.state}, attempt ${current.attempt}`
+          : "the board has no status yet",
+      };
+    }
+    return {
+      kind: "ok",
+      task,
+      summary: checked.board.summary,
+      approvedSha: read.approvedSha,
+    };
+  }
+
+  /** The factory's own check of the agent's change: area, floor and policy, then the gate. */
+  async #verify(
+    report: BuildReport,
+    task: BoardTask,
+    policy: RepoPolicy,
+    headSha: string,
+    runId: string,
+  ): Promise<Verified> {
+    if (!report.implemented) {
+      // The implementer says the task cannot be built as approved: a person decides.
+      return { ok: false, ended: failed("the implementer did not build it", false) };
+    }
+    // First, so a diff from another commit is reported as that, not as what it touches.
+    if (!(await this.agent.headDescendsFrom(headSha))) {
+      log("build-moved-head", { runId, headSha }, "error");
+      return { ok: false, ended: failed("it moved the workspace off the cloned commit", true) };
+    }
+    const entries = await this.agent.changedPaths(headSha);
+    const changes = entries.map((entry) => ({
+      path: entry.path,
+      link: isLinkChange(entry.oldMode, entry.newMode),
+    }));
+    if (changes.length === 0) return { ok: false, ended: failed("it changed no files", true) };
+    const unsupported = unsupportedPaths(entries);
+    if (unsupported.length > 0) {
+      log("unsupported-change-rejected", { runId, paths: unsupported }, "error");
+      return {
+        ok: false,
+        ended: failed("it changed something that is not a file or a symbolic link", false),
+      };
+    }
+    const refused = refusedChange(changes, task, policy, runId);
+    if (refused) return { ok: false, ended: refused };
+    const result = await this.agent.verify();
+    log(
+      "verify",
+      { runId, ok: result.ok, log: result.ok ? undefined : result.log },
+      result.ok ? "info" : "warn",
+    );
+    return result.ok ? { ok: true } : { ok: false, gate: true, log: result.log };
+  }
+
+  /** Records how the run ended in its agent, with its sandbox time, for `BuildAgent.outcome()`. */
+  async #record(
+    step: ThinkWorkflowStep,
+    name: string,
+    runId: string,
+    clock: Clock,
+    ended: Ended,
+  ): Promise<BuildResult> {
+    return step.do(name, GITHUB_RETRY, async () => {
+      const ms = sandboxMs(clock.startedAt, Date.now());
+      const result: BuildResult = { ...ended, ms };
+      await this.agent.recordResult(runId, result);
+      log("run-end", { runId, ...result });
+      return result;
+    });
+  }
+
+  /**
+   * Hands the board back to the scheduler: an `advance` on the issue's plan agent, which reads
+   * this run's recorded result and GitHub again. Named after the run, so a retried step finds its
+   * advance instead of starting another. Best effort: the next advance reads the same.
+   */
+  async #handBack(step: ThinkWorkflowStep, trigger: BuildTrigger, runId: string): Promise<void> {
+    await step
+      .do("hand-back", GITHUB_RETRY, async () => {
+        const advance: PlanTrigger = {
+          issue: trigger.issue,
+          kind: "advance",
+          deliveryId: runId,
+          reason: "build",
+        };
+        const result = await (await planAgent(this.env, trigger.issue)).enqueue(advance);
+        log("advance-requested", { runId, trigger: advance, ...result });
+      })
+      .catch(() => {
+        // The step's own error is recorded with the run; the next advance reads the same.
+      });
+  }
+}
+
+/**
+ * The run's end for a change that leaves the task's area, carries a symbolic link, or touches a
+ * path no triage fix or planned task may change (the floor and the repository's policy), or null.
+ * A hard rule, independent of the prompt and the skill; no retry changes it.
+ */
+function refusedChange(
+  changes: readonly PathChange[],
+  task: BoardTask,
+  policy: RepoPolicy,
+  runId: string,
+): Ended | null {
+  const area = areaViolations(changes, task.files);
+  if (area) {
+    log("area-violation", { runId, task: task.id, ...area }, "error");
+    return failed("it changed paths outside the task's area, or a symbolic link", false);
+  }
+  const forbidden = changes.filter(triageForbidden(policy)).map((change) => change.path);
+  if (forbidden.length > 0) {
+    log("protected-change-rejected", { runId, paths: forbidden }, "error");
+    return failed("it changed paths the factory never commits", false);
+  }
+  return null;
+}

@@ -1,5 +1,7 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
+import { buildBranch } from "../branches.ts";
+import { createBuilder } from "../build/builder.ts";
 import { branchState, branchTip } from "../changes.ts";
 import {
   appCredentials,
@@ -107,13 +109,7 @@ import {
   type TaskFacts,
 } from "./schedule.ts";
 import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
-import {
-  PLAN_LABELS,
-  buildBranch,
-  triggerLabel,
-  type LabelTrigger,
-  type PlanTrigger,
-} from "./webhook.ts";
+import { PLAN_LABELS, triggerLabel, type LabelTrigger, type PlanTrigger } from "./webhook.ts";
 import { labelNames } from "../webhook.ts";
 
 export type PlanResult =
@@ -1141,13 +1137,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
-   * The builder the scheduler hands builds and fix rounds to (`Builder`), or null while none is
-   * deployed. Row 4 of the spec's §8 adds the build agent and row 7 binds it; until then the
-   * scheduler starts nothing and records nothing (`#advance()`), so an approved board stays as
-   * M1 left it, instead of showing tasks as building that nothing builds.
+   * The builder the scheduler hands builds and fix rounds to (`createBuilder()`), or null while the
+   * Worker binds no build agent. Row 7 of the spec's §8 binds it; until then the scheduler starts
+   * nothing and records nothing (`#advance()`), so an approved board stays as M1 left it, instead
+   * of showing tasks as building that nothing builds.
    */
   #builder(): Builder | null {
-    return null;
+    return createBuilder(this.env);
   }
 
   /**

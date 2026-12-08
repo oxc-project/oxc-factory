@@ -3,6 +3,7 @@
  * `src/index.ts` verifies the signature, tries this route before triage's for issue events, and
  * hands the trigger to the issue's plan agent.
  */
+import { parseBuildBranch } from "../branches.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { isBot, labelNames, type WebhookPayload } from "../webhook.ts";
 import { hasQuoteAnswer, shownRevision, tickChanges, type Tick } from "./answers.ts";
@@ -87,19 +88,8 @@ export function doneTicks(from: string, to: string): string[] {
     .map(([task]) => task);
 }
 
-/**
- * The branch a planned task is built on, `factory/build-<n>-<task id>`, by which a closed pull
- * request reaches the scheduler.
- */
-export function buildBranch(issue: number, task: string): string {
-  return `factory/build-${issue}-${task}`;
-}
-
-/** The issue and task of a build branch (`buildBranch()`), or null. */
-export function parseBuildBranch(ref: string): { issue: number; task: string } | null {
-  const match = /^factory\/build-([1-9]\d{0,9})-(t\d{2})$/.exec(ref);
-  return match ? { issue: Number(match[1]), task: match[2]! } : null;
-}
+/** Moved to `branches.ts`, beside the other branches the factory pushes to. */
+export { buildBranch, parseBuildBranch } from "../branches.ts";
 
 /** Whether `name` is one of the plan agent's labels, or any other `plan:` label. */
 export function isPlanLabel(name: string): boolean {

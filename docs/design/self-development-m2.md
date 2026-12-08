@@ -127,6 +127,8 @@ One pull request per row, in order, each labeled `review: skip`; a person merges
 | 7   | Wiring, skill, docs: `cloudflare.config.ts` (`BuildAgent`, `buildSandbox`, `BUILD_WORKFLOW`), `.agents/skills/build/SKILL.md`, `docs/agents/`, README, AGENTS.md          | as listed                                                                                | M    |
 | 8   | Website: `build` agent entry and the board page                                                                                                                           | `apps/website/src/`                                                                      | M    |
 
+Row 4 is built in `apps/factory/src/build/`. Until row 7 binds `BuildAgent`, `PlanWorkflow#builder()` is null (`hasBuildAgent()`), so nothing builds; until row 5, `Builder.review()` reads `pending`; until row 6, a `fix` trigger is refused and the task goes to a person. The area check admits a directory pattern's contents only, never the directory's own path. The pull request body goes through `neutralize()` without `comment`, since it can become the squash commit's message.
+
 Done when `vp run ready` passes, and after a deploy a two-task test direction (t02 depends on t01, both in `docs/`) builds t01, gets it reviewed and merged by a person, then builds t02, and the board ends `done`; and a task given a file outside its area fails verify.
 
 ## 9. What M1's live test must confirm first
