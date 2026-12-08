@@ -79,7 +79,7 @@ export function isPullRequestEvent(event: string, payload: WebhookPayload): bool
  * Decides whether a webhook delivery starts a review run:
  *
  * - a pull request opened, reopened, pushed to, or marked ready for review does (the relay
- *   forwards `pull_request_target`, which carries the same payload as `pull_request`);
+ *   forwards `pull_request`; `pull_request_target`, which carries the same payload, counts too);
  * - a pull request comment that is exactly `/review` does (the workflow checks the commenter
  *   can push).
  *

@@ -27,5 +27,5 @@ A `/review` comment from a maintainer reruns it. Runs queue per pull request, as
 
 1. Commit a skill at `.agents/skills/review/SKILL.md`. [This repository's skill](../../.agents/skills/review/SKILL.md) is an example.
 2. Set `REVIEW_REPO` in `apps/factory/cloudflare.config.ts`.
-3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. It forwards `pull_request_target` events, which run with the repository's secrets even for pull requests from forks, so it never checks out their code.
+3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. It forwards `pull_request` events for pull requests whose head is in the repository itself; it never checks out their code. Runs for forks get no secrets, so the relay skips them, and a fork's pull request is reviewed only when a writer comments `/review` on it. GitHub runs no `pull_request` workflow for a pull request with merge conflicts, so a push to one starts no review until they are resolved.
 4. Make the default branch require the checks that must pass before anything merges. Without required checks, the review agent waits for every check on the reviewed commit instead.

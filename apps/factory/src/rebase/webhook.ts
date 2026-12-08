@@ -55,9 +55,8 @@ export function handOverId(headSha: string): string {
 
 /**
  * Decides whether a webhook delivery enters a pull request in the rebase queue: a `pull_request`
- * or `pull_request_target` `labeled` delivery (the relay forwards `pull_request_target`, which
- * carries the same payload) that adds the merge label to an open pull request in `repo`, by
- * someone who is not a bot.
+ * or `pull_request_target` `labeled` delivery (both carry the same payload) that adds the merge
+ * label to an open pull request in `repo`, by someone who is not a bot.
  *
  * As far as the payload shows, the queue never takes drafts, closed pull requests, heads not in
  * `repo` (forks), bases other than the default branch, bump-deps' pull request, build branches
