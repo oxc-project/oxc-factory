@@ -1,39 +1,34 @@
-# Handoff: factory-m1 report session r2 → r3 (2026-12-08 13:05Z)
+# Handoff: factory-m1 report session r3 → r4 (2026-12-08 16:10Z)
 
-From session_018ogydZei2aRM2DRhXGkqWt (👑 oxc-factory self-dev M1 (r2)), rotated at 400k context. Read decisions.md (all user decisions, quoted) and the end of progress.md. Mode: conversation mode, no dispatcher.
+From session_018ogydak4XLq2gxtf6vb8H8 (👑 oxc-factory self-dev M1 (r3)), rotated at ~380k context at the end of #43. Read decisions.md (all user decisions, quoted; newest at the end) and the end of progress.md. Mode: conversation mode, no dispatcher.
 
 ## State
-- main at 13ae7bc, deployed. Merged today after r1: #66 (brief cap → status-comment bound), #67 (four plan bugs), #71 (build progress comments), #74 (run ids per board revision, the factory's own triage fix for #72 plus legacy handling), #77 (build step budget by size + continuations), #79 (relay on `pull_request`, F14), #81 (no-output turn continues, cause phrases, F16).
-- PR #82 (claude/opus-model @ 7a5f1b4): all agents on `anthropic/claude-opus-5.5` via AI Gateway, fallback `@cf/zai-org/glm-5.3`, `model-served` log. Open; the user approved opening it. The worker's permission check refused enqueuing; r2 asked the user to say "yes, queue it" in the worker's session or tell r3 to enqueue (`gh api -X PUT repos/oxc-project/oxc-factory/pulls/82/ccr/auto_merge -f merge_method=squash`). #43 is quiet, so merging any time is fine.
-- After #82 deploys, the agreed Opus check: the user comments `/triage` on #76, reads the triage run's `model-served` log on the website (company laptop). Opus → tell the #43 worker to have the user re-add `plan: approved` for t05 (its last attempt). GLM with fallback:true → hold t05; the user asks the gateway account owner (bchen) for Unified Billing credits on the `default` gateway or an Anthropic key.
-
-## #43
-- Board: t01–t04 merged (#68, #69, #70, #75), t05 failed (no retries left; re-adding `plan: approved` gives one more), t06/t08 wait on t05, t07/t09 are the user's.
-- Worker session_018ogydZkEfAsn36dpKV6d7g (started by r1, reports to r2 → tell it r3's id). It asks the user before comments, labels and merges.
-- t09 note (#80): under `pull_request`, conflicted PRs and forks get no relay run, so `merge: run` as a label won't reach the factory for conflicted PRs; t09 likely needs a comment command.
+- main at 157caf4 (#91), deployed? (deploy 48096895235 was queued at 15:43Z; check). Merged today under r3: #84 F18, #85 per-agent models (build DeepSeek V4.1 Flash→GLM-5.3; everyone else GLM-5.3→DeepSeek; no Opus), #83/#86/#87/#90/#92 (#43 t05–t09), #91 (triage fix for #88).
+- #43: board done (fb87017), issue closed. Live merge-queue check BLOCKED: test PR #93 (conflicted, `merge: run`) → relay run 48094268315 (`pull_request_target`) startup_failure. The user said the Actions event policy is in place; waits on the user reading the run's error and the policy (Evaluate vs Active, workflow target, org/enterprise override). Re-label #93 only with the user's yes; close #93 and #80 once it passes.
+- Issue #89 (F19): UI ticks don't save on the ~33 KB status comment; close-outs were done by API PATCH as the user.
 
 ## Workers
-- session_018ogydaZo8bL7batyZmvt8b: Opus switch, #82 (above). Archive once merged and reported.
-- session_018ogydYPuGhSNaJSmy5boGP: F15/F16 worker, done (#77, #81). Archive after 13:08Z.
-- session_018ogydch9TeLmNHAuQ2jXPB: improvement-plan note done: docs/design/factory-improvement-plan.md on design/factory-improvement-plan @ 2e2e3d7 (phases 0–4, six open questions Q1–Q6, sent to the user, unanswered). Archive after 13:08Z.
-- Standalone (not tracked, reports to the user): session_018ogydYhMFYhGC4bdT9Kwhu, GLM-5.3 tool_choice repro; it is asking the user whether to post its two drafts.
+- session_018ogydabb2wKWhsVLkswcyA: #43 live test (2). Owns the live check on #93. Archive after it reports.
+- session_018ogydbSRQcNHiVhtYCJaYp: t09 worker, done 15:26Z. Archive.
 
-## Delegation
-- The user: "can you decide everything for bug fixes we found while workong on #43 until it #43 finish" (decisions.md). Features and design changes still go to the user. Workers' permission checks refuse relayed PR approvals almost every time: give the user the worker's link at the start so they approve there.
-
-## Open with the user
-1. Enqueue #82 (above), then the Opus check.
-2. Improvement plan Q1–Q6 (in the note); phase 0 can start without them.
-3. From r1, still open: F8 questions-first note's four questions (design/plan-questions-first), GitHub-runner-as-sandbox note (after #43), close #50?
-4. Issues filed today for later: #73 (model per agent/repo), #76 (triage suggests plan/implement), #78 (bugs through the build path), #80 (rebase merge: run reachability).
+## The plan (user agreed the shape; start it)
+Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan @ 2e2e3d7 (not merged). r3's full summary of phases with the user's answers applied is in decisions.md (Q1 not now, Q2 yes, Q3/.github decision, Q4 yes, Q5 no staging, Q6 production). Changes to the note: phase 0 log access = C2 (read-only log endpoint behind Access, service token for sessions via request_credential) since Q1 is "not now"; phase 1 = Workers-runtime tests only (no staging, no smoke suite); eval set runs as a manual Actions workflow here; next live test = a 3–5 task direction in production after phases 0 and 3.
+Next steps, in order (the user's last "Go?" covered these; confirm in one line if unsure):
+1. A worker updates the note with the answers above and the issue mapping (#89→phase 3 first, #73→2, #76/#78→4, #80/#93 close after live check, #25 umbrella) and opens it as a docs PR (docs-only: user approves the PR in that worker's session).
+2. Phase 0 worker(s): A2 per-turn metrics, E2 transient retries, D4 relay watch, D3 static route/label checks, C2 log endpoint. Features → the user approves PRs.
+3. #89 worker: short status comment (task table, states, links, boxes; briefs on the board page).
+4. A session builds the .agents/skills + drafted-.github-diffs rule (decisions.md 16:10Z); security-sensitive, user approves.
+5. Then the factory builds phases 1–4 as directions (a session writes each direction issue; the user adds `plan: run`).
 
 ## Gotchas (dated 2026-12-08)
-- Factory commands (`/review`, `/triage`) can't be posted from these sessions: the proxy appends a footer, and routes need the comment to be exactly the command. The user posts them.
-- Triage fix PRs get one review and no fix loop (#78); a push to one is re-reviewed only via `pull_request` synchronize (works again since #79).
-- No Cloudflare access to the factory's account from sessions; the user reads logs on the website (company laptop).
-- setup-repo: ERR_PNPM_BROKEN_LOCKFILE; workaround `npx -y pnpm@12.25.1 install --frozen-lockfile` from /tmp, then `vp run -r typegen`.
-- Deploys change code that running Workflow instances replay: merge build-path changes only while #43 has nothing building/fixing.
-- No close/fix/resolve before an issue ref in PR text (F12).
+- Approvals: workers' permission checks refuse relayed PR approvals and often auto_merge too; the user approves in the worker's session. The coordinator itself can enqueue (`gh api -X PUT repos/oxc-project/oxc-factory/pulls/N/ccr/auto_merge -f merge_method=squash`) and post/edit when the user asks here.
+- Q2 standing: factory bug fixes merge once gate, CI and review pass, without asking.
+- The user sometimes answers in the wrong session: if a worker says no approval arrived, tell the user which session.
+- setup-repo: ERR_PNPM_BROKEN_LOCKFILE; workaround `npx -y pnpm@12.25.1 install --frozen-lockfile --dir <repo>` from /tmp, then `node_modules/.bin` on PATH.
+- `/code-review` with no target diffs against a missing local main; pass the branch.
+- Commits under the user's identity are sometimes refused by a worker's permission check; the user allows it in that session.
+- `model-served` and run logs are only on the website (Access); sessions can't read them until phase 0's C2.
+- Factory commands (`/review`, `/triage`) must be posted by the user (proxy footer).
 
 ## Branches for the user to delete
-fix/plan-brief-cap, fix-plan-review-bugs, build-progress-comments, factory/triage-72, claude/build-step-budget, claude/relay-pull-request, claude/build-no-output, claude/opus-model (after #82 merges); design/factory-improvement-plan and design/plan-questions-first (keep until decided); plus r1's list in this file's history.
+claude/build-placeholder-refusal, claude/per-agent-models, claude/rebase-skill, claude/relay-merge-label, factory/triage-88, test/rebase-live-43 (after the live check), plus r2's and r1's lists in this file's history.

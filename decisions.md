@@ -163,3 +163,8 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 - Q4 (questions-first note's own recommendations): "yes".
 - Q5 (staging repository, staging App and Worker): "no, i don't want to do this" (after the setup steps were explained). No staging. Phase 1 keeps only what needs no setup (Workers-runtime tests); Q6's staging live test becomes a small 3–5 task direction in production.
 - Q6 (next live test: 3–5 tasks on staging after phase 1): "ok".
+
+## 2026-12-08 16:10Z: who builds the improvement plan; .agents and .github (r3)
+- User: "shall we let factory do this?" → r3 proposed: sessions do phase 0 and #89 (they unblock the factory's own loop), then the factory builds phases 1–4 as 3–5 task directions (each also the Q6 live test, in production).
+- User: "allow factory to change .agents/skills/ and .github", then, after r3 explained that `.github/` branch workflows run with secrets before review and need the App's Workflows:write: "skills only, drafted .github diffs". So: the factory may build `.agents/skills/` tasks (a person merges); for `.github/` tasks the factory drafts the diff as text (PR body or comment) and a person applies it. This is a security-rule change (protected.ts, validatePlan, area/policy, AGENTS.md): build it in a session, the user approves its PR.
+- Rule proposed, not adopted: review suggestions never become follow-up issues; only blocking findings and real bugs do.
