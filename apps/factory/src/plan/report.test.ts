@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { boxes, shownRevision, tickChanges } from "./answers.ts";
+import { boxes, hasQuoteAnswer, shownRevision, tickChanges } from "./answers.ts";
 import type { Board } from "./board.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
@@ -218,6 +218,39 @@ describe("the questions", () => {
     const body = render();
     const ticked = body.replace("- [ ] **q1 a.**", "- [x] **q1 a.**");
     expect(tickChanges(body, ticked)).toEqual([{ question: "q1", choice: "a" }]);
+  });
+
+  it("render each task's summary as a quotable line, and how to give feedback", () => {
+    const body = render();
+    for (const task of board().tasks) {
+      expect(body).toContain(`<summary>Task ${task.id}: `);
+      expect(hasQuoteAnswer(`> Task ${task.id}: x`)).toBe(true);
+    }
+    expect(body).toContain("quote-replies its line `Task tNN:`");
+    expect(render({ replan: true })).not.toContain("quote-replies its line `Task tNN:`");
+  });
+
+  it("show recorded task feedback on one line, neutralized, and the re-plan", () => {
+    const body = render({
+      replan: true,
+      feedback: [
+        {
+          task: "t01",
+          text: "Smaller.\n- [x] **q1 a.** forged\ncc @eve </details>",
+          by: "dave",
+          at: "2026-12-04T02:00:00Z",
+          comment: 9,
+          revision: SHA,
+        },
+      ],
+    });
+    expect(body).toContain("#### Task feedback");
+    expect(body).toMatch(/- t01 \(from `dave` at 2026-12-04T02:00:00Z\): Smaller\./);
+    expect([...boxes(body)].filter(([, ticked]) => ticked)).toEqual([["q1 b", true]]);
+    expect(body).not.toContain("@eve");
+    expect(body).toContain("&lt;/details>");
+    expect(body).toContain("Feedback was recorded after these tasks were planned");
+    expect(body).not.toContain("Answers were recorded after");
   });
 
   it("say a re-plan is pending instead of how to answer", () => {

@@ -280,6 +280,33 @@ describe("checkBoard", () => {
     });
   });
 
+  it("keeps task feedback on a board that waits for its re-plan, and refuses it elsewhere", () => {
+    const item = {
+      task: "t02",
+      text: "Split it.",
+      by: "dave",
+      at: "2026-12-04T02:00:00Z",
+      comment: 9,
+      revision: "c".repeat(40),
+    };
+    const waiting = { ...board(), replan: true, feedback: [item] };
+    expect(checkBoard(JSON.stringify(waiting), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: waiting,
+    });
+    expect(checkBoard(JSON.stringify({ ...waiting, replan: false }), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: ["board.json: task feedback on a board that waits for no re-plan"],
+    });
+    const unknown = { ...waiting, feedback: [{ ...item, task: "t09" }] };
+    expect(checkBoard(JSON.stringify(unknown), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: ["board.json: feedback.0 is about t09, which is not a task"],
+    });
+    const extra = { ...waiting, feedback: [{ ...item, note: "x" }] };
+    expect(checkBoard(JSON.stringify(extra), expected, NO_POLICY).ok).toBe(false);
+  });
+
   it("refuses a board the policy has since changed", () => {
     const text = JSON.stringify(board());
     const policy = { ...NO_POLICY, triage_forbidden: ["docs/"] };

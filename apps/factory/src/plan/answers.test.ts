@@ -8,7 +8,9 @@ import {
   pendingAnswers,
   previousAnswers,
   quoteAnswers,
+  quoteFeedback,
   quoteReplies,
+  sameTitle,
   recommendedAnswers,
   resolveAnswers,
   shownRevision,
@@ -17,7 +19,7 @@ import {
   type AnswerComment,
   type TickEdit,
 } from "./answers.ts";
-import type { BoardQuestion } from "./board.ts";
+import type { BoardFeedback, BoardQuestion } from "./board.ts";
 
 const TIP = "a".repeat(40);
 const ASKED = "2026-12-04T00:00:00Z";
@@ -26,6 +28,10 @@ const QUESTIONS: BoardQuestion[] = [
   { id: "q2", text: "How?", options: { a: "fast", b: "slow", c: "both" }, recommended: "a" },
 ];
 const START = recommendedAnswers(QUESTIONS, ASKED);
+const TASKS = [
+  { id: "t01", title: "Add the thing" },
+  { id: "t02", title: "Do it" },
+];
 
 function edit(ticks: TickEdit["ticks"], revision: string | null = TIP): TickEdit {
   return { revision, sender: "bob", at: "2026-12-04T01:00:00Z", ticks };
@@ -35,11 +41,18 @@ function quote(id: number, body: string, createdAt = "2026-12-04T02:00:00Z"): An
   return { id, author: "carol", createdAt, body };
 }
 
-function resolve(input: { edit?: TickEdit; comments?: AnswerComment[] }) {
+function resolve(input: {
+  edit?: TickEdit;
+  comments?: AnswerComment[];
+  feedback?: BoardFeedback[];
+}) {
   return resolveAnswers({
     tip: TIP,
     questions: QUESTIONS,
     answers: START,
+    tasks: TASKS,
+    plannedAt: ASKED,
+    feedback: input.feedback ?? [],
     edit: input.edit ?? null,
     comments: input.comments ?? [],
   });
@@ -190,10 +203,136 @@ describe("resolveAnswers", () => {
       tip: TIP,
       questions: QUESTIONS,
       answers: other,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
       edit: edit([{ question: "q1", choice: "b" }]),
       comments: [],
     });
     expect(result.answers[0]).toMatchObject({ kind: "option", option: "b", text: null });
+  });
+});
+
+describe("task feedback", () => {
+  it("reads the text below each quoted task line, apart from question answers", () => {
+    const body = [
+      "> Task t01: Add the thing",
+      "Make it smaller.",
+      "> Question q1: Which way?",
+      "Neither.",
+      "> > **Task t02: Other",
+      "Split it.",
+      "> Task t012: not a task line",
+    ].join("\n");
+    expect(quoteFeedback(body)).toEqual([
+      { task: "t01", title: " Add the thing", text: "Make it smaller." },
+      { task: "t02", title: " Other", text: "Split it." },
+    ]);
+    expect(quoteAnswers(body)).toEqual([{ question: "q1", text: "Neither." }]);
+    expect(hasQuoteAnswer("> Task t03: x\ny")).toBe(true);
+    expect(hasQuoteAnswer("Task t03: x")).toBe(false);
+  });
+
+  it("ignores a quote of the whole status comment", () => {
+    const whole = [
+      "> ### Plan",
+      "> | Task | Title | Depends on | Size | Build | Merge |",
+      "> <summary>Task t01: Add the thing</summary>",
+      "> Task t02: Do it",
+      "> Board: board.json at abc",
+      "> Board revision: " + "a".repeat(40) + ".",
+      "",
+      "Looks good, approving tomorrow.",
+    ].join("\n");
+    expect(quoteFeedback(whole)).toEqual([]);
+    expect(hasQuoteAnswer(whole)).toBe(true);
+    const result = resolve({ comments: [quote(10, whole)] });
+    expect(result.changed).toBe(false);
+    expect(result.notes.map((note) => note.text)).toEqual([
+      "comment 10 by carol quotes the whole status comment, so it answers nothing; quote only the line of the question or task",
+    ]);
+    // Split by unquoted blank lines, it is still the whole comment: nothing in it counts.
+    const split = "> Question q1: Which way?\n\n> | Task | Title | Depends on |\n\nNeither.";
+    expect(quoteAnswers(split)).toEqual([]);
+    // A brief's own table, quoted with its task, is not the status comment's.
+    expect(quoteFeedback("> Task t02: Do it\n> | Task | Owner |\n\nSmaller.")).toEqual([
+      { task: "t02", title: " Do it", text: "Smaller." },
+    ]);
+  });
+
+  it("keeps two blocks on one task in one comment, and ignores a renumbered task", () => {
+    const two = resolve({
+      comments: [
+        quote(10, "> Task t01: Add the thing\nFirst.\n> Task t01: Add the thing\nSecond."),
+      ],
+    });
+    expect(two.feedback.map((item) => item.text)).toEqual(["First.", "Second."]);
+    const renumbered = resolve({ comments: [quote(11, "> Task t02: Upd\u200Bate docs\nMore.")] });
+    expect(renumbered.changed).toBe(false);
+    expect(renumbered.notes.map((note) => note.text)).toEqual([
+      "t02 (comment 11 by carol): the quoted title is not the task's now; quote the task again",
+    ]);
+    // Rendering escapes, entities and a partial selection still match.
+    expect(sameTitle(" Escape & in output", "Escape &amp; in output")).toBe(true);
+    expect(sameTitle(" Step 2 parser", "Step &#50; parser")).toBe(true);
+    expect(sameTitle(" Step 3", "Step &#x32; parser")).toBe(false);
+    expect(sameTitle(" Café menu", "Caf&eacute; menu")).toBe(true);
+    expect(resolve({ comments: [quote(12, "> Task t01: A\u200Bdd the\nMore.")] }).changed).toBe(
+      true,
+    );
+  });
+
+  it("records feedback with its author, comment and revision, and adds up", () => {
+    const first = resolve({ comments: [quote(10, "> Task t01: Add\nSmaller, please.")] });
+    expect(first.changed).toBe(true);
+    expect(first.answers).toEqual(START);
+    const recorded: BoardFeedback = {
+      task: "t01",
+      text: "Smaller, please.",
+      by: "carol",
+      at: "2026-12-04T02:00:00Z",
+      comment: 10,
+      revision: TIP,
+    };
+    expect(first.feedback).toEqual([recorded]);
+    const second = resolve({
+      feedback: first.feedback,
+      comments: [
+        quote(10, "> Task t01: Add\nSmaller, please."),
+        quote(11, "> Task t01: Add\nAnd faster."),
+      ],
+    });
+    expect(second.feedback.map((item) => item.comment)).toEqual([10, 11]);
+    expect(second.notes).toEqual([]);
+  });
+
+  it("ignores unknown, stale, empty, long and excess feedback, with a note", () => {
+    const result = resolve({
+      comments: [
+        quote(10, "> Task t09: x\nMore."),
+        quote(11, "> Task t01: Add\nMore.", "2026-12-03T00:00:00Z"),
+        quote(12, "> Task t01: Add\n"),
+        quote(13, `> Task t02: Do\n${"y".repeat(2001)}`),
+      ],
+    });
+    expect(result.changed).toBe(false);
+    expect(result.notes.map((note) => note.text)).toEqual([
+      "t09 (comment 10 by carol): the board has no such task",
+      "t01 (comment 11 by carol): the board was planned again since; quote the task again",
+      "t01 (comment 12 by carol): no feedback below the quote",
+      "t02 (comment 13 by carol): the feedback is over 2000 characters",
+    ]);
+    const full = Array.from({ length: 20 }, (_, index) => ({
+      task: "t01",
+      text: "x",
+      by: "carol",
+      at: ASKED,
+      comment: index + 1,
+      revision: TIP,
+    }));
+    const over = resolve({ feedback: full, comments: [quote(30, "> Task t02: Do\nMore.")] });
+    expect(over.changed).toBe(false);
+    expect(over.notes[0]?.text).toContain("already holds 20 pieces of feedback");
   });
 });
 
@@ -248,6 +387,9 @@ describe("pendingAnswers", () => {
       tip: TIP,
       questions: QUESTIONS,
       answers: START,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
       expected,
       live: expected,
       quotes: [],
@@ -290,9 +432,18 @@ describe("pendingAnswers", () => {
     expect(pending({ quotes: [quote(9, "> Question q7: What?\n\nYes.")] })).toEqual([]);
   });
 
+  it("refuses a writer's unread task feedback, but not a stale one", () => {
+    expect(pending({ quotes: [quote(9, "> Task t02: Do it\n\nSmaller.")] })).toEqual([
+      "quote-replies not recorded yet (comments 9)",
+    ]);
+    expect(
+      pending({ quotes: [quote(9, "> Task t02: Do it\n\nSmaller.", "2026-12-03T00:00:00Z")] }),
+    ).toEqual([]);
+  });
+
   it("refuses when a quote-reply's author was left unchecked", () => {
     expect(pending({ unchecked: true })).toEqual([
-      "more than 20 people who can push, or 200 people in all, quote-replied a question since the answers were last recorded, more than one run checks",
+      "more than 20 people who can push, or 200 people in all, quote-replied a question or task since the answers were last recorded, more than one run checks",
     ]);
   });
 });

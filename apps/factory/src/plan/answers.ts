@@ -8,12 +8,17 @@
  * box of the recorded answer is ticked; the planner's recommendation is recorded until a writer
  * answers. Nothing here trusts a checkbox's or a quote's text beyond the question id and letter
  * it names.
+ *
+ * Each task's summary line is `Task tNN: ...`. A comment that quote-replies it gives feedback on
+ * that task, which is recorded on the board like an answer and makes the factory plan again.
  */
 import { z } from "zod";
 import {
   MAX_ANSWER_CHARS,
+  MAX_FEEDBACK,
   OPTION_LETTERS,
   type BoardAnswer,
+  type BoardFeedback,
   type BoardQuestion,
   type OptionLetter,
 } from "./board.ts";
@@ -42,6 +47,11 @@ export function shownRevision(body: string): string | null {
 /** The line a question starts with in the status comment, which a quote-reply quotes. */
 export function questionLine(id: string): string {
   return `Question ${id}:`;
+}
+
+/** The line a task's summary starts with in the status comment, which a quote-reply quotes. */
+export function taskLine(id: string): string {
+  return `Task ${id}:`;
 }
 
 const BOX = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\*\*(q\d) ([a-d]|other)\.\*\*/;
@@ -74,7 +84,65 @@ export function tickChanges(from: string, to: string): Tick[] {
   return ticks;
 }
 
-const QUOTED_QUESTION = /^[ \t]*>[ \t>]*(?:\*\*)?Question (q\d)\b/;
+const QUOTED_LINE = /^[ \t]*>[ \t>]*(?:\*\*)?(?:Question (q\d)|Task (t\d{2}))\b(.*)$/;
+
+/**
+ * A quoted line only a quote of the whole status comment holds, in the factory's own words: its
+ * task table's header, the board's link or revision line, its approval line, or one of its
+ * markers. Agent text cannot pass for one by accident: a brief's own `| Task |` table does not
+ * name the factory's columns.
+ */
+const QUOTED_STATUS =
+  /^[ \t]*>[ \t>]*(?:\|[ \t]*Task[ \t]*\|[ \t]*Title[ \t]*\|[ \t]*Depends on[ \t]*\||Board: \[?`?board\.json|Board revision: `?[0-9a-f]{40}|To approve this revision, someone who can push|<!-- oxc-factory:)/;
+
+/** What a comment says below one quoted line: an answer to a question, or a task's feedback. */
+interface QuotedItem {
+  kind: "question" | "task";
+  id: string;
+  /** The rest of the quoted line, after the id: for a task, its title as the comment showed it. */
+  quoted: string;
+  text: string;
+}
+
+/**
+ * For each quoted question or task line (`> Question qN: ...`, `> Task tNN: ...`) in a comment,
+ * the comment's own lines after it, up to the next quoted question or task line. The rest of the
+ * quote is left out. A comment that quotes the status comment's own structure
+ * (`quotesWholeStatus()`) quotes the whole comment, not one line, and answers nothing.
+ */
+function quotedItems(body: string): QuotedItem[] {
+  if (quotesWholeStatus(body)) return [];
+  const items: (Omit<QuotedItem, "text"> & { lines: string[] })[] = [];
+  for (const line of body.split(/\r?\n/)) {
+    const quoted = QUOTED_LINE.exec(line);
+    if (quoted) {
+      const quotedText = quoted[3]!.replace(/^:/, "");
+      items.push(
+        quoted[1] !== undefined
+          ? { kind: "question", id: quoted[1], quoted: quotedText, lines: [] }
+          : { kind: "task", id: quoted[2]!, quoted: quotedText, lines: [] },
+      );
+      continue;
+    }
+    if (/^[ \t]*>/.test(line)) continue;
+    items.at(-1)?.lines.push(line);
+  }
+  return items.map(({ kind, id, quoted, lines }) => ({
+    kind,
+    id,
+    quoted,
+    text: lines.join("\n").trim(),
+  }));
+}
+
+/**
+ * Whether a comment quotes the status comment's own structure (`QUOTED_STATUS`: its task table's
+ * header, the board's line, its markers), as Quote reply on the whole comment does. Its question
+ * and task lines then say nothing about which one the text below answers, so none counts.
+ */
+export function quotesWholeStatus(body: string): boolean {
+  return body.split(/\r?\n/).some((line) => QUOTED_STATUS.test(line));
+}
 
 /** A comment's answer to one question: the text after the quoted question line. */
 export interface QuoteAnswer {
@@ -84,26 +152,71 @@ export interface QuoteAnswer {
 
 /**
  * The answers in a comment that quote-replies question lines (`> Question qN: ...`): for each
- * quoted question line, the comment's own lines after it, up to the next quoted question line.
- * The rest of the quote is left out. Several questions can be answered in one comment.
+ * quoted question line, the comment's own lines after it, up to the next quoted question or task
+ * line. Several questions can be answered in one comment.
  */
 export function quoteAnswers(body: string): QuoteAnswer[] {
-  const answers: { question: string; lines: string[] }[] = [];
-  for (const line of body.split(/\r?\n/)) {
-    const quoted = QUOTED_QUESTION.exec(line);
-    if (quoted) {
-      answers.push({ question: quoted[1]!, lines: [] });
-      continue;
-    }
-    if (/^[ \t]*>/.test(line)) continue;
-    answers.at(-1)?.lines.push(line);
-  }
-  return answers.map(({ question, lines }) => ({ question, text: lines.join("\n").trim() }));
+  return quotedItems(body)
+    .filter((item) => item.kind === "question")
+    .map((item) => ({ question: item.id, text: item.text }));
 }
 
-/** Whether a comment quotes a question line, so it may answer one. */
+/** A comment's feedback on one task: the text after the quoted task line. */
+export interface QuoteFeedback {
+  task: string;
+  /** The rest of the quoted task line: the task's title as the comment showed it, or part of it. */
+  title: string;
+  text: string;
+}
+
+/**
+ * The feedback in a comment that quote-replies task lines (`> Task tNN: ...`), as
+ * `quoteAnswers()` reads answers. Several tasks can get feedback in one comment.
+ */
+export function quoteFeedback(body: string): QuoteFeedback[] {
+  return quotedItems(body)
+    .filter((item) => item.kind === "task")
+    .map((item) => ({ task: item.id, title: item.quoted, text: item.text }));
+}
+
+/** The named HTML entities `titleKey()` decodes; the summary shows each as its character. */
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+/**
+ * Text as `sameTitle()` compares it: its letters and digits only, lowercase, with its HTML
+ * entities decoded as the summary shows them; null when it holds a named entity not in
+ * `ENTITIES`, which could stand for a letter.
+ */
+function titleKey(text: string): string | null {
+  let unknown = false;
+  const decoded = text.replaceAll(
+    /&(?:#([0-9]{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]*));/gi,
+    (entity, dec?: string, hex?: string, name?: string) => {
+      const code = dec !== undefined ? Number(dec) : hex !== undefined ? parseInt(hex, 16) : null;
+      if (code !== null) return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+      const char = ENTITIES[name!.toLowerCase()];
+      if (char === undefined) unknown = true;
+      return char ?? entity;
+    },
+  );
+  return unknown ? null : decoded.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, "");
+}
+
+/**
+ * Whether a quoted task line's rest (`quoted`) may show the task titled `title`: empty (the
+ * quote stops at the id), or, compared by letters and digits only, so the escapes and zero-width
+ * spaces the comment's rendering adds do not count, a start of it. A title with an entity
+ * `titleKey()` cannot decode is not compared; the feedback's time still is.
+ */
+export function sameTitle(quoted: string, title: string): boolean {
+  const key = titleKey(title);
+  if (key === null) return true;
+  return key.startsWith(titleKey(quoted) ?? "");
+}
+
+/** Whether a comment quotes a question or task line, so it may answer one or give feedback. */
 export function hasQuoteAnswer(body: string): boolean {
-  return body.split(/\r?\n/).some((line) => QUOTED_QUESTION.test(line));
+  return body.split(/\r?\n/).some((line) => QUOTED_LINE.test(line));
 }
 
 /** The answers every question starts with: the planner's recommendation, asked at `at`. */
@@ -149,7 +262,10 @@ export function carryAnswers(
   });
 }
 
-/** A comment that may answer questions: its id, its author (who can push) and when it was made. */
+/**
+ * A comment that may answer questions or give task feedback: its id, its author (who can push)
+ * and when it was made.
+ */
 export interface AnswerComment {
   id: number;
   author: string;
@@ -223,7 +339,9 @@ export interface TickEdit {
 
 export interface Resolved {
   answers: BoardAnswer[];
-  /** Whether any answer changed. */
+  /** The board's feedback, with what the comments add. */
+  feedback: BoardFeedback[];
+  /** Whether any answer changed or any feedback was added. */
   changed: boolean;
   /**
    * Why answers were ignored, in the factory's own words plus ids the factory checked, each with
@@ -241,18 +359,27 @@ export interface Resolved {
  * - two boxes ticked for one question in one edit;
  * - a quote of a question the board does not ask, or one asked again since the comment was
  *   written (`asked_at`: a re-plan that changed the question), with no text, or with more than
- *   `MAX_ANSWER_CHARS`.
- * A later answer to the same question wins.
+ *   `MAX_ANSWER_CHARS`;
+ * - a quote of a task the board does not have, one whose quoted title is not the task's
+ *   (`sameTitle()`: a re-plan gave the id to another task), one written before the board was
+ *   planned (`plannedAt`: its task may since have changed), with no text, with more than
+ *   `MAX_ANSWER_CHARS`, or past `MAX_FEEDBACK` on the board.
+ * A later answer to the same question wins. Feedback adds up: each quote of a task is kept, with
+ * the revision `tip` it was given on, and the re-plan gets them all.
  */
 export function resolveAnswers(input: {
   tip: string;
   questions: readonly BoardQuestion[];
   answers: readonly BoardAnswer[];
+  tasks: readonly { id: string; title: string }[];
+  plannedAt: string;
+  feedback: readonly BoardFeedback[];
   edit: TickEdit | null;
   comments: readonly AnswerComment[];
 }): Resolved {
   const { tip, questions, edit, comments } = input;
   const answers = input.answers.map((answer) => ({ ...answer }));
+  const feedback = input.feedback.map((item) => ({ ...item }));
   const notes: Resolved["notes"] = [];
   const note = (text: string, comment: number | null = null) => notes.push({ comment, text });
   let changed = false;
@@ -308,6 +435,55 @@ export function resolveAnswers(input: {
   }
 
   for (const comment of [...comments].sort((a, b) => a.id - b.id)) {
+    if (quotesWholeStatus(comment.body)) {
+      note(
+        `comment ${comment.id} by ${comment.author} quotes the whole status comment, so it answers nothing; quote only the line of the question or task`,
+        comment.id,
+      );
+      continue;
+    }
+    for (const quote of quoteFeedback(comment.body)) {
+      const where = `${quote.task} (comment ${comment.id} by ${comment.author})`;
+      const task = input.tasks.find((candidate) => candidate.id === quote.task);
+      if (!task) {
+        note(`${where}: the board has no such task`, comment.id);
+        continue;
+      }
+      // Recorded by an earlier run whose re-plan has not published.
+      if (input.feedback.some((item) => item.comment === comment.id)) continue;
+      if (!sameTitle(quote.title, task.title)) {
+        note(`${where}: the quoted title is not the task's now; quote the task again`, comment.id);
+        continue;
+      }
+      if (!(Date.parse(comment.createdAt) > Date.parse(input.plannedAt))) {
+        note(`${where}: the board was planned again since; quote the task again`, comment.id);
+        continue;
+      }
+      if (quote.text === "") {
+        note(`${where}: no feedback below the quote`, comment.id);
+        continue;
+      }
+      if (quote.text.length > MAX_ANSWER_CHARS) {
+        note(`${where}: the feedback is over ${MAX_ANSWER_CHARS} characters`, comment.id);
+        continue;
+      }
+      if (feedback.length >= MAX_FEEDBACK) {
+        note(
+          `${where}: the board already holds ${MAX_FEEDBACK} pieces of feedback; give it again once the factory has planned again`,
+          comment.id,
+        );
+        continue;
+      }
+      feedback.push({
+        task: quote.task,
+        text: quote.text,
+        by: comment.author,
+        at: comment.createdAt,
+        comment: comment.id,
+        revision: tip,
+      });
+      changed = true;
+    }
     for (const quote of quoteAnswers(comment.body)) {
       const where = `${quote.question} (comment ${comment.id} by ${comment.author})`;
       const index = indexOf(quote.question);
@@ -341,7 +517,7 @@ export function resolveAnswers(input: {
       changed = true;
     }
   }
-  return { answers, changed, notes };
+  return { answers, feedback, changed, notes };
 }
 
 const previousShape = z.object({
@@ -389,13 +565,17 @@ export function previousAnswers(text: string | null): {
  * the board is an answer whose run has not recorded it yet, one whose trigger the queue dropped,
  * or a tick by someone who cannot push that no run has undone yet. A writer's quote-reply after
  * the board's `answers_read_through` (`quotes`) that would change an answer (`resolveAnswers()`)
- * is one no run has recorded yet; so is any quote-reply whose author was left unchecked
- * (`unchecked`). Each reason names only question ids, letters, comment ids and logins.
+ * is one no run has recorded yet, as is one that gives a task feedback the board does not hold;
+ * so is any quote-reply whose author was left unchecked (`unchecked`). Each reason names only
+ * question ids, letters, comment ids and logins.
  */
 export function pendingAnswers(input: {
   tip: string;
   questions: readonly BoardQuestion[];
   answers: readonly BoardAnswer[];
+  tasks: readonly { id: string; title: string }[];
+  plannedAt: string;
+  feedback: readonly BoardFeedback[];
   expected: string;
   live: string | null;
   quotes: readonly AnswerComment[];
@@ -429,6 +609,9 @@ export function pendingAnswers(input: {
       tip,
       questions: input.questions,
       answers: input.answers,
+      tasks: input.tasks,
+      plannedAt: input.plannedAt,
+      feedback: input.feedback,
       edit: null,
       comments: input.quotes,
     });
@@ -439,7 +622,7 @@ export function pendingAnswers(input: {
   }
   if (input.unchecked) {
     reasons.push(
-      `more than ${MAX_QUOTE_WRITERS} people who can push, or ${MAX_QUOTE_CHECKS} people in all, quote-replied a question since the answers were last recorded, more than one run checks`,
+      `more than ${MAX_QUOTE_WRITERS} people who can push, or ${MAX_QUOTE_CHECKS} people in all, quote-replied a question or task since the answers were last recorded, more than one run checks`,
     );
   }
   return reasons;

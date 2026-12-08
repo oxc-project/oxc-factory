@@ -3,7 +3,7 @@
  * parsed back. Agent text reaches GitHub only through `src/markdown.ts`.
  */
 import { fence, inlineCode, neutralize } from "../markdown.ts";
-import { questionLine, revisionMarker } from "./answers.ts";
+import { questionLine, revisionMarker, taskLine } from "./answers.ts";
 import { BOARD_FILE, type Board, type BoardAnswer } from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
 import type { Notice } from "./schedule.ts";
@@ -200,7 +200,8 @@ export function renderStatus(input: {
   for (const task of board.tasks) {
     lines.push(
       "<details>",
-      `<summary>${cell(task.id)}: ${cell(task.title)}</summary>`,
+      // `taskLine()`, which a quote-reply of the summary quotes to give feedback on the task.
+      `<summary>${taskLine(cell(task.id))} ${cell(task.title)}</summary>`,
       "",
       `**Files:** ${task.files.map((file) => inlineCode(file, { comment: true })).join(", ")}`,
       "",
@@ -214,13 +215,34 @@ export function renderStatus(input: {
       "",
     );
   }
+  const feedback = board.feedback ?? [];
+  if (feedback.length > 0) {
+    lines.push(
+      "#### Task feedback",
+      "",
+      ...feedback.map(
+        (item) =>
+          `- ${cell(item.task)} (from ${inlineCode(item.by)} at ${item.at}): ${inline(item.text)}`,
+      ),
+      "",
+      "Feedback was recorded after these tasks were planned; the factory is planning again.",
+      "",
+    );
+  } else if (!approval && !board.replan) {
+    lines.push(
+      `To change a task, someone who can push quote-replies its line \`Task tNN:\` (select it in the task's summary, then Quote reply) and writes what should change below the quote; one comment can give feedback on several tasks. The factory records it and plans again, without a label.`,
+      "",
+    );
+  }
   if (board.questions.length > 0) {
     lines.push("#### Questions", "", ...questionLines(board));
     if (board.replan) {
-      lines.push(
-        "Answers were recorded after these tasks were planned; the factory is planning again.",
-        "",
-      );
+      if (feedback.length === 0) {
+        lines.push(
+          "Answers were recorded after these tasks were planned; the factory is planning again.",
+          "",
+        );
+      }
     } else if (!approval) {
       lines.push(
         `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for Other, quote-replies the line \`Question qN:\` and writes the answer below the quote (several questions can be answered in one comment); the factory records the answer and plans again. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
@@ -251,7 +273,7 @@ export function renderStatus(input: {
       "",
       `To approve this revision, someone who can push adds the \`${PLAN_LABELS.approved.name}\` label. It approves the latest revision committed before the label was added, and is refused if a newer one exists or a plan run is in progress.`,
       "",
-      `To change it, comment what should change, then add \`${PLAN_LABELS.run.name}\`. Nothing is built yet.`,
+      `To change more than a task, comment what should change, then add \`${PLAN_LABELS.run.name}\`. Nothing is built yet.`,
     );
   }
   return lines.join("\n");
@@ -359,13 +381,14 @@ export function renderImplementing(
 }
 
 /**
- * The comment of an answer run that ignored answers. The notes name questions, comment ids and
- * logins, and quote nothing a person wrote; they go in a list, neutralized all the same.
+ * The comment of an answer run that ignored answers or task feedback. The notes name questions,
+ * tasks, comment ids and logins, and quote nothing a person wrote; they go in a list,
+ * neutralized all the same.
  */
 export function renderAnswerNotes(marker: string, notes: readonly string[]): string {
   return [
     marker,
-    "Some answers were not recorded:",
+    "Some answers or task feedback were not recorded:",
     "",
     ...notes.map((note) => `- ${inline(note)}`),
   ].join("\n");

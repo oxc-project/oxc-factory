@@ -2,9 +2,9 @@ name: Factory relay
 
 # Forwards issue and pull request events to the factory's `POST /webhook`, signed with the
 # webhook secret the way a GitHub App delivery is: `plan: run`, `plan: approved`, `plan: stop` and
-# `implement: run` added to an issue, a tick in a plan's status comment, a quote-reply of a plan's question and a
-# build branch's pull request closing go to the plan agent, other issue events to triage, other
-# pull requests to review.
+# `implement: run` added to an issue, a tick in a plan's status comment, a quote-reply of a
+# plan's question or task and a build branch's pull request closing go to the plan agent, other
+# issue events to triage, other pull requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
@@ -39,7 +39,8 @@ jobs:
       (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
       contains(join(github.event.issue.labels.*.name, ','), 'plan:') &&
       ((github.event.action == 'edited' && github.event.comment.user.type == 'Bot') ||
-      (github.event.action == 'created' && contains(github.event.comment.body, 'Question q')))) ||
+      (github.event.action == 'created' && (contains(github.event.comment.body, 'Question q') ||
+      contains(github.event.comment.body, 'Task t'))))) ||
       (github.event.action != 'edited' && github.event.issue.pull_request &&
       contains(github.event.comment.body, '/review')) ||
       (github.event.action != 'edited' && !github.event.issue.pull_request &&

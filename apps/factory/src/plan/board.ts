@@ -23,6 +23,9 @@ const MAX_ERRORS = 30;
 /** Most characters of an Other answer; a longer one is ignored with a note. */
 export const MAX_ANSWER_CHARS = 2000;
 
+/** Most pieces of task feedback a board holds while it waits for its re-plan. */
+export const MAX_FEEDBACK = 20;
+
 /** The letters a question's options take, in order. */
 export const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
 export type OptionLetter = (typeof OPTION_LETTERS)[number];
@@ -127,6 +130,21 @@ export interface BoardAnswer {
   comment: number | null;
 }
 
+/**
+ * A writer's feedback on a task: the text they wrote below a quote of its `Task tNN:` line
+ * (comment `comment`, by `by` at `at`), on the board revision `revision`, whose task `task` it is
+ * about. It waits on the board for the re-plan that the same run starts, which gets it with the
+ * previous board; the new board starts with none.
+ */
+export interface BoardFeedback {
+  task: string;
+  text: string;
+  by: string;
+  at: string;
+  comment: number;
+  revision: string;
+}
+
 /** The direction issue a plan was made from, pinned by a hash of its title and body. */
 export interface DirectionPin {
   title: string;
@@ -154,6 +172,11 @@ export interface Board extends ValidPlan {
   replan: boolean;
   /** The highest issue comment id an answer run has read for quote-replies. */
   answers_read_through: number;
+  /**
+   * Task feedback recorded since the tasks were planned (only with `replan: true`); absent on a
+   * board that has none.
+   */
+  feedback?: BoardFeedback[];
   /**
    * `implement` for a board the factory wrote straight from the issue when a writer added
    * `implement: run` (`implementBoard()`), without a planner run; absent for a planned board.
@@ -482,6 +505,21 @@ const boardMeta = z.object({
   ),
   replan: z.boolean(),
   answers_read_through: z.number().int().nonnegative(),
+  feedback: z
+    .array(
+      z
+        .object({
+          task: z.string(),
+          text: z.string().trim().min(1).max(MAX_ANSWER_CHARS),
+          by: z.string().min(1),
+          at: z.string().refine((at) => !Number.isNaN(Date.parse(at)), "must be a time"),
+          comment: z.number().int().positive(),
+          revision: z.string().regex(/^[0-9a-f]{40}$/),
+        })
+        .strict(),
+    )
+    .max(MAX_FEEDBACK)
+    .optional(),
   source: z.literal("implement").optional(),
 });
 
@@ -630,6 +668,15 @@ export function checkBoard(
     }
   }
   errors.push(...answerErrors(checked.plan.questions, board.answers));
+  const feedback = board.feedback ?? [];
+  if (feedback.length > 0 && !board.replan) {
+    errors.push(`${BOARD_FILE}: task feedback on a board that waits for no re-plan`);
+  }
+  for (const [index, item] of feedback.entries()) {
+    if (!checked.plan.tasks.some((task) => task.id === item.task)) {
+      errors.push(`${BOARD_FILE}: feedback.${index} is about ${item.task}, which is not a task`);
+    }
+  }
   if (errors.length > 0) return { ok: false, errors };
   const {
     version,
@@ -657,6 +704,7 @@ export function checkBoard(
       answers,
       replan,
       answers_read_through: readThrough,
+      ...(board.feedback !== undefined ? { feedback: board.feedback } : {}),
       ...(implement ? { source: "implement" as const } : {}),
     },
   };

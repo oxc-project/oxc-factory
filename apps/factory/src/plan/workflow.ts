@@ -813,6 +813,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tip: sha,
         questions: board.board.questions,
         answers: board.board.answers,
+        tasks: board.board.tasks,
+        plannedAt: board.board.planned_at,
+        feedback: board.board.feedback ?? [],
         expected: renderStatus({ repo, board: board.board, sha, branch, approval: null }),
         live: live?.body ?? null,
         quotes: replies.quotes,
@@ -828,7 +831,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       if (pending.length > 0) {
         return refuse(
-          `answers given on the issue are not all recorded on ${sha}; wait for the factory's answer run to post; if none comes (a tick by someone who cannot push, or one whose run was dropped), set the boxes back to the board's answers, or untick and tick a box again to answer it; then add \`${label}\` again`,
+          `answers or task feedback given on the issue are not all recorded on ${sha}; wait for the factory's answer run to post; if none comes (a tick by someone who cannot push, or one whose run was dropped), set the boxes back to the board's answers, or untick and tick a box again to answer it; then add \`${label}\` again`,
           pending,
         );
       }
@@ -1148,9 +1151,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
   /**
    * An answer run: records the answers writers gave since the board's last revision, the boxes
-   * the trigger's edit ticked in the status comment and the comments that quote-reply a question
-   * (`resolveAnswers()`), in a revision of its own (`replan: true`), then plans again with them
-   * (`#planFrom`). Answers that change nothing, or that may not be recorded, end the run with a
+   * the trigger's edit ticked in the status comment and the comments that quote-reply a question,
+   * and the task feedback of comments that quote-reply a task line (`resolveAnswers()`), in a
+   * revision of its own (`replan: true`), then plans again with them (`#planFrom`). Answers that change nothing, or that may not be recorded, end the run with a
    * note, and the status comment is rendered from the board again, which undoes stray ticks.
    */
   async #answer(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
@@ -1240,13 +1243,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       );
       if (unchecked) {
         notes.push(
-          `More than ${MAX_QUOTE_WRITERS} people who can push, or ${MAX_QUOTE_CHECKS} people in all, quote-replied a question since the answers were last recorded, so later quote-replies are not read yet; delete the ones that are not answers`,
+          `More than ${MAX_QUOTE_WRITERS} people who can push, or ${MAX_QUOTE_CHECKS} people in all, quote-replied a question or task since the answers were last recorded, so later quote-replies are not read yet; delete the ones that are not answers`,
         );
       }
       if (approval) {
         if ((edit && writer) || quotes.length > 0) {
           notes.push(
-            `The plan is approved at ${approval.sha}; these answers are not recorded on the approved board`,
+            `The plan is approved at ${approval.sha}; these answers and task feedback are not recorded on the approved board`,
           );
         }
         log("answers-resolved", { runId, tip, approved: true, notes });
@@ -1264,6 +1267,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tip,
         questions: board.questions,
         answers: board.answers,
+        tasks: board.tasks,
+        plannedAt: board.planned_at,
+        feedback: board.feedback ?? [],
         edit: edit && writer ? { ...edit, sender } : null,
         comments: quotes,
       });
@@ -1298,6 +1304,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         board: {
           ...board,
           answers: resolved.answers,
+          ...(resolved.feedback.length > 0 ? { feedback: resolved.feedback } : {}),
           replan: true,
           answers_read_through: readThrough,
         },
@@ -1381,7 +1388,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         files: { [BOARD_FILE]: boardText },
         message: `Record answers for #${trigger.issue}\n\nRun ${runId}.`,
       });
-      log("answers-recorded", { runId, branch, sha, answers: loaded.board.answers });
+      log("answers-recorded", {
+        runId,
+        branch,
+        sha,
+        answers: loaded.board.answers,
+        feedback: loaded.board.feedback ?? [],
+      });
       return sha;
     });
     await step.do("status-answers", GITHUB_RETRY, async () => {
