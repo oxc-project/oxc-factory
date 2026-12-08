@@ -1,4 +1,4 @@
-import { Think } from "@cloudflare/think";
+import { Think, type ChatErrorContext } from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
 import { tool } from "ai";
 import { z } from "zod";
@@ -15,7 +15,8 @@ import {
 } from "./tools.ts";
 import { fileMode } from "./changes.ts";
 import type { FileChange } from "./github.ts";
-import { LOG_OUTPUT_CHARS, log } from "./log.ts";
+import { LOG_OUTPUT_CHARS, describeError, log } from "./log.ts";
+import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
 import {
@@ -36,6 +37,8 @@ import {
 /** GLM-5.3 on Workers AI, called through AI Gateway. */
 export const MODEL = "@cf/zai-org/glm-5.3";
 
+/** The storage key prefix under which `onChatError()` records a failed turn, by submission. */
+const TURN_FAILURE_PREFIX = "turnFailure:";
 /** Keep the sandbox for 30 minutes after the last command. */
 const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
 /**
@@ -269,6 +272,51 @@ export abstract class SandboxAgent extends Think<Env> {
       accountId: this.env.AI_GATEWAY_ACCOUNT_ID,
       apiToken: this.env.AI_GATEWAY_API_TOKEN,
     })(MODEL);
+  }
+
+  /**
+   * A turn that ended in an error: log the whole error, and record the factory's classification
+   * of it under the turn's submission (`turnFailure()`), since a Workflow's `step.prompt` gets
+   * only the error's text. The record is written before this returns, so it is stored before
+   * Think tells the Workflow the submission failed. Returns the error unchanged.
+   */
+  override onChatError(error: unknown, context?: ChatErrorContext): unknown {
+    const failure = classifyTurnError(error, context?.classification);
+    const submissionId = context?.requestId;
+    if (submissionId !== undefined && (context?.stage === "turn" || context?.stage === "stream")) {
+      this.ctx.waitUntil(
+        this.ctx.storage
+          .put(`${TURN_FAILURE_PREFIX}${submissionId}`, failure)
+          .catch((recordError) =>
+            log("turn-error-unrecorded", { submissionId, ...describeError(recordError) }, "warn"),
+          ),
+      );
+    }
+    const { name, cause } = (error ?? {}) as { name?: unknown; cause?: unknown };
+    const fields = {
+      submissionId,
+      ...failure,
+      stage: context?.stage,
+      classification: context?.classification,
+      name: typeof name === "string" ? name : undefined,
+      ...describeError(error),
+      ...(cause === undefined ? {} : { cause: describeError(cause) }),
+    };
+    this.ctx.waitUntil(
+      this.#currentRunId().then(
+        (runId) => log("turn-error", { runId, ...fields }, "error"),
+        () => log("turn-error", fields, "error"),
+      ),
+    );
+    return error;
+  }
+
+  /**
+   * The classification `onChatError()` recorded for submission `submissionId`, or null. Kept
+   * after it is read, so a replayed read gets the same; `resetConversation()` drops the rest.
+   */
+  async turnFailure(submissionId: string): Promise<TurnFailure | null> {
+    return parseTurnFailure(await this.ctx.storage.get(`${TURN_FAILURE_PREFIX}${submissionId}`));
   }
 
   // Only expose the sandbox tools, not Think's built-in workspace tools.
@@ -1095,9 +1143,14 @@ export abstract class SandboxAgent extends Think<Env> {
     return true;
   }
 
-  /** Forgets the model conversation, so a new run starts without an earlier run's turns. */
+  /**
+   * Forgets the model conversation, so a new run starts without an earlier run's turns, and the
+   * failed turns' records (`turnFailure()`), which only the run that had them reads.
+   */
   async resetConversation(): Promise<void> {
     await this.clearMessages();
+    const records = await this.ctx.storage.list({ prefix: TURN_FAILURE_PREFIX });
+    if (records.size > 0) await this.ctx.storage.delete([...records.keys()]);
   }
 
   /** The factory's own check, independent of what the agent reported. */
