@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import { toLogEntry } from "./run-log.ts";
-import { OUTPUT_TAIL_CHARS, runText, runsText } from "./run-text.ts";
+import { FIELD_CHARS, OUTPUT_TAIL_CHARS, runText, runsText } from "./run-text.ts";
 import type { RunView } from "./run-view.ts";
 
 const RUN: RunView = {
@@ -101,6 +101,31 @@ describe("runText", () => {
     expect(short).toContain(`stdout: …${"a".repeat(OUTPUT_TAIL_CHARS - 3)}END`);
     expect(short).not.toContain(stdout);
     expect(runText("r", { run: RUN, logs, truncated: false }, true)).toContain(stdout);
+  });
+
+  test("cuts long fields and errors unless verbose, and aligns error lines", () => {
+    const long = "x".repeat(FIELD_CHARS + 10);
+    const run = { ...RUN, error: `first\nsecond`, outputJson: JSON.stringify(long) };
+    const logs = [toLogEntry(event({ event: "report", runId: "r", body: long }), "r")!];
+    const short = runText("r", { run, logs, truncated: false });
+    expect(short).not.toContain(long);
+    expect(short).toContain("  error: first\n         second");
+    expect(runText("r", { run, logs, truncated: false }, true)).toContain(long);
+  });
+
+  test("marks a step that never finished in an ended run, and a missing exit code", () => {
+    const steps = [{ ...RUN.steps[0]!, success: null }];
+    const logs = [toLogEntry(event({ event: "exec", runId: "r", argv: ["x"] }), "r")!];
+    const text = runText("r", {
+      run: { ...RUN, status: "terminated", steps },
+      logs,
+      truncated: false,
+    });
+    expect(text).toContain("prepare              not finished");
+    expect(text).toContain("x → exit ? (?ms)");
+    expect(
+      runText("r", { run: { ...RUN, status: "running", steps }, logs: [], truncated: false }),
+    ).toContain("prepare              running");
   });
 
   test("says when there is no log yet", () => {

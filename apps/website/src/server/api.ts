@@ -8,6 +8,7 @@
  */
 import { findAgent, type Agent } from "../agents.ts";
 import { runText, runsText } from "../run-text.ts";
+import { CloudflareApiError } from "./cloudflare.ts";
 import { readRun, readRuns } from "./run-data.ts";
 
 function json(body: unknown, status = 200): Response {
@@ -17,39 +18,50 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-function text(body: string): Response {
+function text(body: string, status = 200): Response {
   return new Response(body, {
+    status,
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
   });
-}
-
-async function answer(
-  agentId: string,
-  read: (agent: Agent) => Promise<Response>,
-): Promise<Response> {
-  const agent = findAgent(agentId);
-  if (!agent) return json({ error: `Unknown agent ${agentId}` }, 404);
-  try {
-    return await read(agent);
-  } catch (error) {
-    // The Cloudflare API's own message: which call failed, and why (an unknown run included).
-    return json({ error: error instanceof Error ? error.message : String(error) }, 502);
-  }
 }
 
 function wantsText(request: Request): boolean {
   return new URL(request.url).searchParams.get("format") === "text";
 }
 
+function failure(request: Request, message: string, status: number): Response {
+  return wantsText(request) ? text(`${message}\n`, status) : json({ error: message }, status);
+}
+
+async function answer(
+  request: Request,
+  agentId: string,
+  read: (agent: Agent) => Promise<Response>,
+): Promise<Response> {
+  const agent = findAgent(agentId);
+  if (!agent) return failure(request, `Unknown agent ${agentId}`, 404);
+  try {
+    return await read(agent);
+  } catch (error) {
+    console.error(error);
+    // The API's own message, without the request path, which names the account.
+    if (error instanceof CloudflareApiError) {
+      if (error.status === 404) return failure(request, "Not found", 404);
+      return failure(request, `Cloudflare API: ${error.detail}`, 502);
+    }
+    return failure(request, error instanceof Error ? error.message : String(error), 502);
+  }
+}
+
 export function runsResponse(request: Request, agentId: string): Promise<Response> {
-  return answer(agentId, async (agent) => {
+  return answer(request, agentId, async (agent) => {
     const runs = await readRuns(agent.workflow);
     return wantsText(request) ? text(runsText(runs)) : json({ agent: agent.id, runs });
   });
 }
 
 export function runResponse(request: Request, agentId: string, runId: string): Promise<Response> {
-  return answer(agentId, async (agent) => {
+  return answer(request, agentId, async (agent) => {
     const view = await readRun(agent.workflow, runId);
     if (!wantsText(request)) return json({ agent: agent.id, runId, ...view });
     const verbose = new URL(request.url).searchParams.get("verbose") === "1";

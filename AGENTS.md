@@ -236,7 +236,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
 - Pages under `/agents/$agent` are generic over `src/agents.ts`, so a new agent needs only an entry there.
 - Server functions must return plainly serializable types. Pass free-form values as JSON strings; see `src/run-view.ts`.
 - Render times in UTC, so server and client markup match during hydration.
-- The `/api` routes only read, behind Access like the pages; never add one that writes or starts a run. A route module imports server-only code (`cloudflare:workers`) only through its handlers' module (`src/server/api.ts`), and `run-data.ts` holds the reads the pages share, so no plain export of a server-function module pulls the token's client into the browser bundle.
+- The `/api` routes only read, and are exactly as protected as the pages: the Worker checks no credential, so Access in front of the website is what keeps both private; never add one that writes or starts a run. A route module imports server-only code (`cloudflare:workers`) only through its handlers' module (`src/server/api.ts`), and `run-data.ts` holds the reads the pages share, so no plain export of a server-function module pulls the token's client into the browser bundle.
 - The board page shows a board; it decides nothing. It reads the board branch without credentials (the repository must be public), all three files at the one tip it read, and refuses a `board.json` that is not `PLAN_REPO`'s board for that issue or does not have the factory's shape; a malformed `status.json` or `approval.json` is dropped with a warning. Keep `PLAN_REPO` in `src/plan-board.ts` equal to the factory's.
 
 ### Repository

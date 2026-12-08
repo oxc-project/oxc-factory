@@ -12,6 +12,17 @@ interface Envelope<T> {
   result: T;
 }
 
+/** A failed Cloudflare API call: the HTTP status and the API's own error messages. */
+export class CloudflareApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly detail: string,
+  ) {
+    super(message);
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!env.CLOUDFLARE_READ_TOKEN) {
     throw new Error("CLOUDFLARE_READ_TOKEN is not set; the website cannot read runs and logs.");
@@ -23,7 +34,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = (await response.json().catch(() => null)) as Envelope<T> | null;
   if (!response.ok || !body?.success) {
     const detail = body?.errors?.map((e) => e.message).join("; ") || `HTTP ${response.status}`;
-    throw new Error(`Cloudflare API ${init.method ?? "GET"} ${path}: ${detail}`);
+    throw new CloudflareApiError(
+      `Cloudflare API ${init.method ?? "GET"} ${path}: ${detail}`,
+      response.status,
+      detail,
+    );
   }
   return body.result;
 }
