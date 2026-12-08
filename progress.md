@@ -192,3 +192,4 @@
 - Workers started by this dispatcher: 30 (m3..m9, 7 reviews, 11 fix rounds and their reviews, restack, pm2); total cost $73.74 (get_session, after each finished). Largest: m9 $8.14 (peak context 325k), m4 $6.74 (270k), m3 $5.98 (295k), m5 $4.70 (253k). Reviews $0.97-1.88, peak context 123k-170k.
 - Dispatcher 2: $21.42, context 467k at the finish (no compaction). Predecessor dispatcher 1: $28.61, 566k.
 - No baseline figures in board.json.
+- 2026-12-08 02:52Z: final report SENT to report session (results, Known gaps, gotchas, #43 live-test checklist, branches to delete, sessions to archive, Measure). Dispatcher stops.
