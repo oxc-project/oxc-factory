@@ -357,6 +357,70 @@ describe("carryAnswers", () => {
     );
     expect(carryAnswers(null, QUESTIONS, later)).toEqual(recommendedAnswers(QUESTIONS, later));
   });
+
+  it("never carries a recommendation no one chose as an answer", () => {
+    // #43's shape: q1 recommended "a", no one answered, and the re-plan recommends "d".
+    const later = "2026-12-08T05:17:18Z";
+    const before: BoardQuestion[] = [
+      { id: "q1", text: "What triggers it?", options: { a: "scan", d: "queue" }, recommended: "a" },
+    ];
+    const after: BoardQuestion[] = [{ ...before[0]!, recommended: "d" }];
+    const carried = carryAnswers(
+      { questions: before, answers: recommendedAnswers(before, ASKED) },
+      after,
+      later,
+    );
+    // Asked in the same words, so a quote-reply of its line since the first asking still counts.
+    expect(carried).toEqual(recommendedAnswers(after, ASKED));
+    expect(carried[0]).toMatchObject({ kind: "recommended", option: "d", by: null });
+  });
+
+  const THREE: BoardQuestion[] = [
+    {
+      id: "q1",
+      text: "Which way?",
+      options: { a: "this", b: "that", c: "else" },
+      recommended: "a",
+    },
+  ];
+  const ticked = [{ ...answered[0]!, kind: "option" as const, option: "a" as const }];
+  const other = [
+    { ...ticked[0]!, kind: "other" as const, option: null, text: "My way", comment: 9 },
+  ];
+
+  it("keeps a ticked answer when the recommendation moves off it (a to b)", () => {
+    const moved: BoardQuestion[] = [{ ...THREE[0]!, recommended: "b" }];
+    expect(
+      carryAnswers({ questions: THREE, answers: ticked }, moved, "2026-12-05T00:00:00Z"),
+    ).toEqual(ticked);
+  });
+
+  it("keeps a ticked answer when the recommendation moves onto it", () => {
+    const before: BoardQuestion[] = [{ ...THREE[0]!, recommended: "c" }];
+    expect(
+      carryAnswers({ questions: before, answers: ticked }, THREE, "2026-12-05T00:00:00Z"),
+    ).toEqual(ticked);
+  });
+
+  it("keeps an Other answer when the recommendation changes", () => {
+    const moved: BoardQuestion[] = [{ ...THREE[0]!, recommended: "c" }];
+    expect(
+      carryAnswers({ questions: THREE, answers: other }, moved, "2026-12-05T00:00:00Z"),
+    ).toEqual(other);
+  });
+
+  it("asks a reworded question again, dropping the person's answer", () => {
+    const later = "2026-12-05T00:00:00Z";
+    // How the planner reopens an answer a writer's later comment contradicts.
+    const reworded: BoardQuestion[] = [
+      { ...THREE[0]!, text: "Which way, now that a comment asks for c?", recommended: "c" },
+    ];
+    for (const answers of [ticked, other]) {
+      expect(carryAnswers({ questions: THREE, answers }, reworded, later)).toEqual(
+        recommendedAnswers(reworded, later),
+      );
+    }
+  });
 });
 
 describe("previousAnswers", () => {

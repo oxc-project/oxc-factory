@@ -233,20 +233,20 @@ export function recommendedAnswers(questions: readonly BoardQuestion[], at: stri
   }));
 }
 
-/** Whether two questions are the same: same id, text and options. */
-function sameQuestion(a: BoardQuestion, b: BoardQuestion): boolean {
+/** Whether two questions are asked in the same words: same id, text and options. */
+function sameWords(a: BoardQuestion, b: BoardQuestion): boolean {
   return (
-    a.id === b.id &&
-    a.text === b.text &&
-    a.recommended === b.recommended &&
-    JSON.stringify(a.options) === JSON.stringify(b.options)
+    a.id === b.id && a.text === b.text && JSON.stringify(a.options) === JSON.stringify(b.options)
   );
 }
 
 /**
- * The answers of a new plan's questions: a question the previous board asked in the very same
- * words (id, text, options and recommendation) keeps its answer and when it was asked; any other
- * starts from the recommendation, asked at `at`.
+ * The answers of a new plan's questions. A question the previous board asked in the same words
+ * (id, text and options) keeps when it was asked, so a quote-reply of its line still counts, and a
+ * person's answer (`option` or `other`), whatever the new recommendation: only a question whose
+ * id, text or options changed is asked again. A \`recommended\` answer
+ * is the previous planner's suggestion, which no one chose, so it is never carried: the question
+ * starts from the new plan's recommendation. Any other question is asked at `at`.
  */
 export function carryAnswers(
   previous: { questions: readonly BoardQuestion[]; answers: readonly BoardAnswer[] } | null,
@@ -258,7 +258,9 @@ export function carryAnswers(
   return questions.map((question, index) => {
     const before = previous.questions.find((old) => old.id === question.id);
     const answer = previous.answers.find((old) => old.question === question.id);
-    return before && answer && sameQuestion(before, question) ? answer : fresh[index]!;
+    if (!before || !answer || !sameWords(before, question)) return fresh[index]!;
+    if (answer.kind !== "recommended") return answer;
+    return { ...fresh[index]!, asked_at: answer.asked_at };
   });
 }
 
