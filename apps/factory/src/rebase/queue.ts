@@ -1,12 +1,12 @@
 /**
  * The rebase queue: one Durable Object per repository (`REBASE_REPO`), which orders the pull
- * requests a writer enters with the merge label and runs one entry at a time, so each rebase
+ * requests a writer enters with the merge label or a `/merge` comment and runs one entry at a time, so each rebase
  * lands on the default head that includes the previous entry's merge. A plain Durable Object,
  * like `SnapshotRegistry`: it holds no sandbox and no conversation, only t01's ordered entry
  * list (`src/rebase/queue-decision.ts`), and makes the live checks and starts around it:
  *
- * - `add()` checks the labeler's write access live before an entry is kept, so an untrusted
- *   label holds no slot, then starts the head entry's run or appends behind it;
+ * - `add()` checks the labeler's or commenter's write access live before an entry is kept, so
+ *   an untrusted label or comment holds no slot, then starts the head entry's run or appends behind it;
  * - `entryDone()` records an end and starts the next entry, idempotently;
  * - `withReview()` takes the head entry over to the review run the rebase workflow handed it
  *   to, which reports the entry's end when GitHub reports the merge's (`merged`, or out of its
@@ -30,6 +30,8 @@ import {
   entryEnded,
   type EndReport,
   type EntryOutcome,
+  entryTrigger,
+  queueEntry,
   type QueueEntry,
 } from "./queue-decision.ts";
 import { rebaseRunId, type Trigger } from "./webhook.ts";
@@ -109,11 +111,7 @@ export class RebaseQueueAgent extends DurableObject<Env> {
    */
   async add(trigger: Trigger): Promise<QueueAnswer> {
     const id = rebaseRunId(trigger);
-    const entry: QueueEntry = {
-      pr: trigger.pr,
-      deliveryId: trigger.deliveryId,
-      ...(trigger.labeler ? { labeler: trigger.labeler } : {}),
-    };
+    const entry = queueEntry(trigger);
     // Settle what ended, then decide. A decision that keeps the entry waits for the labeler's
     // live check, which calls GitHub, so it runs outside the input gate and the state is read
     // again after it: two deliveries that check at once cannot both keep their entries.
@@ -123,21 +121,30 @@ export class RebaseQueueAgent extends DurableObject<Env> {
     });
     if (first) return first;
 
-    const labeler = trigger.labeler;
-    if (!labeler) return this.#refuse(id, "the delivery does not say who added the label");
+    const command = trigger.kind === "merge-command";
+    const requester = command ? trigger.commenter : trigger.labeler;
+    if (!requester || (command && entry.command === undefined)) {
+      return this.#refuse(
+        id,
+        command
+          ? "the delivery does not name the /merge comment and its author"
+          : "the delivery does not say who added the label",
+      );
+    }
     let canPush: boolean;
     try {
-      canPush = await this.#canPush(labeler, id);
+      canPush = await this.#canPush(requester, id);
     } catch (error) {
       log(
         "rebase-queue-access-check-failed",
-        { queued: id, labeler, ...describeError(error) },
+        { queued: id, requester, ...describeError(error) },
         "error",
       );
       throw error;
     }
     if (!canPush) {
-      return this.#refuse(id, `${labeler}, who added the label, cannot push to the repository`);
+      const did = command ? "commented /merge" : "added the label";
+      return this.#refuse(id, `${requester}, who ${did}, cannot push to the repository`);
     }
     return await this.ctx.blockConcurrencyWhile(() => this.#keep(entry));
   }
@@ -271,12 +278,7 @@ export class RebaseQueueAgent extends DurableObject<Env> {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    const trigger: Trigger = {
-      pr: head.pr,
-      kind: "merge-label",
-      deliveryId: head.deliveryId,
-      ...(head.labeler ? { labeler: head.labeler } : {}),
-    };
+    const trigger = entryTrigger(head);
     const runId = rebaseRunId(trigger);
     let disposition: string;
     try {

@@ -47,6 +47,7 @@ import { hasLabel, labelNames } from "../webhook.ts";
 import type { RebaseAgent } from "./agent.ts";
 import { commitPlan, recreateCommits, type HistoryCommit } from "./commits.ts";
 import { forbiddenResolution, resolutionChanged, subsetViolation, type DiffPaths } from "./diff.ts";
+import { mergeCommandProblem } from "./command.ts";
 import { isFactoryRebase } from "./marker.ts";
 import { rebasePrompt, SKILL_PATH } from "./prompt.ts";
 import type { EntryOutcome } from "./queue-decision.ts";
@@ -163,7 +164,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     // moves on to review, or ends and frees the queue for the next one.
     const result: RebaseResult =
       ended.status === "rebased" || ended.status === "current"
-        ? await this.#handOver(trigger.pr, ended, runId, step)
+        ? await this.#handOver(trigger, ended, runId, step)
         : await this.#endEntry(trigger.pr, ended, runId, step);
     await step.reportComplete(result);
     return result;
@@ -198,9 +199,10 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
         headSha: loaded.headSha,
       };
       // The merge label came off however the entry ended at load-pr: the pull request enters
-      // the queue again only once a writer labels it again.
+      // the queue again only once a writer labels it again, or comments `/merge`. A `/merge`
+      // entry takes off a label added while it waited too, which was spent with it.
       if (ended.status === "skipped") await this.#removeLabel(trigger.pr, runId, step);
-      await this.#comment(ended, trigger.pr, runId, step);
+      await this.#comment(ended, trigger, runId, step);
       return ended;
     }
     const { pr } = loaded;
@@ -226,7 +228,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     });
     if (prepared.moved) {
       const ended: Ended = { status: "superseded", reason: prepared.reason, headSha: pr.headSha };
-      await this.#comment(ended, trigger.pr, runId, step);
+      await this.#comment(ended, trigger, runId, step);
       return ended;
     }
 
@@ -262,7 +264,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     });
     if (!verified.ok) {
       const ended: Ended = { status: "failed", reason: verified.reason, headSha: pr.headSha };
-      await this.#comment(ended, trigger.pr, runId, step);
+      await this.#comment(ended, trigger, runId, step);
       return ended;
     }
 
@@ -275,7 +277,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
         reason: pushed.reason,
         headSha: pr.headSha,
       };
-      await this.#comment(ended, trigger.pr, runId, step);
+      await this.#comment(ended, trigger, runId, step);
       return ended;
     }
     const ended: Ended = {
@@ -285,7 +287,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
       baseSha: prepared.baseSha,
       report,
     };
-    await this.#comment(ended, trigger.pr, runId, step);
+    await this.#comment(ended, trigger, runId, step);
     return ended;
   }
 
@@ -304,7 +306,9 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     if (pr.draft) return skip("it is a draft");
     const labels = labelNames(pr.labels);
     if (hasLabel(labels, REBASE_SKIP_LABEL)) return skip(`it is labeled ${REBASE_SKIP_LABEL}`);
-    if (!hasLabel(labels, MERGE_LABEL)) return skip(`it is no longer labeled ${MERGE_LABEL}`);
+    if (trigger.kind !== "merge-command" && !hasLabel(labels, MERGE_LABEL)) {
+      return skip(`it is no longer labeled ${MERGE_LABEL}`);
+    }
     if (pr.head.repo?.full_name.toLowerCase() !== this.env.REBASE_REPO.toLowerCase()) {
       return skip(`its head is not in ${this.env.REBASE_REPO}`);
     }
@@ -319,15 +323,22 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
         `its branch ${pr.head.ref} is a build branch, whose conflicts stay with the scheduler's fix rounds`,
       );
     }
-    // The queue checked the delivery's sender live; the run reads the pull request's own label
-    // events again, so a label someone else re-added since stands or falls by that someone.
-    const labeled = await readLabeled(github, ref, pr.number, MERGE_LABEL);
-    const labeler = labeled && !labeled.bot && labeled.actor ? labeled.actor : null;
-    if (!labeler) {
-      return skip(`${MERGE_LABEL} was added by no one the pull request's events name`);
-    }
-    if (!(await hasWriteAccess(github, ref, labeler))) {
-      return skip(`${labeler}, who added ${MERGE_LABEL}, cannot push to the repository`);
+    if (trigger.kind === "merge-command") {
+      // The queue checked the commenter live; the run reads the comment again, so a comment
+      // deleted or edited since, or a commenter who can no longer push, ends the entry.
+      const problem = await mergeCommandProblem(github, ref, pr.number, trigger.commentId);
+      if (problem) return skip(problem);
+    } else {
+      // The queue checked the delivery's sender live; the run reads the pull request's own label
+      // events again, so a label someone else re-added since stands or falls by that someone.
+      const labeled = await readLabeled(github, ref, pr.number, MERGE_LABEL);
+      const labeler = labeled && !labeled.bot && labeled.actor ? labeled.actor : null;
+      if (!labeler) {
+        return skip(`${MERGE_LABEL} was added by no one the pull request's events name`);
+      }
+      if (!(await hasWriteAccess(github, ref, labeler))) {
+        return skip(`${labeler}, who added ${MERGE_LABEL}, cannot push to the repository`);
+      }
     }
 
     // `mergeable: null` is GitHub still computing; without it, `mergeable_state` says nothing.
@@ -521,14 +532,20 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
   }
 
   /** The run's comment on the pull request: the rebased report, or why the entry ended. */
-  async #comment(ended: Ended, pr: number, runId: string, step: ThinkWorkflowStep): Promise<void> {
+  async #comment(
+    ended: Ended,
+    trigger: Trigger,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<void> {
     if (ended.status === "current") return;
+    const pr = trigger.pr;
     await step.do("comment", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const input = {
         runId,
         repo: this.env.REBASE_REPO,
-        label: MERGE_LABEL,
+        via: trigger.kind === "merge-command" ? ("command" as const) : ("label" as const),
         headSha: ended.status === "rebased" ? ended.head : ended.headSha,
       };
       const body =
@@ -593,15 +610,25 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
    * with the merge to the queue.
    */
   async #handOver(
-    pr: number,
+    entry: Trigger,
     ended: Extract<Ended, { status: "rebased" | "current" }>,
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<RebaseResult> {
+    const pr = entry.pr;
     const handed = await step.do("request-review", GITHUB_RETRY, async () => {
       // Named after the head, so a retried hand-over finds its review run instead of starting
       // another, and a new head gets a new one.
-      const trigger: ReviewTrigger = { pr, kind: "rebase", deliveryId: handOverId(ended.head) };
+      const trigger: ReviewTrigger = {
+        pr,
+        kind: "rebase",
+        deliveryId: handOverId(ended.head, entry.deliveryId),
+      };
+      // A `/merge` entry's comment is the writer's merge instruction review reads live, in
+      // place of the label (`personInstructsMerge()` in `review/pr.ts`).
+      if (entry.kind === "merge-command" && entry.commentId !== undefined) {
+        trigger.mergeCommand = entry.commentId;
+      }
       const result = await (await reviewAgent(this.env, pr)).enqueue(trigger);
       log("review-requested", { runId, trigger, ...result });
       // The queue waits for the review run's report of what GitHub did with the merge, never

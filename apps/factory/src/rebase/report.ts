@@ -7,6 +7,7 @@
  */
 import { z } from "zod";
 import { agentMarkdown, inlineCode } from "../markdown.ts";
+import { MERGE_COMMAND, MERGE_LABEL } from "./webhook.ts";
 
 /** What the agent returns after rebasing. Every field is required; see the sentinels. */
 export const rebaseSchema = z.object({
@@ -105,7 +106,7 @@ export function renderRebaseComment(input: RebaseCommentInput): string {
   return lines.join("\n");
 }
 
-/** What a run-end comment shows: which run, where, why it ended, and the merge label. */
+/** What a run-end comment shows: which run, where, why it ended, and how to enter it again. */
 export interface EndCommentInput {
   runId: string;
   /** `owner/repo`, for absolute links: relative ones resolve against the page and 404. */
@@ -114,8 +115,18 @@ export interface EndCommentInput {
   headSha: string;
   /** Why the run ended, in the factory's or the agent's own words. */
   reason: string;
-  /** The merge label, whose removal or re-adding the comment names. */
-  label: string;
+  /**
+   * How the writer entered the pull request: the merge label, whose removal and re-adding the
+   * comment names, or the `/merge` command, which a writer comments again.
+   */
+  via: "label" | "command";
+}
+
+/** How a writer puts the pull request back in the queue, the way it entered. */
+function enterAgain(input: EndCommentInput): string {
+  return input.via === "command"
+    ? `someone who can push comments ${inlineCode(MERGE_COMMAND, { comment: true })}`
+    : `someone who can push adds the ${inlineCode(MERGE_LABEL, { comment: true })} label again, removing it first if it is still there`;
 }
 
 /**
@@ -137,7 +148,9 @@ function endReason(input: EndCommentInput): string {
 export function renderSkippedComment(input: EndCommentInput): string {
   return [
     commentMarker(input.runId),
-    `I took this pull request out of the merge queue and removed the ${inlineCode(input.label, { comment: true })} label: ${endReason(input)}.`,
+    input.via === "command"
+      ? `I took this pull request out of the merge queue: ${endReason(input)}. To enter it again, someone who can push comments ${inlineCode(MERGE_COMMAND, { comment: true })}.`
+      : `I took this pull request out of the merge queue and removed the ${inlineCode(MERGE_LABEL, { comment: true })} label: ${endReason(input)}.`,
     "",
     footer(input.runId, input.headSha),
   ].join("\n");
@@ -151,7 +164,7 @@ export function renderSkippedComment(input: EndCommentInput): string {
 export function renderSupersededComment(input: EndCommentInput): string {
   return [
     commentMarker(input.runId),
-    `Someone pushed to this pull request while I was rebasing it, so I stopped and moved nothing: ${endReason(input)}. To put the new head in the merge queue, someone who can push adds the ${inlineCode(input.label, { comment: true })} label again, removing it first if it is still there.`,
+    `Someone pushed to this pull request while I was rebasing it, so I stopped and moved nothing: ${endReason(input)}. To put the new head in the merge queue, ${enterAgain(input)}.`,
     "",
     footer(input.runId, input.headSha),
   ].join("\n");
@@ -164,7 +177,7 @@ export function renderSupersededComment(input: EndCommentInput): string {
 export function renderFailedComment(input: EndCommentInput): string {
   return [
     commentMarker(input.runId),
-    `I could not rebase this pull request: ${endReason(input)}. Someone who can push adds the ${inlineCode(input.label, { comment: true })} label again, removing it first if it is still there, to try again.`,
+    `I could not rebase this pull request: ${endReason(input)}. To try again, ${enterAgain(input)}.`,
     "",
     footer(input.runId, input.headSha),
   ].join("\n");

@@ -77,7 +77,7 @@ describe("stopReason", () => {
   });
 
   it("stops a merge the rebase queue ordered when the writer took the merge label off", () => {
-    const order = { byLabel: true };
+    const order = { queued: true, byLabel: true };
     expect(stopReason(state({ labels: [MERGE_LABEL] }), REVIEWED, order)).toBeNull();
     expect(stopReason(state(), REVIEWED, order)).toEqual({
       status: "stopped",
@@ -87,7 +87,9 @@ describe("stopReason", () => {
 
   it("reads the merge label only for the queue's merge, not for every review run", () => {
     expect(stopReason(state(), REVIEWED)).toBeNull();
-    expect(stopReason(state(), REVIEWED, { byLabel: false })).toBeNull();
+    expect(stopReason(state(), REVIEWED, { queued: false, byLabel: false })).toBeNull();
+    // A `/merge` entry merges without the label.
+    expect(stopReason(state(), REVIEWED, { queued: true, byLabel: false })).toBeNull();
     expect(stopReason(state({ labels: [MERGE_LABEL] }), REVIEWED)).toBeNull();
   });
 });
