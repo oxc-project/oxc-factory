@@ -172,3 +172,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 ## 2026-12-08 16:20Z: who builds steps 1–4; skills/.github design (r4)
 - Asked "isn't we let factory to do it?", r4 explained why the note PR, phase 0, #89 and the skills rule are sessions (they unblock the factory's loop or touch its security floor / .github) and offered moving #89 + phase 0 (minus D4) to a factory direction. User: "keep the four sessions".
 - Skills/.github design (worker session_018ogydafSxnjN7EHWUgUX6d): PR A, planned builds may change files inside exactly `.agents/skills/` (rest of .agents/, .github/, .vite-hooks/ stay forbidden; review never merges .agents/; build/review read skills from default/base); PR B, all-.github/ tasks become "draft": diff posted fenced as an issue comment, no branch/commit/PR, "drafted" state closed out by a writer's tick, mixed tasks stay person, lands after #89; implement: run boards stay on the triage floor. User: "yes to 1, 2, 3".
+
+## 2026-12-08 16:33Z: E2 is a bug fix (r4)
+- User: "E2 counts as a bug fix, let it merge". Phase 0 E2 (transient retries) merges under Q2 without per-PR approval.
