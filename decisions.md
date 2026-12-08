@@ -151,3 +151,6 @@ Run started 2026-12-04, handed off from the factory-foundation run (board `coord
 ## 2026-12-08 13:35Z: models after Opus fell back (r3)
 - User: "we need to change a strong open source model now" (relayed by r2), then, after the Workers AI catalog showed no Kimi: "use deepseek for implement glm for plan".
 - Coordinator's reading for the unstated parts: build agent on `@cf/deepseek-ai/deepseek-v4.1-flash-1017` with GLM-5.3 fallback; plan agent on `@cf/zai-org/glm-5.3` with DeepSeek fallback; triage, review and bump-deps stay on GLM-5.3 (what served them in practice) with DeepSeek fallback. Opus dropped as primary until the gateway account can pay. Model change PR: the user approves it in the worker's session.
+
+## 2026-12-08 15:00Z: t09 / #80 (r3)
+- User: "i'd prefer label". t09 keeps the `merge: run` label: relay.yml takes `labeled` from `pull_request_target` (the board's brief), since `pull_request` never runs on a conflicted PR (GitHub docs). Requires an Actions event policy allowing `pull_request_target` for relay.yml (GitHub blocks it by default on public repos since 2026-12-02: F14's cause). The user arranges the policy; t09 waits for it.
