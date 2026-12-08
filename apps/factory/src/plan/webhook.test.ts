@@ -44,7 +44,14 @@ function labeled(
 
 describe("isPlanLabel", () => {
   it("matches every plan: label, in any case", () => {
-    for (const name of ["plan: run", "Plan: Ready", "plan: approved", "plan:x", " PLAN: y"]) {
+    for (const name of [
+      "plan: run",
+      "plan: planning",
+      "Plan: Ready",
+      "plan: approved",
+      "plan:x",
+      " PLAN: y",
+    ]) {
       expect(isPlanLabel(name)).toBe(true);
     }
     for (const name of ["planning", "plan", "triage: implement", "direction"]) {
@@ -69,6 +76,9 @@ describe("route", () => {
       ["issues", { ...labeled("plan: run"), action: "unlabeled" }],
       ["issues", { ...labeled("plan: run"), action: "opened" }],
       ["issues", labeled("plan: ready")],
+      // The factory's own progress label, whoever adds or removes it.
+      ["issues", labeled("plan: planning")],
+      ["issues", { ...labeled("plan: planning"), action: "unlabeled" }],
       ["issues", labeled("direction")],
       ["issues", labeled(undefined)],
       ["issues", { ...labeled("plan: run"), repository: { full_name: "a/b" } }],
