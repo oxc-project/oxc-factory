@@ -42,6 +42,23 @@ export const PLAN_LABELS = {
   },
 } as const;
 
+/**
+ * The plan-free shortcut's label (`src/plan/implement.ts`): a writer adds `implement: run` to a
+ * scoped issue, and the factory writes a one-task board from it, records the label as the board's
+ * approval, and removes it. Triage skips every issue with an `implement:` label.
+ */
+export const IMPLEMENT_LABEL = {
+  name: "implement: run",
+  color: "1d76db",
+  description:
+    "A writer adds this to have the factory build this issue as it stands, as one task without a plan",
+} as const;
+
+/** Whether `name` is the shortcut's label, or any other `implement:` label. */
+export function isImplementLabel(name: string): boolean {
+  return name.trim().toLowerCase().startsWith("implement:");
+}
+
 /** Marks the one status comment of a direction, which every run updates. */
 export function statusMarker(issue: number): string {
   return `<!-- oxc-factory:direction issue=${issue} -->`;
@@ -100,6 +117,8 @@ export function isPlanLabel(name: string): boolean {
  * What started a plan agent's run:
  * - `plan`: `plan: run` was added; the run plans (or plans again);
  * - `approve`: `plan: approved` was added; the run records the approval of the board;
+ * - `implement`: `implement: run` was added; the run writes a one-task board from the issue and
+ *   records the label as its approval (`implementBoard()`), refusing an issue that has a board;
  * - `answer`: someone ticked a box in the status comment, or commented a quote-reply of a
  *   question; the run records the answers of writers and plans again;
  * - `advance`: something an approved board's build waits for may have happened (`plan: stop`
@@ -108,7 +127,7 @@ export function isPlanLabel(name: string): boolean {
  * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
  * queue drops behind a pending run loses nothing.
  */
-export type PlanTriggerKind = "plan" | "approve" | "answer" | "advance";
+export type PlanTriggerKind = "plan" | "approve" | "implement" | "answer" | "advance";
 
 /** What an `advance` trigger is about; the run recomputes everything whatever it is. */
 export type AdvanceReason = "stop" | "pr-closed" | "close-out" | "build" | "review";
@@ -161,7 +180,11 @@ export type LabelTrigger = PlanTrigger & { kind: LabelKind };
 
 /** The label whose addition is `kind`'s trigger (`answer` has none). */
 export function triggerLabel(kind: LabelKind): string {
-  return kind === "plan" ? PLAN_LABELS.run.name : PLAN_LABELS.approved.name;
+  return kind === "plan"
+    ? PLAN_LABELS.run.name
+    : kind === "implement"
+      ? IMPLEMENT_LABEL.name
+      : PLAN_LABELS.approved.name;
 }
 
 export type PlanRoute = { trigger: PlanTrigger } | { ignore: string };
@@ -188,9 +211,10 @@ export function planAuthority(trigger: PlanTrigger): Authority {
 }
 
 /**
- * Decides whether a webhook delivery starts a plan or approval run: an `issues.labeled` adding
- * `plan: run` or `plan: approved` to an open issue (not a pull request) in `repo`, by someone
- * who is not a bot; or an advance, when `plan: stop` is added the same way. Everything else is ignored here, and goes on to triage's route. Who added
+ * Decides whether a webhook delivery starts a plan, approval or implement run: an
+ * `issues.labeled` adding `plan: run`, `plan: approved` or `implement: run` to an open issue (not
+ * a pull request) in `repo`, by someone who is not a bot; or an advance, when `plan: stop` is
+ * added the same way. Everything else is ignored here, and goes on to triage's route. Who added
  * the label is read from the issue's events by the queue and again by the run, never taken from
  * the payload.
  */
@@ -215,9 +239,11 @@ export function route(
       ? "plan"
       : label === PLAN_LABELS.approved.name
         ? "approve"
-        : label === PLAN_LABELS.stop.name
-          ? "advance"
-          : null;
+        : label === IMPLEMENT_LABEL.name
+          ? "implement"
+          : label === PLAN_LABELS.stop.name
+            ? "advance"
+            : null;
   if (!kind) return { ignore: `labeled ${payload.label?.name ?? "(none)"}` };
   if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
   if (issue.state !== "open") return { ignore: "issue is closed" };

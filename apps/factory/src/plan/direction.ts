@@ -250,3 +250,42 @@ export async function readDirection(
     },
   };
 }
+
+/**
+ * When the issue's body and title were last edited, as GitHub's GraphQL API records them (the
+ * body's `lastEditedAt`; the newest title rename), `null` for never. The REST API has neither: its
+ * `updated_at` also moves for labels and comments, and only to the second.
+ */
+export async function readEditTimes(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+): Promise<{ body: string | null; title: string | null }> {
+  const data = await github.graphql<{
+    repository: {
+      issue: {
+        lastEditedAt: string | null;
+        timelineItems: { nodes: ({ createdAt?: string } | null)[] };
+      } | null;
+    } | null;
+  }>(
+    `query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) {
+          lastEditedAt
+          timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) {
+            nodes { ... on RenamedTitleEvent { createdAt } }
+          }
+        }
+      }
+    }`,
+    { owner: ref.owner, name: ref.repo, number: issue },
+  );
+  const found = data.repository?.issue;
+  if (!found) throw new Error(`GraphQL found no issue #${issue}`);
+  const renamed = found.timelineItems.nodes.at(-1);
+  if (renamed && typeof renamed.createdAt !== "string") {
+    throw new Error(`GraphQL returned a title rename of #${issue} without its time`);
+  }
+  return { body: found.lastEditedAt, title: renamed?.createdAt ?? null };
+}

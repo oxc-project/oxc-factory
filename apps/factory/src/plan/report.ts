@@ -8,7 +8,13 @@ import { BOARD_FILE, type Board, type BoardAnswer } from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
 import type { Notice } from "./schedule.ts";
 import { STATUS_FILE, type BuildStatus, type TaskStatus } from "./status.ts";
-import { PLAN_LABELS, doneLabel, statusMarker, statusRevisionMarker } from "./webhook.ts";
+import {
+  IMPLEMENT_LABEL,
+  PLAN_LABELS,
+  doneLabel,
+  statusMarker,
+  statusRevisionMarker,
+} from "./webhook.ts";
 
 export { statusMarker };
 
@@ -233,7 +239,7 @@ export function renderStatus(input: {
   const boardLink = `[\`${BOARD_FILE}\`](https://github.com/${repo}/blob/${sha}/${BOARD_FILE})`;
   lines.push(`Board: ${boardLink} at ${commitLink(repo, sha)} on \`${branch}\`.`, "");
   if (approval) {
-    const recorded = `**Approved** by ${inlineCode(approval.by)} at ${commitLink(repo, approval.sha)} (\`${PLAN_LABELS.approved.name}\` added ${approval.at}, recorded in ${commitLink(repo, approval.commit)}).`;
+    const recorded = `**Approved** by ${inlineCode(approval.by)} at ${commitLink(repo, approval.sha)} (\`${board.source === "implement" ? IMPLEMENT_LABEL.name : PLAN_LABELS.approved.name}\` added ${approval.at}, recorded in ${commitLink(repo, approval.commit)}).`;
     if (build) {
       lines.push(recorded, "", ...buildLines(board, build));
     } else {
@@ -335,6 +341,20 @@ export function renderApproved(
   return [
     runMarker(runId),
     `Approved by ${inlineCode(by)}: ${commitLink(repo, sha)}. See [the plan](${statusUrl}).`,
+  ].join("\n");
+}
+
+/** The comment of an implement run, which wrote the board from the issue and approved it. */
+export function renderImplementing(
+  runId: string,
+  repo: string,
+  by: string,
+  sha: string,
+  statusUrl: string,
+) {
+  return [
+    runMarker(runId),
+    `${inlineCode(by)} added \`implement: run\`: the factory wrote this issue as a one-task board, ${commitLink(repo, sha)}, approved by that label, and builds it. A person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["planned-task"]\`. See [the plan](${statusUrl}).`,
   ].join("\n");
 }
 

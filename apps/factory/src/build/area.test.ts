@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { areaViolations } from "./area.ts";
+import { areaViolations, implementForbidden } from "./area.ts";
 
 const file = (path: string) => ({ path, link: false });
 
@@ -38,5 +38,28 @@ describe("areaViolations", () => {
 
   it("refuses everything for an empty area", () => {
     expect(areaViolations([file("a")], [])?.outside).toEqual(["a"]);
+  });
+});
+
+describe("the implement: run area", () => {
+  it("admits every path, and refuses only what runs in CI or at deploy on top of the bars", () => {
+    const changes = [
+      file("src/a.ts"),
+      file("docs/deep/b.md"),
+      file("package.json"),
+      file("apps/x/vite.config.ts"),
+      file("pnpm-lock.yaml"),
+    ];
+    expect(areaViolations(changes, ["**"])).toBeNull();
+    expect(implementForbidden(changes)).toEqual([
+      "package.json",
+      "apps/x/vite.config.ts",
+      "pnpm-lock.yaml",
+    ]);
+    expect(implementForbidden([file("src/a.ts")])).toEqual([]);
+    expect(areaViolations([{ path: "src/link", link: true }], ["**"])).toEqual({
+      outside: [],
+      links: ["src/link"],
+    });
   });
 });

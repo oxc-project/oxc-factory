@@ -6,6 +6,7 @@ import { branchState, branchTip } from "../changes.ts";
 import {
   appCredentials,
   connectApp,
+  ensureLabels,
   hasWriteAccess,
   parseRepo,
   type Octokit,
@@ -79,13 +80,16 @@ import {
   directionHash,
   loadDirection,
   readDirection,
+  readEditTimes,
   type Direction,
+  type Labeled,
   type ListedEvent,
 } from "./direction.ts";
 import { SKILL_PATH, fixPlanPrompt, planPrompt } from "./prompt.ts";
 import {
   renderAnswerNotes,
   renderApproved,
+  renderImplementing,
   renderNotices,
   renderPlanInvalid,
   renderPlanReady,
@@ -109,7 +113,14 @@ import {
   type TaskFacts,
 } from "./schedule.ts";
 import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
-import { PLAN_LABELS, triggerLabel, type LabelTrigger, type PlanTrigger } from "./webhook.ts";
+import { changedAfterLabel, editedSinceLabel, implementBoard } from "./implement.ts";
+import {
+  IMPLEMENT_LABEL,
+  PLAN_LABELS,
+  triggerLabel,
+  type LabelTrigger,
+  type PlanTrigger,
+} from "./webhook.ts";
 import { labelNames } from "../webhook.ts";
 
 export type PlanResult =
@@ -120,6 +131,7 @@ export type PlanResult =
   | { status: "refused"; reason: string; comment: string }
   | { status: "label-refused"; reason: string; comment: string }
   | { status: "approved"; sha: string; by: string; commit: string; comment: string }
+  | { status: "implementing"; sha: string; by: string; commit: string; comment: string }
   | { status: "advanced"; tip: string; actions: number }
   | { status: "on-hold"; reason: string; comment: string };
 
@@ -268,7 +280,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             ? await this.#answer(trigger, runId, step)
             : trigger.kind === "approve"
               ? await this.#approve(trigger as LabelTrigger, runId, step)
-              : await this.#plan(trigger as LabelTrigger, runId, step);
+              : trigger.kind === "implement"
+                ? await this.#implement(trigger as LabelTrigger, runId, step)
+                : await this.#plan(trigger as LabelTrigger, runId, step);
     } catch (error) {
       failed = true;
       // Code outside steps reruns on every replay, and the steps below replay the run.
@@ -357,7 +371,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       trigger.issue,
       renderRefused({
         runId,
-        what: trigger.kind === "approve" ? "Approval" : "Planning",
+        what:
+          trigger.kind === "approve"
+            ? "Approval"
+            : trigger.kind === "implement"
+              ? "Implementing"
+              : "Planning",
         reason: `${reason}; the factory removed \`${label}\``,
         details,
         statusUrl: status,
@@ -804,47 +823,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // The label's time, not the step's, so a retried step writes the same tree.
       at: loaded.labeled.at,
     };
-    const commit = await step.do("record", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
-      if (current.tip === null || current.problem !== null) {
-        throw new Error(`${branch} changed while the approval was recorded`);
-      }
-      const approvalText = `${JSON.stringify(record, null, 2)}\n`;
-      const files = { [BOARD_FILE]: { sha: checked.boardBlob }, [APPROVAL_FILE]: approvalText };
-      let tip: string;
-      if (current.tip === sha) {
-        tip = await writeRevision(github, this.#repo, {
-          repositoryId: (await github.rest.repos.get(this.#repo)).data.node_id,
-          issue: trigger.issue,
-          from: sha,
-          parent: sha,
-          files,
-          message: `Approve the plan for #${trigger.issue}\n\nApproved by ${loaded.by} at ${sha}.`,
-        });
-      } else {
-        // A retry after the move: only this very approval commit may be there.
-        const { data: tipCommit } = await github.rest.git.getCommit({
-          ...this.#repo,
-          commit_sha: current.tip,
-        });
-        const { data: tree } = await github.rest.git.createTree({
-          ...this.#repo,
-          tree: [
-            { path: BOARD_FILE, mode: "100644", type: "blob", sha: checked.boardBlob },
-            { path: APPROVAL_FILE, mode: "100644", type: "blob", content: approvalText },
-          ],
-        });
-        const mine = isOwnRevision(
-          { parents: tipCommit.parents.map((commit) => commit.sha), tree: tipCommit.tree.sha },
-          { parent: sha, tree: tree.sha },
-        );
-        if (!mine) throw new Error(`${branch} moved from ${sha} before the approval was recorded`);
-        tip = current.tip;
-      }
-      log("approval-recorded", { runId, branch, sha, by: loaded.by, commit: tip });
-      return tip;
-    });
+    const commit = await this.#recordApproval(
+      step,
+      runId,
+      trigger.issue,
+      record,
+      checked.boardBlob,
+    );
 
     const status = await step.do("status", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
@@ -878,6 +863,263 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       log("run-end", { runId, status: "approved", sha, by: loaded.by, commit });
     });
     return { status: "approved", sha, by: loaded.by, commit, comment };
+  }
+
+  /**
+   * An implement run (`implement: run` added): the plan-free shortcut. Checks the labeler live
+   * (`checkLabeler()`), refuses an issue that already has a board branch or changed after the
+   * label was added (`changedAfterLabel()`), writes the one-task board `implementBoard()` makes
+   * from the issue as the branch's first revision, and records the label as its approval, so the
+   * reconcile that ends the run starts its build like any approved board's. No sandbox and no
+   * planner: nothing but the issue's own title and body reaches the board.
+   */
+  async #implement(
+    trigger: LabelTrigger,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<PlanResult> {
+    const repo = this.env.PLAN_REPO;
+    const branch = planBranch(trigger.issue);
+    const label = IMPLEMENT_LABEL.name;
+
+    type Load =
+      | { skip: string }
+      | { refuse: string; details?: string[] }
+      | { labeled: Labeled; text: string };
+    const loaded = await step.do("load-implement", GITHUB_RETRY, async (): Promise<Load> => {
+      log("implement-start", { runId, repo, trigger });
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { data: issue } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: trigger.issue,
+      });
+      if (issue.pull_request || issue.state !== "open") {
+        log("run-end", { runId, status: "skipped", reason: "the issue is not an open issue" });
+        return { skip: "the issue is not an open issue" };
+      }
+      const checked = await checkLabeler(github, this.#repo, trigger, labelNames(issue.labels));
+      if ("skip" in checked) {
+        log("run-end", { runId, status: "skipped", reason: checked.skip });
+        return checked;
+      }
+      if ("refuse" in checked) return checked;
+      const { labeled } = checked;
+      // The label approves the issue as it stood then: an edit since may not be what the writer
+      // read.
+      if (changedAfterLabel(issue.updated_at, labeled.at)) {
+        return {
+          refuse: `the issue changed at ${issue.updated_at}, after \`${label}\` was added at ${labeled.at}; review it, then add \`${label}\` again`,
+        };
+      }
+      // `updated_at` is only to the second, and the label itself sets it: read the edits' own
+      // times, after the issue, so an edit since the read above shows too.
+      const edits = await readEditTimes(github, this.#repo, trigger.issue);
+      if (editedSinceLabel([edits.body, edits.title], labeled.at)) {
+        return {
+          refuse: `the issue's title or body was edited at or after the second \`${label}\` was added (${labeled.at}); review it, then add \`${label}\` again`,
+        };
+      }
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip !== null) {
+        return {
+          refuse: `the issue already has a plan board, \`${branch}\`; use the \`plan:\` labels for it`,
+        };
+      }
+      const defaultBranch = (await github.rest.repos.get(this.#repo)).data.default_branch;
+      const head = await branchTip(github, this.#repo, defaultBranch);
+      if (head === null) throw new Error(`The default branch ${defaultBranch} is missing`);
+      const policy = await readPolicyFile(github, this.#repo, head, runId);
+      if (!policy.ok) {
+        return { refuse: `\`${POLICY_PATH}\` on the default branch is invalid` };
+      }
+      const body = issue.body ?? "";
+      const board = implementBoard({
+        repo,
+        issue: trigger.issue,
+        url: issue.html_url,
+        title: issue.title,
+        body,
+        direction: {
+          title: issue.title,
+          sha256: await directionHash(issue.title, body),
+          updated_at: issue.updated_at,
+        },
+        baseSha: head,
+        runId,
+        plannedAt: new Date().toISOString(),
+      });
+      // Checked as every later reader checks it, so a board they would refuse is never written.
+      const text = `${JSON.stringify(board, null, 2)}\n`;
+      const valid = checkBoard(text, { repo, issue: trigger.issue }, policy.policy);
+      if (!valid.ok)
+        return { refuse: "the issue does not make a valid board", details: valid.errors };
+      // The labels the build's advance sets.
+      const repoLabels = await github.paginate(github.rest.issues.listLabelsForRepo, {
+        ...this.#repo,
+        per_page: 100,
+      });
+      await ensureLabels(
+        github,
+        this.#repo,
+        repoLabels.map((name) => name.name),
+        Object.values(PLAN_LABELS),
+      );
+      log("implement-loaded", { runId, by: labeled.actor, sha256: board.direction.sha256, head });
+      return { labeled, text };
+    });
+    if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
+    if ("refuse" in loaded) {
+      return this.#refuseLabel(step, runId, trigger, loaded.refuse, loaded.details ?? []);
+    }
+    const { labeled, text } = loaded;
+    // Removed once the labeler is checked, so adding it again tries again. `plan: approved` goes
+    // on first and stays, as on an approved plan board: it keeps triage off the issue
+    // (`isPlanLabel()`) once the build ends or holds and `plan: building` is gone. Added by the
+    // App, it resumes and approves nothing: those read only writers' label events.
+    await step.do("remove-implement-label", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      await github.rest.issues.addLabels({
+        ...this.#repo,
+        issue_number: trigger.issue,
+        labels: [PLAN_LABELS.approved.name],
+      });
+      await removeLabels(github, this.#repo, trigger.issue, [label]);
+    });
+
+    const published = await step.do("publish-board", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      let sha: string;
+      if (current.tip === null) {
+        sha = await writeRevision(github, this.#repo, {
+          repositoryId: (await github.rest.repos.get(this.#repo)).data.node_id,
+          issue: trigger.issue,
+          from: null,
+          parent: null,
+          files: { [BOARD_FILE]: text },
+          message: `Implement #${trigger.issue}\n\nRun ${runId}: \`${label}\` added by ${labeled.actor}.`,
+        });
+      } else {
+        // A retry after the move finds this very revision, a root holding this board; a board
+        // anyone else wrote since load-implement refuses.
+        const { data: tipCommit } = await github.rest.git.getCommit({
+          ...this.#repo,
+          commit_sha: current.tip,
+        });
+        const { data: tree } = await github.rest.git.createTree({
+          ...this.#repo,
+          tree: [{ path: BOARD_FILE, mode: "100644", type: "blob", content: text }],
+        });
+        const mine =
+          current.problem === null &&
+          isOwnRevision(
+            { parents: tipCommit.parents.map((commit) => commit.sha), tree: tipCommit.tree.sha },
+            { parent: null, tree: tree.sha },
+          );
+        if (!mine) return { ok: false as const, refused: `\`${branch}\` appeared meanwhile` };
+        sha = current.tip;
+      }
+      const blob = (await treeFiles(github, this.#repo, sha)).get(BOARD_FILE);
+      if (blob === undefined) throw new Error(`${sha} has no ${BOARD_FILE}`);
+      log("board-published", { runId, branch, sha, implement: true });
+      return { ok: true as const, sha, blob };
+    });
+    if (!published.ok) return this.#refusePlan(step, runId, trigger.issue, published.refused);
+    const { sha } = published;
+
+    const record: ApprovalRecord = {
+      approved_sha: sha,
+      by: labeled.actor,
+      event_id: labeled.eventId,
+      at: labeled.at,
+    };
+    const commit = await this.#recordApproval(step, runId, trigger.issue, record, published.blob);
+    const board = JSON.parse(text) as Board;
+    const status = await step.do("status", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      return upsertMarkedComment(
+        github,
+        this.#repo,
+        trigger.issue,
+        botLogin,
+        statusMarker(trigger.issue),
+        renderStatus({
+          repo,
+          board,
+          sha,
+          branch,
+          approval: { by: labeled.actor, sha, commit, at: labeled.at },
+        }),
+      );
+    });
+    const comment = await this.#comment(
+      step,
+      runId,
+      trigger.issue,
+      renderImplementing(runId, repo, labeled.actor, sha, status),
+    );
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "implementing", sha, by: labeled.actor, commit });
+    });
+    return { status: "implementing", sha, by: labeled.actor, commit, comment };
+  }
+
+  /**
+   * Records `record` as the approval of `record.approved_sha`, the board branch's tip: a revision
+   * on top of it that keeps its `board.json` blob (`boardBlob`) and adds `approval.json`, by
+   * compare-and-swap. A retry after the move finds this very commit at the tip and keeps it.
+   * Returns the approval commit.
+   */
+  async #recordApproval(
+    step: ThinkWorkflowStep,
+    runId: string,
+    issue: number,
+    record: ApprovalRecord,
+    boardBlob: string,
+  ): Promise<string> {
+    const branch = planBranch(issue);
+    const sha = record.approved_sha;
+    return step.do("record", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const current = await readBoardBranch(github, this.#repo, issue, botLogin);
+      if (current.tip === null || current.problem !== null) {
+        throw new Error(`${branch} changed while the approval was recorded`);
+      }
+      const approvalText = `${JSON.stringify(record, null, 2)}\n`;
+      const files = { [BOARD_FILE]: { sha: boardBlob }, [APPROVAL_FILE]: approvalText };
+      let tip: string;
+      if (current.tip === sha) {
+        tip = await writeRevision(github, this.#repo, {
+          repositoryId: (await github.rest.repos.get(this.#repo)).data.node_id,
+          issue: issue,
+          from: sha,
+          parent: sha,
+          files,
+          message: `Approve the plan for #${issue}\n\nApproved by ${record.by} at ${sha}.`,
+        });
+      } else {
+        // A retry after the move: only this very approval commit may be there.
+        const { data: tipCommit } = await github.rest.git.getCommit({
+          ...this.#repo,
+          commit_sha: current.tip,
+        });
+        const { data: tree } = await github.rest.git.createTree({
+          ...this.#repo,
+          tree: [
+            { path: BOARD_FILE, mode: "100644", type: "blob", sha: boardBlob },
+            { path: APPROVAL_FILE, mode: "100644", type: "blob", content: approvalText },
+          ],
+        });
+        const mine = isOwnRevision(
+          { parents: tipCommit.parents.map((commit) => commit.sha), tree: tipCommit.tree.sha },
+          { parent: sha, tree: tree.sha },
+        );
+        if (!mine) throw new Error(`${branch} moved from ${sha} before the approval was recorded`);
+        tip = current.tip;
+      }
+      log("approval-recorded", { runId, branch, sha, by: record.by, commit: tip });
+      return tip;
+    });
   }
 
   /**
