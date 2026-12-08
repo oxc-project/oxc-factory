@@ -1,3 +1,4 @@
+import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { planAgent } from "../agents.ts";
@@ -42,7 +43,7 @@ import {
 } from "../steps.ts";
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations } from "./area.ts";
-import type { BuildResult } from "./outcome.ts";
+import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
 import { SKILL_PATH, buildPrompt, gatePrompt } from "./prompt.ts";
 import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
 import type { BuildTrigger } from "./trigger.ts";
@@ -67,7 +68,7 @@ type Verified =
 
 const failed = (reason: string, retry: boolean): Ended => ({ status: "failed", retry, reason });
 
-/** The sandbox's start, set once the prepare step has run (or replayed). */
+/** The sandbox's start, set by the prepare-start step just before prepare (or its replay). */
 interface Clock {
   startedAt: number | null;
 }
@@ -118,14 +119,19 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
         "record-failed-run",
         runId,
         clock,
-        failed("the run failed", true),
+        failed("the run failed", retryAfterError(error)),
       ).catch(() => null);
     } finally {
-      await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
+      try {
+        await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
+      } finally {
+        // After the record, so the advance reads it; after cleanup, so the task's next queued
+        // run never meets this run's sandbox. Even when cleanup fails: the result is recorded,
+        // and nothing else advances the board for a build that opened no pull request. The next
+        // run's prepare destroys a sandbox cleanup left behind.
+        await this.#handBack(step, trigger, runId);
+      }
     }
-    // After the record, so the advance reads it; after cleanup, so the task's next queued run
-    // never meets this run's sandbox.
-    await this.#handBack(step, trigger, runId);
     if (failure !== null || result === null) throw failure?.error;
     await step.reportComplete(result);
     return result;
@@ -163,12 +169,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     // so a replay never clears a prompt this run already submitted.
     await step.do("reset-conversation", () => this.agent.resetConversation());
 
-    const { headSha, startedAt } = await step.do("prepare", PREPARE_STEP, async () => {
-      const startedAt = Date.now();
-      const prepared = await prepareSandbox(this.agent, this.#creds, repo, runId);
-      return { headSha: prepared.headSha, startedAt };
-    });
-    clock.startedAt = startedAt;
+    // Its own step, before prepare, so a prepare that fails every retry still counts its sandbox
+    // time against the board's budget.
+    clock.startedAt = await step.do("prepare-start", async () => Date.now());
+    const { headSha } = await step.do("prepare", PREPARE_STEP, () =>
+      prepareSandbox(this.agent, this.#creds, repo, runId),
+    );
 
     // From GitHub at the cloned commit, before the agent writes anything; see readPolicyFile().
     const policyRead = await step.do("read-policy", GITHUB_RETRY, async () => {
@@ -180,12 +186,23 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     const policy = policyRead.policy;
 
     // From the default branch through the API, never from the sandbox.
-    const skill = await step.do("read-skill", GITHUB_RETRY, async () => {
+    const skillRead = await step.do("read-skill", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      const content = await readSkillAt(github, this.#repo, headSha, SKILL_PATH);
+      let content: string;
+      try {
+        content = await readSkillAt(github, this.#repo, headSha, SKILL_PATH);
+      } catch (error) {
+        // A missing, empty or oversized skill: the same on every attempt until someone commits
+        // one, so it fails without spending the task's retry.
+        if (!(error instanceof NonRetryableError)) throw error;
+        log("skill-invalid", { runId, path: SKILL_PATH, error: error.message }, "error");
+        return { ok: false as const };
+      }
       log("skill", { runId, path: SKILL_PATH, content });
-      return content;
+      return { ok: true as const, content };
     });
+    if (!skillRead.ok) return failed(`${SKILL_PATH} is missing or invalid`, false);
+    const skill = skillRead.content;
 
     let report: BuildReport = await step.prompt("implement", {
       prompt: buildPrompt({ repo, headSha, skill, issue: trigger.issue, summary, task }),
@@ -449,7 +466,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     ended: Ended,
   ): Promise<BuildResult> {
     return step.do(name, GITHUB_RETRY, async () => {
-      const ms = clock.startedAt === null ? 0 : Math.max(0, Date.now() - clock.startedAt);
+      const ms = sandboxMs(clock.startedAt, Date.now());
       const result: BuildResult = { ...ended, ms };
       await this.agent.recordResult(runId, result);
       log("run-end", { runId, ...result });

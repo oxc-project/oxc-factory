@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { UNKNOWN_RUN_MS, runOutcome } from "./outcome.ts";
+import { UNKNOWN_RUN_MS, retryAfterError, runOutcome, sandboxMs } from "./outcome.ts";
 
 const missing = { status: "missing" } as const;
 
@@ -47,5 +47,30 @@ describe("runOutcome", () => {
       ms: UNKNOWN_RUN_MS,
       retry: true,
     });
+  });
+});
+
+describe("sandboxMs", () => {
+  it("counts from the prepare-start step, so a failed prepare uses up budget", () => {
+    expect(sandboxMs(1_000, 61_000)).toBe(60_000);
+  });
+
+  it("counts nothing for a run that never reached prepare, and never less than nothing", () => {
+    expect(sandboxMs(null, 61_000)).toBe(0);
+    expect(sandboxMs(61_000, 1_000)).toBe(0);
+  });
+});
+
+describe("retryAfterError", () => {
+  it("spends no retry on a NonRetryableError, as the Workflows runtime names it", () => {
+    const error = new Error(".agents/skills/build/SKILL.md not found in the repository.");
+    error.name = "NonRetryableError";
+    expect(retryAfterError(error)).toBe(false);
+  });
+
+  it("lets a retry change any other error", () => {
+    expect(retryAfterError(new Error("socket hang up"))).toBe(true);
+    expect(retryAfterError(new TypeError("x"))).toBe(true);
+    expect(retryAfterError("a string")).toBe(true);
   });
 });
