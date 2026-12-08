@@ -3,7 +3,8 @@
   "triage_forbidden": [],
   "auto_merge": {
     "triage-fix": ["README.md", "docs/**/*.md"],
-    "bump-deps": []
+    "bump-deps": [],
+    "planned-task": []
   },
   "tests_and_build_configs_run_at_deploy": true
 }

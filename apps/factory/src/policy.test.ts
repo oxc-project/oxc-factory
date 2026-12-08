@@ -26,7 +26,7 @@ describe("parsePolicy", () => {
       policy: {
         bump_deps_forbidden: ["src/"],
         triage_forbidden: [],
-        auto_merge: { "triage-fix": [], "bump-deps": [] },
+        auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [] },
         tests_and_build_configs_run_at_deploy: true,
       },
     });
@@ -69,11 +69,11 @@ describe("parsePolicy", () => {
   it("reads auto_merge per kind, each list empty when left out", () => {
     expect(parsePolicy('{"auto_merge": {"triage-fix": ["docs/"]}}')).toMatchObject({
       ok: true,
-      policy: { auto_merge: { "triage-fix": ["docs/"], "bump-deps": [] } },
+      policy: { auto_merge: { "triage-fix": ["docs/"], "bump-deps": [], "planned-task": [] } },
     });
     expect(parsePolicy('{"auto_merge": {}}')).toMatchObject({
       ok: true,
-      policy: { auto_merge: { "triage-fix": [], "bump-deps": [] } },
+      policy: { auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [] } },
     });
   });
 
@@ -83,7 +83,7 @@ describe("parsePolicy", () => {
       { auto_merge: { maintainer: ["**"] } },
       { auto_merge: ["docs/"] },
       { auto_merge: { "triage-fix": "docs/" } },
-      { auto_merge: { "bump-deps": ["/docs"] } },
+      { auto_merge: { "bump-deps": ["/docs"], "planned-task": [] } },
       { auto_merge: { "triage-fix": Array.from({ length: 101 }, () => "a") } },
       { auto_merge: null },
       // Removed: a file that still has it must not leave its paths to an allowlist it never set.

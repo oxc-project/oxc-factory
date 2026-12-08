@@ -312,7 +312,7 @@ describe("repository policy", () => {
     const policy: RepoPolicy = {
       bump_deps_forbidden: ["crates/*/src/**/*.rs"],
       triage_forbidden: ["deploy/", ".github/workflows/release.yml"],
-      auto_merge: { "triage-fix": [], "bump-deps": [] },
+      auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [] },
       tests_and_build_configs_run_at_deploy: false,
     };
     const bump = byPath(bumpDepsForbidden(policy));
@@ -343,7 +343,7 @@ describe("repository policy", () => {
   it("allows auto-merge only within a kind's own list, and never for a symbolic link", () => {
     const policy: RepoPolicy = {
       ...NO_POLICY,
-      auto_merge: { "triage-fix": ["docs/"], "bump-deps": ["pnpm-lock.yaml"] },
+      auto_merge: { "triage-fix": ["docs/"], "bump-deps": ["pnpm-lock.yaml"], "planned-task": [] },
     };
     const fix = byPath(autoMergeAllows(policy, "triage-fix"));
     const bump = byPath(autoMergeAllows(policy, "bump-deps"));

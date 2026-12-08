@@ -1,7 +1,11 @@
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
+import type { RecordedVerdict } from "./planned.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { reviewRunId, type Trigger } from "./webhook.ts";
+
+/** Durable Object storage: the verdict posted on each reviewed commit, by its SHA. */
+const VERDICT_PREFIX = "verdict:";
 
 /**
  * The review agent: one instance per pull request (`owner/repo#N`). Its Durable Object holds
@@ -15,6 +19,19 @@ export class ReviewAgent extends QueuedSandboxAgent<Trigger> {
 
   override getSystemPrompt() {
     return SYSTEM_PROMPT;
+  }
+
+  /**
+   * Records the verdict a run posted on the pull request's commit `headSha`, for the plan board's
+   * scheduler (`Builder.review()`). Called from the run's workflow, in a step.
+   */
+  async recordVerdict(headSha: string, verdict: RecordedVerdict): Promise<void> {
+    await this.ctx.storage.put(`${VERDICT_PREFIX}${headSha}`, verdict);
+  }
+
+  /** The verdict recorded on commit `headSha`, or null when no review of it posted one. */
+  async verdict(headSha: string): Promise<RecordedVerdict | null> {
+    return (await this.ctx.storage.get<RecordedVerdict>(`${VERDICT_PREFIX}${headSha}`)) ?? null;
   }
 
   protected repository(): string {

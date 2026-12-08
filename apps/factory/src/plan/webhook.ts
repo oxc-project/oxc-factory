@@ -111,7 +111,7 @@ export function isPlanLabel(name: string): boolean {
 export type PlanTriggerKind = "plan" | "approve" | "answer" | "advance";
 
 /** What an `advance` trigger is about; the run recomputes everything whatever it is. */
-export type AdvanceReason = "stop" | "pr-closed" | "close-out" | "build";
+export type AdvanceReason = "stop" | "pr-closed" | "close-out" | "build" | "review";
 
 /** A request to the issue's plan agent; also the PlanWorkflow's params. */
 export interface PlanTrigger {

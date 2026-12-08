@@ -129,6 +129,8 @@ One pull request per row, in order, each labeled `review: skip`; a person merges
 
 Row 4 is built in `apps/factory/src/build/`. Until row 7 binds `BuildAgent`, `PlanWorkflow#builder()` is null (`hasBuildAgent()`), so nothing builds; until row 5, `Builder.review()` reads `pending`; until row 6, a `fix` trigger is refused and the task goes to a person. The area check admits a directory pattern's contents only, never the directory's own path. The pull request body goes through `neutralize()` without `comment`, since it can become the squash commit's message.
 
+Row 5 hands a build's pull request to the review agent (`request-review`, a `build` trigger named after the head commit). The review agent records the verdict it posted by the reviewed commit, and `Builder.review()` reads it (`pending` until a review of the head records one; a `comment` verdict reads as `none`, so a person decides). It advances the board after the review is posted and again after it merges a build pull request. A planned task merges only under §4's rule; `validatePlan()` still sets `merge: "person"` on every task, since the board is not where the rule is applied: the merge-time check on the actual paths is. A task's board entry is re-read for the merge with `checkApprovedBoard()`, which needs no `status.json` entry for the pull request, since the review can end before the build's hand-back records it.
+
 Done when `vp run ready` passes, and after a deploy a two-task test direction (t02 depends on t01, both in `docs/`) builds t01, gets it reviewed and merged by a person, then builds t02, and the board ends `done`; and a task given a file outside its area fails verify.
 
 ## 9. What M1's live test must confirm first

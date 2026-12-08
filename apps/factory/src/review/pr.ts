@@ -3,7 +3,12 @@
  * step connected itself. What is loaded is persisted as step output: truncated, and without
  * patches, which the post-review step reads again itself.
  */
-import { BUMP_DEPS_BRANCH, isFeatureBranch, isTriageFixBranch } from "../branches.ts";
+import {
+  BUMP_DEPS_BRANCH,
+  isFeatureBranch,
+  isTriageFixBranch,
+  parseBuildBranch,
+} from "../branches.ts";
 import { hasWriteAccess, httpStatus, type Octokit, type RepoRef } from "../github.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
@@ -122,7 +127,11 @@ export function headControlledByAuthor(pr: {
  *   repository or the author's own fork. A branch in someone else's fork takes that person's
  *   pushes, which would then merge as the maintainer's;
  * - the factory's own triage fix: opened by the App from its fix branch in this repository,
- *   with every commit authored by the App, so no one else's code rides along.
+ *   with every commit authored by the App, so no one else's code rides along;
+ * - the factory's own planned task: opened by the App from a build branch
+ *   (`factory/build-<n>-<task id>`) in this repository, with every commit authored by the App.
+ *   Whether its task is still on the approved board is read with the policy when the review
+ *   decides, and again before the merge (`readPlannedTask()`).
  */
 async function eligibility(
   github: Octokit,
@@ -143,8 +152,12 @@ async function eligibility(
         reason: "it implements a feature request, which its code owner merges",
       };
     }
-    if (!pr.sameRepo || !isTriageFixBranch(pr.headRef)) {
-      return { eligible: false, reason: "the factory opened it, but not as a triage fix" };
+    const build = pr.sameRepo ? parseBuildBranch(pr.headRef) : null;
+    if (!build && (!pr.sameRepo || !isTriageFixBranch(pr.headRef))) {
+      return {
+        eligible: false,
+        reason: "the factory opened it, but not as a triage fix or a planned task",
+      };
     }
     const commits = await github.paginate(github.rest.pulls.listCommits, {
       ...ref,
@@ -152,8 +165,10 @@ async function eligibility(
       per_page: 100,
     });
     if (commits.some((commit) => commit.author?.login !== pr.botLogin)) {
-      return { eligible: false, reason: "someone else pushed commits to this triage fix" };
+      const what = build ? "planned task" : "triage fix";
+      return { eligible: false, reason: `someone else pushed commits to this ${what}` };
     }
+    if (build) return { eligible: true, as: "planned-task", ...build };
     return { eligible: true, as: "triage-fix" };
   }
   if (!headControlledByAuthor(pr)) {

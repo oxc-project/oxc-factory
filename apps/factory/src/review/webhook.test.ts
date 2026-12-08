@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { WebhookPayload } from "../webhook.ts";
-import { isPullRequestEvent, reviewRunId, route } from "./webhook.ts";
+import { handOverId, isPullRequestEvent, reviewRunId, route } from "./webhook.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const DELIVERY = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
@@ -116,8 +116,22 @@ describe("route", () => {
 
 describe("reviewRunId", () => {
   it("is a valid Workflow instance id", () => {
-    for (const deliveryId of [DELIVERY, "actions-47026461958", "fix-0123456789ab"]) {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    for (const deliveryId of [
+      DELIVERY,
+      "actions-47026461958",
+      handOverId("fix", sha),
+      handOverId("build", sha),
+    ]) {
       expect(reviewRunId({ pr: 123456, deliveryId })).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/);
     }
+  });
+});
+
+describe("handOverId", () => {
+  it("names a hand-over by its kind and head commit", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    expect(handOverId("fix", sha)).toBe("fix-0123456789ab");
+    expect(handOverId("build", sha)).toBe("build-0123456789ab");
   });
 });

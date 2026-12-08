@@ -1,7 +1,7 @@
 import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { planAgent } from "../agents.ts";
+import { planAgent, reviewAgent } from "../agents.ts";
 import { buildBranch } from "../branches.ts";
 import {
   alreadyOnBranch,
@@ -30,6 +30,7 @@ import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
 import { STATUS_CAPS } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
+import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
 import { isLinkChange, isSensitivePath, triageForbidden, type PathChange } from "../protected.ts";
 import type { RepoPolicy } from "../policy.ts";
 import {
@@ -101,6 +102,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     let failure: { error: unknown } | null = null;
     try {
       const ended = await this.#build(trigger, runId, step, clock);
+      if (ended.status === "pr-opened") await this.#requestReview(ended.pr, runId, step);
       result = await this.#record(step, "record", runId, clock, ended);
     } catch (error) {
       failure = { error };
@@ -472,6 +474,31 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
       log("run-end", { runId, ...result });
       return result;
     });
+  }
+
+  /**
+   * Hands the pull request to the review agent with a `build` trigger named after its head commit,
+   * so a retried step finds its run instead of starting another. The review agent records its
+   * verdict for the scheduler and advances the board when it ends (and again when it merges), since
+   * the relay skips the App's own events. Best effort: a `/review` from a writer reviews it too.
+   */
+  async #requestReview(pr: number, runId: string, step: ThinkWorkflowStep): Promise<void> {
+    if (this.env.REVIEW_REPO.toLowerCase() !== this.env.PLAN_REPO.toLowerCase()) return;
+    await step
+      .do("request-review", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        const { data } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
+        const trigger: ReviewTrigger = {
+          pr,
+          kind: "build",
+          deliveryId: handOverId("build", data.head.sha),
+        };
+        const result = await (await reviewAgent(this.env, pr)).enqueue(trigger);
+        log("review-requested", { runId, trigger, ...result });
+      })
+      .catch(() => {
+        // The step's own error is recorded with the run; the build still records its pull request.
+      });
   }
 
   /**
