@@ -1,0 +1,48 @@
+{
+ "task": "fm4",
+ "attempt": 1,
+ "status": "landed",
+ "sha": "4a124d4",
+ "branch": "factory-m1/m4-builder",
+ "base": "5781816 (fast-forward)",
+ "gate": "`vp run ready` (node_modules/.bin/vp, pnpm 12.25.1, after `vp run -r typegen`) exit 0 on 4a124d4's tree: 32 files / 520 tests pass, builds pass, 0 errors, 1 pre-existing lint warning.",
+ "summary": "One commit, 4a124d4. (1) nit-bug, cleanup failure skips hand-back: fixed in 4a124d4; cleanup is wrapped in try/finally so the hand-back runs whatever cleanup does, order record → cleanup → hand-back kept, cleanup's error still rethrown. (2) nit, failed prepare records 0 ms: fixed in 4a124d4; a prepare-start step records Date.now() before prepare, and #record uses sandboxMs(). (3) nit, missing skill recorded retry:true: fixed in 4a124d4 both ways rm4 suggested: read-skill returns a no-retry failure for a NonRetryableError from readSkillAt(), and the catch block records retry: retryAfterError(error) (false for an error named NonRetryableError). (4) noting-only outcome.ts:46: no change, as rm4 suggested. Tests for sandboxMs() and retryAfterError() in outcome.test.ts; AGENTS.md's build step list updated.",
+ "findings": [
+  {
+   "file": "apps/factory/src/build/workflow.ts:123-128",
+   "outcome": "fixed",
+   "sha": "4a124d4"
+  },
+  {
+   "file": "apps/factory/src/build/workflow.ts:166-171",
+   "outcome": "fixed",
+   "sha": "4a124d4"
+  },
+  {
+   "file": "apps/factory/src/build/workflow.ts:118-121",
+   "outcome": "fixed",
+   "sha": "4a124d4"
+  },
+  {
+   "file": "apps/factory/src/build/outcome.ts:46",
+   "outcome": "won't-fix",
+   "reason": "noting-only; failing closed is right, watch in the live test"
+  }
+ ],
+ "live_checks": [
+  "§9.2 updateRefs compare-and-swap for moving factory/build-<n>-<task> (forceBranch/openOrUpdatePullRequest, as triage).",
+  "§9.5 triage-style review hand-off: row 5; until then the factory never reviews or merges a build PR.",
+  "Workflows getWorkflowStatus throws a 'not found' error for an instance never created (BuildAgent.outcome() maps it to none, matching run-queue's existing assumption).",
+  "retryAfterError() reads the error by name: the Workflows runtime (miniflare's PreservedNonRetryableError) keeps name \"NonRetryableError\" on a step's rethrown error; unverified on the deployed runtime, and a mismatch only falls back to retry:true, as before."
+ ],
+ "gotchas": [
+  "setup-repo failed again (ERR_PNPM_BROKEN_LOCKFILE); `npx -y pnpm@12.25.1 -C <worktree> install --frozen-lockfile` from /tmp, then `vp run -r typegen`, worked."
+ ],
+ "wip_branch": null,
+ "plan": {
+  "base": "factory-m1/m3-scheduler",
+  "head": "factory-m1/m4-builder @ 4a124d4",
+  "title": "Build a planned task: BuildAgent, BuildWorkflow and the area check",
+  "body": "Row 4 of the M2 spec (`docs/design/self-development-m2.md` §8). Stacked on #NN (row 3).\n\nAdds the build agent, which builds one task of an approved plan board, and hands it to the scheduler as its `Builder`. Nothing builds yet: `BuildAgent` is bound in row 7, and until then `hasBuildAgent()` is false, `PlanWorkflow#builder()` is null, and the scheduler records and starts nothing, as before.\n\n- **BuildWorkflow** (`build/workflow.ts`): load-task → reset-conversation → prepare-start → prepare → read-policy → read-skill (`.agents/skills/build/SKILL.md` at the cloned head, through the API) → implement → verify → (fix-gate → verify-again when only the gate failed) → pull-request to `factory/build-<n>-<task id>` → record → cleanup → hand-back (an `advance` on the plan agent, even when cleanup fails).\n- **Approval, never cached.** load-task, and the pull-request step again, read the board with `readApprovedBoard()` and `checkApprovedBoard()` against the default branch's policy. A missing approval, a failing board or a person's task refuses the attempt; a `status.json` that does not show this attempt `building` supersedes it.\n- **Area check** (`build/area.ts`): every changed path must be within one of the task's `files` (a directory pattern admits only what is inside it), no symbolic link anywhere, and nothing `triageForbidden(policy)` matches. Checked in verify and again before the commit; a violation fails the attempt without retries.\n- **Branch and pull request** as triage's: `branchState()`, `openOrUpdatePullRequest()` with a compare-and-swap move; someone else's commit or pull request on the branch fails the attempt. The title is the task's (`neutralizeTitle()`); the body links the approved board, lists the done conditions and area, and has no closing keyword.\n- **Outcomes** (`build/outcome.ts`, `build/trigger.ts`): runs are named by issue, task, attempt and fix round, so a repeated dispatch starts nothing new. Each run records its result and sandbox time (from just before prepare, so a failed prepare counts) in its agent before handing back; a run that ended without one reads as a failure with a retry. A missing or invalid build skill, or any step that gives up with a `NonRetryableError`, fails without a retry.\n- `buildBranch()` moves to `branches.ts`; `plan/webhook.ts` re-exports it.\n\nFail closed until the later rows: `Builder.review()` reads `pending` (row 5 records the review agent's verdict), and a `fix` trigger is refused, so the task goes to a person (row 6). No review is requested yet (row 5 adds the `build` review kind).\n\n`vp run ready` passes; new tests cover the area check, run naming, outcomes and the pull request text.\n\n## Live checks\n\n- §9.2: the build branch moves through `moveBranch()`'s GraphQL `updateRefs` compare-and-swap, as triage's does.\n- §9.5: the review hand-off is row 5's; until then a build's pull request is never reviewed or merged by the factory.\n- The Workflows API reports `not found` for an instance that never started, which `BuildAgent.outcome()` reads as `none` so the scheduler sends the trigger again."
+ }
+}
