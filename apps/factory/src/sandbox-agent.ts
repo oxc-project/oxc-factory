@@ -17,7 +17,7 @@ import { fileMode, unsupportedPaths } from "./changes.ts";
 import type { FileChange } from "./github.ts";
 import type { HistoryCommit, HistoryFile } from "./rebase/commits.ts";
 import { LOG_OUTPUT_CHARS, describeError, log } from "./log.ts";
-import { FALLBACK_MODEL, MODEL, servedModelMiddleware } from "./model.ts";
+import { type AgentModels, DEFAULT_MODELS, servedModelMiddleware } from "./model.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
@@ -244,6 +244,9 @@ export abstract class SandboxAgent extends Think<Env> {
   /** Names this class's snapshot in the registry, and the snapshots it takes. */
   protected abstract readonly snapshotName: string;
 
+  /** The models this agent's calls go to (`src/model.ts`); the build agent has its own. */
+  protected readonly models: AgentModels = DEFAULT_MODELS;
+
   /** The model that last answered a call in each run, so `model-served` logs only a change. */
   #served: { runId: string | undefined; model: string | null } | undefined;
 
@@ -273,11 +276,12 @@ export abstract class SandboxAgent extends Think<Env> {
   override getModel() {
     // The AI Gateway lives in a different Cloudflare account, so it is reached over HTTPS
     // with that account's id and API token, through its `default` gateway.
-    // A model call that `MODEL` fails before any output goes to `FALLBACK_MODEL`.
+    // A model call that the primary fails before any output goes to the fallback.
+    const { primary, fallback } = this.models;
     const model = createAI({
       accountId: this.env.AI_GATEWAY_ACCOUNT_ID,
       apiToken: this.env.AI_GATEWAY_API_TOKEN,
-    })(MODEL, { fallback: [FALLBACK_MODEL] });
+    })(primary, { fallback: [fallback] });
     return wrapLanguageModel({
       model,
       middleware: servedModelMiddleware((served) => this.#modelServed(served)),
@@ -287,7 +291,8 @@ export abstract class SandboxAgent extends Think<Env> {
   /**
    * Logs `model-served` when a run's first model call answers, and again whenever a different
    * model answers (the fallback, or the primary again), so a run's log shows which model served
-   * it without a line per call. Any model but `MODEL`, or none named, is logged as a warning.
+   * it without a line per call. Any model but this agent's primary, or none named, is logged as a
+   * warning.
    */
   #modelServed(served: string | null): void {
     this.ctx.waitUntil(
@@ -296,10 +301,11 @@ export abstract class SandboxAgent extends Think<Env> {
           const last = this.#served;
           if (last !== undefined && last.runId === runId && last.model === served) return;
           this.#served = { runId, model: served };
+          const { primary, fallback } = this.models;
           log(
             "model-served",
-            { runId, model: served, primary: MODEL, fallback: served === FALLBACK_MODEL },
-            served === MODEL ? "info" : "warn",
+            { runId, model: served, primary, fallback: served === fallback },
+            served === primary ? "info" : "warn",
           );
         },
         (error) => log("model-served-unlogged", describeError(error), "warn"),

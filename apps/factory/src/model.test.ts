@@ -1,10 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
-import { FALLBACK_MODEL, MODEL, servedModel, servedModelMiddleware } from "./model.ts";
+import { DEEPSEEK_V4_1_FLASH, GLM_5_3, servedModel, servedModelMiddleware } from "./model.ts";
 
 describe("servedModel", () => {
   test("reads the model that answered from the Cloudflare metadata", () => {
-    expect(servedModel({ cloudflare: { model: FALLBACK_MODEL, gateway: "default" } })).toBe(
-      FALLBACK_MODEL,
+    expect(servedModel({ cloudflare: { model: DEEPSEEK_V4_1_FLASH, gateway: "default" } })).toBe(
+      DEEPSEEK_V4_1_FLASH,
     );
   });
 
@@ -23,7 +23,7 @@ describe("servedModelMiddleware", () => {
     const parts = [
       { type: "stream-start", warnings: [] },
       { type: "text-delta", id: "0", delta: "hi" },
-      { type: "finish", providerMetadata: { cloudflare: { model: MODEL } } },
+      { type: "finish", providerMetadata: { cloudflare: { model: GLM_5_3 } } },
     ];
     const doStream = async () => ({
       stream: new ReadableStream({
@@ -38,16 +38,16 @@ describe("servedModelMiddleware", () => {
     const seen: unknown[] = [];
     for await (const part of result.stream as ReadableStream<unknown>) seen.push(part);
     expect(seen).toEqual(parts);
-    expect(served).toEqual([MODEL]);
+    expect(served).toEqual([GLM_5_3]);
   });
 
   test("reports a generated result's model", async () => {
     const served: (string | null)[] = [];
     const middleware = servedModelMiddleware((model) => served.push(model));
     const doGenerate = async () => ({
-      providerMetadata: { cloudflare: { model: FALLBACK_MODEL } },
+      providerMetadata: { cloudflare: { model: DEEPSEEK_V4_1_FLASH } },
     });
     await middleware.wrapGenerate!({ doGenerate } as never);
-    expect(served).toEqual([FALLBACK_MODEL]);
+    expect(served).toEqual([DEEPSEEK_V4_1_FLASH]);
   });
 });
