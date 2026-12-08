@@ -59,7 +59,6 @@ describe("areaTouches and buildBy", () => {
   it("gives a person every task that may touch the floor or triage_forbidden", () => {
     expect(buildBy(["apps/website/"], NO_POLICY)).toBe("factory");
     expect(buildBy(["apps/website/", ".github/workflows/"], NO_POLICY)).toBe("person");
-    expect(buildBy([".agents/skills/plan/"], NO_POLICY)).toBe("person");
     expect(buildBy([".vite-hooks"], NO_POLICY)).toBe("person");
     expect(buildBy(["**/*.md"], NO_POLICY)).toBe("person");
     expect(buildBy([".git*"], NO_POLICY)).toBe("person");
@@ -70,6 +69,34 @@ describe("areaTouches and buildBy", () => {
     expect(buildBy(["docs/"], { ...NO_POLICY, triage_forbidden: ["apps/factory/src/"] })).toBe(
       "factory",
     );
+  });
+
+  it("lets the factory build the skills, and nothing else under .agents/", () => {
+    expect(buildBy([".agents/skills/plan/"], NO_POLICY)).toBe("factory");
+    expect(buildBy([".agents/skills/build/SKILL.md"], NO_POLICY)).toBe("factory");
+    expect(buildBy([".agents/skills/"], NO_POLICY)).toBe("factory");
+    expect(buildBy([".agents/skills/**/*.md"], NO_POLICY)).toBe("factory");
+    expect(buildBy(["./.agents/skills/plan/"], NO_POLICY)).toBe("factory");
+    expect(buildBy([".agents/skills/plan/", "docs/"], NO_POLICY)).toBe("factory");
+    for (const area of [
+      ".agents/skills",
+      ".agents/skills*",
+      ".agents/skill?/plan/",
+      ".agents/",
+      ".agents/**",
+      ".agents/policy.json",
+      ".agents/environment.json",
+      ".Agents/skills/plan/",
+      ".agents/Skills/plan/",
+      ".agents/*/plan/",
+    ]) {
+      expect(buildBy([area], NO_POLICY), area).toBe("person");
+    }
+    expect(buildBy([".agents/skills/plan/", ".github/workflows/"], NO_POLICY)).toBe("person");
+    for (const pattern of [".agents/skills/", ".agents/"]) {
+      const barred = { ...NO_POLICY, triage_forbidden: [pattern] };
+      expect(buildBy([".agents/skills/plan/"], barred), pattern).toBe("person");
+    }
   });
 
   it("counts a symbolic link at the area's literal path", () => {
