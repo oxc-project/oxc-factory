@@ -4,26 +4,11 @@
  * the label as its approval. M2's scheduler and builder then build it like any planned task. Pure,
  * so it is unit-tested; `PlanWorkflow` runs it.
  */
-import { IMPLEMENT_AREA, MAX_PLAN_BYTES, type Board, type DirectionPin } from "./board.ts";
+import { IMPLEMENT_AREA, MAX_PLAN_BYTES, clip, type Board, type DirectionPin } from "./board.ts";
 import { STATUS_BUDGET, worstStatusChars } from "./fit.ts";
 
 /** The task title's cap. */
 const MAX_TITLE = 100;
-
-/**
- * `text` cut to at most `max` UTF-16 code units, at a code point boundary, with `…` when it was
- * cut. Trimmed, as `validatePlan()` reads it.
- */
-export function clip(text: string, max: number): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= max) return trimmed;
-  let out = "";
-  for (const char of trimmed) {
-    if (out.length + char.length > max - 1) break;
-    out += char;
-  }
-  return `${out.trimEnd()}…`;
-}
 
 export interface ImplementInput {
   repo: string;

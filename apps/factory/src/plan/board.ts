@@ -362,6 +362,21 @@ function dependencyClosure(tasks: readonly { id: string; depends_on: string[] }[
   return closure;
 }
 
+/**
+ * `text` cut to at most `max` UTF-16 code units, at a code point boundary, with `…` when it was
+ * cut. Trimmed, as `validatePlan()` reads it.
+ */
+export function clip(text: string, max: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= max) return trimmed;
+  let out = "";
+  for (const char of trimmed) {
+    if (out.length + char.length > max - 1) break;
+    out += char;
+  }
+  return `${out.trimEnd()}…`;
+}
+
 /** `n` with commas between groups of three digits: 4,612. */
 export function thousands(n: number): string {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");

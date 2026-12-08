@@ -6,11 +6,13 @@
  */
 import {
   MAX_ANSWER_CHARS,
+  MAX_FEEDBACK,
   longestBriefs,
   thousands,
   validatePlan,
   type Board,
   type BoardAnswer,
+  type BoardFeedback,
   type PlanCheck,
   type ValidPlan,
 } from "./board.ts";
@@ -33,6 +35,13 @@ const LOGIN = "u".repeat(39);
 const SHA = "f".repeat(40);
 const TIME = "2026-12-31T23:59:59.999Z";
 const BIG = 999_999_999;
+/**
+ * A writer's longest text. The comment shows at most `SHOWN_TEXT_CHARS` of it as escaped, so text
+ * that escapes to itself shows the most.
+ */
+const WORST_TEXT = "x".repeat(MAX_ANSWER_CHARS);
+/** A comment id longer than GitHub's, which are 10 digits now. */
+const COMMENT_ID = 999_999_999_999;
 /** The longest reason `status.json` holds (`parseStatus()`). */
 const MAX_REASON_CHARS = 500;
 
@@ -61,10 +70,12 @@ function worstBoard(plan: ValidPlan & { source?: "implement" }, answers: BoardAn
 }
 
 /**
- * The longest status comment the factory shows for `plan`, but for `COMMENT_MARGIN`: the larger
- * of the board as published (waiting for approval, each question on its recommendation) and the
- * approved board while it builds, each question answered with the longest Other text and each
- * task's state cell at its longest (a needs-person reason, attempt and pull request).
+ * The longest status comment the factory shows for `plan`, but for `COMMENT_MARGIN`: the
+ * largest of the board as published (waiting for approval, each question on its recommendation),
+ * the board waiting for a re-plan with `MAX_FEEDBACK` pieces of task feedback (each shown up to
+ * `SHOWN_TEXT_CHARS`) and the longest Other answers, and the approved board while it builds,
+ * with those answers and each task's state cell at its longest (a needs-person reason, attempt
+ * and pull request).
  */
 export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): number {
   const recommended = plan.questions.map((question): BoardAnswer => ({
@@ -89,10 +100,10 @@ export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): nu
     asked_at: TIME,
     kind: "other",
     option: null,
-    text: "x".repeat(MAX_ANSWER_CHARS),
+    text: WORST_TEXT,
     by: LOGIN,
     at: TIME,
-    comment: BIG,
+    comment: COMMENT_ID,
   }));
   const status: BuildStatus = {
     version: 1,
@@ -122,7 +133,25 @@ export function worstStatusChars(plan: ValidPlan & { source?: "implement" }): nu
     approval: { by: LOGIN, at: TIME, sha: SHA, commit: SHA },
     build: { status, tip: SHA },
   });
-  return Math.max(published.length, building.length);
+  // An implement board is approved as it is written, so it never takes feedback.
+  if (plan.source === "implement") return Math.max(published.length, building.length);
+  // Waiting for the re-plan that task feedback starts: every piece at its longest.
+  const feedback: BoardFeedback[] = Array.from({ length: MAX_FEEDBACK }, () => ({
+    task: plan.tasks[0]?.id ?? "t01",
+    text: WORST_TEXT,
+    by: LOGIN,
+    at: TIME,
+    comment: COMMENT_ID,
+    revision: SHA,
+  }));
+  const replanning = renderStatus({
+    repo: REPO,
+    board: { ...worstBoard(plan, other), replan: true, feedback },
+    sha: SHA,
+    branch: `factory/plan-${BIG}`,
+    approval: null,
+  });
+  return Math.max(published.length, building.length, replanning.length);
 }
 
 /** The status comment's budget for `worstStatusChars()`. */

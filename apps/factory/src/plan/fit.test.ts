@@ -54,6 +54,11 @@ describe("checkPlan", () => {
     expect(worstStatusChars(checked.plan)).toBeGreaterThan(5 * 2_000 + 12 * 500);
   });
 
+  it("counts the longest task feedback a re-plan can show", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    expect(checked.ok && worstStatusChars(checked.plan)).toBeGreaterThan(20 * 300);
+  });
+
   it("leaves a margin under GitHub's limit", () => {
     expect(STATUS_BUDGET).toBeLessThan(MAX_COMMENT_CHARS);
     const near = checkPlan(plan(["x".repeat(STATUS_BUDGET)]), NO_POLICY);
