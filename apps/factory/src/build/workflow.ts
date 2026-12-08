@@ -657,8 +657,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, BuildTrigger> {
     if (task.build === "person") {
       return { kind: "refused", reason: `${task.id} is a person's to build` };
     }
-    const current = checked.status?.tasks.find((candidate) => candidate.id === trigger.task);
-    if (!current || !namesRun(current, trigger)) {
+    const status = checked.status;
+    const current = status?.tasks.find((candidate) => candidate.id === trigger.task);
+    if (!status || !current || !namesRun(current, status.board_sha, trigger)) {
       return {
         kind: "superseded",
         reason: current

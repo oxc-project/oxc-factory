@@ -1,7 +1,7 @@
 /**
  * The `Builder` the scheduler hands work to (`plan/advance.ts`): one build agent per task, whose
- * runs are named by task, attempt and fix round (`buildRunId()`), so a repeated dispatch starts
- * nothing new.
+ * runs are named by board revision, task, attempt and fix round (`buildRunId()`), so a repeated
+ * dispatch starts nothing new and a re-plan's runs never reuse the replaced board's.
  */
 import { buildAgent, hasBuildAgent, reviewAgent } from "../agents.ts";
 import { log } from "../log.ts";
@@ -16,9 +16,9 @@ import { buildTrigger, currentRunId } from "./trigger.ts";
 export function createBuilder(env: Env): Builder | null {
   if (!hasBuildAgent(env)) return null;
   return {
-    async outcome(issue, task) {
+    async outcome(issue, board, task) {
       const agent = await buildAgent(env, issue, task.id);
-      return agent.outcome(currentRunId(issue, task));
+      return agent.outcome(currentRunId(issue, board, task));
     },
     /**
      * The verdict the review agent recorded on the pull request's head (`scheduleVerdict()`):

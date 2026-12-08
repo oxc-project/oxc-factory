@@ -10,10 +10,13 @@ import { LIST_FILES_LIMIT } from "../review/report.ts";
 /**
  * A request to the task's build agent; also the BuildWorkflow's params.
  * - `build`: build attempt `attempt` from the default branch's head;
- * - `fix`: fix round `round` of attempt `attempt` on the task's pull request `pr` at `head`.
+ * - `fix`: fix round `round` of attempt `attempt` on the task's pull request `pr` at `head`;
+ * - `board`: the approved board revision the run builds, as `status.json` names it
+ *   (`board_sha`). A re-plan reuses task ids and restarts their attempts, so the revision is
+ *   what tells one board's runs, and their recorded results, from another's.
  */
 export type BuildTrigger =
-  | { issue: number; task: string; kind: "build"; attempt: number }
+  | { issue: number; task: string; kind: "build"; attempt: number; board: string }
   | {
       issue: number;
       task: string;
@@ -23,34 +26,55 @@ export type BuildTrigger =
       cause: "review" | "conflict";
       pr: number;
       head: string;
+      board: string;
     };
 
 /** The trigger that starts `action` on `issue`'s board. */
 export function buildTrigger(issue: number, action: BuildAction): BuildTrigger {
   if (action.kind === "build") {
-    return { issue, task: action.task, kind: "build", attempt: action.attempt };
+    return {
+      issue,
+      task: action.task,
+      kind: "build",
+      attempt: action.attempt,
+      board: action.board,
+    };
   }
-  const { task, attempt, round, cause, pr, head } = action;
-  return { issue, task, kind: "fix", attempt, round, cause, pr, head };
+  const { task, attempt, round, cause, pr, head, board } = action;
+  return { issue, task, kind: "fix", attempt, round, cause, pr, head, board };
+}
+
+/**
+ * The run id's piece for the approved board revision `boardSha`: the first 7 characters of its
+ * sha, as git shortens one. Every approved revision is its own commit, so a re-plan's differs
+ * from the board it replaced, and their runs never share an id. The website shortens it the same
+ * way (`taskRuns()` in `apps/website/src/plan-board.ts`).
+ */
+export function boardTag(boardSha: string): string {
+  return boardSha.slice(0, 7);
 }
 
 /**
  * The Workflow instance id of a trigger: `[A-Za-z0-9_-]`, at most 100 characters. Named by
- * issue, task, attempt and fix round only, so the same attempt or round always gets the same id
- * and a repeated dispatch starts nothing new.
+ * issue, task, board revision, attempt and fix round, so the same attempt or round of the same
+ * revision always gets the same id and a repeated dispatch starts nothing new, while a re-plan,
+ * which restarts a reused task id's attempts, gets ids of its own.
  */
 export function buildRunId(
-  trigger: Pick<BuildTrigger, "issue" | "task" | "attempt"> & { kind: string; round?: number },
+  trigger: Pick<BuildTrigger, "issue" | "task" | "board" | "attempt"> & {
+    kind: string;
+    round?: number;
+  },
 ): string {
-  const base = `build-${trigger.issue}-${trigger.task}-a${trigger.attempt}`;
+  const base = `build-${trigger.issue}-${trigger.task}-${boardTag(trigger.board)}-a${trigger.attempt}`;
   return trigger.kind === "fix" ? `${base}-f${trigger.round}` : base;
 }
 
 /**
- * The run id of the task's current run, as `status.json` names it: fix round `fix_rounds` while
- * the task is `fixing`, else build attempt `attempt`.
+ * The run id of the task's current run on board revision `board`, as `status.json` names it:
+ * fix round `fix_rounds` while the task is `fixing`, else build attempt `attempt`.
  */
-export function currentRunId(issue: number, task: TaskStatus): string {
+export function currentRunId(issue: number, board: string, task: TaskStatus): string {
   return task.state === "fixing"
     ? buildRunId({
         issue,
@@ -58,19 +82,22 @@ export function currentRunId(issue: number, task: TaskStatus): string {
         kind: "fix",
         attempt: task.attempt,
         round: task.fix_rounds,
+        board,
       })
-    : buildRunId({ issue, task: task.id, kind: "build", attempt: task.attempt });
+    : buildRunId({ issue, task: task.id, kind: "build", attempt: task.attempt, board });
 }
 
 /**
- * Whether the task's `status.json` entry names `trigger` as its current run: `building` at this
- * attempt, or `fixing` at this attempt and round, for the same cause, pull request and head.
- * Pure, so it is unit-tested.
+ * Whether the task's `status.json` entry, on the approved board revision `board` that the status
+ * tracks, names `trigger` as its current run: `building` at this attempt, or `fixing` at this
+ * attempt and round, for the same cause, pull request and head. Pure, so it is unit-tested.
  */
 export function namesRun(
   current: Pick<TaskStatus, "state" | "attempt" | "fix_rounds" | "fix_cause" | "pr" | "head">,
+  board: string,
   trigger: BuildTrigger,
 ): boolean {
+  if (board !== trigger.board) return false;
   if (current.attempt !== trigger.attempt) return false;
   if (trigger.kind === "build") return current.state === "building";
   return (

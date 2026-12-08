@@ -21,7 +21,7 @@ const ZWSP = "​";
 const T0 = Date.UTC(2026, 11, 8, 10, 2);
 const MIN = 60_000;
 const SHA = "b".repeat(40);
-const build: BuildTrigger = { issue: 43, task: "t01", kind: "build", attempt: 1 };
+const build: BuildTrigger = { issue: 43, task: "t01", kind: "build", attempt: 1, board: SHA };
 const fix: BuildTrigger = {
   issue: 43,
   task: "t01",
@@ -31,6 +31,7 @@ const fix: BuildTrigger = {
   cause: "review",
   pr: 70,
   head: "a".repeat(40),
+  board: SHA,
 };
 
 function apply(

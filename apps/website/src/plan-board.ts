@@ -200,21 +200,26 @@ function parseJson(text: string, file: string): Json {
 const TASK_ID = /^t\d{2}$/;
 
 /**
- * The build run ids of a task's status entry, as `buildRunId()` names them: `build-<issue>-<task>-a<k>`
- * for every attempt dispatched, then `-f<round>` on the current attempt while it is `fixing`.
- * Earlier fix rounds are not listed, since the status does not say which attempt they ran in.
+ * The build run ids of a task's status entry, as the factory's `buildRunId()` names them:
+ * `build-<issue>-<task>-<board tag>-a<k>` for every attempt dispatched, then `-f<round>` on the
+ * current attempt while it is `fixing`. `<board tag>` is the first 7 characters of the approved
+ * board revision's sha (`boardSha`), shortened as the factory shortens it, so a re-plan's runs
+ * are named apart from the board it replaced. Earlier fix rounds are not listed, since the
+ * status does not say which attempt they ran in.
  */
 export function taskRuns(
   issue: number,
+  boardSha: string,
   task: { id: string; state: string; attempt: number; fixRounds: number },
 ): string[] {
   if (!TASK_ID.test(task.id)) return [];
+  const tag = boardSha.slice(0, 7);
   const runs: string[] = [];
   for (let attempt = 1; attempt <= task.attempt; attempt++) {
-    runs.push(`build-${issue}-${task.id}-a${attempt}`);
+    runs.push(`build-${issue}-${task.id}-${tag}-a${attempt}`);
   }
   if (task.state === "fixing" && task.attempt > 0 && task.fixRounds > 0) {
-    runs.push(`build-${issue}-${task.id}-a${task.attempt}-f${task.fixRounds}`);
+    runs.push(`build-${issue}-${task.id}-${tag}-a${task.attempt}-f${task.fixRounds}`);
   }
   return runs;
 }
@@ -345,8 +350,9 @@ function parseApproval(text: string): BoardView["approval"] {
 }
 
 function readStatus(issue: number, view: BoardView, status: Json): void {
+  const boardSha = sha(status, "board_sha");
   view.build = {
-    boardSha: sha(status, "board_sha"),
+    boardSha,
     state: str(status, "state"),
     stopped: nullableStr(status, "stopped"),
     sandboxMs: int(status, "sandbox_ms"),
@@ -368,7 +374,7 @@ function readStatus(issue: number, view: BoardView, status: Json): void {
       pr: nullableInt(entry, "pr"),
       head,
       reason: nullableStr(entry, "reason"),
-      runs: taskRuns(issue, { id: task.id, state, attempt, fixRounds }),
+      runs: taskRuns(issue, boardSha, { id: task.id, state, attempt, fixRounds }),
     };
   }
 }

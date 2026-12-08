@@ -1769,7 +1769,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const tasks: Record<string, TaskFacts> = {};
       for (const task of status?.tasks ?? []) {
         const run: RunOutcome = RUNNING_STATES.includes(task.state)
-          ? await builder.outcome(issue, task)
+          ? await builder.outcome(issue, read.approvedSha, task)
           : { kind: "none" };
         const taskBranch = buildBranch(issue, task.id);
         let pull: ListedPull | null = null;

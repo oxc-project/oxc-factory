@@ -35,13 +35,17 @@ export type BuildAction = Extract<Action, { kind: "build" | "fix" }>;
 
 /**
  * The builder an advance hands work to, and asks about its runs: one build agent per task, whose
- * runs are named by task, attempt and fix round, so a repeated dispatch starts nothing new
+ * runs are named by board revision, task, attempt and fix round, so a repeated dispatch starts
+ * nothing new and a re-plan's runs never reuse the replaced board's
  * (`docs/design/self-development-m2.md` §1). Row 4 of the spec's §8 adds it; until it is wired,
  * the scheduler has none and starts nothing (`PlanWorkflow`).
  */
 export interface Builder {
-  /** The outcome of the task's current run: build attempt `attempt`, or fix round `fix_rounds`. */
-  outcome(issue: number, task: TaskStatus): Promise<RunOutcome>;
+  /**
+   * The outcome of the task's current run on board revision `board`: build attempt `attempt`,
+   * or fix round `fix_rounds`.
+   */
+  outcome(issue: number, board: string, task: TaskStatus): Promise<RunOutcome>;
   /** The review agent's recorded verdict on the task's pull request at `head`. */
   review(issue: number, task: string, pr: number, head: string): Promise<ReviewVerdict>;
   /** Starts the run of `action`; a repeat of one that arrived starts nothing new. */
