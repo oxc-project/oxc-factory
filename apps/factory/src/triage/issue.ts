@@ -17,6 +17,8 @@ import {
   SKIP_LABEL,
   STATE_LABELS,
   isTriageLabel,
+  planHandOff,
+  planLabel,
   staleStateLabels,
   type TriageState,
 } from "./labels.ts";
@@ -25,6 +27,12 @@ import type { Trigger } from "./webhook.ts";
 /** What `loadIssue` found. */
 export interface LoadedIssue {
   issue: IssueContext;
+  /**
+   * From when a `plan:` or `implement:` label hands the issue to the plan agent (`handOffToPlan()`):
+   * the issue's creation for an `opened` trigger, since the run may have waited in the queue
+   * while the plan agent took and removed `plan: run`; otherwise when the run loaded the issue.
+   */
+  since: string;
 }
 
 /** How many other open issues the agent sees, for spotting duplicates. */
@@ -39,12 +47,17 @@ export async function loadIssue(
   github: Octokit,
   ref: RepoRef,
   trigger: Trigger,
+  loadedAt: string,
 ): Promise<{ skip: string } | LoadedIssue> {
   const { data: issue } = await github.rest.issues.get({ ...ref, issue_number: trigger.issue });
   if (issue.pull_request) return { skip: "it is a pull request" };
   if (issue.state !== "open") return { skip: "the issue is closed" };
   const labels = labelNames(issue.labels);
   if (hasLabel(labels, SKIP_LABEL)) return { skip: `the issue is labeled ${SKIP_LABEL}` };
+  const since = trigger.kind === "opened" ? issue.created_at : loadedAt;
+  const plan =
+    planLabel(labels) ?? planLabel(await labelsAddedSince(github, ref, issue.number, since));
+  if (plan) return { skip: `the issue was labeled ${plan}` };
   if (trigger.kind === "command") {
     const commenter = trigger.commenter ?? "";
     if (!commenter || !(await hasWriteAccess(github, ref, commenter))) {
@@ -79,6 +92,7 @@ export async function loadIssue(
 
   const recent = comments.slice(-MAX_COMMENTS);
   return {
+    since,
     issue: {
       number: issue.number,
       url: issue.html_url,
@@ -104,6 +118,56 @@ export async function loadIssue(
         .map((other) => ({ number: other.number, title: other.title })),
     },
   };
+}
+
+/**
+ * The labels added to the issue at or after `since` (an ISO time), from its events. Their times
+ * are whole seconds, so the same second counts.
+ */
+async function labelsAddedSince(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  since: string,
+): Promise<string[]> {
+  const from = Math.floor(Date.parse(since) / 1000) * 1000;
+  const events = await github.paginate(github.rest.issues.listEvents, {
+    ...ref,
+    issue_number: issue,
+    per_page: 100,
+  });
+  return events
+    .filter((event) => event.event === "labeled" && Date.parse(event.created_at) >= from)
+    .map((event) => ("label" in event && event.label?.name) || "")
+    .filter(Boolean);
+}
+
+/**
+ * Whether a `plan:` or `implement:` label handed the issue to the plan agent: one it has now, or
+ * one added at or after `since` (load-issue's `since`; null for a run whose load-issue predates
+ * it). If so, removes `triage: in progress` (`planHandOff()`) and returns that label.
+ */
+export async function handOffToPlan(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  since: string | null,
+): Promise<string | null> {
+  const current = labelNames(
+    await github.paginate(github.rest.issues.listLabelsOnIssue, {
+      ...ref,
+      issue_number: issue,
+      per_page: 100,
+    }),
+  );
+  const addedSince =
+    since !== null && planLabel(current) === null
+      ? await labelsAddedSince(github, ref, issue, since)
+      : [];
+  const handOff = planHandOff(current, addedSince);
+  if (handOff === null) return null;
+  await removeLabels(github, ref, issue, handOff.remove);
+  return handOff.label;
 }
 
 /** Makes `state` the issue's only state label, reading its labels as they are now. */

@@ -41,7 +41,7 @@ import {
 } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import type { IssueContext } from "./context.ts";
-import { loadIssue, setState } from "./issue.ts";
+import { handOffToPlan, loadIssue, setState } from "./issue.ts";
 import {
   STATE_LABELS,
   finalState,
@@ -155,8 +155,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     const trigger = event.payload;
     const runId = event.instanceId;
     let result: TriageResult;
+    // When load-issue read the issue, once it has; from its cached result on a replay.
+    const loadedAt: { since: string | null } = { since: null };
     try {
-      result = await this.#triage(trigger, runId, step);
+      result = await this.#triage(trigger, runId, step, loadedAt);
     } catch (error) {
       // Code outside steps reruns on every replay, and the steps below replay the run.
       await step
@@ -169,6 +171,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       try {
         await step.do("mark-failed", GITHUB_RETRY, async () => {
           const { github } = await connectApp(this.#creds, this.#repo);
+          // An issue the plan agent now has gets no triage state, not even `triage: failed`.
+          if (await handOffToPlan(github, this.#repo, trigger.issue, loadedAt.since)) return;
           await setState(github, this.#repo, trigger.issue, "failed");
         });
       } catch {
@@ -183,13 +187,18 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     return result;
   }
 
-  async #triage(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<TriageResult> {
+  async #triage(
+    trigger: Trigger,
+    runId: string,
+    step: ThinkWorkflowStep,
+    loadedAt: { since: string | null },
+  ): Promise<TriageResult> {
     const repo = this.env.TRIAGE_REPO;
 
     const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
       log("run-start", { runId, repo, trigger });
       const { github } = await connectApp(this.#creds, this.#repo);
-      const loaded = await loadIssue(github, this.#repo, trigger);
+      const loaded = await loadIssue(github, this.#repo, trigger, new Date().toISOString());
       if ("skip" in loaded) {
         log("run-end", { runId, status: "skipped", reason: loaded.skip });
         return loaded;
@@ -205,6 +214,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     const { issue } = loaded;
+    // A run whose load-issue ran before `since` existed replays without it.
+    const since: string | null = loaded.since ?? null;
+    loadedAt.since = since;
 
     // Earlier runs are on the issue as comments; this run starts a fresh conversation. A step,
     // so a replay never clears a prompt this run already submitted.
@@ -229,9 +241,31 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       log("investigation", { runId, ...investigation });
     });
 
+    // A writer may have handed the issue to the plan agent while the agent investigated.
+    const handedOff = await this.#handedToPlan(
+      "check-plan-label",
+      issue.number,
+      since,
+      runId,
+      step,
+    );
+    if (handedOff) return handedOff;
+
     const fix: FixOutcome = shouldFix(investigation)
-      ? await this.#fix(issue, investigation, headSha, runId, step)
+      ? await this.#fix(issue, investigation, headSha, since, runId, step)
       : { status: "not-attempted", reason: noFixReason(investigation) };
+    if (fix.status !== "pr-opened") {
+      // Checked again before reporting (and assigning owners). The pull-request step checks
+      // before it opens a fix pull request; once open, that is reported as usual.
+      const late = await this.#handedToPlan(
+        "check-plan-label-again",
+        issue.number,
+        since,
+        runId,
+        step,
+      );
+      if (late) return late;
+    }
 
     const state = finalState(investigation, fix.status === "pr-opened");
     const duplicateOf =
@@ -306,6 +340,26 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   }
 
   /**
+   * Whether a `plan:` or `implement:` label now hands the issue to the plan agent. If so, the run
+   * stops as skipped, posting nothing, after removing `triage: in progress` (`handOffToPlan()`).
+   */
+  async #handedToPlan(
+    name: string,
+    issue: number,
+    since: string | null,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<TriageResult | null> {
+    const label = await step.do(name, GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const label = await handOffToPlan(github, this.#repo, issue, since);
+      if (label) log("run-end", { runId, status: "skipped", reason: `labeled ${label}` });
+      return label;
+    });
+    return label ? { status: "skipped", reason: `the issue was labeled ${label}` } : null;
+  }
+
+  /**
    * Assigns a feature request to its code owners, who decide whether to take it: the users the
    * CODEOWNERS file names, at the commit the agent read, for the files the agent says the
    * feature would change, and only those who can push. The agent names files, never people.
@@ -362,6 +416,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     issue: IssueContext,
     investigation: Investigation,
     headSha: string,
+    since: string | null,
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<FixOutcome> {
@@ -401,6 +456,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     const result = verified.ok
       ? await this.#pullRequest(policy, headSha, runId, step, {
           issue: issue.number,
+          since,
           branch: triageFixBranch(issue.number),
           title: prTitle(report, issue.title, issue.number),
           body: (paths) =>
@@ -433,7 +489,13 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     headSha: string,
     runId: string,
     step: ThinkWorkflowStep,
-    pr: { issue: number; branch: string; title: string; body: (paths: string[]) => string },
+    pr: {
+      issue: number;
+      since: string | null;
+      branch: string;
+      title: string;
+      body: (paths: string[]) => string;
+    },
   ): Promise<FixOutcome | UpToDate> {
     return step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome | UpToDate> => {
       // Checked again here because verification itself can move HEAD.
@@ -463,6 +525,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       if (files.length === 0) return { status: "discarded", reason: "it changed no files." };
 
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      // The fix and its verification take most of the run: a pull request that says
+      // `Fixes #<n>` must not open on an issue the plan agent now has. Checked in this step, so
+      // every attempt checks; check-plan-label-again then stops the run.
+      const handedTo = await handOffToPlan(github, this.#repo, pr.issue, pr.since);
+      if (handedTo) {
+        log("fix-handed-to-plan", { runId, label: handedTo });
+        return { status: "discarded", reason: "the issue was handed to the plan agent." };
+      }
       const repo = this.#repo;
       const branch = pr.branch;
       const { data: repository } = await github.rest.repos.get(repo);

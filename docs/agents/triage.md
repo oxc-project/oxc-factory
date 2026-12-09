@@ -2,7 +2,7 @@
 
 Triages a repository's issues. When an issue is opened or reopened:
 
-1. It re-reads the issue. It stops if the issue is closed or labeled `triage: skip`, and otherwise labels it `triage: in progress`.
+1. It re-reads the issue. It stops if the issue is closed or labeled `triage: skip`, `plan:` or `implement:`, and otherwise labels it `triage: in progress`.
 2. It clones the repository with its history, and reads the skill, [`.agents/skills/triage/SKILL.md`](../../.agents/skills/triage/SKILL.md). Without one, the run fails.
 3. The agent investigates:
    - a **bug**: it tries to reproduce it in the sandbox and finds the root cause;
@@ -26,7 +26,7 @@ Triages a repository's issues. When an issue is opened or reopened:
 
 It also adds the skill's classification labels, such as `bug` or `enhancement`, but only labels the repository already has.
 
-Triage runs again on a `/triage` comment from someone who can push to the repository, and on the author's reply while the issue is labeled `triage: needs info`. It ignores other comments, bots (the factory included), pull requests, and issues with a `plan:` or `implement:` label, which the [plan](plan.md) agent handles. Each issue's runs queue, so one runs at a time and the newest request waits its turn, though a `/triage` from someone who cannot push is dropped rather than queued, so it never takes or displaces a queued run. Who can push is checked live, and if GitHub cannot answer, the delivery fails instead of being dropped. A queued run whose start fails stays queued and is tried again. At most two issues are triaged at once.
+Triage runs again on a `/triage` comment from someone who can push to the repository, and on the author's reply while the issue is labeled `triage: needs info`. It ignores other comments, bots (the factory included), pull requests, and issues with a `plan:` or `implement:` label, which the [plan](plan.md) agent handles. A run that finds such a label added while it worked (on the issue now, or added since the run loaded it, or since the issue opened for a run the opening started, as the plan agent removes `plan: run` when it starts) stops without a comment or a state label, and removes `triage: in progress`. It checks when it loads the issue, after the investigation, before opening a fix pull request, and before reporting; a fix pull request already open is reported as usual. A direction issue opened without labels races this way: triage starts before a writer adds `plan: run`. Each issue's runs queue, so one runs at a time and the newest request waits its turn, though a `/triage` from someone who cannot push is dropped rather than queued, so it never takes or displaces a queued run. Who can push is checked live, and if GitHub cannot answer, the delivery fails instead of being dropped. A queued run whose start fails stays queued and is tried again. At most two issues are triaged at once.
 
 ## Using it on a repository
 
