@@ -6,6 +6,7 @@ catalogMode: prefer
 catalog:
   "@cloudflare/think": ^0.25.0
   "@cloudflare/vite-plugin": 2.0.0-rc.9
+  "@cloudflare/vitest-plugin": ^1.11.1
   "@tanstack/react-router": ^1.170.46
   "@tanstack/react-start": ^1.170.0
   "@types/node": ^26.6.5
@@ -32,3 +33,6 @@ allowBuilds:
   core-js-pure: false
   esbuild: true
   workerd: true
+minimumReleaseAgeExclude:
+  - "@cloudflare/vitest-plugin@1.11.1"
+  - miniflare@5.20261207.1

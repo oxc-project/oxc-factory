@@ -300,10 +300,20 @@ export abstract class SandboxAgent extends Think<Env> {
    */
   readonly #destroys = new DestroyTracker();
 
+  /**
+   * The sandbox container this Durable Object owns, or undefined when it is declared without one.
+   * Every read goes through here so that a test Worker can substitute a container: the
+   * Workers-runtime tests (`src/workers-test/`) declare these Durable Objects without one, since
+   * the plugin runs container-backed Durable Objects only with a local Docker engine.
+   */
+  protected get container(): Container | undefined {
+    return this.ctx.container;
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#generations = new SandboxGenerations(ctx.storage.kv);
-    const container = ctx.container;
+    const container = this.container;
     if (container?.running) {
       void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
     }
@@ -518,7 +528,7 @@ export abstract class SandboxAgent extends Think<Env> {
     kind: "tools" | "environment",
     attempt: number,
   ): Promise<void> {
-    const container = this.ctx.container;
+    const container = this.container;
     if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
     this.#generations.assertCurrent(attempt, "sandbox start");
     if (container.running) {
@@ -637,7 +647,7 @@ export abstract class SandboxAgent extends Think<Env> {
    * would silently run later steps without the clone and the agent's changes.
    */
   #runningContainer(): Container {
-    const container = this.ctx.container;
+    const container = this.container;
     if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
     if (!container.running) {
       throw new Error(
@@ -1470,7 +1480,7 @@ export abstract class SandboxAgent extends Think<Env> {
 
   /** Destroys the sandbox, unless `attempt` is a stale `prepare()` attempt. */
   async #destroy(attempt: number): Promise<void> {
-    const container = this.ctx.container;
+    const container = this.container;
     this.#generations.assertCurrent(attempt, "sandbox destroy");
     if (container?.running) await this.#destroyContainer(container);
   }
