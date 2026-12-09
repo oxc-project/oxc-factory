@@ -155,8 +155,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     const trigger = event.payload;
     const runId = event.instanceId;
     let result: TriageResult;
+    // When load-issue read the issue, once it has; from its cached result on a replay.
+    const loadedAt: { since: string | null } = { since: null };
     try {
-      result = await this.#triage(trigger, runId, step);
+      result = await this.#triage(trigger, runId, step, loadedAt);
     } catch (error) {
       // Code outside steps reruns on every replay, and the steps below replay the run.
       await step
@@ -170,7 +172,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         await step.do("mark-failed", GITHUB_RETRY, async () => {
           const { github } = await connectApp(this.#creds, this.#repo);
           // An issue the plan agent now has gets no triage state, not even `triage: failed`.
-          if (await handOffToPlan(github, this.#repo, trigger.issue)) return;
+          if (await handOffToPlan(github, this.#repo, trigger.issue, loadedAt.since)) return;
           await setState(github, this.#repo, trigger.issue, "failed");
         });
       } catch {
@@ -185,11 +187,17 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     return result;
   }
 
-  async #triage(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<TriageResult> {
+  async #triage(
+    trigger: Trigger,
+    runId: string,
+    step: ThinkWorkflowStep,
+    loadedAt: { since: string | null },
+  ): Promise<TriageResult> {
     const repo = this.env.TRIAGE_REPO;
 
     const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
       log("run-start", { runId, repo, trigger });
+      const since = new Date().toISOString();
       const { github } = await connectApp(this.#creds, this.#repo);
       const loaded = await loadIssue(github, this.#repo, trigger);
       if ("skip" in loaded) {
@@ -203,10 +211,11 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         comments: loaded.issue.comments.length,
         labels: loaded.issue.labels,
       });
-      return loaded;
+      return { ...loaded, since };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
-    const { issue } = loaded;
+    const { issue, since } = loaded;
+    loadedAt.since = since;
 
     // Earlier runs are on the issue as comments; this run starts a fresh conversation. A step,
     // so a replay never clears a prompt this run already submitted.
@@ -232,16 +241,29 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     });
 
     // A writer may have handed the issue to the plan agent while the agent investigated.
-    const handedOff = await this.#handedToPlan("check-plan-label", issue.number, runId, step);
-    if (handedOff) return handedOff;
+    const handedOff = await this.#handedToPlan(
+      "check-plan-label",
+      issue.number,
+      since,
+      runId,
+      step,
+    );
+    if (handedOff) return this.#skipped(handedOff);
 
     const fix: FixOutcome = shouldFix(investigation)
-      ? await this.#fix(issue, investigation, headSha, runId, step)
+      ? await this.#fix(issue, investigation, headSha, since, runId, step)
       : { status: "not-attempted", reason: noFixReason(investigation) };
     if (fix.status !== "pr-opened") {
-      // Checked again before reporting; a fix pull request, once open, is reported as usual.
-      const late = await this.#handedToPlan("check-plan-label-again", issue.number, runId, step);
-      if (late) return late;
+      // Checked again before reporting (and assigning owners). A fix pull request is checked for
+      // just before it opens; once open, it is reported as usual.
+      const late = await this.#handedToPlan(
+        "check-plan-label-again",
+        issue.number,
+        since,
+        runId,
+        step,
+      );
+      if (late) return this.#skipped(late);
     }
 
     const state = finalState(investigation, fix.status === "pr-opened");
@@ -323,16 +345,21 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   async #handedToPlan(
     name: string,
     issue: number,
+    since: string,
     runId: string,
     step: ThinkWorkflowStep,
-  ): Promise<TriageResult | null> {
-    const label = await step.do(name, GITHUB_RETRY, async () => {
+  ): Promise<string | null> {
+    return step.do(name, GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      const label = await handOffToPlan(github, this.#repo, issue);
-      if (label) log("run-end", { runId, status: "skipped", reason: `labeled ${label}` });
+      const label = await handOffToPlan(github, this.#repo, issue, since);
+      if (label) log("handed-to-plan", { runId, label });
       return label;
     });
-    return label ? { status: "skipped", reason: `the issue is labeled ${label}` } : null;
+  }
+
+  /** The result of a run that stopped because `label` handed the issue to the plan agent. */
+  #skipped(label: string): TriageResult {
+    return { status: "skipped", reason: `the issue was labeled ${label}` };
   }
 
   /**
@@ -392,6 +419,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     issue: IssueContext,
     investigation: Investigation,
     headSha: string,
+    since: string,
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<FixOutcome> {
@@ -428,6 +456,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       log("fix-report", { runId, ...report });
       return this.#verify(report.fixed, report.reason, policy, headSha, runId);
     });
+    // The fix and its verification take most of the run: a pull request that says `Fixes #<n>`
+    // must not open on an issue the plan agent now has. check-plan-label-again then stops the run.
+    if (
+      verified.ok &&
+      (await this.#handedToPlan("check-plan-label-before-pr", issue.number, since, runId, step))
+    ) {
+      return { status: "discarded", reason: "the issue was handed to the plan agent." };
+    }
     const result = verified.ok
       ? await this.#pullRequest(policy, headSha, runId, step, {
           issue: issue.number,

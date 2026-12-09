@@ -94,14 +94,18 @@ export function planLabel(current: readonly string[]): string | null {
 }
 
 /**
- * What a run does when the issue now carries a `plan:` or `implement:` label: it stops, posting
- * nothing, and removes only `triage: in progress`, the label it set, if it is still there. Null
+ * What a run does once a `plan:` or `implement:` label hands the issue to the plan agent: it
+ * stops, posting nothing, and removes only `triage: in progress`, the label it set, if it is
+ * still there. `current` is the issue's labels now, and `addedSince` the labels added since the
+ * run loaded the issue, from its events: the plan agent removes its own labels as it goes
+ * (`plan: run` when a plan run starts), so a hand-off can leave no `plan:` label behind. Null
  * when the issue is still triage's.
  */
 export function planHandOff(
   current: readonly string[],
+  addedSince: readonly string[],
 ): { label: string; remove: string[] } | null {
-  const label = planLabel(current);
+  const label = planLabel(current) ?? planLabel(addedSince);
   if (label === null) return null;
   const inProgress = STATE_LABELS.inProgress.name.toLowerCase();
   return { label, remove: current.filter((name) => name.toLowerCase() === inProgress) };

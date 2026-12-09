@@ -111,23 +111,37 @@ export async function loadIssue(
 }
 
 /**
- * Reads the issue's labels as they are now and, when a `plan:` or `implement:` label hands it to
- * the plan agent, removes `triage: in progress` (`planHandOff()`) and returns that label.
+ * Whether a `plan:` or `implement:` label handed the issue to the plan agent: one it has now, or
+ * one added at or after `since` (an ISO time; the events' times are whole seconds, so the same
+ * second counts). If so, removes `triage: in progress` (`planHandOff()`) and returns that label.
  */
 export async function handOffToPlan(
   github: Octokit,
   ref: RepoRef,
   issue: number,
+  since: string | null,
 ): Promise<string | null> {
-  const handOff = planHandOff(
-    labelNames(
-      await github.paginate(github.rest.issues.listLabelsOnIssue, {
-        ...ref,
-        issue_number: issue,
-        per_page: 100,
-      }),
-    ),
+  const current = labelNames(
+    await github.paginate(github.rest.issues.listLabelsOnIssue, {
+      ...ref,
+      issue_number: issue,
+      per_page: 100,
+    }),
   );
+  let addedSince: string[] = [];
+  if (since !== null && planLabel(current) === null) {
+    const from = Math.floor(Date.parse(since) / 1000) * 1000;
+    const events = await github.paginate(github.rest.issues.listEvents, {
+      ...ref,
+      issue_number: issue,
+      per_page: 100,
+    });
+    addedSince = events
+      .filter((event) => event.event === "labeled" && Date.parse(event.created_at) >= from)
+      .map((event) => ("label" in event && event.label?.name) || "")
+      .filter(Boolean);
+  }
+  const handOff = planHandOff(current, addedSince);
   if (handOff === null) return null;
   await removeLabels(github, ref, issue, handOff.remove);
   return handOff.label;
