@@ -9,5 +9,7 @@ export default defineConfig(({ mode }) => ({
   },
   test: {
     include: ["src/**/*.test.ts"],
+    // The Workers-runtime group: those tests need workerd, so they run in `vitest.workers.config.ts`.
+    exclude: ["src/workers-test/**"],
   },
 }));

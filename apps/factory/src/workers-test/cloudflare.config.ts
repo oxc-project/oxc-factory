@@ -1,0 +1,126 @@
+import { bindings, defineConfig, exports } from "cf/config";
+import * as entrypoint from "./worker.ts" with { type: "cf-worker" };
+
+const WORKER = "factory";
+
+const RETENTION = { successRetention: "30 days", errorRetention: "30 days" } as const;
+
+/**
+ * The Worker the Workers-runtime tests in this directory load in workerd: the production Worker
+ * (`cloudflare.config.ts`) under the same name, with the same export and binding names, but two
+ * differences.
+ *
+ * - The six sandbox agent Durable Objects are declared without containers: the plugin runs a
+ *   container-backed Durable Object only with a local Docker engine, and these tests run without
+ *   Docker (in the factory's own sandbox and in CI). `./worker.ts` exports the agent classes with
+ *   their container accessor overridden, so nothing here can start a sandbox.
+ * - The six secrets are fake text bindings, so no Cloudflare account and no secret is needed.
+ *
+ * Triggers and observability are left out: the tests call the entrypoint themselves.
+ */
+export default defineConfig({
+  worker: {
+    name: WORKER,
+    compatibilityDate: "2026-11-23",
+    compatibilityFlags: ["nodejs_compat"],
+    entrypoint,
+    exports: {
+      BumpAgent: exports.durableObject({ storage: "sqlite" }),
+      TriageAgent: exports.durableObject({ storage: "sqlite" }),
+      ReviewAgent: exports.durableObject({ storage: "sqlite" }),
+      PlanAgent: exports.durableObject({ storage: "sqlite" }),
+      BuildAgent: exports.durableObject({ storage: "sqlite" }),
+      RebaseAgent: exports.durableObject({ storage: "sqlite" }),
+      RebaseQueueAgent: exports.durableObject({ storage: "sqlite" }),
+      SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
+      // The Workflow names are what the Worker looks runs up by; they match the production ones.
+      BumpDepsWorkflow: exports.workflow({
+        name: "bump-deps",
+        concurrency: { limit: 1 },
+        defaultRetention: RETENTION,
+      }),
+      TriageWorkflow: exports.workflow({
+        name: "triage",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
+      ReviewWorkflow: exports.workflow({
+        name: "review",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
+      PlanWorkflow: exports.workflow({
+        name: "plan",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
+      BuildWorkflow: exports.workflow({
+        name: "build",
+        concurrency: { limit: 6 },
+        defaultRetention: RETENTION,
+      }),
+      RebaseWorkflow: exports.workflow({
+        name: "rebase",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
+    },
+    env: {
+      // Agent bindings are named after their class (BumpAgent → BUMP_AGENT), as in production.
+      BUMP_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BumpAgent" }),
+      TRIAGE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "TriageAgent" }),
+      REVIEW_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ReviewAgent" }),
+      PLAN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "PlanAgent" }),
+      BUILD_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BuildAgent" }),
+      REBASE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "RebaseAgent" }),
+      REBASE_QUEUE_AGENT: bindings.durableObject({
+        worker: WORKER,
+        exportName: "RebaseQueueAgent",
+      }),
+      SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
+      BUMP_WORKFLOW: bindings.workflow({
+        name: "bump-deps",
+        worker: WORKER,
+        exportName: "BumpDepsWorkflow",
+      }),
+      TRIAGE_WORKFLOW: bindings.workflow({
+        name: "triage",
+        worker: WORKER,
+        exportName: "TriageWorkflow",
+      }),
+      REVIEW_WORKFLOW: bindings.workflow({
+        name: "review",
+        worker: WORKER,
+        exportName: "ReviewWorkflow",
+      }),
+      PLAN_WORKFLOW: bindings.workflow({
+        name: "plan",
+        worker: WORKER,
+        exportName: "PlanWorkflow",
+      }),
+      BUILD_WORKFLOW: bindings.workflow({
+        name: "build",
+        worker: WORKER,
+        exportName: "BuildWorkflow",
+      }),
+      REBASE_WORKFLOW: bindings.workflow({
+        name: "rebase",
+        worker: WORKER,
+        exportName: "RebaseWorkflow",
+      }),
+      TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
+      TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
+      REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
+      REBASE_REPO: bindings.text("oxc-project/oxc-factory"),
+      PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
+      WEBSITE_URL: bindings.text("https://oxc-factory.bchen-individual-account.workers.dev"),
+      // The six secrets are fake: nothing in the tests signs a webhook or reaches GitHub for real.
+      AI_GATEWAY_ACCOUNT_ID: bindings.text("test-ai-gateway-account-id"),
+      AI_GATEWAY_API_TOKEN: bindings.text("test-ai-gateway-api-token"),
+      FACTORY_APP_ID: bindings.text("test-factory-app-id"),
+      FACTORY_APP_PRIVATE_KEY: bindings.text("test-factory-app-private-key"),
+      FACTORY_WEBHOOK_SECRET: bindings.text("test-factory-webhook-secret"),
+      FACTORY_RUN_TOKEN: bindings.text("test-factory-run-token"),
+    },
+  },
+});

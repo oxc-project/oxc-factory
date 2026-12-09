@@ -6,7 +6,7 @@
     "dev": "cf dev",
     "build": "cf build",
     "deploy": "cf deploy",
-    "test": "vp test",
+    "test": "vp test && vp test --config vitest.workers.config.ts",
     "typegen": "cf workers types",
     "typecheck": "cf workers types && vp check --no-fmt --no-lint"
   },
@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@types/node": "catalog:",
     "cf": "catalog:",
     "typescript": "catalog:",
