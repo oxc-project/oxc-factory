@@ -23,11 +23,12 @@ Use the narrowest directories that hold the change, with a trailing `/`, or sing
 - wiring: `apps/factory/src/index.ts`, `apps/factory/src/agents.ts`, `apps/factory/cloudflare.config.ts`;
 - the website: `apps/website/src/`;
 - docs: `README.md`, `AGENTS.md`, `docs/design/`;
+- dependencies: a task that adds, removes or upgrades a dependency lists `pnpm-lock.yaml`, `pnpm-workspace.yaml` when the version goes in its `catalog:`, and each `package.json` it changes. The build may change only catalog entries in `pnpm-workspace.yaml`, never pnpm's settings such as `minimumReleaseAge*`, `allowBuilds` or `overrides`; if a task needs one, ask a question instead.
 - a skill: `.agents/skills/<agent>/`. The factory builds it; a person merges it.
 - a workflow or other file under `.github/`: the factory drafts the change as a diff on the issue and a person applies it. Keep such a task's files only under `.github/`; a task that mixes them with other paths is built by a person.
 - the policy and environment, `.agents/policy.json` and `.agents/environment.json`: a person builds the task.
 
-Wiring files and `README.md`/`AGENTS.md` are touched by most features. Put them in one task, or make the tasks that touch them depend on each other, or the plan is refused for overlapping areas. Avoid patterns that start with a wildcard: they overlap every other area.
+Wiring files and `README.md`/`AGENTS.md` are touched by most features, and `pnpm-lock.yaml` by every dependency change. Put them in one task, or make the tasks that touch them depend on each other, or the plan is refused for overlapping areas. Avoid patterns that start with a wildcard: they overlap every other area.
 
 ## Done conditions
 
