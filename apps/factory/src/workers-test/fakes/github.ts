@@ -53,9 +53,12 @@ export interface FakeComment {
 
 /** A timeline event of an issue, as `issues.listEvents` returns it. */
 export interface FakeEvent {
+  id: number;
   event: string;
   actor: FakeUser;
   createdAt: string;
+  /** The label a `labeled` or `unlabeled` event added or removed. */
+  label?: string;
 }
 
 /** An issue, or the issue side of a pull request. */
@@ -136,6 +139,9 @@ export interface FakeCommit {
   parents: string[];
   author: { name: string; email: string; date: string };
   committer: { name: string; email: string; date: string };
+  /** The author's and committer's GitHub logins, as a commit list shows them; the names otherwise. */
+  authorLogin?: string;
+  committerLogin?: string;
 }
 
 /** One entry of a tree, at its full path. */
@@ -184,6 +190,11 @@ export interface SeedIssueOptions {
   user?: string;
   assignees?: readonly string[];
   comments?: readonly { body: string; user?: string; createdAt?: string }[];
+  /**
+   * The issue's timeline events, oldest first, e.g. `{ event: "labeled", label: "plan: run",
+   * actor: "maintainer" }` for `lastLabeled()`. Seeded labels make no event of their own.
+   */
+  events?: readonly { event: string; actor?: string; label?: string; createdAt?: string }[];
   createdAt?: string;
   updatedAt?: string;
   closedAt?: string | null;
@@ -209,6 +220,8 @@ export interface SeedPullOptions {
   reviews?: readonly FakeReview[];
   commits?: readonly string[];
   autoMerge?: boolean;
+  /** The pull request's issue events, as `SeedIssueOptions.events`. */
+  events?: SeedIssueOptions["events"];
 }
 
 /** A GitHub API error: Octokit raises it from the status the fake answers. */
@@ -275,6 +288,7 @@ export class FakeGitHub {
     this.#owner = "oxc-project";
     this.#repo = "oxc-factory";
     this.#defaultBranch = "main";
+    this.#appSlug = "oxc-factory";
     this.#nextId = 1;
     this.#commits.clear();
     this.#trees.clear();
@@ -319,7 +333,7 @@ export class FakeGitHub {
       email: "seed@example.test",
       date: at(0),
     };
-    const sha = options.sha ?? (await objectId(JSON.stringify({ tree, parents, message })));
+    const sha = options.sha ?? (await objectId(JSON.stringify({ tree, parents, message, author })));
     this.#commits.set(sha, { sha, message, tree, parents, author, committer: author });
     return sha;
   }
@@ -374,7 +388,7 @@ export class FakeGitHub {
         createdAt: comment.createdAt ?? created,
         updatedAt: comment.createdAt ?? created,
       })),
-      events: [],
+      events: this.#seededEvents(options.events, created),
       createdAt: created,
       updatedAt: options.updatedAt ?? created,
       closedAt: options.closedAt ?? null,
@@ -429,7 +443,7 @@ export class FakeGitHub {
       user: pull.user,
       assignees: [],
       comments: [],
-      events: [],
+      events: this.#seededEvents(options.events, created),
       createdAt: created,
       updatedAt: created,
       closedAt: null,
@@ -597,9 +611,19 @@ export class FakeGitHub {
           ? notFound("issue")
           : HttpResponse.json(
               issue.events.map((event) => ({
+                id: event.id,
+                node_id: nodeId(`event-${event.id}`),
                 event: event.event,
                 actor: this.#userJson(event.actor),
                 created_at: event.createdAt,
+                ...(event.label === undefined
+                  ? {}
+                  : {
+                      label: {
+                        name: event.label,
+                        color: this.#labels.get(event.label)?.color ?? "ededed",
+                      },
+                    }),
               })),
             );
       }),
@@ -646,8 +670,9 @@ export class FakeGitHub {
           const body = (await request.json()) as { labels?: string[] } | string[];
           const names = Array.isArray(body) ? body : (body.labels ?? []);
           for (const name of names) {
-            if (!issue.labels.some((label) => label.name === name))
-              issue.labels.push(this.#label(name));
+            if (issue.labels.some((label) => label.name === name)) continue;
+            issue.labels.push(this.#label(name));
+            this.#labelEvent(issue, "labeled", name);
           }
           issue.updatedAt = iso(new Date());
           return HttpResponse.json(issue.labels.map((label) => ({ ...label })));
@@ -658,8 +683,12 @@ export class FakeGitHub {
         if (issue === undefined) return notFound("issue");
         const name = decodeURIComponent(String(params.name));
         const before = issue.labels.length;
-        issue.labels = issue.labels.filter((label) => label.name !== name);
+        // In place: a pull request's issue shares its labels with the pull request.
+        const index = issue.labels.findIndex((label) => label.name === name);
+        if (index !== -1) issue.labels.splice(index, 1);
         if (issue.labels.length === before) return notFound("label");
+        issue.updatedAt = iso(new Date());
+        this.#labelEvent(issue, "unlabeled", name);
         return HttpResponse.json(issue.labels.map((label) => ({ ...label })));
       }),
       http.put(
@@ -799,6 +828,7 @@ export class FakeGitHub {
             parents: [base, pull.head.sha],
             author: { name: "GitHub", email: "noreply@github.com", date: iso(new Date()) },
             committer: { name: "GitHub", email: "noreply@github.com", date: iso(new Date()) },
+            committerLogin: "web-flow",
           });
           this.#refs.set(`refs/heads/${pull.base.ref}`, mergeCommit);
           pull.merged = true;
@@ -832,23 +862,10 @@ export class FakeGitHub {
           object: { type: "commit", sha: commit.tree },
         });
       }),
-      http.get(`${API}/repos/:owner/:repo/git/trees/:tree_sha`, ({ params, request }) => {
-        const tree = this.#trees.get(String(params.tree_sha));
-        if (tree === undefined) return notFound("tree");
+      http.get(`${API}/repos/:owner/:repo/git/trees/:tree_sha`, async ({ params, request }) => {
         const recursive = new URL(request.url).searchParams.get("recursive") !== null;
-        return HttpResponse.json({
-          sha: String(params.tree_sha),
-          truncated: false,
-          tree: (recursive ? tree : tree.filter((entry) => !entry.path.includes("/"))).map(
-            (entry) => ({
-              path: entry.path,
-              mode: entry.mode,
-              type: entry.type,
-              sha: entry.sha,
-              size: this.#blobs.get(entry.sha)?.size ?? 0,
-            }),
-          ),
-        });
+        const listed = await this.#listTree(String(params.tree_sha), recursive);
+        return listed === null ? notFound("tree") : HttpResponse.json(listed);
       }),
       http.get(`${API}/repos/:owner/:repo/git/blobs/:file_sha`, ({ params }) => {
         const blob = this.#blobs.get(String(params.file_sha));
@@ -879,9 +896,32 @@ export class FakeGitHub {
       http.post(`${API}/repos/:owner/:repo/git/trees`, async ({ request }) => {
         const body = (await request.json()) as {
           base_tree?: string;
-          tree: { path: string; mode: string; type: string; sha: string | null }[];
+          tree: {
+            path: string;
+            mode: string;
+            type: string;
+            sha?: string | null;
+            content?: string;
+          }[];
         };
-        const sha = await this.#buildTree(body.base_tree, body.tree);
+        // An entry with `content` is written as a blob first, as GitHub does; `sha: null` deletes
+        // the path; an entry with both, or neither, is refused, as GitHub refuses it.
+        if (
+          body.tree.some((entry) => (entry.content === undefined) === (entry.sha === undefined))
+        ) {
+          return HttpResponse.json(
+            { message: "Invalid tree entry: give exactly one of sha and content" },
+            { status: 422 },
+          );
+        }
+        const entries = await Promise.all(
+          body.tree.map(async (entry) =>
+            entry.content !== undefined
+              ? { ...entry, sha: await this.#putBlob(entry.content) }
+              : { ...entry, sha: entry.sha ?? null },
+          ),
+        );
+        const sha = await this.#buildTree(body.base_tree, entries);
         return HttpResponse.json({ sha, tree: this.#trees.get(sha) ?? [] }, { status: 201 });
       }),
       http.post(`${API}/repos/:owner/:repo/git/commits`, async ({ request }) => {
@@ -892,13 +932,17 @@ export class FakeGitHub {
           author?: { name: string; email: string; date: string };
         };
         const parents = body.parents ?? [];
+        // Without an author, the App is the author and GitHub (`web-flow`) commits and signs it,
+        // which is what `isAppCommit()` checks.
         const author = body.author ?? {
           name: `${this.#appSlug}[bot]`,
           email: "bot@example.test",
           date: iso(new Date()),
         };
+        // Git hashes the author and its time too, so a person's commit and the App's never share
+        // an id, nor do two App commits a second apart.
         const sha = await objectId(
-          JSON.stringify({ tree: body.tree, parents, message: body.message }),
+          JSON.stringify({ tree: body.tree, parents, message: body.message, author }),
         );
         this.#commits.set(sha, {
           sha,
@@ -906,7 +950,13 @@ export class FakeGitHub {
           tree: body.tree,
           parents,
           author,
-          committer: author,
+          committer:
+            body.author === undefined
+              ? { name: "GitHub", email: "noreply@github.com", date: author.date }
+              : author,
+          ...(body.author === undefined
+            ? { authorLogin: `${this.#appSlug}[bot]`, committerLogin: "web-flow" }
+            : {}),
         });
         return HttpResponse.json(this.#commitJson(this.#commits.get(sha)!), { status: 201 });
       }),
@@ -938,6 +988,27 @@ export class FakeGitHub {
 
   #owned(params: Record<string, string | readonly string[] | undefined>): boolean {
     return params.owner === this.#owner && params.repo === this.#repo;
+  }
+
+  #seededEvents(events: SeedIssueOptions["events"], created: string): FakeEvent[] {
+    return (events ?? []).map((event) => ({
+      id: this.#id(),
+      event: event.event,
+      actor: this.#user(event.actor ?? "maintainer"),
+      createdAt: event.createdAt ?? created,
+      ...(event.label === undefined ? {} : { label: event.label }),
+    }));
+  }
+
+  /** Records the App's own `labeled` or `unlabeled` event, as GitHub lists one for its write. */
+  #labelEvent(issue: FakeIssue, event: "labeled" | "unlabeled", label: string): void {
+    issue.events.push({
+      id: this.#id(),
+      event,
+      actor: this.#user(`${this.#appSlug}[bot]`),
+      createdAt: iso(new Date()),
+      label,
+    });
   }
 
   #id(): number {
@@ -1042,8 +1113,8 @@ export class FakeGitHub {
         committer: commit.committer,
         verification: { verified: true },
       },
-      author: { login: commit.author.name },
-      committer: { login: commit.committer.name },
+      author: { login: commit.authorLogin ?? commit.author.name },
+      committer: { login: commit.committerLogin ?? commit.committer.name },
       parents: commit.parents.map((parent) => ({ sha: parent })),
     };
   }
@@ -1114,13 +1185,13 @@ export class FakeGitHub {
         sha: pull.head.sha,
         ref: pull.head.ref,
         label: pull.head.label,
-        repo: { full_name: `${this.#owner}/${this.#repo}` },
+        repo: this.#pullRepoJson(),
       },
       base: {
         sha: this.#refs.get(`refs/heads/${pull.base.ref}`) ?? pull.base.sha,
         ref: pull.base.ref,
         label: `${this.#owner}:${pull.base.ref}`,
-        repo: { full_name: `${this.#owner}/${this.#repo}` },
+        repo: this.#pullRepoJson(),
       },
       commits: pull.commits.length,
       additions: pull.files.reduce((total, file) => total + file.additions, 0),
@@ -1129,6 +1200,16 @@ export class FakeGitHub {
       created_at: pull.createdAt,
       updated_at: pull.updatedAt,
       html_url: `https://github.com/${this.#owner}/${this.#repo}/pull/${pull.number}`,
+    };
+  }
+
+  /** The repository a pull request's head and base name: the fake's own, as `pulls.get` gives it. */
+  #pullRepoJson() {
+    return {
+      full_name: `${this.#owner}/${this.#repo}`,
+      name: this.#repo,
+      owner: this.#userJson(this.#user(this.#owner)),
+      default_branch: this.#defaultBranch,
     };
   }
 
@@ -1310,6 +1391,59 @@ export class FakeGitHub {
     const sha = await objectId(`blob:${text}`);
     const bytes = new TextEncoder().encode(text);
     this.#blobs.set(sha, { sha, content: btoa(String.fromCharCode(...bytes)), size: bytes.length });
+    return sha;
+  }
+
+  /**
+   * The tree `sha` names as `git.getTree` lists it, or null. `sha` may be a commit's, as GitHub
+   * accepts one. The fake keeps each tree flat, by full path, so a listing adds the directories
+   * GitHub lists as `tree` entries: the top-level ones, or every one when `recursive`. Each
+   * directory's sha names a tree of its own, so a caller can walk down to it.
+   */
+  async #listTree(sha: string, recursive: boolean) {
+    const treeSha = this.#trees.has(sha) ? sha : this.#commits.get(sha)?.tree;
+    const flat = treeSha === undefined ? undefined : this.#trees.get(treeSha);
+    if (treeSha === undefined || flat === undefined) return null;
+    const directories = new Set<string>();
+    for (const entry of flat) {
+      const segments = entry.path.split("/").slice(0, -1);
+      for (
+        let depth = 1;
+        depth <= (recursive ? segments.length : Math.min(1, segments.length));
+        depth++
+      )
+        directories.add(segments.slice(0, depth).join("/"));
+    }
+    const entries = [
+      ...flat
+        .filter((entry) => recursive || !entry.path.includes("/"))
+        .map((entry) => ({
+          path: entry.path,
+          mode: entry.mode,
+          type: entry.type,
+          sha: entry.sha,
+          size: this.#blobs.get(entry.sha)?.size ?? 0,
+        })),
+      ...(await Promise.all(
+        [...directories].map(async (path) => ({
+          path,
+          mode: "040000",
+          type: "tree",
+          sha: await this.#subtree(flat, path),
+        })),
+      )),
+    ].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+    return { sha: treeSha, truncated: false, tree: entries };
+  }
+
+  /** Registers the entries of `flat` under `directory` as a tree of their own; returns its sha. */
+  async #subtree(flat: readonly FakeTreeEntry[], directory: string): Promise<string> {
+    const prefix = `${directory}/`;
+    const entries = flat
+      .filter((entry) => entry.path.startsWith(prefix))
+      .map((entry) => ({ ...entry, path: entry.path.slice(prefix.length) }));
+    const sha = await objectId(`tree:${JSON.stringify(entries)}`);
+    this.#trees.set(sha, entries);
     return sha;
   }
 
