@@ -17,6 +17,8 @@ import {
   SKIP_LABEL,
   STATE_LABELS,
   isTriageLabel,
+  planHandOff,
+  planLabel,
   staleStateLabels,
   type TriageState,
 } from "./labels.ts";
@@ -45,6 +47,8 @@ export async function loadIssue(
   if (issue.state !== "open") return { skip: "the issue is closed" };
   const labels = labelNames(issue.labels);
   if (hasLabel(labels, SKIP_LABEL)) return { skip: `the issue is labeled ${SKIP_LABEL}` };
+  const plan = planLabel(labels);
+  if (plan) return { skip: `the issue is labeled ${plan}` };
   if (trigger.kind === "command") {
     const commenter = trigger.commenter ?? "";
     if (!commenter || !(await hasWriteAccess(github, ref, commenter))) {
@@ -104,6 +108,29 @@ export async function loadIssue(
         .map((other) => ({ number: other.number, title: other.title })),
     },
   };
+}
+
+/**
+ * Reads the issue's labels as they are now and, when a `plan:` or `implement:` label hands it to
+ * the plan agent, removes `triage: in progress` (`planHandOff()`) and returns that label.
+ */
+export async function handOffToPlan(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+): Promise<string | null> {
+  const handOff = planHandOff(
+    labelNames(
+      await github.paginate(github.rest.issues.listLabelsOnIssue, {
+        ...ref,
+        issue_number: issue,
+        per_page: 100,
+      }),
+    ),
+  );
+  if (handOff === null) return null;
+  await removeLabels(github, ref, issue, handOff.remove);
+  return handOff.label;
 }
 
 /** Makes `state` the issue's only state label, reading its labels as they are now. */

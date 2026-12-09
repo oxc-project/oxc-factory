@@ -41,7 +41,7 @@ import {
 } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import type { IssueContext } from "./context.ts";
-import { loadIssue, setState } from "./issue.ts";
+import { handOffToPlan, loadIssue, setState } from "./issue.ts";
 import {
   STATE_LABELS,
   finalState,
@@ -169,6 +169,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       try {
         await step.do("mark-failed", GITHUB_RETRY, async () => {
           const { github } = await connectApp(this.#creds, this.#repo);
+          // An issue the plan agent now has gets no triage state, not even `triage: failed`.
+          if (await handOffToPlan(github, this.#repo, trigger.issue)) return;
           await setState(github, this.#repo, trigger.issue, "failed");
         });
       } catch {
@@ -229,9 +231,18 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       log("investigation", { runId, ...investigation });
     });
 
+    // A writer may have handed the issue to the plan agent while the agent investigated.
+    const handedOff = await this.#handedToPlan("check-plan-label", issue.number, runId, step);
+    if (handedOff) return handedOff;
+
     const fix: FixOutcome = shouldFix(investigation)
       ? await this.#fix(issue, investigation, headSha, runId, step)
       : { status: "not-attempted", reason: noFixReason(investigation) };
+    if (fix.status !== "pr-opened") {
+      // Checked again before reporting; a fix pull request, once open, is reported as usual.
+      const late = await this.#handedToPlan("check-plan-label-again", issue.number, runId, step);
+      if (late) return late;
+    }
 
     const state = finalState(investigation, fix.status === "pr-opened");
     const duplicateOf =
@@ -303,6 +314,25 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       owners: owners?.status === "assigned" ? owners.owners : [],
       comment,
     };
+  }
+
+  /**
+   * Whether a `plan:` or `implement:` label now hands the issue to the plan agent. If so, the run
+   * stops as skipped, posting nothing, after removing `triage: in progress` (`handOffToPlan()`).
+   */
+  async #handedToPlan(
+    name: string,
+    issue: number,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<TriageResult | null> {
+    const label = await step.do(name, GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const label = await handOffToPlan(github, this.#repo, issue);
+      if (label) log("run-end", { runId, status: "skipped", reason: `labeled ${label}` });
+      return label;
+    });
+    return label ? { status: "skipped", reason: `the issue is labeled ${label}` } : null;
   }
 
   /**

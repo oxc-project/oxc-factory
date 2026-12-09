@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { escapeWrapperTags, renderIssue, type IssueContext } from "./context.ts";
-import { finalState, selectClassificationLabels, staleStateLabels } from "./labels.ts";
+import { finalState, planHandOff, selectClassificationLabels, staleStateLabels } from "./labels.ts";
 import {
   commentMarker,
   prTitle,
@@ -129,6 +129,31 @@ describe("labels", () => {
         "confirmed",
       ),
     ).toEqual(["triage: in progress"]);
+  });
+});
+
+describe("planHandOff", () => {
+  it("leaves an issue without a plan or implement label to triage", () => {
+    expect(planHandOff(["bug", "triage: in progress"])).toBeNull();
+    expect(planHandOff([])).toBeNull();
+  });
+
+  it("removes only triage: in progress when a plan label lands mid-run", () => {
+    expect(planHandOff(["Triage: In Progress", "plan: run", "triage: skip", "bug"])).toEqual({
+      label: "plan: run",
+      remove: ["Triage: In Progress"],
+    });
+  });
+
+  it("removes nothing when triage: in progress is already gone", () => {
+    expect(planHandOff(["triage: confirmed", "implement: run"])).toEqual({
+      label: "implement: run",
+      remove: [],
+    });
+  });
+
+  it("hands off on any plan: label, however it is spelled", () => {
+    expect(planHandOff([" Plan: Ready", "triage: in progress"])?.label).toBe(" Plan: Ready");
   });
 });
 

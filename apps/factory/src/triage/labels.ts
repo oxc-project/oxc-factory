@@ -3,6 +3,7 @@
  * and end of every run, re-reading the issue first, so a maintainer can change it any time.
  */
 import type { LabelSpec } from "../github.ts";
+import { isImplementLabel, isPlanLabel } from "../plan/webhook.ts";
 import type { Investigation } from "./report.ts";
 
 export const STATE_LABELS = {
@@ -85,6 +86,25 @@ export function staleStateLabels(current: readonly string[], state: TriageState)
       label.toLowerCase() !== keep &&
       !MAINTAINER_LABELS.includes(label.toLowerCase()),
   );
+}
+
+/** The issue's first `plan:` or `implement:` label, which hands it to the plan agent, if any. */
+export function planLabel(current: readonly string[]): string | null {
+  return current.find((label) => isPlanLabel(label) || isImplementLabel(label)) ?? null;
+}
+
+/**
+ * What a run does when the issue now carries a `plan:` or `implement:` label: it stops, posting
+ * nothing, and removes only `triage: in progress`, the label it set, if it is still there. Null
+ * when the issue is still triage's.
+ */
+export function planHandOff(
+  current: readonly string[],
+): { label: string; remove: string[] } | null {
+  const label = planLabel(current);
+  if (label === null) return null;
+  const inProgress = STATE_LABELS.inProgress.name.toLowerCase();
+  return { label, remove: current.filter((name) => name.toLowerCase() === inProgress) };
 }
 
 /** A feature request's state, by recommendation. One without a recommendation is discussed. */

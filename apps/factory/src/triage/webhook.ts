@@ -3,9 +3,8 @@
  * verifies the signature and hands the trigger to the issue's agent.
  */
 import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
-import { isImplementLabel, isPlanLabel } from "../plan/webhook.ts";
 import type { Authority } from "../run-queue-decision.ts";
-import { SKIP_LABEL, STATE_LABELS } from "./labels.ts";
+import { SKIP_LABEL, STATE_LABELS, planLabel } from "./labels.ts";
 
 /** What started a triage run. `command` and `reply` are checked again by the workflow. */
 export type TriggerKind = "opened" | "reopened" | "command" | "reply" | "manual";
@@ -71,8 +70,8 @@ export function route(
   if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
   const labels = labelNames(issue.labels ?? []);
   if (hasLabel(labels, SKIP_LABEL)) return { ignore: `labeled ${SKIP_LABEL}` };
-  const planLabel = labels.find((label) => isPlanLabel(label) || isImplementLabel(label));
-  if (planLabel) return { ignore: `labeled ${planLabel}` };
+  const plan = planLabel(labels);
+  if (plan) return { ignore: `labeled ${plan}` };
 
   if (event === "issues") {
     if (payload.action === "opened" || payload.action === "reopened") {
