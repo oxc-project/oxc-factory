@@ -14,9 +14,13 @@ import {
   fileAt,
   hasWriteAccess,
   parseRepo,
+  removeLabels,
   upsertMarkedComment,
 } from "../../github.ts";
+import { blobShasInTree } from "../../environment.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
+import { planBranch, readBoardBranch, writeRevision } from "../../plan/branch.ts";
+import { readLabeled } from "../../plan/direction.ts";
 import { fakeGitHub } from "./github.ts";
 import { reset, setupFakes, teardownFakes } from "./runs.ts";
 
@@ -130,5 +134,132 @@ describe("the fake GitHub", () => {
     expect(result.first).toBe(result.second);
     expect(issue?.comments).toHaveLength(1);
     expect(issue?.comments[0]?.body).toBe("<!-- mark --> two");
+  });
+
+  it("lists who added a label, from seeded events and the App's own label writes", async () => {
+    fakeGitHub().seedIssue({
+      number: 7,
+      title: "A direction",
+      labels: ["plan: run"],
+      events: [{ event: "labeled", label: "plan: run", actor: "maintainer" }],
+    });
+    const read = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const seeded = await readLabeled(github, ref, 7, "plan: run");
+      await github.rest.issues.addLabels({ ...ref, issue_number: 7, labels: ["plan: ready"] });
+      await removeLabels(github, ref, 7, ["plan: run"]);
+      const added = await readLabeled(github, ref, 7, "plan: ready");
+      return { seeded, added };
+    });
+
+    expect(read.seeded).toMatchObject({ actor: "maintainer", bot: false });
+    expect(read.seeded?.eventId).toEqual(expect.any(Number));
+    expect(read.added).toMatchObject({ actor: "oxc-factory[bot]", bot: true });
+    expect(
+      fakeGitHub()
+        .issue(7)
+        ?.events.map((event) => [event.event, event.label]),
+    ).toEqual([
+      ["labeled", "plan: run"],
+      ["labeled", "plan: ready"],
+      ["unlabeled", "plan: run"],
+    ]);
+  });
+
+  it("lists a commit's tree with its directories, which can be walked down", async () => {
+    const github = fakeGitHub();
+    const commit = await github.seedCommit({
+      files: { "README.md": "# Readme\n", "docs/guide/intro.md": "Intro\n" },
+    });
+    const read = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github: octokit } = await connectApp(appCredentials(env), ref);
+      // A commit's sha names its tree, as GitHub accepts it.
+      const { data: root } = await octokit.rest.git.getTree({ ...ref, tree_sha: commit });
+      const shas = await blobShasInTree(
+        commit,
+        ["docs/guide/intro.md", "docs/nope.md"],
+        async (sha) => {
+          const { data } = await octokit.rest.git.getTree({ ...ref, tree_sha: sha });
+          return new Map(
+            data.tree.map((entry) => [entry.path!, { type: entry.type!, sha: entry.sha! }]),
+          );
+        },
+      );
+      const { data: all } = await octokit.rest.git.getTree({
+        ...ref,
+        tree_sha: commit,
+        recursive: "1",
+      });
+      return {
+        root: root.tree.map((entry) => [entry.path, entry.type]),
+        all: all.tree.map((entry) => entry.path),
+        shas,
+      };
+    });
+
+    expect(read.root).toEqual([
+      ["README.md", "blob"],
+      ["docs", "tree"],
+    ]);
+    expect(read.all).toEqual(["README.md", "docs", "docs/guide", "docs/guide/intro.md"]);
+    expect(read.shas["docs/guide/intro.md"]).toBe(await github.seedBlob("Intro\n"));
+    expect(read.shas["docs/nope.md"]).toBeNull();
+  });
+
+  it("writes a board revision the App's own history check accepts", async () => {
+    const read = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github, botLogin } = await connectApp(appCredentials(env), ref);
+      const repositoryId = (await github.rest.repos.get(ref)).data.node_id;
+      const write = (from: string | null, board: string) =>
+        writeRevision(github, ref, {
+          repositoryId,
+          issue: 7,
+          from,
+          parent: from,
+          // Inline content, as the board's files are written.
+          files: { "board.json": board },
+          message: "Plan",
+        });
+      const first = await write(null, '{"revision":1}');
+      const second = await write(first, '{"revision":2}');
+      return { first, second, branch: await readBoardBranch(github, ref, 7, botLogin) };
+    });
+
+    expect(read.branch).toMatchObject({
+      tip: read.second,
+      problem: null,
+      board: '{"revision":2}',
+    });
+    expect(fakeGitHub().branchTip(planBranch(7))).toBe(read.second);
+    expect(fakeGitHub().commit(read.second)?.parents).toEqual([read.first]);
+  });
+
+  it("names a pull request's repository and label events as review and rebase read them", async () => {
+    fakeGitHub().seedPullRequest({
+      number: 9,
+      title: "A change",
+      head: "feature",
+      headSha: head,
+      labels: ["merge: run"],
+      events: [{ event: "labeled", label: "merge: run", actor: "maintainer" }],
+    });
+    const { pull, labeled } = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const labeled = await readLabeled(github, ref, 9, "merge: run");
+      await removeLabels(github, ref, 9, ["merge: run"]);
+      return { pull: (await github.rest.pulls.get({ ...ref, pull_number: 9 })).data, labeled };
+    });
+
+    expect(labeled).toMatchObject({ actor: "maintainer" });
+    // The pull request shares its issue's labels, so the removal shows on both.
+    expect(pull.labels).toEqual([]);
+
+    expect(pull.head.repo?.owner.login).toBe("oxc-project");
+    expect(pull.head.repo?.full_name).toBe(REPO);
+    expect(pull.base.repo.default_branch).toBe("main");
   });
 });
