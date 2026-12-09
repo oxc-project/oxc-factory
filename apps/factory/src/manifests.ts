@@ -340,6 +340,19 @@ export function checkWorkspaceChange(
   before: string | null,
   after: string | null,
 ): string[] {
+  return workspaceProblems(path, before, after, WORKSPACE_SPECIFIER_FIELDS);
+}
+
+/**
+ * `checkWorkspaceChange()`, with `fields` as the maps whose entries may change, each to a
+ * registry version; `catalogs` entries may always change the same way.
+ */
+function workspaceProblems(
+  path: string,
+  before: string | null,
+  after: string | null,
+  fields: ReadonlySet<string>,
+): string[] {
   if (before === null) return [`${path} is a new pnpm-workspace.yaml`];
   if (after === null) return [`${path} is deleted`];
   const read = readYaml(path, after);
@@ -352,7 +365,7 @@ export function checkWorkspaceChange(
   const problems: string[] = [];
   for (const key of new Set([...Object.keys(oldMap), ...Object.keys(newMap)])) {
     if (deepEqual(oldMap[key], newMap[key])) continue;
-    if (WORKSPACE_SPECIFIER_FIELDS.has(key)) {
+    if (fields.has(key)) {
       problems.push(...checkSpecifiers(`${path}: ${key}`, oldMap[key], newMap[key]));
     } else if (key === "catalogs") {
       const oldCatalogs = isObject(oldMap[key]) ? oldMap[key] : {};
@@ -746,4 +759,57 @@ export function patchedDependencyPaths(path: string, content: string | null): st
   return Object.values(patched)
     .filter((file): file is string => typeof file === "string")
     .map((file) => `${base}${file.replace(/^(?:\.\/)+/, "")}`);
+}
+
+/**
+ * package.json keys that configure the package manager rather than list a package's
+ * dependencies: pnpm's settings (`pnpm`: overrides, patchedDependencies, onlyBuiltDependencies…),
+ * which package manager runs and how (`packageManager`, `devEngines`), npm's and Yarn's overrides
+ * (`overrides`, `resolutions`, which pnpm also reads), how pnpm links or builds a dependency
+ * (`dependenciesMeta`) and the workspace's packages (`workspaces`).
+ */
+const PACKAGE_MANAGER_KEYS = [
+  "pnpm",
+  "packageManager",
+  "devEngines",
+  "overrides",
+  "resolutions",
+  "dependenciesMeta",
+  "workspaces",
+];
+
+/** pnpm-workspace.yaml maps a planned build may change: the catalogs' entries. */
+const BUILD_WORKSPACE_FIELDS = new Set(["catalog"]);
+
+/** Whether `checkBuildManifestChange` has rules for `path`. Case-insensitive, to be safe. */
+export function isBuildManifestPath(path: string): boolean {
+  return ["package.json", "pnpm-workspace.yaml"].includes(basename(path));
+}
+
+/**
+ * A planned task's build: whatever it does to the dependencies, it never changes how the package
+ * manager installs them. In pnpm-workspace.yaml only `catalog` and `catalogs` entries may
+ * change, each to a registry version, in the canonical form (`checkWorkspaceChange()` without
+ * `overrides`): `minimumReleaseAge*`, `allowBuilds`, `onlyBuiltDependencies`, `overrides`,
+ * `patchedDependencies`, `packages` and every other setting stay as they are, and the file is
+ * neither added nor deleted. In a package.json, at any depth, none of `PACKAGE_MANAGER_KEYS`
+ * changes; scripts and the dependency maps are the task's like any other code. A new or deleted
+ * package.json counts as `{}` on its missing side, so it may hold none of them.
+ */
+export function checkBuildManifestChange(
+  path: string,
+  before: string | null,
+  after: string | null,
+): string[] {
+  const name = basename(path);
+  if (name === "pnpm-workspace.yaml") {
+    return workspaceProblems(path, before, after, BUILD_WORKSPACE_FIELDS);
+  }
+  if (name !== "package.json") return [];
+  const old = before === null ? {} : parseJson(before);
+  const next = after === null ? {} : parseJson(after);
+  if (!isObject(old) || !isObject(next)) return [`${path} is not a JSON object`];
+  return PACKAGE_MANAGER_KEYS.filter((key) => !deepEqual(old[key], next[key])).map(
+    (key) => `${path}: changes \`${key}\``,
+  );
 }

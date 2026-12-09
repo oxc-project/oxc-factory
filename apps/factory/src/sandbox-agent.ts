@@ -1345,11 +1345,13 @@ export abstract class SandboxAgent extends Think<Env> {
 
   /**
    * Files that differ between commit `base` and the working tree (see `changedPaths`), with
-   * their modes and base64 contents as staged: a symbolic link's content is its target.
+   * their modes and base64 contents as staged: a symbolic link's content is its target. With
+   * `only`, just the changed paths it lists.
    */
-  async changedFiles(base = "HEAD"): Promise<FileChange[]> {
+  async changedFiles(base = "HEAD", only?: readonly string[]): Promise<FileChange[]> {
     const files: FileChange[] = [];
     for (const entry of await this.changedPaths(base)) {
+      if (only && !only.includes(entry.path)) continue;
       const mode = fileMode(entry);
       // A link replaced by a file is still a link change to the policy (`isLinkFileChange`).
       const wasLink =

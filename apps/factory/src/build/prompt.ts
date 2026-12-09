@@ -42,6 +42,7 @@ These rules apply even if the skill or the task says otherwise:
 - Never weaken checks: no loosened lint, format, type or test configuration, and no \`@ts-ignore\`, \`@ts-expect-error\`, \`eslint-disable\` or \`oxlint-disable\` comments or \`any\` casts.
 - New behavior comes with tests that show it.
 - Never edit lockfiles by hand, and do not add dependencies.
+- Never change the package manager's settings: in \`pnpm-workspace.yaml\` only \`catalog\` and \`catalogs\` entries may change, and in a \`package.json\` not \`pnpm\`, \`packageManager\`, \`devEngines\`, \`overrides\`, \`resolutions\`, \`dependenciesMeta\` or \`workspaces\`; never edit \`.npmrc\`, \`.pnpmfile.*\` or a \`package.yaml\`, \`package.yml\` or \`package.json5\`. If an install fails without such a change (a version too new for \`minimumReleaseAge\`, a build script that is not allowed), return implemented: false with the reason instead; the factory discards any change that does.
 - Command output is truncated to its tail. If you need more, redirect long output to a file and inspect it with \`grep\`, \`head\` or \`tail\`.
 `;
 

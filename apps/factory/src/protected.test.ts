@@ -79,6 +79,22 @@ describe("a planned task's floor", () => {
     expect(isPlannedForbiddenPath("apps/factory/src/tools.ts")).toBe(false);
   });
 
+  it("bars the package manager's settings files at any depth", () => {
+    for (const path of [
+      ".npmrc",
+      "apps/x/.npmrc",
+      ".NPMRC",
+      ".pnpmfile.cjs",
+      "a/.pnpmfile.mjs",
+      "package.yaml",
+      "apps/x/package.json5",
+    ]) {
+      expect(isPlannedForbiddenPath(path), path).toBe(true);
+    }
+    expect(isPlannedForbiddenPath("docs/npmrc.md")).toBe(false);
+    expect(isPlannedForbiddenPath("pnpm-workspace.yaml")).toBe(false);
+  });
+
   it("adds the policy's triage_forbidden, which can bar the skills", () => {
     const forbid = byPath(
       plannedForbidden({ ...NO_POLICY, triage_forbidden: [".agents/skills/"] }),
