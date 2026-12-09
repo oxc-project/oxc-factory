@@ -27,6 +27,7 @@ import type { FileChange } from "./github.ts";
 import type { HistoryCommit, HistoryFile } from "./rebase/commits.ts";
 import { LOG_OUTPUT_CHARS, describeError, log } from "./log.ts";
 import { type AgentModels, DEFAULT_MODELS, modelCallMiddleware } from "./model.ts";
+import { requiredToolCallMiddleware } from "./tool-choice.ts";
 import {
   addCall,
   addToolCall,
@@ -339,13 +340,32 @@ export abstract class SandboxAgent extends Think<Env> {
     })(primary, { fallback: [fallback] });
     return wrapLanguageModel({
       model,
-      middleware: modelCallMiddleware({
-        onServed: (served) => this.#modelServed(served, models),
-        onCall: (call) => {
-          if (this.#turn) addCall(this.#turn.metrics, call);
-        },
-      }),
+      // Outermost, so the metrics count each of its tries as a call.
+      middleware: [
+        requiredToolCallMiddleware((nudge, finishReason) =>
+          this.#toolCallNudged(nudge, finishReason),
+        ),
+        modelCallMiddleware({
+          onServed: (served) => this.#modelServed(served, models),
+          onCall: (call) => {
+            if (this.#turn) addCall(this.#turn.metrics, call);
+          },
+        }),
+      ],
     });
+  }
+
+  /**
+   * Logs `tool-call-nudge` when a model answered a call that required a tool call in text alone,
+   * and `requiredToolCallMiddleware()` asks it again (`nudge`, from 1).
+   */
+  #toolCallNudged(nudge: number, finishReason: string | undefined): void {
+    this.ctx.waitUntil(
+      this.#currentRunId().then(
+        (runId) => log("tool-call-nudge", { runId, nudge, finishReason }, "warn"),
+        () => log("tool-call-nudge", { nudge, finishReason }, "warn"),
+      ),
+    );
   }
 
   /**
