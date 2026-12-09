@@ -10,3 +10,5 @@ Source note: docs/design/factory-improvement-plan.md @ 2e2e3d7 (design/factory-i
 - Phase 4 (factory direction, after phase 2): E1 auto_merge planned-task for docs/tests; E3 skill drafts (now decided); #78; #76.
 - Standing: Q2 bug fixes merge after gate+CI+review. Next live test = each factory direction, in production (Q6 adjusted).
 - Issues: #89→3 (first), #73→2, #76/#78→4, #80 and #93 close after the live check, #25 umbrella.
+- Added 2026-12-09 (r4, user: "add /fix to the plan"): a writer's `/fix <what to change>` comment on a build PR starts a fix round with the writer's text as the findings (live write-access check, task area, MAX_FIX_ROUNDS). Design needs the user's approval. Phase 3 or 4.
+- Follow-ups from #109 (t01): a guard so builds can't change pnpm-workspace.yaml settings beyond the catalog (the build added minimumReleaseAgeExclude for two fresh packages); raise testTimeout to 60s in apps/factory/vitest.workers.config.ts; drop the two minimumReleaseAgeExclude entries after 2026-12-09 23:30Z (pnpm-workspace.yaml is sensitive: a session or person). Plan skill: a task that adds dependencies lists pnpm-lock.yaml.

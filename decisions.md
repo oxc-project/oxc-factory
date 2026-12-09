@@ -178,3 +178,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-08 16:48Z: /merge comment command (r4)
 - pull_request_target relay runs still fail at startup (policy not fixed). User: "not fixed yet, we may also support comment command now". A `/merge` comment by a writer enters the rebase queue alongside the label (issue_comment runs from the default branch, also on conflicted PRs). Worker session_018ogydYZhNbeiRNRJ1dSRKQ; a feature, the user approves its PR.
+
+## 2026-12-09 01:55Z: #109 and /fix (r4)
+- #109 (t01) review approved with two suggestions: minimumReleaseAgeExclude for @cloudflare/vitest-plugin@1.11.1 and miniflare@5.20261207.1 (published <24h), and a 30s test timeout vs a 23s cold start. No way exists for a person to ask a fix round on an approved build PR. User: "merge it as is, and add /fix to the plan". r4 enqueued #109.
