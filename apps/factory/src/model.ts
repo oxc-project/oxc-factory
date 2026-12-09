@@ -26,6 +26,15 @@ export const DEFAULT_MODELS: AgentModels = { primary: GLM_5_3, fallback: DEEPSEE
 export const BUILD_MODELS: AgentModels = { primary: DEEPSEEK_V4_1_FLASH, fallback: GLM_5_3 };
 
 /**
+ * `models` with the fallback first. A turn whose model answered with text alone, ending it without
+ * the report tool, is not a failed call, so the fallback never answers it; the build agent runs the
+ * turns after one in this order (`BuildAgent.beforeTurn()`).
+ */
+export function fallbackFirst(models: AgentModels): AgentModels {
+  return { primary: models.fallback, fallback: models.primary };
+}
+
+/**
  * The model that answered a call, from the `providerMetadata.cloudflare.model` that
  * `agents/models/ai-sdk` stamps on every result (the fallback, when one answered), or null when it
  * is missing.

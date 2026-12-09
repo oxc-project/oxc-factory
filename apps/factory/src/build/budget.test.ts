@@ -6,6 +6,7 @@ import {
   MIN_REFUSAL_WORK,
   STEP_BUDGETS,
   afterImplementTurn,
+  continueOnFallback,
   credibleRefusal,
   workSteps,
   implementStepBudget,
@@ -274,5 +275,14 @@ describe("resumePlan", () => {
     expect(resumePlan({ ...base, turn, deadline: MIN + MIN_CONTINUATION_MS })).not.toBeNull();
     expect(resumePlan({ ...base, turn, deadline: null })).toBeNull();
     expect(resumePlan({ ...base, turn: null, deadline: 60 * MIN })).toBeNull();
+  });
+});
+
+describe("continueOnFallback", () => {
+  it("switches models once a turn of the phase ended without a report, and only then", () => {
+    expect(continueOnFallback([])).toBe(false);
+    expect(continueOnFallback(["steps", "refused"])).toBe(false);
+    expect(continueOnFallback(["no-output"])).toBe(true);
+    expect(continueOnFallback(["no-output", "steps"])).toBe(true);
   });
 });
