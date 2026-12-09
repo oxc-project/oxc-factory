@@ -12,6 +12,7 @@ import {
 import { hasWriteAccess, httpStatus, type Octokit, type RepoRef } from "../github.ts";
 import { readLabeled } from "../plan/direction.ts";
 import { isFactoryRebase, parseRebaseTrailer } from "../rebase/marker.ts";
+import { mergeCommandProblem } from "../rebase/command.ts";
 import { MERGE_LABEL } from "../rebase/webhook.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
@@ -249,6 +250,9 @@ async function rebasedByFactory(
  * - the writer's merge label, whose adder the pull request's label events name, live
  *   (`readLabeled()`), and who must be a person who can push. The queue enters the pull request
  *   by it, and it stands as the writer's merge instruction;
+ * - the writer's `/merge` comment the queue entry came from (`trigger.mergeCommand`), read live
+ *   (`mergeCommandProblem()`): still on this pull request, still exactly `/merge`, by a person
+ *   who can push. It stands in for the label, the queue having been entered by it;
  * - the author's own `/review` command, which `loadPullRequest` has already checked can push.
  *
  * The author's own push is the third way, and needs nothing here: it moves the head, taking it
@@ -262,6 +266,11 @@ async function personInstructsMerge(
   trigger: Trigger,
 ): Promise<boolean> {
   if (trigger.kind === "command" && trigger.commenter === pr.author) return true;
+  // The comment the entry came from is the instruction, whatever labels the pull request has:
+  // the merge checks then watch that comment, not the label (`MergeOrder`).
+  if (trigger.kind === "rebase" && trigger.mergeCommand !== undefined) {
+    return (await mergeCommandProblem(github, ref, pr.number, trigger.mergeCommand)) === null;
+  }
   if (!hasLabel(pr.labels, MERGE_LABEL)) return false;
   const labeled = await readLabeled(github, ref, pr.number, MERGE_LABEL);
   const adder = labeled && !labeled.bot && labeled.actor ? labeled.actor : null;

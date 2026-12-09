@@ -1,7 +1,11 @@
 import { bumpAgent, planAgent, rebaseQueueAgent, reviewAgent, triageAgent } from "./agents.ts";
 import { log } from "./log.ts";
 import { routeBuildClosed, route as routePlan, type PlanTrigger } from "./plan/webhook.ts";
-import { route as routeRebase, type Trigger as RebaseTrigger } from "./rebase/webhook.ts";
+import {
+  isMergeCommand,
+  route as routeRebase,
+  type Trigger as RebaseTrigger,
+} from "./rebase/webhook.ts";
 import {
   isPullRequestEvent,
   route as routeReview,
@@ -73,7 +77,7 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
 /**
  * `POST /webhook`: GitHub events, from the relay workflow. Verifies the signature, routes the
  * delivery to the rebase queue (the merge label a writer adds to a pull request of
- * `REBASE_REPO`), to plan (`plan: run`, `plan: approved` and `plan: stop` added to an issue,
+ * `REBASE_REPO`, or a writer's `/merge` comment on one), to plan (`plan: run`, `plan: approved` and `plan: stop` added to an issue,
  * answers and close-outs in a plan's status comment, and a build branch's pull request
  * closing), to triage (other issue events) or to review (other pull request events), and hands
  * the trigger to the queue, issue's or pull request's agent, which starts or queues the run.
@@ -109,7 +113,7 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   }
 
   // A pull request event goes to the rebase queue when it adds the merge label to a pull
-  // request of REBASE_REPO, and to the plan agent when it closes a build branch's pull request.
+  // request of REBASE_REPO or comments `/merge` on one, and to the plan agent when it closes a build branch's pull request.
   // Issue events go to the plan agent when they add a plan label, and to triage otherwise; other
   // pull request events go to review.
   const prEvent = isPullRequestEvent(event, payload);
@@ -120,8 +124,10 @@ async function webhook(request: Request, env: Env): Promise<Response> {
       : prEvent
         ? routeBuildClosed(event, payload, env.PLAN_REPO, deliveryId)
         : routePlan(event, payload, env.PLAN_REPO, deliveryId);
+  // A `/merge` comment the rebase route ignores is still the queue's to explain, not review's.
+  const mergeCommand = event === "issue_comment" && isMergeCommand(payload.comment?.body);
   const agent =
-    rebase && "trigger" in rebase
+    rebase && ("trigger" in rebase || mergeCommand)
       ? "rebase"
       : plan && "trigger" in plan
         ? "plan"

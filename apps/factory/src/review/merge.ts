@@ -80,12 +80,17 @@ export interface MergeState {
 export type MergeStop = { status: "stopped" | "not-merged" | "superseded"; reason: string };
 
 /**
- * How the merge came about, for the checks only a person's instruction adds: `byLabel` when a
- * writer's merge label (`merge: run`) is what merges the pull request, which the rebase queue
- * carries out (`src/rebase/`), so that withdrawing the label withdraws the merge.
+ * How the merge came about, for the checks only a person's instruction adds: `queued` when the
+ * rebase queue (`src/rebase/`) handed the pull request over, so the run reports its end to the
+ * queue, and `byLabel` when a writer's merge label (`merge: run`) is the instruction, so that
+ * withdrawing the label withdraws the merge. A writer's `/merge` comment is `queued` with its
+ * id as `command`: deleting or editing it withdraws the merge, which the run reads live beside
+ * `stopReason()` (`mergeCommandProblem()`), since the pull request does not show it.
  */
 export interface MergeOrder {
+  queued: boolean;
   byLabel: boolean;
+  command?: number;
 }
 
 /**
@@ -98,7 +103,7 @@ export interface MergeOrder {
 export function stopReason(
   current: MergeState,
   reviewed: { headSha: string; baseRef: string },
-  order: MergeOrder = { byLabel: false },
+  order: MergeOrder = { queued: false, byLabel: false },
 ): MergeStop | null {
   const stopped = (reason: string): MergeStop => ({ status: "stopped", reason });
   if (!current.open) return stopped("it was closed");

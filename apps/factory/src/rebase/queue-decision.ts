@@ -6,6 +6,7 @@
  * rebase lands on the default head that includes the previous entry's merge. Pure, so it is
  * unit-tested.
  */
+import type { Trigger } from "./webhook.ts";
 
 /** One pull request in the rebase queue, keyed by its number. */
 export interface QueueEntry {
@@ -15,6 +16,12 @@ export interface QueueEntry {
   deliveryId: string;
   /** Who added the merge label; the queue checks their write access before the entry is kept. */
   labeler?: string;
+  /**
+   * Set when a `/merge` comment entered the pull request rather than the label (an entry stored
+   * without it is the label's): the comment's author, whose write access the queue checks
+   * before the entry is kept, and its id, which the run and review read live.
+   */
+  command?: { commenter: string; commentId: number };
 }
 
 /** The queue's entries, oldest first: the head entry's run is active, the rest wait their turn. */
@@ -89,4 +96,30 @@ export function entryEnded(state: QueueState, end: EndReport): EntryEnd {
   const [head] = state;
   if (head?.pr !== end.pr) return { action: "none" };
   return { action: "advance", next: state[1] ?? null };
+}
+
+/** The queue entry a trigger keeps: the label's adder, or the `/merge` comment and its author. */
+export function queueEntry(trigger: Trigger): QueueEntry {
+  const entry: QueueEntry = { pr: trigger.pr, deliveryId: trigger.deliveryId };
+  if (trigger.kind === "merge-command") {
+    if (trigger.commenter && trigger.commentId !== undefined) {
+      entry.command = { commenter: trigger.commenter, commentId: trigger.commentId };
+    }
+  } else if (trigger.labeler) {
+    entry.labeler = trigger.labeler;
+  }
+  return entry;
+}
+
+/** The run's trigger for a queue entry: the inverse of `queueEntry()`. */
+export function entryTrigger(entry: QueueEntry): Trigger {
+  const trigger: Trigger = { pr: entry.pr, kind: "merge-label", deliveryId: entry.deliveryId };
+  if (entry.command) {
+    trigger.kind = "merge-command";
+    trigger.commenter = entry.command.commenter;
+    trigger.commentId = entry.command.commentId;
+  } else if (entry.labeler) {
+    trigger.labeler = entry.labeler;
+  }
+  return trigger;
 }
