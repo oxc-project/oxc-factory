@@ -59,6 +59,7 @@ import {
   GATE_STEP_BUDGET,
   MAX_CONTINUATIONS,
   afterImplementTurn,
+  continueOnFallback,
   credibleRefusal,
   implementStepBudget,
   ranOutOfSteps,
@@ -487,7 +488,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       shortfalls.push(next.why);
       earlierWork = next.work ?? earlierWork;
       // Its own step, after the decision, so a retried decision still reads the turn's count.
-      await step.do(`implement-budget-${turns}`, () => this.agent.setStepBudget(steps));
+      await step.do(`implement-budget-${turns}`, () =>
+        this.agent.setStepBudget(steps, continueOnFallback(shortfalls)),
+      );
       report = await this.#turn(
         step,
         runId,
@@ -512,7 +515,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       // The turn's start, for its resumes' share of the hour; none from a run that set the budget
       // before this step returned it, which then resumes nothing.
       const gateAt: unknown = await step.do("gate-step-budget", async () => {
-        await this.agent.setStepBudget(GATE_STEP_BUDGET);
+        await this.agent.setStepBudget(GATE_STEP_BUDGET, continueOnFallback(shortfalls));
         return Date.now();
       });
       const gateReport = await this.#turn(
@@ -980,7 +983,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
             { runId, step: current.name, resume, failure, backoffMs, turn, planned },
             planned ? "warn" : "error",
           );
-          if (planned) await this.agent.setStepBudget(planned.steps);
+          if (planned) await this.agent.setStepBudget(planned.steps, turn?.fallbackFirst === true);
           return planned;
         });
         if (!plan) throw error;

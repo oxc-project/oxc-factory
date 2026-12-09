@@ -320,10 +320,19 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   override getModel() {
+    return this.modelFor(this.models);
+  }
+
+  /**
+   * `models` as the AI SDK model every turn calls, with its calls reported to the turn's metrics
+   * and `model-served`. `getModel()` is the agent's own `models`; a subclass may give a turn
+   * another order (the build agent's `fallbackFirst`).
+   */
+  protected modelFor(models: AgentModels) {
+    const { primary, fallback } = models;
     // The AI Gateway lives in a different Cloudflare account, so it is reached over HTTPS
     // with that account's id and API token, through its `default` gateway.
     // A model call that the primary fails before any output goes to the fallback.
-    const { primary, fallback } = this.models;
     const model = createAI({
       accountId: this.env.AI_GATEWAY_ACCOUNT_ID,
       apiToken: this.env.AI_GATEWAY_API_TOKEN,
@@ -331,7 +340,7 @@ export abstract class SandboxAgent extends Think<Env> {
     return wrapLanguageModel({
       model,
       middleware: modelCallMiddleware({
-        onServed: (served) => this.#modelServed(served),
+        onServed: (served) => this.#modelServed(served, models),
         onCall: (call) => {
           if (this.#turn) addCall(this.#turn.metrics, call);
         },
@@ -343,20 +352,20 @@ export abstract class SandboxAgent extends Think<Env> {
    * Logs `model-served` when a run's first model call answers, and again whenever a different
    * model answers (the fallback, or the primary again), so a run's log shows which model served
    * it without a line per call. Any model but this agent's primary, or none named, is logged as a
-   * warning.
+   * warning; `primary` and `fallback` are the order the call was made in (`modelFor()`).
    */
-  #modelServed(served: string | null): void {
+  #modelServed(served: string | null, models: AgentModels): void {
     this.ctx.waitUntil(
       this.#currentRunId().then(
         (runId) => {
           const last = this.#served;
           if (last !== undefined && last.runId === runId && last.model === served) return;
           this.#served = { runId, model: served };
-          const { primary, fallback } = this.models;
+          const { primary, fallback } = models;
           log(
             "model-served",
             { runId, model: served, primary, fallback: served === fallback },
-            served === primary ? "info" : "warn",
+            served === this.models.primary ? "info" : "warn",
           );
         },
         (error) => log("model-served-unlogged", describeError(error), "warn"),

@@ -1,5 +1,5 @@
 import type { PrepareStepContext, TurnConfig, TurnContext } from "@cloudflare/think";
-import { BUILD_MODELS } from "../model.ts";
+import { BUILD_MODELS, fallbackFirst } from "../model.ts";
 import type { RunOutcome } from "../plan/schedule.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
@@ -44,8 +44,9 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
    * so `beforeTurn()` reads it from here. Started here, not in `beforeTurn()`, so a turn Think
    * runs again after a restart keeps its count instead of starting over or keeping an older turn's.
    */
-  async setStepBudget(budget: number): Promise<void> {
-    await this.ctx.storage.put(TURN_STEPS_KEY, { steps: 0, budget } satisfies TurnSteps);
+  async setStepBudget(budget: number, onFallback = false): Promise<void> {
+    const turn: TurnSteps = { steps: 0, budget, ...(onFallback ? { fallbackFirst: true } : {}) };
+    await this.ctx.storage.put(TURN_STEPS_KEY, turn);
   }
 
   /**
@@ -60,11 +61,17 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
   /**
    * Caps the turn at the budget the workflow set. A turn Think runs again after a restart gets the
    * whole budget again, so it can take up to twice its budget; its count only rises, so running
-   * out is still read as such.
+   * out is still read as such. A turn the workflow set to run on the fallback first
+   * (`continueOnFallback()`) gets the models in that order.
    */
   override async beforeTurn(ctx?: TurnContext): Promise<TurnConfig> {
     const config = await super.beforeTurn(ctx);
-    return { ...config, maxSteps: (await this.turnSteps())?.budget ?? this.maxSteps };
+    const turn = await this.turnSteps();
+    return {
+      ...config,
+      maxSteps: turn?.budget ?? this.maxSteps,
+      ...(turn?.fallbackFirst ? { model: this.modelFor(fallbackFirst(this.models)) } : {}),
+    };
   }
 
   /**

@@ -26,6 +26,19 @@ export function implementStepBudget(task: Pick<BoardTask, "size">, implement: bo
 export interface TurnSteps {
   steps: number;
   budget: number;
+  /** The turn runs on the fallback model first (`fallbackFirst()` in `model.ts`). */
+  fallbackFirst?: true;
+}
+
+/**
+ * Whether a continuation, and the turn that fixes the gate after it, run on the fallback model
+ * first: once a turn of the phase ended without the report tool (`no-output`). A model that
+ * answers with text alone has not failed the call, so no fallback answers it, and asking it again
+ * in the same conversation tends to end the same way. The turn's answer is almost always the
+ * primary's: the fallback answers only a call the primary failed before any output.
+ */
+export function continueOnFallback(shortfalls: readonly TurnShortfall[]): boolean {
+  return shortfalls.includes("no-output");
 }
 
 /**
