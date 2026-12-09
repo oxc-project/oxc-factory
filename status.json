@@ -2,7 +2,7 @@
   "board_sha": "567be4f30252e5acb05e39d2345c95fbbeec2df2",
   "budget_ms": 43200000,
   "handled_resume": 38705727393,
-  "sandbox_ms": 5898265,
+  "sandbox_ms": 6653479,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -30,14 +30,14 @@
     },
     {
       "attempt": 1,
-      "failures": 0,
+      "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
       "head": null,
       "id": "t03",
       "pr": null,
-      "reason": null,
-      "state": "building"
+      "reason": "build attempt 1 failed in a way a retry cannot change",
+      "state": "failed"
     },
     {
       "attempt": 1,
