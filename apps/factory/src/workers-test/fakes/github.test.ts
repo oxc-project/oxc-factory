@@ -31,10 +31,7 @@ function planAgent(name: string): DurableObjectStub<PlanAgent> {
 }
 
 describe("the fake GitHub", () => {
-  beforeAll(async () => {
-    await setupFakes();
-    await fakeGitHub().installAppKey();
-  });
+  beforeAll(setupFakes);
   afterAll(teardownFakes);
   beforeEach(async () => {
     reset();
@@ -77,6 +74,21 @@ describe("the fake GitHub", () => {
     expect(read.anonymous).toBe(false);
     expect(read.token.startsWith("ghs_")).toBe(true);
     expect(fakeGitHub().tokens).toHaveLength(0);
+    // Every call the Durable Object made is recorded, oldest first.
+    const requests = fakeGitHub().requests;
+    expect(
+      requests.some(
+        (request) => request.method === "POST" && request.url.endsWith("/access_tokens"),
+      ),
+    ).toBe(true);
+    expect(
+      requests.some((request) => request.method === "GET" && request.url.includes("/contents/")),
+    ).toBe(true);
+    expect(
+      requests.some(
+        (request) => request.method === "DELETE" && request.url.endsWith("/installation/token"),
+      ),
+    ).toBe(true);
   });
 
   it("keeps the factory's writes: labels and a marked comment it updates", async () => {
