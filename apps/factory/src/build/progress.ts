@@ -54,6 +54,8 @@ export type FailureWhy =
   | { kind: "area"; outside: PathList; links: PathList }
   | { kind: "forbidden"; paths: PathList }
   | { kind: "sensitive"; paths: PathList }
+  /** It changed the package manager's settings (`checkBuildManifestChange()`) in these files. */
+  | { kind: "package-manager"; paths: PathList }
   /** `vp run ready` failed in verify and again after the fix-gate turn. */
   | { kind: "gate"; exitCode: number | null }
   | { kind: "other-pr" }
@@ -439,6 +441,8 @@ export function failurePhrase(why: FailureWhy): string {
       return `it changed paths the factory never commits: ${paths(why.paths)}`;
     case "sensitive":
       return `it changed files that run in CI or at deploy time, which an \`implement: run\` build never commits: ${paths(why.paths)}`;
+    case "package-manager":
+      return `it changed the package manager's settings, which a build never changes: ${paths(why.paths)}`;
     case "gate":
       if (why.exitCode === 124 || why.exitCode === 137) {
         return "`vp run ready` ran out of time, after one round fixing it";

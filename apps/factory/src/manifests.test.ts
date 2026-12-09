@@ -10,11 +10,13 @@ import updatedWorkspace from "./fixtures/pnpm-update-latest/pnpm-workspace.after
 import oldWorkspace from "./fixtures/pnpm-update-latest/pnpm-workspace.before.txt?raw";
 import realLockfile from "../../../pnpm-lock.yaml?raw";
 import {
+  checkBuildManifestChange,
   checkLockfileChange,
   checkManifestChange,
   checkPackageJsonChange,
   checkWorkspaceChange,
   decodeManifest,
+  isBuildManifestPath,
   isManifestPath,
   patchedDependencyPaths,
 } from "./manifests.ts";
@@ -714,5 +716,104 @@ describe("manifests", () => {
     expect(patchedDependencyPaths("package.json", json(PACKAGE))).toEqual([]);
     expect(patchedDependencyPaths("pnpm-workspace.yaml", null)).toEqual([]);
     expect(patchedDependencyPaths("pnpm-workspace.yaml", "{")).toEqual([]);
+  });
+});
+
+describe("a planned build's package manager files", () => {
+  const workspace = (after: string) =>
+    checkBuildManifestChange("pnpm-workspace.yaml", WORKSPACE, after);
+  const pkg = (edit: (pkg: typeof PACKAGE & Record<string, unknown>) => void) => {
+    const after = structuredClone(PACKAGE) as typeof PACKAGE & Record<string, unknown>;
+    edit(after);
+    return checkBuildManifestChange("apps/factory/package.json", json(PACKAGE), json(after));
+  };
+
+  it("covers package.json and pnpm-workspace.yaml at any depth, but not the lockfile", () => {
+    expect(isBuildManifestPath("package.json")).toBe(true);
+    expect(isBuildManifestPath("apps/x/Package.json")).toBe(true);
+    expect(isBuildManifestPath("pnpm-workspace.yaml")).toBe(true);
+    expect(isBuildManifestPath("pnpm-lock.yaml")).toBe(false);
+    expect(checkBuildManifestChange("pnpm-lock.yaml", "a: 1\n", "b: 2\n")).toEqual([]);
+  });
+
+  it("allows catalog entries with registry versions, added, changed or removed", () => {
+    expect(
+      workspace(
+        WORKSPACE.replace("^5.0.5", "^5.1.0")
+          .replace("  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001\n", "")
+          .replace("catalogs:", "  zod: ^4.6.7\ncatalogs:\n  next:\n    react: canary"),
+      ),
+    ).toEqual([]);
+    expect(workspace(WORKSPACE.replace("^5.0.5", "link:../octokit"))).toEqual([
+      'pnpm-workspace.yaml: catalog.octokit is "link:../octokit", not a registry version',
+    ]);
+  });
+
+  it("refuses every pnpm setting, overrides included", () => {
+    expect(
+      workspace(`${WORKSPACE}minimumReleaseAgeExclude:\n  - miniflare@5.20261207.1\n`),
+    ).toEqual(["pnpm-workspace.yaml: changes `minimumReleaseAgeExclude`"]);
+    expect(workspace(`${WORKSPACE}minimumReleaseAge: 0\n`)).toHaveLength(1);
+    expect(workspace(WORKSPACE.replace("esbuild: true", "esbuild: true\n  evil: true"))).toEqual([
+      "pnpm-workspace.yaml: changes `allowBuilds`",
+    ]);
+    expect(workspace(`${WORKSPACE}onlyBuiltDependencies:\n  - evil\n`)).toHaveLength(1);
+    expect(workspace(WORKSPACE.replace('vite@*: "catalog:"', "zod: ^4.6.7"))).toEqual([
+      "pnpm-workspace.yaml: changes `overrides`",
+    ]);
+    expect(workspace(WORKSPACE.replace("  - apps/*", "  - apps/*\n  - x"))).toHaveLength(1);
+    expect(workspace(`${WORKSPACE}patchedDependencies:\n  zod: p.patch\n`)).toHaveLength(1);
+  });
+
+  it("refuses a new or deleted pnpm-workspace.yaml and YAML pnpm never writes", () => {
+    expect(checkBuildManifestChange("pnpm-workspace.yaml", null, WORKSPACE)).toHaveLength(1);
+    expect(checkBuildManifestChange("pnpm-workspace.yaml", WORKSPACE, null)).toHaveLength(1);
+    expect(workspace(`${WORKSPACE}x: &a 1\n`)).not.toEqual([]);
+    expect(workspace(`${WORKSPACE}\r`)).not.toEqual([]);
+  });
+
+  it("allows dependencies and scripts in package.json, not package manager settings", () => {
+    expect(
+      pkg((p) => {
+        p.dependencies = { ...p.dependencies, local: "workspace:^", zod: "catalog:" };
+        p.scripts = { ...p.scripts, test: "vp test run" };
+      }),
+    ).toEqual([]);
+    expect(
+      pkg((p) => {
+        p.pnpm = { onlyBuiltDependencies: ["evil"] };
+        p.packageManager = "pnpm@12.26.0";
+        p.devEngines.packageManager.version = "12.26.0";
+        p.overrides = { zod: "4" };
+        p.resolutions = { zod: "4" };
+        p.dependenciesMeta = { zod: { injected: true } };
+        p.workspaces = ["evil"];
+      }),
+    ).toEqual(
+      [
+        "pnpm",
+        "packageManager",
+        "devEngines",
+        "overrides",
+        "resolutions",
+        "dependenciesMeta",
+        "workspaces",
+      ].map((key) => `apps/factory/package.json: changes \`${key}\``),
+    );
+  });
+
+  it("reads a missing package.json as empty, and refuses one that is not an object", () => {
+    const path = "apps/new/package.json";
+    expect(checkBuildManifestChange(path, null, json({ name: "new" }))).toEqual([]);
+    expect(checkBuildManifestChange(path, null, json({ pnpm: {} }))).toEqual([
+      `${path}: changes \`pnpm\``,
+    ]);
+    expect(checkBuildManifestChange(path, json(PACKAGE), null)).toEqual([
+      `${path}: changes \`packageManager\``,
+      `${path}: changes \`devEngines\``,
+    ]);
+    expect(checkBuildManifestChange(path, json(PACKAGE), "[]")).toEqual([
+      `${path} is not a JSON object`,
+    ]);
   });
 });

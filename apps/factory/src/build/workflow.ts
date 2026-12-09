@@ -21,6 +21,7 @@ import {
 import {
   appCredentials,
   connectApp,
+  fileAt,
   parseRepo,
   type AppCredentials,
   type FileChange,
@@ -44,6 +45,7 @@ import {
   type PathChange,
 } from "../protected.ts";
 import type { RepoPolicy } from "../policy.ts";
+import { checkBuildManifestChange, decodeManifest, isBuildManifestPath } from "../manifests.ts";
 import {
   CLEANUP_STEP,
   GITHUB_RETRY,
@@ -601,6 +603,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       if (files.length === 0) return failed("it changed no files", true, { kind: "no-changes" });
 
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const settings = await settingsChange(github, this.#repo, files, base, runId);
+      if (settings) return settings;
       // The approval is checked again at the push, never cached. A run that passed load-task
       // under a `LegacyBuildTrigger` (before the change was deployed) is checked on the revision
       // load-task read, which the check below requires anyway.
@@ -1052,6 +1056,18 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     }
     const refused = refusedChange(changes, task, implement, policy, runId);
     if (refused) return { ok: false, ended: refused };
+    const manifests = changes.map((change) => change.path).filter(isBuildManifestPath);
+    if (manifests.length > 0) {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const settings = await settingsChange(
+        github,
+        this.#repo,
+        await readChanges(this.agent, headSha, manifests),
+        headSha,
+        runId,
+      );
+      if (settings) return { ok: false, ended: settings };
+    }
     // A draft's change is only under `.github/`, which `vp run ready` does not run, and nothing of
     // it is committed: a person checks it when they apply it.
     if (task.build === "draft") return { ok: true };
@@ -1367,6 +1383,37 @@ function refusedChange(
     );
   }
   return null;
+}
+
+/**
+ * The run's end for a change to the package manager's settings in package.json or
+ * pnpm-workspace.yaml (`checkBuildManifestChange()`), or null: a build never changes how
+ * dependencies are installed. The old content is read from GitHub at `base`, never from the
+ * sandbox. A hard rule, independent of the prompt and the skill; no retry changes it.
+ */
+async function settingsChange(
+  github: Octokit,
+  ref: RepoRef,
+  files: readonly FileChange[],
+  base: string,
+  runId: string,
+): Promise<Ended | null> {
+  const problems: string[] = [];
+  const paths: string[] = [];
+  for (const file of files.filter((f) => isBuildManifestPath(f.path))) {
+    const before = await fileAt(github, ref, file.path, base);
+    const after =
+      file.contentBase64 === null ? null : decodeManifest(file.path, file.contentBase64);
+    const found = checkBuildManifestChange(file.path, before, after);
+    if (found.length > 0) paths.push(file.path);
+    problems.push(...found);
+  }
+  if (problems.length === 0) return null;
+  log("package-manager-change-rejected", { runId, problems }, "error");
+  return failed("it changed the package manager's settings", false, {
+    kind: "package-manager",
+    paths: pathList(paths),
+  });
 }
 
 /** The commit at `tip`, for `fixTipProblem()` to tell the round's own earlier push apart. */

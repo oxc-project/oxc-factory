@@ -165,16 +165,29 @@ export function isPlannedSkillPath(path: string): boolean {
 }
 
 /**
+ * The package manager's own settings files, at any depth: `.npmrc`, which pnpm reads its settings
+ * from (registries, scripts, `minimum-release-age`…), pnpm's install hooks (`.pnpmfile.cjs`,
+ * `.pnpmfile.mjs`), and the project manifests pnpm reads in place of package.json
+ * (`package.yaml`, `package.json5`, and `package.yml` to be safe), whose settings
+ * `checkBuildManifestChange()` does not read. A planned build never changes how dependencies are
+ * installed.
+ */
+const PACKAGE_MANAGER_CONFIG = /(?:^|\/)(?:\.pnpmfile\.[cm]?js|\.npmrc|package\.(?:ya?ml|json5))$/;
+
+/**
  * Whether a planned task's build (not an `implement: run` board's, which keeps the triage floor)
  * may not change `path`, on any repository: the triage floor, except the skills under
- * `PLANNED_SKILLS_PREFIX`. `.agents/policy.json`, `.agents/environment.json` and everything else
- * under `.agents/` stay barred, as do `.github/` and `.vite-hooks/`. Case-insensitive, but for the
- * skills' own prefix.
+ * `PLANNED_SKILLS_PREFIX`, and the package manager's settings files (`PACKAGE_MANAGER_CONFIG`).
+ * `.agents/policy.json`, `.agents/environment.json` and everything else under `.agents/` stay
+ * barred, as do `.github/` and `.vite-hooks/`. Case-insensitive, but for the skills' own prefix.
  */
 export function isPlannedForbiddenPath(path: string): boolean {
-  return TRIAGE_FORBIDDEN_PREFIXES.some(
-    (prefix) =>
-      touchesPattern(path, prefix, true) && !(prefix === ".agents/" && isPlannedSkillPath(path)),
+  return (
+    PACKAGE_MANAGER_CONFIG.test(normalizePath(path)) ||
+    TRIAGE_FORBIDDEN_PREFIXES.some(
+      (prefix) =>
+        touchesPattern(path, prefix, true) && !(prefix === ".agents/" && isPlannedSkillPath(path)),
+    )
   );
 }
 

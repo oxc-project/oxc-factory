@@ -108,9 +108,10 @@ export async function prepareSandbox(
 export async function readChanges(
   agent: Pick<SandboxAgent, "changedFiles">,
   base?: string,
+  only?: readonly string[],
 ): Promise<FileChange[]> {
   try {
-    return await agent.changedFiles(base);
+    return await agent.changedFiles(base, only);
   } catch (error) {
     if (isUnsupportedModeError(error)) throw new NonRetryableError((error as Error).message);
     throw error;

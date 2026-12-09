@@ -400,6 +400,11 @@ describe("failurePhrase", () => {
   it("caps the paths it lists", () => {
     const many = Array.from({ length: MAX_SHOWN_PATHS + 4 }, (_, index) => `f${index}`);
     expect(failurePhrase({ kind: "forbidden", paths: pathList(many) })).toMatch(/`f9` and 4 more$/);
+    expect(
+      failurePhrase({ kind: "package-manager", paths: pathList(["pnpm-workspace.yaml"]) }),
+    ).toBe(
+      "it changed the package manager's settings, which a build never changes: `pnpm-workspace.yaml`",
+    );
   });
 });
 
