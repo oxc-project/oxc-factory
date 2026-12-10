@@ -68,7 +68,10 @@ const MAX_REASON_CHARS = 500;
  * A board around `plan`'s summary, tasks, questions and out-of-scope list, with the longest
  * metadata the factory writes in place of its own (a `Board` passed in keeps only its `source`).
  */
-function worstBoard(plan: ValidPlan & { source?: "implement" }, answers: BoardAnswer[]): Board {
+function worstBoard(
+  plan: ValidPlan & { source?: "implement" | "bug" },
+  answers: BoardAnswer[],
+): Board {
   return {
     version: 1,
     repo: REPO,
@@ -113,7 +116,7 @@ export function worstLinks(plan: ValidPlan): StatusLinks {
  * with those answers and each task's state cell at its longest (a needs-person reason, attempt,
  * pull request and progress link), each with the longest links (`worstLinks()`).
  */
-export function worstStatusBytes(plan: ValidPlan & { source?: "implement" }): number {
+export function worstStatusBytes(plan: ValidPlan & { source?: "implement" | "bug" }): number {
   const recommended = plan.questions.map((question): BoardAnswer => ({
     question: question.id,
     asked_at: TIME,
@@ -160,6 +163,7 @@ export function worstStatusBytes(plan: ValidPlan & { source?: "implement" }): nu
       pr: BIG,
       head: SHA,
       reason: "x".repeat(MAX_REASON_CHARS),
+      fix_request: { comment: COMMENT_ID, pr: BIG, head: SHA },
     })),
   };
   const building = renderStatus({
@@ -171,7 +175,8 @@ export function worstStatusBytes(plan: ValidPlan & { source?: "implement" }): nu
     build: { status, tip: SHA },
     links: worstLinks(plan),
   });
-  // An implement board is approved as it is written, so it never takes feedback.
+  // An implement board is approved as it is written, so it never takes feedback. A bug board
+  // that waits for a writer's approval can, so it takes the re-plan case's longest comment.
   if (plan.source === "implement") return Math.max(...[published, building].map(utf8Bytes));
   // Waiting for the re-plan that task feedback starts: every piece at its longest.
   const feedback: BoardFeedback[] = Array.from({ length: MAX_FEEDBACK }, () => ({

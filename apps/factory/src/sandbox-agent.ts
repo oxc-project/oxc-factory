@@ -164,6 +164,8 @@ class BuildTimedOut extends Error {}
 const SANDBOX_LOST_KEY = "sandboxLost";
 /** The storage key holding the generation of the last `prepare()` that finished. */
 const PREPARED_KEY = "preparedGeneration";
+/** The storage key holding when the running sandbox started (ms), for `sandbox-exit`'s uptime. */
+const SANDBOX_STARTED_KEY = "sandboxStartedAt";
 
 /** A sandbox operation found the sandbox stopped since `prepare()` (`#runningContainer()`). */
 class SandboxStopped extends Error {}
@@ -344,6 +346,10 @@ export abstract class SandboxAgent extends Think<Env> {
    * a newer attempt waits for one a stale attempt started before it starts its own container.
    */
   readonly #destroys = new DestroyTracker();
+  /** The sandbox this Durable Object watches now: the token of its latest `#watchSandbox()`. */
+  #watched = 0;
+  /** The watch tokens of sandboxes this Durable Object asked to destroy (`sandbox-exit`). */
+  readonly #destroyedWatches = new Set<number>();
 
   /**
    * The sandbox container this Durable Object owns, or undefined when it is declared without one.
@@ -366,6 +372,8 @@ export abstract class SandboxAgent extends Think<Env> {
     const container = this.container;
     if (container?.running) {
       void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
+      // A restarted Durable Object lost the earlier `monitor()` call; watch the sandbox again.
+      this.#watchSandbox(container, ctx.storage.kv.get<number>(SANDBOX_STARTED_KEY));
     }
   }
 
@@ -734,6 +742,9 @@ export abstract class SandboxAgent extends Think<Env> {
       entrypoint: ["sleep", "infinity"],
       enableInternet: true,
     });
+    const startedAt = Date.now();
+    this.ctx.storage.kv.put(SANDBOX_STARTED_KEY, startedAt);
+    this.#watchSandbox(container, startedAt);
     log("sandbox-start", {
       runId: await this.#currentRunId(),
       source: snapshot ? `${kind}-snapshot` : "image",
@@ -1681,6 +1692,57 @@ export abstract class SandboxAgent extends Think<Env> {
 
   /** Destroys `container`, tracked in `#destroys`. Call it right after a generation check. */
   #destroyContainer(container: Container): Promise<void> {
-    return this.#destroys.track(container.destroy());
+    // Counted as the factory's from the call, since the exit can settle before `destroy()` does;
+    // a destroy that fails leaves the sandbox running, so whatever stops it later is not.
+    const watch = this.#watched;
+    this.#destroyedWatches.add(watch);
+    const destroy = container.destroy();
+    destroy.catch(() => this.#destroyedWatches.delete(watch));
+    return this.#destroys.track(destroy);
+  }
+
+  /**
+   * Logs how the sandbox ended (`sandbox-exit`) once its main process exits: the exit code or the
+   * runtime's reason (`monitor()` rejects with an `exitCode` when the main process fails), whether
+   * this Durable Object asked to destroy it (`byFactory`), and how long it ran. Each watch keeps
+   * its own token, run and start time, so a replaced sandbox's exit, settling after the next one
+   * started, is still reported as its own. A rejection the factory did not ask for (exit 137 from
+   * the kernel's OOM killer, a platform stop) is an error, and any other exit it did not ask for (an
+   * inactivity stop, say) a warning. Diagnostic only: nothing reads it. `monitor()` reports only
+   * while this Durable Object is in memory, which a pending call keeps it for up to 15 minutes; an
+   * exit after it leaves memory goes unlogged.
+   */
+  #watchSandbox(container: Container, startedAt: number | undefined): void {
+    const watch = ++this.#watched;
+    const runId = this.#currentRunId();
+    // Read when the exit is logged; a failed read only fails that log, never unhandled.
+    runId.catch(() => {});
+    const exited = async (fields: { exitCode?: unknown; message?: string }, failed: boolean) => {
+      const byFactory = this.#destroyedWatches.delete(watch);
+      log(
+        "sandbox-exit",
+        {
+          runId: await runId,
+          byFactory,
+          ...fields,
+          uptimeMs: startedAt === undefined ? undefined : Date.now() - startedAt,
+        },
+        byFactory ? "info" : failed ? "error" : "warn",
+      );
+    };
+    container
+      .monitor()
+      .then(
+        () => exited({}, false),
+        (error: unknown) =>
+          exited(
+            {
+              exitCode: (error as { exitCode?: unknown } | undefined)?.exitCode,
+              message: describeError(error).message,
+            },
+            true,
+          ),
+      )
+      .catch(() => {});
   }
 }

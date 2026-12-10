@@ -144,8 +144,9 @@ function questionLines(board: Board): string[] {
 }
 
 /**
- * A task's state cell: the state, its pull request, why it needs a person, its drafted diff, and
- * its progress comment.
+ * A task's state cell: the state, its pull request, why it needs a person, its drafted diff, a
+ * writer's `/fix` waiting for a free slot (`TaskStatus.fix_request`, a fixed phrase linking the
+ * comment), and its progress comment.
  */
 function stateCell(
   repo: string,
@@ -158,7 +159,12 @@ function stateCell(
   const reason = task.reason === null ? "" : `: ${cutShown(cell(task.reason), SHOWN_REASON_CHARS)}`;
   const diff = task.state === "drafted" && draft !== null ? ` · [diff](${draft})` : "";
   const link = progress === null ? "" : ` · [progress](${progress})`;
-  return `${task.state}${attempt}${pr}${reason}${diff}${link}`;
+  const request = task.fix_request;
+  const waiting =
+    request === undefined
+      ? ""
+      : ` · [/fix](https://github.com/${repo}/pull/${request.pr}#issuecomment-${request.comment}) waits for a free slot`;
+  return `${task.state}${attempt}${pr}${reason}${diff}${waiting}${link}`;
 }
 
 /**
@@ -724,6 +730,28 @@ export function renderImplementing(
   return [
     runMarker(runId),
     `${inlineCode(by)} added \`implement: run\`: the factory wrote this issue as a one-task board, ${commitLink(repo, sha)}, approved by that label, and builds it. A person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["planned-task"]\`. See [the plan](${statusUrl}).`,
+  ].join("\n");
+}
+
+/**
+ * The comment of a bug hand-off that published a board waiting for a writer's approval (#78): the
+ * triage agent confirmed and reproduced the bug, and the factory wrote it as one task.
+ */
+export function renderBugReady(runId: string, repo: string, sha: string, statusUrl: string) {
+  return [
+    runMarker(runId),
+    `The triage agent confirmed and reproduced this bug, so the factory wrote it as a one-task board, ${commitLink(repo, sha)}. A writer's \`${PLAN_LABELS.approved.name}\` starts it. See [the plan](${statusUrl}).`,
+  ].join("\n");
+}
+
+/**
+ * The comment of a bug hand-off whose board it approved itself (q2: a small bug whose author can
+ * push a fix), and which the factory builds.
+ */
+export function renderBugBuilding(runId: string, repo: string, sha: string, statusUrl: string) {
+  return [
+    runMarker(runId),
+    `The triage agent confirmed and reproduced this bug, so the factory wrote it as a one-task board, ${commitLink(repo, sha)}, and approved it as the hand-off's own: a small bug its author can push a fix for. It builds it; a person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["planned-task"]\`. See [the plan](${statusUrl}).`,
   ].join("\n");
 }
 

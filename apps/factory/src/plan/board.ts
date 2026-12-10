@@ -290,9 +290,10 @@ export interface Board extends ValidPlan {
    */
   phase?: "questions";
   /**
-   * On a questions revision, 1 or 2 (`MAX_QUESTION_ROUNDS`): which round of questions this is. A
-   * tasks revision carries the round that asked the design questions it answered, so the cap
-   * holds across the re-plans after it.
+   * On a questions revision, 1 or 2 (`MAX_QUESTION_ROUNDS`): which round of questions this is. On
+   * a tasks revision, the rounds the direction has had so far, carried from the revision it was
+   * planned on (`carriedQuestionsRound()`), so the cap counts per direction, not per tasks
+   * revision; absent when it has had none.
    */
   questions_round?: 1 | 2;
   /**
@@ -315,10 +316,13 @@ export interface Board extends ValidPlan {
    */
   feedback?: BoardFeedback[];
   /**
-   * `implement` for a board the factory wrote straight from the issue when a writer added
-   * `implement: run` (`implementBoard()`), without a planner run; absent for a planned board.
+   * Which shortcut wrote the board without a planner run: `implement` for a board the factory
+   * wrote straight from the issue when a writer added `implement: run` (`implementBoard()`), and
+   * `bug` for one a bug hand-off wrote from the triage agent's investigation (`bugBoard()`).
+   * Absent for a planned board. Either way its area is every path (`IMPLEMENT_AREA`), and the
+   * build refuses the files an `implement: run` build refuses.
    */
-  source?: "implement";
+  source?: "implement" | "bug";
 }
 
 /** The board's file, alone in each revision's tree. */
@@ -848,11 +852,17 @@ export function validateQuestions(
 }
 
 /**
- * The `questions_round` a previous board recorded, for `validateQuestions()`: null when it asked
- * no design question (a first round is 1), as for every board planned before questions had a
- * round. Text that is not a board object records none.
+ * The `questions_round` a previous board recorded, for `validateQuestions()`: the rounds of design
+ * questions the direction has had, a questions revision's own round or the count a tasks revision
+ * carried (`carriedQuestionsRound()`); null when it has had none (a first round is 1), as for
+ * every board planned before questions had a round. Rounds count per direction: with
+ * `directionSha`, a board planned for another title and body (`direction.sha256`) records none, so
+ * a rewritten issue may ask again. Text that is not a board object records none.
  */
-export function questionsRoundOf(text: string | null): number | null {
+export function questionsRoundOf(
+  text: string | null,
+  directionSha: string | null = null,
+): number | null {
   if (text === null) return null;
   let board: unknown;
   try {
@@ -861,8 +871,30 @@ export function questionsRoundOf(text: string | null): number | null {
     return null;
   }
   if (typeof board !== "object" || board === null || Array.isArray(board)) return null;
+  if (directionSha !== null) {
+    const direction: unknown = (board as { direction?: unknown }).direction;
+    const sha =
+      typeof direction === "object" && direction !== null
+        ? (direction as { sha256?: unknown }).sha256
+        : undefined;
+    if (sha !== directionSha) return null;
+  }
   const round: unknown = (board as { questions_round?: unknown }).questions_round;
   return typeof round === "number" && Number.isInteger(round) && round > 0 ? round : null;
+}
+
+/**
+ * The `questions_round` a tasks revision of direction `directionSha` planned on `previousBoard`
+ * carries, so a later re-plan still counts the direction's questions rounds (`questionsRoundOf()`):
+ * empty when it has had none.
+ */
+export function carriedQuestionsRound(
+  previousBoard: string | null,
+  directionSha: string,
+): { questions_round?: 1 | 2 } {
+  const round = questionsRoundOf(previousBoard, directionSha);
+  if (round === null) return {};
+  return { questions_round: round === 1 ? 1 : 2 };
 }
 
 const boardMeta = z.object({
@@ -925,7 +957,7 @@ const boardMeta = z.object({
     )
     .max(MAX_FEEDBACK)
     .optional(),
-  source: z.literal("implement").optional(),
+  source: z.enum(["implement", "bug"]).optional(),
 });
 
 type BoardMeta = z.infer<typeof boardMeta>;
@@ -984,38 +1016,51 @@ const strictQuestions = z.object({
   questions_round: z.number().int(),
 });
 
-/** The one task's area on an `implement: run` board: every path (see `implementBoardErrors()`). */
+/**
+ * The one task's area on a board a shortcut wrote (`source: "implement"` or `"bug"`): every path
+ * (see `shortcutBoardErrors()`).
+ */
 export const IMPLEMENT_AREA = "**";
 
+/** What a board a shortcut wrote is called in the checks' messages. */
+const SHORTCUT_NAME: Readonly<Record<"implement" | "bug", string>> = {
+  implement: "an implement board",
+  bug: "a bug board",
+};
+
 /**
- * Why a board with `source: "implement"` is not the one shape `implementBoard()` writes: one
+ * Why a board with a `source` is not the one shape `implementBoard()` or `bugBoard()` writes: one
  * task, `t01`, with no dependencies and `IMPLEMENT_AREA` as its whole area, no questions, no
  * answers, and no re-plan. Its area names every path, but the build refuses the floor, the
  * policy's `triage_forbidden` and every file that runs in CI or at deploy (`implementForbidden()`
  * in `src/build/area.ts`), so the factory builds it: no other board gets an area this wide.
  */
-export function implementBoardErrors(board: {
-  tasks: readonly Record<string, unknown>[];
-  questions: readonly unknown[];
-  answers: readonly unknown[];
-  replan: boolean;
-}): string[] {
+export function shortcutBoardErrors(
+  source: "implement" | "bug",
+  board: {
+    tasks: readonly Record<string, unknown>[];
+    questions: readonly unknown[];
+    answers: readonly unknown[];
+    replan: boolean;
+  },
+): string[] {
+  const name = SHORTCUT_NAME[source];
   const errors: string[] = [];
   const [task] = board.tasks;
   if (board.tasks.length !== 1 || task?.id !== "t01") {
-    errors.push(`${BOARD_FILE}: an implement board has exactly one task, t01`);
+    errors.push(`${BOARD_FILE}: ${name} has exactly one task, t01`);
   } else {
     if (!Array.isArray(task.depends_on) || task.depends_on.length !== 0) {
-      errors.push(`${BOARD_FILE}: t01 of an implement board depends on nothing`);
+      errors.push(`${BOARD_FILE}: t01 of ${name} depends on nothing`);
     }
     if (!Array.isArray(task.files) || task.files.length !== 1 || task.files[0] !== IMPLEMENT_AREA) {
-      errors.push(`${BOARD_FILE}: t01 of an implement board has the area ["${IMPLEMENT_AREA}"]`);
+      errors.push(`${BOARD_FILE}: t01 of ${name} has the area ["${IMPLEMENT_AREA}"]`);
     }
   }
   if (board.questions.length > 0 || board.answers.length > 0) {
-    errors.push(`${BOARD_FILE}: an implement board asks no questions`);
+    errors.push(`${BOARD_FILE}: ${name} asks no questions`);
   }
-  if (board.replan) errors.push(`${BOARD_FILE}: an implement board is never re-planned`);
+  if (board.replan) errors.push(`${BOARD_FILE}: ${name} is never re-planned`);
   return errors;
 }
 
@@ -1197,14 +1242,12 @@ export function checkBoard(
   }
   // A questions revision asks its design questions and plans no tasks yet: it has its own shape.
   if (board.phase === "questions") return checkQuestionsRevision(board);
-  // The round a tasks revision carries, so the cap holds across the re-plans after it; null for a
-  // board planned before questions had a round.
-  const round: 1 | 2 | null =
-    board.questions_round === 1 ? 1 : board.questions_round === MAX_QUESTION_ROUNDS ? 2 : null;
   const tasks = board.tasks.map(({ build: _build, merge: _merge, ...task }) => task);
-  const implement = board.source === "implement";
-  if (implement) {
-    const shape = implementBoardErrors(board);
+  // A board a shortcut wrote has one shape, and the factory builds its one task whatever the
+  // policy says of its area: the build refuses those paths instead (`shortcutBoardErrors()`).
+  const source = board.source ?? null;
+  if (source !== null) {
+    const shape = shortcutBoardErrors(source, board);
     if (shape.length > 0) return { ok: false, errors: shape };
   }
   const checked = validatePlan(
@@ -1212,8 +1255,8 @@ export function checkBoard(
     policy,
   );
   if (!checked.ok) return checked;
-  // An implement board's area leaves out what the build refuses (`implementBoardErrors()`).
-  if (implement) for (const task of checked.plan.tasks) task.build = "factory";
+  // A shortcut board's area leaves out what the build refuses (`shortcutBoardErrors()`).
+  if (source !== null) for (const task of checked.plan.tasks) task.build = "factory";
   const errors: string[] = [];
   for (const [index, task] of checked.plan.tasks.entries()) {
     const recorded = board.tasks[index]!;
@@ -1223,12 +1266,13 @@ export function checkBoard(
       );
     }
   }
-  if (board.questions_round !== undefined && round === null) {
+  errors.push(...answerErrors(checked.plan.questions, board.answers));
+  const round = board.questions_round;
+  if (round !== undefined && round !== 1 && round !== MAX_QUESTION_ROUNDS) {
     errors.push(
-      `${BOARD_FILE}: questions_round is ${JSON.stringify(board.questions_round)}, not 1 or ${MAX_QUESTION_ROUNDS}`,
+      `${BOARD_FILE}: questions_round is ${JSON.stringify(round)}, not 1 or ${MAX_QUESTION_ROUNDS}`,
     );
   }
-  errors.push(...answerErrors(checked.plan.questions, board.answers));
   const feedback = board.feedback ?? [];
   if (feedback.length > 0 && !board.replan) {
     errors.push(`${BOARD_FILE}: task feedback on a board that waits for no re-plan`);
@@ -1261,13 +1305,13 @@ export function checkBoard(
       base_sha: baseSha,
       plan_run: planRun,
       planned_at: plannedAt,
-      ...(round === null ? {} : { questions_round: round }),
       ...checked.plan,
       answers,
       replan,
       answers_read_through: readThrough,
+      ...(round === 1 || round === 2 ? { questions_round: round } : {}),
       ...(board.feedback !== undefined ? { feedback: board.feedback } : {}),
-      ...(implement ? { source: "implement" as const } : {}),
+      ...(source === null ? {} : { source }),
     },
   };
 }

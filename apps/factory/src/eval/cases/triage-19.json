@@ -1,0 +1,24 @@
+{
+  "id": "triage-19",
+  "agent": "triage",
+  "commit": "2e86bf5b0957357b8dc89293a7e8b7382c4c0325",
+  "input": {
+    "repo": "oxc-project/oxc-factory",
+    "issue": 19,
+    "title": "absolutize() rewrites link-like code inside backticks",
+    "body": "`absolutize()` in `apps/factory/src/markdown.ts` rewrites every `](target)` in agent text, including text inside inline code and fenced code blocks, so code in a triage comment gets a URL spliced into it:\n\n```ts\nabsolutize(\"Call `handlers[0](event)` first.\", \"o/r\", \"abc\");\n// \"Call `handlers[0](https://github.com/o/r/blob/abc/event)` first.\"\n\nabsolutize(\"```js\\nhandlers[0](event);\\n```\", \"o/r\", \"abc\");\n// \"```js\\nhandlers[0](https://github.com/o/r/blob/abc/event);\\n```\"\n```\n\nIt should leave inline code and fenced code blocks as they are, and rewrite only link targets in the surrounding text.\n"
+  },
+  "expected": {
+    "kind": "change",
+    "verdict": "approve"
+  },
+  "known": {
+    "kind": "merge",
+    "pullRequest": 21,
+    "mergeCommit": "c0bd9124756a70cb01354a50edc010ce1869c238"
+  },
+  "caps": {
+    "steps": 80,
+    "fixRounds": 0
+  }
+}

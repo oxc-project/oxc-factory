@@ -1,0 +1,24 @@
+{
+  "id": "triage-14",
+  "agent": "triage",
+  "commit": "db08733765c04618c2a3555ed6ef5724dbbe3e27",
+  "input": {
+    "repo": "oxc-project/oxc-factory",
+    "issue": 14,
+    "title": "Triage comments link repository files with relative paths, which 404",
+    "body": "The triage comment on #12 links the Run workflow as `[Run an agent workflow](.github/workflows/run.yml)`. GitHub resolves a relative link in an issue comment against the issue's URL, so it points at `https://github.com/oxc-project/oxc-factory/issues/.github/workflows/run.yml`, which is a 404.\n\n**Steps:** open [the triage comment on #12](https://github.com/oxc-project/oxc-factory/issues/12#issuecomment-7312730387), go to \"Root cause\", and click \"Run an agent workflow\".\n\n**Expected:** a link to a file in the repository opens that file, e.g. `https://github.com/oxc-project/oxc-factory/blob/<commit>/.github/workflows/run.yml`.\n\nThe agent's text is posted as it wrote it, so any repository path it links this way breaks. Pull request bodies resolve relative links the same way, so the fix PR's body is probably affected too."
+  },
+  "expected": {
+    "kind": "change",
+    "verdict": "approve"
+  },
+  "known": {
+    "kind": "merge",
+    "pullRequest": 17,
+    "mergeCommit": "d8733102d1977402a73bbb46e069cc02e45fe6df"
+  },
+  "caps": {
+    "steps": 80,
+    "fixRounds": 0
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "id": "build-43-t01",
+  "agent": "build",
+  "commit": "d1d0fd7ceb8f8ed1c088d68f6e212190ec96df77",
+  "input": {
+    "repo": "oxc-project/oxc-factory",
+    "issue": 43,
+    "title": "Add a rebase agent for pull requests with merge conflicts",
+    "body": "A **rebase** agent: when a push to the default branch leaves an open pull request with merge conflicts, it rebases the pull request's branch onto the default branch, resolves the conflicts, and force-pushes the result.\n\n## Trigger\n\nAutomatic. A push to the default branch starts a scan. For each open pull request into the default branch whose `mergeable_state` is `dirty`, the scan enqueues a run on that pull request's agent, one Durable Object per pull request, queued like review's runs. GitHub computes mergeability lazily, so the scan reads each pull request until `mergeable` is no longer `null`, within a bounded wait.\n\nSkip these pull requests: drafts, closed ones, pull requests labeled `rebase: skip` (a new maintainer label), bump-deps' own branch (it rebuilds itself on the default branch every run), and every head branch that is not in this repository.\n\n## Scope\n\nOnly branches in this repository: maintainers' branches and the factory's own (`factory/triage-<n>`, `factory/feature-<n>`). Never a fork.\n\n## Run\n\n1. load-pr: re-read the pull request live and stop unless it is still open, still conflicted, still in this repository and not labeled `rebase: skip`. Record the head SHA read here.\n2. prepare: clone with history and check out exactly that head, as review's prepare does (fail as superseded if `refs/pull/N/head` moved).\n3. read-skill: from the default branch: `.agents/skills/rebase/SKILL.md`.\n4. rebase (`step.prompt`): the agent runs `git rebase origin/<default>`, resolves each conflict so that both sides' intent is kept, and returns a report: each conflicted file, how it resolved it and why. It must not change anything the conflict does not need.\n5. verify: the factory runs `vp run ready`. It also checks that the rebased branch's diff against the default branch touches only paths the original pull request's diff touched, so a resolution can never slip in unrelated changes. It applies `TRIAGE_FORBIDDEN_PREFIXES` and the policy's `triage_forbidden` to what the resolution itself changed.\n6. push: recreate the rebased commits through the Git data API, keeping each commit's author and message. The sandbox holds no credentials. Move the branch with the existing compare-and-swap (`moveBranch`, from the head SHA read in load-pr), so a push made since is never overwritten and the run ends as superseded.\n7. comment on the pull request: what conflicted and how each was resolved (through `neutralize()`/`agentMarkdown`, as all agent text).\n8. request-review: hand the new head to the review agent, as triage does for its fixes.\n\n## Merging\n\nA pull request whose conflicts the agent resolved contains code its author did not write. Review still reviews it, but `mergeDecision()` must not merge it on the author's eligibility. A person merges it, or the author confirms by pushing or commenting `/review` themselves. Record that the factory rewrote the head, for example by an App-authored conflict-resolution marker on the head commit that review checks, and make `eligibility()` refuse while it is there. Do not loosen anything else in `mergeDecision()`.\n\n## Files\n\n- `apps/factory/src/rebase/`: `webhook.ts` (route the push and the scan), `agent.ts`, `workflow.ts`, `prompt.ts`, `report.ts`, with tests for the pure parts (routing, the diff-subset check, the report rendering).\n- `apps/factory/src/index.ts`, `src/agents.ts`, `cloudflare.config.ts` (Durable Object, Workflow, container), `apps/website/src/agents.ts`.\n- `review/pr.ts`: the eligibility rule above.\n- `README.md` (the agents table) and `docs/agents/rebase.md`. Update the configuration section only if a new binding is added.\n\n## For the maintainer (paths the agent may not write)\n\n- `.agents/skills/rebase/SKILL.md`: how to resolve conflicts in this repository (lockfiles: regenerate with `vp install` rather than hand-merge; generated files such as `routeTree.gen.ts`: regenerate with the build).\n- `.github/workflows/relay.yml`: forward `push` events for the default branch. They can only come from writers, so the relay's `if` may pass them.\n",
+    "board": "7e7460d72156b513dca2f8ff4ab21eeb34f874e8",
+    "task": "t01"
+  },
+  "expected": {
+    "kind": "change",
+    "verdict": "approve"
+  },
+  "known": {
+    "kind": "merge",
+    "pullRequest": 68,
+    "mergeCommit": "50b6bc52252f9c223db46fe98adb177c93d10ef1"
+  },
+  "caps": {
+    "steps": 175,
+    "fixRounds": 2
+  }
+}

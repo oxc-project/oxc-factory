@@ -17,9 +17,10 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { planBoxLine, type Tick } from "../../plan/answers.ts";
-import { BOARD_FILE } from "../../plan/board.ts";
+import { APPROVAL_FILE, BOARD_FILE } from "../../plan/board.ts";
 import { planBranch } from "../../plan/branch.ts";
-import { planRunId, statusMarker, type PlanTrigger } from "../../plan/webhook.ts";
+import { BUG_HAND_OFF } from "../../plan/implement.ts";
+import { planRunId, statusMarker, type BugTrigger, type PlanTrigger } from "../../plan/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub, type FakeComment } from "../fakes/github.ts";
 import { fakeModel } from "../fakes/model.ts";
@@ -27,6 +28,11 @@ import { reset, setupFakes, startRun, teardownFakes, trackRun } from "../fakes/r
 
 const REPO = "oxc-project/oxc-factory";
 const ISSUE = 7;
+/** The bug issue the triage agent hands over: no `plan:` label, no board branch. */
+const BUG_ISSUE = 78;
+const BUG_TITLE = "The logs script crashes with --dry-run";
+const BUG_SUMMARY = "The logs script crashes when it is asked for a dry run.";
+const BUG_EVIDENCE = "TypeError: Cannot read properties of undefined (reading 'length')";
 const API = "https://api.github.com";
 /** A phrase of the questions step's prompt, which the plan step's turn follows in the conversation. */
 const DESIGN_TEST = "decide whether the plan depends on a design decision";
@@ -173,11 +179,42 @@ function approveTrigger(deliveryId: string): PlanTrigger {
   return { issue: ISSUE, kind: "approve", deliveryId, labeler: "maintainer" };
 }
 
+/**
+ * A bug hand-off's trigger, as the triage run enqueues it: the triage run's id as the delivery,
+ * the capped investigation, and whether the hand-off approves the board (q2).
+ */
+function bugTrigger(deliveryId: string, approved: boolean): BugTrigger {
+  return {
+    issue: BUG_ISSUE,
+    kind: "bug",
+    deliveryId,
+    bug: {
+      summary: BUG_SUMMARY,
+      steps: "node scripts/logs.js --dry-run",
+      evidence: BUG_EVIDENCE,
+      rootCause: "The flag is read before it is parsed, in scripts/logs.ts:42.",
+      files: ["scripts/logs.ts"],
+      approved,
+    },
+  };
+}
+
+/** Seeds the bug issue the hand-off is about, as triage leaves it. */
+function seedBug(number = BUG_ISSUE, title = BUG_TITLE): void {
+  fakeGitHub().seedIssue({
+    number,
+    title,
+    body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+  });
+}
+
 // One delivery per run: a run id names its instance, and an instance runs once.
 const TRIGGER = planTrigger("delivery-1");
 const QUESTIONS_RUN = planTrigger("delivery-2");
 const APPROVE_PLAN = planTrigger("delivery-3");
 const APPROVE = approveTrigger("delivery-4");
+const BUG_READY = bugTrigger("triage-78-run-1", false);
+const BUG_APPROVED = bugTrigger("triage-78-run-2", true);
 
 describe("the plan Workflow", () => {
   let head = "";
@@ -425,6 +462,167 @@ describe("the plan Workflow", () => {
 
     await run.dispose();
   }, 90_000);
+
+  it("writes a bug hand-off's board, which waits for a writer's plan: approved", async () => {
+    seedBug();
+    const run = await startRun({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${BUG_ISSUE}` },
+      id: planRunId(BUG_READY),
+      params: BUG_READY,
+    });
+
+    // load-bug reads the issue live and writes the board from the trigger's investigation.
+    const loaded = (await run.step("load-bug")) as { text: string };
+    expect(loaded.text).toContain('"source": "bug"');
+    const published = (await run.step("publish-board")) as { ok: boolean; sha: string };
+    expect(published.ok).toBe(true);
+
+    await run.waitForStatus("complete");
+    expect(await run.output()).toEqual({
+      status: "bug-ready",
+      sha: published.sha,
+      comment: expect.any(String),
+    });
+
+    // The board: one task, the bug's title, the investigation as its brief, every path as its
+    // area, built by the factory.
+    const written = JSON.parse(fakeGitHub().fileOn(planBranch(BUG_ISSUE), BOARD_FILE) ?? "") as {
+      source?: string;
+      issue: number;
+      tasks: { id: string; title: string; files: string[]; brief: string; build: string }[];
+    };
+    expect(written.source).toBe("bug");
+    expect(written.issue).toBe(BUG_ISSUE);
+    expect(written.tasks).toHaveLength(1);
+    expect(written.tasks[0]).toMatchObject({
+      id: "t01",
+      title: BUG_TITLE,
+      files: ["**"],
+      build: "factory",
+    });
+    expect(written.tasks[0]!.brief).toContain(BUG_SUMMARY);
+    expect(written.tasks[0]!.brief).toContain(BUG_EVIDENCE);
+    expect(fakeGitHub().branchTip(planBranch(BUG_ISSUE))).toBe(published.sha);
+    // No approval was recorded: a writer's `plan: approved` starts the build.
+    expect(fakeGitHub().fileOn(planBranch(BUG_ISSUE), APPROVAL_FILE)).toBeNull();
+
+    const issue = fakeGitHub().issue(BUG_ISSUE);
+    const labels = issue?.labels.map((label) => label.name) ?? [];
+    expect(labels).toContain("plan: ready");
+    expect(labels).not.toContain("plan: approved");
+    const bodies = issue?.comments.map((comment) => comment.body).join("\n") ?? "";
+    expect(bodies).toContain(statusMarker(BUG_ISSUE));
+    expect(bodies).toContain("A writer's `plan: approved` starts it");
+    // The bug run needs no sandbox and no model turn.
+    expect(fakeSandbox().starts).toHaveLength(0);
+    expect(fakeModel().requests).toHaveLength(0);
+
+    await run.dispose();
+  }, 90_000);
+
+  it("approves a small bug's board as the hand-off's own, and the reconcile starts the build", async () => {
+    seedBug();
+    const run = await startRun({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${BUG_ISSUE}` },
+      id: planRunId(BUG_APPROVED),
+      params: BUG_APPROVED,
+      // The build itself is the build agent's run, which this test does not drive.
+      modify: async (m) => {
+        await m.mockStepResult({ name: "advance-dispatch" }, "mocked");
+      },
+    });
+
+    const published = (await run.step("publish-board")) as { ok: boolean; sha: string };
+    expect(published.ok).toBe(true);
+    // The label the run adds is the approval's event: its id is read from the issue's events.
+    const labeled = (await run.step("approve-bug")) as { eventId: number; at: string };
+    expect(labeled.eventId).toBeGreaterThan(0);
+
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({
+      status: "bug-building",
+      sha: published.sha,
+      by: BUG_HAND_OFF,
+    });
+
+    // The approval names the hand-off, not a person, and the label's own event.
+    const approval = JSON.parse(
+      fakeGitHub().fileOn(planBranch(BUG_ISSUE), APPROVAL_FILE) ?? "",
+    ) as { approved_sha: string; by: string; event_id: number };
+    expect(approval).toMatchObject({
+      approved_sha: published.sha,
+      by: BUG_HAND_OFF,
+      event_id: labeled.eventId,
+    });
+
+    // The reconcile read the approved board and started the build.
+    expect(await run.step("advance-dispatch")).toBe("mocked");
+    const issue = fakeGitHub().issue(BUG_ISSUE);
+    const labels = issue?.labels.map((label) => label.name) ?? [];
+    expect(labels).toContain("plan: approved");
+    expect(labels).toContain("plan: building");
+    const bodies = issue?.comments.map((comment) => comment.body).join("\n") ?? "";
+    expect(bodies).toContain("approved it as the hand-off's own");
+    expect(fakeSandbox().starts).toHaveLength(0);
+    expect(fakeModel().requests).toHaveLength(0);
+
+    await run.dispose();
+  }, 90_000);
+
+  it("refuses a bug hand-off whose issue has a board, or whose policy is invalid, with no board", async () => {
+    // An issue that already has a board branch: the hand-off writes nothing.
+    seedBug();
+    const board = await fakeGitHub().seedCommit({
+      message: "A board",
+      files: { [BOARD_FILE]: "{}\n" },
+    });
+    fakeGitHub().seedBranch(planBranch(BUG_ISSUE), board);
+    const withBoard = bugTrigger("triage-78-run-3", true);
+    const first = await startRun({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${BUG_ISSUE}` },
+      id: planRunId(withBoard),
+      params: withBoard,
+    });
+    await first.waitForStatus("complete");
+    expect(await first.output()).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("already has a plan board"),
+    });
+    expect(fakeGitHub().branchTip(planBranch(BUG_ISSUE))).toBe(board);
+    const firstBodies =
+      fakeGitHub()
+        .issue(BUG_ISSUE)
+        ?.comments.map((comment) => comment.body)
+        .join("\n") ?? "";
+    expect(firstBodies).toContain("already has a plan board");
+    await first.dispose();
+
+    // An issue whose default-branch policy is invalid: nothing is written from it either.
+    seedBug(BUG_ISSUE + 1);
+    const broken = await fakeGitHub().seedCommit({
+      message: "Break the policy",
+      parents: [head],
+      files: { ".agents/policy.json": "{" },
+    });
+    fakeGitHub().seedBranch("main", broken);
+    const trigger = { ...bugTrigger("triage-79-run-1", false), issue: BUG_ISSUE + 1 };
+    const second = await startRun({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${BUG_ISSUE + 1}` },
+      id: planRunId(trigger),
+      params: trigger,
+    });
+    await second.waitForStatus("complete");
+    expect(await second.output()).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("policy"),
+    });
+    expect(fakeGitHub().fileOn(planBranch(BUG_ISSUE + 1), BOARD_FILE)).toBeNull();
+    await second.dispose();
+  }, 120_000);
 
   it("refuses to approve a questions revision", async () => {
     fakeModel().answers([

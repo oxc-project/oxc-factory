@@ -1,0 +1,24 @@
+{
+  "id": "triage-18",
+  "agent": "triage",
+  "commit": "2e86bf5b0957357b8dc89293a7e8b7382c4c0325",
+  "input": {
+    "repo": "oxc-project/oxc-factory",
+    "issue": 18,
+    "title": "Review comments link repository files with relative paths, which 404",
+    "body": "The review agent's text is posted through `neutralize()` only, so a relative link the agent writes, such as `[report.ts](apps/factory/src/review/report.ts)`, resolves against the pull request page and 404s. #17 fixed the same bug for triage (#14) with `absolutize()` in `apps/factory/src/markdown.ts`, but not for review.\n\nIn `apps/factory/src/review/report.ts`:\n\n- `renderReviewBody()` posts `review.summary` and each general finding's `body` with `neutralize()` alone.\n- `placeFindings()` builds each inline comment's body the same way.\n\nThey should go through `absolutize(neutralize(text), repo, headSha)`, as the triage renderers now do. `ReviewBodyInput` already has `repo` and `headSha`; `placeFindings()` needs them too.\n\nThe review agent pointed this out in its review of #17.\n"
+  },
+  "expected": {
+    "kind": "change",
+    "verdict": "approve"
+  },
+  "known": {
+    "kind": "merge",
+    "pullRequest": 22,
+    "mergeCommit": "22ab2ecd4aabf60e435c0130bc513ac372049f15"
+  },
+  "caps": {
+    "steps": 80,
+    "fixRounds": 0
+  }
+}

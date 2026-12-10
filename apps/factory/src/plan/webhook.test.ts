@@ -142,6 +142,25 @@ describe("planAuthority", () => {
     ).toEqual({ action: "keep-pending" });
   });
 
+  it("trusts a bug hand-off as the factory's own event, with no sender to check", () => {
+    const trigger: PlanTrigger = {
+      issue: 42,
+      kind: "bug",
+      deliveryId: "triage-42-run",
+      bug: {
+        summary: "It crashes.",
+        steps: "Run it.",
+        evidence: "TypeError",
+        rootCause: "",
+        files: ["src/a.ts"],
+        approved: true,
+      },
+    };
+    expect(planAuthority(trigger)).toEqual({ kind: "event" });
+    // The triage run's id names the run, so a redelivery dedupes.
+    expect(planRunId(trigger)).toBe("bug-42-triage-42-run");
+  });
+
   it("never lets a labeler who cannot push take or displace the pending slot", () => {
     const authority = planAuthority({
       issue: 42,

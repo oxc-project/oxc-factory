@@ -14,7 +14,7 @@ An autonomous software factory for open source projects: AI agents that do a pro
 | [triage](docs/agents/triage.md)       | An issue is opened or reopened                                   | Reproduces a bug, finds its cause and opens a fix. Evaluates a feature request and assigns it to its code owner.                                                                                                                                                                 |
 | [review](docs/agents/review.md)       | A pull request is opened, pushed to, or marked ready             | Reviews the change, and merges what it approves when a maintainer or the triage agent wrote it.                                                                                                                                                                                  |
 | [plan](docs/agents/plan.md)           | A maintainer labels an issue `plan: run`                         | Turns a direction issue into a task board on a branch. Once a maintainer adds `plan: approved`, it schedules the board's tasks, in dependency order, until each is merged. `implement: run` builds a scoped issue as one task, without a plan.                                   |
-| [build](docs/agents/build.md)         | The plan agent schedules a task                                  | Builds one task of an approved board within its file area, opens a pull request for review, and runs fix rounds on review findings and conflicts. A person merges it by default.                                                                                                 |
+| [build](docs/agents/build.md)         | The plan agent schedules a task                                  | Builds one task of an approved board within its file area, opens a pull request for review, and runs fix rounds on review findings, conflicts and a writer's `/fix` comment on the pull request. A person merges it by default.                                                  |
 | [rebase](docs/agents/rebase.md)       | A writer labels a pull request `merge: run` or comments `/merge` | Rebases the pull request onto the default branch's head, resolving its conflicts, and hands it to review to merge. Review merges it on the writer's label or `/merge`, or on the author's own push or `/review`, and through GitHub's merge queue where the branch requires one. |
 
 Each agent follows a skill that the repository commits, `.agents/skills/<agent>/SKILL.md`, in the [Agent Skills](https://agentskills.io) format. The skill says what to do on that repository. The factory enforces the rules that hold on every repository:
@@ -187,7 +187,7 @@ The repository:
 - `apps/factory`: the agents, deployed as the `factory` Worker.
 - `apps/website`: the website, a TanStack Start app deployed as the `oxc-factory` Worker. Its pages are generic over the agent list in `apps/website/src/agents.ts`, so a new agent needs only an entry there.
 - `.agents/skills/`: the skills the agents follow on this repository.
-- [`docs/agents/`](docs/agents/): how each agent works, and the repository environment, policy and models files.
+- [`docs/agents/`](docs/agents/): how each agent works, the repository environment, policy and models files, and the [eval](docs/agents/eval.md).
 - [`AGENTS.md`](AGENTS.md): the code map, and the rules for changing the code.
 
 Commands:
@@ -196,6 +196,12 @@ Commands:
 
   ```bash
   vp run ready
+  ```
+
+- Run the eval, which scores a named Workers AI model on the cases recorded from the factory's history ([docs/agents/eval.md](docs/agents/eval.md)). It needs `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` in the environment, and takes as long as the cases it runs: a clone, an install, a model turn and `vp run ready` each. The `eval` workflow runs it from the Actions tab.
+
+  ```bash
+  vpx apps/factory/scripts/eval.ts --model @cf/zai-org/glm-5.3
   ```
 
 - Run the website locally. It needs `CLOUDFLARE_READ_TOKEN` in `apps/website/.dev.vars`.

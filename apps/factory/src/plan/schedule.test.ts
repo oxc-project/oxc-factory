@@ -57,7 +57,14 @@ function board(tasks: BoardTask[]): Board {
   };
 }
 
-const QUIET: BoardFacts = { stop: null, resume: null, closedOut: [], fixRequest: null, tasks: {} };
+const QUIET: BoardFacts = {
+  stop: null,
+  resume: null,
+  closedOut: [],
+  fixRequest: null,
+  standingFixes: [],
+  tasks: {},
+};
 
 function facts(tasks: Record<string, Partial<TaskFacts>>, extra: Partial<BoardFacts> = {}) {
   const full: Record<string, TaskFacts> = {};
@@ -254,9 +261,33 @@ describe("nextActions", () => {
       expect(next.status.tasks[0]).toMatchObject({
         state: "fixing",
         fix_cause: "writer",
+        fix_comment: 900,
         fix_rounds: 1,
       });
       expect(check(b, next.status)).toMatchObject({ ok: true });
+    });
+
+    it("resends a writer's round it cannot find with its comment, and drops it when it ends", () => {
+      const b = board([task("t01")]);
+      const started = nextActions(
+        b,
+        inReview(b),
+        facts({ t01: { pr: openPr() } }, { fixRequest: request }),
+        SHA,
+      ).status;
+      // The trigger never arrived: the advance sends it again, still naming the comment.
+      const resent = nextActions(b, started, facts({ t01: { pr: openPr() } }), SHA);
+      expect(kinds(resent.actions)).toEqual(["fix t01#1.1 writer"]);
+      expect(resent.actions[0]).toMatchObject({ comment: 900, pr: 7, head: HEAD });
+      const ended = nextActions(
+        b,
+        started,
+        facts({ t01: { run: { kind: "succeeded", ms: 5 }, pr: openPr({ head: HEAD2 }) } }),
+        SHA,
+      );
+      expect(ended.status.tasks[0]).toMatchObject({ state: "in-review", fix_cause: null });
+      expect(ended.status.tasks[0]).not.toHaveProperty("fix_comment");
+      expect(check(b, ended.status)).toMatchObject({ ok: true });
     });
 
     it("starts one on a ready task too", () => {
@@ -283,10 +314,8 @@ describe("nextActions", () => {
         );
         expect(kinds(next.actions)).toEqual([`fix t01#1.${round} writer`]);
         // The round ended on the same head, which the scheduler read again.
-        status = {
-          ...next.status,
-          tasks: [{ ...next.status.tasks[0]!, state: "in-review", fix_cause: null }],
-        };
+        const { fix_comment: _comment, ...ended } = next.status.tasks[0]!;
+        status = { ...next.status, tasks: [{ ...ended, state: "in-review", fix_cause: null }] };
         expect(check(b, status)).toMatchObject({ ok: true });
       }
       const capped = nextActions(
@@ -416,27 +445,182 @@ describe("nextActions", () => {
       expect(next.status.tasks[0]).toMatchObject({ state: "fixing", fix_cause: "review" });
     });
 
-    it("starts nothing, and answers nothing, while every slot is taken", () => {
+    describe("while every slot is taken", () => {
       const b = board([task("t01"), task("t02"), task("t03"), task("t04")]);
-      const status = withTask(b, "t04", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
-      for (const id of ["t01", "t02", "t03"]) {
-        Object.assign(
-          status.tasks.find((t) => t.id === id)!,
-          { state: "building", attempt: 1 },
-        );
-      }
+      const busy = (patch: Partial<BuildStatus["tasks"][number]> = {}) => {
+        const status = withTask(b, "t04", {
+          state: "in-review",
+          attempt: 1,
+          pr: 7,
+          head: HEAD,
+          ...patch,
+        });
+        for (const id of ["t01", "t02", "t03"]) {
+          Object.assign(
+            status.tasks.find((t) => t.id === id)!,
+            { state: "building", attempt: 1 },
+          );
+        }
+        return status;
+      };
       const running = { run: { kind: "running" as const } };
-      const next = nextActions(
-        b,
-        status,
-        facts(
-          { t01: running, t02: running, t03: running, t04: { pr: openPr() } },
-          { fixRequest: request },
-        ),
-        SHA,
-      );
-      expect(next.actions).toEqual([]);
-      expect(next.status.tasks[3]!.state).toBe("in-review");
+      const done = { run: { kind: "failed" as const, ms: 0, retry: false } };
+      const waiting = { comment: 900, pr: 7, head: HEAD };
+      const t04 = (next: { status: BuildStatus }) => next.status.tasks[3]!;
+
+      it("keeps the granted request in the status, unanswered", () => {
+        const next = nextActions(
+          b,
+          busy(),
+          facts(
+            { t01: running, t02: running, t03: running, t04: { pr: openPr() } },
+            { fixRequest: request },
+          ),
+          SHA,
+        );
+        expect(next.actions).toEqual([]);
+        expect(t04(next)).toMatchObject({ state: "in-review", fix_request: waiting });
+        expect(next.changed).toBe(true);
+        expect(check(b, next.status)).toMatchObject({ ok: true });
+      });
+
+      it("keeps a waiting request while no slot frees, changing nothing", () => {
+        const status = busy({ fix_request: waiting });
+        const next = nextActions(
+          b,
+          status,
+          facts(
+            { t01: running, t02: running, t03: running, t04: { pr: openPr() } },
+            { standingFixes: [900] },
+          ),
+          SHA,
+        );
+        expect(next.actions).toEqual([]);
+        expect(t04(next).fix_request).toEqual(waiting);
+        expect(next.changed).toBe(false);
+      });
+
+      it("starts the waiting request once a slot frees, naming its comment", () => {
+        const next = nextActions(
+          b,
+          busy({ fix_request: waiting }),
+          facts(
+            { t01: done, t02: running, t03: running, t04: { pr: openPr() } },
+            { standingFixes: [900] },
+          ),
+          SHA,
+        );
+        expect(kinds(next.actions)).toEqual(["fix t04#1.1 writer", "notify failed"]);
+        expect(next.actions[0]).toMatchObject({ comment: 900, pr: 7, head: HEAD });
+        expect(t04(next)).toMatchObject({ state: "fixing", fix_cause: "writer" });
+        expect(t04(next).fix_request).toBeUndefined();
+        expect(check(b, next.status)).toMatchObject({ ok: true });
+      });
+
+      it("starts a waiting request on a task a person has", () => {
+        const next = nextActions(
+          b,
+          busy({
+            state: "needs-person",
+            reason: "fix round 1 failed",
+            fix_rounds: 1,
+            fix_request: waiting,
+          }),
+          facts(
+            { t01: done, t02: running, t03: running, t04: { pr: openPr() } },
+            { standingFixes: [900] },
+          ),
+          SHA,
+        );
+        expect(kinds(next.actions)).toEqual(["fix t04#1.2 writer", "notify failed"]);
+        expect(t04(next)).toMatchObject({ state: "fixing", reason: null });
+      });
+
+      it("drops a waiting request, answered, when its pull request closed, its head moved, or its rounds are used", () => {
+        for (const [patch, pr, reason] of [
+          [{}, openPr({ state: "closed" }), "not-open"],
+          [{}, openPr({ head: HEAD2 }), "moved"],
+          [{ fix_rounds: MAX_FIX_ROUNDS }, openPr(), "cap"],
+          [{}, openPr({ othersCommits: true }), "others"],
+          [{}, openPr({ head: HEAD2, othersCommits: true }), "others"],
+        ] as const) {
+          const next = nextActions(
+            b,
+            busy({ ...patch, fix_request: waiting }),
+            facts({ t01: done, t02: running, t03: running, t04: { pr } }, { standingFixes: [900] }),
+            SHA,
+          );
+          expect(kinds(next.actions)).toContain(`refused #7 ${reason}`);
+          expect(next.actions.some((a) => a.kind === "fix" && a.cause === "writer")).toBe(false);
+          expect(t04(next).fix_request).toBeUndefined();
+          expect(check(b, next.status)).toMatchObject({ ok: true });
+        }
+      });
+
+      it("drops a waiting request, answered, when the board stops", () => {
+        const next = nextActions(
+          b,
+          busy({ fix_request: waiting }),
+          facts(
+            { t01: running, t02: running, t03: running, t04: { pr: openPr() } },
+            { standingFixes: [900], stop: 5 },
+          ),
+          SHA,
+        );
+        expect(kinds(next.actions)).toContain("refused #7 stopped");
+        expect(t04(next).fix_request).toBeUndefined();
+        // Its own answer, or none once it merged, rather than the stop's.
+        for (const [pr, answer] of [
+          [openPr({ head: HEAD2 }), ["refused #7 moved"]],
+          [openPr({ state: "merged" }), []],
+        ] as const) {
+          const other = nextActions(
+            b,
+            busy({ fix_request: waiting }),
+            facts(
+              { t01: running, t02: running, t03: running, t04: { pr } },
+              { standingFixes: [900], stop: 5 },
+            ),
+            SHA,
+          );
+          expect(kinds(other.actions).filter((k) => k.startsWith("refused"))).toEqual(answer);
+        }
+      });
+
+      it("drops a waiting request unanswered when its comment no longer stands, the task merged, or a review takes the round", () => {
+        for (const [standing, t04Facts] of [
+          [[], { pr: openPr() }],
+          [[900], { pr: openPr({ state: "merged" }) }],
+          [[900], { pr: openPr(), review: "blocking" }],
+        ] as const) {
+          const next = nextActions(
+            b,
+            busy({ fix_request: waiting }),
+            facts(
+              { t01: done, t02: running, t03: running, t04: t04Facts },
+              { standingFixes: standing },
+            ),
+            SHA,
+          );
+          expect(next.actions.some((a) => a.kind === "fix-refused")).toBe(false);
+          expect(next.actions.some((a) => a.kind === "fix" && a.cause === "writer")).toBe(false);
+          expect(t04(next).fix_request).toBeUndefined();
+        }
+      });
+
+      it("replaces a waiting request with a newer one on the same pull request", () => {
+        const next = nextActions(
+          b,
+          busy({ fix_request: waiting }),
+          facts(
+            { t01: running, t02: running, t03: running, t04: { pr: openPr() } },
+            { fixRequest: { comment: 901, pr: 7 } },
+          ),
+          SHA,
+        );
+        expect(next.actions).toEqual([]);
+        expect(t04(next).fix_request).toEqual({ ...waiting, comment: 901 });
+      });
     });
   });
 
@@ -844,6 +1028,43 @@ describe("parseStatus", () => {
       expect(errors(fixing({ fix_cause: cause }))).toEqual([]);
     }
     expect(errors(fixing({}))).toEqual(["status.json: t01: a fix cause goes with fixing only"]);
+  });
+
+  it("keeps a fix comment only with a writer's round", () => {
+    const base = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    const at = (patch: object) => ({
+      ...base,
+      tasks: base.tasks.map((t, j) =>
+        j === 0 ? { ...t, attempt: 1, pr: 1, head: HEAD, ...patch } : t,
+      ),
+    });
+    const fixing = { state: "fixing", fix_rounds: 1 };
+    expect(errors(at({ ...fixing, fix_cause: "writer", fix_comment: 9 }))).toEqual([]);
+    const only = "status.json: t01: a fix comment goes with a writer's fix round only";
+    expect(errors(at({ ...fixing, fix_cause: "review", fix_comment: 9 }))).toEqual([only]);
+    expect(errors(at({ state: "in-review", fix_comment: 9 }))).toEqual([only]);
+    expect(errors(at({ ...fixing, fix_cause: "writer", fix_comment: 0 }))).not.toEqual([]);
+  });
+
+  it("accepts a waiting fix request only on its own pull request, in a state that can take it", () => {
+    const base = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    const withRequest = (patch: object, request: object) => ({
+      ...base,
+      tasks: base.tasks.map((t, j) =>
+        j === 0 ? { ...t, attempt: 1, pr: 1, head: HEAD, ...patch, fix_request: request } : t,
+      ),
+    });
+    const request = { comment: 9, pr: 1, head: HEAD };
+    expect(errors(withRequest({ state: "in-review" }, request))).toEqual([]);
+    expect(errors(withRequest({ state: "ready" }, request))).toEqual([]);
+    expect(errors(withRequest({ state: "needs-person", reason: "r" }, request))).toEqual([]);
+    expect(
+      errors(withRequest({ state: "fixing", fix_rounds: 1, fix_cause: "writer" }, request)),
+    ).toEqual(["status.json: t01: a waiting fix request, but it is fixing"]);
+    expect(errors(withRequest({ state: "in-review" }, { ...request, pr: 2 }))).toEqual([
+      "status.json: t01: a waiting fix request on a pull request that is not its own",
+    ]);
+    expect(errors(withRequest({ state: "in-review" }, { ...request, extra: 1 }))).not.toEqual([]);
   });
 
   it("keeps a draft task without a pull request, and drafted to draft tasks", () => {

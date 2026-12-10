@@ -43,6 +43,8 @@ export const ACTIVE_STATES: readonly TaskState[] = ["building", "in-review", "fi
 const DRAFT_STATES: readonly TaskState[] = ["waiting", "building", "drafted", "failed", "merged"];
 /** The states in which a task has a pull request. */
 const PR_STATES: readonly TaskState[] = ["in-review", "fixing", "ready"];
+/** The states in which a writer's `/fix` can wait for a slot (`TaskStatus.fix_request`). */
+export const FIX_REQUEST_STATES: readonly TaskState[] = ["in-review", "ready", "needs-person"];
 
 export interface TaskStatus {
   id: string;
@@ -55,11 +57,31 @@ export interface TaskStatus {
   fix_rounds: number;
   /** What the running fix round fixes; set exactly while `fixing`. */
   fix_cause: "review" | "conflict" | "writer" | null;
+  /**
+   * The writer's `/fix` comment id a running writer's round reads again, kept so a resent trigger
+   * (`nextActions()`, a run it cannot find) still names it. Only while `fixing` for a writer;
+   * absent otherwise, and on a writer's round dispatched before it was recorded.
+   */
+  fix_comment?: number;
   pr: number | null;
   /** The pull request's head commit the scheduler last recorded. */
   head: string | null;
   /** Why it is `failed` or `needs-person`, as the factory wrote it (never agent text). */
   reason: string | null;
+  /**
+   * A writer's `/fix` the scheduler granted but could not start, every slot being taken
+   * (`MAX_RUNNING_TASKS`): the comment, the pull request it is on (the task's) and the head it
+   * asked about. A later advance reads the comment again and starts the round when a slot frees,
+   * or drops it. Absent when there is none; only in `in-review`, `ready` and `needs-person`.
+   */
+  fix_request?: FixRequestStatus;
+}
+
+/** `TaskStatus.fix_request`: a writer's granted `/fix` waiting for a free slot. */
+export interface FixRequestStatus {
+  comment: number;
+  pr: number;
+  head: string;
 }
 
 export type BoardState = "building" | "stopped" | "done";
@@ -104,9 +126,18 @@ const statusSchema = z
           failures: count,
           fix_rounds: count,
           fix_cause: z.enum(["review", "conflict", "writer"]).nullable(),
+          fix_comment: z.number().int().positive().optional(),
           pr: z.number().int().positive().nullable(),
           head: sha.nullable(),
           reason: z.string().max(500).nullable(),
+          fix_request: z
+            .object({
+              comment: z.number().int().positive(),
+              pr: z.number().int().positive(),
+              head: sha,
+            })
+            .strict()
+            .optional(),
         })
         .strict(),
     ),
@@ -166,6 +197,9 @@ function taskErrors(
   if ((status.state === "fixing") !== (status.fix_cause !== null)) {
     errors.push(`${at}: a fix cause goes with fixing only`);
   }
+  if (status.fix_comment !== undefined && status.fix_cause !== "writer") {
+    errors.push(`${at}: a fix comment goes with a writer's fix round only`);
+  }
   if (status.state === "fixing" && status.fix_rounds === 0) {
     errors.push(`${at}: fixing, but no fix round was dispatched`);
   }
@@ -174,6 +208,14 @@ function taskErrors(
   }
   if ((status.state === "failed" || status.state === "needs-person") !== (status.reason !== null)) {
     errors.push(`${at}: a reason goes with failed and needs-person only`);
+  }
+  if (status.fix_request !== undefined) {
+    if (!FIX_REQUEST_STATES.includes(status.state)) {
+      errors.push(`${at}: a waiting fix request, but it is ${status.state}`);
+    }
+    if (status.fix_request.pr !== status.pr) {
+      errors.push(`${at}: a waiting fix request on a pull request that is not its own`);
+    }
   }
   return errors;
 }

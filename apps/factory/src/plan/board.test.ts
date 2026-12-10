@@ -14,6 +14,7 @@ import {
   optionText,
   parseApproval,
   planOutputSchema,
+  carriedQuestionsRound,
   questionsRoundOf,
   rootError,
   validatePlan,
@@ -535,6 +536,33 @@ describe("questionsRoundOf", () => {
     expect(questionsRoundOf(JSON.stringify({ summary: "A plan.", questions: [] }))).toBeNull();
     expect(questionsRoundOf(JSON.stringify({ questions_round: "2" }))).toBeNull();
     expect(questionsRoundOf(JSON.stringify({ questions_round: 0 }))).toBeNull();
+  });
+});
+
+describe("carriedQuestionsRound", () => {
+  const same = { sha256: "a".repeat(64) };
+  it("carries the direction's rounds across a tasks revision, so a re-plan is still capped", () => {
+    expect(carriedQuestionsRound(null, same.sha256)).toEqual({});
+    expect(carriedQuestionsRound(JSON.stringify({ summary: "A plan." }), same.sha256)).toEqual({});
+    const second = JSON.stringify({ direction: same, phase: "questions", questions_round: 2 });
+    const tasks = JSON.stringify({
+      direction: same,
+      summary: "A plan.",
+      ...carriedQuestionsRound(second, same.sha256),
+    });
+    expect(questionsRoundOf(tasks, same.sha256)).toBe(2);
+    // The re-plan after that tasks revision asks no third round.
+    const question = { id: "q1", text: "Which?", options: ["x", "y"], recommended: "a" };
+    const round = { summary: "S.", questions: [question], outline: ["t01: x"] };
+    expect(validateQuestions(round, questionsRoundOf(tasks, same.sha256)).ok).toBe(false);
+  });
+
+  it("counts no rounds of another title and body: a rewritten issue may ask again", () => {
+    const second = JSON.stringify({ direction: same, phase: "questions", questions_round: 2 });
+    const other = "b".repeat(64);
+    expect(questionsRoundOf(second, other)).toBeNull();
+    expect(carriedQuestionsRound(second, other)).toEqual({});
+    expect(questionsRoundOf(JSON.stringify({ questions_round: 2 }), other)).toBeNull();
   });
 });
 

@@ -487,9 +487,21 @@ describe("mergeDecision", () => {
     expect(decide(["src/a.ts"], { verdict: "comment" })).toMatchObject({ merge: false });
   });
 
-  it("auto-merges no planned task under this repository's policy", () => {
+  it("auto-merges only docs planned tasks under this repository's policy", () => {
     const policy = parsePolicy(policyText);
-    for (const path of ["README.md", "docs/design/m1.md", "apps/factory/src/index.ts"]) {
+    for (const path of ["README.md", "AGENTS.md", "docs/design/m1.md"]) {
+      expect(
+        mergeDecision(planned({ paths: [path], policy, plannedTask: { ok: true, files: ["**"] } })),
+      ).toEqual({ merge: true });
+    }
+    // Tests run in the deploy job before its secrets step, so they stay a person's.
+    for (const path of [
+      "apps/factory/src/index.ts",
+      "apps/factory/src/review/report.test.ts",
+      "docs/x.test.ts",
+      "docs/a.md/b.test.ts",
+      "apps/factory/vite.config.ts",
+    ]) {
       expect(
         mergeDecision(planned({ paths: [path], policy, plannedTask: { ok: true, files: ["**"] } })),
       ).toMatchObject({ merge: false, final: true });

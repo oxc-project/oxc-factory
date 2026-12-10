@@ -19,7 +19,8 @@ export interface ScriptedResult {
   exitCode?: number;
   /**
    * The sandbox stops while the command runs, as a container that died does: the command fails
-   * with the runtime's error, and `running` reads false from then on.
+   * with the runtime's error, `running` reads false from then on, and a pending `monitor()`
+   * rejects with exit code 137.
    */
   stops?: boolean;
 }
@@ -72,7 +73,8 @@ export class FakeSandbox implements Container {
   #snapshots: ContainerSnapshotOptions[] = [];
   #inactivityTimeouts: (number | bigint)[] = [];
   #destroyed = 0;
-  #exits: (() => void)[] = [];
+  /** The pending `monitor()` calls, settled when the sandbox stops. */
+  #exits: { resolve: () => void; reject: (error: unknown) => void }[] = [];
   #snapshotsTaken = 0;
 
   get running(): boolean {
@@ -150,7 +152,8 @@ export class FakeSandbox implements Container {
     this.#inactivityTimeouts = [];
     this.#destroyed = 0;
     this.#snapshotsTaken = 0;
-    for (const exit of this.#exits.splice(0)) exit();
+    // Dropped unsettled: an earlier test's sandbox did not exit, so its watch logs nothing.
+    this.#exits = [];
   }
 
   get images(): Record<string, string> {
@@ -165,14 +168,17 @@ export class FakeSandbox implements Container {
 
   monitor(): Promise<void> {
     if (!this.#running) return Promise.resolve();
-    return new Promise((resolve) => this.#exits.push(resolve));
+    return new Promise((resolve, reject) => this.#exits.push({ resolve, reject }));
   }
 
-  /** The container's error, if any, is the runtime's; the fake has nothing to report. */
-  destroy(_error?: unknown): Promise<void> {
+  /** Like the runtime, `monitor()` resolves, or rejects with `error` when one is given. */
+  destroy(error?: unknown): Promise<void> {
     this.#destroyed += 1;
     this.#running = false;
-    for (const exit of this.#exits.splice(0)) exit();
+    for (const exit of this.#exits.splice(0)) {
+      if (error === undefined) exit.resolve();
+      else exit.reject(error);
+    }
     return Promise.resolve();
   }
 
@@ -202,7 +208,11 @@ export class FakeSandbox implements Container {
     });
     const answer = this.#answer(argv);
     if (answer.stops) {
+      // The main process was killed (SIGKILL, as the kernel's OOM killer does): `monitor()`
+      // rejects with its exit code, as the runtime's does.
       this.#running = false;
+      const killed = Object.assign(new Error("Container exited with code 137"), { exitCode: 137 });
+      for (const exit of this.#exits.splice(0)) exit.reject(killed);
       throw new Error("Container exited unexpectedly");
     }
     const stdout = new TextEncoder().encode(answer.stdout ?? "");

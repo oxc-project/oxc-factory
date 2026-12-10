@@ -54,6 +54,7 @@ import {
   parseApproval,
   planOutputSchema,
   questionsOutputSchema,
+  carriedQuestionsRound,
   questionsRoundOf,
   type ApprovalRecord,
   type Board,
@@ -107,6 +108,8 @@ import {
 import {
   renderAnswerNotes,
   renderApproved,
+  renderBugBuilding,
+  renderBugReady,
   renderImplementing,
   renderNotices,
   renderPlanInvalid,
@@ -136,11 +139,18 @@ import {
 import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
 import { rejectedStep, trackSteps } from "./track-steps.ts";
 import { checkPlan, checkQuestions } from "./fit.ts";
-import { changedAfterLabel, editedSinceLabel, implementBoard } from "./implement.ts";
+import {
+  BUG_HAND_OFF,
+  bugBoard,
+  changedAfterLabel,
+  editedSinceLabel,
+  implementBoard,
+} from "./implement.ts";
 import {
   IMPLEMENT_LABEL,
   PLAN_LABELS,
   triggerLabel,
+  type BugTrigger,
   type LabelTrigger,
   type PlanTrigger,
 } from "./webhook.ts";
@@ -156,6 +166,10 @@ export type PlanResult =
   | { status: "label-refused"; reason: string; comment: string }
   | { status: "approved"; sha: string; by: string; commit: string; comment: string }
   | { status: "implementing"; sha: string; by: string; commit: string; comment: string }
+  /** A bug hand-off published its board, which waits for a writer's `plan: approved`. */
+  | { status: "bug-ready"; sha: string; comment: string }
+  /** A bug hand-off approved its own board (q2) and the factory builds it. */
+  | { status: "bug-building"; sha: string; by: string; commit: string; comment: string }
   | { status: "advanced"; tip: string; actions: number }
   | { status: "on-hold"; reason: string; comment: string };
 
@@ -381,7 +395,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                 ? await this.#approve(trigger as LabelTrigger, runId, tracked)
                 : trigger.kind === "implement"
                   ? await this.#implement(trigger as LabelTrigger, runId, tracked)
-                  : await this.#plan(trigger as LabelTrigger, runId, tracked);
+                  : trigger.kind === "bug"
+                    ? await this.#bug(trigger as BugTrigger, runId, tracked)
+                    : await this.#plan(trigger as LabelTrigger, runId, tracked);
     } catch (error) {
       const failedStep = rejectedStep(rejections, error);
       const late = timedOut(error, failedStep);
@@ -797,7 +813,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     },
   ): Promise<{ ok: true; revision: QuestionsRevision | null } | { ok: false; result: PlanResult }> {
     const repo = this.env.PLAN_REPO;
-    const previousRound = questionsRoundOf(input.previousBoard);
+    const previousRound = questionsRoundOf(input.previousBoard, input.direction.pin.sha256);
     const output = await step.prompt("questions", {
       prompt: questionsPrompt({
         repo,
@@ -867,8 +883,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const branch = planBranch(input.issue);
     const { direction, headSha } = input;
     const previous = previousAnswers(input.previousBoard);
-    const asked = questionsRoundOf(input.previousBoard);
-    const round: 1 | 2 | null = asked === null ? null : asked === 1 ? 1 : 2;
     const content =
       "phase" in input.content
         ? {
@@ -883,9 +897,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         : {
             ...input.content.plan,
             // A tasks revision carries the answered design questions in the same words, with
-            // their kind, and the round that asked them, so their answers stay and the cap holds.
+            // their kind, so their answers stay, and the direction's questions rounds, so a
+            // re-plan counts them.
             questions: carryQuestionKinds(previous, input.content.plan.questions),
-            ...(round === null ? {} : { questions_round: round }),
+            ...carriedQuestionsRound(input.previousBoard, direction.pin.sha256),
           };
     // Its own step, so a retried publish-board writes the very board it wrote before.
     const plannedAt = await step.do("planned-at", async () => new Date().toISOString());
@@ -1046,6 +1061,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     runId: string,
     issue: number,
     reason: string,
+    details: string[] = [],
   ): Promise<PlanResult> {
     const comment = await this.#comment(
       step,
@@ -1055,6 +1071,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         runId,
         what: "Planning",
         reason: `\`${planBranch(issue)}\` cannot be written (${reason})`,
+        details,
       }),
     );
     await step.do("record-end", async () => {
@@ -1397,50 +1414,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       await removeLabels(github, this.#repo, trigger.issue, [label]);
     });
 
-    const published = await step
-      .do("publish-board", GITHUB_RETRY, async () => {
-        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-        const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
-        let sha: string;
-        if (current.tip === null) {
-          sha = await writeRevision(github, this.#repo, {
-            repositoryId: (await github.rest.repos.get(this.#repo)).data.node_id,
-            issue: trigger.issue,
-            from: null,
-            parent: null,
-            files: { [BOARD_FILE]: text },
-            message: `Implement #${trigger.issue}\n\nRun ${runId}: \`${label}\` added by ${labeled.actor}.`,
-          });
-        } else {
-          // A retry after the move finds this very revision, a root holding this board; a board
-          // anyone else wrote since load-implement refuses.
-          const { data: tipCommit } = await github.rest.git.getCommit({
-            ...this.#repo,
-            commit_sha: current.tip,
-          });
-          const { data: tree } = await github.rest.git.createTree({
-            ...this.#repo,
-            tree: [{ path: BOARD_FILE, mode: "100644", type: "blob", content: text }],
-          });
-          const mine =
-            current.problem === null &&
-            isOwnRevision(
-              { parents: tipCommit.parents.map((commit) => commit.sha), tree: tipCommit.tree.sha },
-              { parent: null, tree: tree.sha },
-            );
-          if (!mine) return { ok: false as const, refused: `\`${branch}\` appeared meanwhile` };
-          sha = current.tip;
-        }
-        const blob = (await treeFiles(github, this.#repo, sha)).get(BOARD_FILE);
-        if (blob === undefined) throw new Error(`${sha} has no ${BOARD_FILE}`);
-        log("board-published", { runId, branch, sha, implement: true });
-        return { ok: true as const, sha, blob };
-      })
-      .catch(async (error: unknown) => {
-        // Best effort: the run's own error is the one reported.
-        await dropApproved().catch(() => {});
-        throw error;
-      });
+    const published = await this.#publishShortcutBoard(step, runId, trigger.issue, {
+      text,
+      message: `Implement #${trigger.issue}\n\nRun ${runId}: \`${label}\` added by ${labeled.actor}.`,
+      kind: "implement",
+    }).catch(async (error: unknown) => {
+      // Best effort: the run's own error is the one reported.
+      await dropApproved().catch(() => {});
+      throw error;
+    });
     if (!published.ok) {
       await dropApproved();
       return this.#refusePlan(step, runId, trigger.issue, published.refused);
@@ -1483,6 +1465,261 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       log("run-end", { runId, status: "implementing", sha, by: labeled.actor, commit });
     });
     return { status: "implementing", sha, by: labeled.actor, commit, comment };
+  }
+
+  /**
+   * A bug hand-off (`docs/design/factory-improvement-plan.md` §4, #78): the triage agent confirmed
+   * and reproduced a bug and enqueued this trigger on the plan agent (`BugTrigger`), which is the
+   * factory's own hand-over, so the event is its authority. With no sandbox and no planner turn,
+   * the run loads the issue live, refuses one that already has a board branch or whose
+   * default-branch policy is invalid (with a comment and no board), and writes the one-task board
+   * `bugBoard()` makes from the investigation the trigger carries. When the hand-off approves the
+   * board (q2: a small bug whose author can push a fix), the run adds `plan: approved`, records it
+   * as the approval — naming the hand-off, not a person, with the event of the label it added —
+   * and its reconcile starts the build. Otherwise it publishes the board with `plan: ready`, and
+   * a writer's `plan: approved` starts it. Either way the issue ends with a `plan:` label, so
+   * triage stays off it (`isPlanLabel()`).
+   */
+  async #bug(trigger: BugTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
+    const repo = this.env.PLAN_REPO;
+    const branch = planBranch(trigger.issue);
+
+    type Load = { skip: string } | { refuse: string; details?: string[] } | { text: string };
+    const loaded = await step.do("load-bug", GITHUB_RETRY, async (): Promise<Load> => {
+      // Not the investigation itself: the log line stays short, and the board carries it.
+      log("bug-start", { runId, repo, issue: trigger.issue, approved: trigger.bug.approved });
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { data: issue } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: trigger.issue,
+      });
+      if (issue.pull_request || issue.state !== "open") {
+        log("run-end", { runId, status: "skipped", reason: "the issue is not an open issue" });
+        return { skip: "the issue is not an open issue" };
+      }
+      // The board the hand-off writes would be a second one: the issue's own board wins.
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip !== null) {
+        return {
+          refuse: `the issue already has a plan board, \`${branch}\`; use the \`plan:\` labels for it`,
+        };
+      }
+      const defaultBranch = (await github.rest.repos.get(this.#repo)).data.default_branch;
+      const head = await branchTip(github, this.#repo, defaultBranch);
+      if (head === null) throw new Error(`The default branch ${defaultBranch} is missing`);
+      const policy = await readPolicyFile(github, this.#repo, head, runId);
+      if (!policy.ok) {
+        return { refuse: `\`${POLICY_PATH}\` on the default branch is invalid` };
+      }
+      const body = issue.body ?? "";
+      const board = bugBoard({
+        repo,
+        issue: trigger.issue,
+        url: issue.html_url,
+        title: issue.title,
+        body,
+        direction: {
+          title: issue.title,
+          sha256: await directionHash(issue.title, body),
+          updated_at: issue.updated_at,
+        },
+        baseSha: head,
+        runId,
+        plannedAt: new Date().toISOString(),
+        bug: trigger.bug,
+      });
+      // Checked as every later reader checks it, so a board they would refuse is never written.
+      const text = `${JSON.stringify(board, null, 2)}\n`;
+      const valid = checkBoard(text, { repo, issue: trigger.issue }, policy.policy);
+      if (!valid.ok) {
+        return { refuse: "the hand-off does not make a valid board", details: valid.errors };
+      }
+      // The labels the build's advance sets.
+      const repoLabels = await github.paginate(github.rest.issues.listLabelsForRepo, {
+        ...this.#repo,
+        per_page: 100,
+      });
+      await ensureLabels(
+        github,
+        this.#repo,
+        repoLabels.map((name) => name.name),
+        Object.values(PLAN_LABELS),
+      );
+      log("bug-loaded", {
+        runId,
+        sha256: board.direction.sha256,
+        head,
+        approved: trigger.bug.approved,
+      });
+      return { text };
+    });
+    if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
+    if ("refuse" in loaded) {
+      return this.#refusePlan(step, runId, trigger.issue, loaded.refuse, loaded.details ?? []);
+    }
+    const published = await this.#publishShortcutBoard(step, runId, trigger.issue, {
+      text: loaded.text,
+      message: `Bug #${trigger.issue}\n\nRun ${runId}: the triage agent's hand-off.`,
+      kind: "bug",
+    });
+    if (!published.ok) {
+      return this.#refusePlan(step, runId, trigger.issue, published.refused);
+    }
+    const { sha } = published;
+    const board = JSON.parse(loaded.text) as Board;
+
+    if (!trigger.bug.approved) {
+      // No approval: `plan: ready` says a writer's `plan: approved` starts it, and keeps triage
+      // off the issue. A `plan: approved` already on the issue approved no board of this one's.
+      await step.do("labels", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.approved.name]);
+        await github.rest.issues.addLabels({
+          ...this.#repo,
+          issue_number: trigger.issue,
+          labels: [PLAN_LABELS.ready.name],
+        });
+      });
+      const status = await step.do("status", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        return upsertMarkedComment(
+          github,
+          this.#repo,
+          trigger.issue,
+          botLogin,
+          statusMarker(trigger.issue),
+          renderStatus({
+            repo,
+            board,
+            sha,
+            branch,
+            approval: null,
+            links: this.#statusLinks(),
+          }),
+        );
+      });
+      const comment = await this.#comment(
+        step,
+        runId,
+        trigger.issue,
+        renderBugReady(runId, repo, sha, status),
+      );
+      await step.do("record-end", async () => {
+        log("run-end", { runId, status: "bug-ready", sha });
+      });
+      return { status: "bug-ready", sha, comment };
+    }
+
+    // q2: the hand-off approves the board it wrote. The approval names it, not a person, and
+    // carries the event of the `plan: approved` this run adds: a resume is measured from it.
+    const labeled = await step.do("approve-bug", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      // Removed first, so the label's newest event is this run's even when a writer's stale
+      // `plan: approved` is still on the issue: it approved no board of this one's.
+      await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.approved.name]);
+      await github.rest.issues.addLabels({
+        ...this.#repo,
+        issue_number: trigger.issue,
+        labels: [PLAN_LABELS.approved.name],
+      });
+      const last = await readLabeled(github, this.#repo, trigger.issue, PLAN_LABELS.approved.name);
+      // The issue's events can lag the label: a step that reads none retries.
+      if (last === null || !last.bot) {
+        throw new Error(
+          `The issue's events do not show the factory's \`${PLAN_LABELS.approved.name}\` yet`,
+        );
+      }
+      return { eventId: last.eventId, at: last.at };
+    });
+    const record: ApprovalRecord = {
+      approved_sha: sha,
+      by: BUG_HAND_OFF,
+      event_id: labeled.eventId,
+      at: labeled.at,
+    };
+    const commit = await this.#recordApproval(step, runId, trigger.issue, record, published.blob);
+    const status = await step.do("status", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      return upsertMarkedComment(
+        github,
+        this.#repo,
+        trigger.issue,
+        botLogin,
+        statusMarker(trigger.issue),
+        renderStatus({
+          repo,
+          board,
+          sha,
+          branch,
+          approval: { by: record.by, sha, commit, at: record.at },
+          links: this.#statusLinks(),
+        }),
+      );
+    });
+    const comment = await this.#comment(
+      step,
+      runId,
+      trigger.issue,
+      renderBugBuilding(runId, repo, sha, status),
+    );
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "bug-building", sha, by: record.by, commit });
+    });
+    return { status: "bug-building", sha, by: record.by, commit, comment };
+  }
+
+  /**
+   * Writes a one-task board a shortcut made — an `implement: run` board's or a bug hand-off's
+   * (`text`, which `checkBoard()` passed) — as the first revision of `factory/plan-<n>`, and
+   * returns its commit and `board.json`'s blob. A retry after the move finds this very revision
+   * at the tip, a root holding this board, and keeps it; a board anyone else wrote since the load
+   * refuses.
+   */
+  async #publishShortcutBoard(
+    step: ThinkWorkflowStep,
+    runId: string,
+    issue: number,
+    input: { text: string; message: string; kind: "implement" | "bug" },
+  ): Promise<{ ok: true; sha: string; blob: string } | { ok: false; refused: string }> {
+    const branch = planBranch(issue);
+    return step.do("publish-board", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const current = await readBoardBranch(github, this.#repo, issue, botLogin);
+      let sha: string;
+      if (current.tip === null) {
+        sha = await writeRevision(github, this.#repo, {
+          repositoryId: (await github.rest.repos.get(this.#repo)).data.node_id,
+          issue,
+          from: null,
+          parent: null,
+          files: { [BOARD_FILE]: input.text },
+          message: input.message,
+        });
+      } else {
+        // A retry after the move finds this very revision, a root holding this board; a board
+        // anyone else wrote since the load refuses.
+        const { data: tipCommit } = await github.rest.git.getCommit({
+          ...this.#repo,
+          commit_sha: current.tip,
+        });
+        const { data: tree } = await github.rest.git.createTree({
+          ...this.#repo,
+          tree: [{ path: BOARD_FILE, mode: "100644", type: "blob", content: input.text }],
+        });
+        const mine =
+          current.problem === null &&
+          isOwnRevision(
+            { parents: tipCommit.parents.map((commit) => commit.sha), tree: tipCommit.tree.sha },
+            { parent: null, tree: tree.sha },
+          );
+        if (!mine) return { ok: false as const, refused: `\`${branch}\` appeared meanwhile` };
+        sha = current.tip;
+      }
+      const blob = (await treeFiles(github, this.#repo, sha)).get(BOARD_FILE);
+      if (blob === undefined) throw new Error(`${sha} has no ${BOARD_FILE}`);
+      log("board-published", { runId, branch, sha, [input.kind]: true });
+      return { ok: true as const, sha, blob };
+    });
   }
 
   /**
@@ -2083,6 +2320,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         trigger.sender !== undefined && (await canPush(trigger.sender)),
         fixProblem,
       );
+      // The writers' `/fix` requests waiting in the status for a slot, read live again the same
+      // way: one that no longer stands is dropped unanswered. One the new request replaces is not
+      // read.
+      const standingFixes: number[] = [];
+      for (const task of status?.tasks ?? []) {
+        const waiting = task.fix_request;
+        if (waiting === undefined || waiting.pr === fixRequest?.pr) continue;
+        const problem = await fixCommandProblem(github, this.#repo, waiting.pr, waiting.comment);
+        if (problem === null) standingFixes.push(waiting.comment);
+      }
       const tasks: Record<string, TaskFacts> = {};
       for (const task of status?.tasks ?? []) {
         const run: RunOutcome = RUNNING_STATES.includes(task.state)
@@ -2129,7 +2376,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const schedule = nextActions(
         board,
         status,
-        { stop, resume, closedOut, fixRequest, tasks },
+        { stop, resume, closedOut, fixRequest, standingFixes, tasks },
         read.approvedSha,
       );
       let tip = read.tip;
@@ -2152,7 +2399,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tip,
         carried,
         state: schedule.status.state,
-        facts: { stop, resume, closedOut, fixRequest, tasks },
+        facts: { stop, resume, closedOut, fixRequest, standingFixes, tasks },
         actions: schedule.actions,
       });
       for (const [index, task] of schedule.status.tasks.entries()) {

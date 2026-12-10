@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { loadCases, parseCase } from "./case.ts";
+import { knownText, loadCases, parseCase } from "./case.ts";
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const BOARD = "fedcba9876543210fedcba9876543210fedcba98";
@@ -15,6 +15,7 @@ function planCase(): Record<string, unknown> {
       title: "An eval set for the agents",
       body: "Measure a model, prompt or limit change before it ships.",
     },
+    known: { kind: "board", board: BOARD },
     expected: { kind: "plan" },
     caps: { steps: 100, fixRounds: 0 },
   };
@@ -33,6 +34,7 @@ function buildCase(): Record<string, unknown> {
       board: BOARD,
       task: "t01",
     },
+    known: { kind: "merge", pullRequest: 68, mergeCommit: BOARD },
     expected: { kind: "change", verdict: "approve" },
     caps: { steps: 175, fixRounds: 2 },
   };
@@ -49,6 +51,7 @@ function triageCase(): Record<string, unknown> {
       title: "The relay drops a comment",
       body: "Two comments posted in the same second.",
     },
+    known: { kind: "merge", pullRequest: 74, mergeCommit: BOARD },
     expected: { kind: "change", verdict: "approve" },
     caps: { steps: 80, fixRounds: 0 },
   };
@@ -111,6 +114,33 @@ describe("parseCase", () => {
     ]);
   });
 
+  it("refuses a known outcome that does not fit the agent", () => {
+    expect(
+      errorsOf({ ...planCase(), known: { kind: "merge", pullRequest: 68, mergeCommit: BOARD } }),
+    ).toEqual(["known: a plan case records the board a maintainer approved"]);
+    expect(errorsOf({ ...buildCase(), known: { kind: "board", board: BOARD } })).toEqual([
+      "known: a build case records the change that merged",
+    ]);
+    expect(errorsOf({ ...triageCase(), known: { kind: "board", board: BOARD } })).toEqual([
+      "known: a triage case records the change that merged",
+    ]);
+  });
+
+  it("refuses a known outcome that is not a commit or a pull request", () => {
+    expect(errorsOf({ ...planCase(), known: { kind: "board", board: "abc" } })).toEqual([
+      expect.stringMatching(/^known\.board: /),
+    ]);
+    expect(
+      errorsOf({ ...buildCase(), known: { kind: "merge", pullRequest: 0, mergeCommit: BOARD } }),
+    ).toEqual([expect.stringMatching(/^known\.pullRequest: /)]);
+    expect(
+      errorsOf({
+        ...buildCase(),
+        known: { kind: "merge", pullRequest: 68, mergeCommit: "abc" },
+      }),
+    ).toEqual([expect.stringMatching(/^known\.mergeCommit: /)]);
+  });
+
   it("refuses fix rounds on an agent that has none", () => {
     expect(errorsOf({ ...triageCase(), caps: { steps: 80, fixRounds: 1 } })).toEqual([
       "caps: a triage case has no fix rounds",
@@ -118,6 +148,15 @@ describe("parseCase", () => {
     expect(errorsOf({ ...planCase(), caps: { steps: 0, fixRounds: 0 } })).toEqual([
       expect.stringMatching(/^caps\.steps: /),
     ]);
+  });
+});
+
+describe("knownText", () => {
+  it("shows the approved board or the merged change, shortened", () => {
+    expect(knownText({ kind: "board", board: BOARD })).toBe("board fedcba987654");
+    expect(knownText({ kind: "merge", pullRequest: 74, mergeCommit: BOARD })).toBe(
+      "#74 fedcba987654",
+    );
   });
 });
 
