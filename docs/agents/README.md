@@ -9,6 +9,10 @@ How each agent works, step by step, and how to use it on a repository.
 - [build](build.md): builds one task of an approved board, opens its pull request, and fixes it after review.
 - [rebase](rebase.md): rebases labeled pull requests onto the default branch, one at a time, and hands them to review to merge.
 
+How the factory's own model choices are measured:
+
+- [eval](eval.md): scores a named Workers AI model on cases recorded from the factory's history, for comparing a model, prompt or limit change.
+
 What a repository can commit to configure them:
 
 - [Repository environments](environments.md): `.agents/environment.json`, the sandbox setup.

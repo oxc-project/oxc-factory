@@ -49,6 +49,17 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
   - `src/policy.ts`: a repository's `.agents/policy.json`: its schema, size cap and path patterns (`touchesPattern`).
   - `src/manifests.ts`: the changes bump-deps may make to `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`: registry versions only; and `checkBuildManifestChange()`, the package manager settings a planned build may not change.
   - `src/log.ts`: structured logs.
+  - `src/eval/`, the eval (`docs/agents/eval.md`): cases recorded from the factory's own history, run against a named Workers AI model to measure a model, prompt, skill or budget change. Nothing here is wired into the Worker; the Node side lives in `scripts/`.
+    - `cases/`: one JSON file per case: the agent whose turn it runs, the commit it runs against, the recorded issue (and, for a build, the approved board's revision and task), the known good outcome (the board a maintainer approved, or the pull request and merge commit a change landed as), the outcome a good run ends with, and the run's caps.
+    - `case.ts`: the case format and `loadCases()`, which validates every case before a run starts (agent against expectation and known outcome, a build case's board and task, unique ids), and `knownText()`, how the report shows a case's known good outcome.
+    - `score.ts`: `scoreCase()`, the criteria (`finished`; a plan's `plan-valid`; a change's `built-in-budget`, `review-verdict` and `ready`) read through the factory's own checks (`validatePlan()`, `ranOutOfSteps()`).
+    - `report.ts`: the per-model and per-case report, its Markdown and JSON, and the comparison of two runs.
+    - `harness.ts`: one agent turn driven as the agent's step drives it — the agent's prompts and tools, a tool loop over the case's clone, the required report tool, the step cap — and the review's one-call verdict on a change.
+    - `change.ts`: a build or triage case's side: the implement or fix prompt, the board's task and its step budget, the change's report and the review's input.
+    - `run.ts`: the runner's pure half: the CLI's flags, the case selection, `runPlanCase()`/`runChangeCase()`, and the run's report naming the factory's commit.
+    - `gateway.ts`: the model client, `createAI` through the AI Gateway with `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` from the environment only.
+    - `tools.ts`, `workspace.ts`: the tools' names and schemas (the agent's own) and the clone's paths, command results and environment.
+  - `scripts/`: the Node-side scripts the app's typecheck cannot hold (`scripts/tsconfig.json`): `logs.ts`, a run's log, and `eval.ts`, the eval's CLI — clone a case's commit, install, run its turn, `vp run ready` and the review, write the report — with `local.ts`, the clone and the tools it drives.
   - `src/bump-deps/`, the dependency-upgrade agent:
     - `workflow.ts`: `BumpDepsWorkflow`, the run.
       - Steps: reset-conversation → prepare → read-policy → read-skill → upgrade (the agent's turn, `step.prompt`) → verify → pull-request → auto-merge (only when `auto_merge["bump-deps"]` lists every path), or close-stale-pr when nothing changed → cleanup.
