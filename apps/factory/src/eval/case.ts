@@ -42,6 +42,9 @@ export interface EvalCaps {
   /**
    * The model calls the case's turn may make, set as the agent's step budget (as
    * `implementStepBudget()` sets a build's). A run that starts its last step has run out of them.
+   * The budget the factory gives the case's board takes its place when the board loads: a build
+   * case's task's size, or, for a triage case, a bug board's (`changeStepBudget()`), so a triage
+   * case's recorded cap applies only when its board does not.
    */
   steps: number;
   /** The fix rounds a build may take after its review; 0 for an agent that has none. */

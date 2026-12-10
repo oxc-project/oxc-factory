@@ -87,6 +87,11 @@ export type HandOff =
       small: boolean;
       /** Whether the issue's author can push, checked live. */
       authorCanPush: boolean;
+      /**
+       * Whether every comment the investigation read is the factory's own or a writer's, checked
+       * live (`MAX_COMMENTER_CHECKS`): someone who cannot push may not steer an approved brief.
+       */
+      commentsFromWriters: boolean;
     }
   | { status: "not-handed-off"; reason: string };
 
@@ -119,18 +124,39 @@ export function noHandOffReason(investigation: Investigation): string {
  * reaches several areas is never small, whatever the agent says.
  */
 export function isSmallBug(investigation: Investigation): boolean {
-  const files = investigation.bug.files.filter((file) => file.trim() !== "");
+  const files = handOffFiles(investigation);
   return investigation.bug.size === "small" && files.length > 0 && !spansAreas(files);
 }
 
 /**
+ * The files the investigation names, as the hand-off carries them: trimmed, without blanks,
+ * duplicates or paths over `MAX_HAND_OFF_PATH`, at most `MAX_HAND_OFF_FILES`. `isSmallBug()` reads
+ * the same list, so a bug is never small by a file the board does not name.
+ */
+export function handOffFiles(investigation: Investigation): string[] {
+  const files = investigation.bug.files
+    .map((file) => file.trim())
+    .filter((file) => file !== "" && Array.from(file).length <= MAX_HAND_OFF_PATH);
+  return [...new Set(files)].slice(0, MAX_HAND_OFF_FILES);
+}
+
+/**
  * Whether the hand-off approves the bug's board, so its build starts without a writer (q2 of
- * #137): only a small bug (`isSmallBug()`) whose author can push, checked live by the caller.
+ * #137): only a small bug (`isSmallBug()`) whose author can push, and whose every comment the
+ * investigation read is the factory's own or a writer's, both checked live by the caller: the
+ * brief is the investigation, and no one who cannot push may steer a build no writer approved.
  * Every other bug's board waits for a writer's `plan: approved`.
  */
-export function handOffApproves(investigation: Investigation, authorCanPush: boolean): boolean {
-  return authorCanPush && isSmallBug(investigation);
+export function handOffApproves(
+  investigation: Investigation,
+  authorCanPush: boolean,
+  commentsFromWriters: boolean,
+): boolean {
+  return authorCanPush && commentsFromWriters && isSmallBug(investigation);
 }
+
+/** Most commenters whose push access the hand-off checks; more leaves the board to a writer. */
+export const MAX_COMMENTER_CHECKS = 10;
 
 /** Most characters of each piece of text a hand-off carries; the plan run caps the brief again. */
 export const MAX_HAND_OFF_CHARS = 4000;
@@ -145,13 +171,7 @@ const MAX_HAND_OFF_PATH = 300;
  */
 export function bugHandOff(investigation: Investigation, approved: boolean): BugHandOff {
   const text = (value: string) => truncate(value.trim(), MAX_HAND_OFF_CHARS);
-  const files = [
-    ...new Set(
-      investigation.bug.files
-        .map((file) => file.trim())
-        .filter((file) => file !== "" && Array.from(file).length <= MAX_HAND_OFF_PATH),
-    ),
-  ].slice(0, MAX_HAND_OFF_FILES);
+  const files = handOffFiles(investigation);
   return {
     summary: text(investigation.summary),
     steps: text(investigation.reproduction.steps),
@@ -339,7 +359,11 @@ export function renderHandOff(handOff: HandOff): string {
   if (handOff.approved) {
     return `${handed} It is a small bug and its author can push, so the hand-off approves the board and the build starts on its own. A writer's \`plan: stop\` stops it.`;
   }
-  const why = !handOff.small ? "It is not a small bug" : "Its author cannot push to the repository";
+  const why = !handOff.small
+    ? "It is not a small bug"
+    : !handOff.authorCanPush
+      ? "Its author cannot push to the repository"
+      : "Someone who cannot push commented on it, and the investigation read their comments";
   return `${handed} ${why}, so the board waits for a writer: adding \`plan: approved\` to this issue starts the build.`;
 }
 

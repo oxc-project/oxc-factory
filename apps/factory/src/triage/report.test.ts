@@ -7,6 +7,7 @@ import {
   bugHandOff,
   commentMarker,
   handOffApproves,
+  handOffFiles,
   investigationSchema,
   isSmallBug,
   nextStep,
@@ -145,10 +146,20 @@ describe("the q2 classification", () => {
   });
 
   it("approves the board only for a small bug whose author can push", () => {
-    expect(handOffApproves(investigation(), true)).toBe(true);
-    expect(handOffApproves(investigation(), false)).toBe(false);
-    expect(handOffApproves(bug("large", ["src/tools.ts"]), true)).toBe(false);
-    expect(handOffApproves(bug("large", ["src/tools.ts"]), false)).toBe(false);
+    expect(handOffApproves(investigation(), true, true)).toBe(true);
+    expect(handOffApproves(investigation(), false, true)).toBe(false);
+    expect(handOffApproves(bug("large", ["src/tools.ts"]), true, true)).toBe(false);
+    expect(handOffApproves(bug("large", ["src/tools.ts"]), false, true)).toBe(false);
+  });
+
+  it("never approves a board whose investigation read a comment by someone who cannot push", () => {
+    expect(handOffApproves(investigation(), true, false)).toBe(false);
+  });
+
+  it("judges a bug by the files the hand-off carries", () => {
+    // A path too long to carry names nothing, so it cannot make a bug small.
+    expect(isSmallBug(bug("small", ["y".repeat(301)]))).toBe(false);
+    expect(handOffFiles(bug("small", [" a.ts ", "a.ts", "", "b.ts"]))).toEqual(["a.ts", "b.ts"]);
   });
 });
 
@@ -195,11 +206,17 @@ describe("bugHandOff", () => {
 });
 
 describe("renderHandOff", () => {
-  const handedOff = (approved: boolean, small: boolean, authorCanPush: boolean): HandOff => ({
+  const handedOff = (
+    approved: boolean,
+    small: boolean,
+    authorCanPush: boolean,
+    commentsFromWriters = true,
+  ): HandOff => ({
     status: "handed-off",
     approved,
     small,
     authorCanPush,
+    commentsFromWriters,
   });
 
   it("says the build starts on its own when the hand-off approves the board", () => {
@@ -216,6 +233,8 @@ describe("renderHandOff", () => {
     expect(large).toContain("adding `plan: approved` to this issue starts the build");
     const outsider = renderHandOff(handedOff(false, true, false));
     expect(outsider).toContain("Its author cannot push to the repository, so the board waits");
+    const commented = renderHandOff(handedOff(false, true, true, false));
+    expect(commented).toContain("Someone who cannot push commented on it");
   });
 
   it("says why it did not hand the bug over", () => {
@@ -379,7 +398,13 @@ describe("renderComment", () => {
       headSha: "0123456789abcdef",
       state: "confirmed",
       investigation: investigation({ summary: "Ping @maintainer <!-- fake -->" }),
-      handOff: { status: "handed-off", approved: false, small: true, authorCanPush: false },
+      handOff: {
+        status: "handed-off",
+        approved: false,
+        small: true,
+        authorCanPush: false,
+        commentsFromWriters: false,
+      },
       duplicateOf: null,
       owners: null,
     });
@@ -404,7 +429,13 @@ describe("renderComment", () => {
           evidence: "at resolve (@scope/x) fixes #3 <!-- fake -->",
         },
       }),
-      handOff: { status: "handed-off", approved: true, small: true, authorCanPush: true },
+      handOff: {
+        status: "handed-off",
+        approved: true,
+        small: true,
+        authorCanPush: true,
+        commentsFromWriters: true,
+      },
       duplicateOf: null,
       owners: null,
     });

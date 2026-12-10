@@ -10,12 +10,15 @@ import {
   parseRepo,
   upsertMarkedComment,
   type AppCredentials,
+  type Octokit,
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
+import { inlineCode } from "../markdown.ts";
 import type { BugTrigger } from "../plan/webhook.ts";
 import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
+import type { IssueContext } from "./context.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
 import {
   STATE_LABELS,
@@ -27,6 +30,7 @@ import { SKILL_PATH, investigatePrompt } from "./prompt.ts";
 import {
   bugHandOff,
   commentMarker,
+  MAX_COMMENTER_CHECKS,
   handOffApproves,
   investigationSchema,
   isSmallBug,
@@ -178,23 +182,13 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     );
     if (handedOff) return handedOff;
 
-    // Checked again before the hand-off and the report (and assigning owners).
-    const late = await this.#handedToPlan(
-      "check-plan-label-again",
-      issue.number,
-      since,
-      runId,
-      step,
-    );
-    if (late) return late;
-
     // What happens to a bug is decided before the report, which says it; the hand-off itself is
     // the run's last write, after the report, so the plan run it starts never races it.
     const handOff: HandOff | null =
       investigation.kind === "feature"
         ? null
         : shouldHandOff(investigation)
-          ? await this.#classify(issue.number, investigation, runId, step)
+          ? await this.#classify(issue, investigation, runId, step)
           : { status: "not-handed-off", reason: noHandOffReason(investigation) };
 
     const state = finalState(investigation);
@@ -209,29 +203,33 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         ? await this.#assignOwners(issue.number, investigation.feature.paths, headSha, runId, step)
         : null;
 
-    const comment = await step.do("comment", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const body = renderComment({
-        runId,
-        repo,
-        headSha,
-        state,
-        investigation,
-        handOff,
-        duplicateOf,
-        owners,
+    // The run's one comment, under its marker: posted with the decided hand-off, and posted again
+    // when the hand-off did not happen after all, so it never claims one that did not.
+    const postComment = (name: string, outcome: HandOff | null) =>
+      step.do(name, GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const body = renderComment({
+          runId,
+          repo,
+          headSha,
+          state,
+          investigation,
+          handOff: outcome,
+          duplicateOf,
+          owners,
+        });
+        const url = await upsertMarkedComment(
+          github,
+          this.#repo,
+          issue.number,
+          botLogin,
+          commentMarker(runId),
+          body,
+        );
+        log("comment", { runId, url });
+        return url;
       });
-      const url = await upsertMarkedComment(
-        github,
-        this.#repo,
-        issue.number,
-        botLogin,
-        commentMarker(runId),
-        body,
-      );
-      log("comment", { runId, url });
-      return url;
-    });
+    const comment = await postComment("comment", handOff);
 
     await step.do("labels", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
@@ -248,30 +246,41 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         });
       }
       log("labels", { runId, state: STATE_LABELS[state].name, added });
-      if (handOff?.status !== "handed-off") {
-        log("run-end", { runId, status: state, handOff: handOff?.status ?? null, approved: false });
-      }
     });
 
+    // The hand-off is the run's last write, after the comment and labels.
+    let outcome = handOff;
     if (handOff?.status === "handed-off") {
-      await this.#handOff(issue.number, investigation, handOff.approved, runId, step);
-      await step.do("record-hand-off", async () => {
-        log("run-end", {
-          runId,
-          status: state,
-          handOff: handOff.status,
-          approved: handOff.approved,
+      try {
+        outcome = await this.#handOff(issue.number, investigation, handOff, since, runId, step);
+      } catch (error) {
+        await postComment("comment-hand-off-failed", {
+          status: "not-handed-off",
+          reason:
+            "the hand-off to the plan agent failed. A maintainer can comment `/triage` to try again",
+        }).catch(() => {
+          // Best effort; the hand-off's own error is the one to report.
         });
-      });
+        throw error;
+      }
+      if (outcome.status !== "handed-off") await postComment("comment-not-handed-off", outcome);
     }
+    await step.do("record-end", async () => {
+      log("run-end", {
+        runId,
+        status: state,
+        handOff: outcome?.status ?? null,
+        approved: outcome?.status === "handed-off" && outcome.approved,
+      });
+    });
 
     return {
       status: "triaged",
       state,
       kind: investigation.kind,
       reproduction: investigation.reproduction.status,
-      handOff: handOff?.status ?? null,
-      approved: handOff?.status === "handed-off" && handOff.approved,
+      handOff: outcome?.status ?? null,
+      approved: outcome?.status === "handed-off" && outcome.approved,
       owners: owners?.status === "assigned" ? owners.owners : [],
       comment,
     };
@@ -351,12 +360,13 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
 
   /**
    * Decides the hand-off of a confirmed, reproduced bug, per q2 of #137: whether it approves the
-   * board the plan agent writes, which only a small bug (`isSmallBug()`) whose author can push,
-   * checked live, does; every other bug's board waits for a writer's `plan: approved`. No hand-off
-   * when the plan agent serves another repository.
+   * board the plan agent writes (`handOffApproves()`), which only a small bug (`isSmallBug()`)
+   * does whose author can push and whose every comment the investigation read is the App's own or
+   * a writer's, all checked live; every other bug's board waits for a writer's `plan: approved`.
+   * No hand-off when the plan agent serves another repository.
    */
   async #classify(
-    issue: number,
+    issue: IssueContext,
     investigation: Investigation,
     runId: string,
     step: ThinkWorkflowStep,
@@ -367,15 +377,42 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         log("bug-not-handed-off", { runId, reason }, "warn");
         return { status: "not-handed-off", reason };
       }
-      const { github } = await connectApp(this.#creds, this.#repo);
-      const { data } = await github.rest.issues.get({ ...this.#repo, issue_number: issue });
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { data } = await github.rest.issues.get({ ...this.#repo, issue_number: issue.number });
       const author = data.user?.type === "User" ? data.user.login : null;
       const authorCanPush = author !== null && (await hasWriteAccess(github, this.#repo, author));
       const small = isSmallBug(investigation);
-      const approved = handOffApproves(investigation, authorCanPush);
-      log("bug-classified", { runId, approved, small, authorCanPush });
-      return { status: "handed-off", approved, small, authorCanPush };
+      // Only worth the checks when they decide something.
+      const commentsFromWriters =
+        small && authorCanPush && (await this.#commentsFromWriters(github, issue, botLogin));
+      const approved = handOffApproves(investigation, authorCanPush, commentsFromWriters);
+      log("bug-classified", { runId, approved, small, authorCanPush, commentsFromWriters });
+      return { status: "handed-off", approved, small, authorCanPush, commentsFromWriters };
     });
+  }
+
+  /**
+   * Whether every comment the investigation read (`issue.comments`, as load-issue gave them to the
+   * prompt) is the App's own or by someone who can push, checked live: at most
+   * `MAX_COMMENTER_CHECKS` people, and more counts as no. A bot other than the App counts as
+   * someone who cannot push.
+   */
+  async #commentsFromWriters(
+    github: Octokit,
+    issue: IssueContext,
+    botLogin: string,
+  ): Promise<boolean> {
+    const others = [
+      ...new Set(
+        issue.comments.map((comment) => comment.author).filter((login) => login !== botLogin),
+      ),
+    ];
+    if (others.length > MAX_COMMENTER_CHECKS) return false;
+    for (const login of others) {
+      const bot = issue.comments.some((comment) => comment.author === login && comment.bot);
+      if (bot || !(await hasWriteAccess(github, this.#repo, login))) return false;
+    }
+    return true;
   }
 
   /**
@@ -383,28 +420,46 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
    * (`bugHandOff()`) and the approval `#classify()` decided, named after this run, so a retried
    * step finds the run it started instead of starting another. Directly, not through a webhook:
    * the plan run reads the issue and the policy live and refuses an issue that already has a
-   * board. A trigger the queue drops fails the step, so it is tried again.
+   * board. A `plan:` or `implement:` label added since the run loaded the issue (checked in a step
+   * of its own just before) hands it to the plan agent already, so nothing is enqueued then. A
+   * trigger the queue drops fails the step, so it is tried again.
    */
   async #handOff(
     issue: number,
     investigation: Investigation,
-    approved: boolean,
+    decided: Extract<HandOff, { status: "handed-off" }>,
+    since: string | null,
     runId: string,
     step: ThinkWorkflowStep,
-  ): Promise<void> {
-    await step.do("hand-off", GITHUB_RETRY, async () => {
+  ): Promise<HandOff> {
+    // Its own step, before the one that enqueues: a retry of that one must not read the label its
+    // own plan run added as a writer's.
+    const label = await step.do("check-plan-label-again", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const label = await handOffToPlan(github, this.#repo, issue, since);
+      if (label) log("bug-not-handed-off", { runId, reason: `labeled ${label}` });
+      return label;
+    });
+    if (label) {
+      return {
+        status: "not-handed-off",
+        reason: `a writer labeled it ${inlineCode(label, { comment: true })} meanwhile, so the plan agent has it`,
+      };
+    }
+    return step.do("hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
       const trigger: BugTrigger = {
         issue,
         kind: "bug",
         deliveryId: runId,
-        bug: bugHandOff(investigation, approved),
+        bug: bugHandOff(investigation, decided.approved),
       };
       const result = await (await planAgent(this.env, issue)).enqueue(trigger);
       if (result.disposition === "dropped") {
-        log("bug-not-handed-off", { runId, approved, ...result }, "warn");
+        log("bug-not-handed-off", { runId, approved: decided.approved, ...result }, "warn");
         throw new Error("the plan agent's queue did not take the bug hand-off");
       }
-      log("bug-handed-off", { runId, approved, ...result });
+      log("bug-handed-off", { runId, approved: decided.approved, ...result });
+      return decided;
     });
   }
 }
