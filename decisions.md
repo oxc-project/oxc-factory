@@ -191,3 +191,9 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 ## 2026-12-10 08:20Z (r5): standing delegation for this run
 - User: "yes, you pair with factory to finish all of the" — answering whether the coordinator may, for this run (#121, #123, #124, then phase 4), approve boards it reviewed and finds clean (design questions and flagged boards still go to the user), enqueue factory-built PRs whose factory review approved, CI green, within the task's area, resume failed tasks once their cause is fixed, and re-run the planner; reporting each in one line. The user keeps design answers, `.github/` drafts, non-factory PRs (worker fixes, approved in their own sessions), and anything flagged.
 - User kept #121 as is (eval included): "keep it as is".
+
+## 2026-12-10 13:57Z (r6): #137 answers
+- q1: "configureable, now a and tests" → this repo's auto_merge["planned-task"]: README.md, AGENTS.md, docs/**/*.md, **/*.test.ts (per-repo policy).
+- q2: "B for small bugs, other bugs depend on users. We may support classify later and configurable per repo" + r6's risk note → small bugs build on their own only when the issue author can push; others wait for plan: approved; per-repo classification later.
+- q3: "c maybe" → ** with implement: run's forbidden-path checks. q4: b (remove triage's fix path; no deployment lacks BUILD_AGENT). q5: a.
+- Feedback: t05 must not depend on t02. Posted as comment 7588367857 on the user's "yes, post it".
