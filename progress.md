@@ -282,3 +282,8 @@
 - Bug to hand off later: a draft comment's implementer summary can include a diff copy that neutralize() mangles (ZWSP in "fix"); only the "#### Diff" copy is verbatim.
 - 08:55Z #127 (planner accepts object-shaped question options) merged by the factory as a71009e; deployed; `plan: run` re-added to #121 and #123 ~09:00Z. #124 t02 opened #126 (awaiting review).
 - 09:48Z #121 (57e17bd) and #123 (85af155) re-planned with the user's feedback and answers, approved by r5 under the delegation. 10:20Z queued #129 (#124 t03), #130 (#121 t04), #131 (#123 t01); #128 (#124 t04) merged. Handoff to r6 at 10:25Z.
+
+## r6 (session_018ogydZxkEiiS5VPtdPCqNG), 2026-12-10
+- 12:45Z Took over from r5. Enqueued under the delegation (review approved on head, CI green, files within area): #132 (#121 t01), #133 (#123 t07), #135 (#123 t02). Hourly check-in trig_01BxA4oH28SBEAGFphkiRyPS (:44).
+- 12:46Z #124 t05 a1 failed as not-implemented because its sandbox died mid-run; r6 removed and re-added `plan: approved` (one more attempt). Adding a label already present fires no event: remove first.
+- 12:46Z #121 t05 (#134) needs-person: fix round 1 failed on report schema. Worker session_018ogydYicQthjWqYMbAmpGP fixes both bugs (lost sandbox read as a refusal; fix-round schema miss not continued), branch fix/build-sandbox-lost-and-fix-schema.
