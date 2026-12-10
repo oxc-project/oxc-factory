@@ -326,3 +326,4 @@
 - 16:52Z check-in: #146 (#121 t05), #151 merged. Enqueued #148 (#124 t06, docs, in area) and #150 (#121 t06, in area), approved heads, CI green. #144 (#137 t04) was dirty since #143 with no advance to notice: r7 removed and re-added plan: approved on #137; t04 now fixing (conflict round). #123 t04 #149 fixing (review asked changes). Gotcha: a build PR that conflicts after a sibling merges waits until the next advance; a resume triggers one.
 - 16:53Z Explainer v2 republished for #151 (same URL), wip/factory-explainer @ a6aa7f6. Worker done.
 - 16:55Z #152 (bug 4) approved by the factory review at 8d38608, CI green; enqueued. Bug list 6 added (show a waiting /fix).
+- 16:57Z #148, #150 merged. #152 dropped from the queue (MERGE_CONFLICT with #148/#151 docs); sent back to its worker to rebase on f9802e4, rerun the gate, force-with-lease.
