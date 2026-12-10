@@ -276,3 +276,7 @@
 - 03:20Z Filed #123 (phase 3: questions first, task size) and #124 (/fix as a fix round), each with `plan: run`, on the user's approval here. Three boards are planning. Both workers are done.
 - Branches for the user to delete: wip/phase2-direction-issue, claude/plan-questions-first-note (oxc-factory); wip/oxc-factory-phase3-issues (dotfiles).
 - Review finding left on #122: factory-improvement-plan.md's status line still says "Nothing here is built yet" (#95 built the short comment).
+- 07:52Z #125 (t01 relay draft applied) merged as 2683dcd; t01 closed out 07:56Z (the user's UI tick didn't save; edited on the user's word).
+- 08:12Z #124 re-planned (t02 area widened, now L) and approved at f79279f; t02 building.
+- #121/#123 cause: planner returns question options as objects (ZodError invalid_type at questions[0].options[*]); worker session_018ogydbYPpeKiTerDAW6F5A fixing (fix/plan-question-options).
+- Bug to hand off later: a draft comment's implementer summary can include a diff copy that neutralize() mangles (ZWSP in "fix"); only the "#### Diff" copy is verbatim.

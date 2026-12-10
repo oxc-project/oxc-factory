@@ -187,3 +187,7 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-10 02:42Z: phase 3 shape (r4)
 - docs/design/plan-questions-first.md was only on its branch (proposal). User: "yes, land the note first and split /fix". The note lands on main as accepted first; phase 3 direction (questions round, detail patches, size and dependency-gap rules, 4–5 tasks) and a separate /fix direction (2–3 tasks) are filed after.
+
+## 2026-12-10 08:20Z (r5): standing delegation for this run
+- User: "yes, you pair with factory to finish all of the" — answering whether the coordinator may, for this run (#121, #123, #124, then phase 4), approve boards it reviewed and finds clean (design questions and flagged boards still go to the user), enqueue factory-built PRs whose factory review approved, CI green, within the task's area, resume failed tasks once their cause is fixed, and re-run the planner; reporting each in one line. The user keeps design answers, `.github/` drafts, non-factory PRs (worker fixes, approved in their own sessions), and anything flagged.
+- User kept #121 as is (eval included): "keep it as is".
