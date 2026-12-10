@@ -184,3 +184,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-10 02:00Z: phases 2 and 3 (r4)
 - User: "both in parallel once #119 merges". Two sessions each write one direction issue (phase 2: A3 compaction + 413, A5 eval set, #73; phase 3: questions round, detail patches, task size rule, plus /fix), started after #119 (t06) merges; the user approves filing and adds plan: run.
+
+## 2026-12-10 02:42Z: phase 3 shape (r4)
+- docs/design/plan-questions-first.md was only on its branch (proposal). User: "yes, land the note first and split /fix". The note lands on main as accepted first; phase 3 direction (questions round, detail patches, size and dependency-gap rules, 4–5 tasks) and a separate /fix direction (2–3 tasks) are filed after.
