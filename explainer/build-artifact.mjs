@@ -4,7 +4,7 @@ const dir = "dist/assets";
 const files = readdirSync(dir);
 const css = files.filter((f) => f.endsWith(".css")).map((f) => readFileSync(`${dir}/${f}`, "utf8")).join("\n");
 const js = files.filter((f) => f.endsWith(".js")).map((f) => readFileSync(`${dir}/${f}`, "utf8")).join("\n");
-const page = `<title>How oxc-factory works</title>
+const page = `<title>Inside oxc-factory</title>
 <meta name="claude:search" content="An interactive explainer of oxc-factory, AI agents on Cloudflare that maintain a GitHub repository without holding credentials. Follow one bug report and one planned feature step by step on an animated system map and plan board, predict what the safety rules do in short quizzes, and check whether a pull request would merge. Scrollytelling with a sticky diagram, like an explorable explanation.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">

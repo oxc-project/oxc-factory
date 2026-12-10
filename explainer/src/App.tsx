@@ -115,7 +115,7 @@ function Toc() {
     <>
       <aside className="side" aria-label="Contents">
         <div className="side-in">
-          <div className="side-title">How oxc-factory works</div>
+          <div className="side-title">Inside oxc-factory</div>
           {items}
           <div className="side-progress" aria-hidden="true">
             <i style={{ transform: `scaleX(${progress})` }} />
@@ -150,7 +150,7 @@ export function App() {
       <header className="hero band" id="top">
         <div className="wrap">
           <div className="crumb">oxc-factory · team guide</div>
-          <h1>How oxc-factory works</h1>
+          <h1>Inside oxc-factory</h1>
           <p className="sub">
             oxc-factory runs AI agents on Cloudflare that fix bugs, review pull requests, upgrade dependencies and build approved plans for this
             repository. The agents hold no credentials: the factory's own code makes every change on GitHub and decides what merges. This guide walks
