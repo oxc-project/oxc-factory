@@ -210,3 +210,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 ## 2026-12-10 16:24Z (r7): "i think you can decide everything, include 3"
 - Delegation widened: r7 decides next steps itself (PRs, merges, posts and filing issues still need the user's own approval where the permission check requires it).
 - r7 decided: bug 4 worker (persist a granted /fix that found no slot, else reply); draft the planner-experience issue now; #137 t02 now, with README.md, AGENTS.md, docs/**/*.md only. **/*.test.ts held: deploy.yml runs vp run ready in the same job right before the secrets step, and tests_and_build_configs_run_at_deploy is enforced only for bump-deps, so an auto-merged factory-written test would run in the deploy job. Unhold it once tests run apart from the deploy step (a .github change, the user's).
+
+## 2026-12-10 17:14Z (r7): review and fix loop
+- User: "yes" to drafting a "review and fix loop" direction (measure the loop incl. the eval review case and fix-round cases; build self-review before the PR; fix-round re-review against earlier findings; more context for fix rounds; blocking-vs-suggestion criteria in the review skill). Planned after #137 and planner-experience; filing needs the user's approval.
