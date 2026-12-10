@@ -542,11 +542,13 @@ describe("nextActions", () => {
       for (const pr of [openPr({ othersCommits: true }), openPr({ state: "closed" }), null]) {
         const next = nextActions(
           b,
-          fixing(b),
+          // A closed pull request is named as closed, even when the round moved its head.
+          fixing(b, pr?.state === "closed" ? { head: HEAD2 } : {}),
           facts({ t01: { run: failed(true), pr, review: "blocking" } }),
           SHA,
         );
         expect(next.status.tasks[0]!.state).toBe("needs-person");
+        expect(next.status.tasks[0]!.reason).not.toMatch(/fix round/);
         expect(kinds(next.actions)).toEqual(["notify needs-person"]);
       }
     });

@@ -358,7 +358,8 @@ export function nextActions(
           // from (the round pushed, then failed): nothing requests a review of that head, so the
           // task would wait in review for good. A writer's round never retries, since only its
           // `/fix` comment names its request: the writer comments again, on the task a person has.
-          const moved = pr !== null && pr.number === task.pr && pr.head !== task.head;
+          const moved =
+            pr !== null && pr.number === task.pr && pr.state === "open" && pr.head !== task.head;
           if (run.retry && fixCause !== "writer" && task.fix_rounds < MAX_FIX_ROUNDS && !moved) {
             task.state = "in-review";
             const cause = observePull(task, pr, review, notices);
