@@ -13,3 +13,4 @@ What a repository can commit to configure them:
 
 - [Repository environments](environments.md): `.agents/environment.json`, the sandbox setup.
 - [Repository policy](policy.md): `.agents/policy.json`, the paths the agents may not change.
+- [Repository models](models.md): `.agents/models.json`, the Workers AI models each agent runs on.
