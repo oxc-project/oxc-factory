@@ -42,13 +42,13 @@
     {
       "attempt": 1,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 1,
+      "fix_cause": "review",
+      "fix_rounds": 2,
       "head": "2e0d72097f5303bbfd44bd6c2b5735f904c3ce69",
       "id": "t04",
       "pr": 149,
       "reason": null,
-      "state": "in-review"
+      "state": "fixing"
     },
     {
       "attempt": 0,
