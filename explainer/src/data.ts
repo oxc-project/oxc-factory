@@ -279,48 +279,6 @@ export const TRIGGERS: Trigger[] = [
   { what: "rebase: skip", kind: "label", on: "pull request", who: "Writer", agents: ["rebase"], effect: "The queue leaves the pull request alone." },
 ];
 
-export interface Stage {
-  short: string;
-  title: string;
-  actor: "person" | "factory";
-  body: string;
-  see: string;
-}
-
-export const LOOP: Stage[] = [
-  { short: "Direction", title: "A writer opens a direction issue", actor: "person", body: "Any issue can be a direction: what to build and why. A writer adds plan: run. Triage skips any issue with a plan: or implement: label.", see: "Issue with plan: run; the factory swaps it for plan: planning." },
-  { short: "Questions", title: "The planner may ask first", actor: "factory", body: "In a sandbox with the repository cloned, the planner can publish a questions round: design questions, each with options and a recommended one, before any task.", see: "Status comment with a checkbox per option." },
-  { short: "Answers", title: "Writers answer in place", actor: "person", body: "Tick a box, or quote-reply a question with free text. Only writers count, checked live. Each answer is recorded on the board and the planner runs again with it.", see: "Ticks re-rendered from the board; untrusted ticks undone." },
-  { short: "Board", title: "A board is published", actor: "factory", body: "board.json on the orphan branch factory/plan-<n>: tasks with a brief, done conditions, a file area, dependencies and a size. The factory, not the planner, decides who builds each task: the factory, a person (forbidden paths), or a draft (.github/).", see: "plan: ready, a task table, and the board page on the website." },
-  { short: "Feedback", title: "Feedback re-plans", actor: "person", body: "Quote-reply a task's Task tNN: line to ask for a change, or comment and add plan: run again. Comments by writers are amendments to the issue.", see: "A new revision on the board branch." },
-  { short: "Approve", title: "A writer approves", actor: "person", body: "plan: approved approves the branch's tip, if it was committed before the label, no plan run was in progress, the issue text is unchanged and the board passes today's policy.", see: "approval.json on the branch; plan: building." },
-  { short: "Schedule", title: "The scheduler advances", actor: "factory", body: "Every advance recomputes from GitHub: status.json, pull requests, labels. A task starts when every task it depends on is merged; at most three run per board within a 12-hour sandbox budget.", see: "State column in the status comment." },
-  { short: "Build", title: "Each task is built", actor: "factory", body: "A build agent per task works in its own sandbox, may change only the task's area, and must pass vp run ready. A .github/ task becomes a draft diff on the issue instead.", see: "A progress comment per task; a factory/build-<n>-tNN pull request." },
-  { short: "Review", title: "Review and fix rounds", actor: "factory", body: "The review agent reviews the build pull request and records its verdict on that commit. Blocking findings or a conflict start a fix round, at most two; a writer can ask for one with /fix.", see: "A review comment; the task moves in-review → fixing → ready." },
-  { short: "Merge", title: "Review or a person merges", actor: "person", body: "Review merges a task itself only when the policy's auto_merge[\"planned-task\"] lists every path it changes (here README.md, AGENTS.md and Markdown under docs/), the task is still on the approved board and every path is inside its area. Anything else, code included, waits for a person. merge: run or /merge sends it through the rebase queue, which rebases and hands it to review to merge.", see: "The pull request merged; the task merged." },
-  { short: "Next", title: "Dependents start", actor: "factory", body: "A closed build pull request advances the board, and the tasks waiting on it start. A person's task or a draft is merged when a writer ticks its close-out box.", see: "New build runs; close-out boxes for person tasks." },
-  { short: "Done", title: "The board is done", actor: "factory", body: "When every task is merged the scheduler removes plan: building and says the board is done. plan: stop pauses at any point; plan: approved again resumes.", see: "Final status comment." },
-];
-
-export interface TaskStateInfo {
-  id: string;
-  body: string;
-  path: "main" | "side";
-}
-
-export const TASK_STATES: TaskStateInfo[] = [
-  { id: "waiting", path: "main", body: "Not started; it starts once every task it depends on is merged." },
-  { id: "building", path: "main", body: "A build attempt is running in its sandbox." },
-  { id: "in-review", path: "main", body: "Its pull request waits for the review agent's verdict on its head." },
-  { id: "fixing", path: "main", body: "A fix round is running on its pull request: findings, a conflict, or a writer's /fix. At most two per attempt." },
-  { id: "ready", path: "main", body: "Approved by review, waiting for a merge." },
-  { id: "merged", path: "main", body: "Done. Its dependents may start." },
-  { id: "failed", path: "side", body: "Its attempts failed after one automatic retry. plan: approved again re-dispatches it once." },
-  { id: "needs-person", path: "side", body: "A person must act: the fix rounds are used up, or a round failed." },
-  { id: "person-builds", path: "side", body: "The area touches forbidden paths, so a person builds it and a writer closes it out by ticking its box." },
-  { id: "drafted", path: "side", body: "A .github/ task: the diff is posted on the issue for a person to apply, then closed out." },
-];
-
 export const POLICY = {
   floor: [".github/", ".agents/", ".vite-hooks/"],
   triageFix: ["README.md", "docs/**/*.md"],

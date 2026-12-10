@@ -1,30 +1,51 @@
+import { useEffect, useState } from "react";
 import { Agents } from "./Agents";
-import { Architecture } from "./Architecture";
-import { Loop, TaskStates } from "./Loop";
-import { MergeChecker, Principles } from "./Safety";
+import { MergeChecker } from "./Safety";
+import type { EdgeId, NodeId } from "./sim/engine";
+import { FactoryMap } from "./sim/Map";
+import { BugStory } from "./story/BugStory";
+import { PlanStory } from "./story/PlanStory";
+import { Quiz } from "./story/Quiz";
 import { Triggers } from "./Triggers";
 
+const AMBIENT: { lit: NodeId[]; flowing: EdgeId[] }[] = [
+  { lit: ["github", "relay", "worker"], flowing: ["event", "post"] },
+  { lit: ["worker", "agent", "workflow"], flowing: ["route", "start"] },
+  { lit: ["workflow", "turn", "sandbox", "ai"], flowing: ["prompt", "tools", "model"] },
+  { lit: ["turn", "workflow"], flowing: ["report"] },
+  { lit: ["workflow", "github"], flowing: ["write"] },
+];
+
+function HeroMap() {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setI((x) => (x + 1) % AMBIENT.length), 1800);
+    return () => clearInterval(t);
+  }, []);
+  return <FactoryMap {...AMBIENT[i]} label="An event travels from GitHub through the relay, the Worker and an agent's Workflow to a sandboxed model turn, and only the Workflow writes back to GitHub." />;
+}
+
+const JOBS = [
+  ["Fixes bugs", "from a new issue to a pull request"],
+  ["Reviews pull requests", "and merges what the rules allow"],
+  ["Upgrades dependencies", "every Monday"],
+  ["Builds approved plans", "task by task"],
+];
+
 const NAV = [
-  ["#architecture", "Architecture"],
-  ["#agents", "Agents"],
-  ["#triggers", "Triggers"],
-  ["#loop", "Self-development"],
+  ["#bug", "A bug report"],
+  ["#plan", "A planned feature"],
   ["#safety", "Safety"],
+  ["#reference", "Reference"],
 ];
 
 export function App() {
+  const [ref, setRef] = useState<"agents" | "triggers">("agents");
   return (
     <>
       <header className="hero band">
-        <div className="wrap">
-          <div className="hero-top">
-            <div>
-              <h1>How oxc-factory works</h1>
-              <p className="sub">
-                AI agents on Cloudflare that triage issues, review and merge pull requests, upgrade dependencies, and plan and build the work a maintainer
-                approves. The factory maintains its own repository.
-              </p>
-            </div>
+        <div className="wrap hero-grid">
+          <div className="hero-text">
             <nav aria-label="Sections">
               {NAV.map(([h, t]) => (
                 <a key={h} href={h}>
@@ -32,59 +53,71 @@ export function App() {
                 </a>
               ))}
             </nav>
+            <h1>oxc-factory</h1>
+            <p className="sub">
+              AI agents that maintain a GitHub repository, running on Cloudflare. The agents never hold a key: the factory's own code makes every change on
+              GitHub and decides what merges.
+            </p>
+            <ul className="jobs">
+              {JOBS.map(([a, b]) => (
+                <li key={a}>
+                  <b>{a}</b> {b}
+                </li>
+              ))}
+            </ul>
+            <a className="cta" href="#bug">
+              Follow one bug report ↓
+            </a>
           </div>
-          <div id="architecture">
-            <Architecture />
+          <div className="hero-map">
+            <HeroMap />
           </div>
         </div>
       </header>
 
-      <section className="band" id="agents">
+      <section className="band" id="bug">
         <div className="wrap">
-          <h2>Six agents, one shape</h2>
-          <p className="intro">
-            Every agent is a Durable Object that queues runs, and every run is a Workflow of durable steps. The model gets one or two steps; everything
-            around them reads, checks and writes in code.
-          </p>
-          <Agents />
+          <h2>Follow one bug report</h2>
+          <p className="intro">From an issue to a reviewed fix, through every part of the factory.</p>
+          <BugStory />
         </div>
       </section>
 
-      <section className="band alt" id="triggers">
+      <section className="band alt" id="plan">
         <div className="wrap">
-          <h2>What starts what</h2>
-          <p className="intro">People steer the factory with labels, comments and ticks on GitHub. Filter by kind or agent.</p>
-          <Triggers />
+          <h2>From an idea to merged features</h2>
+          <p className="intro">Bigger work goes through a plan a maintainer approves. The plan agent then schedules the building.</p>
+          <PlanStory />
         </div>
       </section>
 
-      <section className="band" id="loop">
+      <section className="band" id="safety">
         <div className="wrap">
-          <h2>The self-development loop</h2>
-          <p className="intro">
-            A direction issue becomes a plan board, a writer approves it, and the plan agent schedules build agents task by task until the board is
-            merged. Step through it.
-          </p>
-          <Loop />
-          <h3 className="h3-gap">A task's states on the board</h3>
-          <TaskStates />
-        </div>
-      </section>
-
-      <section className="band alt" id="safety">
-        <div className="wrap">
-          <h2>Why it is safe to let it run</h2>
-          <p className="intro">The protection is structural, not a promise in a prompt.</p>
-          <Principles />
-          <h3 className="h3-gap">Will the factory merge this pull request?</h3>
+          <h2>Predict what happens</h2>
+          <p className="intro">The safety rules, as situations. Guess first.</p>
+          <Quiz />
+          <h3 className="h3-gap">Will the factory merge it?</h3>
           <MergeChecker />
         </div>
       </section>
 
-      <footer className="band foot">
+      <section className="band alt" id="reference">
         <div className="wrap">
-          Sources: README.md, AGENTS.md and docs/agents/ in oxc-project/oxc-factory. Policy values are this repository's .agents/policy.json.
+          <h2>Reference</h2>
+          <div className="tabs" role="tablist" aria-label="Reference">
+            <button role="tab" aria-selected={ref === "agents"} className={"tab" + (ref === "agents" ? " on" : "")} onClick={() => setRef("agents")}>
+              Agents and their steps
+            </button>
+            <button role="tab" aria-selected={ref === "triggers"} className={"tab" + (ref === "triggers" ? " on" : "")} onClick={() => setRef("triggers")}>
+              Labels and commands
+            </button>
+          </div>
+          {ref === "agents" ? <Agents /> : <Triggers />}
         </div>
+      </section>
+
+      <footer className="band foot">
+        <div className="wrap">Sources: README.md, AGENTS.md, docs/agents/ and .agents/policy.json in oxc-project/oxc-factory.</div>
       </footer>
     </>
   );

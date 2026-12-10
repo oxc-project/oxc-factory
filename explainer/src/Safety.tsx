@@ -117,6 +117,10 @@ export function MergeChecker() {
         <Choice name="What it changes" value={paths} options={PATHS} onChange={setPaths} />
         <Choice name="Checks" value={checks} options={CHECKS} onChange={setChecks} />
       </div>
+      <div className={"verdict-bar " + (r.merges ? "yes" : "no")} aria-hidden="true">
+        <b>{r.merges ? "Merges" : "Doesn't merge"}</b>
+        <span>{r.headline}</span>
+      </div>
       <div className={"verdict " + (r.merges ? "yes" : "no")} aria-live="polite">
         <div className="verdict-mark">{r.merges ? "Merges" : "Doesn't merge"}</div>
         <h3>{r.headline}</h3>
@@ -125,48 +129,8 @@ export function MergeChecker() {
             <li key={x}>{x}</li>
           ))}
         </ul>
-        <p className="hint">Simplified from mergeDecision() in apps/factory/src/review/report.ts, with this repository's .agents/policy.json.</p>
+        <p className="hint">Simplified from mergeDecision(), with this repository's policy.</p>
       </div>
-    </div>
-  );
-}
-
-const PRINCIPLES = [
-  {
-    t: "Agents hold no credentials",
-    b: "The model works in a sandbox with a clone and no tokens. Every write to GitHub, from a comment to a merge, is a Workflow step outside its reach. The clone token is read-only and revoked in the step that made it.",
-  },
-  {
-    t: "Untrusted text stays data",
-    b: "Issues, pull requests and comments are wrapped as data in the prompt. Agent text reaches GitHub only through markdown.ts, which neutralizes mentions, closing keywords and the factory's own markers.",
-  },
-  {
-    t: "Permissions are checked live",
-    b: "Who may run, approve, answer or merge is read from the API at the moment it matters, and again inside the run. Webhook payloads are never trusted for it, and a failed check never counts as yes.",
-  },
-  {
-    t: "The factory checks the work",
-    b: "It runs vp run ready itself, lists changes against the commit it cloned, enforces protected paths and the task's file area, and moves branches only by compare-and-swap so no push is overwritten.",
-  },
-  {
-    t: "The factory decides what merges",
-    b: "mergeDecision() in code, not the model, decides. A repository's .agents/policy.json can only add restrictions or opt specific paths in; it can never lift the floor.",
-  },
-  {
-    t: "Skills come from the default branch",
-    b: "Each agent's skill and the policy are read through the API at the default branch's head or the base commit, never from the sandbox or a pull request, so a change cannot instruct its own reviewer.",
-  },
-];
-
-export function Principles() {
-  return (
-    <div className="principles">
-      {PRINCIPLES.map((p) => (
-        <div key={p.t} className="principle">
-          <h4>{p.t}</h4>
-          <p>{p.b}</p>
-        </div>
-      ))}
     </div>
   );
 }

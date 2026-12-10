@@ -51,7 +51,7 @@ export function Triggers() {
         </label>
       </div>
       <div className="scroll">
-        <table className="stack">
+        <table className="cards">
           <thead>
             <tr>
               <th>Trigger</th>
@@ -65,16 +65,16 @@ export function Triggers() {
           <tbody>
             {rows.map((t) => (
               <tr key={t.what}>
-                <td data-l="Trigger">
+                <td className="c-trig" data-l="Trigger">
                   <code>{t.what}</code>
                 </td>
-                <td data-l="Kind">
+                <td className="c-kind" data-l="Kind">
                   <span className={"pill kind-" + t.kind}>{t.kind}</span>
                 </td>
-                <td data-l="On">{t.on}</td>
-                <td data-l="Who">{t.who}</td>
-                <td data-l="Agent">{t.agents.join(" → ")}</td>
-                <td data-l="What happens">{t.effect}</td>
+                <td className="c-on" data-l="On">{t.on}</td>
+                <td className="c-who" data-l="Who">{t.who}</td>
+                <td className="c-agent" data-l="Agent">{t.agents.join(" → ")}</td>
+                <td className="c-eff" data-l="What happens">{t.effect}</td>
               </tr>
             ))}
             {rows.length === 0 && (
