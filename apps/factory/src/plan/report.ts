@@ -404,8 +404,13 @@ export function renderStatus(input: {
         );
       }
     } else if (!approval) {
+      // A detail question's option tick is a patch: recorded without planning again
+      // (`answerEffect()`). Other, a design question's answer and task feedback still plan again.
+      const again = board.questions.some((question) => question.kind === "design")
+        ? "an Other answer, a design question's answer or task feedback"
+        : "an Other answer or task feedback";
       lines.push(
-        `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for Other, quote-replies the line \`Question qN:\` and writes the answer below the quote (several questions can be answered in one comment); the factory records the answer and plans again. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
+        `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for Other, quote-replies the line \`Question qN:\` and writes the answer below the quote (several questions can be answered in one comment); the factory records a tick on a detail question's option without planning again, and plans again for ${again}. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
         "",
       );
     }

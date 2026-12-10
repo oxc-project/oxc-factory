@@ -3,6 +3,7 @@ import {
   MAX_QUOTE_CHECKS,
   MAX_QUOTE_WRITERS,
   allAnswered,
+  answerEffect,
   boxes,
   carryAnswers,
   carryQuestionKinds,
@@ -775,5 +776,117 @@ describe("quoteReplies", () => {
     expect(result.unchecked).toBe(true);
     expect(result.readThrough).toBe(MAX_QUOTE_CHECKS);
     expect(result.checked).toHaveLength(MAX_QUOTE_CHECKS);
+  });
+});
+
+describe("the patch-or-replan decision", () => {
+  /** A tasks revision's detail question, which t01's brief follows. */
+  const DETAIL: BoardQuestion[] = [
+    {
+      id: "q1",
+      text: "Which name should the page's route use?",
+      options: { a: "/about", b: "/team" },
+      recommended: "a",
+      kind: "detail",
+      tasks: ["t01"],
+    },
+  ];
+  /** The same question on a board planned before questions had a kind. */
+  const UNKIND: BoardQuestion[] = DETAIL.map((question) => ({
+    id: question.id,
+    text: question.text,
+    options: question.options,
+    recommended: question.recommended,
+  }));
+  /** A carried design question, whose answer changed the task list itself. */
+  const DESIGN: BoardQuestion[] = [
+    {
+      id: "q1",
+      text: "Should the page be static?",
+      options: { a: "static", b: "rendered" },
+      recommended: "a",
+      kind: "design",
+    },
+  ];
+
+  /** The effect of resolving `edit` and `comments` against a tasks revision of `questions`. */
+  function decide(input: {
+    questions?: BoardQuestion[];
+    phase?: "questions";
+    replan?: boolean;
+    edit?: TickEdit;
+    comments?: AnswerComment[];
+  }): "patch" | "replan" {
+    const questions = input.questions ?? DETAIL;
+    const answers = recommendedAnswers(questions, ASKED);
+    const resolved = resolveAnswers({
+      tip: TIP,
+      questions,
+      answers,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
+      ...(input.phase === undefined ? {} : { phase: input.phase }),
+      edit: input.edit ?? null,
+      comments: input.comments ?? [],
+    });
+    return answerEffect(
+      {
+        phase: input.phase,
+        replan: input.replan ?? false,
+        questions,
+        answers,
+        feedback: [],
+      },
+      resolved,
+    );
+  }
+
+  const tick = edit([{ kind: "option", question: "q1", choice: "b" }]);
+
+  it("records an option tick on a detail question as a patch", () => {
+    expect(decide({ edit: tick })).toBe("patch");
+    // A question with no kind is a detail question, as on every older board.
+    expect(decide({ questions: UNKIND, edit: tick })).toBe("patch");
+  });
+
+  it("plans again for an Other answer, whose text may change the design", () => {
+    expect(
+      decide({
+        comments: [quote(1, `> Question q1: Which name should the page's route use?\n/contact`)],
+      }),
+    ).toBe("replan");
+  });
+
+  it("plans again for a tick on a carried design question", () => {
+    expect(decide({ questions: DESIGN, edit: tick })).toBe("replan");
+  });
+
+  it("plans again for task feedback, alone and beside a detail tick", () => {
+    const feedback = [quote(2, "> Task t01: Add the thing\nMake it smaller.")];
+    expect(decide({ comments: feedback })).toBe("replan");
+    expect(decide({ edit: tick, comments: feedback })).toBe("replan");
+  });
+
+  it("plans again for a detail tick mixed with a design question's tick", () => {
+    const questions = [DETAIL[0]!, { ...DESIGN[0]!, id: "q2" }];
+    expect(
+      decide({
+        questions,
+        edit: edit([
+          { kind: "option", question: "q1", choice: "b" },
+          { kind: "option", question: "q2", choice: "b" },
+        ]),
+      }),
+    ).toBe("replan");
+  });
+
+  it("never patches a questions revision, or a board already waiting for a re-plan", () => {
+    expect(decide({ phase: "questions", edit: tick })).toBe("replan");
+    expect(decide({ replan: true, edit: tick })).toBe("replan");
+  });
+
+  it("does not patch a run that changed nothing", () => {
+    expect(decide({})).toBe("replan");
   });
 });

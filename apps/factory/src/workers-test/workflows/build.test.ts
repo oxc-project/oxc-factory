@@ -44,9 +44,39 @@ const TASK: BoardTask = {
 /** A valid report, as the implementer's report tool takes it. */
 const REPORT = { implemented: true, reason: "", summary: "Adds the note.", tests: [] };
 
-function loaded(fix: unknown = null) {
-  return { kind: "ok", task: TASK, summary: "A plan.", source: null, approvedSha: BOARD, fix };
+function loaded(fix: unknown = null, answers: unknown[] = []) {
+  return {
+    kind: "ok",
+    task: TASK,
+    summary: "A plan.",
+    answers,
+    source: null,
+    approvedSha: BOARD,
+    fix,
+  };
 }
+
+/** A detail question whose answer t05's brief follows, as load-task reads it from the board. */
+const ANSWER = {
+  question: {
+    id: "q1",
+    text: "Which name should the note's heading use?",
+    options: { a: "Note", b: "Memo" },
+    recommended: "a",
+    kind: "detail",
+    tasks: [TASK.id],
+  },
+  answer: {
+    question: "q1",
+    asked_at: "2026-12-04T00:00:00Z",
+    kind: "option",
+    option: "b",
+    text: null,
+    by: "maintainer",
+    at: "2026-12-04T01:00:00Z",
+    comment: null,
+  },
+};
 
 describe("the build agent's run", () => {
   let head = "";
@@ -140,6 +170,56 @@ describe("the build agent's run", () => {
       ]);
     } finally {
       vi.restoreAllMocks();
+      await run.dispose();
+    }
+  }, 60_000);
+
+  it("shows a detail question's recorded answer beside the brief, in a fix round too", async () => {
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: PR_HEAD, [PR_HEAD]: PR_HEAD },
+    });
+    fakeModel().answer({ toolCalls: [{ name: "think_final_answer", args: REPORT }] });
+    const trigger: BuildTrigger = {
+      issue: ISSUE,
+      task: TASK.id,
+      kind: "fix",
+      attempt: 2,
+      round: 1,
+      cause: "review",
+      pr: PR,
+      head: PR_HEAD,
+      board: BOARD,
+    };
+    const fix = {
+      cause: "review",
+      pr: PR,
+      head: PR_HEAD,
+      review: { summary: "Fix the note.", findings: [] },
+    };
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-a2-f1",
+      params: trigger,
+      modify: async (m) => {
+        await mockOutside(m, loaded(fix, [ANSWER]));
+      },
+    });
+    try {
+      await run.step("prepare");
+      expect(await run.step("implement-turn-1")).toMatchObject({ kind: "done" });
+      const prompt = fakeModel().requests[0]?.lastUserText ?? "";
+      // The question, the chosen option and who answered it, beside the brief.
+      expect(prompt).toContain("Which name should the note's heading use?");
+      expect(prompt).toContain("— b. Memo (answered by maintainer at 2026-12-04T01:00:00Z)");
+      expect(prompt).toContain("A recorded answer wins over the brief where they differ");
+      expect(prompt.indexOf("A recorded answer wins over the brief")).toBeLessThan(
+        prompt.indexOf("Done when:"),
+      );
+      // The rest of the round (verify, the push) is not what this test is about.
+      await run.terminate();
+    } finally {
       await run.dispose();
     }
   }, 60_000);

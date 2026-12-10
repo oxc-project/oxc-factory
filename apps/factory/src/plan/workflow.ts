@@ -67,6 +67,7 @@ import {
   MAX_QUOTE_CHECKS,
   MAX_QUOTE_WRITERS,
   allAnswered,
+  answerEffect,
   carryAnswers,
   carryQuestionKinds,
   pendingAnswers,
@@ -159,7 +160,14 @@ import { labelNames } from "../webhook.ts";
 export type PlanResult =
   | { status: "skipped"; reason: string }
   | { status: "answers-ignored"; notes: string[]; comment: string | null }
-  | { status: "answers-recorded"; sha: string; tasks: string | null; comment: string | null }
+  | {
+      status: "answers-recorded";
+      sha: string;
+      tasks: string | null;
+      comment: string | null;
+      /** Set on a patch: a detail question's answer recorded with no re-plan (`answerEffect()`). */
+      patch?: boolean;
+    }
   | { status: "published"; sha: string; tasks: number; comment: string }
   | { status: "plan-invalid"; errors: string[]; comment: string }
   | { status: "refused"; reason: string; comment: string }
@@ -1787,9 +1795,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * revision of its own, then plans again with them (`#planFrom`). A questions revision's answers
    * are recorded the same way but plan nothing: the revision keeps `phase: "questions"` and
    * `replan: false`, with no sandbox and no planner, and once every design question has a
-   * writer's answer the run starts the tasks run (`#tasks`). Answers that change nothing, or that
-   * may not be recorded, end the run with a note, and the status comment is rendered from the
-   * board again, which undoes stray ticks.
+   * writer's answer the run starts the tasks run (`#tasks`). A tasks revision whose changes are
+   * only option ticks on detail questions is a **patch** (`answerEffect()`): the run records them
+   * with `replan: false`, with no sandbox, no planner and no `plan-started`, so the board can
+   * still be approved and each build gets the answer beside its brief (`buildPrompt()`).
+   * Answers that change nothing, or that may not be recorded, end the run with a note, and the
+   * status comment is rendered from the board again, which undoes stray ticks.
    */
   async #answer(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
     const repo = this.env.PLAN_REPO;
@@ -1916,10 +1927,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           .filter((note) => note.comment === null || note.comment === trigger.comment)
           .map((note) => note.text),
       );
+      // A patch records the answer without planning anything; anything else plans again.
+      const effect = answerEffect(board, resolved);
       log("answers-resolved", {
         runId,
         tip,
         changed: resolved.changed,
+        effect,
         quotes: quotes.map((quote) => quote.id),
         notes: resolved.notes,
       });
@@ -1942,10 +1956,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           answers: resolved.answers,
           ...(resolved.feedback.length > 0 ? { feedback: resolved.feedback } : {}),
           // A questions revision waits for its answers, not for a re-plan: it keeps its phase,
-          // and the tasks run plans them once every design question has a writer's answer.
-          replan: board.phase === "questions" ? false : true,
+          // and the tasks run plans them once every design question has a writer's answer. A
+          // patch waits for no re-plan either: a detail question's answer leaves the tasks as
+          // they are, and the board can still be approved.
+          replan: board.phase === "questions" || effect === "patch" ? false : true,
           answers_read_through: readThrough,
         },
+        patch: effect === "patch",
         notes,
         direction: await readDirection(github, this.#repo, issue),
       };
@@ -2000,9 +2017,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
     // A questions revision records its answers without planning anything: the tasks run plans
     // them once every design question has a writer's answer (`#tasks()`), and until then this run
-    // has no sandbox, no planner and no approval to hold off.
+    // has no sandbox, no planner and no approval to hold off. A patch records a detail question's
+    // answer the same way: the tasks stay as planned, and the board can still be approved.
     const questions = loaded.board.phase === "questions";
-    if (!questions) {
+    const patch = !questions && loaded.patch;
+    if (!questions && !patch) {
       // From here on an approval waits for this run's board.
       await step.do("plan-started", () => this.agent.planStarted(runId));
       await this.#planningLabel(step, runId, trigger.issue, "on");
@@ -2039,6 +2058,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         runId,
         branch,
         sha,
+        patch: loaded.patch,
         answers: loaded.board.answers,
         feedback: loaded.board.feedback ?? [],
       });
@@ -2088,6 +2108,19 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         });
       });
       return { status: "answers-recorded", sha: recorded, tasks: started, comment: notesComment };
+    }
+    if (patch) {
+      // Nothing is planned again: the revision stands as the board, ready to approve.
+      await step.do("record-end", async () => {
+        log("run-end", { runId, status: "answers-recorded", sha: recorded, patch: true });
+      });
+      return {
+        status: "answers-recorded",
+        sha: recorded,
+        tasks: null,
+        patch: true,
+        comment: notesComment,
+      };
     }
     return this.#planFrom(step, runId, trigger.issue, {
       direction: loaded.direction,

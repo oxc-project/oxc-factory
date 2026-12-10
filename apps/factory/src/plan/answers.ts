@@ -19,6 +19,7 @@ import {
   MAX_ANSWER_CHARS,
   MAX_FEEDBACK,
   OPTION_LETTERS,
+  type Board,
   type BoardAnswer,
   type BoardFeedback,
   type BoardQuestion,
@@ -607,6 +608,53 @@ export function resolveAnswers(input: {
     }
   }
   return { answers, feedback, changed, notes };
+}
+
+/** Whether two recorded answers say the same thing. */
+function sameAnswer(a: BoardAnswer, b: BoardAnswer): boolean {
+  return (
+    a.question === b.question &&
+    a.asked_at === b.asked_at &&
+    a.kind === b.kind &&
+    a.option === b.option &&
+    a.text === b.text &&
+    a.by === b.by &&
+    a.at === b.at &&
+    a.comment === b.comment
+  );
+}
+
+/**
+ * What an answer run does with the answers it resolved on a tasks revision:
+ * - `patch`: the run changed only option ticks on detail questions, so it records them in a
+ *   revision of their own with `replan: false` — no sandbox, no planner, no `plan-started` — and
+ *   the board can still be approved, its briefs as the planner wrote them;
+ * - `replan`: anything else changes what is planned — an Other answer, whose free text may change
+ *   the design, a tick on a carried design question, task feedback, or a mix with them — and the
+ *   run plans again, as it always has.
+ * A question with no `kind` is a detail question, as on every board planned before questions had
+ * one. A board that already waits for a re-plan keeps waiting for it: a patch would drop the
+ * feedback it holds, which `checkBoard()` refuses beside `replan: false`. A questions revision
+ * never patches: its answers start the tasks run (`allAnswered()`).
+ */
+export function answerEffect(
+  board: Pick<Board, "phase" | "replan" | "questions" | "answers" | "feedback">,
+  resolved: Pick<Resolved, "answers" | "feedback">,
+): "patch" | "replan" {
+  if (board.phase === "questions" || board.replan) return "replan";
+  if (resolved.answers.length !== board.answers.length) return "replan";
+  if (resolved.feedback.length !== (board.feedback?.length ?? 0)) return "replan";
+  let changed = false;
+  for (const [index, answer] of resolved.answers.entries()) {
+    if (sameAnswer(board.answers[index]!, answer)) continue;
+    const question = board.questions.find((candidate) => candidate.id === answer.question);
+    // A question the board no longer asks, or a design question's answer, changes the tasks.
+    if (question === undefined || question.kind === "design") return "replan";
+    // Other takes the writer's own words, which may change the design as well as the brief.
+    if (answer.kind !== "option") return "replan";
+    changed = true;
+  }
+  return changed ? "patch" : "replan";
 }
 
 const previousShape = z.object({
