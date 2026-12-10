@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 155,
+  "direction": {
+    "title": "Review and fix loop: measure it, review a build before its pull request, and re-review a fix round against its findings",
+    "sha256": "5c0b19462f3c0116ecb6258148e57a137df88280d9a2d473f329a5bc5833e88a",
+    "updated_at": "2026-12-10T17:33:34Z"
+  },
+  "base_sha": "deb180510ac01e4ea8745466b80909b51a3c3460",
+  "plan_run": "plan-155-actions-48605657431",
+  "planned_at": "2026-12-10T17:39:56.219Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "#155: fewer review rounds per merged task, each fix round judged against its findings, and the loop measured. All four gaps are real: the eval's review call is offered only the report tool (`REVIEW_TOOLS` in `src/eval/harness.ts`), never the diff `reviewPrompt()` tells it to read; the build's checks before a pull request are purely mechanical (area, floor, policy, `vp run ready`); the review agent records each verdict with its findings (`recordVerdict()`, `RecordedVerdict.fix`) but a round's new head is reviewed from scratch; and the fix prompt shows only the review's summary and blocking findings (`fixSection()`, `fixFindings()`) - never the implementer's report or the suggestions. Tasks: calibrate the review skill (blocking vs suggestion, with examples, and the fix-round rule); re-review a round's head against the verdict recorded on the head it started from, each finding marked resolved or still open; give the fix prompt the implementer's recorded report, the suggestions and, from round two, the earlier rounds' findings and judgments; run one self-review turn in the build after verify and before the pull request; log findings by severity in `review-posted`, and show the loop's numbers in the plan's logs and on the board page; and, once #121's eval lands, fix-round eval cases scored on resolved findings, new blocking findings and `vp run ready`. What merges never changes: `mergeDecision()`, the area and policy checks, the gates; only the review agent's recorded verdict readies a task. The direction's other two questions - what a failed self-review fix leaves behind, and which earlier verdict a re-review reads - change only how a task works inside its area: the plan follows the direction's recommendations (keep the verified change, logged; the round's starting head) and asks them as details beside the tasks. One design question remains: the self-review's conversation and models.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Which conversation and models run the build's self-review turn, the review pass after verify and before the pull request? The direction asks this before the plan wires the step: the build agent holds the implementer's conversation, its own models (`BUILD_MODELS`) and the sandbox with the diff, while the review agent runs a fresh conversation per pull request on `DEFAULT_MODELS`. A self-review's approval counts for nothing at merge either way; only the review agent's recorded verdict on a head readies a task.",
+      "options": {
+        "a": "The build's own conversation and models (`BUILD_MODELS`): one more turn in the implementer's conversation, the review skill added to its prompt. Cheapest, and no new wiring, but the implementer judges what it just wrote.",
+        "b": "The review agent, as in production: it reviews the pre-pull-request head in its own sandbox (a second sandbox per build) on `DEFAULT_MODELS`. Its recorded verdict on that head must not count at merge, since the pushed head is the same commit.",
+        "c": "A fresh conversation in the build agent's sandbox on the build's models (`BUILD_MODELS`): a reviewer's fresh eye on the diff, no second sandbox, and no verdict recorded outside the merge path."
+      },
+      "recommended": "c",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "t01 Review skill: `.agents/skills/review/SKILL.md` names what blocks (wrong behavior, missing test, broken AGENTS.md rule, unmet done conditions, security or data loss) and what is a suggestion, with examples; fix-round rule: judge previous findings first, do not re-litigate approved code.",
+    "t02 Re-review: read the verdict recorded on the head the round started from, list its findings as data in the prompt; the report marks each resolved or still open (optional reviewSchema field), a still-open one is re-reported and blocks approval; workers test; docs/agents/review.md, AGENTS.md.",
+    "t03 Fix-round context (after t02): the build records the implementer's report per pushed head; fixFindings() keeps suggestions too; the fix prompt shows that report, the suggestions, and from round two earlier rounds' findings and judgments, as capped data; prompt tests; docs/agents/build.md.",
+    "t04 Self-review (after t03): one fresh review turn after verify, before PR, skill via the API at headSha, own step budget within the phase's time; fixes blocking findings, verifies again; a failed fix falls back to the verified change; drafts skip; docs name its budget and cost; workers-tested.",
+    "t05 Measure (after t04): review-posted logs findings by severity; the advance logs per board fix rounds per merged task, the needs-person share and findings per review (Builder.review() carries counts); the board page shows fix rounds per merged task and the needs-person share; tests; AGENTS.md.",
+    "t06 Eval (after t02, t03, #121): the review call reads the diff (workspace tools or the diff in the prompt); fix-round cases hold a change and its recorded findings, scored on findings resolved, no new blocking finding and vp run ready; two cases; tested without a model; docs/agents/eval.md."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-10T17:39:56.219Z",
+      "kind": "recommended",
+      "option": "c",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
