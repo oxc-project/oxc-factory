@@ -319,3 +319,4 @@
 - 16:26Z Planner-experience draft ready: wip/planner-experience-direction @ 564bb4b (3–4 tasks: schema-path failure notices incl. questions steps; validatePlan refuses declared changes outside the area, optional per-task `changes`; skill rule that the area holds callers of changed exports, the real #124 t02 cause). Depends on #123 t06; file after it lands, on the user's yes. Drafter done.
 - 16:34Z #151 opened (#137 t02 policy, docs-only list, 5b7b684) on the user's "go" in the worker session. A person merges it; then a writer ticks t02's close-out box.
 - 16:35Z Bug 4 ready: fix/fix-command-no-slot @ 8d38608 (persisted fix_request in status.json), gate green, review no must-fix; waits for the user's PR approval in session_018ogydcX6xvRYUtkooA8RA2. Added bug 5 (resent writer round lacks comment id).
+- 16:36Z #152 opened (bug 4, 8d38608) on the user's yes in the worker session; enqueue under Q2 after CI + factory review.
