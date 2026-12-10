@@ -1,0 +1,321 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 137,
+  "direction": {
+    "title": "Merge docs and tests planned tasks without a person, and build confirmed bugs as one-task boards",
+    "sha256": "da3c570a52efc5810d74b80fd0f7e6dc1f168e1328d857538d9b2de2ca70489f",
+    "updated_at": "2026-12-10T13:15:00Z"
+  },
+  "base_sha": "26dc1623bcf9fe486effbe212fbb086e5f62dd9a",
+  "plan_run": "plan-137-actions-48554178940",
+  "planned_at": "2026-12-10T13:23:44.614Z",
+  "summary": "Phase 4 of `docs/design/factory-improvement-plan.md` (§1E, §3E, §4): take the person out of the per-task loop where the trust cost is low, and take triage out of the paths a person must own.\n\n- **E1** lists docs (and test files, if the maintainer says so) under `auto_merge[\"planned-task\"]` in `.agents/policy.json`, so the review agent merges a planned task that changes only those paths. `mergeDecision()` and `plannedTaskRefusal()` already support it, so the factory's work is review tests plus the agent docs; the policy line itself, and the AGENTS.md sentence that states it, are a person's task.\n- **#76** an accepted feature request's triage comment ends by naming the next label a writer should add (`implement: run` or `plan: run`) with a one-sentence reason; triage adds no such label itself, and the label chooser is hardened against the agent naming one.\n- **#78** a confirmed, reproduced bug is handed to the plan agent, which writes a one-task board — the bug's title, the investigation's summary and reproduction as the brief, the investigated files as the area — that builds through the build path's fix rounds, retries and progress comments. Triage stops writing fixes (kept only for a Worker without a `BUILD_AGENT` binding, if the maintainer chooses that).\n- **#107** a triage run re-reads the issue's labels live before every GitHub write and ends silently when a `plan:` or `implement:` label has appeared.\n- **Fix rounds** that fail in a way a retry can change run again on the same head before the task goes to a person (droppable).\n\nEach change ships with its unit tests, a Workers-runtime test where the wiring is new (`docs/workers-tests.md`), and the docs and skills that describe it. Afterwards: at most 2 manual actions per merged task, under a working day from approval to the last merge.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "What may a planned task change and still merge without a person, in this repository's auto_merge[\"planned-task\"]? Docs are read by no deploy step. A test file runs at deploy in the same checkout as the deploy secrets (tests_and_build_configs_run_at_deploy), so a test no person read executes where they are. The design doc's §3E says docs and test files; docs only is the smaller step. Is AGENTS.md a doc here, since it steers the agents?",
+      "options": {
+        "a": "Docs only: README.md, AGENTS.md, docs/**/*.md. AGENTS.md steers agents but is read from the default branch only, never from a pull request, so a merged change affects only later runs.",
+        "b": "Docs and tests: also **/*.test.ts. Every path a test-only task changes then runs at deploy with the secrets.",
+        "c": "Docs only, without AGENTS.md: README.md, docs/**/*.md. Every file that steers the agents keeps waiting for a person."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t01",
+        "t02"
+      ]
+    },
+    {
+      "id": "q2",
+      "text": "Does a confirmed bug's one-task board start building on triage's hand-off alone, or wait for a writer's plan: approved? Today nothing builds without a writer's label; a board that builds on triage's word changes that. Waiting costs one action per confirmed bug, and lets a writer see the board's area before build time is spent (a too-narrow area fails the build's area check, q3).",
+      "options": {
+        "a": "Wait for plan: approved: the plan agent publishes the board and labels the issue plan: ready; a writer's label starts the build, as for any planned board.",
+        "b": "Build on its own: the hand-off records the board's approval, as implement: run's label does, and the build starts immediately; plan: stop is the brake."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t04",
+        "t05"
+      ]
+    },
+    {
+      "id": "q3",
+      "text": "What area does a bug board's one task get? A fix usually adds a regression test beside the code it changes, so the files the investigation names alone can be too narrow for the build's area check (areaViolations() refuses any changed path outside the task's files); every path is too wide to mean anything.",
+      "options": {
+        "a": "The files the investigation names (its root-cause paths), as written.",
+        "b": "The directories holding those files, one pattern per directory, so sibling tests and nearby helpers fit.",
+        "c": "Every path (**), as implement: run does, relying on the build's forbidden-path checks."
+      },
+      "recommended": "b",
+      "kind": "detail",
+      "tasks": [
+        "t04",
+        "t05"
+      ]
+    },
+    {
+      "id": "q4",
+      "text": "Bug boards build on factory/build-<n>-<task id> branches, so whatever we choose, the review agent already merges them under auto_merge[\"planned-task\"]. What happens to triage's own fix path and the triage-fix kind (reset-workspace, fix, verify, pull-request, close-stale-pr, factory/triage-<n>, the review agent's triage-fix eligibility)?",
+      "options": {
+        "a": "Keep the fix path for a Worker without a BUILD_AGENT binding (hasBuildAgent()): there no bug board can build, so triage still fixes; with a builder it only hands off.",
+        "b": "Remove it everywhere: delete the steps, the branch and the review agent's triage-fix kind; the policy's triage-fix key must keep parsing, so other repositories's policies stay valid.",
+        "c": "Keep it everywhere as a fallback for a hand-off the plan agent refuses (say, an issue that already has a board)."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t05"
+      ]
+    },
+    {
+      "id": "q5",
+      "text": "The droppable item: today nextActions() sends any failed fixing run to a person, even one a retry could fix (a lost sandbox), where a build attempt gets MAX_RETRIES (one). If it is kept, does a fix round's retry get its own cap or share the attempt's?",
+      "options": {
+        "a": "Keep it, with its own cap: one retry per fix round, a new status.json counter, so build attempts' retries stay separate.",
+        "b": "Keep it, sharing the attempt's MAX_RETRIES: a round's retry spends the task's failures count.",
+        "c": "Drop it: a failed fix round keeps going to a person, and the board stays smaller."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "out_of_scope": [
+    "Merging code, configs or dependencies without a person: a person still merges every planned task that changes them.",
+    "auto_merge for bump-deps pull requests.",
+    "Factory builds of .agents/ outside .agents/skills/, or pushes under .github/ (E3 is done as decided).",
+    "The /fix command (#124) and the questions-first planning flow (#123).",
+    "The website: the board page reads a bug board like any other, so apps/website/ is unchanged.",
+    "Widening auto_merge[\"planned-task\"] beyond q1's paths, or to code, later: a separate direction once the two-action goal is measured.",
+    "Removing the triage-fix key from the policy schema: other repositories's policies keep parsing.",
+    "A planner run for bug boards: the hand-off writes the board from the investigation only.",
+    "Measuring the at-most-2-manual-actions goal: a person measures it after the board lands."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "E1: review tests and agent docs for the planned-task merge list",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/review/report.test.ts",
+        "apps/factory/src/review/planned.test.ts",
+        "docs/agents/policy.md",
+        "docs/agents/build.md",
+        "docs/agents/review.md"
+      ],
+      "brief": "The merge rule for planned tasks is already coded: `mergeDecision()` in `apps/factory/src/review/report.ts` applies `policyRefusal()`/`autoMergeRefusal()` with `auto_merge[\"planned-task\"]`, `isSensitivePath`, the file-count and link checks, plus `plannedTaskRefusal()` for the board area. Only this repository's policy lists nothing, so a person merges every planned task. Read those two functions and their existing tests in `review/report.test.ts` first.\n\nAdd planned-task cases beside the triage-fix ones: with a policy whose `auto_merge[\"planned-task\"]` lists the q1 paths, an approved planned task changing only them merges; one that also changes a code path is refused as `final` (a person merges). In `review/planned.test.ts`, keep the area refusal (`plannedTaskRefusal()`) covered for a listed path outside the task's `files`.\n\nUpdate the docs that state the list is empty: `docs/agents/policy.md` (\"nothing for planned tasks yet\"), `docs/agents/review.md` (\"This repository lists nothing under `auto_merge[\"planned-task\"]`\"), and `docs/agents/build.md`'s Merging section (\"This repository lists none\"), all per q1's answer. Leave `AGENTS.md`'s sentence to t02. If q4 later removes the `triage-fix` kind, t05 adjusts these pages.",
+      "done": [
+        "New cases in apps/factory/src/review/report.test.ts: with a policy listing the q1 paths under auto_merge[\"planned-task\"], mergeDecision() merges an approved planned task that changes only them, and refuses (final) one that also changes a code path.",
+        "A case in apps/factory/src/review/planned.test.ts keeps plannedTaskRefusal() refusing a planned task that changes a path outside the task's files even when the policy lists it.",
+        "docs/agents/policy.md, docs/agents/review.md and docs/agents/build.md describe this repository's planned-task list per q1's answer, replacing the \"nothing for planned tasks yet\" statements.",
+        "vp run ready passes."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "E1: the auto_merge[\"planned-task\"] policy line (a person's task)",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        ".agents/policy.json",
+        "AGENTS.md"
+      ],
+      "brief": "`plannedForbidden()` in `apps/factory/src/protected.ts` bars every build from `.agents/policy.json`, so this task is built by a person and merged by the maintainer. Read `docs/agents/policy.md` (t01's update) and the q1 answer; the line lands only after the eval exists (`apps/factory/src/eval/`), which it does.\n\nAdd the q1 paths under `auto_merge[\"planned-task\"]` in `.agents/policy.json`, changing nothing else (the `triage-fix` line stays as it is until q4's answer lands in t05). Update the AGENTS.md sentences that state the list is empty: \"The list is empty here, so a person merges every planned task\" and, in the review rules, the matching clause about planned tasks.",
+      "done": [
+        ".agents/policy.json lists exactly the q1 paths under auto_merge[\"planned-task\"], nothing else changes, and the factory's parsePolicy() accepts the file.",
+        "AGENTS.md no longer says the planned-task list is empty or that a person merges every planned task.",
+        "A person builds it and the maintainer merges it; after the next deploy a maintainer confirms a docs-only planned task merged without a person."
+      ],
+      "size": "S",
+      "build": "person",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "#76: triage suggests the next label for an accepted feature",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/triage/",
+        ".agents/skills/triage/SKILL.md",
+        "docs/agents/triage.md"
+      ],
+      "brief": "For a feature request it accepts, triage's comment must end with `implement: run` (one area, one task's worth) or `plan: run` (several areas, open design questions, more than one pull request), a one-sentence reason, and a note that only a writer can add it. `triage: decline` and `triage: discuss` get no suggestion. Triage adds no `plan:` or `implement:` label.\n\nRead `apps/factory/src/triage/report.ts` (`investigationSchema`, `renderComment`, `finalState` in `labels.ts`), `triage/prompt.ts`, and `.agents/skills/triage/SKILL.md`'s feature-request section first. Add the suggestion and its reason to the investigation schema, decide it with a pure helper, and render it at the end of the comment only when the state is `accept` — the state is `accept` only for `feature.recommendation === \"accept\"`.\n\nTwo traps: the suggestion text names labels the model may then echo into `investigation.labels`, and `selectClassificationLabels()` in `triage/labels.ts` bars only `triage:`-prefixed labels — `implement: run` and `plan:` labels exist in the repository, so the agent could add one. It must also refuse `plan:` and `implement:` labels. A direction issue filed without a label is triaged like any issue; its suggestion points to `plan: run`.",
+      "done": [
+        "The investigation schema gains the suggestion (implement, plan or none) with a one-sentence reason, and a pure helper chooses it; triage/report.test.ts tests both.",
+        "Rendering tests in triage/report.test.ts: the suggestion, reason and writer-only note appear only for triage: accept; decline, discuss and non-feature comments show none.",
+        "selectClassificationLabels() also refuses plan: and implement: labels, with a unit test showing an agent that requests them adds none.",
+        ".agents/skills/triage/SKILL.md's feature-request section gives the implement-vs-plan criteria; docs/agents/triage.md documents the suggestion.",
+        "vp run ready passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "#78, plan side: a bug hand-off writes a one-task board",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/plan/",
+        "apps/factory/src/workers-test/",
+        "docs/agents/plan.md",
+        "docs/agents/build.md"
+      ],
+      "brief": "The plan agent learns the `implement: run` shortcut's bug twin: a trigger from the triage workflow (not a webhook) that writes a one-task board without a planner run. Read `apps/factory/src/plan/implement.ts` and `PlanWorkflow#implement` in `plan/workflow.ts` first, then `plan/webhook.ts` (`PlanTriggerKind`, `planRunId`, `planAuthority`) and `plan/board.ts` (`checkBoard`, `implementBoardErrors`, `Board.source`).\n\nAdd a `bug` trigger kind with `event` authority (`planAuthority()` must return it: the factory's own hand-over, so it is not `unverified`) and the triage run's id as `deliveryId`. It loads the issue live, refuses (with a comment) one that already has a board branch or whose default-branch policy is invalid, writes a `bugBoard()` beside `implementBoard()`: task `t01`, the bug's title, the investigation's summary and reproduction as the brief (capped as the implement board caps a long body), the q3 area, `build: \"factory\"`, no questions. `checkBoard()` must accept `source: \"bug\"` and check the shape as it checks an implement board's. Per q2, either record the hand-off as the approval and let the reconcile build, or publish with `plan: ready` and wait for a writer's `plan: approved`; either way the issue ends with a `plan:` label so triage stays off it. The board, brief and comment carry only capped agent text, and reach GitHub through `src/markdown.ts` as usual.\n\nA Workers-runtime test (`docs/workers-tests.md`, extend `src/workers-test/workflows/plan.test.ts`) drives the trigger end to end; the bug run needs no sandbox and no model turn, so script no model answer.",
+      "done": [
+        "A bug trigger (new PlanTriggerKind, event authority, the triage run as delivery id) writes board t01: the bug's title, the capped summary and reproduction as brief, the q3 area, built by the factory, no questions; checkBoard() accepts it.",
+        "The run refuses an issue that already has a board branch or an invalid policy, with a comment and no board written; the board is committed to factory/plan-<n> and the status comment posted.",
+        "Per q2: the hand-off records the approval and the build starts, or the issue is labeled plan: ready and waits for plan: approved; unit tests show the issue carries a plan: label, so triage's planLabel() stays off it.",
+        "A Workers-runtime test drives the bug run end to end: board committed, status comment posted, the label q2 chose.",
+        "docs/agents/plan.md and the docs/agents/build.md note on non-plan boards describe it; vp run ready passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "#78, triage side: hand confirmed bugs to the plan agent",
+      "depends_on": [
+        "t02",
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/triage/",
+        "apps/factory/src/branches.ts",
+        "apps/factory/src/review/",
+        "apps/factory/src/policy.ts",
+        "apps/factory/src/workers-test/",
+        ".agents/skills/triage/SKILL.md",
+        "docs/agents/triage.md",
+        "docs/agents/policy.md",
+        "docs/agents/review.md",
+        "AGENTS.md"
+      ],
+      "brief": "Triage stops writing fixes and hands a confirmed bug to the plan agent, as q4's answer disposes of the old fix path. Read `TriageWorkflow` in `apps/factory/src/triage/workflow.ts` (`shouldFix`, `#fix`, `#closeStalePullRequest`, `#requestReview`), `triage/report.ts` (`FixOutcome`, `renderFix`, `fixSchema`), `agents.ts` (`planAgent`, `hasBuildAgent`) and `review/pr.ts` (`isTriageFixBranch` eligibility) first.\n\nWhen the investigation confirms and reproduces a bug (today's `shouldFix` conditions) and the Worker has the q4 answer's setup, the run enqueues the t04 bug trigger on the issue's plan agent with the capped investigation (summary, reproduction, the files it names), reports the hand-off in the comment's fix section, and leaves the state label `triage: confirmed`. The comment tells a writer what starts the build, per q2. The investigation schema gains the bug's files (its root-cause paths, the q3 area's source).\n\nPer q4: keep the fix path for a Worker without a `BUILD_AGENT` binding (`hasBuildAgent()` gates `shouldFix` and the fix steps there), or remove reset-workspace, fix, verify, pull-request, close-stale-pr, `factory/triage-<n>` and the review agent's `triage-fix` eligibility and kind — the `triage-fix` policy key must keep parsing in `src/policy.ts` so other repositories' policies stay valid. Update `.agents/skills/triage/SKILL.md` (Fixing becomes the hand-off, with the files it names), `docs/agents/triage.md`, `docs/agents/policy.md` and `docs/agents/review.md` to match, and AGENTS.md's triage-steps, branches and review-rules lines.\n\nA Workers-runtime test (new `src/workers-test/workflows/triage.test.ts`, the first triage one) scripts the investigation of a confirmed bug and shows the plan agent's queue getting the trigger and no fix branch or pull request appearing.",
+      "done": [
+        "A triage run that confirms and reproduces a bug enqueues the bug trigger on the issue's plan agent with the capped investigation, and its comment reports the hand-off; the state label stays triage: confirmed.",
+        "The fix path follows q4 exactly: kept behind hasBuildAgent(), or removed with the factory/triage-<n> branch and the review agent's triage-fix eligibility, the triage-fix policy key still parsing.",
+        "The investigation schema names the bug's files and the run caps what it hands over; unit tests in triage/report.test.ts cover the new outcome and render.",
+        "A Workers-runtime test shows the hand-off: the plan agent's queue gets the trigger, no fix branch or pull request is created.",
+        ".agents/skills/triage/SKILL.md, docs/agents/triage.md, docs/agents/policy.md, docs/agents/review.md and AGENTS.md describe the new flow; vp run ready passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "#107: a triage run stops when the issue gains a plan label",
+      "depends_on": [
+        "t05"
+      ],
+      "files": [
+        "apps/factory/src/triage/",
+        "apps/factory/src/workers-test/",
+        "docs/agents/triage.md",
+        "AGENTS.md"
+      ],
+      "brief": "On #107 triage started on `issues.opened` 24 seconds before a writer added `plan: run`, kept going, and labeled the issue `triage: failed` 22 minutes later while the plan agent built it. `route()` in `triage/webhook.ts` skips `plan:`/`implement:` issues only when a delivery arrives, and today's live checks (`handOffToPlan()` in `triage/issue.ts`, called from load-issue, check-plan-label, the pull-request step, check-plan-label-again and mark-failed) leave gaps: the comment, labels and assign steps after a fix pull request opened, the owner assignment, and a run that fails before load-issue sets its `since` (null `since` checks only the labels now on the issue, and the plan agent removes `plan: run` when it starts).\n\nRead those functions and `planHandOff()` in `triage/labels.ts` first. Before every GitHub write — the comment, the labels, an owner assignment, a fix pull request, mark-failed — the run re-reads the issue's labels live and ends without writing when a `plan:` or `implement:` label is on the issue or was added since the run loaded it, after removing its own `triage: in progress`. A run that fails before load-issue needs a `since` fallback (the trigger's time, or the issue's creation for an `opened` trigger). Keep the checks inside the existing steps so replays stay honest, and cover the fix path if q4 kept it.\n\nExtend `src/workers-test/workflows/triage.test.ts` (from t05): the label lands after the run started, the run writes no comment and no label, and `triage: in progress` is gone.",
+      "done": [
+        "Every triage write step (comment, labels, assign, a fix pull request, mark-failed) re-reads the issue's labels live first and ends without writing when a plan: or implement: label is on it or was added since load-issue, removing triage: in progress.",
+        "A run that fails before load-issue still catches a label added since its trigger (a since fallback for a null one), so it can no longer label a planned issue triage: failed.",
+        "A Workers-runtime test: the label lands after the run started, the run writes no comment and no label, and triage: in progress is removed.",
+        "Unit tests in triage/labels.test.ts and triage/webhook.test.ts cover the pure helpers; docs/agents/triage.md and the AGENTS.md triage steps describe the checks.",
+        "vp run ready passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "Retry a fix round that failed in a way a retry can change",
+      "depends_on": [
+        "t06"
+      ],
+      "files": [
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/workers-test/",
+        "docs/agents/build.md",
+        "AGENTS.md"
+      ],
+      "brief": "Today `nextActions()` in `apps/factory/src/plan/schedule.ts` sends any failed `fixing` run to a person (`toPerson`), even one whose `RunOutcome` says `retry: true` (a lost sandbox), where a build attempt gets `MAX_RETRIES`. Read that branch, `RunOutcome`, `dispatch()`, `MAX_FIX_ROUNDS`, `STATUS_CAPS` and `parseStatus()` in `plan/status.ts` first.\n\nA fix round that fails with `retry: true` runs again on the same head, within q5's cap, before the task goes to a person; a failure past the cap, or with `retry: false`, still goes to a person. The retry counter lives in `status.json` (missing in old files reads as zero, capped by `parseStatus()` as `STATUS_CAPS` carries it), and the re-dispatched round must keep `buildRunId()`'s dedupe: a repeated dispatch of the same round starts nothing new — check what naming a re-run of the same round id does to the Workflow instance before choosing where the counter goes.\n\nKeep the change in the pure scheduler with unit tests in `plan/schedule.test.ts` and `plan/status.test.ts`, add a Workers-runtime test that drives the advance (per `docs/workers-tests.md`) past a failed round to its re-dispatch, and update `docs/agents/build.md`'s fix-rounds paragraph and the `schedule.ts` caps line in AGENTS.md. Dropped if q5 says so.",
+      "done": [
+        "nextActions(): a fixing run that failed with retry: true runs the same round again on the same head within q5's cap before toPerson(); past the cap, or with retry: false, the task still goes to a person (plan/schedule.test.ts).",
+        "The retry counter is part of status.json, capped by parseStatus() against STATUS_CAPS, and reads as zero when an old status file lacks it (plan/status.test.ts).",
+        "The re-dispatched round keeps its run id deduped: a repeated dispatch of the same round starts nothing new.",
+        "A Workers-runtime test shows the advance re-dispatching a failed round once, then handing the task to a person; docs/agents/build.md and AGENTS.md updated; vp run ready passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-10T13:23:44.614Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-10T13:23:44.614Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-10T13:23:44.614Z",
+      "kind": "recommended",
+      "option": "b",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q4",
+      "asked_at": "2026-12-10T13:23:44.614Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q5",
+      "asked_at": "2026-12-10T13:23:44.614Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
