@@ -347,3 +347,4 @@
 - 18:30Z #149 merged and deployed. Added plan: run on #155 to plan its tasks with q1=c.
 - 18:50Z check-in: #153 (#121 t07), #149 merged; #121 t08 drafted (eval.yml, the user applies + close-out). #123 t05 #156 in review. #137 t05 failed non-retryable: implementer says the area is too small (removing triage's fix path + investigation schema need files outside it; touches review merge rules = security code). #155 plan run failed validation twice (outline item 4 is 317 chars > 300); re-added plan: run. Archive pending: bsJNW, cke43, aZw56.
 - 18:59Z User "Yes": worker session_018ogydbdKzuhyNLS3PvqfiC builds #137 t05 by hand (feat/137-t05-triage-handoff); user approves PR and merge; afterwards re-plan/close out t05 on the board.
+- 19:05Z User "Yes": tear property-test trial queued in plan.md for after the 12-15 usage reset.
