@@ -298,3 +298,4 @@
 - 14:08Z #138 merged cebea22, deployed (48563188268). Resumed #124 t05 (removed and re-added plan: approved). Bug-fix worker session_018ogydYicQthjWqYMbAmpGP done.
 - 14:20Z #137 re-planned 14:04Z with the user's answers (t05 no longer on t02); r6 reviewed it clean and added plan: approved. #139 (#121 t03, docs) enqueued. #135 f2b80d9 CI green, factory review not posted yet. #124 t05 attempt 3 building.
 - 14:46Z check-in: #139 merged. Enqueued #135 (approved f2b80d9; t02 shows needs-person because the worker's commit is on its branch, expected), #140 (#137 t01), #141 (#137 t03), all approved heads, CI green, in area. #124 t05 a3 building. #134 waits for the user's choice (close + resume vs worker); /fix is ignored on needs-person tasks (writerFix), a gap to fix.
+- 14:50Z r6 rotates to r7 (context 268k/367k). Handoff in handoff.md.
