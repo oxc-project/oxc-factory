@@ -216,3 +216,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-10 17:35Z (r7): guided factory path for bugs
 - User: "keep existing working sessions and their tasks, remainings follow this path." The bugs 5-7+9 worker keeps its items. Every later bug (bug 8 eval batch once #121 is done, and new ones) goes to the factory as a guided `implement: run` issue: r7 has the code read and writes a spec-level brief (functions, files, change, edge cases, tests), the user approves filing (exact text), then /fix with precise findings if its PR goes wrong. Security-floor code (protected.ts, mergeDecision/review merge checks, markdown.ts, relay, token handling) stays with sessions. Factory-built code fixes need the user's merge.
+
+## 2026-12-10 17:55Z (r7): #155 q1
+- User: "yes" to c (fresh conversation in the build sandbox on BUILD_MODELS). The status comment showed c pre-ticked (the recommendation) with no answer recorded; r7 unticked and re-ticked c as the user, which started the answer run (plan: planning).
