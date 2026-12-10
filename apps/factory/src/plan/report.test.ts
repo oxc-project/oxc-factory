@@ -308,6 +308,18 @@ describe("the questions", () => {
     expect(shown).toBe("&lt;".repeat(74));
   });
 
+  it("says a detail question's tick is recorded without a re-plan", () => {
+    const body = render();
+    expect(body).toContain(
+      "the factory records a tick on a detail question's option without planning again, and plans again for an Other answer or task feedback",
+    );
+    // A carried design question's answer still plans again.
+    const design = render({ questions: [{ ...board().questions[0]!, kind: "design" }] });
+    expect(design).toContain(
+      "plans again for an Other answer, a design question's answer or task feedback",
+    );
+  });
+
   it("say a re-plan is pending instead of how to answer", () => {
     const body = render({ replan: true });
     expect(body).toContain("the factory is planning again");

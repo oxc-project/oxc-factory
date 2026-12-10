@@ -88,11 +88,13 @@ import {
 } from "./progress.ts";
 import {
   SKILL_PATH,
+  answersForTask,
   buildPrompt,
   continuePrompt,
   gatePrompt,
   resumePrompt,
   type FixRequest,
+  type TaskAnswer,
 } from "./prompt.ts";
 import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
 import {
@@ -124,6 +126,11 @@ type LoadedTask =
       kind: "ok";
       task: BoardTask;
       summary: string;
+      /**
+       * The recorded answers of the detail questions whose `tasks` name this task
+       * (`answersForTask()`), which the prompt shows beside the brief, a fix round's too.
+       */
+      answers: TaskAnswer[];
       /**
        * Which shortcut wrote the board (`Board["source"]`), or null for a planned board. A
        * shortcut's one task has every path as its area, so no planner narrowed it: the build keeps
@@ -361,7 +368,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         ? { status: "superseded", reason: loaded.reason }
         : failed(loaded.reason, false, { kind: "board" });
     }
-    const { task, summary, source, approvedSha, fix } = loaded;
+    const { task, summary, answers, source, approvedSha, fix } = loaded;
     // The board's shortcut, if any: an `implement: run` board, whose prompt says so, or a bug
     // hand-off's, whose task is the bug. Both have every path as their area (`wide`).
     const implement = source === "implement";
@@ -462,6 +469,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         issue: trigger.issue,
         summary,
         task,
+        answers,
         implement,
         steps,
         ...(fix ? { fix } : {}),
@@ -907,6 +915,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       kind: "ok",
       task,
       summary: checked.board.summary,
+      answers: answersForTask(checked.board, task.id),
       source: checked.board.source ?? null,
       approvedSha: read.approvedSha,
       fix: null,

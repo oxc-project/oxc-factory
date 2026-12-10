@@ -1,5 +1,5 @@
 import { FIX_COMMAND } from "../fix-command.ts";
-import type { BoardTask } from "../plan/board.ts";
+import type { Board, BoardAnswer, BoardQuestion, BoardTask } from "../plan/board.ts";
 import { BUILD_CONFIG_NAMES } from "../protected.ts";
 import { MAX_FIX_TEXT, type FixFindings } from "../review/planned.ts";
 import type { TurnShortfall } from "./budget.ts";
@@ -65,6 +65,72 @@ function oneLine(text: string): string {
   return escapeWrapperTags(text.replaceAll(/\s+/g, " ").trim());
 }
 
+/**
+ * A detail question's answer, as the build prompt shows it beside the brief: the question, what a
+ * writer chose (its option's text, or their own words), and who answered.
+ */
+export interface TaskAnswer {
+  question: BoardQuestion;
+  answer: BoardAnswer;
+}
+
+/**
+ * The answers the build prompt shows for task `taskId`: those of the detail questions whose
+ * `tasks` name it (`BoardQuestion["tasks"]`), in the board's order. A design question's answer
+ * changed the task list itself, so no brief follows it, and a question that names no task (a
+ * design question, or one planned before questions named tasks) is not shown.
+ */
+export function answersForTask(board: Board, taskId: string): TaskAnswer[] {
+  const answers: TaskAnswer[] = [];
+  for (const [index, question] of board.questions.entries()) {
+    if (question.kind === "design") continue;
+    if (!(question.tasks ?? []).includes(taskId)) continue;
+    const answer = board.answers[index];
+    if (answer === undefined) continue;
+    answers.push({ question, answer });
+  }
+  return answers;
+}
+
+/** What an answer chose, on one line: its option's text, or the writer's own words. */
+function answerChoice(question: BoardQuestion, answer: BoardAnswer): string {
+  if (answer.kind === "other") return `Other: ${oneLine(answer.text ?? "")}`;
+  const option = answer.option === null ? undefined : question.options[answer.option];
+  const letter = answer.option ?? "?";
+  return option === undefined ? `option ${letter}` : `${letter}. ${oneLine(option)}`;
+}
+
+/** Who gave an answer, on the same line: the writer, or the planner's untouched recommendation. */
+function answeredBy(answer: BoardAnswer): string {
+  if (answer.by === null) return " (the planner's recommendation; no writer has answered)";
+  const at = answer.at === null ? "" : ` at ${oneLine(answer.at)}`;
+  return ` (answered by ${oneLine(answer.by)}${at})`;
+}
+
+/**
+ * The answers a task's brief follows, as the prompt shows them: each question, the chosen option
+ * or the writer's own words, and who answered, wrapped as data, and the rule that a recorded
+ * answer wins over the brief where they differ.
+ */
+export function answersSection(answers: readonly TaskAnswer[]): string[] {
+  if (answers.length === 0) return [];
+  const lines = [
+    "",
+    "Answers to the detail questions this task's brief follows, as the factory recorded them:",
+  ];
+  for (const { question, answer } of answers) {
+    lines.push(
+      `- ${oneLine(question.id)}: ${oneLine(question.text)} — ${answerChoice(question, answer)}${answeredBy(answer)}`,
+    );
+  }
+  lines.push(
+    "",
+    "A recorded answer wins over the brief where they differ: build to the answer, and say in your report that you did.",
+    "",
+  );
+  return lines;
+}
+
 export interface BuildPromptInput {
   repo: string;
   headSha: string;
@@ -73,6 +139,12 @@ export interface BuildPromptInput {
   /** The board's summary of the whole plan. */
   summary: string;
   task: BoardTask;
+  /**
+   * The recorded answers of the detail questions whose `tasks` name this task
+   * (`answersForTask()`): the prompt shows them beside the brief, and says that where one
+   * differs from the brief the answer wins.
+   */
+  answers?: readonly TaskAnswer[];
   /**
    * Whether the board is an `implement: run` board: the task is the issue itself, and its area is
    * every path but the ones the factory never commits from it.
@@ -166,6 +238,7 @@ export function buildPrompt({
   issue,
   summary,
   task,
+  answers = [],
   implement = false,
   fix,
   steps,
@@ -209,6 +282,7 @@ export function buildPrompt({
     `Title: ${oneLine(task.title)}`,
     "Brief:",
     escapeWrapperTags(task.brief.trim() || "(empty)"),
+    ...answersSection(answers),
     "Done when:",
     ...task.done.map((done) => `- ${oneLine(done)}`),
     "</task>",

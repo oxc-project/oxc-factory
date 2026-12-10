@@ -17,7 +17,8 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { planBoxLine, type Tick } from "../../plan/answers.ts";
-import { APPROVAL_FILE, BOARD_FILE } from "../../plan/board.ts";
+import { APPROVAL_FILE, BOARD_FILE, checkBoard } from "../../plan/board.ts";
+import { NO_POLICY } from "../../policy.ts";
 import { planBranch } from "../../plan/branch.ts";
 import { BUG_HAND_OFF } from "../../plan/implement.ts";
 import { planRunId, statusMarker, type BugTrigger, type PlanTrigger } from "../../plan/webhook.ts";
@@ -96,6 +97,37 @@ const TASKS_PLAN = {
       options: ["Static", "Server-rendered"],
       recommended: "a" as const,
       kind: "design" as const,
+    },
+  ],
+  out_of_scope: [],
+};
+
+/**
+ * A plan `checkPlan()` accepts whose one detail question names t01: its brief follows the
+ * question ("per q1") rather than baking the recommendation in, so a writer's answer is what the
+ * build reads.
+ */
+const DETAIL_PLAN = {
+  summary: "Add a page to the website.",
+  tasks: [
+    {
+      id: "t01",
+      title: "Add the page",
+      depends_on: [],
+      files: ["apps/website/src/"],
+      brief: "Add the page, its route named per q1.",
+      done: ["the page is served"],
+      size: "S" as const,
+    },
+  ],
+  questions: [
+    {
+      id: "q1",
+      text: "Which name should the page's route use?",
+      options: ["/about", "/team"],
+      recommended: "a" as const,
+      kind: "detail" as const,
+      tasks: ["t01"],
     },
   ],
   out_of_scope: [],
@@ -1002,5 +1034,135 @@ describe("the plan Workflow", () => {
     });
     expect(fakeSandbox().starts).toHaveLength(1);
     await staleRun.dispose();
+  }, 120_000);
+
+  it("records a detail question's tick as a patch, with no sandbox and no planner", async () => {
+    // A plan run with no design question plans the tasks in the same conversation, its one
+    // detail question naming t01.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      {
+        when: "Read the code you need, then return the plan.",
+        toolCalls: [{ name: "think_final_answer", args: DETAIL_PLAN }],
+      },
+    ]);
+    const plan = planTrigger("delivery-15");
+    const planRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(plan),
+      params: plan,
+    });
+    await planRun.waitForStatus("complete");
+    const published = (await planRun.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+    await planRun.dispose();
+    // One planner conversation, one sandbox: the plan run's.
+    expect(fakeModel().requests).toHaveLength(2);
+    expect(fakeSandbox().starts).toHaveLength(1);
+
+    // The writer ticks the other option of the detail question.
+    const comment = statusComment();
+    const at = "2026-12-10T13:00:00Z";
+    comment.body = comment.body
+      .replace("- [x] **q1 a.**", "- [ ] **q1 a.**")
+      .replace("- [ ] **q1 b.**", "- [x] **q1 b.**");
+    const answer = answerTrigger("delivery-16", {
+      comment: comment.id,
+      revision: published.sha,
+      ticks: [{ kind: "option", question: "q1", choice: "b" }],
+      at,
+    });
+    const answerRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(answer),
+      params: answer,
+    });
+    const recorded = (await answerRun.step("record-answers")) as string;
+    await answerRun.waitForStatus("complete");
+    // A patch: the revision is the board, with no re-plan, and nothing plans it again.
+    expect(await answerRun.output()).toMatchObject({
+      status: "answers-recorded",
+      sha: recorded,
+      tasks: null,
+      patch: true,
+    });
+    await answerRun.dispose();
+    expect(fakeModel().requests).toHaveLength(2);
+    expect(fakeSandbox().starts).toHaveLength(1);
+    const labels =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.labels.map((label) => label.name) ?? [];
+    expect(labels).not.toContain("plan: planning");
+    expect(labels).toContain("plan: ready");
+
+    // The revision keeps the tasks and the answer, and passes the factory's checks, so the
+    // board can still be approved.
+    const text = fakeGitHub().fileAt(BOARD_FILE, recorded) ?? "";
+    const revision = JSON.parse(text) as WrittenBoard;
+    expect(revision.phase).toBeUndefined();
+    expect(revision.replan).toBe(false);
+    expect(revision.tasks.map((task) => task.id)).toEqual(["t01"]);
+    expect(revision.answers).toEqual([
+      {
+        question: "q1",
+        asked_at: expect.any(String),
+        kind: "option",
+        option: "b",
+        text: null,
+        by: "maintainer",
+        at,
+        comment: null,
+      },
+    ]);
+    expect(checkBoard(text, { repo: REPO, issue: ISSUE }, NO_POLICY)).toMatchObject({ ok: true });
+
+    // The re-render ticks the answer the writer gave.
+    expect(statusComment().body).toContain(
+      "- [x] **q1 b.** /team (answered by `maintainer` at 2026-12-10T13:00:00Z)",
+    );
+
+    // An Other answer on the same detail question is no patch: its own words may change the
+    // design, so the run records it with `replan: true` and plans again.
+    const other = fakeGitHub().seedComment(ISSUE, {
+      body: "> Question q1: Which name should the page's route use?\nUse /contact instead.",
+      user: "maintainer",
+      createdAt: "2030-01-01T00:00:00Z",
+    });
+    const quote: PlanTrigger = {
+      issue: ISSUE,
+      kind: "answer",
+      deliveryId: "delivery-17",
+      sender: "maintainer",
+      comment: other.id,
+    };
+    const replanRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(quote),
+      params: quote,
+    });
+    const replanSha = (await replanRun.step("record-answers")) as string;
+    const replanBoard = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, replanSha) ?? "",
+    ) as WrittenBoard;
+    expect(replanBoard.replan).toBe(true);
+    expect(replanBoard.answers).toEqual([
+      {
+        question: "q1",
+        asked_at: expect.any(String),
+        kind: "other",
+        option: null,
+        text: "Use /contact instead.",
+        by: "maintainer",
+        at: "2030-01-01T00:00:00Z",
+        comment: other.id,
+      },
+    ]);
+    // The rest of the re-plan is not what this test is about.
+    await replanRun.terminate();
+    await replanRun.dispose();
   }, 120_000);
 });
