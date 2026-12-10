@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Agents } from "./Agents";
 import { MergeChecker } from "./Safety";
 import type { EdgeId, NodeId } from "./sim/engine";
@@ -58,10 +58,95 @@ function SecHead({ n, title, sub }: { n?: number; title: string; sub: string }) 
   );
 }
 
+function useActiveSection(ids: string[]) {
+  const [active, setActive] = useState(ids[0]);
+  const [progress, setProgress] = useState(0);
+  useEffect(() => {
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) if (e.isIntersecting) setActive(e.target.id);
+      },
+      { rootMargin: "-25% 0px -70% 0px" },
+    );
+    ids.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) io.observe(el);
+    });
+    const onScroll = () => {
+      const h = document.documentElement;
+      setProgress(Math.min(1, h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight)));
+    };
+    onScroll();
+    addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      io.disconnect();
+      removeEventListener("scroll", onScroll);
+    };
+  }, [ids]);
+  return { active, progress };
+}
+
+const IDS = ["top", ...CONTENTS.map(([h]) => h.slice(1))];
+
+function Toc() {
+  const { active, progress } = useActiveSection(IDS);
+  const [open, setOpen] = useState(false);
+  const sheet = useRef<HTMLDivElement>(null);
+  const i = CONTENTS.findIndex(([h]) => h === "#" + active);
+  const current = i >= 0 ? `${i + 1}. ${CONTENTS[i][1]}` : "Overview";
+  const items = (
+    <ol>
+      <li className={active === "top" ? "on" : ""}>
+        <a href="#top" onClick={() => setOpen(false)}>
+          <span className="toc-n">0</span>Overview
+        </a>
+      </li>
+      {CONTENTS.map(([h, t], k) => (
+        <li key={h} className={"#" + active === h ? "on" : ""}>
+          <a href={h} onClick={() => setOpen(false)} aria-current={"#" + active === h ? "true" : undefined}>
+            <span className="toc-n">{k + 1}</span>
+            {t}
+          </a>
+        </li>
+      ))}
+    </ol>
+  );
+  return (
+    <>
+      <aside className="side" aria-label="Contents">
+        <div className="side-in">
+          <div className="side-title">How oxc-factory works</div>
+          {items}
+          <div className="side-progress" aria-hidden="true">
+            <i style={{ transform: `scaleX(${progress})` }} />
+          </div>
+        </div>
+      </aside>
+      <div className="mtoc">
+        <button className="mtoc-bar" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className="mtoc-label">Contents</span>
+          <span className="mtoc-cur">{current}</span>
+          <span className="mtoc-caret" aria-hidden="true">
+            {open ? "▴" : "▾"}
+          </span>
+          <i className="mtoc-progress" style={{ transform: `scaleX(${progress})` }} aria-hidden="true" />
+        </button>
+        {open && (
+          <div className="mtoc-sheet" ref={sheet}>
+            {items}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function App() {
   const [ref, setRef] = useState<"agents" | "triggers">("agents");
   return (
-    <>
+    <div className="doc">
+      <Toc />
+      <main className="doc-main">
       <header className="hero band" id="top">
         <div className="wrap">
           <div className="crumb">oxc-factory · team guide</div>
@@ -69,18 +154,8 @@ export function App() {
           <p className="sub">
             oxc-factory runs AI agents on Cloudflare that fix bugs, review pull requests, upgrade dependencies and build approved plans for this
             repository. The agents hold no credentials: the factory's own code makes every change on GitHub and decides what merges. This guide walks
-            through it with two examples, then lets you try it.
+            through it with three examples, then lets you try it.
           </p>
-          <nav className="toc" aria-label="Contents">
-            <div className="toc-title">Contents</div>
-            <ol>
-              {CONTENTS.map(([h, t]) => (
-                <li key={h}>
-                  <a href={h}>{t}</a>
-                </li>
-              ))}
-            </ol>
-          </nav>
           <figure className="overview">
             <HeroMap />
             <figcaption>The parts, and the path every event takes. Only the Workflow writes to GitHub; the model works in the sandboxed zone.</figcaption>
@@ -158,6 +233,7 @@ export function App() {
       <footer className="band foot">
         <div className="wrap">Sources: README.md, AGENTS.md, docs/agents/ and .agents/policy.json in oxc-project/oxc-factory.</div>
       </footer>
-    </>
+      </main>
+    </div>
   );
 }
