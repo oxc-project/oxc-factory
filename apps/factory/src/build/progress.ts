@@ -512,11 +512,15 @@ function endPhrase(repo: string, issue: number, run: RunProgress, end: ProgressE
     case "superseded":
       return `**Superseded** ${took}: the board no longer names this run.`;
     case "failed": {
-      // The scheduler sends every failed fix round to a person, and retries an attempt only
-      // while it has retries left, which the run does not know.
+      // The scheduler retries an attempt only while it has retries left, and follows a review's
+      // or a conflict's round with another only while it has rounds left and its pull request
+      // still needs one, which the run does not know; a writer's round, or a failure a retry
+      // cannot change, goes to a person.
       const next =
         run.round !== null
-          ? "The task goes to a person."
+          ? end.retry && run.cause !== "writer"
+            ? "The scheduler starts another fix round if the task has one left and still needs it; otherwise the task goes to a person."
+            : "The task goes to a person."
           : end.retry
             ? "The scheduler starts another attempt if the task has one left."
             : "Another attempt would fail the same way; a person decides.";
