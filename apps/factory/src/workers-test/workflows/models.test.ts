@@ -3,8 +3,8 @@
  * Workflow's prepare step reads the repository's `.agents/models.json` at the default branch's head
  * through the GitHub API (`prepareSandbox()`, `src/steps.ts`), `SandboxAgent.prepare()` resolves the
  * agent's pair from it and the factory's `FACTORY_MODELS` (`chooseModels()`, `src/model.ts`) and
- * logs `models-chosen` with where it came from, and the planner's turn calls that pair: the fake
- * model records the model id each request went to.
+ * logs `models-chosen` with where it came from, and the planner's turns (the questions round, then
+ * the plan) call that pair: the fake model records the model id each request went to.
  *
  * A pair the factory's allowlist does not name is refused like an invalid file: the run calls the
  * factory's choice, and `models-invalid` is logged.
@@ -52,6 +52,12 @@ const PLAN = {
   out_of_scope: [],
 };
 
+/** A phrase of the questions round's prompt, which comes before the planner's turn. */
+const DESIGN_TEST = "decide whether the plan depends on a design decision";
+
+/** The questions round the planner returns: no design decision, so the run goes on to the plan. */
+const NO_QUESTIONS = { summary: "Add a page to the website.", questions: [], outline: [] };
+
 function trigger(issue: number): PlanTrigger {
   return { issue, kind: "plan", deliveryId: `delivery-${issue}`, labeler: "maintainer" };
 }
@@ -90,7 +96,10 @@ async function startPlan(issue: number, modelsFile: string | null): Promise<RunH
     labels: ["plan: run"],
     events: [{ event: "labeled", label: "plan: run", actor: "maintainer" }],
   });
-  fakeModel().answer({ toolCalls: [{ name: "think_final_answer", args: PLAN }] });
+  fakeModel().answer(
+    { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+    { toolCalls: [{ name: "think_final_answer", args: PLAN }] },
+  );
   return startRun({
     workflow: "PLAN_WORKFLOW",
     agent: { binding: "PLAN_AGENT", name: `${REPO}#${issue}` },
@@ -118,8 +127,8 @@ describe("the models a run calls", () => {
       await run.dispose();
     }
 
-    // The planner's turn called the repository's primary, not the code default.
-    expect(fakeModel().models).toEqual([DEEPSEEK]);
+    // The planner's turns called the repository's primary, not the code default.
+    expect(fakeModel().models).toEqual([DEEPSEEK, DEEPSEEK]);
     // The file was read at the default branch's head, through the API.
     expect(logs.info.find((entry) => entry.event === "models-read")).toMatchObject({
       runId: run.id,
@@ -149,7 +158,7 @@ describe("the models a run calls", () => {
     }
 
     // The factory's default pair answered, and the run went on as if the file named none.
-    expect(fakeModel().models).toEqual([GLM]);
+    expect(fakeModel().models).toEqual([GLM, GLM]);
     expect(logs.info.find((entry) => entry.event === "models-chosen")).toMatchObject({
       runId: run.id,
       agent: "plan",
