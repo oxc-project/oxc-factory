@@ -70,7 +70,7 @@ oxc-factory is an autonomous software factory: Cloudflare Workers that run maint
     - `webhook.ts`: `route()`, which decides what starts a run.
     - `agent.ts`: `TriageAgent`, one per issue.
     - `workflow.ts`: `TriageWorkflow`, the run.
-      - Steps: load-issue → reset-conversation → prepare → read-skill → investigate (`step.prompt`) → record-investigation → check-plan-label → for feature requests, find-owners → assign → then comment → labels → (for a confirmed, reproduced bug, check-plan-label-before-hand-off → hand-off: a `bug` trigger on the issue's plan agent, `BugTrigger`, carrying `bugHandOff()`; comment-not-handed-off or comment-hand-off-failed when it did not happen) → record-end → cleanup, or mark-failed → cleanup.
+      - Steps: load-issue → reset-conversation → prepare → read-skill → investigate (`step.prompt`) → record-investigation → check-plan-label → for feature requests, find-owners → assign → then comment → labels → (for a confirmed, reproduced bug, decide-hand-off before the comment, then check-plan-label-before-hand-off → hand-off: a `bug` trigger on the issue's plan agent, `BugTrigger`, carrying `bugHandOff()`; comment-not-handed-off or comment-hand-off-failed when it did not happen) → record-end → cleanup, or mark-failed → cleanup.
     - `issue.ts`: loading the issue and setting its state label.
     - `labels.ts`, `report.ts`, `context.ts`, `prompt.ts`: state labels, the investigation's schema, the hand-off's capped payload (`bugHandOff()`) and the comment's rendering, the issue as the prompt shows it, and the system prompt.
   - `src/review/`, the pull-request review agent:

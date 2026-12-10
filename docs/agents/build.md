@@ -23,7 +23,7 @@ The writes are best effort: a failed write is logged (`progress-write-failed`) a
 
 ## Bugs
 
-A bug board's task is the triage agent's investigation of a bug it confirmed and reproduced: the bug's title, and its summary, reproduction, root cause and the files it names as the brief ([plan](plan.md#bugs)). Its area is every path, so the build checks it as it checks an `implement: run` board's: the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time are refused. The board is approved by the hand-off itself when the bug is small and its author can push a fix, so the factory builds it without waiting for a person; every other bug's board waits for a writer's `plan: approved`. A person merges the pull request unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
+A bug board's task is the triage agent's investigation of a bug it confirmed and reproduced: the bug's title, and its summary, reproduction, root cause and the files it names as the brief ([plan](plan.md#bugs)). Its area is every path, so the build checks it as it checks an `implement: run` board's: the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time are refused. Every bug board waits for a writer's `plan: approved`, whoever filed the bug: triage's hand-off does not approve it (see [triage](triage.md)). A person merges the pull request unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
 
 ## Drafts
 

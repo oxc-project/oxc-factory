@@ -181,7 +181,8 @@ function approveTrigger(deliveryId: string): PlanTrigger {
 
 /**
  * A bug hand-off's trigger, as the triage run enqueues it: the triage run's id as the delivery,
- * the capped investigation, and whether the hand-off approves the board (q2).
+ * the capped investigation, and whether the hand-off approves the board (`BugHandOff.approved`;
+ * triage itself never sets it today, so the approved path is the plan run's own support).
  */
 function bugTrigger(deliveryId: string, approved: boolean): BugTrigger {
   return {
@@ -521,7 +522,7 @@ describe("the plan Workflow", () => {
     await run.dispose();
   }, 90_000);
 
-  it("approves a small bug's board as the hand-off's own, and the reconcile starts the build", async () => {
+  it("approves a bug board the hand-off approves, and the reconcile starts the build", async () => {
     seedBug();
     const run = await startRun({
       workflow: "PLAN_WORKFLOW",

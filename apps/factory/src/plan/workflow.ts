@@ -1474,7 +1474,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * the run loads the issue live, refuses one that already has a board branch or whose
    * default-branch policy is invalid (with a comment and no board), and writes the one-task board
    * `bugBoard()` makes from the investigation the trigger carries. When the hand-off approves the
-   * board (q2: a small bug whose author can push a fix), the run adds `plan: approved`, records it
+   * board (`BugHandOff.approved`, which triage never sets today), the run adds `plan: approved`, records it
    * as the approval — naming the hand-off, not a person, with the event of the label it added —
    * and its reconcile starts the build. Otherwise it publishes the board with `plan: ready`, and
    * a writer's `plan: approved` starts it. Either way the issue ends with a `plan:` label, so

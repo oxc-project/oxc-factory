@@ -207,7 +207,8 @@ export interface PlanTrigger {
   tip?: string;
   /**
    * A `bug` trigger's hand-over: the triage agent's capped investigation of the bug it confirmed
-   * and reproduced, and whether the hand-off approves the board the run writes. Never a
+   * and reproduced, and whether the hand-off approves the board the run writes (triage never does
+   * today: `BugHandOff.approved`). Never a
    * webhook's: the triage run enqueues the trigger on the plan agent, and its `deliveryId` is the
    * triage run's id.
    */
@@ -232,8 +233,11 @@ export interface BugHandOff {
   /** The files the investigation names, relative to the repository root. */
   files: string[];
   /**
-   * Whether the hand-off approves the board it writes: a small bug whose author can push a fix
-   * (q2). Otherwise the board waits for a writer's `plan: approved`.
+   * Whether the hand-off approves the board it writes; otherwise the board waits for a writer's
+   * `plan: approved`. Nothing in the plan run checks why it was set: the sender decides. Triage
+   * always sends false (`bugHandOff()` in `src/triage/report.ts`): the brief is the investigation,
+   * which text from people who cannot push can steer, so q2 of #137, approving a small bug whose author can push a fix, is deferred, so triage never sets it.
+   * Do not set it from a new sender without solving that.
    */
   approved: boolean;
 }

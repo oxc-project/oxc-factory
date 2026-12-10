@@ -182,12 +182,16 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         ? null
         : !shouldHandOff(investigation)
           ? { status: "not-handed-off", reason: noHandOffReason(investigation) }
-          : this.env.PLAN_REPO.toLowerCase() !== this.env.TRIAGE_REPO.toLowerCase()
-            ? {
-                status: "not-handed-off",
-                reason: "the factory's plan agent serves another repository",
+          : // In a step, so a replay reads the decision the comment was posted with, never the
+            // bindings as a later deploy has them.
+            await step.do("decide-hand-off", async (): Promise<HandOff> => {
+              if (this.env.PLAN_REPO.toLowerCase() === this.env.TRIAGE_REPO.toLowerCase()) {
+                return { status: "handed-off" };
               }
-            : { status: "handed-off" };
+              const reason = "the factory's plan agent serves another repository";
+              log("bug-not-handed-off", { runId, reason }, "warn");
+              return { status: "not-handed-off", reason };
+            });
 
     const state = finalState(investigation);
     const duplicateOf =
