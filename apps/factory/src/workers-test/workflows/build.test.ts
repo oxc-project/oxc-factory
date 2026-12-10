@@ -8,7 +8,7 @@
  * best-effort GitHub writes whose `advance`s start plan runs that would outlive the test. Every
  * other step runs against the fakes.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { BoardTask } from "../../plan/board.ts";
 import type { BuildTrigger } from "../../build/trigger.ts";
 import { fakeSandbox } from "../fakes/container.ts";
@@ -67,6 +67,13 @@ describe("the build agent's run", () => {
   });
 
   it("fails an attempt whose sandbox stopped during the turn with a retry, whatever the report says", async () => {
+    const exits: { level: string; entry: Record<string, unknown> }[] = [];
+    for (const level of ["log", "warn", "error"] as const) {
+      vi.spyOn(console, level).mockImplementation((entry?: unknown) => {
+        const fields = entry as Record<string, unknown> | undefined;
+        if (fields?.event === "sandbox-exit") exits.push({ level, entry: fields });
+      });
+    }
     fakeSandbox()
       .scriptPrepare({ headSha: head })
       .also([{ command: "vp run ready", answer: { stops: true } }]);
@@ -119,7 +126,20 @@ describe("the build agent's run", () => {
       // No continuation and no verify: the workspace is gone.
       await run.waitForStatus("complete");
       expect(fakeSandbox().ran("vp run ready")).toHaveLength(1);
+      // The run's log names how the sandbox ended: killed, not destroyed by the factory.
+      expect(exits).toEqual([
+        {
+          level: "error",
+          entry: expect.objectContaining({
+            runId: "build-124-t05-a1",
+            byFactory: false,
+            exitCode: 137,
+            uptimeMs: expect.any(Number),
+          }),
+        },
+      ]);
     } finally {
+      vi.restoreAllMocks();
       await run.dispose();
     }
   }, 60_000);
