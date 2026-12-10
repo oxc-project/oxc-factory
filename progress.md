@@ -340,3 +340,4 @@
 - 17:55Z check-in: #144 (#137 t04), #148, #150, #152 merged. Enqueued #153 (#121 t07, in area). #149 (#123 t04) approved after 2 fix rounds but now conflicts (dirty) and sits needs-person; a worker to merge main into factory/build-123-t04 was refused by the permission check: asking the user. #155 board published (plan: ready): 6 tasks, q1 (self-review conversation/models; recommended c). Archived 5 finished workers. status.sh now lists #155. Subagent reading suggestions on #144/#148/#150.
 - 17:58Z Suggestions on #144/#148/#150: bug list 10 (bug board prompt uses implement not wide; two doc lines).
 - 18:00Z #154 approved at 75bfefb, CI green; enqueued. Two nit suggestions (fit.ts comment-id width convention; questionsRoundOf optional sha could be required), both fail-safe; not listed.
+- 18:03Z #154 merged (bugs 5, 6, 7, 9). Bugs worker session_018ogydbsJNWs3mPM9zuYzJY done; archive at next check-in.
