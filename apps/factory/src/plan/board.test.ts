@@ -14,6 +14,7 @@ import {
   optionText,
   parseApproval,
   planOutputSchema,
+  carriedQuestionsRound,
   questionsRoundOf,
   rootError,
   validatePlan,
@@ -538,6 +539,20 @@ describe("questionsRoundOf", () => {
   });
 });
 
+describe("carriedQuestionsRound", () => {
+  it("carries the direction's rounds across a tasks revision, so a re-plan is still capped", () => {
+    expect(carriedQuestionsRound(null)).toEqual({});
+    expect(carriedQuestionsRound(JSON.stringify({ summary: "A plan." }))).toEqual({});
+    const second = JSON.stringify({ phase: "questions", questions_round: 2 });
+    const tasks = JSON.stringify({ summary: "A plan.", ...carriedQuestionsRound(second) });
+    expect(questionsRoundOf(tasks)).toBe(2);
+    // The re-plan after that tasks revision asks no third round.
+    const question = { id: "q1", text: "Which?", options: ["x", "y"], recommended: "a" };
+    const round = { summary: "S.", questions: [question], outline: ["t01: x"] };
+    expect(validateQuestions(round, questionsRoundOf(tasks)).ok).toBe(false);
+  });
+});
+
 describe("answerErrors", () => {
   const question: BoardQuestion = {
     id: "q1",
@@ -608,6 +623,21 @@ describe("checkBoard", () => {
       ok: true,
       board: committed,
     });
+  });
+
+  it("keeps the questions rounds a tasks revision carries, and refuses a round past the cap", () => {
+    const carried = { ...board(), questions_round: 2 };
+    expect(checkBoard(JSON.stringify(carried), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: carried,
+    });
+    const over = checkBoard(
+      JSON.stringify({ ...board(), questions_round: 3 }),
+      expected,
+      NO_POLICY,
+    );
+    expect(over.ok).toBe(false);
+    if (!over.ok) expect(over.errors.join("\n")).toContain("questions_round is 3");
   });
 
   it("keeps task feedback on a board that waits for its re-plan, and refuses it elsewhere", () => {

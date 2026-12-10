@@ -144,8 +144,9 @@ function questionLines(board: Board): string[] {
 }
 
 /**
- * A task's state cell: the state, its pull request, why it needs a person, its drafted diff, and
- * its progress comment.
+ * A task's state cell: the state, its pull request, why it needs a person, its drafted diff, a
+ * writer's `/fix` waiting for a free slot (`TaskStatus.fix_request`, a fixed phrase linking the
+ * comment), and its progress comment.
  */
 function stateCell(
   repo: string,
@@ -158,7 +159,12 @@ function stateCell(
   const reason = task.reason === null ? "" : `: ${cutShown(cell(task.reason), SHOWN_REASON_CHARS)}`;
   const diff = task.state === "drafted" && draft !== null ? ` · [diff](${draft})` : "";
   const link = progress === null ? "" : ` · [progress](${progress})`;
-  return `${task.state}${attempt}${pr}${reason}${diff}${link}`;
+  const request = task.fix_request;
+  const waiting =
+    request === undefined
+      ? ""
+      : ` · [/fix](https://github.com/${repo}/pull/${request.pr}#issuecomment-${request.comment}) waits for a free slot`;
+  return `${task.state}${attempt}${pr}${reason}${diff}${waiting}${link}`;
 }
 
 /**

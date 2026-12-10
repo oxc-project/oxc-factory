@@ -126,9 +126,9 @@ export type Action =
   | { kind: "build"; task: string; attempt: number; board: string }
   /**
    * Start fix round `round` of board revision `board`, on the task's pull request, at `head`.
-   * `comment` is the writer's `/fix` comment id (`cause: "writer"`), which the round reads again;
-   * absent on a review's or a conflict's round, and on a writer's round the scheduler resends
-   * without the request that named it.
+   * `comment` is the writer's `/fix` comment id (`cause: "writer"`, `TaskStatus.fix_comment`),
+   * which the round reads again, a resent trigger included; absent on a review's or a conflict's
+   * round, and on a writer's round dispatched before the status recorded it.
    */
   | {
       kind: "fix";
@@ -381,6 +381,7 @@ export function nextActions(
       if (run.kind === "running") continue;
       if (run.kind === "succeeded" || run.kind === "failed") s.sandbox_ms += run.ms;
       Object.assign(task, { state: "merged", head: pr.head, fix_cause: null, reason: null });
+      delete task.fix_comment;
       continue;
     }
     if (RUNNING_STATES.includes(task.state)) {
@@ -389,6 +390,7 @@ export function nextActions(
       const fixing = task.state === "fixing";
       const fixCause = task.fix_cause;
       task.fix_cause = null;
+      delete task.fix_comment;
       if (run.kind === "failed") {
         if (fixing) {
           // A review's or a conflict's round that failed in a way a retry may change takes another
@@ -561,10 +563,11 @@ export function nextActions(
         task.state = "fixing";
         task.fix_rounds += 1;
         task.fix_cause = cause;
-        // A writer's round names the comment it must read again; a review's or conflict's none.
-        actions.push(
-          dispatch(task, boardSha, cause === "writer" ? granted.get(task.id)?.comment : undefined),
-        );
+        // A writer's round names the comment it must read again, a resent trigger too; a review's
+        // or conflict's none.
+        const comment = cause === "writer" ? granted.get(task.id)?.comment : undefined;
+        if (comment !== undefined) task.fix_comment = comment;
+        actions.push(dispatch(task, boardSha));
         running += 1;
       } else if (task.state === "waiting" && unblocked(board, s, task.id)) {
         task.state = "building";
@@ -594,9 +597,9 @@ export function nextActions(
 /**
  * The trigger that starts (or restarts) the task's current run, of board revision `board`: the
  * run is named by the revision (`buildRunId()`), so a re-plan never reuses the replaced board's.
- * `comment` is a writer's `/fix` comment id, when this advance has the request that named it.
+ * A writer's round names its `/fix` comment (`TaskStatus.fix_comment`).
  */
-function dispatch(task: TaskStatus, board: string, comment?: number): Action {
+function dispatch(task: TaskStatus, board: string): Action {
   if (task.state === "fixing") {
     const fix = {
       kind: "fix" as const,
@@ -608,6 +611,7 @@ function dispatch(task: TaskStatus, board: string, comment?: number): Action {
       head: task.head!,
       board,
     };
+    const comment = task.fix_comment;
     return comment === undefined ? fix : { ...fix, comment };
   }
   return { kind: "build", task: task.id, attempt: task.attempt, board };

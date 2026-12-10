@@ -159,6 +159,7 @@ export function worstStatusBytes(plan: ValidPlan & { source?: "implement" }): nu
       pr: BIG,
       head: SHA,
       reason: "x".repeat(MAX_REASON_CHARS),
+      fix_request: { comment: COMMENT_ID, pr: BIG, head: SHA },
     })),
   };
   const building = renderStatus({
