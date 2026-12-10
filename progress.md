@@ -314,3 +314,4 @@
 - 15:56Z #147 opened (bug 3 sandbox-exit diagnostic, head 60175bb) on the user's yes in the worker session. Enqueue under Q2 after CI + factory review.
 - 16:07Z #147 approved by the factory review at 60175bb, CI green; enqueued. Review suggestions (not blocking): byFactory is in-memory, so a DO eviction between destroy and exit logs the factory's destroy as an error (persist the destroyed watch token in kv if it matters); the fake's destroy() resolves monitors where production rejects with 137.
 - 16:10Z #142 (#124 t05), #143 (#123 t03) merged. Enqueued #146 (#121 t05 a2: approved head, CI green, in area apps/factory/src/eval/ + scripts/). #144 (#137 t04) conflicts after #143 (dirty): expect the scheduler's conflict round. #124 t06 #148 in review; #123 t04 building.
+- 16:10Z #147 merged (bug 3 diagnostic). Bug-3 worker session_018ogydYyxPMtCdC3YRN1jdo done; archive both workers after 30 min idle.
