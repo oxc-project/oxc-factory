@@ -320,3 +320,4 @@
 - 16:34Z #151 opened (#137 t02 policy, docs-only list, 5b7b684) on the user's "go" in the worker session. A person merges it; then a writer ticks t02's close-out box.
 - 16:35Z Bug 4 ready: fix/fix-command-no-slot @ 8d38608 (persisted fix_request in status.json), gate green, review no must-fix; waits for the user's PR approval in session_018ogydcX6xvRYUtkooA8RA2. Added bug 5 (resent writer round lacks comment id).
 - 16:36Z #152 opened (bug 4, 8d38608) on the user's yes in the worker session; enqueue under Q2 after CI + factory review.
+- 16:40Z User: "yes" to enqueue #151. Enqueued at 6ead82f: the worker had already pushed r7's requested wording fix (docs/agents/policy.md, "unreviewed" → "with no person having read it", review comment 4875770634) over the approved 5b7b684 before r7's cancel arrived; told the user. Explainer worker session_018ogydaRCDS9QAojqMd7fgK (wip/factory-explainer, Vite+TS+React artifact) on the user's ask.
