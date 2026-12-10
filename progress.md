@@ -351,3 +351,4 @@
 - 19:06Z t05 worker: removing triage's fix path breaks #153's triage eval cases. r7 decided: keep the cases, run them as the bug-board build (implement turn + planned-task review); the worker may also edit .agents/skills/triage/SKILL.md (user merges the PR).
 - 19:35Z t05 worker told to ship option B (no auto-approval).
 - 19:45Z User "Yes": tear trial also compares Hegel on the nextActions() property.
+- 19:50Z check-in: enqueued #156 (#123 t05, in area, approved, CI green). #155 task board published (b9433d7): t01 skill (S), t02 re-review (L), t03 fix context (M, t02), t04 self-review (L, t03), t05 measure (M, t04), t06 eval (L, t02+t03); holding plan: approved until #121 is done (t08 drafted, waits for the user) and #137 is past build/workflow.ts. #137 t05 PR plan waits for the user in session_018ogydbdKzuhyNLS3PvqfiC.
