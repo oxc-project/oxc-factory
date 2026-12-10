@@ -1,6 +1,7 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useAutoRefresh } from "../../components/auto-refresh.ts";
 import { formatDateTime, formatDuration } from "../../format.ts";
+import { boardState } from "../../plan-board.ts";
 import type { BoardView, QuestionView, TaskView } from "../../plan-board.ts";
 import { getBoard } from "../../server/plans.ts";
 
@@ -20,6 +21,8 @@ const TONE: Record<string, "ok" | "bad" | "busy" | "idle"> = {
   failed: "bad",
   "needs-person": "bad",
   stopped: "bad",
+  // A questions revision waits for the writers' answers; it is never approved.
+  questions: "idle",
 };
 
 function StateBadge({ state }: { state: string }) {
@@ -52,11 +55,7 @@ function BoardPage() {
           <h1>{view.title}</h1>
           <p className="muted">{view.summary}</p>
         </div>
-        <StateBadge
-          state={
-            view.build?.state ?? (view.approval ? "approved" : view.replan ? "re-plan" : "planned")
-          }
-        />
+        <StateBadge state={boardState(view)} />
       </div>
 
       <dl className="facts">
@@ -90,6 +89,12 @@ function BoardPage() {
             from <span className="mono">{short(view.baseSha)}</span>
           </dd>
         </div>
+        {view.phase === "questions" ? (
+          <div>
+            <dt>Questions round</dt>
+            <dd>{view.questionsRound}</dd>
+          </div>
+        ) : null}
         <div>
           <dt>Approved</dt>
           <dd>
@@ -98,6 +103,8 @@ function BoardPage() {
                 <span className="mono">{short(view.approval.approvedSha)}</span> by{" "}
                 {view.approval.by}, {formatDateTime(view.approval.at)}
               </>
+            ) : view.phase === "questions" ? (
+              "never: a questions revision is answered, not approved"
             ) : (
               "not yet"
             )}
@@ -120,6 +127,12 @@ function BoardPage() {
           approved.
         </p>
       ) : null}
+      {view.phase === "questions" ? (
+        <p className="muted">
+          This board asks its design questions before it plans any tasks: it waits for the writers'
+          answers, and the factory plans the tasks once they are answered. It is never approved.
+        </p>
+      ) : null}
       {view.build && view.approval && view.build.boardSha !== view.approval.approvedSha ? (
         <p className="muted">
           The build status tracks <span className="mono">{short(view.build.boardSha)}</span>, not
@@ -132,12 +145,17 @@ function BoardPage() {
         </pre>
       ))}
 
-      <h2>Tasks</h2>
-      <TasksTable view={view} />
+      {view.phase === "questions" ? <Outline outline={view.outline} /> : null}
 
-      {view.tasks.map((task) => (
-        <TaskDetails key={task.id} task={task} />
-      ))}
+      {view.tasks.length > 0 ? (
+        <>
+          <h2>Tasks</h2>
+          <TasksTable view={view} />
+          {view.tasks.map((task) => (
+            <TaskDetails key={task.id} task={task} />
+          ))}
+        </>
+      ) : null}
 
       {view.questions.length > 0 ? (
         <>
@@ -159,6 +177,19 @@ function BoardPage() {
         </>
       ) : null}
     </div>
+  );
+}
+
+function Outline({ outline }: { outline: string[] }) {
+  return (
+    <>
+      <h2>Outline</h2>
+      <ul>
+        {outline.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -259,6 +290,29 @@ function Question({ question }: { question: QuestionView }) {
       <h3>
         <span className="mono">{question.id}</span> {question.text}
       </h3>
+      {question.kind === "design" ? (
+        <p className="muted">
+          A design question: a different option would give a different task list.
+        </p>
+      ) : question.kind === "detail" ? (
+        <p className="muted">
+          A detail question
+          {question.tasks.length > 0 ? (
+            <>
+              : its answer changes{" "}
+              {question.tasks.map((task, index) => (
+                <span key={task}>
+                  {index > 0 ? ", " : null}
+                  <a href={`#${task}`} className="mono">
+                    {task}
+                  </a>
+                </span>
+              ))}
+            </>
+          ) : null}
+          .
+        </p>
+      ) : null}
       <ul>
         {question.options.map((option) => (
           <li key={option.letter}>
@@ -275,9 +329,16 @@ function Question({ question }: { question: QuestionView }) {
           <strong>Answer:</strong> {answer.text}
         </p>
       ) : null}
+      {answer?.kind === "accepted" ? (
+        <p>
+          <strong>Answer:</strong> the recommendation was taken, by ticking the plan box.
+        </p>
+      ) : null}
       {answer?.by ? (
         <p className="muted">
-          Answered by {answer.by}, {formatDateTime(answer.at)}
+          {answer.kind === "accepted" ? "Accepted by" : "Answered by"} {answer.by},{" "}
+          {formatDateTime(answer.at)}
+          {answer.kind === "accepted" ? ", who ticked the plan box" : ""}
         </p>
       ) : null}
     </section>

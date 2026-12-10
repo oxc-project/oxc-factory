@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { PLAN_REPO, boardView, findRef, parseIssue, taskRuns } from "./plan-board.ts";
+import { PLAN_REPO, boardState, boardView, findRef, parseIssue, taskRuns } from "./plan-board.ts";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -237,5 +237,244 @@ describe("boardView", () => {
       "approval.json: not JSON",
       "status.json: task t09 is not on the board",
     ]);
+  });
+});
+
+function answer(question: string, kind: string, fields: Record<string, unknown> = {}) {
+  return {
+    question,
+    asked_at: "2026-12-01T00:00:00Z",
+    kind,
+    option: null,
+    text: null,
+    by: null,
+    at: null,
+    comment: null,
+    ...fields,
+  };
+}
+
+function questionsBoard(overrides: Record<string, unknown> = {}) {
+  return {
+    ...board(),
+    phase: "questions",
+    questions_round: 1,
+    summary: "Two design questions before any tasks.",
+    outline: ["Split the page's view from its route.", "Keep the board read credential-free."],
+    questions: [
+      {
+        id: "q1",
+        text: "Where does the view live?",
+        options: { a: "plan-board.ts", b: "the route" },
+        recommended: "a",
+        kind: "design",
+      },
+      {
+        id: "q2",
+        text: "Who answers the questions?",
+        options: { a: "Writers", b: "Anyone" },
+        recommended: "a",
+        kind: "design",
+      },
+    ],
+    answers: [
+      answer("q1", "option", { option: "b", by: "writer", at: "2026-12-02T00:00:00Z" }),
+      answer("q2", "accepted", { option: "a", by: "maintainer", at: "2026-12-02T00:00:00Z" }),
+    ],
+    tasks: [],
+    ...overrides,
+  };
+}
+
+describe("boardView with the questions-first fields", () => {
+  test("a questions revision shows its outline, round, question kinds and the accepted answer", () => {
+    const view = boardView(43, {
+      tip: C,
+      board: JSON.stringify(questionsBoard()),
+      status: null,
+      approval: null,
+    });
+    expect(view.phase).toBe("questions");
+    expect(view.questionsRound).toBe(1);
+    expect(view.outline).toEqual([
+      "Split the page's view from its route.",
+      "Keep the board read credential-free.",
+    ]);
+    // A questions revision plans no tasks, so it has nothing to approve or build.
+    expect(view.tasks).toEqual([]);
+    expect(view.approval).toBeNull();
+    expect(view.build).toBeNull();
+    expect(view.questions.map((question) => [question.id, question.kind, question.tasks])).toEqual([
+      ["q1", "design", []],
+      ["q2", "design", []],
+    ]);
+    expect(view.questions[0]?.answer).toMatchObject({ kind: "option", option: "b", by: "writer" });
+    expect(view.questions[1]?.answer).toMatchObject({
+      kind: "accepted",
+      option: "a",
+      by: "maintainer",
+      at: "2026-12-02T00:00:00Z",
+    });
+    expect(boardState(view)).toBe("questions");
+  });
+
+  test("a tasks revision shows detail questions with their tasks and an accepted answer", () => {
+    const view = boardView(43, {
+      tip: C,
+      board: JSON.stringify(
+        questionsBoard({
+          phase: undefined,
+          questions_round: undefined,
+          outline: undefined,
+          questions: [
+            {
+              id: "q1",
+              text: "Which?",
+              options: { a: "This", b: "That" },
+              recommended: "a",
+              kind: "detail",
+              tasks: ["t01", "t02"],
+            },
+          ],
+          answers: [
+            answer("q1", "accepted", {
+              option: "a",
+              by: "maintainer",
+              at: "2026-12-02T00:00:00Z",
+            }),
+          ],
+          tasks: [task("t01"), task("t02", ["t01"])],
+        }),
+      ),
+      status: null,
+      approval: null,
+    });
+    expect(view.phase).toBeNull();
+    expect(view.questionsRound).toBeNull();
+    expect(view.outline).toEqual([]);
+    expect(view.questions[0]).toMatchObject({ kind: "detail", tasks: ["t01", "t02"] });
+    expect(view.questions[0]?.answer).toMatchObject({ kind: "accepted", by: "maintainer" });
+    expect(view.tasks.map((viewed) => viewed.id)).toEqual(["t01", "t02"]);
+    expect(boardState(view)).toBe("planned");
+  });
+
+  test("a board without the new fields reads as it did before they existed", () => {
+    // The page renders such a board as today: no outline, no round, no question kind, no
+    // accepted answer. The view is the whole page input, so this pins every field of it.
+    const view = boardView(43, {
+      tip: C,
+      board: JSON.stringify(board()),
+      status: null,
+      approval: null,
+    });
+    expect(view).toEqual({
+      repo: PLAN_REPO,
+      issue: 43,
+      branch: "factory/plan-43",
+      tip: C,
+      title: "A direction",
+      summary: "Two tasks.",
+      baseSha: A,
+      planRun: "plan-43-run",
+      plannedAt: "2026-12-01T00:00:00Z",
+      replan: false,
+      phase: null,
+      questionsRound: null,
+      outline: [],
+      outOfScope: ["Nothing else."],
+      questions: [
+        {
+          id: "q1",
+          text: "Which?",
+          options: [
+            { letter: "a", text: "This" },
+            { letter: "b", text: "That" },
+          ],
+          recommended: "a",
+          kind: null,
+          tasks: [],
+          answer: {
+            kind: "option",
+            option: "b",
+            text: null,
+            by: "someone",
+            at: "2026-12-02T00:00:00Z",
+          },
+        },
+      ],
+      tasks: [
+        {
+          id: "t01",
+          title: "Task t01",
+          dependsOn: [],
+          files: ["docs/"],
+          brief: "Do it.",
+          done: ["It is done."],
+          size: "S",
+          build: "factory",
+          merge: "person",
+          status: null,
+        },
+        {
+          id: "t02",
+          title: "Task t02",
+          dependsOn: ["t01"],
+          files: ["docs/"],
+          brief: "Do it.",
+          done: ["It is done."],
+          size: "S",
+          build: "factory",
+          merge: "person",
+          status: null,
+        },
+      ],
+      approval: null,
+      build: null,
+      warnings: [],
+    });
+    expect(boardState(view)).toBe("planned");
+  });
+
+  test("new fields of the wrong shape are refused, never guessed", () => {
+    const files = { tip: C, status: null, approval: null };
+    const refuse = (overrides: Record<string, unknown>) =>
+      expect(() =>
+        boardView(43, { ...files, board: JSON.stringify(questionsBoard(overrides)) }),
+      ).toThrow(/board\.json/);
+    refuse({ phase: "tasks" });
+    refuse({ phase: 1 });
+    refuse({ questions_round: "1" });
+    refuse({ outline: "one line" });
+    refuse({ outline: [1] });
+    refuse({ questions: [{ ...questionsBoard().questions[0], kind: "maybe" }] });
+    refuse({ questions: [{ ...questionsBoard().questions[0], tasks: "t01" }] });
+  });
+
+  test("the badge state names what a board waits for", () => {
+    const planned = boardView(43, {
+      tip: C,
+      board: JSON.stringify(board()),
+      status: null,
+      approval: null,
+    });
+    expect(boardState({ ...planned, replan: true })).toBe("re-plan");
+    expect(
+      boardState({ ...planned, approval: { approvedSha: B, by: "maintainer", at: "x" } }),
+    ).toBe("approved");
+    expect(
+      boardState({
+        ...planned,
+        approval: { approvedSha: B, by: "maintainer", at: "x" },
+        build: { boardSha: B, state: "building", stopped: null, sandboxMs: 0, budgetMs: 1 },
+      }),
+    ).toBe("building");
+    // A questions revision is never approved, so it never shows an approval's state.
+    expect(
+      boardState({
+        ...planned,
+        phase: "questions",
+        approval: { approvedSha: B, by: "maintainer", at: "x" },
+      }),
+    ).toBe("questions");
   });
 });
