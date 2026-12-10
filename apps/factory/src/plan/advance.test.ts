@@ -4,6 +4,7 @@ import {
   buildPull,
   carriedStatus,
   closedOutFact,
+  fixRequestFact,
   mayRemoveStop,
   previousBoard,
   pullFacts,
@@ -171,6 +172,35 @@ describe("closedOutFact", () => {
     expect(closedOutFact(closeOut, true, SHA)).toEqual([]);
     expect(closedOutFact({ status: null, tasks: ["t02"] }, true, TIP)).toEqual([]);
     expect(closedOutFact(undefined, true, TIP)).toEqual([]);
+  });
+});
+
+describe("fixRequestFact", () => {
+  const request = {
+    issue: 42,
+    kind: "advance" as const,
+    deliveryId: "fix-42-1",
+    reason: "fix-request" as const,
+    pr: 7,
+    comment: 900,
+    sender: "alice",
+  };
+
+  it("names the comment and pull request of a writer's request read live", () => {
+    expect(fixRequestFact(request, true, null)).toEqual({ comment: 900, pr: 7 });
+  });
+
+  it("is null for every other advance", () => {
+    expect(fixRequestFact({ ...request, reason: "review" }, true, null)).toBeNull();
+    expect(fixRequestFact({ ...request, reason: "pr-closed" }, true, null)).toBeNull();
+  });
+
+  it("is null for a request that no longer stands, or whose sender cannot push", () => {
+    expect(fixRequestFact({ ...request, pr: undefined }, true, null)).toBeNull();
+    expect(fixRequestFact({ ...request, comment: undefined }, true, null)).toBeNull();
+    expect(fixRequestFact(request, false, null)).toBeNull();
+    expect(fixRequestFact(request, true, "deleted")).toBeNull();
+    expect(fixRequestFact(request, true, "no-push")).toBeNull();
   });
 });
 

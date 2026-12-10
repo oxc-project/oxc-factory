@@ -18,6 +18,7 @@ import {
   unsupportedPaths,
   type HeadMove,
 } from "../changes.ts";
+import { fixCommandRequest, fixRefusalReason } from "../fix-command.ts";
 import {
   appCredentials,
   connectApp,
@@ -366,9 +367,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // The default branch's head when it was cloned: the policy and the skill are read there.
     const headSha = prepared.baseSha;
     // The commit the change is made on, listed against and committed onto: the pull request's
-    // head for a review's fix round, else the default branch's head. A conflict rebuilds the task
-    // there, with the pull request's head kept in the clone for reference.
-    const base = fix?.cause === "review" ? prepared.headSha : headSha;
+    // head for a review's or a writer's fix round, else the default branch's head. A conflict
+    // rebuilds the task there, with the pull request's head kept in the clone for reference.
+    const onPullRequest = fix?.cause === "review" || fix?.cause === "writer";
+    const base = onPullRequest ? prepared.headSha : headSha;
     if (fix?.cause === "conflict") {
       // The prompt names the merge base GitHub reported: `git merge-base` finds nothing in the
       // shallow clone. Fail closed unless the clone holds it as an ancestor of the fetched head,
@@ -670,7 +672,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       }
 
       let paths = files.map((file) => file.path);
-      if (fix?.cause === "review") {
+      if (onPullRequest) {
         // The pull request's earlier commits, checked again with the round's own paths against
         // the policy now: the body lists them all, and nothing outside the area goes with the fix.
         const listed = await github.paginate(github.rest.pulls.listFiles, {
@@ -722,12 +724,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           return { status: "superseded", reason: moved };
         }
       }
-      // A review's fix round commits only its own change, which says nothing about the default
-      // branch.
-      if (
-        fix?.cause !== "review" &&
-        (await alreadyOnBranch(github, ref, defaultBranch, commit.entries))
-      ) {
+      // A fix round on the pull request commits only its own change, which says nothing about
+      // the default branch.
+      if (!onPullRequest && (await alreadyOnBranch(github, ref, defaultBranch, commit.entries))) {
         log("already-on-default-branch", { runId, branch: defaultBranch });
         return failed("the default branch already has the same change", false, {
           kind: "already-on-default",
@@ -883,10 +882,13 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
 
   /**
    * What fix round `trigger` fixes, read live in load-task: the task's pull request must still
-   * be open from its build branch at the head the scheduler read, and, for a review's round, the
+   * be open from its build branch at the head the scheduler read; for a review's round, the
    * review agent must have recorded a `request-changes` verdict on that head, whose findings
-   * (from the review run's own output, never comment text) the prompt shows. A pull request that
-   * moved, closed or no longer asks for changes supersedes the round.
+   * (from the review run's own output, never comment text) the prompt shows; and for a writer's
+   * round, the writer's `/fix` comment must still be on that pull request, still ask for a fix,
+   * and still be written by someone who can push, read live by its id again. A pull request that
+   * moved, closed or no longer asks for changes, or a comment deleted or edited away, supersedes
+   * the round.
    */
   async #loadFix(
     github: Octokit,
@@ -903,6 +905,21 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       botLogin,
     });
     if (problem) return problem;
+    if (cause === "writer") {
+      // The request itself, read live again: the scheduler read it, and its author, before it
+      // granted the round. A comment deleted or edited away is no request any more.
+      const found = await fixCommandRequest(github, this.#repo, pr, trigger.comment);
+      if ("refusal" in found) {
+        log("fix-request-refused", { runId, pr, refusal: found.refusal }, "warn");
+        const reason = fixRefusalReason(found.refusal);
+        // The request itself is gone, or no longer on this pull request: nothing asks for the
+        // round any more. Anything else refuses it, and hands the task to a person.
+        const gone =
+          found.refusal === "deleted" || found.refusal === "edited" || found.refusal === "other-pr";
+        return gone ? { kind: "superseded", reason } : { kind: "refused", reason };
+      }
+      return { ...loaded, fix: { cause, pr, head, request: found.request } };
+    }
     if (cause === "conflict") {
       // Where the pull request's change starts, from GitHub: the sandbox's shallow clone cannot
       // compute it. prepare checks that the clone holds it as an ancestor of `head`.

@@ -127,15 +127,20 @@ export function isPlanLabel(name: string): boolean {
  * - `answer`: someone ticked a box in the status comment, or commented a quote-reply of a
  *   question or a task; the run records the answers and task feedback of writers and plans again;
  * - `advance`: something an approved board's build waits for may have happened (`plan: stop`
- *   added, a build pull request closed, a person's task ticked done, a build run ended); the run
- *   recomputes the board's status from GitHub (`nextActions()`) and acts on it.
+ *   added, a build pull request closed, a person's task ticked done, a build run ended, a writer
+ *   commented `/fix` on a build pull request); the run recomputes the board's status from GitHub
+ *   (`nextActions()`) and acts on it.
  * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
  * queue drops behind a pending run loses nothing.
  */
 export type PlanTriggerKind = "plan" | "approve" | "implement" | "answer" | "advance";
 
-/** What an `advance` trigger is about; the run recomputes everything whatever it is. */
-export type AdvanceReason = "stop" | "pr-closed" | "close-out" | "build" | "review";
+/**
+ * What an `advance` trigger is about; the run recomputes everything whatever it is. A
+ * `fix-request` is a writer's `/fix` on a build pull request (`src/fix-command.ts`), which the
+ * review agent routed: the run reads the comment live again and the scheduler decides.
+ */
+export type AdvanceReason = "stop" | "pr-closed" | "close-out" | "build" | "review" | "fix-request";
 
 /** A request to the issue's plan agent; also the PlanWorkflow's params. */
 export interface PlanTrigger {
@@ -151,7 +156,8 @@ export interface PlanTrigger {
   labeler?: string;
   /**
    * An `answer` trigger's webhook sender: who edited the status comment or wrote the comment.
-   * Checked live like `labeler`.
+   * Checked live like `labeler`. A `fix-request` advance's webhook sender, likewise checked live:
+   * the run also re-reads the comment's own author (`fixCommandProblem()`).
    */
   sender?: string;
   /**
@@ -162,11 +168,15 @@ export interface PlanTrigger {
   /**
    * An `answer` trigger from a new comment: its id. The run reads every unread quote-reply, but
    * notes only this comment's ignored answers, so an older one is not noted again on every run.
+   * A `fix-request` advance: the `/fix` comment's id, which the run and the round read live.
    */
   comment?: number;
   /** An `advance` trigger's cause. */
   reason?: AdvanceReason;
-  /** A `pr-closed` advance: the build pull request that closed. */
+  /**
+   * A `pr-closed` advance: the build pull request that closed. A `fix-request` advance: the build
+   * pull request the `/fix` comment is on.
+   */
   pr?: number;
   /**
    * A `close-out` advance: the close-out boxes the edit of the status comment ticked, the board

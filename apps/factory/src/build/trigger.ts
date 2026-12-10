@@ -4,13 +4,16 @@
  * attempt or fix round in `status.json`; the run checks that record again (`load-task`).
  */
 import type { BuildAction } from "../plan/advance.ts";
+import type { FixCause } from "../plan/schedule.ts";
 import type { TaskStatus } from "../plan/status.ts";
 import { LIST_FILES_LIMIT } from "../review/report.ts";
 
 /**
  * A request to the task's build agent; also the BuildWorkflow's params.
  * - `build`: build attempt `attempt` from the default branch's head;
- * - `fix`: fix round `round` of attempt `attempt` on the task's pull request `pr` at `head`;
+ * - `fix`: fix round `round` of attempt `attempt` on the task's pull request `pr` at `head`, of
+ *   `cause` (a review's findings, a conflict, or a writer's `/fix`), with the writer's `comment`
+ *   when the scheduler's advance had the request that named it;
  * - `board`: the approved board revision the run builds, as `status.json` names it
  *   (`board_sha`). A re-plan reuses task ids and restarts their attempts, so the revision is
  *   what tells one board's runs, and their recorded results, from another's.
@@ -26,7 +29,13 @@ export type BuildTrigger =
       kind: "fix";
       attempt: number;
       round: number;
-      cause: "review" | "conflict";
+      cause: FixCause;
+      /**
+       * A writer's round (`cause: "writer"`): the `/fix` comment's id, which load-task reads live
+       * again. Absent on a review's or a conflict's round, and on a writer's round the scheduler
+       * resent without the request's advance: that round refuses, since it has no request to read.
+       */
+      comment?: number;
       pr: number;
       head: string;
       board: string;
@@ -55,8 +64,19 @@ export function buildTrigger(issue: number, action: BuildAction): BuildTrigger {
       board: action.board,
     };
   }
-  const { task, attempt, round, cause, pr, head, board } = action;
-  return { issue, task, kind: "fix", attempt, round, cause, pr, head, board };
+  const { task, attempt, round, cause, comment, pr, head, board } = action;
+  return {
+    issue,
+    task,
+    kind: "fix",
+    attempt,
+    round,
+    cause,
+    pr,
+    head,
+    board,
+    ...(comment === undefined ? {} : { comment }),
+  };
 }
 
 /** How many of the revision's sha characters a run id keeps (`boardTag()`). */

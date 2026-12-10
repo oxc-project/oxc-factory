@@ -49,6 +49,45 @@ describe("build triggers", () => {
     expect(buildRunId(fix)).toBe("build-42-t02-bbbbbbbbbbbb-a2-f1");
   });
 
+  it("maps a writer's fix action, comment and all, and leaves a review's without one", () => {
+    const writer = buildTrigger(42, {
+      kind: "fix",
+      task: "t02",
+      attempt: 2,
+      round: 1,
+      cause: "writer",
+      comment: 900,
+      pr: 9,
+      head: "a".repeat(40),
+      board: BOARD,
+    });
+    expect(writer).toEqual({
+      issue: 42,
+      task: "t02",
+      kind: "fix",
+      attempt: 2,
+      round: 1,
+      cause: "writer",
+      comment: 900,
+      pr: 9,
+      head: "a".repeat(40),
+      board: BOARD,
+    });
+    // The run id is the round's, so a repeat of the same round starts nothing new.
+    expect(buildRunId(writer)).toBe("build-42-t02-bbbbbbbbbbbb-a2-f1");
+    const review = buildTrigger(42, {
+      kind: "fix",
+      task: "t02",
+      attempt: 2,
+      round: 1,
+      cause: "review",
+      pr: 9,
+      head: "a".repeat(40),
+      board: BOARD,
+    });
+    expect(review).not.toHaveProperty("comment");
+  });
+
   it("names a re-plan's attempt apart from the replaced board's, and a repeat alike", () => {
     const old = { issue: 42, task: "t01", kind: "build" as const, attempt: 1, board: BOARD };
     const replanned = { ...old, board: NEXT };
@@ -122,6 +161,24 @@ describe("namesRun", () => {
     expect(namesRun(fixing, BOARD, { ...fix, pr: 8 })).toBe(false);
     expect(namesRun(fixing, BOARD, { ...fix, head: "b".repeat(40) })).toBe(false);
     expect(namesRun(fixing, BOARD, { ...fix, attempt: 1 })).toBe(false);
+  });
+
+  it("names a writer's round by its cause, and takes no review's or conflict's trigger for it", () => {
+    const writer = buildTrigger(42, {
+      kind: "fix",
+      task: "t02",
+      attempt: 2,
+      round: 1,
+      cause: "writer",
+      comment: 900,
+      pr: 7,
+      head: HEAD,
+      board: BOARD,
+    });
+    const asked = { ...fixing, fix_cause: "writer" as const };
+    expect(namesRun(asked, BOARD, writer)).toBe(true);
+    expect(namesRun(fixing, BOARD, writer)).toBe(false);
+    expect(namesRun(asked, BOARD, fix)).toBe(false);
   });
 });
 
