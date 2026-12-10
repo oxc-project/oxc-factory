@@ -1,0 +1,66 @@
+{
+  "board_sha": "f79279f7dc81bbf4300b63641633421d1c025893",
+  "budget_ms": 43200000,
+  "handled_resume": 38860317794,
+  "sandbox_ms": 662650,
+  "state": "building",
+  "stopped": null,
+  "tasks": [
+    {
+      "attempt": 1,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t02",
+      "pr": null,
+      "reason": null,
+      "state": "building"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t03",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t04",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t05",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t06",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    }
+  ],
+  "version": 1
+}
