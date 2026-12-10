@@ -95,6 +95,14 @@ export interface QuestionView {
   text: string;
   options: { letter: string; text: string }[];
   recommended: string;
+  /**
+   * `design` when a different option would give a different task list, `detail` when its answer
+   * only changes how its tasks do their work; null when the board does not carry it, which is
+   * every board planned before questions had kinds (the factory reads it as `detail`).
+   */
+  kind: "design" | "detail" | null;
+  /** A detail question's tasks, by id: the tasks its answer changes; empty for a design question. */
+  tasks: string[];
   answer: {
     kind: string;
     option: string | null;
@@ -116,6 +124,15 @@ export interface BoardView {
   planRun: string;
   plannedAt: string;
   replan: boolean;
+  /**
+   * `questions` on a questions revision, which asks its design questions and plans no tasks yet;
+   * null on a tasks revision, as on every board planned before questions had a phase.
+   */
+  phase: "questions" | null;
+  /** On a questions revision, which round of questions this is (`questions_round`); null otherwise. */
+  questionsRound: number | null;
+  /** On a questions revision, the planner's outline of the work the questions decide; empty otherwise. */
+  outline: string[];
   outOfScope: string[];
   questions: QuestionView[];
   tasks: TaskView[];
@@ -181,6 +198,28 @@ function records(record: Json, key: string): Json[] {
   const value = record[key];
   if (!Array.isArray(value) || !value.every(isRecord)) {
     throw new ShapeError(`${key} is not a list of objects`);
+  }
+  return value;
+}
+
+/** The board's `phase`: `questions` on a questions revision, null when it plans tasks (absent). */
+function boardPhase(record: Json): "questions" | null {
+  if (record.phase === undefined) return null;
+  const value = str(record, "phase");
+  if (value !== "questions") {
+    throw new ShapeError(`phase is ${JSON.stringify(value)}, not "questions"`);
+  }
+  return value;
+}
+
+/** A question's `kind`, or null when the board does not carry it (planned before kinds). */
+function questionKind(question: Json, id: string): "design" | "detail" | null {
+  if (question.kind === undefined) return null;
+  const value = str(question, "kind");
+  if (value !== "design" && value !== "detail") {
+    throw new ShapeError(
+      `question ${id}'s kind is ${JSON.stringify(value)}, not "design" or "detail"`,
+    );
   }
   return value;
 }
@@ -259,6 +298,20 @@ export function boardView(issue: number, files: BoardFiles): BoardView {
   return view;
 }
 
+/**
+ * The state the page's badge shows: the build's state once the board has one, else what the
+ * board itself waits for. A questions revision waits for answers, and is never approved: the
+ * factory plans the tasks once every design question has a writer's answer.
+ */
+export function boardState(
+  view: Pick<BoardView, "build" | "phase" | "approval" | "replan">,
+): string {
+  if (view.build) return view.build.state;
+  if (view.phase === "questions") return "questions";
+  if (view.approval) return "approved";
+  return view.replan ? "re-plan" : "planned";
+}
+
 function readBoard(issue: number, tip: string, board: Json): BoardView {
   try {
     const repo = str(board, "repo");
@@ -283,6 +336,8 @@ function readBoard(issue: number, tip: string, board: Json): BoardView {
           options[letter] === undefined ? [] : [{ letter, text: str(options, letter) }],
         ),
         recommended: str(question, "recommended"),
+        kind: questionKind(question, id),
+        tasks: question.tasks === undefined ? [] : strings(question, "tasks"),
         answer: answer
           ? {
               kind: str(answer, "kind"),
@@ -294,6 +349,11 @@ function readBoard(issue: number, tip: string, board: Json): BoardView {
           : null,
       };
     });
+
+    const phase = boardPhase(board);
+    const questionsRound =
+      board.questions_round === undefined ? null : int(board, "questions_round");
+    const outline = board.outline === undefined ? [] : strings(board, "outline");
 
     const ids = new Set<string>();
     const tasks = records(board, "tasks").map((task): TaskView => {
@@ -325,6 +385,9 @@ function readBoard(issue: number, tip: string, board: Json): BoardView {
       planRun: str(board, "plan_run"),
       plannedAt: str(board, "planned_at"),
       replan: board.replan,
+      phase,
+      questionsRound,
+      outline,
       outOfScope: strings(board, "out_of_scope"),
       questions,
       tasks,
