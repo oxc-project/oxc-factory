@@ -124,6 +124,9 @@ export function isPlanLabel(name: string): boolean {
  * - `approve`: `plan: approved` was added; the run records the approval of the board;
  * - `implement`: `implement: run` was added; the run writes a one-task board from the issue and
  *   records the label as its approval (`implementBoard()`), refusing an issue that has a board;
+ * - `bug`: the triage agent confirmed and reproduced a bug and handed it over (`BugHandOff`); the
+ *   run writes a one-task board from the investigation the trigger carries (`bugBoard()`), and
+ *   approves it itself when the hand-off says so, refusing an issue that has a board (#78);
  * - `answer`: someone ticked a box in the status comment, or commented a quote-reply of a
  *   question or a task; the run records the answers and task feedback of writers and plans again;
  * - `advance`: something an approved board's build waits for may have happened (`plan: stop`
@@ -133,7 +136,7 @@ export function isPlanLabel(name: string): boolean {
  * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
  * queue drops behind a pending run loses nothing.
  */
-export type PlanTriggerKind = "plan" | "approve" | "implement" | "answer" | "advance";
+export type PlanTriggerKind = "plan" | "approve" | "implement" | "bug" | "answer" | "advance";
 
 /**
  * What an `advance` trigger is about; the run recomputes everything whatever it is. A
@@ -185,13 +188,47 @@ export interface PlanTrigger {
    * one whose status it passes to `nextActions()`.
    */
   closeOut?: { comment: number; status: string | null; tasks: string[]; at: string };
+  /**
+   * A `bug` trigger's hand-over: the triage agent's capped investigation of the bug it confirmed
+   * and reproduced, and whether the hand-off approves the board the run writes. Never a
+   * webhook's: the triage run enqueues the trigger on the plan agent, and its `deliveryId` is the
+   * triage run's id.
+   */
+  bug?: BugHandOff;
+}
+
+/**
+ * What a bug hand-off carries (`docs/design/factory-improvement-plan.md` §4, #78): the triage
+ * agent's investigation of a bug it confirmed and reproduced, and whether the hand-off approves
+ * the board it makes. The sender caps every piece of its text; `bugBoard()` caps it again, and
+ * the brief reaches GitHub through `src/markdown.ts`.
+ */
+export interface BugHandOff {
+  /** The investigation's summary: what is reported and what the agent found. */
+  summary: string;
+  /** What the agent ran to reproduce the bug, or empty. */
+  steps: string;
+  /** The output that shows the reported behaviour, or empty. */
+  evidence: string;
+  /** The cause in the code, or empty if it is unknown. */
+  rootCause: string;
+  /** The files the investigation names, relative to the repository root. */
+  files: string[];
+  /**
+   * Whether the hand-off approves the board it writes: a small bug whose author can push a fix
+   * (q2). Otherwise the board waits for a writer's `plan: approved`.
+   */
+  approved: boolean;
 }
 
 /** The trigger kinds a label's addition starts and checks the labeler of. */
-export type LabelKind = Exclude<PlanTriggerKind, "answer" | "advance">;
+export type LabelKind = Exclude<PlanTriggerKind, "answer" | "advance" | "bug">;
 
 /** A trigger started by a label's addition. */
 export type LabelTrigger = PlanTrigger & { kind: LabelKind };
+
+/** A trigger a bug hand-off enqueues, which has no label of its own (`BugHandOff`). */
+export type BugTrigger = PlanTrigger & { kind: "bug"; bug: BugHandOff };
 
 /** The label whose addition is `kind`'s trigger (`answer` has none). */
 export function triggerLabel(kind: LabelKind): string {
@@ -217,9 +254,12 @@ export function planRunId(trigger: Pick<PlanTrigger, "issue" | "kind" | "deliver
  * anyway. The stop label and the pull request are read from GitHub, not from the trigger; a
  * close-out's ticks are not, so one dropped behind a pending run counts for nothing, and the
  * next render of the status comment undoes them. The run checks a close-out's sender live
- * (`closedOutFact()`).
+ * (`closedOutFact()`). A `bug` trigger is the factory's own hand-over, enqueued by the triage run
+ * once it confirmed and reproduced the bug: the event is its authority, and its run reads the
+ * issue live.
  */
 export function planAuthority(trigger: PlanTrigger): Authority {
+  if (trigger.kind === "bug") return { kind: "event" };
   if (trigger.kind === "advance") return { kind: "unverified" };
   const login = trigger.kind === "answer" ? trigger.sender : trigger.labeler;
   return login ? { kind: "writer", login } : { kind: "unverified" };

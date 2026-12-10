@@ -10,12 +10,22 @@ import {
 } from "./board.ts";
 import { STATUS_BUDGET, worstStatusBytes } from "./fit.ts";
 import {
+  BUG_HAND_OFF,
+  bugBoard,
   changedAfterLabel,
   editedSinceLabel,
   implementBoard,
+  type BugBoardInput,
   type ImplementInput,
 } from "./implement.ts";
-import { renderImplementing, renderStatus, runMarker } from "./report.ts";
+import {
+  renderBugBuilding,
+  renderBugReady,
+  renderImplementing,
+  renderStatus,
+  runMarker,
+} from "./report.ts";
+import type { BugHandOff } from "./webhook.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const SHA = "a".repeat(40);
@@ -33,6 +43,18 @@ const input: ImplementInput = {
 };
 
 const text = (board: unknown) => `${JSON.stringify(board, null, 2)}\n`;
+
+/** A bug hand-off's investigation, as the triage agent's trigger carries it. */
+const BUG: BugHandOff = {
+  summary: "The logs script crashes when it is asked for a dry run.",
+  steps: "node scripts/logs.js --dry-run",
+  evidence: "TypeError: Cannot read properties of undefined (reading 'length')",
+  rootCause: "The flag is read before it is parsed, in scripts/logs.ts:42.",
+  files: ["scripts/logs.ts", "scripts/logs.ts", " scripts/logs.test.ts "],
+  approved: true,
+};
+
+const bugInput: BugBoardInput = { ...input, runId: "bug-43-triage-43", bug: BUG };
 
 describe("implementBoard", () => {
   it("writes one factory-built task with the whole area, which checkBoard accepts", () => {
@@ -92,6 +114,88 @@ describe("implementBoard", () => {
     const board = implementBoard({ ...input, body: "  " });
     expect(board.tasks[0]!.brief).toBe("Issue #43 has no body: its title is the whole task.");
     expect(checkBoard(text(board), { repo: REPO, issue: 43 }, NO_POLICY).ok).toBe(true);
+  });
+});
+
+describe("bugBoard", () => {
+  const check = (board: unknown) => checkBoard(text(board), { repo: REPO, issue: 43 }, NO_POLICY);
+
+  it("writes the investigation as one factory-built task with the whole area, which checkBoard accepts", () => {
+    const board = bugBoard(bugInput);
+    expect(board.source).toBe("bug");
+    expect(board.tasks).toHaveLength(1);
+    const [task] = board.tasks;
+    expect(task).toMatchObject({
+      id: "t01",
+      title: input.title,
+      depends_on: [],
+      files: [IMPLEMENT_AREA],
+      build: "factory",
+      merge: "person",
+    });
+    // The brief is the investigation: its summary, what it ran and saw, its cause, and the files
+    // it names, each file once.
+    expect(task!.brief).toContain(BUG.summary);
+    expect(task!.brief).toContain(BUG.steps);
+    expect(task!.brief).toContain(BUG.evidence);
+    expect(task!.brief).toContain(BUG.rootCause);
+    expect(task!.brief).toContain("**Files it names.** `scripts/logs.ts`, `scripts/logs.test.ts`");
+    expect(board.questions).toEqual([]);
+    expect(board.answers).toEqual([]);
+    expect(check(board)).toEqual({ ok: true, board });
+  });
+
+  it("stays factory-built whatever the policy forbids, since the build refuses those paths", () => {
+    const policy: RepoPolicy = { ...NO_POLICY, triage_forbidden: ["apps/factory/src/"] };
+    const checked = checkBoard(text(bugBoard(bugInput)), { repo: REPO, issue: 43 }, policy);
+    expect(checked.ok && checked.board.tasks[0]!.build).toBe("factory");
+  });
+
+  it("caps a long investigation, and a long title, pointing at the issue", () => {
+    const board = bugBoard({
+      ...bugInput,
+      title: "e".repeat(150),
+      bug: { ...BUG, summary: "x".repeat(70_000) },
+    });
+    const [task] = board.tasks;
+    expect(task!.title.length).toBeLessThanOrEqual(100);
+    expect(task!.title.endsWith("\u2026")).toBe(true);
+    expect(task!.brief).toContain("read all of it at " + bugInput.url);
+    expect(task!.brief.length).toBeGreaterThan(60_000);
+    expect(check(board).ok).toBe(true);
+  });
+
+  it("makes a task of an investigation that carries no text", () => {
+    const board = bugBoard({
+      ...bugInput,
+      bug: { summary: "  ", steps: "", evidence: "", rootCause: "", files: [], approved: false },
+    });
+    expect(board.tasks[0]!.brief).toContain("its investigation is on issue #43");
+    expect(check(board).ok).toBe(true);
+  });
+
+  it("refuses any other shape, so no planned board gets the whole area", () => {
+    const good = bugBoard(bugInput);
+    const task = good.tasks[0]!;
+    const tampered: Board[] = [
+      { ...good, tasks: [{ ...task, files: ["src/", IMPLEMENT_AREA] }] },
+      { ...good, tasks: [{ ...task, files: ["src/"] }] },
+      { ...good, tasks: [task, { ...task, id: "t02" }] },
+      { ...good, tasks: [{ ...task, id: "t02" }] },
+      { ...good, tasks: [{ ...task, depends_on: ["t01"] }] },
+      {
+        ...good,
+        questions: [{ id: "q1", text: "?", options: { a: "x", b: "y" }, recommended: "a" }],
+      },
+      { ...good, replan: true },
+      { ...good, tasks: [{ ...task, build: "person" }] },
+    ];
+    for (const board of tampered) expect(check(board).ok).toBe(false);
+    expect(check({ ...good, source: "planned" }).ok).toBe(false);
+    // The shape is checked under the bug board's own name.
+    expect(check({ ...good, tasks: [task, { ...task, id: "t02" }] })).toMatchObject({
+      errors: ["board.json: a bug board has exactly one task, t01"],
+    });
   });
 });
 
@@ -177,6 +281,35 @@ describe("editedSinceLabel", () => {
   it("counts a time it cannot read as an edit", () => {
     expect(editedSinceLabel(["soon", null], at)).toBe(true);
     expect(editedSinceLabel([null, null], "")).toBe(true);
+  });
+});
+
+describe("a bug hand-off's comments", () => {
+  it("names plan: approved as the approval in the status comment", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: bugBoard(bugInput),
+      sha: SHA,
+      branch: "factory/plan-43",
+      approval: {
+        by: BUG_HAND_OFF,
+        sha: SHA,
+        commit: "c".repeat(40),
+        at: "2026-12-08T10:00:00Z",
+      },
+    });
+    expect(body).toContain("**Approved** by `" + BUG_HAND_OFF + "`");
+    expect(body).toContain("`plan: approved` added 2026-12-08T10:00:00Z");
+  });
+
+  it("says what the hand-off did, and what starts the build", () => {
+    const ready = renderBugReady("bug-43-triage-43", REPO, SHA, "https://s");
+    expect(ready.startsWith(runMarker("bug-43-triage-43"))).toBe(true);
+    expect(ready).toContain("confirmed and reproduced this bug");
+    expect(ready).toContain("A writer's `plan: approved` starts it");
+    const building = renderBugBuilding("bug-43-triage-43", REPO, SHA, "https://s");
+    expect(building).toContain("approved it as the hand-off's own");
+    expect(building).toContain('auto_merge["planned-task"]');
   });
 });
 

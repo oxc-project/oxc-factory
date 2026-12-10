@@ -725,6 +725,28 @@ export function renderImplementing(
 }
 
 /**
+ * The comment of a bug hand-off that published a board waiting for a writer's approval (#78): the
+ * triage agent confirmed and reproduced the bug, and the factory wrote it as one task.
+ */
+export function renderBugReady(runId: string, repo: string, sha: string, statusUrl: string) {
+  return [
+    runMarker(runId),
+    `The triage agent confirmed and reproduced this bug, so the factory wrote it as a one-task board, ${commitLink(repo, sha)}. A writer's \`${PLAN_LABELS.approved.name}\` starts it. See [the plan](${statusUrl}).`,
+  ].join("\n");
+}
+
+/**
+ * The comment of a bug hand-off whose board it approved itself (q2: a small bug whose author can
+ * push a fix), and which the factory builds.
+ */
+export function renderBugBuilding(runId: string, repo: string, sha: string, statusUrl: string) {
+  return [
+    runMarker(runId),
+    `The triage agent confirmed and reproduced this bug, so the factory wrote it as a one-task board, ${commitLink(repo, sha)}, and approved it as the hand-off's own: a small bug its author can push a fix for. It builds it; a person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["planned-task"]\`. See [the plan](${statusUrl}).`,
+  ].join("\n");
+}
+
+/**
  * The comment of an answer run that ignored answers or task feedback. The notes name questions,
  * tasks, comment ids and logins, and quote nothing a person wrote; they go in a list,
  * neutralized all the same.

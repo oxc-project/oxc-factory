@@ -45,7 +45,7 @@ const TASK: BoardTask = {
 const REPORT = { implemented: true, reason: "", summary: "Adds the note.", tests: [] };
 
 function loaded(fix: unknown = null) {
-  return { kind: "ok", task: TASK, summary: "A plan.", implement: false, approvedSha: BOARD, fix };
+  return { kind: "ok", task: TASK, summary: "A plan.", source: null, approvedSha: BOARD, fix };
 }
 
 describe("the build agent's run", () => {
