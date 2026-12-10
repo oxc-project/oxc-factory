@@ -200,3 +200,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-10 14:55Z (r7): #134
 - User: "yes, close #134 and resume t05". r7 closed #134 and removed and re-added plan: approved on #121.
+
+## 2026-12-10 15:15Z (r7): fix-round design
+- User: "ok, go with that design" (r7's choice in progress.md 15:13Z: /fix grants a round on a needs-person task with its PR open, the App's, at the recorded head, under MAX_FIX_ROUNDS, else a reply; a fix round failed for a retryable cause gets another round before needs-person).
