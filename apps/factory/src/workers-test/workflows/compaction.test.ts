@@ -5,10 +5,10 @@
  * (`src/compaction.ts`, registered in `configureSession()`) and re-runs the turn, which then
  * returns its report.
  *
- * The run is the plan Workflow: the planner's first turn fills the conversation with tool output
- * and reports a plan the factory refuses, and the fix round's first call is the one that
- * overflows. The fakes answer GitHub, the sandbox and the model; the model's answers are scripted
- * in the order the production code asks for them.
+ * The run is the plan Workflow: after a questions round that asks nothing, the planner's turn
+ * fills the conversation with tool output and reports a plan the factory refuses, and the fix
+ * round's first call is the one that overflows. The fakes answer GitHub, the sandbox and the
+ * model; the model's answers are scripted in the order the production code asks for them.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { planRunId, type PlanTrigger } from "../../plan/webhook.ts";
@@ -43,6 +43,12 @@ const INVALID_PLAN = {
   questions: [],
   out_of_scope: [],
 };
+
+/** A phrase of the questions round's prompt, which comes before the planner's turn. */
+const DESIGN_TEST = "decide whether the plan depends on a design decision";
+
+/** The questions round the planner returns: no design decision, so the run goes on to the plan. */
+const NO_QUESTIONS = { summary: "Add a page to the website.", questions: [], outline: [] };
 
 /** The plan the fix round reports: the same, without the dependency that is not a task. */
 const PLAN = {
@@ -93,6 +99,12 @@ describe("a turn that overflows its context window", () => {
       events: [{ event: "labeled", label: "plan: run", actor: "maintainer" }],
     });
     fakeModel().answer(
+      // The questions round, which asks nothing. First, since its prompt names the issue too.
+      {
+        when: DESIGN_TEST,
+        times: 1,
+        toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }],
+      },
       // The planner's turn: five file reads, then a plan the factory refuses.
       {
         when: "A direction",

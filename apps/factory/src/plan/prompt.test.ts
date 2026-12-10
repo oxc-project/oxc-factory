@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { planPrompt, previousPlanText, SYSTEM_PROMPT } from "./prompt.ts";
+import {
+  fixQuestionsPrompt,
+  planPrompt,
+  previousPlanText,
+  questionsPrompt,
+  SYSTEM_PROMPT,
+} from "./prompt.ts";
 
 const UNANSWERED = {
   question: "q1",
@@ -34,6 +40,22 @@ const BOARD = {
   ],
   answers: [UNANSWERED, TICKED],
   replan: false,
+};
+
+const DIRECTION = {
+  number: 43,
+  url: "https://github.com/o/r/issues/43",
+  title: "Rebase agent",
+  author: "alice",
+  body: "Scan every open pull request on each push.",
+  comments: [
+    {
+      author: "bob",
+      createdAt: "2026-12-04T00:00:00Z",
+      body: "Use a merge label and a merge queue instead of the scan.",
+    },
+  ],
+  pin: { title: "Rebase agent", sha256: "c".repeat(64), updated_at: "2026-12-04T00:00:00Z" },
 };
 
 describe("previousPlanText", () => {
@@ -81,5 +103,49 @@ describe("planPrompt", () => {
   it("tells the planner to decide an unanswered question again", () => {
     expect(SYSTEM_PROMPT).toContain("its `recommended` is only the previous plan's suggestion");
     expect(SYSTEM_PROMPT).not.toContain("your recommendation stands");
+  });
+});
+
+describe("questionsPrompt", () => {
+  const input = {
+    repo: "o/r",
+    headSha: "b".repeat(40),
+    skill: "Plan well.",
+    direction: DIRECTION,
+    previousBoard: null,
+  };
+
+  it("states the design test and says to lean toward detail when unsure", () => {
+    const prompt = questionsPrompt(input);
+    expect(prompt).toContain("would give a different task list");
+    expect(prompt).toContain("different tasks, different file areas, or different dependencies");
+    expect(prompt).toContain(
+      "a conflict between the direction and a writer's comment that the amendment rule cannot settle",
+    );
+    expect(prompt).toContain("a choice of which agent or package owns the work");
+    expect(prompt).toContain("Lean toward detail when you are unsure");
+    expect(prompt).toContain(
+      "return none, and the factory goes on to plan the tasks in this same conversation",
+    );
+    expect(prompt).toContain("Scan every open pull request on each push.");
+    expect(prompt).toContain("Plan well.");
+  });
+
+  it("shows the previous plan's answers and the rounds cap", () => {
+    const prompt = questionsPrompt({ ...input, previousBoard: JSON.stringify(BOARD) });
+    expect(prompt).toContain("at most two rounds of design questions");
+    expect(prompt).toContain('"kind": "option"');
+    expect(prompt).not.toContain('"kind": "recommended"');
+  });
+
+  it("gives the fix turn every error, and allows a round with no design question", () => {
+    const prompt = fixQuestionsPrompt(["q1: recommends c, which is not an option"]);
+    expect(prompt).toContain("- q1: recommends c, which is not an option");
+    expect(prompt).toContain("A round with no design questions is valid");
+  });
+
+  it("tells the planner in the system prompt which question is which", () => {
+    expect(SYSTEM_PROMPT).toContain("would change the task list");
+    expect(SYSTEM_PROMPT).toContain("Lean toward detail when you are unsure");
   });
 });
