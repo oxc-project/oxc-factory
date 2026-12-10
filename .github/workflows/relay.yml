@@ -5,7 +5,8 @@ name: Factory relay
 # `implement: run` added to an issue, a tick in a plan's status comment, a quote-reply of a
 # plan's question or task and a build branch's pull request closing go to the plan agent, other
 # issue events to triage, `merge: run` added to a pull request or a `/merge` comment on one to
-# the rebase queue, other pull requests to review.
+# the rebase queue, a writer's `/fix` comment on a build pull request to review, which hands it to
+# the plan agent, other pull requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
@@ -33,7 +34,8 @@ name: Factory relay
 # repository's Actions policy has to allow it, or these runs fail at startup (runs for the
 # other events are unaffected). A writer's `/merge` comment enters the queue the same way and
 # needs no such policy: `issue_comment` runs this file from the default branch on any pull
-# request, conflicted ones included, as it does for `/review`.
+# request, conflicted ones included, as it does for `/review`, and for a writer's `/fix` on a
+# build pull request, which review routes to the plan agent as a fix request.
 on:
   issues:
     types: [opened, reopened, labeled]
@@ -70,7 +72,8 @@ jobs:
       contains(github.event.comment.body, 'Task t'))))) ||
       (github.event.action != 'edited' && github.event.issue.pull_request &&
       (contains(github.event.comment.body, '/review') ||
-      contains(github.event.comment.body, '/merge'))) ||
+      contains(github.event.comment.body, '/merge') ||
+      contains(github.event.comment.body, '/fix'))) ||
       (github.event.action != 'edited' && !github.event.issue.pull_request &&
       (contains(github.event.comment.body, '/triage') ||
       (github.event.comment.user.login == github.event.issue.user.login &&
