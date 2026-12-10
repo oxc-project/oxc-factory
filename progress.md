@@ -308,3 +308,4 @@
 - 15:27Z #145 opened (bug list 1+2, head 41a4f9a) on the user's yes in the worker session; runs on the live head (user saw it). Enqueue under Q2 after CI + factory review.
 - 15:32Z User: "start a worker for bug 3". Worker session_018ogydYyxPMtCdC3YRN1jdo: evidence first (run log for #124 t05 a1), then fix on fix/build-sandbox-death or a proposal if the cause is outside the code. #145 CI green, factory review pending.
 - 15:37Z #145 approved by the factory review at 41a4f9a, CI green; enqueued (auto_merge). #135, #140, #141 merged (merge-group CI success). Added bug list 4 (granted /fix with no free slot gets no reply).
+- 15:39Z #145 merged (bug list 1+2 done). Worker session_018ogydaEPaib4fuzgUZ2wE9 done; archive after 30 min idle.
