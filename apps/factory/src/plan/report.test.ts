@@ -468,6 +468,22 @@ describe("renderStatus with a build status", () => {
     expect(body).not.toContain("sss");
   });
 
+  it("shows a writer's /fix waiting for a free slot, linking its comment", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: SHA,
+      fix_request: { comment: 900, pr: 7, head: SHA },
+    });
+    expect(render(status)).toContain(
+      `| in-review [#7](https://github.com/${REPO}/pull/7) · [/fix](https://github.com/${REPO}/pull/7#issuecomment-900) waits for a free slot |`,
+    );
+    delete status.tasks[0]!.fix_request;
+    expect(render(status)).not.toContain("waits for a free slot");
+  });
+
   it("links the board page and a task's progress comment", () => {
     const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
     Object.assign(status.tasks[0]!, { state: "building", attempt: 1 });

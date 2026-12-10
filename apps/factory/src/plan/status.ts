@@ -57,6 +57,12 @@ export interface TaskStatus {
   fix_rounds: number;
   /** What the running fix round fixes; set exactly while `fixing`. */
   fix_cause: "review" | "conflict" | "writer" | null;
+  /**
+   * The writer's `/fix` comment id a running writer's round reads again, kept so a resent trigger
+   * (`nextActions()`, a run it cannot find) still names it. Only while `fixing` for a writer;
+   * absent otherwise, and on a writer's round dispatched before it was recorded.
+   */
+  fix_comment?: number;
   pr: number | null;
   /** The pull request's head commit the scheduler last recorded. */
   head: string | null;
@@ -120,6 +126,7 @@ const statusSchema = z
           failures: count,
           fix_rounds: count,
           fix_cause: z.enum(["review", "conflict", "writer"]).nullable(),
+          fix_comment: z.number().int().positive().optional(),
           pr: z.number().int().positive().nullable(),
           head: sha.nullable(),
           reason: z.string().max(500).nullable(),
@@ -189,6 +196,9 @@ function taskErrors(
   }
   if ((status.state === "fixing") !== (status.fix_cause !== null)) {
     errors.push(`${at}: a fix cause goes with fixing only`);
+  }
+  if (status.fix_comment !== undefined && status.fix_cause !== "writer") {
+    errors.push(`${at}: a fix comment goes with a writer's fix round only`);
   }
   if (status.state === "fixing" && status.fix_rounds === 0) {
     errors.push(`${at}: fixing, but no fix round was dispatched`);

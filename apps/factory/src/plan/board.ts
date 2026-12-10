@@ -289,7 +289,12 @@ export interface Board extends ValidPlan {
    * revision, which is every board planned before questions had a phase.
    */
   phase?: "questions";
-  /** On a questions revision, 1 or 2 (`MAX_QUESTION_ROUNDS`): which round of questions this is. */
+  /**
+   * On a questions revision, 1 or 2 (`MAX_QUESTION_ROUNDS`): which round of questions this is. On
+   * a tasks revision, the rounds the direction has had so far, carried from the revision it was
+   * planned on (`carriedQuestionsRound()`), so the cap counts per direction, not per tasks
+   * revision; absent when it has had none.
+   */
   questions_round?: 1 | 2;
   /**
    * On a questions revision: up to `MAX_OUTLINE` one-line strings of the planner's outline of
@@ -847,11 +852,17 @@ export function validateQuestions(
 }
 
 /**
- * The `questions_round` a previous board recorded, for `validateQuestions()`: null when it asked
- * no design question (a first round is 1), as for every board planned before questions had a
- * round. Text that is not a board object records none.
+ * The `questions_round` a previous board recorded, for `validateQuestions()`: the rounds of design
+ * questions the direction has had, a questions revision's own round or the count a tasks revision
+ * carried (`carriedQuestionsRound()`); null when it has had none (a first round is 1), as for
+ * every board planned before questions had a round. Rounds count per direction: with
+ * `directionSha`, a board planned for another title and body (`direction.sha256`) records none, so
+ * a rewritten issue may ask again. Text that is not a board object records none.
  */
-export function questionsRoundOf(text: string | null): number | null {
+export function questionsRoundOf(
+  text: string | null,
+  directionSha: string | null = null,
+): number | null {
   if (text === null) return null;
   let board: unknown;
   try {
@@ -860,8 +871,30 @@ export function questionsRoundOf(text: string | null): number | null {
     return null;
   }
   if (typeof board !== "object" || board === null || Array.isArray(board)) return null;
+  if (directionSha !== null) {
+    const direction: unknown = (board as { direction?: unknown }).direction;
+    const sha =
+      typeof direction === "object" && direction !== null
+        ? (direction as { sha256?: unknown }).sha256
+        : undefined;
+    if (sha !== directionSha) return null;
+  }
   const round: unknown = (board as { questions_round?: unknown }).questions_round;
   return typeof round === "number" && Number.isInteger(round) && round > 0 ? round : null;
+}
+
+/**
+ * The `questions_round` a tasks revision of direction `directionSha` planned on `previousBoard`
+ * carries, so a later re-plan still counts the direction's questions rounds (`questionsRoundOf()`):
+ * empty when it has had none.
+ */
+export function carriedQuestionsRound(
+  previousBoard: string | null,
+  directionSha: string,
+): { questions_round?: 1 | 2 } {
+  const round = questionsRoundOf(previousBoard, directionSha);
+  if (round === null) return {};
+  return { questions_round: round === 1 ? 1 : 2 };
 }
 
 const boardMeta = z.object({
@@ -1231,6 +1264,12 @@ export function checkBoard(
     }
   }
   errors.push(...answerErrors(checked.plan.questions, board.answers));
+  const round = board.questions_round;
+  if (round !== undefined && round !== 1 && round !== MAX_QUESTION_ROUNDS) {
+    errors.push(
+      `${BOARD_FILE}: questions_round is ${JSON.stringify(round)}, not 1 or ${MAX_QUESTION_ROUNDS}`,
+    );
+  }
   const feedback = board.feedback ?? [];
   if (feedback.length > 0 && !board.replan) {
     errors.push(`${BOARD_FILE}: task feedback on a board that waits for no re-plan`);
@@ -1267,6 +1306,7 @@ export function checkBoard(
       answers,
       replan,
       answers_read_through: readThrough,
+      ...(round === 1 || round === 2 ? { questions_round: round } : {}),
       ...(board.feedback !== undefined ? { feedback: board.feedback } : {}),
       ...(source === null ? {} : { source }),
     },

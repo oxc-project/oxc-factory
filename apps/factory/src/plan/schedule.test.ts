@@ -261,9 +261,33 @@ describe("nextActions", () => {
       expect(next.status.tasks[0]).toMatchObject({
         state: "fixing",
         fix_cause: "writer",
+        fix_comment: 900,
         fix_rounds: 1,
       });
       expect(check(b, next.status)).toMatchObject({ ok: true });
+    });
+
+    it("resends a writer's round it cannot find with its comment, and drops it when it ends", () => {
+      const b = board([task("t01")]);
+      const started = nextActions(
+        b,
+        inReview(b),
+        facts({ t01: { pr: openPr() } }, { fixRequest: request }),
+        SHA,
+      ).status;
+      // The trigger never arrived: the advance sends it again, still naming the comment.
+      const resent = nextActions(b, started, facts({ t01: { pr: openPr() } }), SHA);
+      expect(kinds(resent.actions)).toEqual(["fix t01#1.1 writer"]);
+      expect(resent.actions[0]).toMatchObject({ comment: 900, pr: 7, head: HEAD });
+      const ended = nextActions(
+        b,
+        started,
+        facts({ t01: { run: { kind: "succeeded", ms: 5 }, pr: openPr({ head: HEAD2 }) } }),
+        SHA,
+      );
+      expect(ended.status.tasks[0]).toMatchObject({ state: "in-review", fix_cause: null });
+      expect(ended.status.tasks[0]).not.toHaveProperty("fix_comment");
+      expect(check(b, ended.status)).toMatchObject({ ok: true });
     });
 
     it("starts one on a ready task too", () => {
@@ -290,10 +314,8 @@ describe("nextActions", () => {
         );
         expect(kinds(next.actions)).toEqual([`fix t01#1.${round} writer`]);
         // The round ended on the same head, which the scheduler read again.
-        status = {
-          ...next.status,
-          tasks: [{ ...next.status.tasks[0]!, state: "in-review", fix_cause: null }],
-        };
+        const { fix_comment: _comment, ...ended } = next.status.tasks[0]!;
+        status = { ...next.status, tasks: [{ ...ended, state: "in-review", fix_cause: null }] };
         expect(check(b, status)).toMatchObject({ ok: true });
       }
       const capped = nextActions(
@@ -1006,6 +1028,22 @@ describe("parseStatus", () => {
       expect(errors(fixing({ fix_cause: cause }))).toEqual([]);
     }
     expect(errors(fixing({}))).toEqual(["status.json: t01: a fix cause goes with fixing only"]);
+  });
+
+  it("keeps a fix comment only with a writer's round", () => {
+    const base = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    const at = (patch: object) => ({
+      ...base,
+      tasks: base.tasks.map((t, j) =>
+        j === 0 ? { ...t, attempt: 1, pr: 1, head: HEAD, ...patch } : t,
+      ),
+    });
+    const fixing = { state: "fixing", fix_rounds: 1 };
+    expect(errors(at({ ...fixing, fix_cause: "writer", fix_comment: 9 }))).toEqual([]);
+    const only = "status.json: t01: a fix comment goes with a writer's fix round only";
+    expect(errors(at({ ...fixing, fix_cause: "review", fix_comment: 9 }))).toEqual([only]);
+    expect(errors(at({ state: "in-review", fix_comment: 9 }))).toEqual([only]);
+    expect(errors(at({ ...fixing, fix_cause: "writer", fix_comment: 0 }))).not.toEqual([]);
   });
 
   it("accepts a waiting fix request only on its own pull request, in a state that can take it", () => {
