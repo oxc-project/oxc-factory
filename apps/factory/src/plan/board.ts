@@ -30,6 +30,40 @@ export const MAX_FEEDBACK = 20;
 export const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
 export type OptionLetter = (typeof OPTION_LETTERS)[number];
 
+/** Keys under which a model labels an option object with its letter, not its text. */
+const OPTION_LETTER_KEYS = new Set(["letter", "id", "key"]);
+
+/**
+ * An option as the planner returned it, made its text: a string as it is, or an object (Workers
+ * AI's models send `{ "letter": "a", "text": "..." }` and the like, whatever the schema says) by
+ * its string `text`, else by its one string field outside `OPTION_LETTER_KEYS`. An object whose
+ * letter is not `letter`, its place in the list, is left as it was, as is anything else, so the
+ * schema refuses it as before: `recommended` names an option by its place.
+ */
+export function optionText(option: unknown, letter: OptionLetter | undefined): unknown {
+  if (typeof option !== "object" || option === null || Array.isArray(option)) return option;
+  const fields = Object.entries(option);
+  const labels = fields.filter(([key]) => OPTION_LETTER_KEYS.has(key)).map(([, value]) => value);
+  const lettered = labels.some((value) => typeof value === "string" && /^[a-z]$/i.test(value));
+  const own = labels.some((value) => typeof value === "string" && value.toLowerCase() === letter);
+  if (lettered && !own) return option;
+  const text = fields.find(([key]) => key === "text")?.[1];
+  if (typeof text === "string") return text;
+  const strings = fields.flatMap(([key, value]) =>
+    !OPTION_LETTER_KEYS.has(key) && typeof value === "string" ? [value] : [],
+  );
+  return strings.length === 1 ? strings[0] : option;
+}
+
+/** A question's options, each made its text by `optionText()`; the model sees strings. */
+const planOptions = z.preprocess(
+  (options) =>
+    Array.isArray(options)
+      ? options.map((option, index) => optionText(option, OPTION_LETTERS[index]))
+      : options,
+  z.array(z.string()),
+);
+
 /**
  * What the planner returns. Loose on purpose: a plan that breaks a limit comes back from
  * `validatePlan()` with every error, which the planner gets one chance to fix, instead of failing
@@ -69,9 +103,9 @@ export const planOutputSchema = z.object({
       z.object({
         id: z.string().describe("q1, q2, ... in order"),
         text: z.string().describe("At most 1000 characters: the decision a maintainer must make"),
-        options: z
-          .array(z.string())
-          .describe("2 to 4 options, each at most 300 characters; they are lettered a, b, c, d"),
+        options: planOptions.describe(
+          "2 to 4 options, each a plain string of at most 300 characters, not an object; the factory letters them a, b, c, d in order",
+        ),
         recommended: z.enum(OPTION_LETTERS).describe("The letter of the option you recommend"),
       }),
     )
