@@ -269,3 +269,4 @@
 - 2026-12-09 16:56Z (r4): t03 attempt 2 opened #118 (eef9dda), review approved, CI green, workflows/** only; review reproduced the F6 pin (.apply restored → plan test fails). #115 t05, #116 t04, #118 t03 all wait for the user's merge; then t06 (docs).
 - 2026-12-10 01:56Z (r4): #115/#116/#118 merged 01:16Z (user's yes). #120 dropped #109's minimumReleaseAgeExclude, merged d2b9387, deploy 48452071634. t06 #119 in review. Branch to delete: chore/drop-release-age-exclude, fix/fake-github-plan-run.
 - 2026-12-10 02:36Z (r4): #119 (t06) merged 051a45e: phase 1 (#107) complete, all six tasks merged. Started direction writers: phase 2 and phase 3 (+/fix) sessions.
+- 2026-12-10 03:05Z (r4): label test on closed #93 → relay run 48461153158 still startup_failure (policy not in effect). r4 hands off to r5.
