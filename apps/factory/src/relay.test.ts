@@ -196,9 +196,19 @@ function* pullHappenings(): Generator<Happening> {
   }
 }
 
+/**
+ * What a command needs after it to act: a `/fix` asks for nothing on its own
+ * (`fixRequestText()` returns null for a bare one), so its happenings carry a request, as the
+ * relay forwards a comment that contains it.
+ */
+const COMMAND_TEXTS: Readonly<Record<string, string>> = { "/fix": " rename it" };
+
 function* commentHappenings(): Generator<Happening> {
   const bodies: { body: string; from?: string; author?: typeof PERSON }[] = [
-    ...COMMANDS.flatMap((command) => [{ body: command }, { body: ` ${command.toUpperCase()} ` }]),
+    ...COMMANDS.flatMap((command) => {
+      const text = COMMAND_TEXTS[command] ?? "";
+      return [{ body: `${command}${text}` }, { body: ` ${command.toUpperCase()}${text} ` }];
+    }),
     { body: "hello" },
     { body: "> Question q1: Which?\n\nNeither: do z." },
     { body: "> Task t02: Add it\n\nSplit it in two." },

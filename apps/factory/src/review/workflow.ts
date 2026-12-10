@@ -519,12 +519,14 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     await step.do("hand-fix-request", GITHUB_RETRY, async () => {
       const result = await (await planAgent(this.env, loaded.issue)).enqueue(advance);
       log("advance-requested", { runId, trigger: advance, ...result });
-    });
-    log("fix-request-routed", {
-      runId,
-      pr: loaded.pr,
-      issue: loaded.issue,
-      task: loaded.task,
+      // Inside the step, as every log is: code outside steps reruns on every replay, so a log
+      // there would be recorded again.
+      log("fix-request-routed", {
+        runId,
+        pr: loaded.pr,
+        issue: loaded.issue,
+        task: loaded.task,
+      });
     });
     return {
       status: "fix",
