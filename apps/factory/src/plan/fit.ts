@@ -354,10 +354,17 @@ export function questionsSizeErrors(revision: QuestionsRevision): string[] {
 
 /**
  * `validatePlan()`, then `statusSizeErrors()`: every check a planner's plan must pass before the
- * factory publishes it.
+ * factory publishes it. `root` and `counts` are what the plan run read at the commit the planner
+ * read: the root's names, and each task's area files for `MAX_TASK_FILES`. A board checked
+ * without them, as `checkBoard()` is, passes as before.
  */
-export function checkPlan(input: unknown, policy: RepoPolicy, root?: readonly string[]): PlanCheck {
-  const checked = validatePlan(input, policy, root);
+export function checkPlan(
+  input: unknown,
+  policy: RepoPolicy,
+  root?: readonly string[],
+  counts?: Readonly<Record<string, number>>,
+): PlanCheck {
+  const checked = validatePlan(input, policy, root, counts);
   if (!checked.ok) return checked;
   const errors = statusSizeErrors(checked.plan);
   return errors.length > 0 ? { ok: false, errors } : checked;

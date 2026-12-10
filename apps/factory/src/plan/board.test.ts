@@ -4,6 +4,7 @@ import {
   MAX_DESIGN_QUESTIONS,
   MAX_PLAN_BYTES,
   MAX_QUESTION_ROUNDS,
+  MAX_TASK_FILES,
   answerErrors,
   areaTouches,
   buildBy,
@@ -311,6 +312,35 @@ describe("validatePlan", () => {
       ),
     ).toEqual([]);
     expect(errors(plan([task("t01", ["docs/"]), task("t02", ["apps/"])]))).toEqual([]);
+  });
+
+  it("refuses a task whose area matches more files than the cap, when counts are passed", () => {
+    const input = plan([task("t01", ["apps/"]), task("t02", ["docs/"])]);
+    const at = { t01: MAX_TASK_FILES, t02: MAX_TASK_FILES + 1 };
+    expect(validatePlan(input, NO_POLICY, undefined, at).ok).toBe(false);
+    expect(validatePlan(input, NO_POLICY, undefined, { ...at, t01: MAX_TASK_FILES + 1 }).ok).toBe(
+      false,
+    );
+    const over = validatePlan(input, NO_POLICY, undefined, { t01: MAX_TASK_FILES + 1 });
+    expect(over.ok ? [] : over.errors).toEqual([
+      `t01: its area matches ${MAX_TASK_FILES + 1} files at the commit the plan read, over the ${MAX_TASK_FILES}-file cap; split the task, or narrow its area`,
+    ]);
+    // A task at the cap passes, and one the counts do not name is not refused.
+    expect(validatePlan(input, NO_POLICY, undefined, { t01: MAX_TASK_FILES }).ok).toBe(true);
+    expect(validatePlan(input, NO_POLICY, undefined, {}).ok).toBe(true);
+    // Thousands are grouped, as the plan's other sizes are.
+    const many = validatePlan(input, NO_POLICY, undefined, { t01: 1_234 });
+    expect(many.ok ? [] : many.errors).toEqual([
+      `t01: its area matches 1,234 files at the commit the plan read, over the ${MAX_TASK_FILES}-file cap; split the task, or narrow its area`,
+    ]);
+  });
+
+  it("accepts the same plan without counts: a size check is a planning one", () => {
+    // `checkBoard()` passes none, so a board whose areas are broader than the cap builds as it
+    // did before, held to its area (like `rootError()`); only the plan run counts.
+    const input = plan([task("t01", ["apps/"]), task("t02", ["docs/"])]);
+    expect(validatePlan(input, NO_POLICY).ok).toBe(true);
+    expect(validatePlan(input, NO_POLICY, undefined, undefined).ok).toBe(true);
   });
 
   it("enforces the caps", () => {

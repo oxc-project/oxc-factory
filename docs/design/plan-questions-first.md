@@ -1,6 +1,6 @@
 # Design: plan questions first
 
-Status: accepted on 2026-12-08 with its own recommendations for the four open questions ([improvement plan §5, Q4](factory-improvement-plan.md#5-decisions)). Item 5, the short status comment, was built in #95; phase 3 of the [improvement plan](factory-improvement-plan.md#4-sequenced-plan) builds the rest. It follows the #43 live test (finding F8) and changes the plan agent ([M1](self-development-m1.md), [M2 §7a](self-development-m2.md#7a-answering-questions), [docs](../agents/plan.md)).
+Status: accepted on 2026-12-08 with its own recommendations for the four open questions ([improvement plan §5, Q4](factory-improvement-plan.md#5-decisions)). Item 5, the short status comment, was built in #95, and phase 3 of the [improvement plan](factory-improvement-plan.md#4-sequenced-plan) is built: the questions round, answers on a questions revision, detail patches, and the size and dependency rules. It follows the #43 live test (finding F8) and changes the plan agent ([M1](self-development-m1.md), [M2 §7a](self-development-m2.md#7a-answering-questions), [docs](../agents/plan.md)).
 
 ## Problem
 

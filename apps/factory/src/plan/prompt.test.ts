@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
+import { STEP_BUDGETS } from "../build/budget.ts";
+import { MAX_TASK_FILES } from "./board.ts";
 import {
   fixQuestionsPrompt,
   planPrompt,
@@ -157,5 +159,28 @@ describe("questionsPrompt", () => {
     expect(SYSTEM_PROMPT).toContain("a design question keeps");
     expect(SYSTEM_PROMPT).toContain('a design question keeps `kind: "design"`');
     expect(SYSTEM_PROMPT).toContain("A new question is a detail question");
+  });
+});
+
+describe("the system prompt's size and dependency rules", () => {
+  it("states the file cap and that the factory counts it", () => {
+    expect(SYSTEM_PROMPT).toContain(`at most ${MAX_TASK_FILES} files`);
+    expect(SYSTEM_PROMPT).toContain("counts the files each task's area matches");
+    expect(SYSTEM_PROMPT).toContain("split the task, or narrow its area");
+  });
+
+  it("sizes a task against the build's step budget", () => {
+    expect(SYSTEM_PROMPT).toContain(`\`S\` gives the implementer ${STEP_BUDGETS.S} tool steps`);
+    expect(SYSTEM_PROMPT).toContain(`\`M\` ${STEP_BUDGETS.M}`);
+    expect(SYSTEM_PROMPT).toContain(`\`L\` ${STEP_BUDGETS.L}`);
+    expect(SYSTEM_PROMPT).toContain("apps/factory/src/build/budget.ts");
+    expect(SYSTEM_PROMPT).toContain("work that no budget finishes is two tasks");
+  });
+
+  it("asks a dependency's brief to provide what a task's own area cannot", () => {
+    expect(SYSTEM_PROMPT).toContain("Check that each task can do its work within its own area");
+    expect(SYSTEM_PROMPT).toContain(
+      "a fake, a helper, an export — that dependency's brief says to provide it",
+    );
   });
 });
