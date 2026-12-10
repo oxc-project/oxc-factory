@@ -193,7 +193,7 @@ export const AGENTS: Agent[] = [
     startedBy: "Only the plan agent's scheduler: a build when a task's dependencies are merged, a fix round on findings, a conflict or a writer's /fix.",
     does: "Builds one task inside its file area, checks it, opens a pull request from factory/build-<n>-<task> and hands it to review.",
     concurrency: "Six at once across boards, at most three per board.",
-    merges: "A person by default. A board task merges through review only when auto_merge[\"planned-task\"] lists every path (empty here).",
+    merges: "Review merges it only when auto_merge[\"planned-task\"] lists every changed path (here: README.md, AGENTS.md, docs/**/*.md) and every path is in the task's area; anything else waits for a person.",
     phases: [
       {
         title: "Build",
@@ -297,7 +297,7 @@ export const LOOP: Stage[] = [
   { short: "Schedule", title: "The scheduler advances", actor: "factory", body: "Every advance recomputes from GitHub: status.json, pull requests, labels. A task starts when every task it depends on is merged; at most three run per board within a 12-hour sandbox budget.", see: "State column in the status comment." },
   { short: "Build", title: "Each task is built", actor: "factory", body: "A build agent per task works in its own sandbox, may change only the task's area, and must pass vp run ready. A .github/ task becomes a draft diff on the issue instead.", see: "A progress comment per task; a factory/build-<n>-tNN pull request." },
   { short: "Review", title: "Review and fix rounds", actor: "factory", body: "The review agent reviews the build pull request and records its verdict on that commit. Blocking findings or a conflict start a fix round, at most two; a writer can ask for one with /fix.", see: "A review comment; the task moves in-review → fixing → ready." },
-  { short: "Merge", title: "A person merges", actor: "person", body: "By default a person merges each task. The policy can opt paths in for the factory. merge: run or /merge sends it through the rebase queue, which rebases and hands it to review to merge.", see: "The pull request merged; the task merged." },
+  { short: "Merge", title: "Review or a person merges", actor: "person", body: "Review merges a task itself only when the policy's auto_merge[\"planned-task\"] lists every path it changes (here README.md, AGENTS.md and Markdown under docs/), the task is still on the approved board and every path is inside its area. Anything else, code included, waits for a person. merge: run or /merge sends it through the rebase queue, which rebases and hands it to review to merge.", see: "The pull request merged; the task merged." },
   { short: "Next", title: "Dependents start", actor: "factory", body: "A closed build pull request advances the board, and the tasks waiting on it start. A person's task or a draft is merged when a writer ticks its close-out box.", see: "New build runs; close-out boxes for person tasks." },
   { short: "Done", title: "The board is done", actor: "factory", body: "When every task is merged the scheduler removes plan: building and says the board is done. plan: stop pauses at any point; plan: approved again resumes.", see: "Final status comment." },
 ];
@@ -325,5 +325,5 @@ export const POLICY = {
   floor: [".github/", ".agents/", ".vite-hooks/"],
   triageFix: ["README.md", "docs/**/*.md"],
   bumpDeps: [] as string[],
-  plannedTask: [] as string[],
+  plannedTask: ["README.md", "AGENTS.md", "docs/**/*.md"],
 };

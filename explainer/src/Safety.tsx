@@ -78,7 +78,9 @@ function decide(author: Author, verdict: Verdict, paths: Paths, checks: Checks):
   const who =
     author === "writer"
       ? "The author can push and controls the branch, both checked live."
-      : `Every path is listed under auto_merge["triage-fix"], and none is a symbolic link.`;
+      : author === "triage"
+        ? `Every path is listed under auto_merge["triage-fix"], and none is a symbolic link.`
+        : `Every path is listed under auto_merge["planned-task"], none is a symbolic link, the task is still on the approved board, and every path is inside its area.`;
   return {
     merges: true,
     headline: "The factory merges it",
