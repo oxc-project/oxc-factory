@@ -55,6 +55,18 @@ Recommend `accept`, `decline` or `discuss` in `feature.recommendation`, with you
 
 Use `high` confidence when the criteria decide it plainly, and `low` when it depends on intent the issue does not state.
 
+### The next label
+
+When you **accept** a request, say which label a writer can add to have the factory build it in `feature.suggestion`, and why in `feature.suggestionReason`, in one sentence:
+
+- `implement` when it is one task's worth of change in one area: one agent, one command, one document, or one behavior fixed, in one part of the repository. A writer's `implement: run` has the factory build it as it stands, as one task without a plan.
+- `plan` when it spans several areas, leaves design questions open, or takes more than one pull request: a new agent, a change to what merges without a human, or anything whose shape a maintainer should approve first. A writer's `plan: run` has the factory plan it into a board.
+- `none` when you do not accept it, and for anything that is not a feature request. Then leave `feature.suggestionReason` empty.
+
+A direction issue, a broad request for where the project should go, filed without a label, is a feature request like any other: judge it, and suggest `plan`, since it is more than one task's worth. If you suggest `implement` for files in several areas, the factory suggests `plan` instead, so list the files honestly.
+
+You suggest the label; only a writer can add it. Never put `plan:` or `implement:` labels in `labels`: the factory ignores them there, and the comment tells the writer which one to add.
+
 In `feature.paths`, list the files the change would add or modify, most central first. Find them in the code; do not guess. A new agent, for example, touches `apps/factory/src/<agent>/`, `apps/factory/src/index.ts`, `apps/factory/cloudflare.config.ts` and `apps/website/src/agents.ts`.
 
 ## Labels
@@ -68,7 +80,7 @@ Choose from the repository's labels:
 - `duplicate` for duplicates;
 - `good first issue` for a small, well-understood bug or docs fix that needs no Cloudflare setup.
 
-Never choose `wontfix`, `invalid`, or `help wanted`; maintainers decide those.
+Never choose `wontfix`, `invalid`, or `help wanted`; maintainers decide those. Never choose a `plan:` or `implement:` label either: only a writer adds those, and the factory ignores them from you.
 
 ## Fixing
 

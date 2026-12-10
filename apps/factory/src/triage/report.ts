@@ -54,6 +54,14 @@ export const investigationSchema = z.object({
       .describe(
         "Files the feature would add or change, relative to the repository root, most central first. The factory assigns the issue to their code owners. Empty if not a feature request",
       ),
+    suggestion: z
+      .enum(["implement", "plan", "none"])
+      .describe(
+        "For an accepted request, the label a writer should add to have the factory build it: implement when it is one task's worth in one area, plan when it spans several areas, has open design questions, or takes more than one pull request. none otherwise",
+      ),
+    suggestionReason: z
+      .string()
+      .describe("One sentence: why that label is the next step. Empty when there is no suggestion"),
   }),
 });
 
@@ -107,6 +115,58 @@ export function noFixReason(investigation: Investigation): string {
   if (investigation.kind !== "bug") return `this looks like a ${KIND_NAMES[investigation.kind]}`;
   if (investigation.reproduction.status !== "reproduced") return "the bug was not reproduced";
   return "the root cause is not certain enough";
+}
+
+/** The next step a writer can take on an accepted feature request, as the comment suggests it. */
+export interface NextStep {
+  /** The label a writer adds; the factory never does. */
+  label: "implement: run" | "plan: run";
+  /** One sentence, from the agent, or the factory's when it gave none. */
+  reason: string;
+}
+
+/**
+ * Top-level directories whose children are separate areas of the repository: a change under
+ * `apps/factory` and one under `apps/website` are two areas, not one.
+ */
+const GROUPINGS = new Set(["apps", "packages", "crates", "examples"]);
+
+/** The area a path belongs to: its first segment, or its first two under a grouping directory. */
+function area(path: string): string {
+  const [first = "", second = ""] = path.trim().split("/").filter(Boolean);
+  return GROUPINGS.has(first) && second ? `${first}/${second}` : first;
+}
+
+/** Whether the files a feature would change reach more than one area, so it needs a plan. */
+export function spansAreas(paths: readonly string[]): boolean {
+  return new Set(paths.map(area).filter(Boolean)).size > 1;
+}
+
+/** What to say when the agent gave no reason, which the schema asks for but cannot require. */
+const NEXT_STEP_REASONS: Record<NextStep["label"], string> = {
+  "implement: run":
+    "It is one task's worth of change in one area, so it can be built as it stands.",
+  "plan: run": "It is more than one task's worth of change, so it needs a plan first.",
+};
+
+/**
+ * The label the comment suggests for a feature request, and why. Only an accepted request has
+ * one: a decline, a discussion, or anything that is not a feature request gets no suggestion.
+ * Decided here, not by the agent: it may only say which of the two, and an `implement` for a
+ * change that reaches several areas is planned instead, since one task cannot build it.
+ */
+export function nextStep(investigation: Investigation, state: TriageState): NextStep | null {
+  if (state !== "accept" || investigation.kind !== "feature") return null;
+  const { suggestion, suggestionReason } = investigation.feature;
+  const label: NextStep["label"] =
+    suggestion === "implement" && !spansAreas(investigation.feature.paths)
+      ? "implement: run"
+      : "plan: run";
+  const reason = suggestionReason.replaceAll(/\s+/g, " ").trim();
+  return {
+    label,
+    reason: reason ? (reason.endsWith(".") ? reason : `${reason}.`) : NEXT_STEP_REASONS[label],
+  };
 }
 
 const KIND_NAMES: Record<Investigation["kind"], string> = {
@@ -198,6 +258,17 @@ export function renderComment(input: CommentInput): string {
     lines.push("", "#### What I need", "");
     for (const question of inv.questions) lines.push(`- ${agentText(question.trim())}`);
     lines.push("", "Reply on this issue and I'll try again.");
+  }
+
+  // The suggestion comes last, after the reasons: it names a label only a writer can add.
+  const next = nextStep(inv, input.state);
+  if (next !== null) {
+    lines.push(
+      "",
+      "#### Next step",
+      "",
+      `${agentText(next.reason)} To have the factory build it, a writer adds \`${next.label}\` to this issue. Only a writer can add it: I suggest the label, and never add a \`plan:\` or \`implement:\` label myself.`,
+    );
   }
 
   lines.push(
