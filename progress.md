@@ -310,3 +310,4 @@
 - 15:37Z #145 approved by the factory review at 41a4f9a, CI green; enqueued (auto_merge). #135, #140, #141 merged (merge-group CI success). Added bug list 4 (granted /fix with no free slot gets no reply).
 - 15:39Z #145 merged (bug list 1+2 done). Worker session_018ogydaEPaib4fuzgUZ2wE9 done; archive after 30 min idle.
 - 15:45Z Bug 3: worker session_018ogydYyxPMtCdC3YRN1jdo builds the sandbox-exit diagnostic (container.monitor(), log only) on the user's "go ahead".
+- 15:48Z check-in: #123 t02 merged (#135). Enqueued #142 (#124 t05), #143 (#123 t03), #144 (#137 t04): approved heads, CI green, files within area (#143 and #144 both touch plan/fit.ts, report.ts, workflow.ts: watch the queue). #121 t05 attempt 2 opened #146 (CI running, review pending). Context 199k/784k.
