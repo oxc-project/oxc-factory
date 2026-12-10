@@ -8,7 +8,7 @@ import { ranOutOfSteps, type TurnSteps } from "../build/budget.ts";
 import { validatePlan } from "../plan/board.ts";
 import type { RepoPolicy } from "../policy.ts";
 import type { Verdict } from "../review/report.ts";
-import type { ChangeCase, EvalAgent, EvalCase } from "./case.ts";
+import { type ChangeCase, type EvalAgent, type EvalCase, knownText } from "./case.ts";
 
 /** What a plan case's run returned, and what `validatePlan()` needs to check it. */
 export interface PlanRun {
@@ -89,6 +89,8 @@ export interface CaseScore {
   agent: EvalAgent;
   /** The model the run asked for. */
   model: string;
+  /** The case's known good outcome, as the report shows it beside the score. */
+  known: string;
   /** The criteria the case is scored on, in `CRITERIA` order. */
   criteria: CriterionResult[];
   /** Whether every criterion passed. */
@@ -113,6 +115,7 @@ export function scoreCase(entry: EvalCase, outcome: EvalOutcome): CaseScore {
     id: entry.id,
     agent: entry.agent,
     model: outcome.model,
+    known: knownText(entry.known),
     criteria,
     passed: criteria.every((result) => result.passed),
   };

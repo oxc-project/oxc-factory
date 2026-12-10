@@ -1,7 +1,8 @@
 /**
  * The eval's case format: one recorded input from the factory's own history, the commit it runs
- * against, the outcome a good run ends with, and the caps the run is held to. `loadCases()`
- * validates every case before a run starts, so a case that cannot be scored costs no model call.
+ * against, the known good outcome the history ended with, the outcome a good run ends with, and
+ * the caps the run is held to. `loadCases()` validates every case before a run starts, so a case
+ * that cannot be scored costs no model call.
  *
  * Pure: the runner reads the cases' directory (the eval's only files) and passes its files here,
  * so this module never touches a filesystem, a model or the network.
@@ -65,6 +66,17 @@ export interface EvalInput {
   task?: string;
 }
 
+/**
+ * The known good outcome a case records from the factory's history: the board a maintainer
+ * approved for a direction, or the change a build or triage fix landed. It is recorded data,
+ * never something a run produces, and the report shows it beside the case's score.
+ */
+export type EvalKnown =
+  /** A plan case: the revision of the board a maintainer approved. */
+  | { kind: "board"; board: string }
+  /** A build or triage case: the pull request whose change merged, and its merge commit. */
+  | { kind: "merge"; pullRequest: number; mergeCommit: string };
+
 /** What a good run of a case ends with. */
 export type EvalExpectation =
   /** A plan case: a board that passes `validatePlan()` the first time it is checked. */
@@ -78,6 +90,8 @@ interface CaseBase {
   /** The commit of `input.repo` the run starts from. */
   commit: string;
   input: EvalInput;
+  /** What the factory's history ended with: the approved board, or the merged change. */
+  known: EvalKnown;
   caps: EvalCaps;
 }
 
@@ -115,6 +129,22 @@ const inputSchema = z
   })
   .strict();
 
+const knownSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("board"),
+      board: z.string().regex(COMMIT, "must be a 40-character lowercase commit sha"),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("merge"),
+      pullRequest: z.number().int().positive(),
+      mergeCommit: z.string().regex(COMMIT, "must be a 40-character lowercase commit sha"),
+    })
+    .strict(),
+]);
+
 const capsSchema = z
   .object({
     steps: z.number().int().positive(),
@@ -134,6 +164,7 @@ const caseSchema = z
     commit: z.string().regex(COMMIT, "must be a 40-character lowercase commit sha"),
     input: inputSchema,
     expected: expectedSchema,
+    known: knownSchema,
     caps: capsSchema,
   })
   .strict();
@@ -151,9 +182,22 @@ export function compareText(a: string, b: string): number {
 }
 
 /**
+ * How the report shows a case's known good outcome beside its score: the approved board's
+ * revision, or the pull request that merged and the commit it landed on, shortened to the twelve
+ * characters the factory's logs use.
+ */
+export function knownText(known: EvalKnown): string {
+  return known.kind === "board"
+    ? `board ${known.board.slice(0, 12)}`
+    : `#${known.pullRequest} ${known.mergeCommit.slice(0, 12)}`;
+}
+
+/**
  * Checks one case file's text: its shape, then that the agent and the expectation agree (a plan
- * case expects a plan, a build or triage case a change and its verdict), that a build case names
- * its board and task while the others name none, and that only a build case has fix rounds.
+ * case expects a plan, a build or triage case a change and its verdict), that a plan case records
+ * the approved board while a build or triage case records the change that merged, that a build
+ * case names its board and task while the others name none, and that only a build case has fix
+ * rounds.
  */
 export function parseCase(text: string): CaseCheck {
   let json: unknown;
@@ -174,17 +218,40 @@ export function parseCase(text: string): CaseCheck {
   const value = parsed.data;
   const errors = caseErrors(value);
   if (errors.length > 0) return { ok: false, errors };
-  const base = { id: value.id, commit: value.commit, input: value.input, caps: value.caps };
+  const base = {
+    id: value.id,
+    commit: value.commit,
+    input: value.input,
+    caps: value.caps,
+  };
   if (value.agent === "plan") {
-    return { ok: true, case: { ...base, agent: "plan", expected: { kind: "plan" } } };
+    if (value.known.kind !== "board") {
+      return { ok: false, errors: ["known: a plan case records the board a maintainer approved"] };
+    }
+    return {
+      ok: true,
+      case: { ...base, known: value.known, agent: "plan", expected: { kind: "plan" } },
+    };
+  }
+  if (value.known.kind !== "merge") {
+    return {
+      ok: false,
+      errors: [`known: a ${value.agent} case records the change that merged`],
+    };
   }
   if (value.expected.kind !== "change") {
     return { ok: false, errors: ["expected: a build or triage case expects a change"] };
   }
   if (value.agent === "build") {
-    return { ok: true, case: { ...base, agent: "build", expected: value.expected } };
+    return {
+      ok: true,
+      case: { ...base, known: value.known, agent: "build", expected: value.expected },
+    };
   }
-  return { ok: true, case: { ...base, agent: "triage", expected: value.expected } };
+  return {
+    ok: true,
+    case: { ...base, known: value.known, agent: "triage", expected: value.expected },
+  };
 }
 
 function caseErrors(value: ParsedCaseValue): string[] {
@@ -205,6 +272,12 @@ function caseErrors(value: ParsedCaseValue): string[] {
   }
   if (!builds && value.caps.fixRounds !== 0) {
     errors.push(`caps: a ${value.agent} case has no fix rounds`);
+  }
+  if (value.agent === "plan" && value.known.kind !== "board") {
+    errors.push("known: a plan case records the board a maintainer approved");
+  }
+  if (value.agent !== "plan" && value.known.kind !== "merge") {
+    errors.push(`known: a ${value.agent} case records the change that merged`);
   }
   return errors;
 }

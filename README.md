@@ -187,7 +187,7 @@ The repository:
 - `apps/factory`: the agents, deployed as the `factory` Worker.
 - `apps/website`: the website, a TanStack Start app deployed as the `oxc-factory` Worker. Its pages are generic over the agent list in `apps/website/src/agents.ts`, so a new agent needs only an entry there.
 - `.agents/skills/`: the skills the agents follow on this repository.
-- [`docs/agents/`](docs/agents/): how each agent works, and the repository environment, policy and models files.
+- [`docs/agents/`](docs/agents/): how each agent works, the repository environment, policy and models files, and the [eval](docs/agents/eval.md).
 - [`AGENTS.md`](AGENTS.md): the code map, and the rules for changing the code.
 
 Commands:
@@ -196,6 +196,12 @@ Commands:
 
   ```bash
   vp run ready
+  ```
+
+- Run the eval, which scores a named Workers AI model on the cases recorded from the factory's history ([docs/agents/eval.md](docs/agents/eval.md)). It needs `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` in the environment, and takes as long as the cases it runs: a clone, an install, a model turn and `vp run ready` each. The `eval` workflow runs it from the Actions tab.
+
+  ```bash
+  vpx apps/factory/scripts/eval.ts --model @cf/zai-org/glm-5.3
   ```
 
 - Run the website locally. It needs `CLOUDFLARE_READ_TOKEN` in `apps/website/.dev.vars`.

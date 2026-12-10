@@ -3,6 +3,7 @@ import type { EvalAgent } from "./case.ts";
 import { buildReport, compareReports, renderDiff, renderReport } from "./report.ts";
 import { CASE_CRITERIA, type CaseScore, type Criterion } from "./score.ts";
 
+const BOARD = "fedcba9876543210fedcba9876543210";
 const GLM = "@cf/zai-org/glm-5.3";
 const DEEPSEEK = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 
@@ -18,7 +19,14 @@ function scored(
     passed: !failures.includes(criterion),
     reason: failures.includes(criterion) ? `${criterion} failed` : "",
   }));
-  return { id, agent, model, criteria, passed: failures.length === 0 };
+  return {
+    id,
+    agent,
+    model,
+    known: agent === "plan" ? `board ${BOARD}` : `#74 ${BOARD}`,
+    criteria,
+    passed: failures.length === 0,
+  };
 }
 
 describe("buildReport", () => {
@@ -79,8 +87,8 @@ describe("buildReport", () => {
     expect(renderReport(buildReport([...scores].reverse(), "baseline"))).toBe(report);
     expect(report).toContain("# Eval report: baseline");
     expect(report).toContain(`## ${DEEPSEEK}`);
-    expect(report).toContain("| case | agent | finished | plan-valid | built-in-budget |");
-    expect(report).toContain(`| plan-2 | plan | pass | fail | — | — | — | fail |`);
+    expect(report).toContain("| case | agent | known | finished | plan-valid | built-in-budget |");
+    expect(report).toContain(`| plan-2 | plan | board ${BOARD} | pass | fail | — | — | — | fail |`);
     expect(report).toContain("1 of 2 cases passed.");
     expect(report).toContain("Totals: finished 2/2, plan-valid 1/2");
     expect(report).toContain("- plan-2: plan-valid — plan-valid failed");

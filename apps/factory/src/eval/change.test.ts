@@ -62,6 +62,7 @@ function buildCase(): BuildCase {
       board: HEAD,
       task: "t06",
     },
+    known: { kind: "merge", pullRequest: 112, mergeCommit: HEAD },
     expected: { kind: "change", verdict: "approve" },
     caps: { steps: 60, fixRounds: 2 },
   };
@@ -78,6 +79,7 @@ function triageCase(): TriageCase {
       title: "The gate fails on a missing lockfile entry",
       body: "`vp run ready` fails on a fresh clone since #101.",
     },
+    known: { kind: "merge", pullRequest: 74, mergeCommit: HEAD },
     expected: { kind: "change", verdict: "approve" },
     caps: { steps: 80, fixRounds: 0 },
   };

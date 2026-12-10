@@ -164,12 +164,12 @@ export function renderReport(report: EvalReport): string {
   for (const model of report.models) {
     lines.push("", `## ${model.model}`, "");
     lines.push(`${model.passed} of ${model.cases.length} cases passed.`, "");
-    lines.push(`| case | agent | ${CRITERIA.join(" | ")} | result |`);
-    lines.push(`| --- | --- | ${CRITERIA.map(() => "---").join(" | ")} | --- |`);
+    lines.push(`| case | agent | known | ${CRITERIA.join(" | ")} | result |`);
+    lines.push(`| --- | --- | --- | ${CRITERIA.map(() => "---").join(" | ")} | --- |`);
     for (const score of model.cases) {
       const cells = CRITERIA.map((criterion) => cell(score, criterion));
       lines.push(
-        `| ${score.id} | ${score.agent} | ${cells.join(" | ")} | ${result(score.passed)} |`,
+        `| ${score.id} | ${score.agent} | ${score.known} | ${cells.join(" | ")} | ${result(score.passed)} |`,
       );
     }
     lines.push("", totalsLine(model.totals));

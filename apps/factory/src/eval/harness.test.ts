@@ -47,6 +47,7 @@ function planCase(): PlanCase {
       title: "The eval runner",
       body: "Measure a model, prompt or limit change before it ships.",
     },
+    known: { kind: "board", board: COMMIT },
     expected: { kind: "plan" },
     caps: { steps: 40, fixRounds: 0 },
   };
@@ -279,6 +280,7 @@ function buildCase(): BuildCase {
       board: COMMIT,
       task: "t06",
     },
+    known: { kind: "merge", pullRequest: 112, mergeCommit: COMMIT },
     expected: { kind: "change", verdict: "approve" },
     caps: { steps: 5, fixRounds: 2 },
   };
@@ -295,6 +297,7 @@ function triageCase(): TriageCase {
       title: "The gate fails on a missing lockfile entry",
       body: "`vp run ready` fails on a fresh clone since #101.",
     },
+    known: { kind: "merge", pullRequest: 74, mergeCommit: COMMIT },
     expected: { kind: "change", verdict: "approve" },
     caps: { steps: 4, fixRounds: 0 },
   };

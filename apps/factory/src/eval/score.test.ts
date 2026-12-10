@@ -19,6 +19,7 @@ const planCase: PlanCase = {
   agent: "plan",
   commit: COMMIT,
   input,
+  known: { kind: "board", board: BOARD },
   expected: { kind: "plan" },
   caps: { steps: 100, fixRounds: 0 },
 };
@@ -28,6 +29,7 @@ const buildCase: ChangeCase = {
   agent: "build",
   commit: COMMIT,
   input: { ...input, board: BOARD, task: "t01" },
+  known: { kind: "merge", pullRequest: 68, mergeCommit: BOARD },
   expected: { kind: "change", verdict: "approve" },
   caps: { steps: 175, fixRounds: 2 },
 };
@@ -37,6 +39,7 @@ const triageCase: ChangeCase = {
   agent: "triage",
   commit: COMMIT,
   input: { ...input, issue: 72 },
+  known: { kind: "merge", pullRequest: 74, mergeCommit: BOARD },
   expected: { kind: "change", verdict: "approve" },
   caps: { steps: 80, fixRounds: 0 },
 };
@@ -114,6 +117,7 @@ describe("scoreCase on a plan case", () => {
       id: "plan-43",
       agent: "plan",
       model: MODEL,
+      known: `board ${BOARD.slice(0, 12)}`,
       criteria: [
         { criterion: "finished", passed: true, reason: "" },
         { criterion: "plan-valid", passed: true, reason: "" },
@@ -164,6 +168,7 @@ describe("scoreCase on a build case", () => {
       id: "build-43-t01",
       agent: "build",
       model: MODEL,
+      known: `#68 ${BOARD.slice(0, 12)}`,
       criteria: [
         { criterion: "finished", passed: true, reason: "" },
         { criterion: "built-in-budget", passed: true, reason: "" },
