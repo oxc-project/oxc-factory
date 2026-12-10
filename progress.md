@@ -268,3 +268,4 @@
 - 2026-12-09 16:15Z (r4): #117 fake GitHub fix merged 1162175 (deploy 48345899250). r4 re-added plan: approved → t03 attempt 2 building. t04 #116 and t05 #115 approved by review, CI green, test files only: waiting for the user's merge.
 - 2026-12-09 16:56Z (r4): t03 attempt 2 opened #118 (eef9dda), review approved, CI green, workflows/** only; review reproduced the F6 pin (.apply restored → plan test fails). #115 t05, #116 t04, #118 t03 all wait for the user's merge; then t06 (docs).
 - 2026-12-10 01:56Z (r4): #115/#116/#118 merged 01:16Z (user's yes). #120 dropped #109's minimumReleaseAgeExclude, merged d2b9387, deploy 48452071634. t06 #119 in review. Branch to delete: chore/drop-release-age-exclude, fix/fake-github-plan-run.
+- 2026-12-10 02:36Z (r4): #119 (t06) merged 051a45e: phase 1 (#107) complete, all six tasks merged. Started direction writers: phase 2 and phase 3 (+/fix) sessions.
