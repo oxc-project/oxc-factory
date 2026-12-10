@@ -5,9 +5,9 @@
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { streamText } from "ai";
+import { generateText, streamText } from "ai";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { GLM_5_3 } from "../../model.ts";
+import { DEEPSEEK_V4_1_FLASH, GLM_5_3 } from "../../model.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
 import { fakeModel } from "./model.ts";
 import { reset, setupFakes, teardownFakes } from "./runs.ts";
@@ -68,5 +68,28 @@ describe("the fake model, scripted per turn", () => {
     expect(turns.first).toBe("The first answer.");
     expect(turns.toolCalls).toEqual(["report"]);
     expect(fakeModel().models).toEqual([GLM_5_3, GLM_5_3]);
+  });
+
+  it("answers with the HTTP error it was scripted with", async () => {
+    // Workers AI's 413 for a prompt past the model's window, for the primary and the fallback.
+    fakeModel().answer(
+      { errorStatus: 413, errorMessage: "Prompt is too long" },
+      { errorStatus: 413 },
+    );
+
+    const failure = await runInDurableObject(planAgent("fake-model-error"), async (instance) => {
+      try {
+        await generateText({ model: instance.getModel(), prompt: "a huge prompt" });
+        return null;
+      } catch (error) {
+        const { name, status } = error as { name?: string; status?: number };
+        return { name, status };
+      }
+    });
+
+    // The provider's fallback chain reports the status it last saw, which is what
+    // `classifyTurnError()` reads as a context overflow.
+    expect(failure).toEqual({ name: "CloudflareAIError", status: 413 });
+    expect(fakeModel().models).toEqual([GLM_5_3, DEEPSEEK_V4_1_FLASH]);
   });
 });
