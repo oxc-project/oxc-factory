@@ -1,13 +1,15 @@
 import {
   Think,
+  type ChatErrorClassification,
   type ChatErrorContext,
   type ChatResponseResult,
+  type ThinkSession,
   type ToolCallResultContext,
   type TurnConfig,
   type TurnContext,
 } from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
-import { tool, wrapLanguageModel } from "ai";
+import { generateText, tool, wrapLanguageModel } from "ai";
 import { z } from "zod";
 import {
   MAX_OUTPUT_CHARS,
@@ -26,7 +28,14 @@ import { fileMode, unsupportedPaths } from "./changes.ts";
 import type { FileChange } from "./github.ts";
 import type { HistoryCommit, HistoryFile } from "./rebase/commits.ts";
 import { LOG_OUTPUT_CHARS, describeError, log } from "./log.ts";
-import { type AgentModels, DEFAULT_MODELS, modelCallMiddleware } from "./model.ts";
+import {
+  type AgentModels,
+  type ModelChoice,
+  type ParsedRepositoryModels,
+  chooseModels,
+  DEFAULT_MODELS,
+  modelCallMiddleware,
+} from "./model.ts";
 import { requiredToolCallMiddleware } from "./tool-choice.ts";
 import {
   addCall,
@@ -36,6 +45,7 @@ import {
   type TurnMetrics,
 } from "./turn-metrics.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
+import { createCompaction } from "./compaction.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
 import {
@@ -55,6 +65,8 @@ import {
 
 /** The storage key prefix under which `onChatError()` records a failed turn, by submission. */
 const TURN_FAILURE_PREFIX = "turnFailure:";
+/** Durable Object storage: the models `prepare()` chose for the run (`ModelChoice`). */
+const MODELS_KEY = "models";
 /** Keep the sandbox for 30 minutes after the last command. */
 const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
 /**
@@ -235,6 +247,12 @@ export interface PrepareOptions {
    * it, the sandbox starts from the tools snapshot and clones and installs from nothing.
    */
   environment?: EnvironmentRequest;
+  /**
+   * The repository's `.agents/models.json`, read from its default branch and parsed
+   * (`src/model.ts`), or null when it has none. `prepare()` resolves this agent's models from it
+   * and the factory's `FACTORY_MODELS` (`chooseModels()`).
+   */
+  repositoryModels?: ParsedRepositoryModels | null;
 }
 
 /** What `prepare()` checked out. */
@@ -273,8 +291,23 @@ export abstract class SandboxAgent extends Think<Env> {
   /** Names this class's snapshot in the registry, and the snapshots it takes. */
   protected abstract readonly snapshotName: string;
 
-  /** The models this agent's calls go to (`src/model.ts`); the build agent has its own. */
-  protected readonly models: AgentModels = DEFAULT_MODELS;
+  /**
+   * The models this agent's calls go to when nothing chooses others: the code default
+   * (`src/model.ts`). The build agent has its own.
+   */
+  protected readonly codeModels: AgentModels = DEFAULT_MODELS;
+
+  /** The models `prepare()` chose for this run, from memory or storage. */
+  #models: ModelChoice | undefined;
+
+  /**
+   * The models this run's calls go to: the pair `prepare()` resolved for it from the factory's
+   * `FACTORY_MODELS` and the repository's `.agents/models.json` (`chooseModels()`), or the code
+   * default before a run chose one.
+   */
+  protected get models(): AgentModels {
+    return this.#models?.models ?? this.codeModels;
+  }
 
   /** The model that last answered a call in each run, so `model-served` logs only a change. */
   #served: { runId: string | undefined; model: string | null } | undefined;
@@ -314,6 +347,11 @@ export abstract class SandboxAgent extends Think<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#generations = new SandboxGenerations(ctx.storage.kv);
+    // `getModel()` is synchronous, so the models a previous `prepare()` stored are read before
+    // anything else runs, and a Durable Object that restarted mid-run keeps calling them.
+    void ctx.blockConcurrencyWhile(async () => {
+      this.#models = (await ctx.storage.get<ModelChoice>(MODELS_KEY)) ?? undefined;
+    });
     const container = this.container;
     if (container?.running) {
       void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
@@ -322,6 +360,53 @@ export abstract class SandboxAgent extends Think<Env> {
 
   override getModel() {
     return this.modelFor(this.models);
+  }
+
+  /**
+   * A turn that outgrows the model's context window is not the end of it: Think compacts the
+   * conversation (`configureSession()` registers the function) and re-runs the turn on the
+   * shortened history, within its own retry budget. Workers AI reports a full context as a 413,
+   * which `classifyChatError()` names `context_overflow`.
+   */
+  override contextOverflow = { reactive: true };
+
+  /**
+   * What an error means to Think. A context overflow, Workers AI's 413 among them (see
+   * `classifyTurnError()`), is `context_overflow`: with `contextOverflow` set, Think then
+   * compacts the conversation and re-runs the turn. Everything else is Think's own default,
+   * which leaves it to `onChatError()` and the Workflow.
+   */
+  override classifyChatError(
+    error: unknown,
+    context?: ChatErrorContext,
+  ): ChatErrorClassification | void {
+    return classifyTurnError(error, context?.classification).kind === "context-overflow"
+      ? "context_overflow"
+      : undefined;
+  }
+
+  /** Registers the factory's compaction function with the conversation (`src/compaction.ts`). */
+  override configureSession(session: ThinkSession): ThinkSession {
+    return session.onCompaction(
+      createCompaction({ summarize: (prompt) => this.#summarizeConversation(prompt) }),
+    );
+  }
+
+  /**
+   * The summary a compaction stores, from the agent's own models (`modelFor()`), so the fallback
+   * answers when the primary cannot. Logged as `compaction`: a run that had to compact is worth
+   * knowing about, and the log holds only the sizes, never the conversation.
+   */
+  async #summarizeConversation(prompt: string): Promise<string> {
+    const { text } = await generateText({ model: this.modelFor(this.models), prompt });
+    const sizes = { promptChars: prompt.length, summaryChars: text.length };
+    this.ctx.waitUntil(
+      this.#currentRunId().then(
+        (runId) => log("compaction", { runId, ...sizes }),
+        () => log("compaction", sizes),
+      ),
+    );
+    return text;
   }
 
   /**
@@ -756,6 +841,16 @@ export abstract class SandboxAgent extends Think<Env> {
     await this.ctx.storage.put("sandboxEnv", env);
   }
 
+  /**
+   * Sets the models this run's turns call (`models`), from `chooseModels()`, which logged the
+   * choice. A stale `attempt` sets nothing, so it cannot change a newer attempt's models.
+   */
+  async #setModels(choice: ModelChoice, attempt: number): Promise<void> {
+    this.#generations.assertCurrent(attempt, "models");
+    this.#models = choice;
+    await this.ctx.storage.put(MODELS_KEY, choice);
+  }
+
   async #exec(
     argv: string[],
     options: {
@@ -885,6 +980,18 @@ export abstract class SandboxAgent extends Think<Env> {
     this.#previousRunId = await this.#currentRunId();
     this.#runId = runId;
     await this.ctx.storage.put("runId", runId);
+    // The models this run's turns call, resolved once from the factory's `FACTORY_MODELS` and the
+    // repository's `.agents/models.json`, and logged as `models-chosen`.
+    await this.#setModels(
+      chooseModels({
+        agent: this.snapshotName,
+        runId,
+        code: this.codeModels,
+        factory: this.env.FACTORY_MODELS,
+        repository: options.repositoryModels ?? null,
+      }),
+      attempt,
+    );
     const request = options.environment;
     // The repository's env applies from its setup on (`#startEnvironment()`), never earlier.
     await this.#setSandboxEnv({}, attempt);

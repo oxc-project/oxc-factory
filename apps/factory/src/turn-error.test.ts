@@ -68,6 +68,24 @@ describe("classifyTurnError", () => {
     expect(classifyTurnError(null)).toEqual({ kind: "other" });
   });
 
+  it("takes a Workers AI 413 as the context overflow it is", () => {
+    for (const name of ["CloudflareAIError", "AI_APICallError"]) {
+      const failure = classifyTurnError(named(name, { statusCode: 413 }));
+      expect(failure).toEqual({ kind: "context-overflow" });
+      // An overflow is not a resume: Think compacts and re-runs the turn instead.
+      expect(isTransient(failure)).toBe(false);
+    }
+    // Whichever of the two fields carries the status, and through a spent retry.
+    expect(classifyTurnError(named("CloudflareAIError", { status: 413 }))).toEqual({
+      kind: "context-overflow",
+    });
+    expect(
+      classifyTurnError(
+        named("AI_RetryError", { lastError: named("AI_APICallError", { statusCode: 413 }) }),
+      ),
+    ).toEqual({ kind: "context-overflow" });
+  });
+
   it("takes Think's context-overflow classification", () => {
     expect(classifyTurnError("Context window exceeded.", "context_overflow")).toEqual({
       kind: "context-overflow",

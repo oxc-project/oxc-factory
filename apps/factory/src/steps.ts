@@ -26,6 +26,7 @@ import {
   type RepoRef,
 } from "./github.ts";
 import { describeError, log } from "./log.ts";
+import { MODELS_PATH, parseRepositoryModels, type ParsedRepositoryModels } from "./model.ts";
 import {
   NO_POLICY,
   POLICY_DIR,
@@ -66,7 +67,9 @@ export const CLEANUP_STEP = {
 
 /**
  * The prepare step: clones `repo` into the agent's sandbox, set up by the repository's
- * environment when its default branch defines one. The read-only clone token is created and
+ * environment when its default branch defines one. The repository's environment and models
+ * (`.agents/environment.json`, `.agents/models.json`) are read here, through the GitHub API at
+ * the default branch's head, and handed to `prepare()`. The read-only clone token is created and
  * revoked here and never returned, so it is not stored in workflow state and is dead before the
  * agent runs.
  */
@@ -80,17 +83,34 @@ export async function prepareSandbox(
   const read = await createReadToken(creds, parseRepo(repo));
   log("github-app", { runId, app: read.appSlug });
   try {
-    // Any failure to read the environment falls back to a run without one. It is read with the
-    // App's client, like the policy and the skill, so the clone token only ever reaches git.
-    const environment = await connectApp(creds, parseRepo(repo))
-      .then(({ github }) => readEnvironment(github, repo, runId))
-      .catch((error: unknown) => {
+    // Any failure to read the environment or the models falls back to a run without it. Both are
+    // read with the App's client, like the policy and the skill, so the clone token only ever
+    // reaches git.
+    const github = await connectApp(creds, parseRepo(repo)).then(
+      (app) => app.github,
+      (error: unknown) => {
         log("environment-read-failed", { runId, ...describeError(error) }, "warn");
         return null;
-      });
+      },
+    );
+    const environment =
+      github === null
+        ? null
+        : await readEnvironment(github, repo, runId).catch((error: unknown) => {
+            log("environment-read-failed", { runId, ...describeError(error) }, "warn");
+            return null;
+          });
+    const repositoryModels =
+      github === null
+        ? null
+        : await readModelsFile(github, repo, runId).catch((error: unknown) => {
+            log("models-read-failed", { runId, ...describeError(error) }, "warn");
+            return null;
+          });
     const prepared = await agent.prepare(repo, runId, read.token, {
       ...options,
       ...(environment ? { environment } : {}),
+      ...(repositoryModels ? { repositoryModels } : {}),
     });
     log("prepared", { runId, ...prepared });
     return prepared;
@@ -177,9 +197,7 @@ async function readEnvironment(
   runId: string,
 ): Promise<EnvironmentRequest | null> {
   const ref = parseRepo(repo);
-  const defaultBranch = (await github.rest.repos.get(ref)).data.default_branch;
-  const commit = (await github.rest.repos.getBranch({ ...ref, branch: defaultBranch })).data.commit
-    .sha;
+  const { defaultBranch, commit } = await defaultBranchHead(github, ref);
   const text = await fileAt(github, ref, ENVIRONMENT_PATH, commit);
   if (text === null) return null;
   const parsed = parseEnvironment(text);
@@ -194,6 +212,40 @@ async function readEnvironment(
   const cacheFiles = await blobShas(github, ref, commit, cacheKeyFiles(parsed.environment));
   log("environment-read", { runId, path: ENVIRONMENT_PATH, commit, cacheFiles });
   return { environment: parsed.environment, defaultBranch, commit, cacheFiles };
+}
+
+/** The repository's default branch and its head commit, through the GitHub API. */
+async function defaultBranchHead(
+  github: Octokit,
+  ref: RepoRef,
+): Promise<{ defaultBranch: string; commit: string }> {
+  const defaultBranch = (await github.rest.repos.get(ref)).data.default_branch;
+  const commit = (await github.rest.repos.getBranch({ ...ref, branch: defaultBranch })).data.commit
+    .sha;
+  return { defaultBranch, commit };
+}
+
+/**
+ * The repository's models (`.agents/models.json`, `src/model.ts`) at its default branch's head
+ * through the GitHub API: never from a sandbox or a pull request, so a pull request cannot choose
+ * the model that reviews it. Null when there is no file; a file that does not parse comes back as
+ * `ok: false` for `prepare()` to log as `models-invalid`, and the run uses the factory's choice.
+ */
+async function readModelsFile(
+  github: Octokit,
+  repo: string,
+  runId: string,
+): Promise<ParsedRepositoryModels | null> {
+  const ref = parseRepo(repo);
+  const { commit } = await defaultBranchHead(github, ref);
+  const text = await fileAt(github, ref, MODELS_PATH, commit);
+  if (text === null) {
+    log("models-read", { runId, path: MODELS_PATH, commit, found: false });
+    return null;
+  }
+  const parsed = parseRepositoryModels(text);
+  log("models-read", { runId, path: MODELS_PATH, commit, found: true, ok: parsed.ok });
+  return parsed;
 }
 
 /** Each path's blob SHA at `commit`, or null where there is none, without downloading files. */
