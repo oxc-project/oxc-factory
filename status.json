@@ -53,13 +53,13 @@
     {
       "attempt": 2,
       "failures": 1,
-      "fix_cause": null,
-      "fix_rounds": 0,
+      "fix_cause": "review",
+      "fix_rounds": 1,
       "head": "f7d1d00ab5143b7e8c9eca5d633b70aaaeadb2b5",
       "id": "t05",
       "pr": 146,
       "reason": null,
-      "state": "in-review"
+      "state": "fixing"
     },
     {
       "attempt": 0,
