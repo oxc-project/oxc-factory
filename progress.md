@@ -349,3 +349,4 @@
 - 18:59Z User "Yes": worker session_018ogydbdKzuhyNLS3PvqfiC builds #137 t05 by hand (feat/137-t05-triage-handoff); user approves PR and merge; afterwards re-plan/close out t05 on the board.
 - 19:05Z User "Yes": tear property-test trial queued in plan.md for after the 12-15 usage reset.
 - 19:06Z t05 worker: removing triage's fix path breaks #153's triage eval cases. r7 decided: keep the cases, run them as the bug-board build (implement turn + planned-task review); the worker may also edit .agents/skills/triage/SKILL.md (user merges the PR).
+- 19:35Z t05 worker told to ship option B (no auto-approval).

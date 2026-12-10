@@ -219,3 +219,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-10 17:55Z (r7): #155 q1
 - User: "yes" to c (fresh conversation in the build sandbox on BUILD_MODELS). The status comment showed c pre-ticked (the recommendation) with no answer recorded; r7 unticked and re-ticked c as the user, which started the answer run (plan: planning).
+
+## 2026-12-10 19:35Z (r7): #137 t05 auto-approval deferred
+- Two review rounds on the t05 worker's branch kept finding ways outside text could steer an auto-approved small bug (capped file list, fetch_url reading comments the check never saw, relayed text), plus an unfixable residual (the agent can fetch any public page), with docs incl. AGENTS.md auto-merging since #151. User: "Yes" to option B: t05 ships without q2's auto-approval; every bug board waits for a writer's plan: approved. Revisit auto-approval later with a design that bounds what the investigation reads.
