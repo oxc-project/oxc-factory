@@ -54,7 +54,6 @@ import {
   planOutputSchema,
   questionsOutputSchema,
   questionsRoundOf,
-  validateQuestions,
   type ApprovalRecord,
   type Board,
   type PlanOutput,
@@ -133,7 +132,7 @@ import {
 } from "./schedule.ts";
 import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
 import { rejectedStep, trackSteps } from "./track-steps.ts";
-import { checkPlan } from "./fit.ts";
+import { checkPlan, checkQuestions } from "./fit.ts";
 import { changedAfterLabel, editedSinceLabel, implementBoard } from "./implement.ts";
 import {
   IMPLEMENT_LABEL,
@@ -769,8 +768,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
   /**
    * The questions round, before any task is planned: one planner turn that decides whether the
-   * plan depends on a design decision, checked by `validateQuestions()` and fixed once, as a plan
-   * is. Returns the revision to publish, `revision: null` when the plan needs no design question
+   * plan depends on a design decision, checked by `checkQuestions()` — `validateQuestions()`, and
+   * the revision's status comment must fit — and fixed once, as a plan is. Returns the revision
+   * to publish, `revision: null` when the plan needs no design question
    * (the run goes on to the tasks in the same conversation), or the result of a run whose round
    * failed twice. Past `MAX_QUESTION_ROUNDS` the fix turn asks for no design questions, so the
    * planner recommends and plans (`validateQuestions()`).
@@ -800,7 +800,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "30 minutes",
     });
     const first = await step.do("validate-questions", async () => {
-      const checked = validateQuestions(output, previousRound);
+      const checked = checkQuestions(output, previousRound);
       log("questions", { runId, ...output, valid: checked.ok });
       if (!checked.ok) {
         log("questions-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
@@ -814,7 +814,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "20 minutes",
     });
     const second = await step.do("validate-fixed-questions", async () => {
-      const checked = validateQuestions(fixed, previousRound);
+      const checked = checkQuestions(fixed, previousRound);
       log("questions", { runId, ...fixed, valid: checked.ok, attempt: 2 });
       if (!checked.ok) {
         log("questions-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");

@@ -188,6 +188,62 @@ function briefsUrl(
   return { url: `https://github.com/${repo}/blob/${sha}/${BOARD_FILE}`, page: false };
 }
 
+/**
+ * An outline line as the status comment shows it: one neutralized line of the planner's text,
+ * under a bullet of the factory's. A line that would open with a box is escaped, so the outline
+ * stays data: no box a writer could tick, and, under the bullet, no `Task tNN:` line a
+ * quote-reply could take for task feedback.
+ */
+function outlineItem(line: string): string {
+  const shown = inline(line);
+  return `- ${shown.startsWith("[") ? `\\${shown}` : shown}`;
+}
+
+/**
+ * Where the board is and which revision the comment shows: the last lines of a status comment,
+ * and the line `QUOTED_STATUS` knows a quote of the whole comment by.
+ */
+function boardLines(
+  repo: string,
+  board: Board,
+  sha: string,
+  branch: string,
+  links: StatusLinks | null,
+): string[] {
+  const boardLink = `[\`${BOARD_FILE}\`](https://github.com/${repo}/blob/${sha}/${BOARD_FILE})`;
+  const page = links?.website ? ` [Board page](${links.website}/plans/${board.issue}).` : "";
+  return [`Board: ${boardLink} at ${commitLink(repo, sha)} on \`${branch}\`.${page}`, ""];
+}
+
+/**
+ * The status comment's body for a questions revision: the outline of the tasks the questions
+ * decide, shown as data, then the questions with their boxes (`questionLines()`), and how a
+ * writer answers them. A questions revision plans no task yet, so its comment shows no task
+ * table, no `Task tNN:` line and no approval instructions: the factory records each answer and
+ * plans the tasks once every design question has a writer's answer.
+ */
+function questionsRevisionLines(
+  repo: string,
+  board: Board,
+  sha: string,
+  branch: string,
+  links: StatusLinks | null,
+): string[] {
+  const lines: string[] = [];
+  const outline = board.outline ?? [];
+  if (outline.length > 0) {
+    lines.push("#### Outline", "", ...outline.map(outlineItem), "");
+  }
+  lines.push("#### Questions", "", ...questionLines(board));
+  lines.push(
+    "To answer, someone who can push ticks a box, or, for Other, quote-replies the line `Question qN:` and writes the answer below the quote (several questions can be answered in one comment); ticks by anyone else are undone. The factory records each answer and starts planning the tasks once every design question has a writer's answer.",
+    "",
+  );
+  lines.push(...boardLines(repo, board, sha, branch, links));
+  lines.push(`Board revision: \`${sha}\`.`);
+  return lines;
+}
+
 /** Hours, to one decimal. */
 function hours(ms: number): string {
   return `${(ms / 3_600_000).toFixed(1)} h`;
@@ -246,7 +302,9 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
 /**
  * The status comment: the board at `sha`, with how to approve it, or the approval, and once the
  * scheduler tracks the approved board, its build status (`build`: `status.json` at the board
- * branch's tip `tip`). `repo` and `sha` come from the factory, not the agent.
+ * branch's tip `tip`). A questions revision, which plans no task yet, shows its outline and its
+ * questions instead (`questionsRevisionLines()`). `repo` and `sha` come from the factory, not
+ * the agent.
  */
 export function renderStatus(input: {
   repo: string;
@@ -263,6 +321,11 @@ export function renderStatus(input: {
   const lines = [statusMarker(board.issue), revisionMarker(sha)];
   if (build) lines.push(statusRevisionMarker(build.tip));
   lines.push("### Plan", "", prose(board.summary), "");
+  // A questions revision asks before it plans: there are no tasks to show or to approve yet.
+  if (board.phase === "questions") {
+    lines.push(...questionsRevisionLines(repo, board, sha, branch, links));
+    return lines.join("\n");
+  }
   const briefs = briefsUrl(repo, board, sha, links);
   lines.push(
     build
@@ -346,9 +409,7 @@ export function renderStatus(input: {
       "",
     );
   }
-  const boardLink = `[\`${BOARD_FILE}\`](https://github.com/${repo}/blob/${sha}/${BOARD_FILE})`;
-  const page = links?.website ? ` [Board page](${links.website}/plans/${board.issue}).` : "";
-  lines.push(`Board: ${boardLink} at ${commitLink(repo, sha)} on \`${branch}\`.${page}`, "");
+  lines.push(...boardLines(repo, board, sha, branch, links));
   if (approval) {
     const recorded = `**Approved** by ${inlineCode(approval.by)} at ${commitLink(repo, approval.sha)} (\`${board.source === "implement" ? IMPLEMENT_LABEL.name : PLAN_LABELS.approved.name}\` added ${approval.at}, recorded in ${commitLink(repo, approval.commit)}).`;
     if (build) {

@@ -2,19 +2,23 @@
  * Whether a plan's board fits the status comment. The comment does not show the briefs, which
  * the board page and `board.json` hold (a status comment of about 33 KB, most of it briefs, took
  * no ticks in GitHub's UI, #89), so what it shows is bounded by the plan's own caps: the summary,
- * the task titles, the questions and the out-of-scope list. Its longest render must stay within
- * `STATUS_BUDGET`, well under both GitHub's comment limit and that size, so a person can always
- * tick its boxes. Pure, so it is unit-tested.
+ * the task titles, the questions and the out-of-scope list. A questions revision, which shows its
+ * outline and its questions instead, is bounded the same way (`worstQuestionsBytes()`). Its
+ * longest render must stay within `STATUS_BUDGET`, well under both GitHub's comment limit and that
+ * size, so a person can always tick its boxes. Pure, so it is unit-tested.
  */
 import {
   MAX_ANSWER_CHARS,
   MAX_FEEDBACK,
   thousands,
   validatePlan,
+  validateQuestions,
   type Board,
   type BoardAnswer,
   type BoardFeedback,
   type PlanCheck,
+  type QuestionsCheck,
+  type QuestionsRevision,
   type ValidPlan,
 } from "./board.ts";
 import type { RepoPolicy } from "../policy.ts";
@@ -188,15 +192,89 @@ export function worstStatusBytes(plan: ValidPlan & { source?: "implement" }): nu
   return Math.max(...[published, building, replanning].map(utf8Bytes));
 }
 
-/** The status comment's budget for `worstStatusBytes()`. */
-export const STATUS_BUDGET = MAX_STATUS_BYTES - COMMENT_MARGIN;
+/**
+ * A questions revision as the status comment reads it, around its own summary, outline and
+ * questions: the longest metadata the factory writes in place of its own, as `worstBoard()`.
+ */
+function questionsBoard(revision: QuestionsRevision, answers: BoardAnswer[]): Board {
+  return {
+    version: 1,
+    repo: REPO,
+    issue: BIG,
+    direction: { title: "", sha256: "0".repeat(64), updated_at: TIME },
+    base_sha: SHA,
+    plan_run: "",
+    planned_at: TIME,
+    phase: "questions",
+    questions_round: revision.questions_round,
+    summary: revision.summary,
+    outline: revision.outline,
+    questions: revision.questions,
+    out_of_scope: [],
+    tasks: [],
+    answers,
+    replan: false,
+    answers_read_through: 0,
+  };
+}
 
 /**
- * "q2 and its options are 2,104 bytes", for the three longest parts of `plan` the status comment
- * shows, in UTF-8 bytes, longest first.
+ * The longest status comment a questions revision can reach, in UTF-8 bytes, but for
+ * `COMMENT_MARGIN`: the revision's own summary, outline and questions, each question's longest
+ * answer (an Other answer of `MAX_ANSWER_CHARS`, shown cut to `SHOWN_TEXT_CHARS`, with the link
+ * to its comment), and the longest metadata and links (`worstLinks()`). At the planner's caps
+ * (`MAX_DESIGN_QUESTIONS` questions and `MAX_OUTLINE` outline lines, each at its own limit) it is
+ * the most a questions round can show, so `checkQuestions()` refuses a round whose comment would
+ * not fit.
  */
-function longestParts(plan: ValidPlan): string[] {
-  const parts = [
+export function worstQuestionsBytes(revision: QuestionsRevision): number {
+  const answers = revision.questions.map((question): BoardAnswer => ({
+    question: question.id,
+    asked_at: TIME,
+    kind: "other",
+    option: null,
+    text: WORST_TEXT,
+    by: LOGIN,
+    at: TIME,
+    comment: COMMENT_ID,
+  }));
+  const board = questionsBoard(revision, answers);
+  return utf8Bytes(
+    renderStatus({
+      repo: REPO,
+      board,
+      sha: SHA,
+      branch: `factory/plan-${BIG}`,
+      approval: null,
+      links: worstLinks(board),
+    }),
+  );
+}
+
+/** The status comment's budget for `worstStatusBytes()` and `worstQuestionsBytes()`. */
+export const STATUS_BUDGET = MAX_STATUS_BYTES - COMMENT_MARGIN;
+
+/** One part of a status comment's size, in UTF-8 bytes, and how the cut advice names it. */
+interface Part {
+  name: string;
+  bytes: number;
+}
+
+/**
+ * "q2 and its options are 2,104 bytes", for the three longest of `parts`, longest first: what
+ * the factory asks a planner to cut.
+ */
+function longestParts(parts: readonly Part[]): string[] {
+  return parts
+    .filter((part) => part.bytes > 0)
+    .sort((a, b) => b.bytes - a.bytes)
+    .slice(0, 3)
+    .map((part) => `${part.name} ${thousands(part.bytes)} bytes`);
+}
+
+/** The parts of `plan`'s status comment, in UTF-8 bytes. */
+function planParts(plan: ValidPlan): Part[] {
+  return [
     { name: "the summary is", bytes: utf8Bytes(plan.summary) },
     // Shown twice before approval: in the table and on the task's quotable line.
     {
@@ -209,11 +287,36 @@ function longestParts(plan: ValidPlan): string[] {
       bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
     })),
   ];
-  return parts
-    .filter((part) => part.bytes > 0)
-    .sort((a, b) => b.bytes - a.bytes)
-    .slice(0, 3)
-    .map((part) => `${part.name} ${thousands(part.bytes)} bytes`);
+}
+
+/** The parts of a questions revision's status comment, in UTF-8 bytes. */
+function questionsParts(revision: QuestionsRevision): Part[] {
+  return [
+    { name: "the summary is", bytes: utf8Bytes(revision.summary) },
+    { name: "the outline is", bytes: utf8Bytes(revision.outline.join("")) },
+    ...revision.questions.map((question) => ({
+      name: `${question.id} and its options are`,
+      bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
+    })),
+  ];
+}
+
+/**
+ * Why a status comment `bytes` long, which shows `shows`, would not fit (`STATUS_BUDGET`),
+ * naming the longest of `parts` and how much to cut; empty when it fits.
+ */
+function sizeErrors(input: {
+  what: string;
+  shows: string;
+  bytes: number;
+  parts: readonly Part[];
+}): string[] {
+  const { what, shows, bytes, parts } = input;
+  if (bytes <= STATUS_BUDGET) return [];
+  const over = bytes - STATUS_BUDGET;
+  return [
+    `${what} is too long for its status comment, which shows ${shows}: it could reach ${thousands(bytes)} bytes of UTF-8, and the factory allows ${thousands(STATUS_BUDGET)}, so people can still tick its boxes. Cut at least ${thousands(over)} bytes, most of them from the longest parts: ${longestParts(parts).join("; ")}`,
+  ];
 }
 
 /**
@@ -221,12 +324,26 @@ function longestParts(plan: ValidPlan): string[] {
  * the longest parts it shows and how much to cut, for the fix-plan round; empty when it fits.
  */
 export function statusSizeErrors(plan: ValidPlan): string[] {
-  const bytes = worstStatusBytes(plan);
-  if (bytes <= STATUS_BUDGET) return [];
-  const over = bytes - STATUS_BUDGET;
-  return [
-    `the plan is too long for its status comment, which shows the summary, the task titles, the questions and the out-of-scope list (not the briefs): it could reach ${thousands(bytes)} bytes of UTF-8, and the factory allows ${thousands(STATUS_BUDGET)}, so people can still tick its boxes. Cut at least ${thousands(over)} bytes, most of them from the longest parts: ${longestParts(plan).join("; ")}`,
-  ];
+  return sizeErrors({
+    what: "the plan",
+    shows: "the summary, the task titles, the questions and the out-of-scope list (not the briefs)",
+    bytes: worstStatusBytes(plan),
+    parts: planParts(plan),
+  });
+}
+
+/**
+ * Why a questions revision's status comment would not fit (`worstQuestionsBytes()` over
+ * `STATUS_BUDGET`), naming the longest parts it shows and how much to cut, for the
+ * fix-questions round; empty when it fits.
+ */
+export function questionsSizeErrors(revision: QuestionsRevision): string[] {
+  return sizeErrors({
+    what: "the questions revision",
+    shows: "the summary, the outline and the questions",
+    bytes: worstQuestionsBytes(revision),
+    parts: questionsParts(revision),
+  });
 }
 
 /**
@@ -237,5 +354,20 @@ export function checkPlan(input: unknown, policy: RepoPolicy, root?: readonly st
   const checked = validatePlan(input, policy, root);
   if (!checked.ok) return checked;
   const errors = statusSizeErrors(checked.plan);
+  return errors.length > 0 ? { ok: false, errors } : checked;
+}
+
+/**
+ * `validateQuestions()`, then `questionsSizeErrors()`: every check a questions round must pass
+ * before the factory publishes its revision. A round that asks no design question passes as it
+ * is: the run goes on to the tasks, whose comment `checkPlan()` bounds.
+ */
+export function checkQuestions(
+  input: unknown,
+  previousRound: number | null = null,
+): QuestionsCheck {
+  const checked = validateQuestions(input, previousRound);
+  if (!checked.ok || checked.revision === null) return checked;
+  const errors = questionsSizeErrors(checked.revision);
   return errors.length > 0 ? { ok: false, errors } : checked;
 }
