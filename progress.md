@@ -306,3 +306,4 @@
 - 15:00Z User: "add the /fix needs-person gap to the bug list". Added plan.md's factory bug list (/fix on needs-person, fix-round retry, container death).
 - 15:13Z User: "yes, start a worker for 1 and 2". Worker session_018ogydaEPaib4fuzgUZ2wE9, branch fix/fix-rounds-needs-person (bug list 1+2). r7 chose: /fix grants a round on a needs-person task with its PR open, the App's, at the recorded head, under MAX_FIX_ROUNDS, else a reply; a fix round failed for a retryable cause gets another round before needs-person.
 - 15:27Z #145 opened (bug list 1+2, head 41a4f9a) on the user's yes in the worker session; runs on the live head (user saw it). Enqueue under Q2 after CI + factory review.
+- 15:32Z User: "start a worker for bug 3". Worker session_018ogydYyxPMtCdC3YRN1jdo: evidence first (run log for #124 t05 a1), then fix on fix/build-sandbox-death or a proposal if the cause is outside the code. #145 CI green, factory review pending.
