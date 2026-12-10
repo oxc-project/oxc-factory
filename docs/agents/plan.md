@@ -38,6 +38,14 @@ For a scoped issue that needs no plan, such as a small feature request, someone 
 
 The area names every path, but the build discards a change to `.github/`, `.agents/`, `.vite-hooks/`, the policy's `triage_forbidden`, or a file that runs in CI or at deploy time (a `package.json`, pnpm file, `.npmrc` or build config), and every symbolic link. A person merges the pull request unless the policy lists every changed path under `auto_merge["planned-task"]`, as for any planned task. Triage leaves every issue with an `implement:` label alone.
 
+## Bugs
+
+A bug does not wait for a label: when [triage](triage.md) confirms and reproduces one, it hands it over by enqueuing a `bug` trigger on this agent, the factory's own hand-over rather than a webhook's, with the triage run's id as its delivery and the run's capped investigation: the summary, what it ran and what it saw, the root cause, the files it names, and whether the hand-off approves the board. The run needs no sandbox and no planner turn. It loads the issue live, and refuses — with a comment and no board — one that already has a board branch (use the `plan:` labels for it) or whose default-branch policy is invalid. Otherwise it commits a one-task board to `factory/plan-<number>`: task `t01`, titled with the issue's title, its brief the investigation (whole, unless the board would then not fit 64 KiB of JSON; then cut to the longest part that fits, with a link to the issue), and its area every path.
+
+A small bug whose author can push a fix is approved by the hand-off itself (the maintainer's answer to Q2 of [the improvement plan](../design/factory-improvement-plan.md)): the run adds `plan: approved`, records it in `approval.json` as the hand-off's own, never a person's, with the event of the label it added, posts the status comment, and builds the task as above. Every other bug's board is published with `plan: ready`, and a writer's `plan: approved` starts it. Either way the issue ends with a `plan:` label, so triage stays off it.
+
+The area names every path, as an `implement: run` board's does, but the [build](build.md#bugs) discards a change to `.github/`, `.agents/`, `.vite-hooks/`, the policy's `triage_forbidden`, or a file that runs in CI or at deploy time, and every symbolic link. A person merges the pull request unless the policy lists every changed path under `auto_merge["planned-task"]`, as for any planned task.
+
 ## Using it on a repository
 
 1. Commit a skill at `.agents/skills/plan/SKILL.md`. [This repository's skill](../../.agents/skills/plan/SKILL.md) is an example.

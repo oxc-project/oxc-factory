@@ -124,8 +124,12 @@ type LoadedTask =
       kind: "ok";
       task: BoardTask;
       summary: string;
-      /** Whether the board is an `implement: run` board (`implementForbidden()` applies). */
-      implement: boolean;
+      /**
+       * Which shortcut wrote the board (`Board["source"]`), or null for a planned board. A
+       * shortcut's one task has every path as its area, so no planner narrowed it: the build keeps
+       * the triage floor and refuses the files that run in CI or at deploy (`implementForbidden()`).
+       */
+      source: "implement" | "bug" | null;
       approvedSha: string;
       /** For a `fix` trigger, what the round fixes; set by `#loadFix()` in load-task. */
       fix: FixRequest | null;
@@ -357,7 +361,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         ? { status: "superseded", reason: loaded.reason }
         : failed(loaded.reason, false, { kind: "board" });
     }
-    const { task, summary, implement, approvedSha, fix } = loaded;
+    const { task, summary, source, approvedSha, fix } = loaded;
+    // The board's shortcut, if any: an `implement: run` board, whose prompt says so, or a bug
+    // hand-off's, whose task is the bug. Both have every path as their area (`wide`).
+    const implement = source === "implement";
+    const wide = implement || source === "bug";
     progress.approvedSha = approvedSha;
     progress.title = task.title;
 
@@ -436,7 +444,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     const skill = skillRead.content;
 
     await this.#progress(step, "progress-implementing", progress, { stage: "implementing" });
-    const steps = implementStepBudget(task, implement);
+    const steps = implementStepBudget(task, wide);
     // The phase's start, for its continuations' share of the limit.
     const implementAt = await step.do("step-budget", async () => {
       await this.agent.setStepBudget(steps);
@@ -532,7 +540,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // Do not take the agent's word for it.
     let verified: Verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
       log("build-report", { runId, ...built });
-      return this.#verify(built, false, task, implement, policy, base, runId);
+      return this.#verify(built, false, task, wide, policy, base, runId);
     });
     if (!verified.ok && "gate" in verified) {
       const failedGate = verified;
@@ -572,7 +580,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       });
       const checked = report;
       verified = await step.do("verify-again", { timeout: "40 minutes" }, async () =>
-        this.#verify(checked, gateRanOut, task, implement, policy, base, runId),
+        this.#verify(checked, gateRanOut, task, wide, policy, base, runId),
       );
     }
     if (!verified.ok) {
@@ -595,7 +603,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           trigger,
           task,
           report: draftReport,
-          implement,
+          wide,
           policy,
           base,
           approvedSha,
@@ -625,7 +633,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       }
       log("changed-files", { runId, files: describeChanges(files) });
       const changes = files.map((file) => ({ path: file.path, link: isLinkFileChange(file) }));
-      const refused = refusedChange(changes, task, implement, policy, runId);
+      const refused = refusedChange(changes, task, wide, policy, runId);
       if (refused) return refused;
       if (files.length === 0) return failed("it changed no files", true, { kind: "no-changes" });
 
@@ -719,7 +727,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         const all = refusedChange(
           paths.map((path) => ({ path, link: false })),
           task,
-          implement,
+          wide,
           policy,
           runId,
         );
@@ -899,7 +907,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       kind: "ok",
       task,
       summary: checked.board.summary,
-      implement: checked.board.source === "implement",
+      source: checked.board.source ?? null,
       approvedSha: read.approvedSha,
       fix: null,
     };
@@ -1076,7 +1084,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
      */
     ranOut: boolean,
     task: BoardTask,
-    implement: boolean,
+    /** The board is a shortcut's: its task's area names every path (`refusedChange()`). */
+    wide: boolean,
     policy: RepoPolicy,
     headSha: string,
     runId: string,
@@ -1120,7 +1129,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         }),
       };
     }
-    const refused = refusedChange(changes, task, implement, policy, runId);
+    const refused = refusedChange(changes, task, wide, policy, runId);
     if (refused) return { ok: false, ended: refused };
     const manifests = changes.map((change) => change.path).filter(isBuildManifestPath);
     if (manifests.length > 0) {
@@ -1160,13 +1169,14 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     trigger: LegacyBuildTrigger;
     task: BoardTask;
     report: BuildReport;
-    implement: boolean;
+    /** The board is a shortcut's: its task's area names every path (`refusedChange()`). */
+    wide: boolean;
     policy: RepoPolicy;
     base: string;
     approvedSha: string;
     runId: string;
   }): Promise<Ended> {
-    const { trigger, task, report, implement, policy, base, approvedSha, runId } = input;
+    const { trigger, task, report, wide, policy, base, approvedSha, runId } = input;
     if (!(await this.agent.headDescendsFrom(base))) {
       log("build-moved-head", { runId, headSha: base }, "error");
       return failed("it moved the workspace off the cloned commit", true, { kind: "moved-head" });
@@ -1188,7 +1198,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         kind: "unsupported",
       });
     }
-    const refused = refusedChange(changes, task, implement, policy, runId);
+    const refused = refusedChange(changes, task, wide, policy, runId);
     if (refused) return refused;
     // A decoded patch with U+FFFD held bytes that are not UTF-8, which would not apply as shown.
     const binary = patch.includes("\uFFFD") ? changes.map((change) => change.path) : drafted.binary;
@@ -1396,13 +1406,16 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
 /**
  * The run's end for a change that leaves the task's area, carries a symbolic link, or touches a
  * path the factory never commits from the task (the floor and the repository's policy:
- * `plannedForbidden()`, which allows the skills, or, for an `implement: run` board's task,
- * `triageForbidden()`), and, for that task, a file that runs in CI or at deploy time, or null. A hard rule, independent of the prompt and the skill; no retry changes it.
+ * `plannedForbidden()`, which allows the skills, or, for a shortcut board's task — an
+ * `implement: run` board's or a bug hand-off's — `triageForbidden()`), and, for that task, a file
+ * that runs in CI or at deploy time, or null. A hard rule, independent of the prompt and the
+ * skill; no retry changes it.
  */
 function refusedChange(
   changes: readonly PathChange[],
   task: BoardTask,
-  implement: boolean,
+  /** The board is a shortcut's: its task's area names every path, so no planner narrowed it. */
+  wide: boolean,
   policy: RepoPolicy,
   runId: string,
 ): Ended | null {
@@ -1415,13 +1428,14 @@ function refusedChange(
       links: pathList(area.links),
     });
   }
-  // A planned task may write the skills (`plannedForbidden()`); an `implement: run` board keeps
-  // the triage floor, since no planner narrowed its area; a draft changes only `.github/`, which
-  // it never commits (`draftForbidden()`).
+  // A planned task may write the skills (`plannedForbidden()`); a shortcut board — an
+  // `implement: run` board's or a bug hand-off's — keeps the triage floor, since no planner
+  // narrowed its area; a draft changes only `.github/`, which it never commits
+  // (`draftForbidden()`).
   const bar =
     task.build === "draft"
       ? draftForbidden(policy)
-      : implement
+      : wide
         ? triageForbidden(policy)
         : plannedForbidden(policy);
   const forbidden = changes.filter(bar).map((change) => change.path);
@@ -1439,11 +1453,11 @@ function refusedChange(
       paths: pathList(forbidden),
     });
   }
-  const sensitive = implement ? implementForbidden(changes) : [];
+  const sensitive = wide ? implementForbidden(changes) : [];
   if (sensitive.length > 0) {
     log("sensitive-change-rejected", { runId, paths: sensitive }, "error");
     return failed(
-      "it changed files that run in CI or at deploy time, which an implement: run build never commits",
+      "it changed files that run in CI or at deploy time, which a board without a planner's area never commits",
       false,
       { kind: "sensitive", paths: pathList(sensitive) },
     );
