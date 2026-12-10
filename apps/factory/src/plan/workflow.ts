@@ -1953,6 +1953,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         trigger.sender !== undefined && (await canPush(trigger.sender)),
         fixProblem,
       );
+      // The writers' `/fix` requests waiting in the status for a slot, read live again the same
+      // way: one that no longer stands is dropped unanswered. One the new request replaces is not
+      // read.
+      const standingFixes: number[] = [];
+      for (const task of status?.tasks ?? []) {
+        const waiting = task.fix_request;
+        if (waiting === undefined || waiting.pr === fixRequest?.pr) continue;
+        const problem = await fixCommandProblem(github, this.#repo, waiting.pr, waiting.comment);
+        if (problem === null) standingFixes.push(waiting.comment);
+      }
       const tasks: Record<string, TaskFacts> = {};
       for (const task of status?.tasks ?? []) {
         const run: RunOutcome = RUNNING_STATES.includes(task.state)
@@ -1999,7 +2009,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const schedule = nextActions(
         board,
         status,
-        { stop, resume, closedOut, fixRequest, tasks },
+        { stop, resume, closedOut, fixRequest, standingFixes, tasks },
         read.approvedSha,
       );
       let tip = read.tip;
@@ -2022,7 +2032,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tip,
         carried,
         state: schedule.status.state,
-        facts: { stop, resume, closedOut, fixRequest, tasks },
+        facts: { stop, resume, closedOut, fixRequest, standingFixes, tasks },
         actions: schedule.actions,
       });
       for (const [index, task] of schedule.status.tasks.entries()) {
