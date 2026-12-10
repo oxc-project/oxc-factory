@@ -15,10 +15,10 @@
       "id": "t02",
       "pr": 126,
       "reason": null,
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -26,10 +26,10 @@
       "id": "t03",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -37,7 +37,7 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
