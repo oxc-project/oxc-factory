@@ -7,7 +7,7 @@ They exist because a wiring bug can pass every pure test. `trackSteps()` (`apps/
 ## Running them
 
 - `vp run factory#test` runs both groups, as `apps/factory`'s `test` script does: `vp test` for the Node tests, then `vp test --config vitest.workers.config.ts --no-fsModuleCache` for the Workers-runtime ones.
-- `cd apps/factory && vp test --config vitest.workers.config.ts` runs only the Workers-runtime group; add a file path to run one file.
+- `cd apps/factory && vp test --config vitest.workers.config.ts --no-fsModuleCache` runs only the Workers-runtime group; add a file path to run one file. The flag is not optional: with workerd's filesystem module cache on, the group fails on a small machine, which is why the `test` script carries it (here, without it, 7 of the 10 files error with `Worker exited unexpectedly during started state`, `Engine was never started` or `instance.not_found`).
 - `vp run ready` runs both groups, because it runs every app's `test` script (`vp run -r test`). CI runs the same command, so a broken Workflow or Durable Object fails the required check.
 
 The first request into a freshly booted workerd compiles the whole Worker, which takes seconds: a test file takes several seconds to start, and the group takes a couple of minutes.
