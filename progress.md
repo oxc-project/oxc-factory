@@ -270,3 +270,9 @@
 - 2026-12-10 01:56Z (r4): #115/#116/#118 merged 01:16Z (user's yes). #120 dropped #109's minimumReleaseAgeExclude, merged d2b9387, deploy 48452071634. t06 #119 in review. Branch to delete: chore/drop-release-age-exclude, fix/fake-github-plan-run.
 - 2026-12-10 02:36Z (r4): #119 (t06) merged 051a45e: phase 1 (#107) complete, all six tasks merged. Started direction writers: phase 2 and phase 3 (+/fix) sessions.
 - 2026-12-10 03:05Z (r4): label test on closed #93 → relay run 48461153158 still startup_failure (policy not in effect). r4 hands off to r5.
+
+## r5 (session_018ogydaFPrMLX4ZhvrJs1ew), 2026-12-10
+- 03:10Z Filed #121 (phase 2 direction) and added `plan: run`, on the user's approval here. Opened #122 (questions-first note); the factory's review and its queue merged it as 809d31e.
+- 03:20Z Filed #123 (phase 3: questions first, task size) and #124 (/fix as a fix round), each with `plan: run`, on the user's approval here. Three boards are planning. Both workers are done.
+- Branches for the user to delete: wip/phase2-direction-issue, claude/plan-questions-first-note (oxc-factory); wip/oxc-factory-phase3-issues (dotfiles).
+- Review finding left on #122: factory-improvement-plan.md's status line still says "Nothing here is built yet" (#95 built the short comment).
