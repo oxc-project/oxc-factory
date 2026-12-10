@@ -173,7 +173,8 @@ describe("the system prompt's size and dependency rules", () => {
     expect(SYSTEM_PROMPT).toContain(`\`S\` gives the implementer ${STEP_BUDGETS.S} tool steps`);
     expect(SYSTEM_PROMPT).toContain(`\`M\` ${STEP_BUDGETS.M}`);
     expect(SYSTEM_PROMPT).toContain(`\`L\` ${STEP_BUDGETS.L}`);
-    expect(SYSTEM_PROMPT).toContain("apps/factory/src/build/budget.ts");
+    // No repository-specific path: those belong in the policy and the skill.
+    expect(SYSTEM_PROMPT).not.toContain("apps/");
     expect(SYSTEM_PROMPT).toContain("work that no budget finishes is two tasks");
   });
 
