@@ -9,26 +9,41 @@
  * are written inside it, and `fetch_url` keeps the factory's allowlist
  * (`assertFetchAllowed()`) and truncation, so a model meets the same tools and limits it meets in
  * the sandbox.
+ *
+ * A build or triage case also needs what the factory's prepare and verify steps do: `vp install`
+ * before the turn, the turn's change as a commit the review can read, and `vp run ready` after it.
  */
 import { execFile } from "node:child_process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { BOARD_FILE } from "../src/plan/board.ts";
+import { NO_POLICY, POLICY_PATH, type ParsedPolicy, parsePolicy } from "../src/policy.ts";
+import { assertFetchAllowed, truncateHead } from "../src/tools.ts";
 import type { CaseFile } from "../src/eval/case.ts";
+import {
+  CHANGE_BASE_REF,
+  type ChangeDiff,
+  type CommandRun,
+  changedFiles,
+} from "../src/eval/change.ts";
 import type { EvalTools } from "../src/eval/harness.ts";
 import type { RunReport } from "../src/eval/run.ts";
 import { renderRun, renderRunJson } from "../src/eval/run.ts";
 import { COMMAND_TIMEOUT_S } from "../src/eval/tools.ts";
 import { clonePath, commandEnvironment, commandResult, rootNames } from "../src/eval/workspace.ts";
-import { SKILL_PATH } from "../src/plan/prompt.ts";
-import { NO_POLICY, POLICY_PATH, type ParsedPolicy, parsePolicy } from "../src/policy.ts";
-import { assertFetchAllowed, truncateHead } from "../src/tools.ts";
 
 const execFileAsync = promisify(execFile);
 
 /** The largest output a command's buffer keeps; its result is cut to `MAX_OUTPUT_CHARS`. */
 const MAX_BUFFER = 16 * 1024 * 1024;
+
+/** The longest `vp install` may run in a clone: it fetches the whole dependency graph. */
+const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
+
+/** The longest `vp run ready` may run in a clone: typegen, checks, every app's tests and builds. */
+const READY_TIMEOUT_MS = 60 * 60 * 1000;
 
 /** What a tool needs of the network, so a test runs it without one. */
 export interface LocalToolOptions {
@@ -98,7 +113,8 @@ export async function factoryCommit(root: string): Promise<string> {
 /**
  * Clones `url` into `dir` and checks it out at `commit`. The clone is the model's `/workspace`:
  * its tools run there, and nothing outside it is touched. A full clone, because a case's commit
- * is older than the default branch's head and may be reachable from no branch.
+ * is older than the default branch's head and may be reachable from no branch — and because a
+ * build case's board lives on a branch of the same repository.
  */
 export async function cloneAt(url: string, commit: string, dir: string): Promise<void> {
   await execFileAsync("git", ["clone", "--quiet", "--no-hardlinks", url, dir], {
@@ -136,14 +152,123 @@ export async function readRootNames(root: string): Promise<string[]> {
   );
 }
 
-/** The repository's plan skill at the case's commit, as the plan prompt shows it. */
-export async function readPlanSkill(root: string): Promise<string> {
+/**
+ * A skill of the repository at the case's commit, as its prompt shows it — empty when the
+ * repository has none, which a prompt shows as an empty `<skill>`.
+ */
+export async function readSkill(root: string, path: string): Promise<string> {
   try {
-    return await readFile(join(root, SKILL_PATH), "utf8");
+    return await readFile(join(root, path), "utf8");
   } catch (error) {
     if ((error as { code?: string }).code === "ENOENT") return "";
     throw error;
   }
+}
+
+export type BoardRead = { ok: true; text: string } | { ok: false; error: string };
+
+/**
+ * `board.json` at a build case's board revision, read from the clone: the board branch
+ * (`factory/plan-<issue>`) is a branch of the same repository, so the full clone has its commits.
+ * The caller checks the text with `checkBoard()`, as the build's load-task does.
+ */
+export async function readBoard(root: string, sha: string): Promise<BoardRead> {
+  try {
+    const { stdout } = await execFileAsync("git", ["show", `${sha}:${BOARD_FILE}`], {
+      cwd: root,
+      maxBuffer: MAX_BUFFER,
+    });
+    return { ok: true, text: stdout };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: `the clone has no ${BOARD_FILE} at ${sha}: ${why}` };
+  }
+}
+
+/**
+ * Installs the clone's dependencies, as the sandbox's prepare does before a turn: the model's own
+ * commands and `vp run ready` both need them. Answers whether it passed and the tail of its
+ * output, which a failed case's report carries.
+ */
+export async function installDependencies(root: string): Promise<CommandRun> {
+  return runInClone(root, "vp install", INSTALL_TIMEOUT_MS);
+}
+
+/**
+ * Runs `vp run ready` in the clone — the command CI runs — and answers whether it passed and the
+ * tail of its output.
+ */
+export async function runReady(root: string): Promise<CommandRun> {
+  return runInClone(root, "vp run ready", READY_TIMEOUT_MS);
+}
+
+/** Runs `command` with `bash -lc` in the clone, with the constructed environment, and answers. */
+async function runInClone(root: string, command: string, timeoutMs: number): Promise<CommandRun> {
+  const env = commandEnvironment(dirname(process.execPath), homedir());
+  try {
+    const { stdout, stderr } = await execFileAsync("bash", ["-lc", command], {
+      cwd: root,
+      env,
+      timeout: timeoutMs,
+      maxBuffer: MAX_BUFFER,
+      killSignal: "SIGKILL",
+    });
+    return { passed: true, log: commandResult(0, stdout, stderr) };
+  } catch (error) {
+    const failure = error as {
+      code?: number | string;
+      killed?: boolean;
+      stdout?: string;
+      stderr?: string;
+    };
+    const minutes = Math.round(timeoutMs / 60_000);
+    const code = failure.killed ? `timed out after ${minutes} minutes` : (failure.code ?? 1);
+    return { passed: false, log: commandResult(code, failure.stdout ?? "", failure.stderr ?? "") };
+  }
+}
+
+/**
+ * Commits the change the turn left in the clone, on top of `base` (the case's commit), and points
+ * `origin/<CHANGE_BASE_REF>` at `base`: the review agent's prompt reads the change with
+ * `git diff origin/<baseRef>...HEAD`, as it reads a pull request's, so the change is a commit it
+ * can read. Answers the files the commit changes and the commit that holds them; a turn that
+ * changed nothing answers no files and `base` as the head.
+ */
+export async function commitChange(root: string, base: string): Promise<ChangeDiff> {
+  const git = (args: readonly string[]) =>
+    execFileAsync("git", [...args], { cwd: root, maxBuffer: MAX_BUFFER });
+  await git(["update-ref", `refs/remotes/origin/${CHANGE_BASE_REF}`, base]);
+  const unchanged: ChangeDiff = {
+    files: [],
+    baseSha: base,
+    headSha: base,
+    baseRef: CHANGE_BASE_REF,
+  };
+  const status = await git(["status", "--porcelain"]);
+  if (status.stdout.trim() === "") return unchanged;
+  await git(["add", "--all"]);
+  const nameStatus = await git(["diff", "--cached", "--name-status", "--no-renames"]);
+  const numstat = await git(["diff", "--cached", "--numstat", "--no-renames"]);
+  await git([
+    "-c",
+    "user.name=oxc-factory",
+    "-c",
+    "user.email=oxc-factory@users.noreply.github.com",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--quiet",
+    "--no-verify",
+    "-m",
+    `The eval's turn's change on ${base}`,
+  ]);
+  const head = await git(["rev-parse", "HEAD"]);
+  return {
+    files: changedFiles(nameStatus.stdout, numstat.stdout),
+    baseSha: base,
+    headSha: head.stdout.trim(),
+    baseRef: CHANGE_BASE_REF,
+  };
 }
 
 /** Writes the report's JSON and Markdown into `dir`, and answers both paths. */

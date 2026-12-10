@@ -1,0 +1,328 @@
+import { describe, expect, it } from "vite-plus/test";
+import { STEP_BUDGETS } from "../build/budget.ts";
+import type { Board } from "../plan/board.ts";
+import type { BuildCase, ChangeCase, TriageCase } from "./case.ts";
+import {
+  CHANGE_BASE_REF,
+  type ChangeDiff,
+  boardTask,
+  caseInvestigation,
+  changePrompt,
+  changePullRequest,
+  changeStepBudget,
+  changeSystemPrompt,
+  changedFiles,
+  readChangeReport,
+  readReview,
+  reviewCallInput,
+} from "./change.ts";
+
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const HEAD = "89abcdef0123456789abcdef0123456789abcdef";
+
+const BOARD: Board = {
+  version: 1,
+  repo: "oxc-project/oxc-factory",
+  issue: 121,
+  direction: { title: "The eval runner", sha256: "", updated_at: "" },
+  base_sha: COMMIT,
+  plan_run: "run-1",
+  planned_at: "2026-01-01T00:00:00Z",
+  summary: "Measure a model, prompt or limit change before it ships.",
+  questions: [],
+  out_of_scope: [],
+  answers: [],
+  replan: false,
+  answers_read_through: 0,
+  tasks: [
+    {
+      id: "t06",
+      title: "Build and triage cases in the eval runner",
+      depends_on: [],
+      files: ["apps/factory/src/eval/"],
+      brief: "Add the implement and fix turns to the eval.",
+      done: ["`vp run ready` passes."],
+      size: "M",
+      build: "factory",
+      merge: "person",
+    },
+  ],
+};
+
+function buildCase(): BuildCase {
+  return {
+    id: "build-121-t06",
+    agent: "build",
+    commit: COMMIT,
+    input: {
+      repo: "oxc-project/oxc-factory",
+      issue: 121,
+      title: "The eval runner",
+      body: "Measure a model, prompt or limit change before it ships.",
+      board: HEAD,
+      task: "t06",
+    },
+    expected: { kind: "change", verdict: "approve" },
+    caps: { steps: 60, fixRounds: 2 },
+  };
+}
+
+function triageCase(): TriageCase {
+  return {
+    id: "triage-107",
+    agent: "triage",
+    commit: COMMIT,
+    input: {
+      repo: "oxc-project/oxc-factory",
+      issue: 107,
+      title: "The gate fails on a missing lockfile entry",
+      body: "`vp run ready` fails on a fresh clone since #101.",
+    },
+    expected: { kind: "change", verdict: "approve" },
+    caps: { steps: 80, fixRounds: 0 },
+  };
+}
+
+function diff(files: ChangeDiff["files"] = []): ChangeDiff {
+  return { files, baseSha: COMMIT, headSha: HEAD, baseRef: CHANGE_BASE_REF };
+}
+
+const BUILD_REPORT = {
+  implemented: true,
+  reason: "",
+  summary: "Adds the implement turn to the eval.",
+  tests: ["src/eval/change.test.ts"],
+};
+
+const REVIEW = {
+  verdict: "approve",
+  summary: "The turn's change does what the task asks.",
+  findings: [],
+  checks: ["vp run ready"],
+};
+
+describe("changeSystemPrompt", () => {
+  it("gives each agent its own system prompt", () => {
+    expect(changeSystemPrompt("build")).toContain("oxc-factory **build** agent");
+    expect(changeSystemPrompt("triage")).toContain("oxc-factory **triage** agent");
+  });
+});
+
+describe("changeStepBudget", () => {
+  it("runs a build under the implement budget of the task's size", () => {
+    expect(changeStepBudget(buildCase(), BOARD)).toBe(STEP_BUDGETS.M);
+  });
+
+  it("gives an implement: run board's task the largest budget", () => {
+    expect(changeStepBudget(buildCase(), { ...BOARD, source: "implement" })).toBe(STEP_BUDGETS.L);
+  });
+
+  it("runs a triage case, and a build with no board, under the case's own cap", () => {
+    expect(changeStepBudget(triageCase(), null)).toBe(80);
+    expect(changeStepBudget(buildCase(), null)).toBe(60);
+    expect(changeStepBudget(buildCase(), { ...BOARD, tasks: [] })).toBe(60);
+  });
+});
+
+describe("changePrompt", () => {
+  it("asks a build case's implement turn with the board's task and the turn's steps", () => {
+    const prepared = changePrompt({
+      entry: buildCase(),
+      skill: "# Build\n\nBuild the task.",
+      board: BOARD,
+      steps: STEP_BUDGETS.M,
+    });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.prompt).toContain(
+      `Repository: oxc-project/oxc-factory (cloned at /workspace, commit ${COMMIT})`,
+    );
+    expect(prepared.prompt).toContain("# Build\n\nBuild the task.");
+    expect(prepared.prompt).toContain("A maintainer approved a plan for issue #121");
+    expect(prepared.prompt).toContain(BOARD.summary);
+    expect(prepared.prompt).toContain('<task id="t06">');
+    expect(prepared.prompt).toContain("Title: Build and triage cases in the eval runner");
+    expect(prepared.prompt).toContain("- apps/factory/src/eval/");
+    expect(prepared.prompt).toContain(`You have ${STEP_BUDGETS.M} tool steps for this turn`);
+    expect(prepared.prompt).toContain("think_final_answer");
+  });
+
+  it("asks an implement: run board as the issue it builds", () => {
+    const prepared = changePrompt({
+      entry: buildCase(),
+      skill: "",
+      board: { ...BOARD, source: "implement" },
+      steps: STEP_BUDGETS.L,
+    });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.prompt).toContain("as it stands, without a plan");
+  });
+
+  it("asks a triage case's fix turn with the issue as its investigation", () => {
+    const entry = triageCase();
+    const prepared = changePrompt({ entry, skill: "# Triage", board: null, steps: 80 });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.prompt).toContain(`detached checkout of ${COMMIT}`);
+    expect(prepared.prompt).toContain(entry.input.body);
+    expect(prepared.prompt).toContain("return fixed: false");
+  });
+
+  it("says a build case's board has no task by its id instead of asking for it", () => {
+    const prepared = changePrompt({
+      entry: buildCase(),
+      skill: "",
+      board: { ...BOARD, tasks: [] },
+      steps: STEP_BUDGETS.M,
+    });
+    expect(prepared.ok).toBe(false);
+    if (prepared.ok) return;
+    expect(prepared.error).toContain("no task t06");
+  });
+});
+
+describe("boardTask", () => {
+  it("finds the task by id, and nothing for another", () => {
+    expect(boardTask(BOARD, "t06")?.title).toBe("Build and triage cases in the eval runner");
+    expect(boardTask(BOARD, "t01")).toBeNull();
+    expect(boardTask(BOARD, undefined)).toBeNull();
+  });
+});
+
+describe("caseInvestigation", () => {
+  it("turns the case's issue into the report a fix turn starts from", () => {
+    const entry = triageCase();
+    const investigation = caseInvestigation(entry);
+    expect(investigation.kind).toBe("bug");
+    expect(investigation.summary).toBe(entry.input.title);
+    expect(investigation.rootCause).toBe(entry.input.body);
+    expect(investigation.reproduction.status).toBe("not-applicable");
+  });
+});
+
+describe("readChangeReport", () => {
+  it("reads the build report's implemented", () => {
+    expect(readChangeReport("build", BUILD_REPORT)).toEqual({
+      ok: true,
+      built: true,
+      reason: "",
+    });
+    expect(
+      readChangeReport("build", { ...BUILD_REPORT, implemented: false, reason: "too big" }),
+    ).toEqual({ ok: true, built: false, reason: "too big" });
+  });
+
+  it("reads the fix report's fixed and its reason", () => {
+    const fix = { fixed: true, reason: "", title: "fix(x): y", summary: "It fixes it.", tests: [] };
+    expect(readChangeReport("triage", fix)).toEqual({ ok: true, built: true, reason: "" });
+    expect(readChangeReport("triage", { ...fix, fixed: false, reason: "no idea" })).toEqual({
+      ok: true,
+      built: false,
+      reason: "no idea",
+    });
+  });
+
+  it("refuses a report the agent's schema does not take", () => {
+    const read = readChangeReport("build", { implemented: "yes" });
+    expect(read.ok).toBe(false);
+    if (read.ok) return;
+    expect(read.error).toContain("the input does not match");
+  });
+});
+
+describe("changedFiles", () => {
+  it("pairs each path's status with the lines it added and removed", () => {
+    const nameStatus = "M\tsrc/a.ts\nA\tsrc/b.ts\nD\tsrc/c.ts\n";
+    const numstat = "3\t1\tsrc/a.ts\n12\t0\tsrc/b.ts\n0\t4\tsrc/c.ts\n";
+    expect(changedFiles(nameStatus, numstat)).toEqual([
+      { path: "src/a.ts", status: "modified", additions: 3, deletions: 1 },
+      { path: "src/b.ts", status: "added", additions: 12, deletions: 0 },
+      { path: "src/c.ts", status: "removed", additions: 0, deletions: 4 },
+    ]);
+  });
+
+  it("counts a binary file as no lines, and a path no numstat lists as none", () => {
+    expect(changedFiles("M\tlogo.png\n", "-\t-\tlogo.png\n")).toEqual([
+      { path: "logo.png", status: "modified", additions: 0, deletions: 0 },
+    ]);
+    expect(changedFiles("M\tnotes.md\n", "")).toEqual([
+      { path: "notes.md", status: "modified", additions: 0, deletions: 0 },
+    ]);
+  });
+
+  it("answers no files for no diff", () => {
+    expect(changedFiles("", "")).toEqual([]);
+  });
+});
+
+describe("reviewCallInput", () => {
+  it("asks the review agent about the change, with the skill and the files it touched", () => {
+    const input = reviewCallInput({
+      entry: buildCase(),
+      skill: "# Review\n\nRead the whole diff.",
+      diff: diff([{ path: "src/eval/change.ts", status: "added", additions: 40, deletions: 0 }]),
+    });
+    expect(input.system).toContain("oxc-factory **review** agent");
+    expect(input.prompt).toContain("# Review\n\nRead the whole diff.");
+    expect(input.prompt).toContain("Pull request #121");
+    expect(input.prompt).toContain(`\`origin/${CHANGE_BASE_REF}\``);
+    expect(input.prompt).toContain(`origin/${CHANGE_BASE_REF}...HEAD`);
+    expect(input.prompt).toContain("- src/eval/change.ts (added, +40 -0)");
+    expect(input.prompt).toContain("Title: The eval runner");
+  });
+});
+
+describe("changePullRequest", () => {
+  it("names the kind of change the case is", () => {
+    expect(changePullRequest(buildCase(), diff()).eligibility).toEqual({
+      eligible: true,
+      as: "planned-task",
+      issue: 121,
+      task: "t06",
+    });
+    expect(changePullRequest(triageCase(), diff()).eligibility).toEqual({
+      eligible: true,
+      as: "triage-fix",
+    });
+  });
+
+  it("shows the change's commit as the head, and the case's as the base", () => {
+    const pr = changePullRequest(triageCase(), diff());
+    expect(pr.headSha).toBe(HEAD);
+    expect(pr.baseRef).toBe(CHANGE_BASE_REF);
+    expect(pr.files).toEqual([]);
+  });
+});
+
+describe("readReview", () => {
+  it("reads the verdict the factory would act on", () => {
+    expect(readReview(REVIEW)).toMatchObject({ ok: true, verdict: "approve" });
+  });
+
+  it("reads an approval with a blocking finding as request-changes", () => {
+    const read = readReview({
+      ...REVIEW,
+      findings: [
+        { path: "src/a.ts", line: 3, severity: "blocking", body: "This loses the error." },
+      ],
+    });
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.verdict).toBe("request-changes");
+  });
+
+  it("refuses a review the agent's schema does not take", () => {
+    const read = readReview({ verdict: "ship it" });
+    expect(read.ok).toBe(false);
+    if (read.ok) return;
+    expect(read.error).toContain("the input does not match");
+  });
+});
+
+describe("the eval's change cases", () => {
+  it("hold a build and a triage case, each with its own agent", () => {
+    const cases: ChangeCase[] = [buildCase(), triageCase()];
+    expect(cases.map((entry) => entry.agent)).toEqual(["build", "triage"]);
+  });
+});

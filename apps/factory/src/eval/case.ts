@@ -87,11 +87,20 @@ export interface PlanCase extends CaseBase {
   expected: { kind: "plan" };
 }
 
-/** A build or triage case: a task to build, or an issue to fix, whose change is reviewed. */
-export interface ChangeCase extends CaseBase {
-  agent: "build" | "triage";
+/** A build case: the implement turn of one task on an approved board. */
+export interface BuildCase extends CaseBase {
+  agent: "build";
   expected: { kind: "change"; verdict: Verdict };
 }
+
+/** A triage case: the fix turn of one issue. */
+export interface TriageCase extends CaseBase {
+  agent: "triage";
+  expected: { kind: "change"; verdict: Verdict };
+}
+
+/** A build or triage case: a task to build, or an issue to fix, whose change is reviewed. */
+export type ChangeCase = BuildCase | TriageCase;
 
 export type EvalCase = PlanCase | ChangeCase;
 
@@ -172,10 +181,10 @@ export function parseCase(text: string): CaseCheck {
   if (value.expected.kind !== "change") {
     return { ok: false, errors: ["expected: a build or triage case expects a change"] };
   }
-  return {
-    ok: true,
-    case: { ...base, agent: value.agent, expected: value.expected },
-  };
+  if (value.agent === "build") {
+    return { ok: true, case: { ...base, agent: "build", expected: value.expected } };
+  }
+  return { ok: true, case: { ...base, agent: "triage", expected: value.expected } };
 }
 
 function caseErrors(value: ParsedCaseValue): string[] {

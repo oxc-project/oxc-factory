@@ -1,14 +1,18 @@
 import { Bash } from "just-bash";
 import { describe, expect, it } from "vite-plus/test";
 import { assertFetchAllowed, truncateHead } from "../tools.ts";
-import type { PlanCase } from "./case.ts";
+import type { BuildCase, PlanCase, TriageCase } from "./case.ts";
 import {
+  CHANGE_TOOLS,
   type EvalModel,
   type EvalModelRequest,
   type EvalModelStep,
   type EvalToolCall,
   type EvalTools,
+  REVIEW_TOOLS,
+  runChangeTurn,
   runPlanTurn,
+  runReviewCall,
 } from "./harness.ts";
 import { clonePath, commandResult } from "./workspace.ts";
 
@@ -259,5 +263,188 @@ describe("runPlanTurn", () => {
     expect(turn.finished).toBe(false);
     expect(turn.plan).toBeNull();
     expect(turn.reason).toContain("the input does not match");
+  });
+});
+
+function buildCase(): BuildCase {
+  return {
+    id: "build-121-t06",
+    agent: "build",
+    commit: COMMIT,
+    input: {
+      repo: "oxc-project/oxc-factory",
+      issue: 121,
+      title: "The eval runner",
+      body: "Measure a model, prompt or limit change before it ships.",
+      board: COMMIT,
+      task: "t06",
+    },
+    expected: { kind: "change", verdict: "approve" },
+    caps: { steps: 5, fixRounds: 2 },
+  };
+}
+
+function triageCase(): TriageCase {
+  return {
+    id: "triage-107",
+    agent: "triage",
+    commit: COMMIT,
+    input: {
+      repo: "oxc-project/oxc-factory",
+      issue: 107,
+      title: "The gate fails on a missing lockfile entry",
+      body: "`vp run ready` fails on a fresh clone since #101.",
+    },
+    expected: { kind: "change", verdict: "approve" },
+    caps: { steps: 4, fixRounds: 0 },
+  };
+}
+
+const BUILD_REPORT = {
+  implemented: true,
+  reason: "",
+  summary: "Adds the implement turn to the eval.",
+  tests: ["src/eval/change.test.ts"],
+};
+
+const FIX_REPORT = {
+  fixed: true,
+  reason: "",
+  title: "fix(eval): run the fix turn",
+  summary: "It fixes it.",
+  tests: ["src/eval/change.test.ts"],
+};
+
+const REVIEW = {
+  verdict: "approve",
+  summary: "The change does what the task asks.",
+  findings: [],
+  checks: ["vp run ready"],
+};
+
+const CHANGE_PROMPT = "Build the task, then return the build report.";
+
+describe("runChangeTurn", () => {
+  it("offers a build turn the workspace tools and the build report, and ends on it", async () => {
+    const clone = temporaryClone(files());
+    const { model, requests } = scripted([
+      call("c1", "run_command", { command: "cat src/flag.ts" }),
+      call("c2", "think_final_answer", BUILD_REPORT),
+    ]);
+    const turn = await runChangeTurn({
+      entry: buildCase(),
+      model,
+      tools: clone.tools,
+      system: "the build agent's system prompt",
+      prompt: CHANGE_PROMPT,
+    });
+
+    expect(turn.finished).toBe(true);
+    expect(turn.report).toEqual(BUILD_REPORT);
+    expect(turn.steps).toEqual({ steps: 2, budget: 5 });
+    const [first] = requests;
+    expect(first!.system).toBe("the build agent's system prompt");
+    expect(first!.messages).toEqual([{ role: "user", text: CHANGE_PROMPT }]);
+    expect([...first!.tools]).toEqual([
+      "run_command",
+      "write_file",
+      "fetch_url",
+      "think_final_answer",
+    ]);
+    // The tool's result reaches the second call, as the sandbox answers it.
+    const result = requests[1]!.messages.at(-1);
+    expect(result?.role === "tool" ? result.result : "").toContain("export const flag = true;");
+  });
+
+  it("offers a triage turn the fix report, and reads its own report tool", async () => {
+    const { model, requests } = scripted([call("c1", "think_final_answer", FIX_REPORT)]);
+    const turn = await runChangeTurn({
+      entry: triageCase(),
+      model,
+      tools: temporaryClone(files()).tools,
+      system: "the triage agent's system prompt",
+      prompt: CHANGE_PROMPT,
+    });
+    expect(turn.finished).toBe(true);
+    expect(turn.report).toEqual(FIX_REPORT);
+    expect(turn.steps).toEqual({ steps: 1, budget: 4 });
+    expect([...requests[0]!.tools]).toEqual(CHANGE_TOOLS);
+  });
+
+  it("offers the report tool alone on the budget's last step", async () => {
+    const { model, requests } = scripted([
+      call("c1", "run_command", { command: "ls" }),
+      call("c2", "think_final_answer", BUILD_REPORT),
+    ]);
+    const turn = await runChangeTurn({
+      entry: buildCase(),
+      model,
+      tools: temporaryClone(files()).tools,
+      system: "",
+      prompt: CHANGE_PROMPT,
+      limit: 2,
+    });
+    expect(turn.finished).toBe(true);
+    // A report on the last step is a turn that ran out of steps, whatever it reported.
+    expect(turn.steps).toEqual({ steps: 2, budget: 2 });
+    expect([...requests[1]!.tools]).toEqual(["think_final_answer"]);
+  });
+
+  it("ends the turn without a report when a step answers with text alone", async () => {
+    const { model } = scripted([answer("I will start by reading the code.")]);
+    const turn = await runChangeTurn({
+      entry: buildCase(),
+      model,
+      tools: temporaryClone(files()).tools,
+      system: "",
+      prompt: CHANGE_PROMPT,
+    });
+    expect(turn.finished).toBe(false);
+    expect(turn.report).toBeNull();
+    expect(turn.reason).toContain("text alone");
+    expect(turn.steps).toEqual({ steps: 1, budget: 5 });
+  });
+
+  it("ends without a report when the budget is spent", async () => {
+    const { model, requests } = scripted([
+      call("c1", "run_command", { command: "ls" }),
+      call("c2", "run_command", { command: "ls" }),
+    ]);
+    const turn = await runChangeTurn({
+      entry: buildCase(),
+      model,
+      tools: temporaryClone(files()).tools,
+      system: "",
+      prompt: CHANGE_PROMPT,
+      limit: 2,
+    });
+    expect(turn.finished).toBe(false);
+    expect(turn.reason).toContain("whole 2-step budget");
+    expect(turn.steps).toEqual({ steps: 2, budget: 2 });
+    expect(requests).toHaveLength(2);
+  });
+});
+
+describe("runReviewCall", () => {
+  it("asks the review agent in one call, with its report tool alone", async () => {
+    const { model, requests } = scripted([call("c1", "think_final_answer", REVIEW)]);
+    const review = await runReviewCall({
+      model,
+      system: "the review agent's system prompt",
+      prompt: "Review pull request #121.",
+    });
+    expect(review.finished).toBe(true);
+    expect(review.report).toEqual(REVIEW);
+    expect(requests[0]!.system).toBe("the review agent's system prompt");
+    expect(requests[0]!.messages).toEqual([{ role: "user", text: "Review pull request #121." }]);
+    expect([...requests[0]!.tools]).toEqual(REVIEW_TOOLS);
+  });
+
+  it("records no verdict when the call does not return the review", async () => {
+    const { model } = scripted([answer("Looks fine to me.")]);
+    const review = await runReviewCall({ model, system: "", prompt: "Review it." });
+    expect(review.finished).toBe(false);
+    expect(review.report).toBeNull();
+    expect(review.reason).toContain("did not return think_final_answer");
   });
 });
