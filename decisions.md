@@ -213,3 +213,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-10 17:14Z (r7): review and fix loop
 - User: "yes" to drafting a "review and fix loop" direction (measure the loop incl. the eval review case and fix-round cases; build self-review before the PR; fix-round re-review against earlier findings; more context for fix rounds; blocking-vs-suggestion criteria in the review skill). Planned after #137 and planner-experience; filing needs the user's approval.
+
+## 2026-12-10 17:35Z (r7): guided factory path for bugs
+- User: "keep existing working sessions and their tasks, remainings follow this path." The bugs 5-7+9 worker keeps its items. Every later bug (bug 8 eval batch once #121 is done, and new ones) goes to the factory as a guided `implement: run` issue: r7 has the code read and writes a spec-level brief (functions, files, change, edge cases, tests), the user approves filing (exact text), then /fix with precise findings if its PR goes wrong. Security-floor code (protected.ts, mergeDecision/review merge checks, markdown.ts, relay, token handling) stays with sessions. Factory-built code fixes need the user's merge.
