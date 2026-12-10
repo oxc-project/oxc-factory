@@ -4,12 +4,15 @@
  * this is the only part of the eval that touches the machine — the app's typecheck has the
  * Workers' types and not Node's (`apps/factory/tsconfig.json`), which is why it lives here.
  *
- * The commands run with `bash -lc` in the clone, files are written inside it, and `fetch_url`
- * keeps the factory's allowlist (`assertFetchAllowed()`) and truncation, so a model meets the
- * same tools and limits it meets in the sandbox.
+ * The commands run with `bash -lc` in the clone, with a constructed minimal environment and never
+ * the runner's (`commandEnvironment()`), so no credential the eval holds reaches the turn; files
+ * are written inside it, and `fetch_url` keeps the factory's allowlist
+ * (`assertFetchAllowed()`) and truncation, so a model meets the same tools and limits it meets in
+ * the sandbox.
  */
 import { execFile } from "node:child_process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { CaseFile } from "../src/eval/case.ts";
@@ -17,7 +20,7 @@ import type { EvalTools } from "../src/eval/harness.ts";
 import type { RunReport } from "../src/eval/run.ts";
 import { renderRun, renderRunJson } from "../src/eval/run.ts";
 import { COMMAND_TIMEOUT_S } from "../src/eval/tools.ts";
-import { clonePath, commandResult } from "../src/eval/workspace.ts";
+import { clonePath, commandEnvironment, commandResult, rootNames } from "../src/eval/workspace.ts";
 import { SKILL_PATH } from "../src/plan/prompt.ts";
 import { NO_POLICY, POLICY_PATH, type ParsedPolicy, parsePolicy } from "../src/policy.ts";
 import { assertFetchAllowed, truncateHead } from "../src/tools.ts";
@@ -36,12 +39,14 @@ export interface LocalToolOptions {
 /** The tools a turn's model calls, run against the clone at `root`. */
 export function localTools(root: string, options: LocalToolOptions = {}): EvalTools {
   const fetchImpl = options.fetch ?? fetch;
+  const env = commandEnvironment(dirname(process.execPath), homedir());
   return {
     async runCommand(command, timeoutSeconds) {
       const seconds = timeoutSeconds ?? COMMAND_TIMEOUT_S;
       try {
         const { stdout, stderr } = await execFileAsync("bash", ["-lc", command], {
           cwd: root,
+          env,
           timeout: seconds * 1000,
           maxBuffer: MAX_BUFFER,
           killSignal: "SIGKILL",
@@ -120,9 +125,15 @@ export async function readPolicy(root: string): Promise<ParsedPolicy> {
   }
 }
 
-/** The names at the clone's root, as `validatePlan()`'s `root` reads them: every entry but `.git`. */
+/**
+ * The names at the clone's root, as `validatePlan()`'s `root` reads them: every entry but `.git`,
+ * a directory's with a trailing `/` (`rootNames()`), as the plan step lists the commit's tree.
+ */
 export async function readRootNames(root: string): Promise<string[]> {
-  return (await readdir(root)).filter((name) => name !== ".git").sort();
+  const entries = await readdir(root, { withFileTypes: true });
+  return rootNames(
+    entries.map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory() })),
+  );
 }
 
 /** The repository's plan skill at the case's commit, as the plan prompt shows it. */

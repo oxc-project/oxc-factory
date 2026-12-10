@@ -103,7 +103,7 @@ const RUN = {
   client: scripted([report(PLAN)]),
   tools: UNUSED_TOOLS,
   policy: NO_POLICY,
-  root: ["src", "package.json"],
+  root: ["src/", "package.json"],
   skill: "# Plan",
 };
 
@@ -190,6 +190,20 @@ describe("runPlanCase", () => {
       reason: "the turn used its whole 1-step budget without returning the plan",
     });
     expect(score.criteria[1]?.passed).toBe(false);
+  });
+
+  it("checks a task's files against a root whose directories keep their trailing /", async () => {
+    const score = await runPlanCase(planCase(), {
+      ...RUN,
+      root: ["apps/", "src/", "package.json"],
+      client: scripted([report({ ...PLAN, tasks: [{ ...PLAN.tasks[0], files: ["appps/src/"] }] })]),
+    });
+    expect(score.criteria[0]?.passed).toBe(true);
+    expect(score.criteria[1]).toEqual({
+      criterion: "plan-valid",
+      passed: false,
+      reason: expect.stringContaining("did you mean apps/?"),
+    });
   });
 
   it("scores a plan that breaks validatePlan() as finished but not plan-valid", async () => {

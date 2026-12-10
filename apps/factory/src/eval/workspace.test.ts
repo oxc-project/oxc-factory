@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { MAX_OUTPUT_CHARS } from "../tools.ts";
-import { clonePath, commandResult } from "./workspace.ts";
+import { clonePath, commandEnvironment, commandResult, rootNames } from "./workspace.ts";
 
 describe("clonePath", () => {
   it("resolves a relative path inside the clone", () => {
@@ -38,5 +38,30 @@ describe("commandResult", () => {
     expect(result.length).toBeLessThan(MAX_OUTPUT_CHARS + 100);
     expect(result).toContain("earlier characters truncated");
     expect(result.endsWith("x")).toBe(true);
+  });
+});
+
+describe("rootNames", () => {
+  it("names a directory with a trailing /, keeps .git out and sorts", () => {
+    expect(
+      rootNames([
+        { name: "src", isDirectory: true },
+        { name: "README.md", isDirectory: false },
+        { name: ".git", isDirectory: true },
+        { name: ".agents", isDirectory: true },
+        { name: "package.json", isDirectory: false },
+      ]),
+    ).toEqual([".agents/", "README.md", "package.json", "src/"]);
+  });
+});
+
+describe("commandEnvironment", () => {
+  it("holds a fixed PATH, HOME and CI, and nothing the runner holds", () => {
+    expect(commandEnvironment("/opt/node/bin", "/home/runner")).toEqual({
+      PATH: "/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      HOME: "/home/runner",
+      CI: "1",
+    });
+    expect(commandEnvironment("", "/home/runner").PATH).not.toContain("::");
   });
 });
