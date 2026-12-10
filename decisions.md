@@ -197,3 +197,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 - q2: "B for small bugs, other bugs depend on users. We may support classify later and configurable per repo" + r6's risk note → small bugs build on their own only when the issue author can push; others wait for plan: approved; per-repo classification later.
 - q3: "c maybe" → ** with implement: run's forbidden-path checks. q4: b (remove triage's fix path; no deployment lacks BUILD_AGENT). q5: a.
 - Feedback: t05 must not depend on t02. Posted as comment 7588367857 on the user's "yes, post it".
+
+## 2026-12-10 14:55Z (r7): #134
+- User: "yes, close #134 and resume t05". r7 closed #134 and removed and re-added plan: approved on #121.
