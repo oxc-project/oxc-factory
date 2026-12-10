@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
-import type { Board, PlanOutput } from "./board.ts";
+import type { Board, PlanOutput, QuestionsOutput } from "./board.ts";
 import {
   MAX_COMMENT_CHARS,
   MAX_STATUS_BYTES,
   STATUS_BUDGET,
   checkPlan,
+  checkQuestions,
   worstLinks,
+  worstQuestionsBytes,
   worstStatusBytes,
 } from "./fit.ts";
 import { renderStatus } from "./report.ts";
@@ -142,5 +144,51 @@ describe("checkPlan", () => {
     expect(MAX_STATUS_BYTES).toBeLessThan(MAX_COMMENT_CHARS);
     expect(MAX_STATUS_BYTES).toBeLessThan(33_000);
     expect(STATUS_BUDGET).toBeLessThan(MAX_STATUS_BYTES);
+  });
+});
+
+describe("checkQuestions", () => {
+  /**
+   * A questions round at the planner's caps: a 2,000-character summary, 12 outline lines of 300
+   * characters and 3 questions of a 1,000-character text and four 300-character options, which is
+   * the most a questions revision can publish.
+   */
+  function roundAtCaps(char = "x"): QuestionsOutput {
+    return {
+      summary: char.repeat(2_000),
+      outline: Array.from({ length: 12 }, () => char.repeat(300)),
+      questions: Array.from({ length: 3 }, (_, index) => ({
+        id: `q${index + 1}`,
+        text: char.repeat(1_000),
+        options: [char.repeat(300), char.repeat(300), char.repeat(300), char.repeat(300)],
+        recommended: "a" as const,
+      })),
+    };
+  }
+
+  it("accepts a questions round at its caps, whose longest comment fits the budget", () => {
+    const checked = checkQuestions(roundAtCaps());
+    expect(checked.ok).toBe(true);
+    if (!checked.ok || checked.revision === null) return;
+    const bytes = worstQuestionsBytes(checked.revision);
+    expect(bytes).toBeLessThanOrEqual(STATUS_BUDGET);
+    // The whole summary, outline and questions show: the comment is near the caps' own size.
+    expect(bytes).toBeGreaterThan(12_000);
+  });
+
+  it("refuses a questions round whose comment would not fit, naming what to cut", () => {
+    // The same caps in a script of three bytes a character: the comment outgrows the budget.
+    const checked = checkQuestions(roundAtCaps("漢"));
+    expect(checked.ok).toBe(false);
+    const [error] = checked.ok ? [] : checked.errors;
+    expect(error).toMatch(
+      /^the questions revision is too long for its status comment, which shows the summary, the outline and the questions: it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the outline is 10,800 bytes; q1 and its options are 6,600 bytes; q2 and its options are 6,600 bytes$/,
+    );
+  });
+
+  it("checks no size for a round that plans the tasks in the same run", () => {
+    // No design question: no questions revision is published, so the round's size decides nothing.
+    const checked = checkQuestions({ summary: "s".repeat(2_000), questions: [], outline: [] });
+    expect(checked).toEqual({ ok: true, revision: null });
   });
 });

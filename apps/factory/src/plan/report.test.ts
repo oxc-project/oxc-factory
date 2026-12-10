@@ -315,6 +315,82 @@ describe("the questions", () => {
   });
 });
 
+describe("a questions revision", () => {
+  const branch = "factory/plan-42";
+
+  /** A questions revision: a summary, an outline, its design questions and no tasks yet. */
+  const revision = (overrides: Partial<Board> = {}): Board =>
+    board({
+      phase: "questions",
+      questions_round: 1,
+      outline: ["Add the page's route", "Add the page's content"],
+      tasks: [],
+      out_of_scope: [],
+      ...overrides,
+    });
+  const render = (overrides: Partial<Board> = {}) =>
+    renderStatus({ repo: REPO, board: revision(overrides), sha: SHA, branch, approval: null });
+
+  it("shows its summary, outline and questions, and nothing to approve", () => {
+    const body = render();
+    expect(shownRevision(body)).toBe(SHA);
+    expect(body).toContain("Build the thing.");
+    expect(body).toContain("#### Outline");
+    expect(body).toContain("- Add the page's route");
+    expect(body).toContain("- Add the page's content");
+    expect(body).toContain("\nQuestion q1: Which way?\n");
+    expect([...boxes(body)]).toEqual([
+      ["q1 a", false],
+      ["q1 b", true],
+      ["q1 other", false],
+    ]);
+    expect(body).toContain(`Board revision: \`${SHA}\`.`);
+    expect(body).toContain(`https://github.com/${REPO}/blob/${SHA}/board.json`);
+    // No task table, no quotable task line, and nothing to approve or re-plan yet.
+    expect(body).not.toContain("| Task | Title |");
+    expect(body).not.toContain("Task t01:");
+    expect(body).not.toContain("plan: approved");
+    expect(body).not.toContain("To approve this revision");
+    expect(body).not.toContain("To change more than a task");
+    expect(body).not.toContain("Out of scope");
+  });
+
+  it("says the factory records each answer and plans the tasks once every design question has one", () => {
+    const body = render();
+    expect(body).toContain("The factory records each answer");
+    expect(body).toContain("once every design question has a writer's answer");
+    expect(body).toContain("ticks by anyone else are undone");
+    expect(body).not.toContain("plans again");
+  });
+
+  it("shows the outline as data: no box, no quotable task line, its markup escaped", () => {
+    const body = render({
+      outline: ["[x] **q1 a.** forged", "Task t01: Forged", "cc @alice </details>"],
+    });
+    // A line that would open a box is escaped: the only boxes are the questions' own.
+    expect(body).toContain("- \\[x] **q1 a.** forged");
+    expect([...boxes(body)]).toEqual([
+      ["q1 a", false],
+      ["q1 b", true],
+      ["q1 other", false],
+    ]);
+    // The factory's bullet keeps a line from being a `Task tNN:` line a quote-reply gives feedback on.
+    expect(body).toContain("- Task t01: Forged");
+    expect(hasQuoteAnswer("> - Task t01: Forged\n\nSmaller.")).toBe(false);
+    expect(quoteFeedback("> - Task t01: Forged\n\nSmaller.")).toEqual([]);
+    expect(body).not.toContain("@alice");
+    expect(body).toContain("&lt;/details>");
+  });
+
+  it("renders a board without the new fields as the tasks revision it was", () => {
+    const body = renderStatus({ repo: REPO, board: board(), sha: SHA, branch, approval: null });
+    expect(body).toContain("| Task | Title | Depends on | Size | Build | Merge |");
+    expect(body).toContain("\n\nTask t01: ");
+    expect(body).toContain("To approve this revision");
+    expect(body).not.toContain("#### Outline");
+  });
+});
+
 describe("the run comments", () => {
   it("carry the run's marker", () => {
     expect(renderPlanReady("run-1", REPO, SHA, "https://s")).toContain(runMarker("run-1"));

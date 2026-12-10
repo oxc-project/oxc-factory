@@ -190,6 +190,14 @@ describe("the plan Workflow", () => {
     const issue = fakeGitHub().issue(ISSUE);
     const bodies = issue?.comments.map((comment) => comment.body).join("\n") ?? "";
     expect(bodies).toContain(statusMarker(ISSUE));
+    // A board without the new fields renders as the tasks revision it is: the task table, the
+    // quotable task line and how to approve it, and no outline.
+    const status =
+      issue?.comments.find((comment) => comment.body.includes(statusMarker(ISSUE)))?.body ?? "";
+    expect(status).toContain("| Task | Title | Depends on | Size | Build | Merge |");
+    expect(status).toContain("\n\nTask t01: Add the page\n\n");
+    expect(status).toContain("To approve this revision, someone who can push adds the");
+    expect(status).not.toContain("#### Outline");
     const labels = issue?.labels.map((label) => label.name) ?? [];
     expect(labels).toContain("plan: ready");
     expect(labels).not.toContain("plan: run");
@@ -299,6 +307,23 @@ describe("the plan Workflow", () => {
     const bodies = issue?.comments.map((comment) => comment.body).join("\n") ?? "";
     expect(bodies).toContain(statusMarker(ISSUE));
     expect(bodies).toContain("Question q1:");
+    // The status comment shows the questions revision as it is: the summary, the outline and the
+    // questions, and how a writer answers them — no task table, task line or approval.
+    const status =
+      issue?.comments.find((comment) => comment.body.includes(statusMarker(ISSUE)))?.body ?? "";
+    expect(status).toContain(DESIGN_QUESTIONS.summary);
+    expect(status).toContain("#### Outline");
+    for (const line of DESIGN_QUESTIONS.outline) expect(status).toContain(`- ${line}`);
+    expect(status).toContain(
+      "\nQuestion q1: Should the page be static or rendered on the server?\n",
+    );
+    expect(status).toContain("- [x] **q1 a.** Static (recommended)");
+    expect(status).toContain("The factory records each answer");
+    expect(status).toContain("once every design question has a writer's answer");
+    expect(status).not.toContain("| Task | Title |");
+    expect(status).not.toContain("Task t01:");
+    expect(status).not.toContain("To approve this revision");
+    expect(status).not.toContain("plan: approved");
 
     await run.dispose();
   }, 90_000);
