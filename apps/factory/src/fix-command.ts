@@ -44,6 +44,10 @@ export type FixRefusal =
   | "no-task"
   /** A fix round is already running on the pull request. */
   | "running"
+  /** The task needs a person, and its pull request is no longer open. */
+  | "not-open"
+  /** The task needs a person, and its branch holds someone else's commit. */
+  | "others"
   /** The board is not building, so it starts nothing. */
   | "stopped";
 
@@ -60,6 +64,8 @@ const REASONS: Readonly<Record<FixRefusal, string>> = {
   person: "a person builds the task",
   "no-task": "no task's status names this pull request",
   running: "a fix round is already running",
+  "not-open": "the task's pull request is no longer open",
+  others: "someone else committed to the task's branch",
   stopped: "the board is not building",
 };
 
@@ -81,6 +87,8 @@ const ANSWERS: Readonly<Record<FixRefusal, string>> = {
   person: "a person builds the task",
   "no-task": "no task's status names this pull request",
   running: "a fix round is already running; comment again once it ends",
+  "not-open": "the pull request is no longer open",
+  others: "someone else committed to its branch, so a person takes it from here",
   stopped: "the board is not building, so it starts nothing",
 };
 

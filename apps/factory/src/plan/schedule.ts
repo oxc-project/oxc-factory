@@ -218,8 +218,10 @@ function observePull(
 
 /**
  * What a writer's `/fix` (`BoardFacts.fixRequest`) does to the board: the task whose `status.json`
- * entry names that pull request starts a fix round of its own, in review, with rounds left, unless
- * a review's or a conflict's round already wants it (that cause wins the shared round). Anything
+ * entry names that pull request starts a fix round of its own, with rounds left, when it is in
+ * review, unless a review's or a conflict's round already wants it (that cause wins the shared
+ * round), or when it needs a person and its pull request is still open with only the App's
+ * commits (a round that failed, or a cause past its rounds, hands a task to a person). Anything
  * else starts nothing: `refuse` is the answer to post on the pull request, and `ignore` means none
  * (the round it asked for runs anyway, or the task is past fixing).
  */
@@ -228,14 +230,26 @@ function writerFix(
   s: BuildStatus,
   request: { comment: number; pr: number },
   wantsFix: ReadonlyMap<string, FixCause>,
+  factsOf: (id: string) => TaskFacts,
 ): { kind: "grant"; id: string } | { kind: "refuse"; reason: FixRefusal } | { kind: "ignore" } {
   const task = s.tasks.find((t) => t.pr === request.pr);
   if (!task) return { kind: "refuse", reason: "no-task" };
+  const { pr } = factsOf(task.id);
   // A status `parseStatus()` would refuse names a pull request for a task the factory never built.
   const built = board.tasks.find((t) => t.id === task.id)?.build;
   if (built === "draft") return { kind: "refuse", reason: "draft" };
   if (built === "person") return { kind: "refuse", reason: "person" };
   if (task.state === "fixing") return { kind: "refuse", reason: "running" };
+  if (task.state === "needs-person") {
+    if (task.fix_rounds >= MAX_FIX_ROUNDS) return { kind: "refuse", reason: "cap" };
+    // Its pull request, read live: still open, and holding only the App's commits, so the round
+    // moves the branch over nothing of anyone else's (the round checks both again).
+    if (!pr || pr.number !== task.pr || pr.state !== "open") {
+      return { kind: "refuse", reason: "not-open" };
+    }
+    if (pr.othersCommits) return { kind: "refuse", reason: "others" };
+    return { kind: "grant", id: task.id };
+  }
   if (task.state !== "in-review" && task.state !== "ready") return { kind: "ignore" };
   if (task.fix_rounds >= MAX_FIX_ROUNDS) return { kind: "refuse", reason: "cap" };
   if (wantsFix.has(task.id)) return { kind: "ignore" };
@@ -334,10 +348,21 @@ export function nextActions(
       if (run.kind === "none" || run.kind === "running") continue;
       s.sandbox_ms += run.ms;
       const fixing = task.state === "fixing";
+      const fixCause = task.fix_cause;
       task.fix_cause = null;
       if (run.kind === "failed") {
         if (fixing) {
-          toPerson(task, `fix round ${task.fix_rounds} failed`, notices);
+          // A review's or a conflict's round that failed in a way a retry may change takes another
+          // round while rounds are left, if its pull request still wants one: it is observed
+          // again, like a task in review. A writer's round never retries, since only its `/fix`
+          // comment names its request: the writer comments again, on the task a person now has.
+          if (run.retry && fixCause !== "writer" && task.fix_rounds < MAX_FIX_ROUNDS) {
+            task.state = "in-review";
+            const cause = observePull(task, pr, review, notices);
+            if (cause) wantsFix.set(task.id, cause);
+          } else {
+            toPerson(task, `fix round ${task.fix_rounds} failed`, notices);
+          }
         } else {
           task.failures += 1;
           if (run.retry && task.failures <= MAX_RETRIES) {
@@ -426,7 +451,7 @@ export function nextActions(
     // loop below starts it in board order, like any other round, with the comment it must read
     // again; with every slot taken nothing starts it, and the writer can comment again.
     if (requested) {
-      const answer = writerFix(board, s, requested, wantsFix);
+      const answer = writerFix(board, s, requested, wantsFix, factsOf);
       if (answer.kind === "refuse") {
         actions.push({ kind: "fix-refused", pr: requested.pr, reason: answer.reason });
       } else if (answer.kind === "grant") {
@@ -445,6 +470,12 @@ export function nextActions(
       if (running >= MAX_RUNNING_TASKS) continue;
       const cause = wantsFix.get(task.id);
       if (cause) {
+        if (task.state === "needs-person") {
+          // A writer's round on a task a person had: on the head read live, as for a task in
+          // review, whose `othersCommits` vouched for it.
+          task.head = factsOf(task.id).pr!.head;
+          task.reason = null;
+        }
         task.state = "fixing";
         task.fix_rounds += 1;
         task.fix_cause = cause;

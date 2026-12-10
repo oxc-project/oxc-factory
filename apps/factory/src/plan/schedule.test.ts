@@ -354,6 +354,56 @@ describe("nextActions", () => {
       expect(kinds(next.actions)).toEqual(["refused #7 stopped"]);
     });
 
+    it("starts one on a task a person has, on its open pull request's live head", () => {
+      const b = board([task("t01")]);
+      const needs = inReview(b, {
+        state: "needs-person",
+        fix_rounds: 1,
+        reason: "fix round 1 failed",
+      });
+      const next = nextActions(
+        b,
+        needs,
+        facts({ t01: { pr: openPr({ head: HEAD2 }) } }, { fixRequest: request }),
+        SHA,
+      );
+      expect(kinds(next.actions)).toEqual(["fix t01#1.2 writer"]);
+      expect(next.actions[0]).toMatchObject({ comment: 900, head: HEAD2 });
+      expect(next.status.tasks[0]).toMatchObject({
+        state: "fixing",
+        fix_cause: "writer",
+        fix_rounds: 2,
+        head: HEAD2,
+        reason: null,
+      });
+      expect(check(b, next.status)).toMatchObject({ ok: true });
+    });
+
+    it("answers a request on a task a person has that a round cannot fix", () => {
+      const b = board([task("t01")]);
+      const needs = (extra: Partial<BuildStatus["tasks"][number]> = {}) =>
+        inReview(b, { state: "needs-person", reason: "it needs a person", ...extra });
+      for (const [status, pr, reason] of [
+        [needs({ fix_rounds: MAX_FIX_ROUNDS }), openPr(), "cap"],
+        [needs(), openPr({ othersCommits: true }), "others"],
+        [needs(), openPr({ state: "closed" }), "not-open"],
+        [needs(), null, "not-open"],
+      ] as const) {
+        const next = nextActions(b, status, facts({ t01: { pr } }, { fixRequest: request }), SHA);
+        expect(kinds(next.actions)).toEqual([`refused #7 ${reason}`]);
+        expect(next.status.tasks[0]!.state).toBe("needs-person");
+        expect(next.changed).toBe(false);
+      }
+      // One that just lost its pull request is handed to a person, and answered, in one advance.
+      const lost = nextActions(
+        b,
+        inReview(b),
+        facts({ t01: { pr: openPr({ othersCommits: true }) } }, { fixRequest: request }),
+        SHA,
+      );
+      expect(kinds(lost.actions)).toEqual(["refused #7 others", "notify needs-person"]);
+    });
+
     it("leaves the round to a blocking review when both want it", () => {
       const b = board([task("t01")]);
       const next = nextActions(
@@ -434,24 +484,97 @@ describe("nextActions", () => {
     expect(other.status.tasks[0]!.state).toBe("needs-person");
   });
 
-  it("hands a fix round that failed or was superseded to a person", () => {
-    const b = board([task("t01")]);
-    const status = withTask(b, "t01", {
-      state: "fixing",
-      attempt: 1,
-      fix_rounds: 1,
-      fix_cause: "conflict",
-      pr: 7,
-      head: HEAD,
+  describe("a fix round that failed", () => {
+    const fixing = (b: Board, extra: Partial<BuildStatus["tasks"][number]> = {}) =>
+      withTask(b, "t01", {
+        state: "fixing",
+        attempt: 1,
+        fix_rounds: 1,
+        fix_cause: "review",
+        pr: 7,
+        head: HEAD,
+        ...extra,
+      });
+    const failed = (retry: boolean) => ({ kind: "failed", ms: 5, retry }) as const;
+
+    it("takes another round, while rounds are left, on a failure a retry may change", () => {
+      const b = board([task("t01")]);
+      const review = nextActions(
+        b,
+        fixing(b),
+        facts({ t01: { run: failed(true), pr: openPr(), review: "blocking" } }),
+        SHA,
+      );
+      expect(kinds(review.actions)).toEqual(["fix t01#1.2 review"]);
+      expect(review.status.tasks[0]).toMatchObject({
+        state: "fixing",
+        fix_rounds: 2,
+        fix_cause: "review",
+        reason: null,
+      });
+      expect(review.status.sandbox_ms).toBe(5);
+      expect(check(b, review.status)).toMatchObject({ ok: true });
+
+      // A conflict's round retries on the head read live.
+      const conflict = nextActions(
+        b,
+        fixing(b, { fix_cause: "conflict" }),
+        facts({ t01: { run: failed(true), pr: openPr({ mergeable: false, head: HEAD2 }) } }),
+        SHA,
+      );
+      expect(conflict.actions[0]).toMatchObject({ kind: "fix", round: 2, cause: "conflict" });
+      expect(conflict.actions[0]).toMatchObject({ head: HEAD2 });
     });
-    const next = nextActions(
-      b,
-      status,
-      facts({ t01: { run: { kind: "failed", ms: 5, retry: true }, pr: openPr() } }),
-      SHA,
-    );
-    expect(next.status.tasks[0]).toMatchObject({ state: "needs-person", fix_cause: null });
-    expect(kinds(next.actions)).toEqual(["notify needs-person"]);
+
+    it("leaves the task in review when its pull request no longer wants a round", () => {
+      const b = board([task("t01")]);
+      const next = nextActions(
+        b,
+        fixing(b, { fix_cause: "conflict" }),
+        facts({ t01: { run: failed(true), pr: openPr() } }),
+        SHA,
+      );
+      expect(next.actions).toEqual([]);
+      expect(next.status.tasks[0]).toMatchObject({ state: "in-review", fix_cause: null });
+      expect(check(b, next.status)).toMatchObject({ ok: true });
+    });
+
+    it("observes the pull request like a task in review before it retries", () => {
+      const b = board([task("t01")]);
+      for (const pr of [openPr({ othersCommits: true }), openPr({ state: "closed" }), null]) {
+        const next = nextActions(
+          b,
+          fixing(b),
+          facts({ t01: { run: failed(true), pr, review: "blocking" } }),
+          SHA,
+        );
+        expect(next.status.tasks[0]!.state).toBe("needs-person");
+        expect(kinds(next.actions)).toEqual(["notify needs-person"]);
+      }
+    });
+
+    it("hands the task to a person on a failure a retry cannot change, a writer's, or the last", () => {
+      const b = board([task("t01")]);
+      for (const [status, run] of [
+        [fixing(b), failed(false)],
+        [fixing(b, { fix_cause: "writer" }), failed(true)],
+        [fixing(b, { fix_rounds: MAX_FIX_ROUNDS }), failed(true)],
+      ] as const) {
+        const next = nextActions(
+          b,
+          status,
+          facts({ t01: { run, pr: openPr(), review: "blocking" } }),
+          SHA,
+        );
+        expect(next.status.tasks[0]).toMatchObject({
+          state: "needs-person",
+          fix_cause: null,
+          reason: `fix round ${status.tasks[0]!.fix_rounds} failed`,
+        });
+        expect(kinds(next.actions)).toEqual(["notify needs-person"]);
+        expect(check(b, next.status)).toMatchObject({ ok: true });
+      }
+    });
   });
 
   it("hands a task to a person when its branch has someone else's commit or its PR closes", () => {
