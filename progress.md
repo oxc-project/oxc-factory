@@ -296,3 +296,4 @@
 - 13:57Z Posted #137 answers + t05 feedback (7588367857). #135 worker session_018ogydbX1F841nSPEfJinuS (merge main into factory/build-123-t02, fix compaction test), on the user's yes.
 - 14:06Z #135 worker pushed factory/build-123-t02 @ f2b80d9 (merge of main 86bf6ef + test fix for compaction.test and models.test, #136's test broke the same way); gate green (worker-reported). #136 merged. Waiting for factory review on f2b80d9, then enqueue. Gotcha: vp not on PATH in a fresh container (node_modules/.bin/vp).
 - 14:08Z #138 merged cebea22, deployed (48563188268). Resumed #124 t05 (removed and re-added plan: approved). Bug-fix worker session_018ogydYicQthjWqYMbAmpGP done.
+- 14:20Z #137 re-planned 14:04Z with the user's answers (t05 no longer on t02); r6 reviewed it clean and added plan: approved. #139 (#121 t03, docs) enqueued. #135 f2b80d9 CI green, factory review not posted yet. #124 t05 attempt 3 building.
