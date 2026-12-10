@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY, type RepoPolicy } from "../policy.ts";
 import {
+  MAX_DESIGN_QUESTIONS,
   MAX_PLAN_BYTES,
+  MAX_QUESTION_ROUNDS,
+  answerErrors,
   areaTouches,
   buildBy,
   checkApprovedBoard,
@@ -13,8 +16,10 @@ import {
   planOutputSchema,
   rootError,
   validatePlan,
+  type BoardQuestion,
   type PlanOutput,
 } from "./board.ts";
+import { implementBoard } from "./implement.ts";
 import { recommendedAnswers } from "./answers.ts";
 import { STATUS_CAPS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
@@ -379,6 +384,94 @@ describe("validatePlan", () => {
   });
 });
 
+describe("question kinds and tasks", () => {
+  const detail = { id: "q1", text: "Which name?", options: ["x", "y"], recommended: "a" as const };
+
+  it("leaves a question without kind or tasks as every older plan had it", () => {
+    const checked = validatePlan(plan([task("t01", ["a/"])], { questions: [detail] }), NO_POLICY);
+    expect(checked.ok && checked.plan.questions).toEqual([
+      { id: "q1", text: "Which name?", options: { a: "x", b: "y" }, recommended: "a" },
+    ]);
+  });
+
+  it("keeps a detail question's kind and tasks, in the plan and in the planner's output", () => {
+    const input = plan([task("t01", ["a/"])], {
+      questions: [{ ...detail, kind: "detail" as const, tasks: ["t01"] }],
+    });
+    const checked = validatePlan(input, NO_POLICY);
+    expect(checked.ok && checked.plan.questions).toEqual([
+      {
+        id: "q1",
+        text: "Which name?",
+        options: { a: "x", b: "y" },
+        recommended: "a",
+        kind: "detail",
+        tasks: ["t01"],
+      },
+    ]);
+    expect(planOutputSchema.parse(input).questions[0]).toMatchObject({
+      kind: "detail",
+      tasks: ["t01"],
+    });
+  });
+
+  it("refuses a detail question that names a task the board does not have", () => {
+    const input = plan([task("t01", ["a/"])], { questions: [{ ...detail, tasks: ["t02"] }] });
+    expect(errors(input)).toEqual(["q1: names t02 in tasks, which is not a task"]);
+  });
+
+  it("refuses a design question that names tasks, and takes one that names none", () => {
+    const names = plan([task("t01", ["a/"])], {
+      questions: [{ ...detail, kind: "design" as const, tasks: ["t01"] }],
+    });
+    expect(errors(names)).toEqual(["q1: is a design question, so it names no tasks"]);
+    const bare = plan([task("t01", ["a/"])], {
+      questions: [{ ...detail, kind: "design" as const }],
+    });
+    expect(errors(bare)).toEqual([]);
+  });
+});
+
+describe("answerErrors", () => {
+  const question: BoardQuestion = {
+    id: "q1",
+    text: "Which?",
+    options: { a: "x", b: "y" },
+    recommended: "a",
+  };
+  const accepted = {
+    question: "q1",
+    asked_at: "2026-12-04T00:00:00Z",
+    kind: "accepted" as const,
+    option: "a" as const,
+    text: null,
+    by: "alice",
+    at: "2026-12-04T01:00:00Z",
+    comment: null,
+  };
+
+  it("accepts an accepted answer: an offered option, its writer, and nothing else", () => {
+    expect(answerErrors([question], [accepted])).toEqual([]);
+    // Like an option answer, any letter the question offers.
+    expect(answerErrors([question], [{ ...accepted, option: "b" }])).toEqual([]);
+  });
+
+  it("refuses an accepted answer without a writer, with text, a comment, or no option", () => {
+    for (const wrong of [
+      { ...accepted, option: null },
+      { ...accepted, option: "c" as const },
+      { ...accepted, text: "Do x" },
+      { ...accepted, comment: 5 },
+      { ...accepted, by: null },
+      { ...accepted, at: null },
+    ]) {
+      expect(answerErrors([question], [wrong])).toEqual([
+        "board.json: answers.0: not a well-formed accepted answer to q1",
+      ]);
+    }
+  });
+});
+
 describe("checkBoard", () => {
   const expected = { repo: "oxc-project/oxc-factory", issue: 42 };
   function board(policy: RepoPolicy = NO_POLICY) {
@@ -589,6 +682,247 @@ describe("checkBoard", () => {
       expect(check({ ...status, board_sha: "d".repeat(40) }).ok).toBe(false);
       expect(check({ ...status, tasks: status.tasks.slice(1) }).ok).toBe(false);
       expect(check({ ...status, version: 2 }).ok).toBe(false);
+    });
+  });
+
+  function questionsRevision() {
+    const questions = [
+      {
+        id: "q1",
+        text: "Which store holds the cache?",
+        options: { a: "R2", b: "KV" },
+        recommended: "a" as const,
+        kind: "design" as const,
+      },
+    ];
+    return {
+      version: 1,
+      ...expected,
+      direction: { title: "Do it", sha256: "a".repeat(64), updated_at: "2026-12-04T00:00:00Z" },
+      base_sha: "b".repeat(40),
+      plan_run: "plan-42-x",
+      planned_at: "2026-12-04T00:00:00Z",
+      phase: "questions",
+      questions_round: 1,
+      summary: "A plan, once one question is settled.",
+      outline: ["Settle which store the cache uses.", "Then plan the tasks."],
+      questions,
+      out_of_scope: [],
+      tasks: [],
+      answers: recommendedAnswers(questions, "2026-12-04T00:00:00Z"),
+      replan: false,
+      answers_read_through: 0,
+    };
+  }
+
+  describe("a questions revision", () => {
+    const check = (change: (json: any) => void = () => {}) => {
+      const json = JSON.parse(JSON.stringify(questionsRevision()));
+      change(json);
+      return checkBoard(JSON.stringify(json), expected, NO_POLICY);
+    };
+
+    it("accepts the questions revision, with no tasks, an outline and a round", () => {
+      expect(check()).toEqual({ ok: true, board: questionsRevision() });
+      expect(check((json) => (json.questions_round = 2)).ok).toBe(true);
+    });
+
+    it("refuses a questions revision that plans tasks, or holds task feedback", () => {
+      expect(check((json) => (json.tasks = [{ build: "factory", merge: "person" }]))).toEqual({
+        ok: false,
+        errors: ["board.json: a questions revision has no tasks, but this one has 1"],
+      });
+      expect(
+        check(
+          (json) =>
+            (json.feedback = [
+              {
+                task: "t01",
+                text: "Split it.",
+                by: "dave",
+                at: "2026-12-04T02:00:00Z",
+                comment: 9,
+                revision: "c".repeat(40),
+              },
+            ]),
+        ),
+      ).toEqual({ ok: false, errors: ["board.json: a questions revision holds no task feedback"] });
+    });
+
+    it("refuses a questions round out of range, or none", () => {
+      expect(check((json) => (json.questions_round = 3))).toEqual({
+        ok: false,
+        errors: [`board.json: questions_round is 3, not 1 or ${MAX_QUESTION_ROUNDS}`],
+      });
+      expect(check((json) => (json.questions_round = 0))).toEqual({
+        ok: false,
+        errors: [`board.json: questions_round is 0, not 1 or ${MAX_QUESTION_ROUNDS}`],
+      });
+      expect(check((json) => (json.questions_round = 1.5)).ok).toBe(false);
+      expect(check((json) => delete json.questions_round).ok).toBe(false);
+    });
+
+    it("refuses an outline that is missing, empty, too long, or more than one line", () => {
+      expect(check((json) => delete json.outline).ok).toBe(false);
+      expect(check((json) => (json.outline = []))).toEqual({
+        ok: false,
+        errors: ["board.json: outline has 0 items; at least 1 are needed"],
+      });
+      expect(check((json) => (json.outline = Array(13).fill("A line.")))).toEqual({
+        ok: false,
+        errors: ["board.json: outline has 13 items; the limit is 12"],
+      });
+      expect(check((json) => (json.outline = ["x".repeat(301)]))).toEqual({
+        ok: false,
+        errors: ["board.json: outline item 1 is 301 characters; the limit is 300"],
+      });
+      expect(check((json) => (json.outline = ["One line.\nAnd a second."]))).toEqual({
+        ok: false,
+        errors: ["board.json: outline item 1: must be one line"],
+      });
+    });
+
+    it("refuses no design question, more than the cap, or one that is not design", () => {
+      const question = (id: string) => ({
+        id,
+        text: "Which?",
+        options: { a: "x", b: "y" },
+        recommended: "a",
+        kind: "design",
+      });
+      expect(
+        check((json) => {
+          json.questions = [];
+          json.answers = [];
+        }),
+      ).toEqual({
+        ok: false,
+        errors: ["board.json: questions has 0 items; at least 1 are needed"],
+      });
+      const four = [question("q1"), question("q2"), question("q3"), question("q4")];
+      expect(check((json) => (json.questions = four))).toEqual({
+        ok: false,
+        errors: [`board.json: questions has 4 items; the limit is ${MAX_DESIGN_QUESTIONS}`],
+      });
+      expect(check((json) => (json.questions[0].kind = "detail"))).toEqual({
+        ok: false,
+        errors: [expect.stringContaining("q1's kind")],
+      });
+      expect(check((json) => delete json.questions[0].kind).ok).toBe(false);
+    });
+
+    it("refuses a design question that names tasks, or a recommendation it does not offer", () => {
+      expect(check((json) => (json.questions[0].tasks = ["t01"]))).toEqual({
+        ok: false,
+        errors: ["board.json: q1 is a design question, so it names no tasks"],
+      });
+      const empty = questionsRevision();
+      Object.assign(empty.questions[0]!, { tasks: [] });
+      expect(checkBoard(JSON.stringify(empty), expected, NO_POLICY)).toEqual({
+        ok: true,
+        board: empty,
+      });
+      expect(check((json) => (json.questions[0].recommended = "c"))).toEqual({
+        ok: false,
+        errors: [
+          "board.json: q1 recommends c, which is not an option",
+          // The answer still names the recommendation the planner made, which is now another.
+          "board.json: answers.0: not a well-formed recommended answer to q1",
+        ],
+      });
+      expect(check((json) => (json.questions[0].options = { b: "x", a: "y" }))).toEqual({
+        ok: false,
+        errors: ["board.json: question options must be lettered a, b, ..."],
+      });
+    });
+
+    it("refuses answers that do not fit its questions", () => {
+      expect(check((json) => (json.answers = []))).toEqual({
+        ok: false,
+        errors: ["board.json: 0 answers for 1 questions"],
+      });
+      expect(check((json) => (json.answers[0].by = "alice"))).toEqual({
+        ok: false,
+        errors: ["board.json: answers.0: not a well-formed recommended answer to q1"],
+      });
+    });
+
+    it("is never approvable: the factory plans the tasks once its questions are answered", () => {
+      const approvedSha = "c".repeat(40);
+      const approval = JSON.stringify({
+        approved_sha: approvedSha,
+        by: "alice",
+        event_id: 7,
+        at: "2026-12-04T01:00:00Z",
+      });
+      expect(
+        checkApprovedBoard(
+          { board: JSON.stringify(questionsRevision()), approval, status: null },
+          { ...expected, approvedSha },
+          NO_POLICY,
+          STATUS_CAPS,
+        ),
+      ).toEqual({
+        ok: false,
+        errors: ["board.json: answer the questions; the factory plans the tasks next"],
+      });
+    });
+  });
+
+  it("keeps an accepted answer: the recommendation a writer took with the plan box", () => {
+    const accepted = {
+      question: "q1",
+      asked_at: "2026-12-04T00:00:00Z",
+      kind: "accepted",
+      option: "a",
+      text: null,
+      by: "alice",
+      at: "2026-12-04T01:00:00Z",
+      comment: null,
+    };
+    const ticked = { ...board(), answers: [accepted] };
+    expect(checkBoard(JSON.stringify(ticked), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: ticked,
+    });
+    const forged = { ...ticked, answers: [{ ...accepted, text: "Do x" }] };
+    expect(checkBoard(JSON.stringify(forged), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: ["board.json: answers.0: not a well-formed accepted answer to q1"],
+    });
+  });
+
+  it("still parses a board planned before questions had a kind or a phase", () => {
+    const old = board();
+    const json = JSON.parse(JSON.stringify(old));
+    expect(json.phase).toBeUndefined();
+    expect(json.outline).toBeUndefined();
+    expect(json.questions_round).toBeUndefined();
+    expect(json.questions[0].kind).toBeUndefined();
+    expect(json.questions[0].tasks).toBeUndefined();
+    expect(checkBoard(JSON.stringify(json), expected, NO_POLICY)).toEqual({ ok: true, board: old });
+  });
+
+  it("still parses implementBoard()'s board", () => {
+    const implement = implementBoard({
+      repo: expected.repo,
+      issue: expected.issue,
+      url: `https://github.com/${expected.repo}/issues/${expected.issue}`,
+      title: "Add a --dry-run flag",
+      body: "The script should take `--dry-run`.",
+      direction: {
+        title: "Add a --dry-run flag",
+        sha256: "a".repeat(64),
+        updated_at: "2026-12-04T00:00:00Z",
+      },
+      baseSha: "b".repeat(40),
+      runId: "implement-42-x",
+      plannedAt: "2026-12-04T00:00:00Z",
+    });
+    expect(implement.phase).toBeUndefined();
+    expect(checkBoard(JSON.stringify(implement), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: implement,
     });
   });
 });

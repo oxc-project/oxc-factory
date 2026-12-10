@@ -15,6 +15,17 @@ export const MAX_TASKS = 12;
 export const MAX_TASK_PATTERNS = 20;
 /** Most questions in a plan. */
 export const MAX_QUESTIONS = 5;
+/** Most design questions a questions revision asks in one round. */
+export const MAX_DESIGN_QUESTIONS = 3;
+/**
+ * Most questions rounds one direction gets: a tasks run that finds a new design question may
+ * publish a second questions revision, and the third time it recommends and plans.
+ */
+export const MAX_QUESTION_ROUNDS = 2;
+/** Most lines in a questions revision's outline. */
+export const MAX_OUTLINE = 12;
+/** Most characters of one outline line. */
+const MAX_OUTLINE_CHARS = 300;
 /** The plan's size cap, as JSON, in UTF-8 bytes. */
 export const MAX_PLAN_BYTES = 64 * 1024;
 /** Most errors `validatePlan()` lists, so a broken plan's comment stays readable. */
@@ -114,6 +125,18 @@ export const planOutputSchema = z.object({
           "2 to 4 options, each a plain string of at most 300 characters, not an object; the factory letters them a, b, c, d in order",
         ),
         recommended: z.enum(OPTION_LETTERS).describe("The letter of the option you recommend"),
+        kind: z
+          .enum(["design", "detail"])
+          .optional()
+          .describe(
+            "design when a different option would give a different task list (different tasks, areas or dependencies), so it is asked before any task is planned; detail when the options only change how a task does its work. Absent reads as detail",
+          ),
+        tasks: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "A detail question's tasks, by id: the tasks whose work its answer changes. A design question names none",
+          ),
       }),
     )
     .describe(`At most ${MAX_QUESTIONS} questions that block the plan; empty if none`),
@@ -147,6 +170,18 @@ export interface BoardQuestion {
   text: string;
   options: Partial<Record<OptionLetter, string>>;
   recommended: OptionLetter;
+  /**
+   * `design` when a different option would give a different task list (different tasks, areas or
+   * dependencies), so it is asked before any task is planned; `detail` when the options change
+   * only how a task does its work. Absent reads as `detail`, as on every board planned before
+   * questions had a kind.
+   */
+  kind?: "design" | "detail";
+  /**
+   * A detail question's tasks, by id: the tasks whose work its answer changes. A design question
+   * names none. Checked only when present, so a board planned before this field stays valid.
+   */
+  tasks?: string[];
 }
 
 /** A plan that passed `validatePlan()`, as the board holds it. */
@@ -161,6 +196,8 @@ export interface ValidPlan {
  * The recorded answer to a question, one per question, in the questions' order:
  * - `recommended`: the planner's recommendation, which every question starts with;
  * - `option`: a writer ticked option `option` in the status comment;
+ * - `accepted`: a writer ticked the plan box, taking the recommendation `option` for this
+ *   question, with their login as `by`;
  * - `other`: a writer quote-replied the question with `text` (comment `comment`).
  * `by` and `at` name the writer and when they answered (null for `recommended`). `asked_at` is
  * when the question was first asked in these words; a quote-reply older than it is stale.
@@ -168,7 +205,7 @@ export interface ValidPlan {
 export interface BoardAnswer {
   question: string;
   asked_at: string;
-  kind: "recommended" | "option" | "other";
+  kind: "recommended" | "option" | "accepted" | "other";
   option: OptionLetter | null;
   text: string | null;
   by: string | null;
@@ -209,6 +246,19 @@ export interface Board extends ValidPlan {
   base_sha: string;
   plan_run: string;
   planned_at: string;
+  /**
+   * `questions` on a questions revision: it asks its design questions and plans no tasks yet, so
+   * `tasks` is empty and the factory plans them once they are answered. Absent on a tasks
+   * revision, which is every board planned before questions had a phase.
+   */
+  phase?: "questions";
+  /** On a questions revision, 1 or 2 (`MAX_QUESTION_ROUNDS`): which round of questions this is. */
+  questions_round?: 1 | 2;
+  /**
+   * On a questions revision: up to `MAX_OUTLINE` one-line strings of the planner's outline of
+   * the work the questions decide, shown as data.
+   */
+  outline?: string[];
   /** The answers to `questions`, which `plan: approved` approves with the tasks. */
   answers: BoardAnswer[];
   /**
@@ -277,6 +327,9 @@ const strictPlan = z.object({
         text: strictText(1000),
         options: z.array(strictText(300)).min(2).max(OPTION_LETTERS.length),
         recommended: z.enum(OPTION_LETTERS),
+        // Optional, so a board planned before questions had a kind or tasks still validates.
+        kind: z.enum(["design", "detail"]).optional(),
+        tasks: z.array(z.string()).optional(),
       }),
     )
     .max(MAX_QUESTIONS),
@@ -617,6 +670,13 @@ export function validatePlan(
     if (OPTION_LETTERS.indexOf(question.recommended) >= question.options.length) {
       errors.push(`${question.id}: recommends ${question.recommended}, which is not an option`);
     }
+    // A question's tasks are checked only when it names them: absent is every older board.
+    for (const id of question.tasks ?? []) {
+      if (!ids.has(id)) errors.push(`${question.id}: names ${id} in tasks, which is not a task`);
+    }
+    if (question.kind === "design" && (question.tasks?.length ?? 0) > 0) {
+      errors.push(`${question.id}: is a design question, so it names no tasks`);
+    }
   }
   if (errors.length > 0) return { ok: false, errors: errors.slice(0, MAX_ERRORS) };
 
@@ -649,6 +709,8 @@ export function validatePlan(
           question.options.map((option, index) => [OPTION_LETTERS[index]!, option]),
         ),
         recommended: question.recommended,
+        ...(question.kind !== undefined ? { kind: question.kind } : {}),
+        ...(question.tasks !== undefined ? { tasks: question.tasks } : {}),
       })),
       out_of_scope: plan.out_of_scope,
       tasks: plan.tasks.map((task) => ({
@@ -672,6 +734,9 @@ const boardMeta = z.object({
   base_sha: z.string().regex(/^[0-9a-f]{40}$/),
   plan_run: z.string(),
   planned_at: z.string(),
+  phase: z.literal("questions").optional(),
+  questions_round: z.unknown().optional(),
+  outline: z.unknown().optional(),
   summary: z.unknown(),
   questions: z.array(
     z.object({
@@ -679,6 +744,8 @@ const boardMeta = z.object({
       text: z.unknown(),
       options: z.record(z.string(), z.unknown()),
       recommended: z.unknown(),
+      kind: z.unknown().optional(),
+      tasks: z.unknown().optional(),
     }),
   ),
   out_of_scope: z.unknown(),
@@ -687,7 +754,7 @@ const boardMeta = z.object({
     z.object({
       question: z.string(),
       asked_at: z.string().refine((at) => !Number.isNaN(Date.parse(at)), "must be a time"),
-      kind: z.enum(["recommended", "option", "other"]),
+      kind: z.enum(["recommended", "option", "accepted", "other"]),
       option: z.enum(OPTION_LETTERS).nullable(),
       text: z.string().max(MAX_ANSWER_CHARS).nullable(),
       by: z.string().min(1).nullable(),
@@ -716,6 +783,46 @@ const boardMeta = z.object({
     .max(MAX_FEEDBACK)
     .optional(),
   source: z.literal("implement").optional(),
+});
+
+type BoardMeta = z.infer<typeof boardMeta>;
+
+/** An outline line: one line of the planner's text, at most `MAX_OUTLINE_CHARS` characters. */
+const outlineLine = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_OUTLINE_CHARS)
+  .refine((line) => !/[\r\n]/.test(line), "must be one line");
+
+/**
+ * A question on a questions revision: a design question, since asking before planning is what
+ * the revision is for, with its options as `board.json` letters them.
+ */
+const strictDesignQuestion = z.object({
+  id: z.string().regex(/^q\d$/, "must be q followed by one digit"),
+  text: strictText(1000),
+  options: z.record(z.string(), strictText(300)).refine((options) => {
+    const count = Object.keys(options).length;
+    return count >= 2 && count <= OPTION_LETTERS.length;
+  }, `must offer 2 to ${OPTION_LETTERS.length} options`),
+  recommended: z.enum(OPTION_LETTERS),
+  kind: z.literal("design", 'must be "design" on a questions revision'),
+  tasks: z.array(z.string()).optional(),
+});
+
+/**
+ * The shape of a questions revision (`phase: "questions"`): a summary, an outline, 1 to
+ * `MAX_DESIGN_QUESTIONS` design questions and no tasks. `tasks` is here only to be refused when
+ * it is not empty: a questions revision plans none yet.
+ */
+const strictQuestions = z.object({
+  summary: strictText(2000),
+  tasks: z.array(z.unknown()),
+  outline: z.array(outlineLine).min(1).max(MAX_OUTLINE),
+  questions: z.array(strictDesignQuestion).min(1).max(MAX_DESIGN_QUESTIONS),
+  out_of_scope: z.array(strictText(300)).max(10),
+  questions_round: z.number().int(),
 });
 
 /** The one task's area on an `implement: run` board: every path (see `implementBoardErrors()`). */
@@ -756,7 +863,8 @@ export function implementBoardErrors(board: {
 /**
  * Why `answers` are not one well-formed answer per question, in order: a `recommended` answer
  * names the recommendation and no person; an `option` answer names an offered letter and its
- * writer; an `other` answer has text, its writer and comment, and no letter.
+ * writer; an `accepted` answer names the recommendation a writer took with the plan box, and its
+ * writer, like an `option` one; an `other` answer has text, its writer and comment, and no letter.
  */
 export function answerErrors(
   questions: readonly BoardQuestion[],
@@ -781,7 +889,7 @@ export function answerErrors(
           answer.by === null &&
           answer.at === null &&
           answer.comment === null
-        : answer.kind === "option"
+        : answer.kind === "option" || answer.kind === "accepted"
           ? answer.option !== null &&
             question.options[answer.option] !== undefined &&
             answer.text === null &&
@@ -795,6 +903,91 @@ export function answerErrors(
     if (!ok) errors.push(`${at}: not a well-formed ${answer.kind} answer to ${question.id}`);
   }
   return errors;
+}
+
+/**
+ * Checks a `phase: "questions"` board, which asks design questions and plans no tasks yet: no
+ * tasks, an outline of 1 to `MAX_OUTLINE` one-line strings, 1 to `MAX_DESIGN_QUESTIONS` design
+ * questions with 2 to 4 lettered options and a recommendation among them, `questions_round` 1 or
+ * `MAX_QUESTION_ROUNDS`, one well-formed answer per question (`answerErrors()`), and no task
+ * feedback. The policy decides nothing here: with no tasks planned, nothing is built or merged
+ * yet. It returns the board as the branch holds it, with no tasks and its questions.
+ */
+function checkQuestionsRevision(board: BoardMeta): BoardCheck {
+  const shape = strictQuestions.safeParse(board);
+  if (!shape.success) {
+    return {
+      ok: false,
+      errors: shape.error.issues
+        .slice(0, MAX_ERRORS)
+        .map((issue) => `${BOARD_FILE}: ${issueText(issue, board)}`),
+    };
+  }
+  const { summary, outline, out_of_scope: outOfScope, questions_round: round } = shape.data;
+  const errors: string[] = [];
+  if (board.tasks.length > 0) {
+    errors.push(
+      `${BOARD_FILE}: a questions revision has no tasks, but this one has ${board.tasks.length}`,
+    );
+  }
+  if (round !== 1 && round !== MAX_QUESTION_ROUNDS) {
+    errors.push(
+      `${BOARD_FILE}: questions_round is ${JSON.stringify(round)}, not 1 or ${MAX_QUESTION_ROUNDS}`,
+    );
+  }
+  if ((board.feedback?.length ?? 0) > 0) {
+    errors.push(`${BOARD_FILE}: a questions revision holds no task feedback`);
+  }
+  const questions: BoardQuestion[] = shape.data.questions.map(({ tasks, ...question }) => ({
+    ...question,
+    ...(tasks !== undefined ? { tasks } : {}),
+  }));
+  for (const question of shape.data.questions) {
+    if (question.options[question.recommended] === undefined) {
+      errors.push(
+        `${BOARD_FILE}: ${question.id} recommends ${question.recommended}, which is not an option`,
+      );
+    }
+    if ((question.tasks?.length ?? 0) > 0) {
+      errors.push(`${BOARD_FILE}: ${question.id} is a design question, so it names no tasks`);
+    }
+  }
+  errors.push(...answerErrors(questions, board.answers));
+  if (errors.length > 0) return { ok: false, errors };
+  const {
+    version,
+    repo,
+    issue,
+    direction,
+    base_sha: baseSha,
+    plan_run: planRun,
+    planned_at: plannedAt,
+    answers,
+    replan,
+    answers_read_through: readThrough,
+  } = board;
+  return {
+    ok: true,
+    board: {
+      version,
+      repo,
+      issue,
+      direction,
+      base_sha: baseSha,
+      plan_run: planRun,
+      planned_at: plannedAt,
+      phase: "questions",
+      questions_round: round === 1 ? 1 : 2,
+      summary,
+      questions,
+      outline,
+      out_of_scope: outOfScope,
+      tasks: [],
+      answers,
+      replan,
+      answers_read_through: readThrough,
+    },
+  };
 }
 
 export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: string[] };
@@ -840,6 +1033,8 @@ export function checkBoard(
     }
     questions.push({ ...question, options: Object.values(question.options) });
   }
+  // A questions revision asks its design questions and plans no tasks yet: it has its own shape.
+  if (board.phase === "questions") return checkQuestionsRevision(board);
   const tasks = board.tasks.map(({ build: _build, merge: _merge, ...task }) => task);
   const implement = board.source === "implement";
   if (implement) {
@@ -944,6 +1139,12 @@ export function checkApprovedBoard(
 ): ApprovedBoardCheck {
   const checked = checkBoard(files.board, expected, policy);
   if (!checked.ok) return checked;
+  if (checked.board.phase === "questions") {
+    return {
+      ok: false,
+      errors: [`${BOARD_FILE}: answer the questions; the factory plans the tasks next`],
+    };
+  }
   if (checked.board.replan) {
     return { ok: false, errors: [`${BOARD_FILE} waits for a re-plan`] };
   }
