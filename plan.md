@@ -18,3 +18,4 @@ Source note: docs/design/factory-improvement-plan.md @ 2e2e3d7 (design/factory-i
   2. [fixed #145] A failed fix round never retries; the task goes to needs-person (r6, 13:10Z). Fix 1 gives a writer a way back; a scheduler retry is the other option.
   3. [diagnostic #147; cause unproven, likely platform stop] Build sandbox container dies mid-run (#124 t05 a1); cause unconfirmed, the 30-min INACTIVITY_TIMEOUT_MS suspected. Needs a run log before a fix.
   4. A granted `/fix` that finds every MAX_RUNNING_TASKS slot busy is neither run nor answered (pre-existing; #145 review suggestion 4874894455). Answer it or persist the request.
+  5. A writer round the scheduler resends because its run is missing goes out without the comment id, so the build refuses it as `unnamed` (pre-existing; found by the bug-4 worker 16:34Z). Fix: keep the comment id on the fixing task.
