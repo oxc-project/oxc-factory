@@ -281,3 +281,4 @@
 - #121/#123 cause: planner returns question options as objects (ZodError invalid_type at questions[0].options[*]); worker session_018ogydbYPpeKiTerDAW6F5A fixing (fix/plan-question-options).
 - Bug to hand off later: a draft comment's implementer summary can include a diff copy that neutralize() mangles (ZWSP in "fix"); only the "#### Diff" copy is verbatim.
 - 08:55Z #127 (planner accepts object-shaped question options) merged by the factory as a71009e; deployed; `plan: run` re-added to #121 and #123 ~09:00Z. #124 t02 opened #126 (awaiting review).
+- 09:48Z #121 (57e17bd) and #123 (85af155) re-planned with the user's feedback and answers, approved by r5 under the delegation. 10:20Z queued #129 (#124 t03), #130 (#121 t04), #131 (#123 t01); #128 (#124 t04) merged. Handoff to r6 at 10:25Z.
