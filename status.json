@@ -1,7 +1,7 @@
 {
   "board_sha": "57e17bdc919c1d704a3b30acd81f5ddb3fcc368e",
   "budget_ms": 43200000,
-  "handled_resume": 38869706482,
+  "handled_resume": 38903376508,
   "sandbox_ms": 6410691,
   "state": "building",
   "stopped": null,
@@ -51,15 +51,15 @@
       "state": "merged"
     },
     {
-      "attempt": 1,
-      "failures": 0,
+      "attempt": 2,
+      "failures": 1,
       "fix_cause": null,
-      "fix_rounds": 1,
-      "head": "cdf33d19694c8a80e42144596a5d192a9bedffc6",
+      "fix_rounds": 0,
+      "head": null,
       "id": "t05",
-      "pr": 134,
-      "reason": "fix round 1 failed",
-      "state": "needs-person"
+      "pr": null,
+      "reason": null,
+      "state": "building"
     },
     {
       "attempt": 0,
