@@ -382,3 +382,32 @@ table{font-size:13px}
 .toc a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--line)}
 .toc a:hover{border-bottom-color:var(--acc);color:var(--acc)}
 .scrolly.wide .scrolly-graphic{top:max(16px,calc(50vh - 320px))}
+
+/* merge queue graph */
+.graph{width:100%;height:auto;display:block}
+.graph text{font-family:"Geist",system-ui,sans-serif}
+.main-line{stroke:var(--ink);stroke-width:3;fill:none;transition:d .6s ease}
+.main-label{fill:var(--mute);font:600 13px "Geist Mono",monospace}
+.c{stroke-width:3}
+.c.main{fill:var(--panel);stroke:var(--ink)}
+.c.main.new{fill:#8250df;stroke:#8250df}
+.c.pr{fill:var(--panel);stroke:var(--acc)}
+.lane-line{fill:none;stroke:var(--acc);stroke-width:3;transition:d .7s ease}
+.lane.done .lane-line,.lane.done .c.pr{stroke:#8250df}
+.lane-label{fill:var(--ink);font-size:15px;font-weight:600}
+.conflict circle{fill:var(--no)}
+.conflict text{fill:#fff;font-size:14px;font-weight:700}
+.merge-line{fill:none;stroke:#8250df;stroke-width:3;stroke-dasharray:5 4}
+.queue{display:grid;gap:6px}
+.queue-title{font-size:13px;font-weight:600;color:var(--mute)}
+.queue-row{display:grid;grid-template-columns:24px 44px minmax(0,1fr) auto;gap:10px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:8px 12px;transition:border-color .3s,background .3s}
+.queue-pos{font:600 12px "Geist Mono",monospace;color:var(--mute)}
+.queue-src{font:12px "Geist Mono",monospace;color:var(--mute)}
+.queue-state{font:600 12px "Geist Mono",monospace;border-radius:6px;padding:2px 8px;background:var(--alt);color:var(--mute);white-space:nowrap}
+.q-rebasing{border-color:var(--acc)}
+.q-rebasing .queue-state{background:var(--acc);color:var(--bg)}
+.q-with-review .queue-state{background:#b08800;color:#fff}
+.q-merged .queue-state{background:#8250df;color:#fff}
+.panel>.mini-run{align-self:start}
+.main-label{font-size:16px}
+.lane-label{font-size:18px}

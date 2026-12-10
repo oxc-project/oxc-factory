@@ -5,6 +5,7 @@ import type { EdgeId, NodeId } from "./sim/engine";
 import { FactoryMap } from "./sim/Map";
 import { BugStory } from "./story/BugStory";
 import { PlanStory } from "./story/PlanStory";
+import { QueueStory } from "./story/QueueStory";
 import { Quiz } from "./story/Quiz";
 import { Triggers } from "./Triggers";
 import { Playground } from "./sim/Playground";
@@ -39,6 +40,7 @@ const CONTENTS = [
   ["#what", "The agents at a glance"],
   ["#bug", "Follow one bug report"],
   ["#plan", "From an idea to merged features"],
+  ["#queue", "Merging through the queue"],
   ["#safety", "Predict what happens"],
   ["#play", "Try it yourself"],
   ["#reference", "Reference"],
@@ -115,9 +117,16 @@ export function App() {
         </div>
       </section>
 
+      <section className="band" id="queue">
+        <div className="wrap">
+          <SecHead n={4} title="Merging through the queue" sub="Out-of-date pull requests, rebased one at a time onto the newest main, then merged by review." />
+          <QueueStory />
+        </div>
+      </section>
+
       <section className="band" id="safety">
         <div className="wrap">
-          <SecHead n={4} title="Predict what happens" sub="The safety rules, as situations. Guess first, then see why." />
+          <SecHead n={5} title="Predict what happens" sub="The safety rules, as situations. Guess first, then see why." />
           <Quiz />
           <h3 className="h3-gap">Will the factory merge it?</h3>
           <MergeChecker />
@@ -126,14 +135,14 @@ export function App() {
 
       <section className="band" id="play">
         <div className="wrap">
-          <SecHead n={5} title="Try it yourself" sub="Make the moves. Then switch to an outside contributor and see what the factory refuses." />
+          <SecHead n={6} title="Try it yourself" sub="Make the moves. Then switch to an outside contributor and see what the factory refuses." />
           <Playground />
         </div>
       </section>
 
       <section className="band" id="reference">
         <div className="wrap">
-          <SecHead n={6} title="Reference" sub="Every agent's steps, and every label and command." />
+          <SecHead n={7} title="Reference" sub="Every agent's steps, and every label and command." />
           <div className="tabs" role="tablist" aria-label="Reference">
             <button role="tab" aria-selected={ref === "agents"} className={"tab" + (ref === "agents" ? " on" : "")} onClick={() => setRef("agents")}>
               Agents and their steps
