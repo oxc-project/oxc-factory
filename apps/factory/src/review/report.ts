@@ -414,6 +414,14 @@ export function mergeMarker(runId: string): string {
 }
 
 /**
+ * Identifies a run's answer to a writer's `/fix` it did not hand on, so a retried step updates
+ * its own answer instead of posting another.
+ */
+export function fixMarker(runId: string): string {
+  return `<!-- oxc-factory:review-fix run=${runId} -->`;
+}
+
+/**
  * Which retry a run that approved and did not merge names: the `/review` comment a maintainer
  * reruns it with, the merge label or `/merge` comment the rebase queue entered it by, or nothing
  * when the end is final.

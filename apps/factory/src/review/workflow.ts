@@ -13,6 +13,12 @@ import {
 } from "../github.ts";
 import { planAgent, rebaseQueueAgent } from "../agents.ts";
 import { parseBuildBranch } from "../branches.ts";
+import {
+  fixCommandProblem,
+  fixRefusalBody,
+  fixRefusalReason,
+  type FixRefusal,
+} from "../fix-command.ts";
 import { describeError, log } from "../log.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { mergeCommandProblem } from "../rebase/command.ts";
@@ -62,6 +68,7 @@ import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
   diffLines,
   effectiveVerdict,
+  fixMarker,
   mergeDecision,
   mergeMarker,
   placeFindings,
@@ -115,6 +122,13 @@ type Squashed = MergeOutcome | { status: "queued"; nodeId: string };
 export type ReviewResult =
   | { status: "skipped"; reason: string }
   | { status: "superseded"; reason: string }
+  /**
+   * A writer's `/fix` comment on a build pull request, which starts no sandbox and prompts no
+   * model: `routed` hands it to the issue's plan agent as a `fix-request` advance, whose
+   * scheduler decides whether a fix round starts; `answered` is a request that no longer stands,
+   * answered on the pull request in a fixed phrase.
+   */
+  | { status: "fix"; outcome: "routed" | "answered"; reason: string }
   | {
       status: "reviewed";
       verdict: Verdict;
@@ -138,8 +152,23 @@ type QueueEnded = { status: QueueEndKind; reason?: string; final?: true };
 
 /** A run that ended before the merge, or the review it posted. */
 type Reviewed =
-  | { done: Extract<ReviewResult, { status: "skipped" | "superseded" }> }
+  | { done: Extract<ReviewResult, { status: "skipped" | "superseded" | "fix" }> }
   | { pr: PullRequestContext; posted: Extract<Posted, { status: "posted" }> };
+
+/** A run that ended without a review: skipped, superseded, or a `/fix` request routed or answered. */
+type Done = Extract<ReviewResult, { status: "skipped" | "superseded" | "fix" }>;
+
+/** A `fix-command` run's read of the pull request and the comment, or why it leaves them alone. */
+type FixLoaded =
+  | { skip: string }
+  | {
+      issue: number;
+      task: string;
+      pr: number;
+      comment: number;
+      /** Why the comment no longer stands for a writer's `/fix`, or null when it does. */
+      refusal: FixRefusal | null;
+    };
 
 /**
  * One review run on one pull request: review the checked-out head in the sandbox, post the
@@ -173,7 +202,14 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     };
     let reviewed: Reviewed;
     try {
-      reviewed = await this.#review(trigger, runId, step);
+      // A writer's `/fix` starts no sandbox and prompts nothing: the run reads the pull request
+      // and the comment live, answers a request that no longer stands, and hands the rest to the
+      // issue's plan agent. A short run of its own, so the pull request's queue holds it like any
+      // other, and its commenter's write access is checked live before it takes a slot.
+      reviewed =
+        trigger.kind === "fix-command"
+          ? { done: await this.#fixCommand(trigger, runId, step) }
+          : await this.#review(trigger, runId, step);
     } catch (error) {
       // Reached once, when a step has run out of retries and the run is failing. The queue's entry
       // ends, so its next one starts now rather than on the queue's alarm. Best effort: the alarm
@@ -193,8 +229,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     // After cleanup, so no sandbox waits on the checks, and the next queued run on this pull
     // request never meets this run's sandbox.
     if ("done" in reviewed) {
-      // The queue's entry ends however its review run did, so the next entry starts.
-      if (order.queued) {
+      // The queue's entry ends however its review run did, so the next entry starts. A `/fix`
+      // request is never the queue's: `order.queued` is a `rebase` trigger's.
+      if (order.queued && reviewed.done.status !== "fix") {
         await this.#handBackQueue(step, trigger.pr, null, runId, reviewed.done, order);
       }
       await step.reportComplete(reviewed.done);
@@ -391,6 +428,111 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       });
     }
     return { pr, posted };
+  }
+
+  /**
+   * A writer's `/fix` comment on a build pull request (`src/fix-command.ts`). The comment names
+   * no head ref, so this run finds the direction issue by the pull request's build branch
+   * (`#planned()`), reads the pull request and the comment live, and hands the request to the
+   * issue's plan agent as a `fix-request` advance: the scheduler reads the comment again and
+   * decides whether a round starts, within the task's rounds and its area. This run starts
+   * nothing, starts no sandbox and prompts no model. A request that no longer stands is answered
+   * on the pull request in a fixed phrase; a pull request that is not the factory's build pull
+   * request is left alone, since a person may write `/fix` anywhere.
+   */
+  async #fixCommand(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<Done> {
+    const loaded = await step.do("load-fix-request", GITHUB_RETRY, async (): Promise<FixLoaded> => {
+      log("run-start", { runId, repo: this.env.REVIEW_REPO, trigger });
+      const comment = trigger.comment;
+      if (comment === undefined) {
+        log("run-end", { runId, status: "skipped", reason: "the run names no /fix comment" });
+        return { skip: "the run names no /fix comment" };
+      }
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { data: pr } = await github.rest.pulls.get({ ...this.#repo, pull_number: trigger.pr });
+      // The App's own pull request, from a build branch in this repository: a person's or a
+      // fork's pull request builds no planned task, and the scheduler would refuse it anyway.
+      const planned = parseBuildBranch(pr.head.ref);
+      const own = pr.user.login === botLogin;
+      const sameRepo = pr.head.repo?.full_name.toLowerCase() === this.env.REVIEW_REPO.toLowerCase();
+      // As `#planned()`: an advance only reaches a plan agent that works on this repository.
+      const plansHere = this.env.PLAN_REPO.toLowerCase() === this.env.REVIEW_REPO.toLowerCase();
+      if (!plansHere || pr.state !== "open" || !planned || !own || !sameRepo) {
+        const skip = !plansHere
+          ? "the plan agent does not work on this repository"
+          : pr.state !== "open"
+            ? "the pull request is closed"
+            : "not the factory's build pull request";
+        log("run-end", { runId, status: "skipped", reason: skip });
+        return { skip };
+      }
+      // Live, by id: the payload's copy may have been deleted or edited since it was delivered.
+      const refusal = await fixCommandProblem(github, this.#repo, pr.number, comment);
+      log("fix-request-loaded", {
+        runId,
+        pr: pr.number,
+        issue: planned.issue,
+        task: planned.task,
+        refusal,
+      });
+      return { issue: planned.issue, task: planned.task, pr: pr.number, comment, refusal };
+    });
+    if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
+
+    // A request that no longer stands starts nothing and is answered here, in a fixed phrase:
+    // never the writer's words, and never a login. The marker makes a retried step update its
+    // own answer instead of posting another.
+    const refusal = loaded.refusal;
+    if (refusal !== null) {
+      const url = await step.do("answer-fix-refusal", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const marker = fixMarker(runId);
+        const answer = await upsertMarkedComment(
+          github,
+          this.#repo,
+          loaded.pr,
+          botLogin,
+          marker,
+          [marker, fixRefusalBody(refusal)].join("\n\n"),
+        );
+        log("fix-request-answered", { runId, pr: loaded.pr, refusal, comment: answer });
+        return answer;
+      });
+      return {
+        status: "fix",
+        outcome: "answered",
+        reason: `answered (${url}): ${fixRefusalReason(refusal)}`,
+      };
+    }
+
+    // Named after this run, so a retried step hands the same advance over instead of starting
+    // another: the plan agent's queue drops a repeat as a duplicate.
+    const advance: PlanTrigger = {
+      issue: loaded.issue,
+      kind: "advance",
+      reason: "fix-request",
+      sender: trigger.commenter,
+      comment: loaded.comment,
+      pr: loaded.pr,
+      deliveryId: `${runId}-fix`,
+    };
+    await step.do("hand-fix-request", GITHUB_RETRY, async () => {
+      const result = await (await planAgent(this.env, loaded.issue)).enqueue(advance);
+      log("advance-requested", { runId, trigger: advance, ...result });
+      // Inside the step, as every log is: code outside steps reruns on every replay, so a log
+      // there would be recorded again.
+      log("fix-request-routed", {
+        runId,
+        pr: loaded.pr,
+        issue: loaded.issue,
+        task: loaded.task,
+      });
+    });
+    return {
+      status: "fix",
+      outcome: "routed",
+      reason: `handed to #${loaded.issue} ${loaded.task}`,
+    };
   }
 
   /**

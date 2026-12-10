@@ -79,8 +79,10 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
  * delivery to the rebase queue (the merge label a writer adds to a pull request of
  * `REBASE_REPO`, or a writer's `/merge` comment on one), to plan (`plan: run`, `plan: approved` and `plan: stop` added to an issue,
  * answers and close-outs in a plan's status comment, and a build branch's pull request
- * closing), to triage (other issue events) or to review (other pull request events), and hands
- * the trigger to the queue, issue's or pull request's agent, which starts or queues the run.
+ * closing), to triage (other issue events) or to review (other pull request events, a writer's
+ * `/review` and `/fix` comments included; review hands a `/fix` to the issue's plan agent, which
+ * decides whether a fix round starts), and hands the trigger to the queue, issue's or pull
+ * request's agent, which starts or queues the run.
  * Never runs work inline.
  */
 async function webhook(request: Request, env: Env): Promise<Response> {
@@ -115,7 +117,8 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   // A pull request event goes to the rebase queue when it adds the merge label to a pull
   // request of REBASE_REPO or comments `/merge` on one, and to the plan agent when it closes a build branch's pull request.
   // Issue events go to the plan agent when they add a plan label, and to triage otherwise; other
-  // pull request events go to review.
+  // pull request events go to review, as a `/review` comment and a `/fix` one do: a `/fix` asks
+  // for a fix round, which review's short run hands to the issue's plan agent to decide.
   const prEvent = isPullRequestEvent(event, payload);
   const rebase = prEvent ? routeRebase(event, payload, env.REBASE_REPO, deliveryId) : null;
   const plan =
