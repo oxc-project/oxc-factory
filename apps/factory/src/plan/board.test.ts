@@ -14,8 +14,10 @@ import {
   optionText,
   parseApproval,
   planOutputSchema,
+  questionsRoundOf,
   rootError,
   validatePlan,
+  validateQuestions,
   type BoardQuestion,
   type PlanOutput,
 } from "./board.ts";
@@ -429,6 +431,110 @@ describe("question kinds and tasks", () => {
       questions: [{ ...detail, kind: "design" as const }],
     });
     expect(errors(bare)).toEqual([]);
+  });
+});
+
+describe("validateQuestions", () => {
+  const round = (extra: Record<string, unknown> = {}) => ({
+    summary: "A plan, once one decision is made.",
+    questions: [
+      { id: "q1", text: "Which agent owns it?", options: ["build", "review"], recommended: "a" },
+    ],
+    outline: ["Add the agent"],
+    ...extra,
+  });
+
+  const errors = (input: unknown, previousRound: number | null = null): string[] => {
+    const checked = validateQuestions(input, previousRound);
+    return checked.ok ? [] : checked.errors;
+  };
+
+  it("sets a round's revision: lettered options, kind design, and the round", () => {
+    expect(validateQuestions(round())).toEqual({
+      ok: true,
+      revision: {
+        summary: "A plan, once one decision is made.",
+        questions: [
+          {
+            id: "q1",
+            text: "Which agent owns it?",
+            options: { a: "build", b: "review" },
+            recommended: "a",
+            kind: "design",
+          },
+        ],
+        outline: ["Add the agent"],
+        questions_round: 1,
+      },
+    });
+    // The previous board's round plus one, up to `MAX_QUESTION_ROUNDS`.
+    expect(validateQuestions(round(), 1)).toMatchObject({
+      ok: true,
+      revision: { questions_round: 2 },
+    });
+  });
+
+  it("asks nothing when the planner returns no design question", () => {
+    expect(validateQuestions({ summary: "A plan.", questions: [], outline: [] }, 1)).toEqual({
+      ok: true,
+      revision: null,
+    });
+  });
+
+  it("refuses more design questions than a round asks", () => {
+    const questions = [1, 2, 3, 4].map((n) => ({
+      id: `q${n}`,
+      text: "Which?",
+      options: ["x", "y"],
+      recommended: "a",
+    }));
+    expect(errors(round({ questions }))).toEqual([
+      `questions has 4 items; the limit is ${MAX_DESIGN_QUESTIONS}`,
+    ]);
+  });
+
+  it("refuses a malformed question", () => {
+    const question = { id: "q1", text: "Which?", options: ["x", "y"], recommended: "a" };
+    expect(errors(round({ questions: [{ ...question, recommended: "c" }] }))).toEqual([
+      "q1: recommends c, which is not an option",
+    ]);
+    expect(errors(round({ questions: [question, question] }))).toEqual([
+      "q1: the id is used twice",
+    ]);
+    expect(errors(round({ questions: [{ ...question, options: ["x"] }] })).join("\n")).toContain(
+      "q1's options",
+    );
+    expect(errors(round({ questions: [{ ...question, text: "  " }] }))).toEqual([
+      "q1's text is empty",
+    ]);
+    expect(errors(round({ questions: [{ ...question, id: "design-1" }] })).join("\n")).toContain(
+      "question 1's id: must be q followed by one digit",
+    );
+  });
+
+  it("refuses a round that asks a design question without its outline", () => {
+    expect(errors(round({ outline: [] }))).toEqual([
+      "the outline is empty; name the tasks you expect to plan, one line each",
+    ]);
+  });
+
+  it("refuses a third round, and says to recommend and plan instead", () => {
+    const refused = errors(round(), MAX_QUESTION_ROUNDS);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toContain(`its ${MAX_QUESTION_ROUNDS} rounds of design questions`);
+    expect(refused[0]).toContain("return no design questions");
+  });
+});
+
+describe("questionsRoundOf", () => {
+  it("reads the round a previous board recorded, and nothing else", () => {
+    expect(questionsRoundOf(null)).toBeNull();
+    expect(questionsRoundOf("not json")).toBeNull();
+    expect(questionsRoundOf("[1]")).toBeNull();
+    expect(questionsRoundOf(JSON.stringify({ phase: "questions", questions_round: 2 }))).toBe(2);
+    expect(questionsRoundOf(JSON.stringify({ summary: "A plan.", questions: [] }))).toBeNull();
+    expect(questionsRoundOf(JSON.stringify({ questions_round: "2" }))).toBeNull();
+    expect(questionsRoundOf(JSON.stringify({ questions_round: 0 }))).toBeNull();
   });
 });
 

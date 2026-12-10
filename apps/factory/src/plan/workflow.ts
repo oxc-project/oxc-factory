@@ -52,9 +52,14 @@ import {
   checkBoard,
   parseApproval,
   planOutputSchema,
+  questionsOutputSchema,
+  questionsRoundOf,
+  validateQuestions,
   type ApprovalRecord,
   type Board,
   type PlanOutput,
+  type QuestionsOutput,
+  type QuestionsRevision,
   type ValidPlan,
 } from "./board.ts";
 import {
@@ -90,7 +95,13 @@ import {
   type Labeled,
   type ListedEvent,
 } from "./direction.ts";
-import { SKILL_PATH, fixPlanPrompt, planPrompt } from "./prompt.ts";
+import {
+  SKILL_PATH,
+  fixPlanPrompt,
+  fixQuestionsPrompt,
+  planPrompt,
+  questionsPrompt,
+} from "./prompt.ts";
 import {
   renderAnswerNotes,
   renderApproved,
@@ -287,6 +298,9 @@ async function findStatus(
   );
 }
 
+/** The plan run's prompt steps, whose errors carry the planner's own text, never the factory's. */
+const PLANNER_STEPS = new Set(["plan", "fix-plan", "questions", "fix-questions"]);
+
 /**
  * Whether an error is a timeout, to choose among the factory's own failure phrases: by its name
  * (`ThinkPromptTimeoutError` for a prompt step), or, for any other step, its message, since a
@@ -295,7 +309,8 @@ async function findStatus(
 function timedOut(error: unknown, step: string | null): boolean {
   const { name, message } = (error ?? {}) as { name?: unknown; message?: unknown };
   if (/timeout/i.test(String(name))) return true;
-  return step !== "plan" && step !== "fix-plan" && /\btimed out\b/i.test(String(message));
+  // A prompt's error carries the planner's own text, which may mention a timeout.
+  return !PLANNER_STEPS.has(step ?? "") && /\btimed out\b/i.test(String(message));
 }
 
 /**
@@ -630,9 +645,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
-   * Plans the direction in a fresh conversation and sandbox, checks the plan, and publishes it
-   * as a new revision on top of `boardTip` (the tip read before), with the previous board's
-   * people's answers carried to the questions it asks again in the same words (`carryAnswers()`).
+   * Plans the direction in a fresh conversation and sandbox: the questions round first, which asks
+   * the design decisions the task list depends on and publishes a questions revision instead of
+   * tasks, then, when it asks none, the plan itself in the same conversation. The plan is checked,
+   * and published as a new revision on top of `boardTip` (the tip read before), with the previous
+   * board's people's answers carried to the questions it asks again in the same words
+   * (`carryAnswers()`).
    */
   async #planFrom(
     step: ThinkWorkflowStep,
@@ -641,8 +659,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     loaded: { direction: Direction; previousBoard: string | null; boardTip: string | null },
   ): Promise<PlanResult> {
     const repo = this.env.PLAN_REPO;
-    const branch = planBranch(issue);
-    const trigger = { issue };
     const { direction, previousBoard } = loaded;
     // Earlier runs are on the issue as comments and on the board branch; this run starts a fresh
     // conversation. A step, so a replay never clears a prompt this run already submitted.
@@ -660,7 +676,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return this.#refusePlan(
         step,
         runId,
-        trigger.issue,
+        issue,
         `\`${POLICY_PATH}\` on the default branch is invalid, and the board's checks depend on it; fix it, then add \`${PLAN_LABELS.run.name}\` again`,
       );
     }
@@ -678,6 +694,28 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return content;
     });
 
+    // The questions round: a plan that depends on a design decision asks it before it plans a
+    // task, and publishes a questions revision instead.
+    const asked = await this.#questionsRound(step, runId, {
+      issue,
+      direction,
+      headSha,
+      skill,
+      previousBoard,
+    });
+    if (!asked.ok) return asked.result;
+    if (asked.revision !== null) {
+      return this.#publish(step, runId, {
+        issue,
+        direction,
+        headSha,
+        boardTip: loaded.boardTip,
+        previousBoard,
+        content: { phase: "questions", revision: asked.revision },
+      });
+    }
+
+    // No design question: the plan itself, in the conversation the questions round opened.
     const output = await step.prompt("plan", {
       prompt: planPrompt({ repo, headSha, skill, direction, previousBoard }),
       output: planOutputSchema,
@@ -708,7 +746,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         const comment = await this.#comment(
           step,
           runId,
-          trigger.issue,
+          issue,
           renderPlanInvalid(runId, second.errors),
         );
         await step.do("record-end", async () => {
@@ -719,55 +757,172 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       plan = second.plan;
     }
 
+    return this.#publish(step, runId, {
+      issue,
+      direction,
+      headSha,
+      boardTip: loaded.boardTip,
+      previousBoard,
+      content: { plan },
+    });
+  }
+
+  /**
+   * The questions round, before any task is planned: one planner turn that decides whether the
+   * plan depends on a design decision, checked by `validateQuestions()` and fixed once, as a plan
+   * is. Returns the revision to publish, `revision: null` when the plan needs no design question
+   * (the run goes on to the tasks in the same conversation), or the result of a run whose round
+   * failed twice. Past `MAX_QUESTION_ROUNDS` the fix turn asks for no design questions, so the
+   * planner recommends and plans (`validateQuestions()`).
+   */
+  async #questionsRound(
+    step: ThinkWorkflowStep,
+    runId: string,
+    input: {
+      issue: number;
+      direction: Direction;
+      headSha: string;
+      skill: string;
+      previousBoard: string | null;
+    },
+  ): Promise<{ ok: true; revision: QuestionsRevision | null } | { ok: false; result: PlanResult }> {
+    const repo = this.env.PLAN_REPO;
+    const previousRound = questionsRoundOf(input.previousBoard);
+    const output = await step.prompt("questions", {
+      prompt: questionsPrompt({
+        repo,
+        headSha: input.headSha,
+        skill: input.skill,
+        direction: input.direction,
+        previousBoard: input.previousBoard,
+      }),
+      output: questionsOutputSchema,
+      timeout: "30 minutes",
+    });
+    const first = await step.do("validate-questions", async () => {
+      const checked = validateQuestions(output, previousRound);
+      log("questions", { runId, ...output, valid: checked.ok });
+      if (!checked.ok) {
+        log("questions-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
+      }
+      return checked;
+    });
+    if (first.ok) return { ok: true, revision: first.revision };
+    const fixed: QuestionsOutput = await step.prompt("fix-questions", {
+      prompt: fixQuestionsPrompt(first.errors),
+      output: questionsOutputSchema,
+      timeout: "20 minutes",
+    });
+    const second = await step.do("validate-fixed-questions", async () => {
+      const checked = validateQuestions(fixed, previousRound);
+      log("questions", { runId, ...fixed, valid: checked.ok, attempt: 2 });
+      if (!checked.ok) {
+        log("questions-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
+      }
+      return checked;
+    });
+    if (second.ok) return { ok: true, revision: second.revision };
+    const comment = await this.#comment(
+      step,
+      runId,
+      input.issue,
+      renderPlanInvalid(runId, second.errors),
+    );
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "plan-invalid", errors: second.errors });
+    });
+    return { ok: false, result: { status: "plan-invalid", errors: second.errors, comment } };
+  }
+
+  /**
+   * Commits a plan revision — the tasks the planner returned, or a questions revision asking the
+   * design questions the task list depends on — on top of the board branch's tip, shows it in the
+   * status comment, and labels the issue `plan: ready`, so a writer can answer its questions or
+   * approve it. The previous board's people's answers are carried to the questions asked again in
+   * the same words (`carryAnswers()`); nothing is approved, so `plan: approved` goes.
+   */
+  async #publish(
+    step: ThinkWorkflowStep,
+    runId: string,
+    input: {
+      issue: number;
+      direction: Direction;
+      headSha: string;
+      boardTip: string | null;
+      previousBoard: string | null;
+      content: { phase: "questions"; revision: QuestionsRevision } | { plan: ValidPlan };
+    },
+  ): Promise<PlanResult> {
+    const repo = this.env.PLAN_REPO;
+    const branch = planBranch(input.issue);
+    const { direction, headSha } = input;
+    const content =
+      "phase" in input.content
+        ? {
+            phase: "questions" as const,
+            questions_round: input.content.revision.questions_round,
+            summary: input.content.revision.summary,
+            questions: input.content.revision.questions,
+            outline: input.content.revision.outline,
+            out_of_scope: [],
+            tasks: [],
+          }
+        : input.content.plan;
     // Its own step, so a retried publish-board writes the very board it wrote before.
     const plannedAt = await step.do("planned-at", async () => new Date().toISOString());
     const published = await step.do("publish-board", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       // Read again: the branch may have changed since load-direction.
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, input.issue, botLogin);
       if (current.tip !== null && current.problem !== null) {
         return { ok: false as const, refused: current.problem as string };
       }
-      const previous = previousAnswers(previousBoard);
+      const previous = previousAnswers(input.previousBoard);
       const board: Board = {
         version: 1,
         repo,
-        issue: trigger.issue,
+        issue: input.issue,
         direction: direction.pin,
         base_sha: headSha,
         plan_run: runId,
         planned_at: plannedAt,
-        ...plan,
-        answers: carryAnswers(previous, plan.questions, plannedAt),
+        ...content,
+        answers: carryAnswers(previous, content.questions, plannedAt),
         replan: false,
         answers_read_through: previous?.readThrough ?? 0,
       };
       const { data: repository } = await github.rest.repos.get(this.#repo);
       const sha = await writeRevision(github, this.#repo, {
         repositoryId: repository.node_id,
-        issue: trigger.issue,
+        issue: input.issue,
         from: current.tip,
         // A retry after the move finds this revision at the tip, on top of the tip read in
         // load-direction, and keeps it.
-        parent: loaded.boardTip,
+        parent: input.boardTip,
         files: { [BOARD_FILE]: `${JSON.stringify(board, null, 2)}\n` },
-        message: `Plan #${trigger.issue}\n\nRun ${runId}, from ${headSha}.`,
+        message: `Plan #${input.issue}\n\nRun ${runId}, from ${headSha}.`,
       });
-      log("board-published", { runId, branch, sha, from: current.tip, tasks: plan.tasks.length });
+      log("board-published", {
+        runId,
+        branch,
+        sha,
+        from: current.tip,
+        phase: board.phase ?? "tasks",
+        tasks: board.tasks.length,
+        questions: board.questions.length,
+      });
       return { ok: true as const, sha, board };
     });
-    if (!published.ok) {
-      return this.#refusePlan(step, runId, trigger.issue, published.refused);
-    }
+    if (!published.ok) return this.#refusePlan(step, runId, input.issue, published.refused);
 
     const status = await step.do("status", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       return upsertMarkedComment(
         github,
         this.#repo,
-        trigger.issue,
+        input.issue,
         botLogin,
-        statusMarker(trigger.issue),
+        statusMarker(input.issue),
         renderStatus({
           repo,
           board: published.board,
@@ -781,23 +936,34 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     // A new board is not approved: `plan: approved` goes, and `plan: ready` says it waits.
     await step.do("labels", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.approved.name]);
+      await removeLabels(github, this.#repo, input.issue, [PLAN_LABELS.approved.name]);
       await github.rest.issues.addLabels({
         ...this.#repo,
-        issue_number: trigger.issue,
+        issue_number: input.issue,
         labels: [PLAN_LABELS.ready.name],
       });
     });
     const comment = await this.#comment(
       step,
       runId,
-      trigger.issue,
+      input.issue,
       renderPlanReady(runId, repo, published.sha, status),
     );
     await step.do("record-end", async () => {
-      log("run-end", { runId, status: "published", sha: published.sha, comment });
+      log("run-end", {
+        runId,
+        status: "published",
+        sha: published.sha,
+        phase: published.board.phase ?? "tasks",
+        comment,
+      });
     });
-    return { status: "published", sha: published.sha, tasks: plan.tasks.length, comment };
+    return {
+      status: "published",
+      sha: published.sha,
+      tasks: published.board.tasks.length,
+      comment,
+    };
   }
 
   /**
@@ -961,6 +1127,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         return refuse(
           `answers were recorded on ${sha} after its tasks were planned, and the re-plan has not published; add \`${PLAN_LABELS.run.name}\` to plan again`,
         );
+      }
+      // A questions revision asks before it plans: there are no tasks to approve yet, and its
+      // answers start the tasks run (as `checkApprovedBoard()` refuses it, with the same words).
+      if (board.board.phase === "questions") {
+        return refuse("answer the questions; the factory plans the tasks next");
       }
       const { data: issue } = await github.rest.issues.get({
         ...this.#repo,

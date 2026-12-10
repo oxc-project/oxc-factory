@@ -147,6 +147,43 @@ export const planOutputSchema = z.object({
 
 export type PlanOutput = z.infer<typeof planOutputSchema>;
 
+/**
+ * What the planner returns from the questions step, before it plans any task: the plan's summary,
+ * the design questions its task list depends on (`MAX_DESIGN_QUESTIONS` at most), and an outline of
+ * the tasks it expects to plan once they are answered (`MAX_OUTLINE` lines at most). Loose like
+ * `planOutputSchema`, so a round that breaks a limit comes back from `validateQuestions()` with
+ * every error, which the planner gets one chance to fix, instead of failing the prompt step. A
+ * round with no design question is valid: the run goes on to the tasks in the same conversation.
+ */
+export const questionsOutputSchema = z.object({
+  summary: z
+    .string()
+    .describe(
+      "Markdown, at most 2000 characters: the plan's summary, which the questions revision shows",
+    ),
+  questions: z
+    .array(
+      z.object({
+        id: z.string().describe("q1, q2, ... in order"),
+        text: z.string().describe("At most 1000 characters: the decision a maintainer must make"),
+        options: planOptions.describe(
+          "2 to 4 options, each a plain string of at most 300 characters, not an object; the factory letters them a, b, c, d in order",
+        ),
+        recommended: z.enum(OPTION_LETTERS).describe("The letter of the option you recommend"),
+      }),
+    )
+    .describe(
+      `At most ${MAX_DESIGN_QUESTIONS} design questions, the ones whose answer changes the task list; empty when the plan needs none`,
+    ),
+  outline: z
+    .array(z.string())
+    .describe(
+      `Up to ${MAX_OUTLINE} one-line strings of at most 300 characters: the tasks you expect to plan once the questions are answered`,
+    ),
+});
+
+export type QuestionsOutput = z.infer<typeof questionsOutputSchema>;
+
 /** A task on the board: the planner's, plus who builds and merges it, set by the factory. */
 export interface BoardTask {
   id: string;
@@ -722,6 +759,108 @@ export function validatePlan(
   };
 }
 
+/** A questions round that passed `validateQuestions()`: what the questions revision holds. */
+export interface QuestionsRevision {
+  summary: string;
+  /** The round's design questions, each `kind: "design"`: it is asked before any task is planned. */
+  questions: BoardQuestion[];
+  /** One line per task the planner expects to plan once the questions are answered. */
+  outline: string[];
+  /** 1 for a first round, `MAX_QUESTION_ROUNDS` at most (`questionsRoundOf()`). */
+  questions_round: 1 | 2;
+}
+
+/**
+ * `validateQuestions()`'s answer: the questions revision to publish, `revision: null` when the
+ * round asks no design question (the run goes on to the tasks, in the same conversation), or the
+ * errors the planner gets one chance to fix.
+ */
+export type QuestionsCheck =
+  | { ok: true; revision: QuestionsRevision | null }
+  | { ok: false; errors: string[] };
+
+/**
+ * Checks a questions round, the planner's turn before it plans any task, and sets the revision it
+ * publishes. Fails closed, listing every error it finds (up to a cap):
+ * - the shape and limits of `strictQuestionsRound`: a summary, at most `MAX_DESIGN_QUESTIONS`
+ *   questions with 2 to 4 options each, and an outline of at most `MAX_OUTLINE` one-line strings;
+ * - question ids are `qN` and unique, and a question's recommendation is one of its options;
+ * - a round that asks a design question names the tasks it expects to plan, in its outline;
+ * - the round is `previousRound` plus one (`previousRound` is the previous board's
+ *   `questions_round`, `questionsRoundOf()`; null for a board that asked none), refused past
+ *   `MAX_QUESTION_ROUNDS`: the planner then recommends and plans.
+ * A round with no design question is not refused: it asks nothing, and the run goes on to the
+ * tasks, so its summary, outline and round decide nothing there.
+ */
+export function validateQuestions(
+  input: unknown,
+  previousRound: number | null = null,
+): QuestionsCheck {
+  const parsed = strictQuestionsRound.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues.slice(0, MAX_ERRORS).map((issue) => issueText(issue, input)),
+    };
+  }
+  const { summary, questions, outline } = parsed.data;
+  if (questions.length === 0) return { ok: true, revision: null };
+  const errors: string[] = [];
+  const ids = new Set<string>();
+  for (const question of questions) {
+    if (ids.has(question.id)) errors.push(`${question.id}: the id is used twice`);
+    ids.add(question.id);
+    if (OPTION_LETTERS.indexOf(question.recommended) >= question.options.length) {
+      errors.push(`${question.id}: recommends ${question.recommended}, which is not an option`);
+    }
+  }
+  if (outline.length === 0) {
+    errors.push("the outline is empty; name the tasks you expect to plan, one line each");
+  }
+  const round = (previousRound ?? 0) + 1;
+  if (round > MAX_QUESTION_ROUNDS) {
+    errors.push(
+      `this direction has had its ${MAX_QUESTION_ROUNDS} rounds of design questions, so none may be asked now: return no design questions, recommend one option for each detail question, and plan the tasks on your recommendations`,
+    );
+  }
+  if (errors.length > 0) return { ok: false, errors: errors.slice(0, MAX_ERRORS) };
+  return {
+    ok: true,
+    revision: {
+      summary,
+      questions: questions.map((question) => ({
+        id: question.id,
+        text: question.text,
+        options: Object.fromEntries(
+          question.options.map((option, index) => [OPTION_LETTERS[index]!, option]),
+        ),
+        recommended: question.recommended,
+        kind: "design",
+      })),
+      outline,
+      questions_round: round === 1 ? 1 : 2,
+    },
+  };
+}
+
+/**
+ * The `questions_round` a previous board recorded, for `validateQuestions()`: null when it asked
+ * no design question (a first round is 1), as for every board planned before questions had a
+ * round. Text that is not a board object records none.
+ */
+export function questionsRoundOf(text: string | null): number | null {
+  if (text === null) return null;
+  let board: unknown;
+  try {
+    board = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof board !== "object" || board === null || Array.isArray(board)) return null;
+  const round: unknown = (board as { questions_round?: unknown }).questions_round;
+  return typeof round === "number" && Number.isInteger(round) && round > 0 ? round : null;
+}
+
 const boardMeta = z.object({
   version: z.literal(1),
   repo: z.string(),
@@ -794,6 +933,22 @@ const outlineLine = z
   .min(1)
   .max(MAX_OUTLINE_CHARS)
   .refine((line) => !/[\r\n]/.test(line), "must be one line");
+
+/** The shape of a questions round, as `validateQuestions()` reads it before it sets the round. */
+const strictQuestionsRound = z.object({
+  summary: strictText(2000),
+  questions: z
+    .array(
+      z.object({
+        id: z.string().regex(/^q\d$/, "must be q followed by one digit"),
+        text: strictText(1000),
+        options: z.array(strictText(300)).min(2).max(OPTION_LETTERS.length),
+        recommended: z.enum(OPTION_LETTERS),
+      }),
+    )
+    .max(MAX_DESIGN_QUESTIONS),
+  outline: z.array(outlineLine).max(MAX_OUTLINE),
+});
 
 /**
  * A question on a questions revision: a design question, since asking before planning is what
