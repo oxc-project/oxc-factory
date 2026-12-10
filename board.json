@@ -1,0 +1,237 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 121,
+  "direction": {
+    "title": "Measure models with an eval set and choose the model per agent",
+    "sha256": "5f48c5e47245eb000c76e71c536768715140b35e537ca10b851521ad25340e47",
+    "updated_at": "2026-12-10T08:56:41Z"
+  },
+  "base_sha": "a71009ebd4867b3cfb799554881a144588e88095",
+  "plan_run": "plan-121-actions-48509490056",
+  "planned_at": "2026-12-10T09:06:05.417Z",
+  "summary": "The factory cannot say today how well a model does an agent's work: per-agent models are fixed in code (`DEFAULT_MODELS`/`BUILD_MODELS`), a turn that fills its context fails (Workers AI's 413 is classified as a plain HTTP error), and there is no set of cases to compare a model, prompt or limit change on. This is phase 2 of `docs/design/factory-improvement-plan.md` (§3A3, §3F2, #73).\n\nThree parts. **Compaction**: classify the 413 as `context-overflow` and turn on Think's reactive compaction, so an overflowing turn compacts and continues, with the report tool and the prompt's wrapped data preserved. **The eval**: a pure case/scoring/report core, a runner that drives a named Workers AI model through planner, build and triage cases from the factory's own history (ten or more, scored on: run finished, `validatePlan()` first time, built within the step budget, review verdict, `vp run ready`), and a manual `workflow_dispatch` workflow drafted under `.github/` for a person to apply. **Per-agent models**: a `FACTORY_MODELS` binding (per-agent defaults plus the allowlist) and a repository file read at the default branch's head, with the precedence repository → factory per agent → factory default, each run logging the model it chose.\n\nFor users: an operator or a repository changes a model without a code change, and the eval's reports are the evidence for it. Two of #73's open questions go to the board: where the repository's file lives, and what an invalid choice does. Success is measured on later boards: planner runs finishing first time ≥ 90 %, build attempts failing on the model ≤ 10 % (the shipped defaults change when the eval has run, by a person editing the variable).",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Where does a repository's per-agent model choice live? (#73's first open question; t02 builds the read.)",
+      "options": {
+        "a": "Its own file `.agents/models.json`, read like `.agents/policy.json`: through the API, at the default branch's head. Keeps model choice out of the environment file, whose snapshot key and trust notes are about the sandbox setup.",
+        "b": "A `models` key in `.agents/environment.json`, read where the environment already is: one `.agents/` file fewer, but model changes share a file with sandbox setup.",
+        "c": "A `models` key in `.agents/policy.json`, read where the policy is: mixes model choice into the file that declares protected paths."
+      },
+      "recommended": "a"
+    },
+    {
+      "id": "q2",
+      "text": "What does a run do when the repository's model file is invalid, or names a model the factory doesn't allow? (#73's second open question; t02 builds it.)",
+      "options": {
+        "a": "Run on the factory's choice and say so: a `models-invalid` warning plus the run's chosen-model log, like an invalid environment file.",
+        "b": "Fail the run without retries, like an invalid policy file, so the repository fixes its file first.",
+        "c": "Warn and use the factory's choice for a malformed file, but fail the run when the file names a model the factory doesn't allow."
+      },
+      "recommended": "a"
+    }
+  ],
+  "out_of_scope": [
+    "Models outside Workers AI, any provider key, and any AI SDK provider other than `createAI`.",
+    "Choosing a model per step within an agent.",
+    "Recording and replaying real runs (the design doc leaves it for later).",
+    "Running the eval on every commit or pull request, or gating merges on it.",
+    "Widening `auto_merge[\"planned-task\"]` (phase 4).",
+    "Changes to the planning flow (phase 3, a separate direction).",
+    "The website showing the chosen model on its run page; the run's `models-chosen` log already carries it.",
+    "Changing the shipped default models from the eval's first results: an operator edits `FACTORY_MODELS` once the workflow has run.",
+    "Think's proactive compaction guard (a per-model token threshold); this direction turns on the reactive backstop only."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Classify Workers AI's 413 as a context overflow and turn on reactive compaction",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/turn-error.ts",
+        "apps/factory/src/turn-error.test.ts",
+        "apps/factory/src/sandbox-agent.ts",
+        "apps/factory/src/compaction.ts",
+        "apps/factory/src/compaction.test.ts",
+        "apps/factory/src/workers-test/",
+        "AGENTS.md"
+      ],
+      "brief": "On #43 four of nine planner runs \"did not finish\"; #65's reading names a full context as the likeliest cause. Today a Workers AI 413 lands in `classifyTurnError()` as `model-http 413`, nothing compacts, and the turn fails.\n\nRead first: `src/turn-error.ts` (`classifyTurnError()`, `isTransient()`), `src/sandbox-agent.ts` (`modelFor()`, `onChatError()`), and the library types: `Think.contextOverflow` (`ContextOverflowConfig.reactive`), `Think.classifyChatError`, `ThinkSession.configureSession()` / `onCompaction()` / `compactAfter()` in `@cloudflare/think`, and `createCompactFunction({ summarize, keepRecentTokens })` from `agents/sessions`.\n\nDo: classify a 413 from either error name (`CloudflareAIError`, `AI_APICallError`) as `{ kind: \"context-overflow\" }`; on `SandboxAgent` set `contextOverflow = { reactive: true }` and map the overflow in `classifyChatError()` so Think compacts and re-runs the turn; register the compaction function in `configureSession()`, with its summarize call through the agent's own `modelFor()` (primary and fallback kept). Compaction must not lose what the factory relies on: the turn's required report and the data the prompt wraps (`<issue>`, `<plan>`, `<task>`, `<review>`) stay data, never summarized away — put that protected-message choice and the summarize prompt in a new `src/compaction.ts`. An overflow is not a resume: `isTransient()` stays false for it, so #99's transient resumes do not touch it.\n\nTest: `src/workers-test/fakes/model.ts` scripts only answers today; extend it to script an HTTP error status. A Workers-runtime test then answers a turn's first call with 413, then the summary, then the report tool call, and shows the turn compacted and completed (docs/workers-tests.md).",
+      "done": [
+        "`classifyTurnError()` classifies a Workers AI 413 (`CloudflareAIError` or `AI_APICallError`, status 413) as `{ kind: \"context-overflow\" }`; `turn-error.test.ts` covers it and `isTransient()` still returns false for it.",
+        "`SandboxAgent` turns on Think's reactive compaction (`contextOverflow.reactive`, `classifyChatError()` mapping the overflow) and registers a compaction function in `configureSession()`.",
+        "`src/compaction.ts` (with `compaction.test.ts`) keeps the wrapped data (`<issue>`, `<plan>`, `<task>`, `<review>`) and the turn's report out of the summary.",
+        "A Workers-runtime test scripts the fake model to answer the turn's first call with HTTP 413 and shows the turn compacted and finishing with its report.",
+        "`vp run ready` passes; AGENTS.md's code map lines for `src/sandbox-agent.ts` and `src/turn-error.ts` name the compaction and the 413."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Per-agent models from configuration: factory variable, repository file, precedence",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/model.ts",
+        "apps/factory/src/model.test.ts",
+        "apps/factory/src/steps.ts",
+        "apps/factory/src/sandbox-agent.ts",
+        "apps/factory/src/workers-test/",
+        "apps/factory/cloudflare.config.ts",
+        "README.md",
+        "AGENTS.md",
+        "docs/agents/models.md",
+        "docs/agents/README.md"
+      ],
+      "brief": "`DEFAULT_MODELS` and `BUILD_MODELS` in `src/model.ts` fix every agent's model in code (#73). The model per agent becomes configuration: a factory default per agent, and a repository's choice per agent.\n\nRead first: `src/model.ts` (`AgentModels`, `fallbackFirst()`, `modelCallMiddleware()`), `src/steps.ts` (`prepareSandbox()`, `readPolicyFile()`, `readEnvironment()`), `src/sandbox-agent.ts` (`models`, `modelFor()`, how `#sandboxEnv` is persisted), `cloudflare.config.ts`, and `docs/agents/environments.md` / `policy.md` for the file pattern.\n\nDo: add a `FACTORY_MODELS` text binding (JSON naming per-agent primary and fallback, a default, and the allowlist a repository may pick from). Absent, empty or invalid → logged, the code defaults apply, and the allowlist is the models they name. Read a repository's choice (path per q1; the recommendation is `.agents/models.json`) at the default branch's head through the GitHub API in the prepare path, never from the sandbox or a pull request, and resolve per agent: repository file → the variable's entry for that agent → its default → the code default, gated by the allowlist; an invalid file or a disallowed model behaves as q2 is answered (recommendation: warn and use the factory's choice, like `environment-invalid`). Hand the resolved pair to `agent.prepare()` and persist it on the Durable Object as `#sandboxEnv` is, so `getModel()`, `#modelServed()` and `BuildAgent`'s `fallbackFirst()` swap use it unchanged, and log `models-chosen` (agent, primary, fallback, source) once per run. No new dependency expected.\n\nDocs: README's Configuration section (the binding, in the Worker bindings table), a new `docs/agents/models.md`, AGENTS.md's code map (`src/model.ts`, `src/steps.ts`) and the rule that the file is read like the policy.",
+      "done": [
+        "`cloudflare.config.ts` binds `FACTORY_MODELS` (per-agent primary/fallback, a default, the allowlist); README's Configuration section documents it, and an absent or invalid value falls back to the code defaults, logged.",
+        "`model.test.ts` covers the precedence (repository file → factory per agent → factory default → code default), the allowlist, an invalid file and a disallowed model, as q1 and q2 are answered.",
+        "The repository file is read at the default branch's head through the GitHub API in the prepare path, never from the sandbox or a pull request, and each read is logged.",
+        "A Workers-runtime test seeds the repository's file and shows the run calling the chosen model (the fake model's recorded requests) and logging `models-chosen` with its source.",
+        "`fallbackFirst()` still swaps the configured pair (unit test); the build agent keeps its primary and fallback.",
+        "`vp run ready` passes; `docs/agents/models.md` and AGENTS.md describe the file, the precedence and where it is read from."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The eval's pure core: case format, scoring and report",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/eval/"
+      ],
+      "brief": "The factory has no set of tasks to compare a model, prompt or limit change on (design doc §3F: every model problem was found on the live board, one at a time). This task is the eval's pure half; the runner comes in t04 and t05, the cases in t06.\n\nRead first: `src/plan/board.ts` (`validatePlan()`), `src/build/budget.ts` (`ranOutOfSteps()`), `src/review/report.ts` and `src/triage/report.ts` (the output schemas the criteria read), and `docs/agents/README.md` for where the eval's page will sit.\n\nDo, under `src/eval/`: the case format — id, agent kind (`plan` | `build` | `triage`), the recorded input, the repository commit the case runs against, its known good outcome, and caps — with a loader that validates every case; the scorers, pure functions over a recorded run outcome: run finished; a plan case: the board passed `validatePlan()` first time; a build or triage case: built within its step budget, the review verdict, `vp run ready` passed; and the report, per case and per model, stable ordering and per-criterion totals, so two runs compare. Scoring stays pure: no model, no network, no filesystem beyond the cases' own directory.\n\nDocs and the code-map entry land in t06; do not touch README.md or AGENTS.md here. Tests: `*.test.ts` next to each module, run by `vp run ready`.",
+      "done": [
+        "`apps/factory/src/eval/` holds the case format, the loader, the scorers and the report, each with a `*.test.ts` unit test that runs without a model.",
+        "Scoring covers every criterion the direction names: run finished; `validatePlan()` first time for plan cases; built within the step budget, review verdict and `vp run ready` for build cases.",
+        "The report renders per case and per model with stable ordering and per-criterion totals; a test shows two runs' reports comparable.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "The eval runner: a model driven through a planner case",
+      "depends_on": [
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/eval/",
+        "apps/factory/scripts/"
+      ],
+      "brief": "The runner drives a named Workers AI model through a planner case the way the plan agent's `plan` step does, so a model, prompt or limit change can be measured without the deployed Workers. It runs in Node (an Actions runner), so no container: tools execute against a local clone.\n\nRead first: `src/plan/prompt.ts` (`SYSTEM_PROMPT`, `renderDirection()`, the plan step's prompt and report schema), the `plan` step's `step.prompt` in `src/plan/workflow.ts`, `src/tools.ts` (`assertFetchAllowed()`, truncation, workspace paths), `src/tool-choice.ts` (the required report tool), and `createAI` in `agents/models/ai-sdk` (the AI Gateway client, plain HTTPS).\n\nDo: a harness under `src/eval/` that builds the agent's prompts from a case, runs a tool loop (`run_command`, `write_file`, `fetch_url`) against a local clone of the case's commit — bash and files in the clone, the fetch allowlist reused — ends in the required report tool, and caps the turn at a step-limit flag. `apps/factory/scripts/eval.ts` (see `scripts/logs.ts` for the pattern) is the CLI: `--model <id>`, `--case <id>`, `--limit <steps>`, `--out <dir>`; it reads `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` from the environment only, clones the case's commit, runs, scores with t03's scorers, and writes the report. The model and tool execution are injectable, so unit tests run the loop with a scripted fake model and a temporary directory. Expected: no new dependency (`ai`, `agents`, `zod` are enough). Docs and the code-map entry land in t06; do not touch README.md or AGENTS.md here.",
+      "done": [
+        "`apps/factory/scripts/eval.ts` runs planner cases against a named model (`--model`, `--case`, `--limit`) and writes the scored report.",
+        "Model calls go through the AI Gateway with `createAI`; the account id and token come from the environment only, and no file in the repository holds a secret, token or account id.",
+        "The harness loop is unit-tested with a scripted fake model and a temporary clone: tools, required report, step cap, no network, no real model.",
+        "A planner case scored by the harness reports finished and `validatePlan()` first time from the t03 scorers, and the report names the model, the case and the factory's own commit.",
+        "`vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Build and triage cases in the eval runner",
+      "depends_on": [
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/eval/",
+        "apps/factory/scripts/"
+      ],
+      "brief": "t04 runs planner cases; this adds build and triage cases, the kind #43's and #107's failures came from, so the eval measures the implement and fix turns too.\n\nRead first: `src/build/prompt.ts` (the implement step's prompt), `src/build/budget.ts` (the implement turn's budget, `ranOutOfSteps()`), `src/triage/prompt.ts` (the fix step), and `src/review/prompt.ts` with `src/review/report.ts` (the verdict the criterion reads).\n\nDo: extend the harness to run a build case's implement turn (or a triage case's fix turn) under the task's step budget as the limit, then score: the report says built and the turn stayed within its steps; `vp run ready` run in the clone (the same command CI runs), its pass or fail recorded; and the review verdict — one more model call with the review agent's prompt over the diff the turn produced, its verdict scored. The CLI serves plan, build and triage cases with the same flags and one report. Unit tests with the fake model and a temporary clone cover the budget check, the ready run and the review-verdict call.\n\nDocs and the code-map entry land in t06; do not touch README.md or AGENTS.md here. Expected: no new dependency.",
+      "done": [
+        "The harness runs build and triage cases: the implement or fix turn under its step budget, then scores built-within-budget, `vp run ready` in the clone, and the review verdict.",
+        "The same CLI flags and one report serve plan, build and triage cases.",
+        "Unit tests cover the budget check, the `vp run ready` run and the review-verdict call with the fake model and a temporary clone.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "The eval cases from the factory's history, and their docs",
+      "depends_on": [
+        "t02",
+        "t03",
+        "t05"
+      ],
+      "files": [
+        "apps/factory/src/eval/cases/",
+        "README.md",
+        "AGENTS.md",
+        "docs/agents/eval.md",
+        "docs/agents/README.md"
+      ],
+      "brief": "The cases give the eval its memory: known good outcomes from the factory's own history — #43's t01–t04, tasks from #107, the #72 fix, earlier triage fixes, and directions for the planner.\n\nRead first: t03's case format and loader, t04/t05's harness and CLI, and the issues the direction names, for the recorded inputs: the issue texts, the boards, the merged changes and the commits they landed on.\n\nDo: at least ten cases under `src/eval/cases/`, each recording its input as data, the commit it runs against, and the known good outcome (the approved board, the merged fix) shown beside the scores; a test runs the loader over all of them, so `vp run ready` validates every case. Then the docs: `docs/agents/eval.md` (what the eval is, the criteria, how the manual workflow runs it, what the report says), a short \"Running the eval\" note in README's Development section, the pages list in `docs/agents/README.md`, and AGENTS.md's code map entries for `src/eval/` and `scripts/eval.ts`. The workflow itself is drafted in t07; describe it here as docs/agents/eval.md does.",
+      "done": [
+        "At least ten cases exist under `apps/factory/src/eval/cases/`, and a test that `vp run ready` runs shows every one passing the loader's validation.",
+        "The mix matches the direction: #43's t01–t04, #107's tasks, the #72 fix, earlier triage fixes, and directions for the planner.",
+        "Each case records its input and its known good outcome as data, with the commit it runs against; nothing is fetched live at load time.",
+        "`docs/agents/eval.md` describes the cases, the criteria, the runner command and the manual workflow; README's Development section and AGENTS.md's code map name the eval.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "Draft the manual eval workflow under .github/",
+      "depends_on": [
+        "t06"
+      ],
+      "files": [
+        ".github/workflows/eval.yml"
+      ],
+      "brief": "`.github/` is in the factory's floor (`src/protected.ts`), so this task is built as a draft: the change is posted as a diff on the issue and a person applies it.\n\nRead first: `.github/workflows/run.yml` and `deploy.yml` (how secrets reach a step), `.github/workflows/ci.yml` (the pinned setup-vp action, the checkout with `persist-credentials: false`), and t06's `docs/agents/eval.md`, which this workflow must match.\n\nDo: draft `eval.yml`: `workflow_dispatch` only, with a `model` input; `permissions` no wider than `contents: read`; checkout with `persist-credentials: false` and setup-vp pinned to a full commit SHA with a `# vX.Y.Z` comment; one step that exports the existing `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` secrets and runs `vpx apps/factory/scripts/eval.ts --model <input>`, writing the per-case scores to `$GITHUB_STEP_SUMMARY` and uploading the report directory as an artifact. It writes nothing else to GitHub or Cloudflare, deploys nothing, and runs on no push or pull request. No secret, token or account id appears in the file.",
+      "done": [
+        "The drafted `.github/workflows/eval.yml` triggers on `workflow_dispatch` only, with an input naming the model; no push or pull_request triggers.",
+        "The file passes only the existing `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` secrets to the runner as environment variables, and holds no literal secret, token or account id.",
+        "The draft writes only its own run's summary and report artifact, with `permissions` no wider than `contents: read`, and deploys nothing.",
+        "Once a person applies it and starts it with a named model (checked by a maintainer after apply), the run reports the eval's scores per case."
+      ],
+      "size": "S",
+      "build": "draft",
+      "merge": "person"
+    }
+  ],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-10T09:06:05.417Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-10T09:06:05.417Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
