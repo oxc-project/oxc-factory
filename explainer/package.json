@@ -2,7 +2,19 @@
   "name": "factory-explainer",
   "private": true,
   "type": "module",
-  "scripts": { "build": "tsc --noEmit && vite build && node build-artifact.mjs" },
-  "dependencies": { "react": "18.3.1", "react-dom": "18.3.1" },
-  "devDependencies": { "@types/react": "18.3.12", "@types/react-dom": "18.3.1", "@vitejs/plugin-react": "4.3.4", "typescript": "5.6.3", "vite": "5.4.11" }
+  "scripts": {
+    "build": "tsc --noEmit && vite build && node build-artifact.mjs",
+    "build:proto": "tsc --noEmit && vite build --config vite.proto.config.ts && node build-artifact.mjs dist-proto \"Inside oxc-factory, redesign\" \"A redesign prototype of the oxc-factory guide: one two-zone picture of GitHub, the factory that holds the keys, and the sandbox that holds none, with the bug-report story as a stepper that highlights one thing per step. Clickable steps, back and next, autoplay.\""
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "@vitejs/plugin-react": "4.3.4",
+    "typescript": "5.6.3",
+    "vite": "5.4.11"
+  }
 }
