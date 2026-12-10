@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vite-plus/test";
 import { handOverId as rebaseHandOverId } from "../rebase/webhook.ts";
+import { decide } from "../run-queue-decision.ts";
 import type { WebhookPayload } from "../webhook.ts";
-import { handOverId, isPullRequestEvent, reviewRunId, route, type Trigger } from "./webhook.ts";
+import {
+  FIX_COMMAND,
+  handOverId,
+  isPullRequestEvent,
+  reviewAuthority,
+  reviewRunId,
+  route,
+  type Trigger,
+} from "./webhook.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const DELIVERY = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
+const COMMENT_ID = 900;
 
 function prPayload(
   action = "opened",
@@ -39,7 +49,7 @@ function commentPayload(body: string, labels: string[] = [], state = "open"): We
       labels: labels.map((name) => ({ name })),
       pull_request: { url: "https://api.github.com/repos/oxc-project/oxc-factory/pulls/15" },
     },
-    comment: { body, user: { login: "bob", type: "User" } },
+    comment: { id: COMMENT_ID, body, user: { login: "bob", type: "User" } },
   };
 }
 
@@ -104,6 +114,59 @@ describe("route", () => {
     }
   });
 
+  it("turns a writer's /fix on a pull request into a fix-command the run reads live", () => {
+    // The trigger carries the comment id and the commenter: the comment names no head ref, so
+    // the run reads the pull request and the comment by id, and the queue checks the commenter.
+    expect(
+      route("issue_comment", commentPayload(` ${FIX_COMMAND} rename it`), REPO, DELIVERY),
+    ).toEqual({
+      trigger: {
+        pr: 15,
+        kind: "fix-command",
+        deliveryId: DELIVERY,
+        commenter: "bob",
+        comment: COMMENT_ID,
+      },
+    });
+    expect(
+      route("issue_comment", commentPayload("/FIX\nrename it"), REPO, DELIVERY),
+    ).toHaveProperty("trigger");
+  });
+
+  it("routes a /fix even on a pull request labeled review: skip, which asks for no review", () => {
+    expect(
+      route("issue_comment", commentPayload("/fix rename it", ["review: skip"]), REPO, DELIVERY),
+    ).toHaveProperty("trigger");
+    // The command itself is still kept off the pull request.
+    expect(
+      route("issue_comment", commentPayload("/review", ["review: skip"]), REPO, DELIVERY),
+    ).toHaveProperty("ignore");
+  });
+
+  it("ignores an edit, an empty /fix, a bot's comment, a closed pull request and an issue", () => {
+    const edited = { ...commentPayload("/fix rename it"), action: "edited" };
+    expect(route("issue_comment", edited, REPO, DELIVERY)).toHaveProperty("ignore");
+    const bot = {
+      ...commentPayload("/fix rename it"),
+      sender: { login: "oxc-captain[bot]", type: "Bot" },
+    };
+    expect(route("issue_comment", bot, REPO, DELIVERY)).toHaveProperty("ignore");
+    for (const payload of [
+      commentPayload("/fix"),
+      commentPayload("/fix   \n\t"),
+      commentPayload("/fix rename it", [], "closed"),
+      {
+        ...commentPayload("/fix rename it"),
+        comment: { body: "/fix rename it", user: { login: "bob", type: "User" } },
+      },
+    ]) {
+      expect(route("issue_comment", payload, REPO, DELIVERY)).toHaveProperty("ignore");
+    }
+    const onIssue = commentPayload("/fix rename it");
+    delete onIssue.issue!.pull_request;
+    expect(route("issue_comment", onIssue, REPO, DELIVERY)).toHaveProperty("ignore");
+  });
+
   it("leaves comments on issues to triage", () => {
     const onIssue = commentPayload("/review");
     delete onIssue.issue!.pull_request;
@@ -112,6 +175,44 @@ describe("route", () => {
     expect(isPullRequestEvent("issue_comment", commentPayload("/review"))).toBe(true);
     expect(isPullRequestEvent("pull_request_target", prPayload())).toBe(true);
     expect(isPullRequestEvent("issues", { action: "opened" })).toBe(false);
+  });
+});
+
+describe("reviewAuthority", () => {
+  it("checks a /fix commenter's write access live, as a /review commander's", () => {
+    const fix: Trigger = {
+      pr: 15,
+      kind: "fix-command",
+      deliveryId: DELIVERY,
+      commenter: "bob",
+      comment: COMMENT_ID,
+    };
+    expect(reviewAuthority(fix)).toEqual({ kind: "writer", login: "bob" });
+    expect(
+      reviewAuthority({ pr: 15, kind: "command", deliveryId: DELIVERY, commenter: "bob" }),
+    ).toEqual({ kind: "writer", login: "bob" });
+    // The run checks a commenter, never a comment without one.
+    expect(reviewAuthority({ ...fix, commenter: undefined })).toEqual({ kind: "unverified" });
+    // A push is an event: nothing to check.
+    expect(reviewAuthority({ pr: 15, kind: "synchronize", deliveryId: DELIVERY })).toEqual({
+      kind: "event",
+    });
+  });
+
+  it("makes the queue check the /fix commenter before the trigger takes a slot", () => {
+    const trigger: Trigger = {
+      pr: 15,
+      kind: "fix-command",
+      deliveryId: DELIVERY,
+      commenter: "bob",
+      comment: COMMENT_ID,
+    };
+    const authority = reviewAuthority(trigger).kind;
+    const id = reviewRunId(trigger);
+    const busy = { active: "review-15-a", pending: null };
+    expect(decide(busy, id, authority)).toEqual({ action: "check" });
+    expect(decide(busy, id, authority, false)).toEqual({ action: "keep-pending" });
+    expect(decide(busy, id, authority, true)).toEqual({ action: "queue", replaces: null });
   });
 });
 

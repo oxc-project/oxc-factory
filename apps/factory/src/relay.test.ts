@@ -315,7 +315,7 @@ describe("relay.yml", () => {
         "triage: needs info",
       ]),
     );
-    expect(COMMANDS).toEqual(expect.arrayContaining(["/review", "/triage"]));
+    expect(COMMANDS).toEqual(expect.arrayContaining(["/review", "/triage", "/fix"]));
   });
 
   it("skips what no route acts on, such as a bot's events and a fork's pull request", () => {

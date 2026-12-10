@@ -3,14 +3,24 @@
  * verifies the signature and hands the trigger to the pull request's agent.
  */
 import { BUMP_DEPS_BRANCH } from "../branches.ts";
+import { FIX_COMMAND, fixRequestText } from "../fix-command.ts";
+import type { Authority } from "../run-queue-decision.ts";
 import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
 
 /**
- * What started a review run. `command` is checked again by the workflow; `fix` is the triage
- * workflow handing over the fix pull request it just pushed, `build` the build workflow handing
- * over a planned task's, and `rebase` the rebase queue handing over the pull request it just
- * rebased (`src/rebase/`), whose head the review refuses to merge until a person takes it over
- * (`eligibility()` in `pr.ts`).
+ * The `/fix` command, re-exported here because a `/fix` comment on a pull request is this
+ * route's. `src/relay.test.ts` reads every route module's `*_COMMAND` exports, so the relay must
+ * forward the bodies this route acts on.
+ */
+export { FIX_COMMAND };
+
+/**
+ * What started a review run. `command` is checked again by the workflow; `fix-command` is a
+ * writer's `/fix` comment on a build pull request, which the workflow reads live and hands to the
+ * issue's plan agent (`src/fix-command.ts`); `fix` is the triage workflow handing over the fix
+ * pull request it just pushed, `build` the build workflow handing over a planned task's, and
+ * `rebase` the rebase queue handing over the pull request it just rebased (`src/rebase/`), whose
+ * head the review refuses to merge until a person takes it over (`eligibility()` in `pr.ts`).
  */
 export type TriggerKind =
   | "opened"
@@ -18,6 +28,7 @@ export type TriggerKind =
   | "synchronize"
   | "ready"
   | "command"
+  | "fix-command"
   | "fix"
   | "build"
   | "rebase";
@@ -32,8 +43,13 @@ export interface Trigger {
    * (`handOverId()` in `src/rebase/webhook.ts`). Part of the run id, so redeliveries dedupe.
    */
   deliveryId: string;
-  /** Who commented, for `command`. */
+  /** Who commented, for `command` and `fix-command`. */
   commenter?: string;
+  /**
+   * For `fix-command`: the `/fix` comment's id. The run reads the comment live by it, never from
+   * the payload, and the plan agent's scheduler re-reads it before it grants a round.
+   */
+  comment?: number;
   /**
    * For `rebase`: the id of the writer's `/merge` comment the queue entry came from, when it
    * came from one rather than the merge label. Review reads it live as the merge instruction
@@ -65,6 +81,16 @@ export function handOverId(kind: "fix" | "build", headSha: string): string {
   return `${kind}-${headSha.slice(0, 12)}`;
 }
 
+/**
+ * How far the pull request's queue may trust a trigger (see `decide()`): a `/review` command and
+ * a `/fix` request rest on a commenter, whose write access the queue checks live. Every other
+ * trigger is an event: whatever starts it, a run reviews the pull request as it is then.
+ */
+export function reviewAuthority(trigger: Trigger): Authority {
+  if (trigger.kind !== "command" && trigger.kind !== "fix-command") return { kind: "event" };
+  return trigger.commenter ? { kind: "writer", login: trigger.commenter } : { kind: "unverified" };
+}
+
 const PR_ACTIONS: Record<string, TriggerKind> = {
   opened: "opened",
   reopened: "reopened",
@@ -87,11 +113,15 @@ export function isPullRequestEvent(event: string, payload: WebhookPayload): bool
  * - a pull request opened, reopened, pushed to, or marked ready for review does (the relay
  *   forwards `pull_request`; `pull_request_target`, which carries the same payload, counts too);
  * - a pull request comment that is exactly `/review` does (the workflow checks the commenter
- *   can push).
+ *   can push);
+ * - a pull request comment that is a `/fix` request (`fixRequestText()`) does, as a
+ *   `fix-command`: the workflow reads the pull request and the comment live, and hands the
+ *   request to the issue's plan agent, whose scheduler decides whether a fix round starts.
  *
  * Bots (the factory included: triage, build and the rebase queue hand their pull requests over
  * directly), drafts, closed pull requests, `review: skip`, bump-deps' pull request and other
- * repositories never do.
+ * repositories never do. `review: skip` keeps the factory off a pull request's reviews; a `/fix`
+ * asks for a fix round, not a review, so it is routed anyway.
  */
 export function route(
   event: string,
@@ -123,15 +153,22 @@ export function route(
     if (!issue || issue.pull_request === undefined) return { ignore: "not a pull request" };
     if (payload.action !== "created") return { ignore: `issue_comment.${payload.action}` };
     if (issue.state !== "open") return { ignore: "pull request is closed" };
+    const commenter = payload.comment?.user?.login;
+    if (!commenter) return { ignore: "comment has no author" };
+    // The payload names no head ref, and the comment can be deleted or edited before the run
+    // reads it: the run reads both live, and refuses one that no longer stands.
+    if (fixRequestText(payload.comment?.body) !== null) {
+      const comment = payload.comment?.id;
+      if (comment === undefined) return { ignore: "the /fix comment has no id" };
+      return { trigger: { pr: issue.number, kind: "fix-command", deliveryId, commenter, comment } };
+    }
     if (hasLabel(labelNames(issue.labels ?? []), SKIP_LABEL)) {
       return { ignore: `labeled ${SKIP_LABEL}` };
     }
-    const commenter = payload.comment?.user?.login;
-    if (!commenter) return { ignore: "comment has no author" };
     if (payload.comment?.body?.trim().toLowerCase() === REVIEW_COMMAND) {
       return { trigger: { pr: issue.number, kind: "command", deliveryId, commenter } };
     }
-    return { ignore: "comment is not /review" };
+    return { ignore: "comment is not /review or /fix" };
   }
 
   return { ignore: `event ${event}` };

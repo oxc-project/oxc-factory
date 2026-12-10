@@ -2,7 +2,7 @@ import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
 import type { RecordedVerdict } from "./planned.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
-import { reviewRunId, type Trigger } from "./webhook.ts";
+import { reviewAuthority, reviewRunId, type Trigger } from "./webhook.ts";
 
 /** Durable Object storage: the verdict posted on each reviewed commit, by its SHA. */
 const VERDICT_PREFIX = "verdict:";
@@ -61,14 +61,12 @@ export class ReviewAgent extends QueuedSandboxAgent<Trigger> {
   }
 
   /**
-   * A `/review` command needs a commenter who can push, checked live. Pushes and the rest are
-   * events: whatever triggers it, a run reviews the pull request's head as it is then.
+   * A `/review` command and a `/fix` request need a commenter who can push, checked live. Pushes
+   * and the rest are events: whatever triggers it, a run reviews the pull request's head as it
+   * is then.
    */
   protected authority(trigger: Trigger): Authority {
-    if (trigger.kind !== "command") return { kind: "event" };
-    return trigger.commenter
-      ? { kind: "writer", login: trigger.commenter }
-      : { kind: "unverified" };
+    return reviewAuthority(trigger);
   }
 
   protected describeTrigger(trigger: Trigger): Record<string, unknown> {
