@@ -25,8 +25,8 @@
       "head": "22e1323e1b90abc62bd51f8f90b890f5504a7fb3",
       "id": "t02",
       "pr": 135,
-      "reason": null,
-      "state": "ready"
+      "reason": "someone else committed to its branch",
+      "state": "needs-person"
     },
     {
       "attempt": 0,
