@@ -504,6 +504,29 @@ export class FakeGitHub {
   }
 
   /**
+   * Adds a comment to issue or pull request `number` as a person (the factory's own comments are
+   * the API's to write), and returns it: a writer's `/fix` request, which the factory reads live
+   * by id, and whose author it checks live too.
+   */
+  seedComment(
+    number: number,
+    options: { body: string; user?: string; createdAt?: string },
+  ): FakeComment {
+    const issue = this.#issues.get(number);
+    if (issue === undefined) throw new Error(`No issue or pull request ${number} to comment on.`);
+    const createdAt = options.createdAt ?? iso(new Date());
+    const comment: FakeComment = {
+      id: this.#id(),
+      body: options.body,
+      user: this.#user(options.user ?? "maintainer"),
+      createdAt,
+      updatedAt: createdAt,
+    };
+    issue.comments.push(comment);
+    return comment;
+  }
+
+  /**
    * Generates a throwaway RSA key and writes its PKCS#8 PEM into the `FACTORY_APP_PRIVATE_KEY`
    * binding, which `connectApp()` signs the App's JWT with. The key exists only in the test
    * isolate: nothing is committed, so secret scanning has nothing to find.
@@ -593,7 +616,7 @@ export class FakeGitHub {
         const found = this.#findComment(Number(params.comment_id));
         return found === null
           ? notFound("comment")
-          : HttpResponse.json(this.#commentJson(found.comment));
+          : HttpResponse.json(this.#commentJson(found.comment, found.issue.number));
       }),
       http.get(`${API}/repos/:owner/:repo/issues/:issue_number`, ({ params }) => {
         const issue = this.#issues.get(Number(params.issue_number));
@@ -603,7 +626,9 @@ export class FakeGitHub {
         const issue = this.#issues.get(Number(params.issue_number));
         return issue === undefined
           ? notFound("issue")
-          : HttpResponse.json(issue.comments.map((comment) => this.#commentJson(comment)));
+          : HttpResponse.json(
+              issue.comments.map((comment) => this.#commentJson(comment, issue.number)),
+            );
       }),
       http.get(`${API}/repos/:owner/:repo/issues/:issue_number/events`, ({ params }) => {
         const issue = this.#issues.get(Number(params.issue_number));
@@ -648,7 +673,7 @@ export class FakeGitHub {
           };
           issue.comments.push(comment);
           issue.updatedAt = comment.createdAt;
-          return HttpResponse.json(this.#commentJson(comment), { status: 201 });
+          return HttpResponse.json(this.#commentJson(comment, issue.number), { status: 201 });
         },
       ),
       http.patch(
@@ -659,7 +684,7 @@ export class FakeGitHub {
           const body = (await request.json()) as { body: string };
           found.comment.body = body.body;
           found.comment.updatedAt = iso(new Date());
-          return HttpResponse.json(this.#commentJson(found.comment));
+          return HttpResponse.json(this.#commentJson(found.comment, found.issue.number));
         },
       ),
       http.post(
@@ -1148,7 +1173,7 @@ export class FakeGitHub {
     };
   }
 
-  #commentJson(comment: FakeComment) {
+  #commentJson(comment: FakeComment, issue: number) {
     return {
       id: comment.id,
       node_id: nodeId(`comment-${comment.id}`),
@@ -1156,7 +1181,10 @@ export class FakeGitHub {
       user: this.#userJson(comment.user),
       created_at: comment.createdAt,
       updated_at: comment.updatedAt,
-      html_url: `https://github.com/${this.#owner}/${this.#repo}/issues/1#issuecomment-${comment.id}`,
+      html_url: `https://github.com/${this.#owner}/${this.#repo}/issues/${issue}#issuecomment-${comment.id}`,
+      // Which issue or pull request the comment is on, as the factory reads it to tell a comment
+      // on the pull request it names from one elsewhere.
+      issue_url: `${API}/repos/${this.#owner}/${this.#repo}/issues/${issue}`,
     };
   }
 
