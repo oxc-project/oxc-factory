@@ -190,6 +190,8 @@ describe("planOutputSchema", () => {
     ...plan([task("t01", ["apps/website/"])]),
     questions: [{ id: "q1", text: "Which?", options, recommended: "b" }],
   });
+  const options = (sentOptions: unknown[]) =>
+    planOutputSchema.parse(sent(sentOptions)).questions[0]!.options;
 
   it("takes an option returned as an object by its text", () => {
     const output = planOutputSchema.parse(
@@ -204,14 +206,19 @@ describe("planOutputSchema", () => {
     });
   });
 
+  it("takes a label with its description, and an option alone", () => {
+    expect(
+      options([{ label: "Keep X", description: "no migration" }, { option: "Drop X" }]),
+    ).toEqual(["Keep X: no migration", "Drop X"]);
+  });
+
   it("takes an option whose text is a letter", () => {
-    const output = planOutputSchema.parse(
-      sent([
+    expect(
+      options([
         { letter: "a", option: "C" },
         { letter: "B", option: "Rust" },
       ]),
-    );
-    expect(output.questions[0]!.options).toEqual(["C", "Rust"]);
+    ).toEqual(["C", "Rust"]);
   });
 
   it("refuses an object option out of its letter's place", () => {
@@ -222,11 +229,9 @@ describe("planOutputSchema", () => {
     expect(planOutputSchema.safeParse(sent(swapped)).success).toBe(false);
   });
 
-  it("refuses an object option without one text", () => {
+  it("refuses an object option without a text", () => {
     expect(optionText({ letter: "a" }, "a")).toEqual({ letter: "a" });
-    expect(planOutputSchema.safeParse(sent([{ label: "x", description: "y" }, "z"])).success).toBe(
-      false,
-    );
+    expect(planOutputSchema.safeParse(sent([{ description: "why" }, "z"])).success).toBe(false);
   });
 });
 

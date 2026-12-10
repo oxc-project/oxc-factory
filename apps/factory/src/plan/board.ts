@@ -31,28 +31,35 @@ export const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
 export type OptionLetter = (typeof OPTION_LETTERS)[number];
 
 /** Keys under which a model labels an option object with its letter, not its text. */
-const OPTION_LETTER_KEYS = new Set(["letter", "id", "key"]);
+const OPTION_LETTER_KEYS = ["letter", "id", "key"];
+/** Keys under which a model puts an option object's text, in the order they are tried. */
+const OPTION_TEXT_KEYS = ["text", "label", "option", "title", "value"];
+/** Keys under which a model explains an option, in the order they are tried. */
+const OPTION_DETAIL_KEYS = ["description", "detail"];
 
 /**
  * An option as the planner returned it, made its text: a string as it is, or an object (Workers
  * AI's models send `{ "letter": "a", "text": "..." }` and the like, whatever the schema says) by
- * its string `text`, else by its one string field outside `OPTION_LETTER_KEYS`. An object whose
- * letter is not `letter`, its place in the list, is left as it was, as is anything else, so the
- * schema refuses it as before: `recommended` names an option by its place.
+ * its first string under `OPTION_TEXT_KEYS`, followed by `: ` and its first string under
+ * `OPTION_DETAIL_KEYS` when it has one. An object with no such text, or whose letter is not
+ * `letter`, its place in the list, is left as it was, as is anything else, so the schema refuses
+ * it as before: `recommended` names an option by its place.
  */
 export function optionText(option: unknown, letter: OptionLetter | undefined): unknown {
   if (typeof option !== "object" || option === null || Array.isArray(option)) return option;
-  const fields = Object.entries(option);
-  const labels = fields.filter(([key]) => OPTION_LETTER_KEYS.has(key)).map(([, value]) => value);
+  const fields = new Map<string, unknown>(Object.entries(option));
+  const first = (keys: string[]) =>
+    keys.map((key) => fields.get(key)).find((value) => typeof value === "string") as
+      | string
+      | undefined;
+  const labels = OPTION_LETTER_KEYS.map((key) => fields.get(key));
   const lettered = labels.some((value) => typeof value === "string" && /^[a-z]$/i.test(value));
   const own = labels.some((value) => typeof value === "string" && value.toLowerCase() === letter);
   if (lettered && !own) return option;
-  const text = fields.find(([key]) => key === "text")?.[1];
-  if (typeof text === "string") return text;
-  const strings = fields.flatMap(([key, value]) =>
-    !OPTION_LETTER_KEYS.has(key) && typeof value === "string" ? [value] : [],
-  );
-  return strings.length === 1 ? strings[0] : option;
+  const text = first(OPTION_TEXT_KEYS);
+  if (text === undefined) return option;
+  const detail = first(OPTION_DETAIL_KEYS);
+  return detail === undefined ? text : `${text}: ${detail}`;
 }
 
 /** A question's options, each made its text by `optionText()`; the model sees strings. */
