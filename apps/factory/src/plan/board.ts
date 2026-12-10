@@ -289,7 +289,11 @@ export interface Board extends ValidPlan {
    * revision, which is every board planned before questions had a phase.
    */
   phase?: "questions";
-  /** On a questions revision, 1 or 2 (`MAX_QUESTION_ROUNDS`): which round of questions this is. */
+  /**
+   * On a questions revision, 1 or 2 (`MAX_QUESTION_ROUNDS`): which round of questions this is. A
+   * tasks revision carries the round that asked the design questions it answered, so the cap
+   * holds across the re-plans after it.
+   */
   questions_round?: 1 | 2;
   /**
    * On a questions revision: up to `MAX_OUTLINE` one-line strings of the planner's outline of

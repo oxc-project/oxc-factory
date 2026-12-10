@@ -3,7 +3,7 @@
  * parsed back. Agent text reaches GitHub only through `src/markdown.ts`.
  */
 import { fence, inlineCode, neutralize } from "../markdown.ts";
-import { questionLine, revisionMarker, taskLine } from "./answers.ts";
+import { planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
 import { BOARD_FILE, clip, type Board, type BoardAnswer } from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
 import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
@@ -217,10 +217,11 @@ function boardLines(
 
 /**
  * The status comment's body for a questions revision: the outline of the tasks the questions
- * decide, shown as data, then the questions with their boxes (`questionLines()`), and how a
- * writer answers them. A questions revision plans no task yet, so its comment shows no task
- * table, no `Task tNN:` line and no approval instructions: the factory records each answer and
- * plans the tasks once every design question has a writer's answer.
+ * decide, shown as data, then the questions with their boxes (`questionLines()`), the plan box
+ * (`planBoxLine()`), and how a writer answers them. A questions revision plans no task yet, so
+ * its comment shows no task table, no `Task tNN:` line and no approval instructions: the
+ * factory records each answer and plans the tasks once every design question has a writer's
+ * answer.
  */
 function questionsRevisionLines(
   repo: string,
@@ -235,6 +236,8 @@ function questionsRevisionLines(
     lines.push("#### Outline", "", ...outline.map(outlineItem), "");
   }
   lines.push("#### Questions", "", ...questionLines(board));
+  // The plan box: a writer takes every recommendation still on, and the tasks run starts.
+  lines.push(planBoxLine(), "");
   lines.push(
     "To answer, someone who can push ticks a box, or, for Other, quote-replies the line `Question qN:` and writes the answer below the quote (several questions can be answered in one comment); ticks by anyone else are undone. The factory records each answer and starts planning the tasks once every design question has a writer's answer.",
     "",

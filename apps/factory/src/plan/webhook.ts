@@ -125,7 +125,11 @@ export function isPlanLabel(name: string): boolean {
  * - `implement`: `implement: run` was added; the run writes a one-task board from the issue and
  *   records the label as its approval (`implementBoard()`), refusing an issue that has a board;
  * - `answer`: someone ticked a box in the status comment, or commented a quote-reply of a
- *   question or a task; the run records the answers and task feedback of writers and plans again;
+ *   question or a task; the run records the answers and task feedback of writers and plans again,
+ *   or, on a questions revision, only records them and starts the `tasks` run;
+ * - `tasks`: an answer run found every design question of a questions revision answered, and
+ *   starts this run itself to plan the tasks on them; it has no label and no labeler to check,
+ *   and it refuses unless the branch's tip is still that questions revision, fully answered;
  * - `advance`: something an approved board's build waits for may have happened (`plan: stop`
  *   added, a build pull request closed, a person's task ticked done, a build run ended, a writer
  *   commented `/fix` on a build pull request); the run recomputes the board's status from GitHub
@@ -133,7 +137,7 @@ export function isPlanLabel(name: string): boolean {
  * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
  * queue drops behind a pending run loses nothing.
  */
-export type PlanTriggerKind = "plan" | "approve" | "implement" | "answer" | "advance";
+export type PlanTriggerKind = "plan" | "approve" | "implement" | "answer" | "tasks" | "advance";
 
 /**
  * What an `advance` trigger is about; the run recomputes everything whatever it is. A
@@ -185,10 +189,16 @@ export interface PlanTrigger {
    * one whose status it passes to `nextActions()`.
    */
   closeOut?: { comment: number; status: string | null; tasks: string[]; at: string };
+  /**
+   * A `tasks` trigger: the board branch tip of the fully answered questions revision the run was
+   * started for. The run refuses unless the branch's tip is still that revision, fully answered,
+   * so a later answer's own run plans the tasks it answered.
+   */
+  tip?: string;
 }
 
 /** The trigger kinds a label's addition starts and checks the labeler of. */
-export type LabelKind = Exclude<PlanTriggerKind, "answer" | "advance">;
+export type LabelKind = Exclude<PlanTriggerKind, "answer" | "tasks" | "advance">;
 
 /** A trigger started by a label's addition. */
 export type LabelTrigger = PlanTrigger & { kind: LabelKind };
@@ -217,10 +227,12 @@ export function planRunId(trigger: Pick<PlanTrigger, "issue" | "kind" | "deliver
  * anyway. The stop label and the pull request are read from GitHub, not from the trigger; a
  * close-out's ticks are not, so one dropped behind a pending run counts for nothing, and the
  * next render of the status comment undoes them. The run checks a close-out's sender live
- * (`closedOutFact()`).
+ * (`closedOutFact()`). A `tasks` trigger is the answer run's own, started in a step of that run
+ * once the writers' answers were recorded, so it is unverified too: it never displaces a pending
+ * run.
  */
 export function planAuthority(trigger: PlanTrigger): Authority {
-  if (trigger.kind === "advance") return { kind: "unverified" };
+  if (trigger.kind === "advance" || trigger.kind === "tasks") return { kind: "unverified" };
   const login = trigger.kind === "answer" ? trigger.sender : trigger.labeler;
   return login ? { kind: "writer", login } : { kind: "unverified" };
 }

@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   MAX_QUOTE_CHECKS,
   MAX_QUOTE_WRITERS,
+  allAnswered,
   boxes,
   carryAnswers,
+  carryQuestionKinds,
   hasQuoteAnswer,
   pendingAnswers,
   previousAnswers,
@@ -13,6 +15,7 @@ import {
   sameTitle,
   recommendedAnswers,
   resolveAnswers,
+  planBoxLine,
   shownRevision,
   tickChanges,
   revisionMarker,
@@ -79,11 +82,24 @@ describe("the status comment's boxes", () => {
     const from = "- [ ] **q1 a.** x\n- [x] **q1 b.** y\n- [ ] **q2 c.** z";
     const to = "- [x] **q1 a.** x\n- [ ] **q1 b.** y\n- [x] **q2 c.** z";
     expect(tickChanges(from, to)).toEqual([
-      { question: "q1", choice: "a" },
-      { question: "q2", choice: "c" },
+      { kind: "option", question: "q1", choice: "a" },
+      { kind: "option", question: "q2", choice: "c" },
     ]);
-    expect(tickChanges(to, from)).toEqual([{ question: "q1", choice: "b" }]);
+    expect(tickChanges(to, from)).toEqual([{ kind: "option", question: "q1", choice: "b" }]);
     expect(tickChanges(from, from)).toEqual([]);
+  });
+
+  it("reads the plan box of a questions revision beside the questions' own", () => {
+    const line = planBoxLine();
+    expect([...boxes(line)]).toEqual([["plan", false]]);
+    const ticked = line.replace("- [ ]", "- [x]");
+    expect([...boxes(ticked)]).toEqual([["plan", true]]);
+    // A forged second plan box counts as unticked, as a question's box does.
+    expect(boxes(`${ticked}\n${ticked}`).get("plan")).toBe(false);
+    expect(tickChanges(`- [ ] **q1 a.** x\n${line}`, `- [x] **q1 a.** x\n${ticked}`)).toEqual([
+      { kind: "option", question: "q1", choice: "a" },
+      { kind: "plan" },
+    ]);
   });
 });
 
@@ -115,7 +131,7 @@ describe("quote-replies", () => {
 
 describe("resolveAnswers", () => {
   it("records a writer's tick of another option", () => {
-    const result = resolve({ edit: edit([{ question: "q1", choice: "a" }]) });
+    const result = resolve({ edit: edit([{ kind: "option", question: "q1", choice: "a" }]) });
     expect(result.changed).toBe(true);
     expect(result.notes).toEqual([]);
     expect(result.answers[0]).toEqual({
@@ -132,23 +148,25 @@ describe("resolveAnswers", () => {
   });
 
   it("records a tick of the recommendation as a person's answer", () => {
-    const result = resolve({ edit: edit([{ question: "q1", choice: "b" }]) });
+    const result = resolve({ edit: edit([{ kind: "option", question: "q1", choice: "b" }]) });
     expect(result.changed).toBe(true);
     expect(result.answers[0]).toMatchObject({ kind: "option", option: "b", by: "bob" });
   });
 
   it("ignores stale, unknown, doubled and Other ticks, with a note each", () => {
-    const stale = resolve({ edit: edit([{ question: "q1", choice: "a" }], "b".repeat(40)) });
+    const stale = resolve({
+      edit: edit([{ kind: "option", question: "q1", choice: "a" }], "b".repeat(40)),
+    });
     expect(stale.changed).toBe(false);
     expect(stale.notes).toEqual([
       { comment: null, text: expect.stringContaining("no longer the latest") },
     ]);
     const result = resolve({
       edit: edit([
-        { question: "q3", choice: "a" },
-        { question: "q1", choice: "a" },
-        { question: "q1", choice: "b" },
-        { question: "q2", choice: "other" },
+        { kind: "option", question: "q3", choice: "a" },
+        { kind: "option", question: "q1", choice: "a" },
+        { kind: "option", question: "q1", choice: "b" },
+        { kind: "option", question: "q2", choice: "other" },
       ]),
     });
     expect(result.changed).toBe(false);
@@ -158,9 +176,9 @@ describe("resolveAnswers", () => {
       "q1: more than one box was ticked at once; tick one",
       expect.stringContaining("q2: Other needs text; quote-reply the line Question q2:"),
     ]);
-    expect(resolve({ edit: edit([{ question: "q1", choice: "c" }]) }).notes).toEqual([
-      { comment: null, text: "q1: there is no option c" },
-    ]);
+    expect(
+      resolve({ edit: edit([{ kind: "option", question: "q1", choice: "c" }]) }).notes,
+    ).toEqual([{ comment: null, text: "q1: there is no option c" }]);
   });
 
   it("records quote-replies as Other, several per comment, the later one winning", () => {
@@ -197,6 +215,104 @@ describe("resolveAnswers", () => {
     ]);
   });
 
+  it("takes the plan box's recommendations as accepted, beside an option tick", () => {
+    const questions: BoardQuestion[] = QUESTIONS.map((question) => ({
+      ...question,
+      kind: "design",
+    }));
+    const accepted = resolveAnswers({
+      tip: TIP,
+      questions,
+      answers: START,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
+      phase: "questions",
+      edit: edit([{ kind: "plan" }]),
+      comments: [],
+    });
+    expect(accepted.changed).toBe(true);
+    expect(accepted.notes).toEqual([]);
+    // Every recommendation still on is the writer's: q1's b and q2's a.
+    expect(accepted.answers).toEqual([
+      {
+        question: "q1",
+        asked_at: ASKED,
+        kind: "accepted",
+        option: "b",
+        text: null,
+        by: "bob",
+        at: "2026-12-04T01:00:00Z",
+        comment: null,
+      },
+      {
+        question: "q2",
+        asked_at: ASKED,
+        kind: "accepted",
+        option: "a",
+        text: null,
+        by: "bob",
+        at: "2026-12-04T01:00:00Z",
+        comment: null,
+      },
+    ]);
+    // The box a writer ticked in the same edit wins for its own question.
+    const both = resolveAnswers({
+      tip: TIP,
+      questions,
+      answers: START,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
+      phase: "questions",
+      edit: edit([{ kind: "option", question: "q1", choice: "a" }, { kind: "plan" }]),
+      comments: [],
+    });
+    expect(both.answers[0]).toMatchObject({ kind: "option", option: "a", by: "bob" });
+    expect(both.answers[1]).toMatchObject({ kind: "accepted", option: "a", by: "bob" });
+    // A question someone already answered is not taken again.
+    const answered = resolveAnswers({
+      tip: TIP,
+      questions,
+      answers: resolve({ edit: edit([{ kind: "option", question: "q2", choice: "c" }]) }).answers,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
+      phase: "questions",
+      edit: edit([{ kind: "plan" }]),
+      comments: [],
+    });
+    expect(answered.answers[1]).toMatchObject({ kind: "option", option: "c", by: "bob" });
+  });
+
+  it("notes a plan box ticked on a board that asks no design question", () => {
+    const elsewhere = resolve({ edit: edit([{ kind: "plan" }]) });
+    expect(elsewhere.changed).toBe(false);
+    expect(elsewhere.answers).toEqual(START);
+    expect(elsewhere.notes).toEqual([
+      {
+        comment: null,
+        text: "The plan box was ticked by bob, but the board asks no design question; tick a question's box, or quote-reply its line",
+      },
+    ]);
+    // A stale edit's plan box is stale too, as its questions' boxes are.
+    const stale = resolveAnswers({
+      tip: TIP,
+      questions: QUESTIONS,
+      answers: START,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
+      phase: "questions",
+      edit: edit([{ kind: "plan" }], "b".repeat(40)),
+      comments: [],
+    });
+    expect(stale.changed).toBe(false);
+    expect(stale.notes).toEqual([
+      { comment: null, text: expect.stringContaining("no longer the latest") },
+    ]);
+  });
+
   it("lets a tick replace an Other answer", () => {
     const other = resolve({ comments: [quote(10, "> Question q1: x\nMine")] }).answers;
     const result = resolveAnswers({
@@ -206,7 +322,7 @@ describe("resolveAnswers", () => {
       tasks: TASKS,
       plannedAt: ASKED,
       feedback: [],
-      edit: edit([{ question: "q1", choice: "b" }]),
+      edit: edit([{ kind: "option", question: "q1", choice: "b" }]),
       comments: [],
     });
     expect(result.answers[0]).toMatchObject({ kind: "option", option: "b", text: null });
@@ -337,7 +453,9 @@ describe("task feedback", () => {
 });
 
 describe("carryAnswers", () => {
-  const answered = resolve({ edit: edit([{ question: "q1", choice: "a" }]) }).answers;
+  const answered = resolve({
+    edit: edit([{ kind: "option", question: "q1", choice: "a" }]),
+  }).answers;
 
   it("keeps the answer of a question asked again in the same words", () => {
     const later = "2026-12-05T00:00:00Z";
@@ -423,10 +541,87 @@ describe("carryAnswers", () => {
   });
 });
 
+describe("allAnswered", () => {
+  it("needs a writer's answer for every question", () => {
+    expect(allAnswered(START)).toBe(false);
+    expect(allAnswered([])).toBe(false);
+    const [first, second] = START;
+    expect(
+      allAnswered([
+        { ...first!, kind: "accepted", by: "bob", at: ASKED },
+        { ...second!, kind: "accepted", by: "bob", at: ASKED },
+      ]),
+    ).toBe(true);
+    expect(
+      allAnswered([
+        { ...first!, kind: "other", option: null, text: "Mine", comment: 9 },
+        { ...second!, kind: "option", option: "b" },
+      ]),
+    ).toBe(true);
+    expect(
+      allAnswered([
+        { ...first!, kind: "accepted", by: "bob" },
+        { ...second!, kind: "recommended" },
+      ]),
+    ).toBe(false);
+  });
+});
+
+describe("carryQuestionKinds", () => {
+  const design: BoardQuestion[] = [
+    {
+      id: "q1",
+      text: "Which way?",
+      options: { a: "this", b: "that" },
+      recommended: "a",
+      kind: "design",
+    },
+  ];
+
+  it("keeps an answered design question's kind in a tasks revision", () => {
+    // The planner re-asks it in the same words but leaves the kind out: it is still the design
+    // decision a writer answered.
+    const asked: BoardQuestion[] = [
+      { id: "q1", text: "Which way?", options: { a: "this", b: "that" }, recommended: "a" },
+      {
+        id: "q2",
+        text: "How?",
+        options: { a: "fast", b: "slow" },
+        recommended: "a",
+        kind: "detail",
+        tasks: ["t01"],
+      },
+    ];
+    expect(carryQuestionKinds({ questions: design }, asked)).toEqual([
+      { ...asked[0]!, kind: "design" },
+      asked[1]!,
+    ]);
+    expect(carryQuestionKinds(null, asked)).toEqual(asked);
+  });
+
+  it("leaves a reworded question, or one that names its tasks, as the planner asked it", () => {
+    const reworded: BoardQuestion[] = [{ ...design[0]!, text: "Which way, now?" }];
+    expect(carryQuestionKinds({ questions: design }, reworded)).toEqual(reworded);
+    const withTasks: BoardQuestion[] = [{ ...design[0]!, tasks: ["t01"] }];
+    expect(carryQuestionKinds({ questions: design }, withTasks)).toEqual(withTasks);
+    const detail: BoardQuestion[] = [{ ...design[0]!, kind: "detail" }];
+    expect(carryQuestionKinds({ questions: detail }, [{ ...design[0]!, kind: undefined }])).toEqual(
+      [{ ...design[0]!, kind: undefined }],
+    );
+  });
+});
+
 describe("previousAnswers", () => {
   it("reads a board's questions, answers and comment mark, or null", () => {
     const text = JSON.stringify({ questions: QUESTIONS, answers: START, answers_read_through: 9 });
     expect(previousAnswers(text)).toEqual({ questions: QUESTIONS, answers: START, readThrough: 9 });
+    // A question's kind comes with it, so a tasks revision keeps a design question's.
+    const design: BoardQuestion[] = [{ ...QUESTIONS[0]!, kind: "design" }];
+    expect(
+      previousAnswers(
+        JSON.stringify({ questions: design, answers: START, answers_read_through: 9 }),
+      )?.questions,
+    ).toEqual(design);
     expect(previousAnswers(null)).toBeNull();
     expect(previousAnswers("{")).toBeNull();
     expect(previousAnswers(JSON.stringify({ questions: QUESTIONS }))).toBeNull();

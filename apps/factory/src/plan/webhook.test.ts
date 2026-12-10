@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { decide } from "../run-queue-decision.ts";
+import { planBoxLine } from "./answers.ts";
 import type { WebhookPayload } from "../webhook.ts";
 import {
   buildBranch,
@@ -122,6 +123,25 @@ describe("planAuthority", () => {
     expect(planAuthority(base)).toEqual({ kind: "unverified" });
   });
 
+  it("never trusts a tasks trigger, which an answer run starts itself", () => {
+    const tasks: PlanTrigger = {
+      issue: 42,
+      kind: "tasks",
+      deliveryId: "answer-42-a-tasks",
+      tip: "a".repeat(40),
+    };
+    expect(planAuthority(tasks)).toEqual({ kind: "unverified" });
+    // Named after the answer run's own id, so a retried step finds its run.
+    expect(planRunId(tasks)).toBe("tasks-42-answer-42-a-tasks");
+    // It takes the pending slot only while it is empty, and never displaces a run in it.
+    expect(
+      decide({ active: "answer-42-a", pending: null }, planRunId(tasks), "unverified"),
+    ).toEqual({ action: "queue", replaces: null });
+    expect(
+      decide({ active: "answer-42-a", pending: "plan-42-c" }, planRunId(tasks), "unverified"),
+    ).toEqual({ action: "keep-pending" });
+  });
+
   it("never lets a labeler who cannot push take or displace the pending slot", () => {
     const authority = planAuthority({
       issue: 42,
@@ -191,6 +211,7 @@ describe("routeAnswer", () => {
     "- [ ] **q1 a.** x",
     "- [x] **q1 b.** y (recommended)",
     "- [ ] **q1 other.** Other",
+    planBoxLine(),
   ].join("\n");
 
   function comment(
@@ -240,7 +261,28 @@ describe("routeAnswer", () => {
         edit: {
           comment: 7,
           revision: SHA,
-          ticks: [{ question: "q1", choice: "a" }],
+          ticks: [{ kind: "option", question: "q1", choice: "a" }],
+          at: "2026-12-04T03:00:00Z",
+        },
+      },
+    });
+  });
+
+  it("turns a tick of a questions revision's plan box into an answer trigger", () => {
+    const box = planBoxLine();
+    const planTicked = status.replace(box, box.replace("- [ ]", "- [x]"));
+    expect(
+      route("issue_comment", comment("edited", planTicked, { from: status }), REPO, DELIVERY),
+    ).toEqual({
+      trigger: {
+        issue: 42,
+        kind: "answer",
+        deliveryId: DELIVERY,
+        sender: "bob",
+        edit: {
+          comment: 7,
+          revision: SHA,
+          ticks: [{ kind: "plan" }],
           at: "2026-12-04T03:00:00Z",
         },
       },

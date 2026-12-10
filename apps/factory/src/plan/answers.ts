@@ -29,11 +29,12 @@ import { isBot } from "../webhook.ts";
 /** What a box answers: one of the question's letters, or Other. */
 export type Choice = OptionLetter | "other";
 
-/** A box the edit ticked: it was unticked before, and is ticked now. */
-export interface Tick {
-  question: string;
-  choice: Choice;
-}
+/**
+ * A box the edit ticked: it was unticked before, and is ticked now. An option box answers its
+ * question with `choice`; the plan box, which only a questions revision shows, takes every
+ * recommendation still on for the writer who ticks it (`resolveAnswers()`).
+ */
+export type Tick = { kind: "option"; question: string; choice: Choice } | { kind: "plan" };
 
 /** The marker of the board revision a status comment shows. */
 export function revisionMarker(sha: string): string {
@@ -57,14 +58,28 @@ export function taskLine(id: string): string {
 }
 
 const BOX = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\*\*(q\d) ([a-d]|other)\.\*\*/;
+const PLAN_BOX = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\*\*Plan the tasks with these answers\.\*\*/;
 
-/** Each box in a status comment's text, by `qN a`: whether it is ticked. */
+/**
+ * The key `boxes()` gives the plan box, beside the questions' `qN a` ones. The plan box is the
+ * one box a questions revision has that is no question's: ticking it takes every recommendation
+ * still on, for the writer who ticks it.
+ */
+export const PLAN_BOX_KEY = "plan";
+
+/** The plan box's line in a questions revision's status comment (`PLAN_BOX` reads it back). */
+export function planBoxLine(): string {
+  return "- [ ] **Plan the tasks with these answers.** Ticking it takes the recommendation still on for every question, as accepted by whoever ticks it; the factory records them and plans the tasks.";
+}
+
+/** Each box in a status comment's text, by `qN a` or `PLAN_BOX_KEY`: whether it is ticked. */
 export function boxes(body: string): Map<string, boolean> {
   const found = new Map<string, boolean>();
   for (const line of body.split(/\r?\n/)) {
-    const match = BOX.exec(line);
+    const option = BOX.exec(line);
+    const match = option ?? PLAN_BOX.exec(line);
     if (!match) continue;
-    const key = `${match[2]} ${match[3]}`;
+    const key = option === null ? PLAN_BOX_KEY : `${option[2]} ${option[3]}`;
     // A box listed twice is not one the factory rendered: it counts as unticked.
     found.set(key, !found.has(key) && match[1] !== " ");
   }
@@ -80,8 +95,12 @@ export function tickChanges(from: string, to: string): Tick[] {
   const ticks: Tick[] = [];
   for (const [key, ticked] of boxes(to)) {
     if (!ticked || before.get(key) === true) continue;
+    if (key === PLAN_BOX_KEY) {
+      ticks.push({ kind: "plan" });
+      continue;
+    }
     const [question, choice] = key.split(" ") as [string, Choice];
-    ticks.push({ question, choice });
+    ticks.push({ kind: "option", question, choice });
   }
   return ticks;
 }
@@ -235,6 +254,15 @@ export function recommendedAnswers(questions: readonly BoardQuestion[], at: stri
   }));
 }
 
+/**
+ * Whether every question has a writer's answer: an `option`, `accepted` or `other` one. A
+ * `recommended` answer is the planner's suggestion, which no one chose. A questions revision
+ * whose questions are all answered starts the tasks run (`#tasks()` in the plan workflow).
+ */
+export function allAnswered(answers: readonly BoardAnswer[]): boolean {
+  return answers.length > 0 && answers.every((answer) => answer.kind !== "recommended");
+}
+
 /** Whether two questions are asked in the same words: same id, text and options. */
 function sameWords(a: BoardQuestion, b: BoardQuestion): boolean {
   return (
@@ -263,6 +291,26 @@ export function carryAnswers(
     if (!before || !answer || !sameWords(before, question)) return fresh[index]!;
     if (answer.kind !== "recommended") return answer;
     return { ...fresh[index]!, asked_at: answer.asked_at };
+  });
+}
+
+/**
+ * The plan's questions as a tasks revision carries them: a question the previous board asked in
+ * the same words (id, text and options) as a design question stays `kind: "design"`, so the
+ * revision still shows the decision a writer answered and the round cap counts it, even when the
+ * planner left the kind out. A question that names tasks of its own stays a detail question.
+ */
+export function carryQuestionKinds(
+  previous: { questions: readonly BoardQuestion[] } | null,
+  questions: readonly BoardQuestion[],
+): BoardQuestion[] {
+  return questions.map((question) => {
+    const before = previous?.questions.find((old) => old.id === question.id);
+    const design =
+      before?.kind === "design" &&
+      sameWords(before, question) &&
+      (question.tasks?.length ?? 0) === 0;
+    return design ? { ...question, kind: "design" } : { ...question };
   });
 }
 
@@ -361,6 +409,8 @@ export interface Resolved {
  *   not ask, or of a letter it does not offer;
  * - a tick of Other: Other takes text, which only a quote-reply gives;
  * - two boxes ticked for one question in one edit;
+ * - the plan box ticked on a board that asks no design question (a tasks revision), which plans
+ *   nothing;
  * - a quote of a question the board does not ask, or one asked again since the comment was
  *   written (`asked_at`: a re-plan that changed the question), with no text, or with more than
  *   `MAX_ANSWER_CHARS`;
@@ -378,6 +428,11 @@ export function resolveAnswers(input: {
   tasks: readonly { id: string; title: string }[];
   plannedAt: string;
   feedback: readonly BoardFeedback[];
+  /**
+   * The board's phase: on a questions revision the plan box takes every recommendation still on,
+   * as accepted by the writer who ticked it. Absent on a tasks revision, which plans already.
+   */
+  phase?: "questions";
   edit: TickEdit | null;
   comments: readonly AnswerComment[];
 }): Resolved {
@@ -396,7 +451,12 @@ export function resolveAnswers(input: {
       );
     } else {
       const perQuestion = new Map<string, Choice[]>();
+      let plan = false;
       for (const tick of edit.ticks) {
+        if (tick.kind === "plan") {
+          plan = true;
+          continue;
+        }
         perQuestion.set(tick.question, [...(perQuestion.get(tick.question) ?? []), tick.choice]);
       }
       for (const [id, choices] of perQuestion) {
@@ -434,6 +494,31 @@ export function resolveAnswers(input: {
           comment: null,
         };
         changed = true;
+      }
+      // The plan box takes every recommendation the edit left on: a question the same edit
+      // answered keeps its own answer.
+      if (plan) {
+        if (input.phase !== "questions") {
+          note(
+            `The plan box was ticked by ${edit.sender}, but the board asks no design question; tick a question's box, or quote-reply its line`,
+          );
+        } else {
+          for (const [index, question] of questions.entries()) {
+            const current = answers[index]!;
+            if (current.kind !== "recommended") continue;
+            answers[index] = {
+              question: question.id,
+              asked_at: current.asked_at,
+              kind: "accepted",
+              option: question.recommended,
+              text: null,
+              by: edit.sender,
+              at: edit.at,
+              comment: null,
+            };
+            changed = true;
+          }
+        }
       }
     }
   }
@@ -531,6 +616,8 @@ const previousShape = z.object({
       text: z.string(),
       options: z.record(z.string(), z.string()),
       recommended: z.enum(OPTION_LETTERS),
+      // Carried, so a tasks revision keeps a design question's kind (`carryQuestionKinds()`).
+      kind: z.enum(["design", "detail"]).optional(),
     }),
   ),
   answers: z.array(z.custom<BoardAnswer>((value) => typeof value === "object" && value !== null)),
@@ -538,8 +625,9 @@ const previousShape = z.object({
 });
 
 /**
- * The questions, answers and comment mark of the previous board's text, for `carryAnswers()`,
- * or null if it has none in this shape (an answer is checked with the board when approved).
+ * The questions, answers and comment mark of the previous board's text, for `carryAnswers()`
+ * and `carryQuestionKinds()`, or null if it has none in this shape (an answer is checked with the
+ * board when approved). Each question keeps its kind.
  */
 export function previousAnswers(text: string | null): {
   questions: BoardQuestion[];
@@ -600,6 +688,12 @@ export function pendingAnswers(input: {
       if ((want.get(key) ?? false) !== (have.get(key) ?? false)) differ.add(key.split(" ")[0]!);
     }
     for (const id of [...differ].sort()) {
+      if (id === PLAN_BOX_KEY) {
+        reasons.push(
+          "the plan box: the status comment ticks it, which the board does not record (it is not a questions revision)",
+        );
+        continue;
+      }
       const ticked = [...have]
         .filter(([key, on]) => on && key.startsWith(`${id} `))
         .map(([key]) => key.split(" ")[1]!);
