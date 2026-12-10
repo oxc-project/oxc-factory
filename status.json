@@ -2,7 +2,7 @@
   "board_sha": "85af1553edfaca550843534ff8a209307feca5a1",
   "budget_ms": 43200000,
   "handled_resume": 38869709538,
-  "sandbox_ms": 1511344,
+  "sandbox_ms": 2805299,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -22,11 +22,11 @@
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
-      "head": null,
+      "head": "22e1323e1b90abc62bd51f8f90b890f5504a7fb3",
       "id": "t02",
-      "pr": null,
+      "pr": 135,
       "reason": null,
-      "state": "building"
+      "state": "in-review"
     },
     {
       "attempt": 0,
