@@ -8,7 +8,9 @@ import {
   checkBoard,
   mayOverlap,
   nearRootName,
+  optionText,
   parseApproval,
+  planOutputSchema,
   rootError,
   validatePlan,
   type PlanOutput,
@@ -179,6 +181,57 @@ describe("nearRootName and rootError", () => {
     expect(
       validatePlan(plan([task("t01", [".agents/skills/rebase/SKILL.md"])]), NO_POLICY, ROOT).ok,
     ).toBe(true);
+  });
+});
+
+describe("planOutputSchema", () => {
+  /** The planner's output as the model sent it, with `options` as given. */
+  const sent = (options: unknown[]) => ({
+    ...plan([task("t01", ["apps/website/"])]),
+    questions: [{ id: "q1", text: "Which?", options, recommended: "b" }],
+  });
+  const options = (sentOptions: unknown[]) =>
+    planOutputSchema.parse(sent(sentOptions)).questions[0]!.options;
+
+  it("takes an option returned as an object by its text", () => {
+    const output = planOutputSchema.parse(
+      sent([{ letter: "a", text: "this" }, { letter: "b", option: "that" }, "other"]),
+    );
+    expect(output.questions[0]!.options).toEqual(["this", "that", "other"]);
+    const checked = validatePlan(output, NO_POLICY);
+    expect(checked.ok && checked.plan.questions[0]!.options).toEqual({
+      a: "this",
+      b: "that",
+      c: "other",
+    });
+  });
+
+  it("takes a label with its description, and an option alone", () => {
+    expect(
+      options([{ label: "Keep X", description: "no migration" }, { option: "Drop X" }]),
+    ).toEqual(["Keep X: no migration", "Drop X"]);
+  });
+
+  it("takes an option whose text is a letter", () => {
+    expect(
+      options([
+        { letter: "a", option: "C" },
+        { letter: "B", option: "Rust" },
+      ]),
+    ).toEqual(["C", "Rust"]);
+  });
+
+  it("refuses an object option out of its letter's place", () => {
+    const swapped = [
+      { letter: "b", text: "Keep X" },
+      { letter: "a", text: "Drop X" },
+    ];
+    expect(planOutputSchema.safeParse(sent(swapped)).success).toBe(false);
+  });
+
+  it("refuses an object option without a text", () => {
+    expect(optionText({ letter: "a" }, "a")).toEqual({ letter: "a" });
+    expect(planOutputSchema.safeParse(sent([{ description: "why" }, "z"])).success).toBe(false);
   });
 });
 

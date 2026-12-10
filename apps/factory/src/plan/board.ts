@@ -30,6 +30,47 @@ export const MAX_FEEDBACK = 20;
 export const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
 export type OptionLetter = (typeof OPTION_LETTERS)[number];
 
+/** Keys under which a model labels an option object with its letter, not its text. */
+const OPTION_LETTER_KEYS = ["letter", "id", "key"];
+/** Keys under which a model puts an option object's text, in the order they are tried. */
+const OPTION_TEXT_KEYS = ["text", "label", "option", "title", "value"];
+/** Keys under which a model explains an option, in the order they are tried. */
+const OPTION_DETAIL_KEYS = ["description", "detail"];
+
+/**
+ * An option as the planner returned it, made its text: a string as it is, or an object (Workers
+ * AI's models send `{ "letter": "a", "text": "..." }` and the like, whatever the schema says) by
+ * its first string under `OPTION_TEXT_KEYS`, followed by `: ` and its first string under
+ * `OPTION_DETAIL_KEYS` when it has one. An object with no such text, or whose letter is not
+ * `letter`, its place in the list, is left as it was, as is anything else, so the schema refuses
+ * it as before: `recommended` names an option by its place.
+ */
+export function optionText(option: unknown, letter: OptionLetter | undefined): unknown {
+  if (typeof option !== "object" || option === null || Array.isArray(option)) return option;
+  const fields = new Map<string, unknown>(Object.entries(option));
+  const first = (keys: string[]) =>
+    keys.map((key) => fields.get(key)).find((value) => typeof value === "string") as
+      | string
+      | undefined;
+  const labels = OPTION_LETTER_KEYS.map((key) => fields.get(key));
+  const lettered = labels.some((value) => typeof value === "string" && /^[a-z]$/i.test(value));
+  const own = labels.some((value) => typeof value === "string" && value.toLowerCase() === letter);
+  if (lettered && !own) return option;
+  const text = first(OPTION_TEXT_KEYS);
+  if (text === undefined) return option;
+  const detail = first(OPTION_DETAIL_KEYS);
+  return detail === undefined ? text : `${text}: ${detail}`;
+}
+
+/** A question's options, each made its text by `optionText()`; the model sees strings. */
+const planOptions = z.preprocess(
+  (options) =>
+    Array.isArray(options)
+      ? options.map((option, index) => optionText(option, OPTION_LETTERS[index]))
+      : options,
+  z.array(z.string()),
+);
+
 /**
  * What the planner returns. Loose on purpose: a plan that breaks a limit comes back from
  * `validatePlan()` with every error, which the planner gets one chance to fix, instead of failing
@@ -69,9 +110,9 @@ export const planOutputSchema = z.object({
       z.object({
         id: z.string().describe("q1, q2, ... in order"),
         text: z.string().describe("At most 1000 characters: the decision a maintainer must make"),
-        options: z
-          .array(z.string())
-          .describe("2 to 4 options, each at most 300 characters; they are lettered a, b, c, d"),
+        options: planOptions.describe(
+          "2 to 4 options, each a plain string of at most 300 characters, not an object; the factory letters them a, b, c, d in order",
+        ),
         recommended: z.enum(OPTION_LETTERS).describe("The letter of the option you recommend"),
       }),
     )
