@@ -163,7 +163,7 @@ function useStory(d: Director) {
     d.close("issue41", "closed");
     d.post("issue41", { t: "event", who: "GitHub", text: "closed this as completed via #42" });
     d.light(["github"]);
-    d.finish("Done: report to merged fix, and the only human step was the merge. Reset to try as an outside contributor.");
+    d.finish("Done: from report to merged fix, and the only maintainer step was the merge. Reset to try as an outside contributor.");
   }
 
   async function slashReview(pr: string, num: number, kind: Kind, next: () => Action[]) {
@@ -203,7 +203,7 @@ function useStory(d: Director) {
           id: "review43",
           label: "Comment /review on PR #43",
           thread: "pr43",
-          go: () => slashReview("pr43", 43, "outsider", () => []).then(() => d.finish("A maintainer merges it, or not. Switch to maintainer and reset to see the difference.")),
+          go: () => slashReview("pr43", 43, "outsider", () => []).then(() => d.finish("Dropped: only people who can push may start a review. A maintainer's /review would review it, and even approved, the factory never merges an outside contributor's change.")),
         },
       ]);
       return;
