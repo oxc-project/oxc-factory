@@ -312,3 +312,4 @@
 - 15:45Z Bug 3: worker session_018ogydYyxPMtCdC3YRN1jdo builds the sandbox-exit diagnostic (container.monitor(), log only) on the user's "go ahead".
 - 15:48Z check-in: #123 t02 merged (#135). Enqueued #142 (#124 t05), #143 (#123 t03), #144 (#137 t04): approved heads, CI green, files within area (#143 and #144 both touch plan/fit.ts, report.ts, workflow.ts: watch the queue). #121 t05 attempt 2 opened #146 (CI running, review pending). Context 199k/784k.
 - 15:56Z #147 opened (bug 3 sandbox-exit diagnostic, head 60175bb) on the user's yes in the worker session. Enqueue under Q2 after CI + factory review.
+- 16:07Z #147 approved by the factory review at 60175bb, CI green; enqueued. Review suggestions (not blocking): byFactory is in-memory, so a DO eviction between destroy and exit logs the factory's destroy as an error (persist the destroyed watch token in kv if it matters); the fake's destroy() resolves monitors where production rejects with 137.
