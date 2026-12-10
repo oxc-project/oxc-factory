@@ -3,10 +3,13 @@ import { escapeWrapperTags, renderIssue, type IssueContext } from "./context.ts"
 import { finalState, planHandOff, selectClassificationLabels, staleStateLabels } from "./labels.ts";
 import {
   commentMarker,
+  investigationSchema,
+  nextStep,
   prTitle,
   renderComment,
   renderPrBody,
   shouldFix,
+  spansAreas,
   type FixReport,
   type Investigation,
 } from "./report.ts";
@@ -21,7 +24,13 @@ function investigation(overrides: Partial<Investigation> = {}): Investigation {
     duplicateOf: 0,
     questions: [],
     labels: ["bug"],
-    feature: { recommendation: "none", rationale: "", paths: [] },
+    feature: {
+      recommendation: "none",
+      rationale: "",
+      paths: [],
+      suggestion: "none",
+      suggestionReason: "",
+    },
     ...overrides,
   };
 }
@@ -40,6 +49,8 @@ function featureRequest(
       recommendation,
       rationale: "It fits the mission; cc @someone <!-- x -->",
       paths: ["apps/factory/src/improve/workflow.ts"],
+      suggestion: recommendation === "accept" ? "implement" : "none",
+      suggestionReason: recommendation === "accept" ? "It is one agent in one area" : "",
     },
     ...overrides,
   });
@@ -110,6 +121,86 @@ describe("shouldFix", () => {
   });
 });
 
+describe("investigationSchema", () => {
+  it("takes a suggestion of implement, plan or none, with a reason", () => {
+    const accepted = featureRequest("accept");
+    for (const suggestion of ["implement", "plan", "none"] as const) {
+      const investigation = { ...accepted, feature: { ...accepted.feature, suggestion } };
+      expect(investigationSchema.safeParse(investigation).success).toBe(true);
+    }
+    const wrong = { ...accepted, feature: { ...accepted.feature, suggestion: "later" } };
+    expect(investigationSchema.safeParse(wrong).success).toBe(false);
+    const { suggestionReason: _reason, ...feature } = accepted.feature;
+    expect(investigationSchema.safeParse({ ...accepted, feature }).success).toBe(false);
+  });
+});
+
+describe("nextStep", () => {
+  const accepted = (
+    suggestion: Investigation["feature"]["suggestion"],
+    paths: string[],
+    suggestionReason = "",
+  ) =>
+    featureRequest("accept", {
+      feature: {
+        recommendation: "accept",
+        rationale: "It fits the mission.",
+        paths,
+        suggestion,
+        suggestionReason,
+      },
+    });
+  const oneArea = ["apps/factory/src/improve/workflow.ts"];
+
+  it("suggests implement for one task's worth in one area, with the agent's reason", () => {
+    expect(
+      nextStep(accepted("implement", oneArea, "It is one agent in one area"), "accept"),
+    ).toEqual({ label: "implement: run", reason: "It is one agent in one area." });
+  });
+
+  it("suggests plan when the agent does, and for an accepted request with no suggestion", () => {
+    expect(nextStep(accepted("plan", oneArea, "It needs a design first"), "accept")).toEqual({
+      label: "plan: run",
+      reason: "It needs a design first.",
+    });
+    expect(nextStep(accepted("none", [], ""), "accept")).toEqual({
+      label: "plan: run",
+      reason: "It is more than one task's worth of change, so it needs a plan first.",
+    });
+    expect(nextStep(accepted("implement", oneArea, ""), "accept")).toEqual({
+      label: "implement: run",
+      reason: "It is one task's worth of change in one area, so it can be built as it stands.",
+    });
+  });
+
+  it("plans a change that reaches several areas, whatever the agent suggested", () => {
+    expect(spansAreas(oneArea)).toBe(false);
+    expect(spansAreas([...oneArea, "apps/factory/src/index.ts"])).toBe(false);
+    expect(spansAreas([...oneArea, "apps/website/src/agents.ts"])).toBe(true);
+    expect(spansAreas(["docs/agents/triage.md", "README.md"])).toBe(true);
+    expect(spansAreas([])).toBe(false);
+    expect(
+      nextStep(
+        accepted(
+          "implement",
+          [...oneArea, "apps/website/src/agents.ts"],
+          "It is one agent in one area",
+        ),
+        "accept",
+      ),
+    ).toEqual({ label: "plan: run", reason: "It is one agent in one area." });
+  });
+
+  it("suggests nothing unless the request was accepted", () => {
+    for (const state of ["decline", "discuss", "done", "confirmed", "needsInfo"] as const) {
+      expect(nextStep(accepted("implement", oneArea, "One area"), state)).toBeNull();
+    }
+    // A bug, or a feature request with no recommendation, never gets one.
+    expect(nextStep(investigation(), "accept")).toBeNull();
+    expect(nextStep(featureRequest("none"), "discuss")).toBeNull();
+  });
+});
+
 describe("labels", () => {
   it("keeps only existing, non-factory labels, as the repository spells them", () => {
     const repo = ["bug", "Documentation", "triage: confirmed", "good first issue"];
@@ -120,6 +211,17 @@ describe("labels", () => {
       ),
     ).toEqual(["bug", "Documentation"]);
     expect(selectClassificationLabels(["a", "b", "c"], ["a", "b", "c"], 2)).toEqual(["a", "b"]);
+  });
+
+  it("refuses plan: and implement: labels, which only a writer adds", () => {
+    const repo = ["bug", "enhancement", "plan: run", "Plan: Approved", "implement: run"];
+    expect(
+      selectClassificationLabels(
+        ["plan: run", "Plan: Approved", "implement: run", "enhancement"],
+        repo,
+      ),
+    ).toEqual(["enhancement"]);
+    expect(selectClassificationLabels(["implement: run"], repo)).toEqual([]);
   });
 
   it("removes other state labels but keeps triage: skip and the target", () => {
@@ -289,6 +391,65 @@ describe("renderComment for feature requests", () => {
   it("says when it assigned no one", () => {
     expect(render({ status: "already-assigned" })).toContain("already has an assignee");
     expect(render({ status: "no-owner" })).toContain("so a maintainer decides");
+  });
+
+  it("ends with the label a writer can add, why, and that only a writer can add it", () => {
+    const body = render({ status: "assigned", owners: ["Boshen"] });
+    expect(body).toContain("#### Next step");
+    expect(body).toContain("It is one agent in one area.");
+    expect(body).toContain("a writer adds `implement: run` to this issue");
+    expect(body).toContain("Only a writer can add it");
+    expect(body).toContain("never add a `plan:` or `implement:` label myself");
+    expect(body.indexOf("#### Next step")).toBeGreaterThan(body.indexOf("#### Owner"));
+    expect(body.indexOf("#### Next step")).toBeLessThan(body.indexOf("<sub>Automated triage"));
+  });
+
+  it("suggests a plan for a request that reaches several areas", () => {
+    const body = renderComment({
+      runId: "r",
+      repo: "o/r",
+      headSha: "0123456",
+      state: "accept",
+      investigation: featureRequest("accept", {
+        feature: {
+          recommendation: "accept",
+          rationale: "It fits the mission.",
+          paths: ["apps/factory/src/improve/workflow.ts", "apps/website/src/agents.ts"],
+          suggestion: "plan",
+          suggestionReason: "It needs a plan across the factory and the website",
+        },
+      }),
+      fix: { status: "not-attempted", reason: "this looks like a feature request" },
+      duplicateOf: null,
+      owners: { status: "no-owner" },
+    });
+    expect(body).toContain("a writer adds `plan: run` to this issue");
+    expect(body).toContain("It needs a plan across the factory and the website.");
+    expect(body).not.toContain("implement: run");
+  });
+
+  it("suggests nothing for a decline, a discussion, or a non-feature issue", () => {
+    const comment = (state: Parameters<typeof renderComment>[0]["state"], inv: Investigation) =>
+      renderComment({
+        runId: "r",
+        repo: "o/r",
+        headSha: "0123456",
+        state,
+        investigation: inv,
+        fix: { status: "not-attempted", reason: "this looks like a feature request" },
+        duplicateOf: null,
+        owners: { status: "no-owner" },
+      });
+    for (const body of [
+      comment("decline", featureRequest("decline")),
+      comment("discuss", featureRequest("discuss")),
+      comment("done", investigation({ kind: "docs" })),
+    ]) {
+      expect(body).not.toContain("#### Next step");
+      expect(body).not.toContain("implement: run");
+      expect(body).not.toContain("plan: run");
+      expect(body).not.toContain("Only a writer can add it");
+    }
   });
 });
 

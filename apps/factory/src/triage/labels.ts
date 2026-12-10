@@ -139,7 +139,9 @@ export function finalState(investigation: Investigation, prOpened: boolean): Tri
 
 /**
  * The agent's label choices that the factory applies: labels the repository already has
- * (spelled as the repository spells them), never a `triage:` label, at most `max`.
+ * (spelled as the repository spells them), never a `triage:`, `plan:` or `implement:` label,
+ * at most `max`. The last two hand the issue to the plan agent, which only a writer does; the
+ * comment names the one triage suggests.
  */
 export function selectClassificationLabels(
   requested: readonly string[],
@@ -150,7 +152,8 @@ export function selectClassificationLabels(
   const selected: string[] = [];
   for (const request of requested) {
     const name = byLowerName.get(request.trim().toLowerCase());
-    if (!name || isTriageLabel(name) || selected.includes(name)) continue;
+    if (!name || isTriageLabel(name) || isPlanLabel(name) || isImplementLabel(name)) continue;
+    if (selected.includes(name)) continue;
     selected.push(name);
     if (selected.length === max) break;
   }
