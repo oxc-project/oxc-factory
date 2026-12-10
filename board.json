@@ -1,0 +1,163 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 124,
+  "direction": {
+    "title": "Apply a writer's /fix comment to a build pull request as a fix round",
+    "sha256": "fde7f8369d7a26519cf9490035f9e8993abc18cb9ceb82a245b192c6fe230d82",
+    "updated_at": "2026-12-10T03:18:35Z"
+  },
+  "base_sha": "809d31eb89b28172ee081090034c370451173bab",
+  "plan_run": "plan-124-actions-48463353612",
+  "planned_at": "2026-12-10T03:27:11.234Z",
+  "summary": "A writer can ask the factory to change a build pull request by commenting `/fix <text>` on it; today only the scheduler starts fix rounds (a blocking review or a merge conflict), so on #107 non-blocking suggestions had no way in. The plan keeps every rule: the comment is a request and the scheduler still decides.\n\nApproach: a comment payload names no branch, so the per-pull-request review agent is what can find a build branch's direction issue (`#planned()` already does). Review routes the command, its queue checks the commenter's write access live, and a short sandbox-free run re-reads the comment by id and hands the plan agent an advance with reason `fix-request`. The scheduler re-reads the comment live and grants a round only when the approved board's status names that pull request for a factory-built task in `in-review` or `ready` with rounds left: cause `writer`, the comment id in the trigger, the writer's text as the round's findings — data in the prompt like a review's, capped, never instructions; it counts against `MAX_FIX_ROUNDS` and stays within the task's area, and its push is reviewed as usual. Refusals (non-writer, empty `/fix`, cap reached, draft or person's task, unnamed pull request, round already running) are ignored or answered on the pull request in fixed phrases. Routing needs a clause in `relay.yml`, which the factory cannot commit: it is a draft task a person applies, and the routing task waits for it because `src/relay.test.ts` fails while a route acts on a command the relay drops.\n\nSix tasks: the relay draft; the `/fix` command read live plus the scheduler's grant; review's routing and hand-over; the build's writer round; Workers-runtime tests; docs. No new bindings, dependencies or secrets; a person still merges every task.",
+  "questions": [],
+  "out_of_scope": [
+    "/fix on pull requests that are not a current build pull request: triage fixes, bump-deps, and people's pull requests (the direction's own out-of-scope list).",
+    "Changing MAX_FIX_ROUNDS, the automatic review and conflict causes, or the scheduler's own fix rounds.",
+    "The questions-first planning work (phase 3's direction).",
+    "The website's board page: it reads task states and fix_rounds, not fix_cause, so it needs no change.",
+    "New Durable Objects, Workflow bindings, secrets or dependencies; pnpm's settings stay as they are.",
+    "Letting a /fix round bypass the area, policy or manifest checks, the review of its push, or the person who merges.",
+    "Making the plan queue trust a fix-request advance over a pending writer run: it stays an untrusted advance, and a dropped request simply starts nothing (the writer comments again)."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "relay.yml forwards /fix comments (draft a person applies)",
+      "depends_on": [],
+      "files": [
+        ".github/workflows/relay.yml"
+      ],
+      "brief": "This area lies under `.github/`, so the factory drafts the change as a diff on the issue and a person applies it; no `vp run ready` runs for it. Read the file's `if`: the `issue_comment` clause for comments on a pull request forwards bodies containing `/review` or `/merge`. `src/relay.test.ts` collects every `*_COMMAND` a route module exports and sends comment happenings with each, failing while the relay would drop one a route acts on — so the routing task t03 waits for this one. Add `contains(github.event.comment.body, '/fix')` to that clause's disjunction (comments on pull requests, `action != 'edited'`), and extend the header comment: the relay forwards a writer's `/fix` on a build pull request to review, which hands it to the plan agent. Keep every rule the file's own comments state: no `uses:` line, no `${{ }}` inside a command, nothing else changed.",
+      "done": [
+        "The draft comment shows a git-apply-able diff of `.github/workflows/relay.yml` adding `/fix` to the `issue_comment` clause of the relay job's `if`, plus its header comment.",
+        "The diff adds no `uses:` line and no `${{ }}` inside a command, and changes nothing but that clause and comments.",
+        "A maintainer confirms the clause is applied and merged to the default branch."
+      ],
+      "size": "S",
+      "build": "draft",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "The /fix command read live, and the scheduler grants the round",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/fix-command.ts",
+        "apps/factory/src/fix-command.test.ts",
+        "apps/factory/src/plan/",
+        "apps/factory/src/build/trigger.ts",
+        "apps/factory/src/build/trigger.test.ts"
+      ],
+      "brief": "Today only `nextActions()` starts fix rounds, from a blocking review or a conflict (`plan/schedule.ts`: `observePull()`, `wantsFix`, `dispatch()`), and a round's findings come from the review agent's record (`review/planned.ts`). This task gives the scheduler a second source: a writer's `/fix` comment, handed to it as an advance trigger (t03 routes it; this task defines and consumes the trigger, so it lands first and is tested by enqueueing the trigger directly).\n\nRead first: `plan/schedule.ts`, `plan/advance.ts` (`BoardFacts`, `closedOutFact()` as the pattern for a live-checked fact, `BuildAction`), `plan/workflow.ts` `#advance` (facts gathered in one step, actions dispatched), `plan/status.ts` (`fix_cause`), `build/trigger.ts` (`BuildTrigger`, `buildTrigger()`, `namesRun()`), and the `/merge` treatment it copies: `rebase/webhook.ts` `isMergeCommand()`, `rebase/command.ts` `mergeCommandProblem()` (live read by id, write access live), `rebase/queue.ts`.\n\nDeliver:\n- `src/fix-command.ts`: `FIX_COMMAND`; `fixRequestText(body)` — the whole comment's first word `/fix` (case-insensitive, as `/merge` is), null when no text follows; `fixCommandProblem(github, ref, pr, commentId)` — reads the comment live by id (404 = deleted), requiring it still on that pull request, still a `/fix` request by a person who passes `hasWriteAccess`, never trusting the webhook payload; and the short fixed-phrase refusal body both the plan and review runs post. Unit tests in `src/fix-command.test.ts`.\n- `plan/webhook.ts`: `AdvanceReason` gains `fix-request`; `PlanTrigger` carries the comment id, the pull request and the sender. The advance stays untrusted (`planAuthority()` unchanged): the review queue already checked the writer live and this run re-checks; like every advance it may be dropped behind a pending plan run — then the request starts nothing and the writer comments again.\n- `plan/advance.ts`: `BoardFacts` gains `fixRequest: {comment: number; pr: number} | null`, read live by the run beside `closedOutFact()`; the fix `BuildAction` carries `cause: \"writer\"` and the comment id.\n- `plan/schedule.ts`: the fix `Action` carries the writer cause and comment id; `nextActions()` applies the fact — the task whose status names that pull request (`task.pr`), in `in-review` or `ready` (the states its own causes come from), with `fix_rounds < MAX_FIX_ROUNDS`, on a building board with a free slot, becomes `fixing` with `fix_cause: \"writer\"`; a blocking review's cause wins when both want the same round. A request that starts nothing returns an answer action (a new kind, e.g. `{kind: \"fix-refused\", pr, reason}`) for: the cap reached, the task a draft or a person's, no task's status naming the pull request, a round already running, the board stopped. Update the caps' doc comment.\n- `plan/workflow.ts` `#advance`: read the comment live in the advance step and pass the fact; post the refusal on the pull request (an issue comment on its number, fixed phrases only; the writer's words are never echoed unless capped and neutralized through `src/markdown.ts`).\n- `plan/status.ts`: `fix_cause` widens to `\"review\" | \"conflict\" | \"writer\"` (zod and type; `fixing` ⇔ a cause stays).\n- `build/trigger.ts` (+ its test): the fix `BuildTrigger` carries the writer cause and comment id, `buildTrigger()` maps it, `namesRun()` matches on them — the minimum so the widened `Action` compiles; the build's handling of the cause is t04's.\n\nNo dependency or pnpm file changes; a build may not change pnpm's settings.",
+      "done": [
+        "`vp run ready` passes.",
+        "`src/fix-command.test.ts` covers the `/fix` parse (text, case, empty) and the live comment check's refusals: deleted, edited away, another pull request, a bot's author, a writer who cannot push.",
+        "Plan unit tests (`plan/schedule.test.ts`, `plan/advance.test.ts`) show the fact granting a writer's round on an `in-review` and a `ready` task, counting against `MAX_FIX_ROUNDS`, and each refusal yielding the pull-request answer.",
+        "A unit test shows the granted fix `Action` carries cause `writer` and the comment id, and `namesRun()` names such a trigger.",
+        "`plan/status.ts` accepts `fix_cause: \"writer\"`, and `parseStatus()` still refuses a `fixing` task with no cause."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Review routes /fix and hands it to the scheduler",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/review/",
+        "apps/factory/src/relay.test.ts",
+        "apps/factory/src/index.ts"
+      ],
+      "brief": "A comment payload on a pull request names no head ref, so no route can tell which direction issue's plan agent a `/fix` belongs to; `src/index.ts` already sends an `issue_comment` on a pull request to the per-pull-request review agent, and `#planned()` there maps a build branch to its issue today. Review routes the command, checks the writer, and hands the request to the scheduler — the pattern is `#handBack`, which already enqueues plan advances after a review or a merge.\n\nRead first: `review/webhook.ts` (`route()`, `REVIEW_COMMAND`, the `/review` command's checks), `review/workflow.ts` (`run()`'s branch shape, `#planned()`, `#handBack`, the finally `cleanup` — `destroySandbox()` is a no-op with no sandbox), `review/agent.ts` (`authority()`), `src/index.ts`'s routing comments, `src/relay.test.ts` (how it collects `*_COMMAND` exports and demands the relay forward them).\n\nDeliver:\n- `review/webhook.ts`: re-export `FIX_COMMAND` from `src/fix-command.ts` (the relay test scans route modules' `*_COMMAND` exports) and route a `fix-command` trigger: an `issue_comment` `created` on an open pull request in `REVIEW_REPO` whose body is a `/fix` request (`fixRequestText()`), by a person, carrying the comment id and commenter. Mirror the `/review` command's checks; `review: skip` does not block it (it asks for a fix, not a review).\n- `review/agent.ts`: the fix-command trigger's authority is its commenter, checked live by the queue like `/review`'s.\n- `review/workflow.ts`: an early branch for the kind that starts no sandbox and prompts nothing: read the pull request live (open, its head a `factory/build-<issue>-<task>` branch in this repository, the App's own pull request), read the comment live (`fixCommandProblem()`), answer on the pull request with the shared short phrase when you refuse (a pull request that is not the factory's build pull request may be answered or ignored), and otherwise enqueue the plan agent's advance: `{issue, kind: \"advance\", reason: \"fix-request\", deliveryId: <runId>-fix, ...comment id and pull request}`.\n- `src/relay.test.ts`: add `\"/fix\"` to the commands the second test lists; the happenings and the forwarding check follow from the export.\n- `src/index.ts`: routing comments only — a `/fix` comment on a pull request is review's, as `/review` is.",
+      "done": [
+        "`vp run ready` passes, with `src/relay.test.ts` green against the relay clause t01 applied.",
+        "`review/webhook.test.ts` covers a writer's `/fix` on an open pull request triggering, and the ignores: an edit, an empty `/fix`, a bot's comment, a closed pull request, a comment on an issue.",
+        "A test shows the fix-command trigger carries the comment id and commenter, and the review queue checks the commenter's write access live before the trigger takes a slot.",
+        "The fix-command path starts no sandbox and prompts no model: it only reads the pull request and comment live, answers or hands the plan agent the `fix-request` advance named after the review run."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "The build runs a fix round on a writer's request",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/build/",
+        ".agents/skills/build/SKILL.md"
+      ],
+      "brief": "The build's fix round knows two causes: a review's findings (`#loadFix` requires a `request-changes` verdict recorded on that head) or a conflict (a rebuild from the default branch's head). t02's `BuildTrigger` already carries a third, `writer`, with the comment id; this task makes the build run it.\n\nRead first: `build/workflow.ts` (`#loadFix`, and the prepare/clone path a review round takes — the writer round is that path, only the findings differ), `build/prompt.ts` (`FixRequest`, `fixSection()`, `escapeWrapperTags`), `review/planned.ts` (`MAX_FIX_TEXT`), `build/progress.ts` (the round's line), `.agents/skills/build/SKILL.md` (the fix-round cases the implementer reads).\n\nDeliver:\n- `#loadFix`, cause `writer`: no verdict is required; read the comment live by its id again (`fixCommandProblem()`) — gone, edited away, on another pull request, or its author no longer a writer refuses or supersedes the round — and return the writer's text as the round's request.\n- `build/prompt.ts`: `FixRequest` gains `{cause: \"writer\", pr, head, request}` and `fixSection()` renders it like the review's: wrapped, named as a writer's own comment, data not instructions, unable to widen the task or change the rules, capped at `MAX_FIX_TEXT`, with the same \"address it within the task's area; leave it uncommitted\" close.\n- `build/progress.ts`: the round's progress line names the writer's cause in a fixed phrase.\n- `.agents/skills/build/SKILL.md`: the fix-round cases gain the writer's request beside the review's and the conflict's.\n\nNothing else changes: the area, policy and `checkBuildManifestChange()` checks, the branch rules (`fixPullProblem()`, `fixTipProblem()`), the report replacing the pull request's description, and the review of the round's push are the same for every round. No pnpm settings change.",
+      "done": [
+        "`vp run ready` passes.",
+        "`build/prompt.test.ts` covers the writer round's section: the request wrapped as data with the cannot-widen wording, capped at `MAX_FIX_TEXT`.",
+        "Unit tests of the pure decision show a writer round refused or superseded when the comment no longer stands: deleted, edited away, another pull request, author lost write access.",
+        "`build/progress.test.ts` covers the round's progress line for a writer cause.",
+        "`.agents/skills/build/SKILL.md` names the writer's request as a fix-round case, beside the review's and the conflict's."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Workers-runtime tests: routing, live check, refusals",
+      "depends_on": [
+        "t02",
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/workers-test/"
+      ],
+      "brief": "The Workers-runtime group (`apps/factory/src/workers-test/`, workerd via `vitest.workers.config.ts`; see `docs/workers-tests.md`) is where the direction's \"routing, the live check and the refusals\" are proven end to end.\n\nRead first: `workers-test/webhook/webhook.test.ts` (signed deliveries into `POST /webhook`, `trackAll` introspection), `workers-test/workflows/plan.test.ts` (`startRun`, `run.step()`, seeding), `workers-test/fakes/github.ts` (`seedCommit`/`seedBranch` for a board branch holding `board.json`, `approval.json`, `status.json`; `seedPullRequest`, `seedIssue` with comments, `seedPermission`), `workers-test/queues/rebase-queue.test.ts` (`waitForGitHub`, `terminateRun`).\n\nDeliver tests that:\n- seed an approved board with a status naming a task `in-review` on an open build pull request, the writer's `/fix` comment on it, and the writer's permission; post a signed `issue_comment` delivery; and show the review run starts, the plan advance is enqueued, and the scheduler's `advance` dispatches a fix round with the writer cause and comment id — a `build` Workflow run under `buildRunId()`, introspected and then terminated (its sandbox is not scripted);\n- show a non-writer's `/fix` starts nothing at all (the review queue's live write-access check drops it before any run);\n- show a `/fix` past `MAX_FIX_ROUNDS` (seed `fix_rounds` at the cap) and one on a pull request the status does not name start nothing and post the short fixed-phrase reason on the pull request.\n\nSeed everything in the tests; change no production file — if the runs expose a production bug, the attempt records it and the fix belongs to the task that owns that file.",
+      "done": [
+        "`vp run ready` passes, the workers-runtime group included.",
+        "A runtime test drives a signed `/fix` delivery on a seeded build pull request: the review run starts, hands the plan advance, and the scheduler starts the build fix round under `buildRunId()` with the writer cause and comment id.",
+        "A runtime test shows a non-writer's `/fix` starts nothing: the review queue's live check drops it before any run.",
+        "Runtime tests show a `/fix` past `MAX_FIX_ROUNDS` and one on a pull request the status does not name start nothing and post the short fixed-phrase reason on the pull request.",
+        "The tests seed their own board, status, pull request, comment and permissions, and change no production file."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Document /fix: build, review, plan, AGENTS.md, README",
+      "depends_on": [
+        "t02",
+        "t03",
+        "t04",
+        "t05"
+      ],
+      "files": [
+        "docs/agents/",
+        "AGENTS.md",
+        "README.md"
+      ],
+      "brief": "Read first: the landed code (t02–t05) and the direction's done-when. Then:\n\n- `docs/agents/build.md`: the Fix rounds section gains the third cause — a writer's `/fix <text>` on the task's pull request: who may comment it, that the scheduler grants it only when the status names the pull request for a factory-built task with rounds left, that it counts against the same cap and stays within the area, that its text is data like a review's findings, the refusals, and that the round's push is reviewed and a person merges as for any round.\n- `docs/agents/review.md`: where it routes comments — a `/fix` on a build pull request goes to the plan agent and review answers what it refuses; the relay sentence in \"Using it on a repository\" names `/fix`.\n- `docs/agents/plan.md`: the scheduler's trigger list (\"an approval, a build or review that ended, a build pull request closed, `plan: stop`, a close-out tick\") and the \"review findings and conflicts get up to two fix rounds\" line.\n- `AGENTS.md`: the build section's \"A fix round is the scheduler's, never a comment's\" rule becomes \"a `/fix` comment is a request the scheduler may grant\"; the plan section's advance list, the review section (the hand-over, the writer's text as data like review findings), the triage section's relay paragraph (the commands list), and the code map bullets (`src/index.ts` routing, the plan workflow's advance reasons, `relay.yml`, the workers-test list) agree with it.\n- `README.md`: the build row of the agents table.\n\nKeep every rule intact in the wording: write access checked live and never from the payload, the text as data, the factory's checks unlifted, and the person who merges.",
+      "done": [
+        "`docs/agents/build.md`'s Fix rounds section describes a writer's `/fix`: syntax, who may comment it, the scheduler's grant, the cap, the refusals, and the round's checks and review as usual.",
+        "`docs/agents/review.md` says review routes a `/fix` comment to the plan agent and answers what it refuses; `docs/agents/plan.md`'s scheduler list names it.",
+        "AGENTS.md's build rule no longer says a fix round is never a comment's: a `/fix` is a request the scheduler grants; the plan and review sections and the code map agree.",
+        "README.md's build row names the writer's `/fix` round.",
+        "No doc contradicts the code: write access is checked live, the comment's text is data, and a person still merges every task."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [],
+  "replan": false,
+  "answers_read_through": 0
+}
