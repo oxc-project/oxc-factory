@@ -43,6 +43,8 @@ export const ACTIVE_STATES: readonly TaskState[] = ["building", "in-review", "fi
 const DRAFT_STATES: readonly TaskState[] = ["waiting", "building", "drafted", "failed", "merged"];
 /** The states in which a task has a pull request. */
 const PR_STATES: readonly TaskState[] = ["in-review", "fixing", "ready"];
+/** The states in which a writer's `/fix` can wait for a slot (`TaskStatus.fix_request`). */
+export const FIX_REQUEST_STATES: readonly TaskState[] = ["in-review", "ready", "needs-person"];
 
 export interface TaskStatus {
   id: string;
@@ -60,6 +62,20 @@ export interface TaskStatus {
   head: string | null;
   /** Why it is `failed` or `needs-person`, as the factory wrote it (never agent text). */
   reason: string | null;
+  /**
+   * A writer's `/fix` the scheduler granted but could not start, every slot being taken
+   * (`MAX_RUNNING_TASKS`): the comment, the pull request it is on (the task's) and the head it
+   * asked about. A later advance reads the comment again and starts the round when a slot frees,
+   * or drops it. Absent when there is none; only in `in-review`, `ready` and `needs-person`.
+   */
+  fix_request?: FixRequestStatus;
+}
+
+/** `TaskStatus.fix_request`: a writer's granted `/fix` waiting for a free slot. */
+export interface FixRequestStatus {
+  comment: number;
+  pr: number;
+  head: string;
 }
 
 export type BoardState = "building" | "stopped" | "done";
@@ -107,6 +123,14 @@ const statusSchema = z
           pr: z.number().int().positive().nullable(),
           head: sha.nullable(),
           reason: z.string().max(500).nullable(),
+          fix_request: z
+            .object({
+              comment: z.number().int().positive(),
+              pr: z.number().int().positive(),
+              head: sha,
+            })
+            .strict()
+            .optional(),
         })
         .strict(),
     ),
@@ -174,6 +198,14 @@ function taskErrors(
   }
   if ((status.state === "failed" || status.state === "needs-person") !== (status.reason !== null)) {
     errors.push(`${at}: a reason goes with failed and needs-person only`);
+  }
+  if (status.fix_request !== undefined) {
+    if (!FIX_REQUEST_STATES.includes(status.state)) {
+      errors.push(`${at}: a waiting fix request, but it is ${status.state}`);
+    }
+    if (status.fix_request.pr !== status.pr) {
+      errors.push(`${at}: a waiting fix request on a pull request that is not its own`);
+    }
   }
   return errors;
 }

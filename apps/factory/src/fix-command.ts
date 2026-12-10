@@ -19,7 +19,7 @@ export const FIX_COMMAND = "/fix";
 /**
  * Why the factory does not run a writer's `/fix`: a fixed phrase each, so a refusal a run posts or
  * logs never carries the writer's words. The command's own problems are `unnamed` to `no-push`;
- * the scheduler's (`plan/schedule.ts`) are `cap` to `stopped`.
+ * the scheduler's (`plan/schedule.ts`) are `cap` to `moved`.
  */
 export type FixRefusal =
   /** The run does not name the comment it was started for. */
@@ -49,7 +49,9 @@ export type FixRefusal =
   /** The task needs a person, and its branch holds someone else's commit. */
   | "others"
   /** The board is not building, so it starts nothing. */
-  | "stopped";
+  | "stopped"
+  /** The pull request's head moved while the request waited for a free slot. */
+  | "moved";
 
 /** Each refusal as the factory says it in a log line or a run's reason, never echoing a comment. */
 const REASONS: Readonly<Record<FixRefusal, string>> = {
@@ -67,6 +69,7 @@ const REASONS: Readonly<Record<FixRefusal, string>> = {
   "not-open": "the task's pull request is no longer open",
   others: "someone else committed to the task's branch",
   stopped: "the board is not building",
+  moved: "the pull request's head moved while the request waited",
 };
 
 /** Why `refusal` refused a `/fix`, as one fixed phrase. */
@@ -90,6 +93,8 @@ const ANSWERS: Readonly<Record<FixRefusal, string>> = {
   "not-open": "the pull request is no longer open",
   others: "someone else committed to its branch, so a person takes it from here",
   stopped: "the board is not building, so it starts nothing",
+  moved:
+    "the pull request's head moved while the request waited for a free slot; comment again to fix the new head",
 };
 
 /**

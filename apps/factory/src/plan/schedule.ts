@@ -11,6 +11,7 @@ import type { Board } from "./board.ts";
 import {
   RUNNING_STATES,
   initialStatus,
+  type FixRequestStatus,
   type BuildStatus,
   type StopReason,
   type TaskStatus,
@@ -91,6 +92,10 @@ export interface TaskFacts {
  *   pull request it is on. The review agent routed it; this advance re-read the comment and its
  *   author's write access (`fixCommandProblem()`), so a deleted or edited comment, or one from
  *   someone who cannot push, is not here. Null otherwise: the request starts nothing.
+ * - `standingFixes`: of the writers' `/fix` requests waiting in the status for a free slot
+ *   (`TaskStatus.fix_request`), the comment ids this advance re-read live and found still
+ *   standing, as for `fixRequest`. A waiting request whose comment is not here is dropped
+ *   unanswered, as a request that no longer stands is.
  * A task the map leaves out has no run, pull request or review; a read that fails must fail the
  * step, never leave a task out.
  */
@@ -99,6 +104,7 @@ export interface BoardFacts {
   resume: number | null;
   closedOut: readonly string[];
   fixRequest: { comment: number; pr: number } | null;
+  standingFixes: readonly number[];
   tasks: Readonly<Record<string, TaskFacts>>;
 }
 
@@ -257,6 +263,34 @@ function writerFix(
 }
 
 /**
+ * What a writer's `/fix` that waited in task `task`'s status for a free slot does now: dropped and
+ * answered when its pull request is no longer open (unanswered when it merged), holds someone
+ * else's commit, or its head moved off the one the request was granted on, since the writer asked
+ * about that head; otherwise
+ * decided as a new request is (`writerFix()`), on the task it waited on.
+ */
+function waitingFix(
+  board: Board,
+  s: BuildStatus,
+  task: TaskStatus,
+  request: FixRequestStatus,
+  wantsFix: ReadonlyMap<string, FixCause>,
+  factsOf: (id: string) => TaskFacts,
+): ReturnType<typeof writerFix> {
+  const { pr } = factsOf(task.id);
+  if (task.state === "merged" || (pr?.number === request.pr && pr.state === "merged")) {
+    return { kind: "ignore" };
+  }
+  if (task.pr !== request.pr || !pr || pr.number !== request.pr || pr.state !== "open") {
+    return { kind: "refuse", reason: "not-open" };
+  }
+  // Someone else's push moves the head too; say why a new comment would not help either.
+  if (pr.othersCommits) return { kind: "refuse", reason: "others" };
+  if (pr.head !== request.head) return { kind: "refuse", reason: "moved" };
+  return writerFix(board, s, request, wantsFix, factsOf);
+}
+
+/**
  * The scheduler's next step for an approved board. `status` is the board's `status.json`, already
  * checked by `parseStatus()`, or `null` before the first advance, which starts from
  * `initialStatus()` and names the tasks a person builds.
@@ -272,8 +306,13 @@ function writerFix(
  * sandbox time reaches the budget. Only then, while the board
  * builds, are fix rounds and builds started, in board order, up to `MAX_RUNNING_TASKS` running;
  * a task starts once every task it depends on is merged. A writer's `/fix` (`facts.fixRequest`)
- * takes a round on the task whose status names its pull request when one is free; one that starts
- * nothing is answered on the pull request, or ignored when a round it asked for runs anyway.
+ * takes a round on the task whose status names its pull request; one that starts nothing is
+ * answered on the pull request, or ignored when a round it asked for runs anyway. A granted one
+ * that finds every slot taken waits in the task's status (`fix_request`), and each later advance
+ * decides it again (`waitingFix()`) until a slot frees: it is dropped, and answered, when the pull
+ * request is no longer open, its head moved, its rounds are used or the board stops, and dropped
+ * unanswered when its comment no longer stands, a review's or a conflict's round takes the task,
+ * or the task merged. A newer request on the same pull request replaces it.
  */
 export function nextActions(
   board: Board,
@@ -447,19 +486,53 @@ export function nextActions(
   }
 
   const requested = facts.fixRequest;
+  // The writers' requests that waited for a slot: each is decided again below, and stays on its
+  // task only when it still waits (`stillWaiting`). A newer request on the same pull request
+  // replaces it, unanswered.
+  const waiting: { task: TaskStatus; request: FixRequestStatus }[] = [];
+  const stillWaiting = new Map<string, FixRequestStatus>();
+  for (const task of s.tasks) {
+    const request = task.fix_request;
+    if (request === undefined) continue;
+    if (requested?.pr === request.pr) continue;
+    if (!facts.standingFixes.includes(request.comment)) continue;
+    waiting.push({ task, request });
+  }
   if (s.state !== "building") {
     if (requested) actions.push({ kind: "fix-refused", pr: requested.pr, reason: "stopped" });
+    if (s.state === "stopped") {
+      for (const { task, request } of waiting) {
+        // One that would not wait anyway gets its own answer, or none once its task merged.
+        const answer = waitingFix(board, s, task, request, wantsFix, factsOf);
+        if (answer.kind === "ignore") continue;
+        const reason = answer.kind === "refuse" ? answer.reason : "stopped";
+        actions.push({ kind: "fix-refused", pr: request.pr, reason });
+      }
+    }
   } else {
     let running = s.tasks.filter((t) => RUNNING_STATES.includes(t.state)).length;
     // A writer's `/fix` asks for a round on the task whose status names its pull request. The
     // loop below starts it in board order, like any other round, with the comment it must read
-    // again; with every slot taken nothing starts it, and the writer can comment again.
+    // again; with every slot taken it waits in the task's status for a later advance.
+    const granted = new Map<string, FixRequestStatus>();
+    for (const { task, request } of waiting) {
+      const answer = waitingFix(board, s, task, request, wantsFix, factsOf);
+      if (answer.kind === "refuse") {
+        actions.push({ kind: "fix-refused", pr: request.pr, reason: answer.reason });
+      } else if (answer.kind === "grant") {
+        wantsFix.set(task.id, "writer");
+        granted.set(task.id, request);
+      }
+    }
     if (requested) {
       const answer = writerFix(board, s, requested, wantsFix, factsOf);
       if (answer.kind === "refuse") {
         actions.push({ kind: "fix-refused", pr: requested.pr, reason: answer.reason });
       } else if (answer.kind === "grant") {
         wantsFix.set(answer.id, "writer");
+        // `writerFix()` granted it on an open pull request, read live.
+        const head = factsOf(answer.id).pr!.head;
+        granted.set(answer.id, { ...requested, head });
       }
     }
     for (const task of s.tasks) {
@@ -471,8 +544,13 @@ export function nextActions(
         actions.push(dispatch(task, boardSha));
         continue;
       }
-      if (running >= MAX_RUNNING_TASKS) continue;
       const cause = wantsFix.get(task.id);
+      if (running >= MAX_RUNNING_TASKS) {
+        // No slot: a writer's granted request waits for one in the task's status.
+        const request = granted.get(task.id);
+        if (cause === "writer" && request) stillWaiting.set(task.id, request);
+        continue;
+      }
       if (cause) {
         if (task.state === "needs-person") {
           // A writer's round on a task a person had: on the head read live, as for a task in
@@ -484,7 +562,9 @@ export function nextActions(
         task.fix_rounds += 1;
         task.fix_cause = cause;
         // A writer's round names the comment it must read again; a review's or conflict's none.
-        actions.push(dispatch(task, boardSha, cause === "writer" ? requested?.comment : undefined));
+        actions.push(
+          dispatch(task, boardSha, cause === "writer" ? granted.get(task.id)?.comment : undefined),
+        );
         running += 1;
       } else if (task.state === "waiting" && unblocked(board, s, task.id)) {
         task.state = "building";
@@ -493,6 +573,13 @@ export function nextActions(
         running += 1;
       }
     }
+  }
+
+  // Set in place, so a request that still waits keeps its key's place and changes nothing.
+  for (const task of s.tasks) {
+    const request = stillWaiting.get(task.id);
+    if (request) task.fix_request = request;
+    else delete task.fix_request;
   }
 
   actions.push(...notices.map((notice): Action => ({ kind: "notify", notice })));
