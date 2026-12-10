@@ -325,3 +325,4 @@
 - 16:46Z Explainer published: https://claude.ai/artifact/UXekcG4dPu1DENjb7gBFFP (wip/factory-explainer @ 91610f3); asked the worker to update it for #151's policy and republish. Branch to delete later: wip/factory-explainer (keep while the source is useful).
 - 16:52Z check-in: #146 (#121 t05), #151 merged. Enqueued #148 (#124 t06, docs, in area) and #150 (#121 t06, in area), approved heads, CI green. #144 (#137 t04) was dirty since #143 with no advance to notice: r7 removed and re-added plan: approved on #137; t04 now fixing (conflict round). #123 t04 #149 fixing (review asked changes). Gotcha: a build PR that conflicts after a sibling merges waits until the next advance; a resume triggers one.
 - 16:53Z Explainer v2 republished for #151 (same URL), wip/factory-explainer @ a6aa7f6. Worker done.
+- 16:55Z #152 (bug 4) approved by the factory review at 8d38608, CI green; enqueued. Bug list 6 added (show a waiting /fix).
