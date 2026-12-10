@@ -19,6 +19,8 @@ The factory, not the agent, decides whether to merge. It merges only when all of
 
 On a planned task's pull request, the review agent records its verdict on the reviewed commit for the plan's scheduler, and asks the scheduler to advance the board when the review is posted and when it merges the pull request.
 
+A `/fix <text>` comment on a build pull request starts no review: the run reads the pull request and the comment live, by id, checks the commenter can push, and hands the request to the issue's plan agent as a `fix-request` advance, whose scheduler decides whether a fix round starts. It answers on the pull request, in a fixed phrase, a request it refuses: the comment was deleted or edited away, it is not on this pull request, it has no person as its author, or its author cannot push. A request the scheduler refuses (its rounds are used, its pull request is closed or holds someone else's commit, no task's status names it, a person builds the task, a round is already running, or the board is not building) is answered there too, by the plan run. A pull request that is not the factory's build pull request is left alone, since a person may write `/fix` anywhere. The writer's text reaches the build agent only as data in the round's prompt, like a review's findings.
+
 Everything else gets the review and waits for a maintainer. The factory reviews outside contributors' pull requests but never merges them.
 
 A `/review` comment from a maintainer reruns it. Runs queue per pull request, as triage's do, and at most two pull requests are reviewed at once.
@@ -27,5 +29,5 @@ A `/review` comment from a maintainer reruns it. Runs queue per pull request, as
 
 1. Commit a skill at `.agents/skills/review/SKILL.md`. [This repository's skill](../../.agents/skills/review/SKILL.md) is an example.
 2. Set `REVIEW_REPO` in `apps/factory/cloudflare.config.ts`.
-3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. It forwards `pull_request` events for pull requests whose head is in the repository itself; it never checks out their code. Runs for forks get no secrets, so the relay skips them, and a fork's pull request is reviewed only when a writer comments `/review` on it. GitHub runs no `pull_request` workflow for a pull request with merge conflicts, so a push to one starts no review until they are resolved.
+3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. It forwards `pull_request` events for pull requests whose head is in the repository itself, and their `/review`, `/fix` and `/merge` comments through `issue_comment`; it never checks out their code. Runs for forks get no secrets, so the relay skips them, and a fork's pull request is reviewed only when a writer comments `/review` on it. GitHub runs no `pull_request` workflow for a pull request with merge conflicts, so a push to one starts no review until they are resolved.
 4. Make the default branch require the checks that must pass before anything merges. Without required checks, the review agent waits for every check on the reviewed commit instead.
