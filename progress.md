@@ -331,3 +331,4 @@
 - 17:05Z #152 re-approved at 8f8198c, CI green; re-enqueued.
 - 17:12Z Read captain review suggestions on 17 merged build PRs (subagent): 15 fixed since, 4 nits skipped; added bug list 7 (questions-round cap), 8 (eval batch), 9 (docs batch). Check-in now also reads suggestions on newly merged build PRs.
 - 17:14Z Review-and-fix-loop drafter session_018ogydcke43o2y9FoStMHVv (wip/review-fix-loop-direction).
+- 17:17Z Explainer paused by the user ("design not good yet, keep as now, update later"), v9 published; wip/factory-explainer at dc55874 on GitHub, a05173d + e5fc7d4 unpushed in session_018ogydaRCDS9QAojqMd7fgK (GitHub 503 for all sessions since ~17:05Z). Gotcha: scrollIntoView() returns a Promise in Chromium; never return it from a useEffect arrow.
