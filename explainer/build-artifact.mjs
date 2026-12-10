@@ -8,7 +8,7 @@ const page = `<title>How oxc-factory works</title>
 <meta name="claude:search" content="An interactive explainer of oxc-factory, AI agents on Cloudflare that maintain a GitHub repository without holding credentials. Follow one bug report and one planned feature step by step on an animated system map and plan board, predict what the safety rules do in short quizzes, and check whether a pull request would merge. Scrollytelling with a sticky diagram, like an explorable explanation.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap">
 <style>${css}</style>
 <div id="root"></div>
 <script type="module">${js.replaceAll("</script", "<\\/script")}</script>

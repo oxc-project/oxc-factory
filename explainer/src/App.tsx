@@ -7,6 +7,7 @@ import { BugStory } from "./story/BugStory";
 import { PlanStory } from "./story/PlanStory";
 import { Quiz } from "./story/Quiz";
 import { Triggers } from "./Triggers";
+import { Playground } from "./sim/Playground";
 
 const AMBIENT: { lit: NodeId[]; flowing: EdgeId[] }[] = [
   { lit: ["github", "relay", "worker"], flowing: ["event", "post"] },
@@ -25,85 +26,117 @@ function HeroMap() {
   return <FactoryMap {...AMBIENT[i]} label="An event travels from GitHub through the relay, the Worker and an agent's Workflow to a sandboxed model turn, and only the Workflow writes back to GitHub." />;
 }
 
-const JOBS = [
-  ["Fixes bugs", "from a new issue to a pull request"],
-  ["Reviews pull requests", "and merges what the rules allow"],
-  ["Upgrades dependencies", "every Monday"],
-  ["Builds approved plans", "task by task"],
+const AT_A_GLANCE: [string, string, string][] = [
+  ["triage", "Reproduces a bug and opens a tested fix; assigns a feature request to its code owners.", "an issue is opened, or /triage"],
+  ["review", "Reviews every pull request; merges what the merge rules allow.", "a pull request is pushed, or /review"],
+  ["bump-deps", "Upgrades dependencies and fixes what breaks.", "Mondays 02:00 UTC"],
+  ["plan", "Turns a direction issue into a task board, then schedules its tasks.", "plan: run, plan: approved"],
+  ["build", "Builds one task of an approved board inside its files.", "the plan agent's scheduler"],
+  ["rebase", "Rebases a pull request onto main, one at a time, and hands it to review.", "merge: run, or /merge"],
 ];
 
 const NAV = [
-  ["#bug", "A bug report"],
-  ["#plan", "A planned feature"],
+  ["#bug", "Bug report"],
+  ["#plan", "Planned feature"],
   ["#safety", "Safety"],
+  ["#play", "Playground"],
   ["#reference", "Reference"],
 ];
+
+function SecHead({ n, title, sub }: { n?: number; title: string; sub: string }) {
+  return (
+    <div className="sec-head">
+      <h2>
+        {n !== undefined && <span className="sec-n">{n}</span>}
+        {title}
+      </h2>
+      <p>{sub}</p>
+    </div>
+  );
+}
 
 export function App() {
   const [ref, setRef] = useState<"agents" | "triggers">("agents");
   return (
     <>
-      <header className="hero band">
-        <div className="wrap hero-grid">
-          <div className="hero-text">
-            <nav aria-label="Sections">
-              {NAV.map(([h, t]) => (
-                <a key={h} href={h}>
-                  {t}
-                </a>
-              ))}
-            </nav>
-            <h1>oxc-factory</h1>
-            <p className="sub">
-              AI agents that maintain a GitHub repository, running on Cloudflare. The agents never hold a key: the factory's own code makes every change on
-              GitHub and decides what merges.
-            </p>
-            <ul className="jobs">
-              {JOBS.map(([a, b]) => (
-                <li key={a}>
-                  <b>{a}</b> {b}
-                </li>
-              ))}
-            </ul>
-            <a className="cta" href="#bug">
-              Follow one bug report ↓
-            </a>
+      <nav className="topbar" aria-label="Sections">
+        <div className="topbar-in">
+          <a className="brand" href="#top">
+            <span className="brand-mark" aria-hidden="true" />
+            oxc-factory <span className="brand-sub">guide</span>
+          </a>
+          <div className="topbar-links">
+            {NAV.map(([h, t]) => (
+              <a key={h} href={h}>
+                {t}
+              </a>
+            ))}
           </div>
-          <div className="hero-map">
+        </div>
+      </nav>
+
+      <header className="hero band" id="top">
+        <div className="wrap">
+          <h1>How oxc-factory works</h1>
+          <p className="sub">
+            A guide for the team. oxc-factory runs AI agents on Cloudflare that fix bugs, review pull requests, upgrade dependencies and build approved
+            plans for this repository. The agents hold no credentials: the factory's own code makes every change on GitHub and decides what merges.
+          </p>
+          <figure className="overview">
             <HeroMap />
-          </div>
+            <figcaption>The parts, and the path every event takes. Only the Workflow writes to GitHub; the model works in the sandboxed zone.</figcaption>
+          </figure>
         </div>
       </header>
 
-      <section className="band" id="bug">
+      <section className="band" id="what">
         <div className="wrap">
-          <h2>Follow one bug report</h2>
-          <p className="intro">From an issue to a reviewed fix, through every part of the factory.</p>
+          <SecHead title="The agents at a glance" sub="Six agents, each a queue of runs. People steer them with labels and comments." />
+          <div className="glance">
+            {AT_A_GLANCE.map(([name, what, when]) => (
+              <div key={name} className="glance-row">
+                <code className="glance-name">{name}</code>
+                <span className="glance-what">{what}</span>
+                <span className="glance-when">{when}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="band alt" id="bug">
+        <div className="wrap">
+          <SecHead n={1} title="Follow one bug report" sub="From an issue to a reviewed fix, through every part of the factory." />
           <BugStory />
         </div>
       </section>
 
-      <section className="band alt" id="plan">
+      <section className="band" id="plan">
         <div className="wrap">
-          <h2>From an idea to merged features</h2>
-          <p className="intro">Bigger work goes through a plan a maintainer approves. The plan agent then schedules the building.</p>
+          <SecHead n={2} title="From an idea to merged features" sub="Bigger work goes through a plan a maintainer approves. Then the factory schedules the building." />
           <PlanStory />
         </div>
       </section>
 
-      <section className="band" id="safety">
+      <section className="band alt" id="safety">
         <div className="wrap">
-          <h2>Predict what happens</h2>
-          <p className="intro">The safety rules, as situations. Guess first.</p>
+          <SecHead n={3} title="Predict what happens" sub="The safety rules, as situations. Guess first, then see why." />
           <Quiz />
           <h3 className="h3-gap">Will the factory merge it?</h3>
           <MergeChecker />
         </div>
       </section>
 
+      <section className="band" id="play">
+        <div className="wrap">
+          <SecHead n={4} title="Try it yourself" sub="Make the moves. Then switch to an outside contributor and see what the factory refuses." />
+          <Playground />
+        </div>
+      </section>
+
       <section className="band alt" id="reference">
         <div className="wrap">
-          <h2>Reference</h2>
+          <SecHead title="Reference" sub="Every agent's steps, and every label and command." />
           <div className="tabs" role="tablist" aria-label="Reference">
             <button role="tab" aria-selected={ref === "agents"} className={"tab" + (ref === "agents" ? " on" : "")} onClick={() => setRef("agents")}>
               Agents and their steps
