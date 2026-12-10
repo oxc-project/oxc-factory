@@ -290,3 +290,4 @@
 - 13:10Z Bug-fix worker ready: fix/build-sandbox-lost-and-fix-schema @ 4da2fa1 (gate green, worker-reported); PR waits for the user in session_018ogydYicQthjWqYMbAmpGP. Open: failed fix rounds never retry (scheduler); container death cause unconfirmed (30-min inactivity timeout suspected). #124 t05 attempt 2 building.
 - 13:10Z User: "yes, draft the phase 4 issue now" (before #121 ends). Drafter session_018ogydYdz6vwg2teAZmz2Z2: E1, E3, #76, #78, plus fix-round retry (droppable) and the triage-on-directions gap.
 - 13:13Z Phase 4 draft ready: wip/phase4-direction-issue @ 60db540 (docs/phase4-direction-issue.md); waits for the user's approval to file + plan: run. Drafter done.
+- 13:20Z Filed #137 (phase 4) with plan: run at creation, on the user's yes. Branch to delete: wip/phase4-direction-issue. Drafter session_018ogydYdz6vwg2teAZmz2Z2 done.
