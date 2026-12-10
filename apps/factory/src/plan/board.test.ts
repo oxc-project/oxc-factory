@@ -610,6 +610,29 @@ describe("checkBoard", () => {
     });
   });
 
+  it("keeps the questions round a tasks revision carries, and refuses one out of range", () => {
+    const first = { ...board(), questions_round: 1 as const };
+    expect(checkBoard(JSON.stringify(first), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: first,
+    });
+    const second = { ...board(), questions_round: 2 as const };
+    expect(checkBoard(JSON.stringify(second), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: second,
+    });
+    const past = { ...board(), questions_round: 3 };
+    expect(checkBoard(JSON.stringify(past), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: [`board.json: questions_round is 3, not 1 or ${MAX_QUESTION_ROUNDS}`],
+    });
+    const text = { ...board(), questions_round: "1" };
+    expect(checkBoard(JSON.stringify(text), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: [`board.json: questions_round is "1", not 1 or ${MAX_QUESTION_ROUNDS}`],
+    });
+  });
+
   it("keeps task feedback on a board that waits for its re-plan, and refuses it elsewhere", () => {
     const item = {
       task: "t02",

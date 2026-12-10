@@ -675,6 +675,88 @@ describe("the plan Workflow", () => {
     await tasksRun.dispose();
   }, 120_000);
 
+  it("keeps the questions round when an answer on the tasks revision plans again", async () => {
+    const { sha, comment } = await publishQuestions("delivery-12");
+    scriptTasksRun();
+    // A writer answers q1: the answer run records it and starts the tasks run, which publishes
+    // the tasks revision with the round that asked the question.
+    const at = "2026-12-10T12:00:00Z";
+    comment.body = comment.body
+      .replace("- [x] **q1 a.**", "- [ ] **q1 a.**")
+      .replace("- [ ] **q1 b.**", "- [x] **q1 b.**");
+    const answer = answerTrigger("delivery-13", {
+      comment: comment.id,
+      revision: sha,
+      ticks: [{ kind: "option", question: "q1", choice: "b" }],
+      at,
+    });
+    const tasks = tasksTrigger(answer, sha);
+    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const answerRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(answer),
+      params: answer,
+    });
+    await answerRun.step("record-answers");
+    await answerRun.waitForStatus("complete");
+    await answerRun.dispose();
+    await tasksRun.waitForStatus("complete");
+    const published = (await tasksRun.output()) as { sha: string };
+    await tasksRun.dispose();
+    const tasksRevision = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, published.sha) ?? "",
+    ) as WrittenBoard;
+    expect(tasksRevision.questions_round).toBe(1);
+
+    // A writer's feedback on t01: this answer run records it and plans again in the same run.
+    const feedback = fakeGitHub().seedComment(ISSUE, {
+      body: "> Task t01: Add the page\nMake it smaller.",
+      user: "maintainer",
+      createdAt: "2030-01-01T00:00:00Z",
+    });
+    const second: PlanTrigger = {
+      issue: ISSUE,
+      kind: "answer",
+      deliveryId: "delivery-14",
+      sender: "maintainer",
+      comment: feedback.id,
+    };
+    const secondRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(second),
+      params: second,
+    });
+    const recorded = (await secondRun.step("record-answers")) as string;
+    await secondRun.waitForStatus("complete");
+
+    // The revision the answer run wrote keeps the round, so the cap is not reset by recording an
+    // answer on a tasks revision, and the re-plan's previous board carries it.
+    const recordedBoard = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, recorded) ?? "",
+    ) as WrittenBoard;
+    expect(recordedBoard.phase).toBeUndefined();
+    expect(recordedBoard.replan).toBe(true);
+    expect(recordedBoard.questions_round).toBe(1);
+    const replanned = (await secondRun.output()) as { status: string; sha: string };
+    expect(replanned.status).toBe("published");
+    const revision = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, replanned.sha) ?? "",
+    ) as WrittenBoard;
+    expect(revision.questions_round).toBe(1);
+    expect(revision.questions).toEqual([
+      {
+        id: "q1",
+        text: DESIGN_QUESTIONS.questions[0]!.text,
+        options: { a: "Static", b: "Server-rendered" },
+        recommended: "a",
+        kind: "design",
+      },
+    ]);
+    await secondRun.dispose();
+  }, 120_000);
+
   it("refuses a tasks run unless its questions revision is the tip and fully answered", async () => {
     const { sha } = await publishQuestions("delivery-9");
     expect(fakeSandbox().starts).toHaveLength(1);

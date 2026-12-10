@@ -1159,6 +1159,9 @@ export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: strin
  * the planner name existing paths, at the commit it read, and decides nothing about safety (the
  * build is held to the area whether or not it exists), while the default branch may since have
  * moved, so re-checking it here would put an approved board on hold for a rename.
+ * A tasks revision keeps the `questions_round` it carries, 1 or `MAX_QUESTION_ROUNDS` when it has
+ * one: an answer run writes the checked board as its new revision, so the round the design
+ * questions were asked in must survive it and reach the re-plan's previous board.
  */
 export function checkBoard(
   text: string,
@@ -1194,6 +1197,10 @@ export function checkBoard(
   }
   // A questions revision asks its design questions and plans no tasks yet: it has its own shape.
   if (board.phase === "questions") return checkQuestionsRevision(board);
+  // The round a tasks revision carries, so the cap holds across the re-plans after it; null for a
+  // board planned before questions had a round.
+  const round: 1 | 2 | null =
+    board.questions_round === 1 ? 1 : board.questions_round === MAX_QUESTION_ROUNDS ? 2 : null;
   const tasks = board.tasks.map(({ build: _build, merge: _merge, ...task }) => task);
   const implement = board.source === "implement";
   if (implement) {
@@ -1215,6 +1222,11 @@ export function checkBoard(
         `${task.id}: the board says build ${String(recorded.build)}, merge ${String(recorded.merge)}, but the policy now gives build ${task.build}, merge ${task.merge}`,
       );
     }
+  }
+  if (board.questions_round !== undefined && round === null) {
+    errors.push(
+      `${BOARD_FILE}: questions_round is ${JSON.stringify(board.questions_round)}, not 1 or ${MAX_QUESTION_ROUNDS}`,
+    );
   }
   errors.push(...answerErrors(checked.plan.questions, board.answers));
   const feedback = board.feedback ?? [];
@@ -1249,6 +1261,7 @@ export function checkBoard(
       base_sha: baseSha,
       plan_run: planRun,
       planned_at: plannedAt,
+      ...(round === null ? {} : { questions_round: round }),
       ...checked.plan,
       answers,
       replan,
