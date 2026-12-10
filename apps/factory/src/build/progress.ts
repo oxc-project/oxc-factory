@@ -154,7 +154,8 @@ export interface RunProgress {
   attempt: number;
   /** The fix round, for a fix run. */
   round: number | null;
-  cause: "review" | "conflict" | null;
+  /** What a fix round fixes: a review's findings, a merge conflict, or a writer's `/fix`. */
+  cause: "review" | "conflict" | "writer" | null;
   startedAt: number;
   stage: ProgressStage | null;
   stageAt: number;
@@ -357,6 +358,9 @@ const STAGE_PHRASES: Record<ProgressStage, string> = {
 
 function stagePhrase(run: RunProgress): string {
   if (run.stage === "implementing" && run.cause === "review") return "fixing the review's findings";
+  if (run.stage === "implementing" && run.cause === "writer") {
+    return "fixing what a writer asked for";
+  }
   if (run.stage === "implementing" && run.cause === "conflict") {
     return "building the task again on the default branch's head";
   }
@@ -479,7 +483,12 @@ export function failurePhrase(why: FailureWhy): string {
 
 function runLabel(run: RunProgress): string {
   if (run.round === null) return `Attempt ${run.attempt}`;
-  const cause = run.cause === "conflict" ? "merge conflict" : "review findings";
+  const cause =
+    run.cause === "conflict"
+      ? "merge conflict"
+      : run.cause === "writer"
+        ? "a writer's request"
+        : "review findings";
   return `Attempt ${run.attempt}, fix round ${run.round} (${cause})`;
 }
 

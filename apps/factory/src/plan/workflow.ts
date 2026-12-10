@@ -5,6 +5,7 @@ import { createBuilder } from "../build/builder.ts";
 import { draftComments } from "../build/draft.ts";
 import { progressComments, websiteUrl } from "../build/progress.ts";
 import { branchState, branchTip } from "../changes.ts";
+import { fixCommandProblem, fixRefusalBody } from "../fix-command.ts";
 import {
   appCredentials,
   connectApp,
@@ -33,6 +34,7 @@ import {
   buildPull,
   closedOutFact,
   carriedStatus,
+  fixRequestFact,
   mayRemoveStop,
   previousBoard,
   pullFacts,
@@ -1768,6 +1770,18 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         trigger.reason === "close-out" && trigger.sender ? await canPush(trigger.sender) : false;
       // A carried status was never rendered, so no tick was made against it.
       const closedOut = carried ? [] : closedOutFact(trigger.closeOut, closer, read.tip);
+      // A writer's `/fix` on a build pull request: the sender, the comment and its author are read
+      // live again here, never trusted from the trigger. A request that no longer stands starts
+      // nothing, and is not answered: it is as if it had never been made.
+      const fixProblem =
+        trigger.reason === "fix-request" && trigger.pr !== undefined
+          ? await fixCommandProblem(github, this.#repo, trigger.pr, trigger.comment)
+          : null;
+      const fixRequest = fixRequestFact(
+        trigger,
+        trigger.sender !== undefined && (await canPush(trigger.sender)),
+        fixProblem,
+      );
       const tasks: Record<string, TaskFacts> = {};
       for (const task of status?.tasks ?? []) {
         const run: RunOutcome = RUNNING_STATES.includes(task.state)
@@ -1814,7 +1828,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const schedule = nextActions(
         board,
         status,
-        { stop, resume, closedOut, tasks },
+        { stop, resume, closedOut, fixRequest, tasks },
         read.approvedSha,
       );
       let tip = read.tip;
@@ -1837,7 +1851,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tip,
         carried,
         state: schedule.status.state,
-        facts: { stop, resume, closedOut, tasks },
+        facts: { stop, resume, closedOut, fixRequest, tasks },
         actions: schedule.actions,
       });
       for (const [index, task] of schedule.status.tasks.entries()) {
@@ -1904,6 +1918,30 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         );
         for (const action of actions) await builder.dispatch(issue, action);
         log("advance-dispatched", { runId, issue, actions });
+      });
+    }
+    // A writer's `/fix` that started nothing is answered on its pull request, in fixed phrases:
+    // never the writer's words, and never a login. The marker makes a retried step update its own
+    // answer instead of posting another.
+    const refusals = advanced.actions.filter(
+      (action): action is Extract<Action, { kind: "fix-refused" }> => action.kind === "fix-refused",
+    );
+    if (refusals.length > 0) {
+      await step.do("advance-fix-refusals", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        for (const refusal of refusals) {
+          const marker = runMarker(`${runId}-fix-refused-${refusal.pr}`);
+          const body = [marker, fixRefusalBody(refusal.reason)].join("\n\n");
+          const url = await upsertMarkedComment(
+            github,
+            this.#repo,
+            refusal.pr,
+            botLogin,
+            marker,
+            body,
+          );
+          log("fix-refused", { runId, pr: refusal.pr, reason: refusal.reason, url });
+        }
       });
     }
     await step.do("advance-labels", GITHUB_RETRY, async () => {

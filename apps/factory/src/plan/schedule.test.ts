@@ -57,7 +57,7 @@ function board(tasks: BoardTask[]): Board {
   };
 }
 
-const QUIET: BoardFacts = { stop: null, resume: null, closedOut: [], tasks: {} };
+const QUIET: BoardFacts = { stop: null, resume: null, closedOut: [], fixRequest: null, tasks: {} };
 
 function facts(tasks: Record<string, Partial<TaskFacts>>, extra: Partial<BoardFacts> = {}) {
   const full: Record<string, TaskFacts> = {};
@@ -77,9 +77,11 @@ const kinds = (actions: Action[]) =>
       ? `build ${a.task}#${a.attempt}`
       : a.kind === "fix"
         ? `fix ${a.task}#${a.attempt}.${a.round} ${a.cause}`
-        : a.kind === "notify"
-          ? `notify ${a.notice.kind}`
-          : a.kind,
+        : a.kind === "fix-refused"
+          ? `refused #${a.pr} ${a.reason}`
+          : a.kind === "notify"
+            ? `notify ${a.notice.kind}`
+            : a.kind,
   );
 
 /** A status where `id` is in `state`, with a pull request when the state has one. */
@@ -226,6 +228,166 @@ describe("nextActions", () => {
       fix_rounds: MAX_FIX_ROUNDS,
     });
     expect(kinds(next.actions)).toEqual(["notify needs-person"]);
+  });
+
+  describe("a writer's /fix", () => {
+    const request = { comment: 900, pr: 7 };
+    const inReview = (b: Board, extra: Partial<BuildStatus["tasks"][number]> = {}) =>
+      withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD, ...extra });
+
+    it("starts a writer's round on an in-review task, naming the comment it read", () => {
+      const b = board([task("t01")]);
+      const next = nextActions(
+        b,
+        inReview(b),
+        facts({ t01: { pr: openPr() } }, { fixRequest: request }),
+        SHA,
+      );
+      expect(kinds(next.actions)).toEqual(["fix t01#1.1 writer"]);
+      expect(next.actions[0]).toMatchObject({
+        kind: "fix",
+        cause: "writer",
+        comment: 900,
+        pr: 7,
+        head: HEAD,
+      });
+      expect(next.status.tasks[0]).toMatchObject({
+        state: "fixing",
+        fix_cause: "writer",
+        fix_rounds: 1,
+      });
+      expect(check(b, next.status)).toMatchObject({ ok: true });
+    });
+
+    it("starts one on a ready task too", () => {
+      const b = board([task("t01")]);
+      const next = nextActions(
+        b,
+        inReview(b, { state: "ready" }),
+        facts({ t01: { pr: openPr(), review: "approve" } }, { fixRequest: request }),
+        SHA,
+      );
+      expect(kinds(next.actions)).toEqual(["fix t01#1.1 writer"]);
+      expect(next.status.tasks[0]).toMatchObject({ state: "fixing", fix_cause: "writer" });
+    });
+
+    it("counts against MAX_FIX_ROUNDS, and answers the request once they are used", () => {
+      const b = board([task("t01")]);
+      let status = inReview(b);
+      for (let round = 1; round <= MAX_FIX_ROUNDS; round++) {
+        const next = nextActions(
+          b,
+          status,
+          facts({ t01: { pr: openPr() } }, { fixRequest: request }),
+          SHA,
+        );
+        expect(kinds(next.actions)).toEqual([`fix t01#1.${round} writer`]);
+        // The round ended on the same head, which the scheduler read again.
+        status = {
+          ...next.status,
+          tasks: [{ ...next.status.tasks[0]!, state: "in-review", fix_cause: null }],
+        };
+        expect(check(b, status)).toMatchObject({ ok: true });
+      }
+      const capped = nextActions(
+        b,
+        status,
+        facts({ t01: { pr: openPr() } }, { fixRequest: request }),
+        SHA,
+      );
+      expect(kinds(capped.actions)).toEqual(["refused #7 cap"]);
+      expect(capped.status.tasks[0]).toMatchObject({
+        state: "in-review",
+        fix_rounds: MAX_FIX_ROUNDS,
+      });
+      expect(capped.changed).toBe(false);
+    });
+
+    it("answers every request that starts nothing on its pull request", () => {
+      const b = board([task("t01")]);
+      // No task's status names the pull request.
+      let next = nextActions(
+        b,
+        inReview(b, { pr: 8, head: HEAD }),
+        facts({ t01: { pr: openPr({ number: 8 }) } }, { fixRequest: request }),
+        SHA,
+      );
+      expect(kinds(next.actions)).toEqual(["refused #7 no-task"]);
+      // A round is already running on it.
+      const fixing = withTask(b, "t01", {
+        state: "fixing",
+        attempt: 1,
+        fix_rounds: 1,
+        fix_cause: "review",
+        pr: 7,
+        head: HEAD,
+      });
+      next = nextActions(
+        b,
+        fixing,
+        facts({ t01: { run: { kind: "running" }, pr: openPr() } }, { fixRequest: request }),
+        SHA,
+      );
+      expect(kinds(next.actions)).toEqual(["refused #7 running"]);
+      // A draft task's or a person's status names a pull request only one the checks refuse.
+      for (const [build, state] of [
+        ["draft", "in-review"],
+        ["person", "person-builds"],
+      ] as const) {
+        const own = board([task("t01", [], { build })]);
+        next = nextActions(
+          own,
+          withTask(own, "t01", { state, attempt: 1, pr: 7, head: HEAD }),
+          facts({ t01: { pr: openPr() } }, { fixRequest: request }),
+          SHA,
+        );
+        expect(kinds(next.actions)).toEqual([`refused #7 ${build}`]);
+      }
+      // The board is not building.
+      const stopped = { ...inReview(b), state: "stopped" as const, stopped: "person" as const };
+      next = nextActions(
+        b,
+        stopped,
+        facts({ t01: { pr: openPr() } }, { fixRequest: request }),
+        SHA,
+      );
+      expect(kinds(next.actions)).toEqual(["refused #7 stopped"]);
+    });
+
+    it("leaves the round to a blocking review when both want it", () => {
+      const b = board([task("t01")]);
+      const next = nextActions(
+        b,
+        inReview(b),
+        facts({ t01: { pr: openPr(), review: "blocking" } }, { fixRequest: request }),
+        SHA,
+      );
+      expect(kinds(next.actions)).toEqual(["fix t01#1.1 review"]);
+      expect(next.status.tasks[0]).toMatchObject({ state: "fixing", fix_cause: "review" });
+    });
+
+    it("starts nothing, and answers nothing, while every slot is taken", () => {
+      const b = board([task("t01"), task("t02"), task("t03"), task("t04")]);
+      const status = withTask(b, "t04", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+      for (const id of ["t01", "t02", "t03"]) {
+        Object.assign(
+          status.tasks.find((t) => t.id === id)!,
+          { state: "building", attempt: 1 },
+        );
+      }
+      const running = { run: { kind: "running" as const } };
+      const next = nextActions(
+        b,
+        status,
+        facts(
+          { t01: running, t02: running, t03: running, t04: { pr: openPr() } },
+          { fixRequest: request },
+        ),
+        SHA,
+      );
+      expect(next.actions).toEqual([]);
+      expect(next.status.tasks[3]!.state).toBe("in-review");
+    });
   });
 
   it("ends a fix round's task merged when its pull request merged, once the round ended", () => {
@@ -541,6 +703,22 @@ describe("parseStatus", () => {
     expect(errors(at(0, { state: "building" }))).not.toEqual([]);
     expect(errors({ ...base, state: "done" })).not.toEqual([]);
     expect(errors({ ...base, stopped: "budget" })).not.toEqual([]);
+  });
+
+  it("accepts a writer's fix cause, and still refuses fixing without one", () => {
+    const base = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    const fixing = (patch: object) => ({
+      ...base,
+      tasks: base.tasks.map((t, j) =>
+        j === 0
+          ? { ...t, state: "fixing", attempt: 1, pr: 1, head: HEAD, fix_rounds: 1, ...patch }
+          : t,
+      ),
+    });
+    for (const cause of ["review", "conflict", "writer"] as const) {
+      expect(errors(fixing({ fix_cause: cause }))).toEqual([]);
+    }
+    expect(errors(fixing({}))).toEqual(["status.json: t01: a fix cause goes with fixing only"]);
   });
 
   it("keeps a draft task without a pull request, and drafted to draft tasks", () => {

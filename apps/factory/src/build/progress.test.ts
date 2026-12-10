@@ -215,6 +215,15 @@ describe("renderProgress", () => {
     );
   });
 
+  it("names a writer's round and what it fixes in fixed phrases", () => {
+    const writer: BuildTrigger = { ...fix, cause: "writer", comment: 900 };
+    const started = apply(null, { stage: "implementing" }, { trigger: writer, runId: "w" })!;
+    expect(started.runs[0]!.cause).toBe("writer");
+    expect(render(started)).toContain(
+      "- **Attempt 1, fix round 2 (a writer's request)**, started 2026-12-08 10:02 UTC: fixing what a writer asked for since 10:03 UTC",
+    );
+  });
+
   it("links a draft's diff", () => {
     const ended = apply(apply(null, { stage: "drafting" })!, {
       end: { kind: "drafted", comment: 88 },

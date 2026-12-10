@@ -51,10 +51,10 @@ export interface TaskStatus {
   attempt: number;
   /** Failed build attempts counted against the retry cap since the last grant. */
   failures: number;
-  /** Fix rounds dispatched on its pull request (review findings or a conflict). */
+  /** Fix rounds dispatched on its pull request (review findings, a conflict or a writer's `/fix`). */
   fix_rounds: number;
   /** What the running fix round fixes; set exactly while `fixing`. */
-  fix_cause: "review" | "conflict" | null;
+  fix_cause: "review" | "conflict" | "writer" | null;
   pr: number | null;
   /** The pull request's head commit the scheduler last recorded. */
   head: string | null;
@@ -103,7 +103,7 @@ const statusSchema = z
           attempt: count,
           failures: count,
           fix_rounds: count,
-          fix_cause: z.enum(["review", "conflict"]).nullable(),
+          fix_cause: z.enum(["review", "conflict", "writer"]).nullable(),
           pr: z.number().int().positive().nullable(),
           head: sha.nullable(),
           reason: z.string().max(500).nullable(),

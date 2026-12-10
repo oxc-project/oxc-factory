@@ -20,7 +20,8 @@ import {
   type BuildStatus,
   type TaskStatus,
 } from "./status.ts";
-import { PLAN_LABELS } from "./webhook.ts";
+import { PLAN_LABELS, type PlanTrigger } from "./webhook.ts";
+import type { FixRefusal } from "../fix-command.ts";
 import { isBot } from "../webhook.ts";
 
 /**
@@ -141,6 +142,23 @@ export function closedOutFact(
 ): string[] {
   if (!closeOut || !writer || closeOut.status !== tip) return [];
   return [...closeOut.tasks];
+}
+
+/**
+ * `BoardFacts.fixRequest`: a `fix-request` advance's `/fix` comment and the pull request it is on,
+ * when its `sender` can push and the live re-read of the comment (`fixCommandProblem()`) found no
+ * `problem`. Null for every other advance, and for a request that no longer stands, which starts
+ * nothing: the writer can comment again.
+ */
+export function fixRequestFact(
+  trigger: Pick<PlanTrigger, "reason" | "pr" | "comment">,
+  sender: boolean,
+  problem: FixRefusal | null,
+): { comment: number; pr: number } | null {
+  if (trigger.reason !== "fix-request") return null;
+  if (trigger.pr === undefined || trigger.comment === undefined) return null;
+  if (!sender || problem !== null) return null;
+  return { comment: trigger.comment, pr: trigger.pr };
 }
 
 /** A pull request as `pulls.get` or `pulls.list` returns it, reduced to what `pullFacts` reads. */

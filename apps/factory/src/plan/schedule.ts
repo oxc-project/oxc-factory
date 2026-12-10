@@ -6,6 +6,7 @@
  * only delays work, and the caps below are enforced here. The scheduler (the plan agent's
  * `advance` run) gathers the facts and does the actions in steps.
  */
+import type { FixRefusal } from "../fix-command.ts";
 import type { Board } from "./board.ts";
 import {
   RUNNING_STATES,
@@ -19,8 +20,15 @@ import {
 export const MAX_RUNNING_TASKS = 3;
 /** Automatic retries of a failed build attempt, before the task is `failed`. */
 export const MAX_RETRIES = 1;
-/** Fix rounds per task (review findings or a conflict), before it needs a person. */
+/**
+ * Fix rounds per task, before it needs a person: the review's findings, a merge conflict, or a
+ * writer's `/fix` (each takes one, and a review's or a conflict's cause wins a shared round).
+ */
 export const MAX_FIX_ROUNDS = 2;
+
+/** What a fix round fixes: a review's findings, a merge conflict, or a writer's `/fix`. */
+export type FixCause = "review" | "conflict" | "writer";
+
 /** The implement step of a build attempt; past it, the attempt fails. */
 export const BUILD_STEP_MS = 2 * 60 * 60 * 1000;
 /** The fix step of a fix round; past it, the round fails. */
@@ -79,6 +87,10 @@ export interface TaskFacts {
  *   and a draft's once it is drafted), counting only
  *   ticks made after the status revision passed in was rendered: the only evidence that a person's
  *   work is merged. A resume never closes one out.
+ * - `fixRequest`: a writer's `/fix` on a build pull request, read live by id: the comment and the
+ *   pull request it is on. The review agent routed it; this advance re-read the comment and its
+ *   author's write access (`fixCommandProblem()`), so a deleted or edited comment, or one from
+ *   someone who cannot push, is not here. Null otherwise: the request starts nothing.
  * A task the map leaves out has no run, pull request or review; a read that fails must fail the
  * step, never leave a task out.
  */
@@ -86,6 +98,7 @@ export interface BoardFacts {
   stop: number | "unknown" | null;
   resume: number | null;
   closedOut: readonly string[];
+  fixRequest: { comment: number; pr: number } | null;
   tasks: Readonly<Record<string, TaskFacts>>;
 }
 
@@ -105,17 +118,25 @@ export type Action =
    * a repeat starts nothing new.
    */
   | { kind: "build"; task: string; attempt: number; board: string }
-  /** Start fix round `round` of board revision `board`, on the task's pull request, at `head`. */
+  /**
+   * Start fix round `round` of board revision `board`, on the task's pull request, at `head`.
+   * `comment` is the writer's `/fix` comment id (`cause: "writer"`), which the round reads again;
+   * absent on a review's or a conflict's round, and on a writer's round the scheduler resends
+   * without the request that named it.
+   */
   | {
       kind: "fix";
       task: string;
       attempt: number;
       round: number;
-      cause: "review" | "conflict";
+      cause: FixCause;
+      comment?: number;
       pr: number;
       head: string;
       board: string;
     }
+  /** Answer a writer's `/fix` on pull request `pr` that started nothing, in `reason`'s phrase. */
+  | { kind: "fix-refused"; pr: number; reason: FixRefusal }
   | { kind: "notify"; notice: Notice }
   /** Remove `plan: stop`, once the stop it asked for is recorded. */
   | { kind: "remove-stop-label" };
@@ -196,6 +217,32 @@ function observePull(
 }
 
 /**
+ * What a writer's `/fix` (`BoardFacts.fixRequest`) does to the board: the task whose `status.json`
+ * entry names that pull request starts a fix round of its own, in review, with rounds left, unless
+ * a review's or a conflict's round already wants it (that cause wins the shared round). Anything
+ * else starts nothing: `refuse` is the answer to post on the pull request, and `ignore` means none
+ * (the round it asked for runs anyway, or the task is past fixing).
+ */
+function writerFix(
+  board: Board,
+  s: BuildStatus,
+  request: { comment: number; pr: number },
+  wantsFix: ReadonlyMap<string, FixCause>,
+): { kind: "grant"; id: string } | { kind: "refuse"; reason: FixRefusal } | { kind: "ignore" } {
+  const task = s.tasks.find((t) => t.pr === request.pr);
+  if (!task) return { kind: "refuse", reason: "no-task" };
+  // A status `parseStatus()` would refuse names a pull request for a task the factory never built.
+  const built = board.tasks.find((t) => t.id === task.id)?.build;
+  if (built === "draft") return { kind: "refuse", reason: "draft" };
+  if (built === "person") return { kind: "refuse", reason: "person" };
+  if (task.state === "fixing") return { kind: "refuse", reason: "running" };
+  if (task.state !== "in-review" && task.state !== "ready") return { kind: "ignore" };
+  if (task.fix_rounds >= MAX_FIX_ROUNDS) return { kind: "refuse", reason: "cap" };
+  if (wantsFix.has(task.id)) return { kind: "ignore" };
+  return { kind: "grant", id: task.id };
+}
+
+/**
  * The scheduler's next step for an approved board. `status` is the board's `status.json`, already
  * checked by `parseStatus()`, or `null` before the first advance, which starts from
  * `initialStatus()` and names the tasks a person builds.
@@ -210,7 +257,9 @@ function observePull(
  * comment showed its box), the board is done when every task is merged, and stops when its
  * sandbox time reaches the budget. Only then, while the board
  * builds, are fix rounds and builds started, in board order, up to `MAX_RUNNING_TASKS` running;
- * a task starts once every task it depends on is merged.
+ * a task starts once every task it depends on is merged. A writer's `/fix` (`facts.fixRequest`)
+ * takes a round on the task whose status names its pull request when one is free; one that starts
+ * nothing is answered on the pull request, or ignored when a round it asked for runs anyway.
  */
 export function nextActions(
   board: Board,
@@ -268,7 +317,7 @@ export function nextActions(
     actions.push({ kind: "remove-stop-label" });
   }
 
-  const wantsFix = new Map<string, "review" | "conflict">();
+  const wantsFix = new Map<string, FixCause>();
   for (const task of s.tasks) {
     const { run, pr, review } = factsOf(task.id);
     if (task.state === "fixing" && pr && pr.number === task.pr && pr.state === "merged") {
@@ -368,8 +417,22 @@ export function nextActions(
     notices.push({ kind: "stopped", reason: "budget" });
   }
 
-  if (s.state === "building") {
+  const requested = facts.fixRequest;
+  if (s.state !== "building") {
+    if (requested) actions.push({ kind: "fix-refused", pr: requested.pr, reason: "stopped" });
+  } else {
     let running = s.tasks.filter((t) => RUNNING_STATES.includes(t.state)).length;
+    // A writer's `/fix` asks for a round on the task whose status names its pull request. The
+    // loop below starts it in board order, like any other round, with the comment it must read
+    // again; with every slot taken nothing starts it, and the writer can comment again.
+    if (requested) {
+      const answer = writerFix(board, s, requested, wantsFix);
+      if (answer.kind === "refuse") {
+        actions.push({ kind: "fix-refused", pr: requested.pr, reason: answer.reason });
+      } else if (answer.kind === "grant") {
+        wantsFix.set(answer.id, "writer");
+      }
+    }
     for (const task of s.tasks) {
       const run = factsOf(task.id).run;
       if (RUNNING_STATES.includes(task.state) && run.kind === "none") {
@@ -385,7 +448,8 @@ export function nextActions(
         task.state = "fixing";
         task.fix_rounds += 1;
         task.fix_cause = cause;
-        actions.push(dispatch(task, boardSha));
+        // A writer's round names the comment it must read again; a review's or conflict's none.
+        actions.push(dispatch(task, boardSha, cause === "writer" ? requested?.comment : undefined));
         running += 1;
       } else if (task.state === "waiting" && unblocked(board, s, task.id)) {
         task.state = "building";
@@ -408,11 +472,12 @@ export function nextActions(
 /**
  * The trigger that starts (or restarts) the task's current run, of board revision `board`: the
  * run is named by the revision (`buildRunId()`), so a re-plan never reuses the replaced board's.
+ * `comment` is a writer's `/fix` comment id, when this advance has the request that named it.
  */
-function dispatch(task: TaskStatus, board: string): Action {
+function dispatch(task: TaskStatus, board: string, comment?: number): Action {
   if (task.state === "fixing") {
-    return {
-      kind: "fix",
+    const fix = {
+      kind: "fix" as const,
       task: task.id,
       attempt: task.attempt,
       round: task.fix_rounds,
@@ -421,6 +486,7 @@ function dispatch(task: TaskStatus, board: string): Action {
       head: task.head!,
       board,
     };
+    return comment === undefined ? fix : { ...fix, comment };
   }
   return { kind: "build", task: task.id, attempt: task.attempt, board };
 }
