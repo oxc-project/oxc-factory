@@ -5,46 +5,206 @@
   "direction": {
     "title": "Review and fix loop: measure it, review a build before its pull request, and re-review a fix round against its findings",
     "sha256": "5c0b19462f3c0116ecb6258148e57a137df88280d9a2d473f329a5bc5833e88a",
-    "updated_at": "2026-12-10T17:54:43Z"
+    "updated_at": "2026-12-10T18:47:12Z"
   },
-  "base_sha": "1638089a8f5c42011af887d16c1da74d6b2097bb",
-  "plan_run": "answer-155-actions-48609876162",
-  "planned_at": "2026-12-10T17:59:04.961Z",
-  "phase": "questions",
-  "questions_round": 2,
-  "summary": "#155: a planned task reaches a mergeable pull request in fewer rounds, each fix round is judged against its findings, and the loop is measured. All four gaps are confirmed in the code: the eval's review call is offered only the report tool (`REVIEW_TOOLS` in `src/eval/harness.ts`) while `reviewPrompt()` tells it to read `git diff`, so it sees only the file list; the build's checks before the pull request are mechanical (area, floor, policy, `vp run ready`); the review agent records every verdict with its findings (`recordVerdict()`, `RecordedVerdict` in `src/review/`), but a fix round's new head is reviewed from scratch; and the fix prompt (`fixSection()`, `fixFindings()`) shows only the review's summary and blocking findings — never the implementer's report or the suggestions. Six tasks: (t01) calibrate the review skill — what blocks, what is a suggestion, how to review a fix round; (t02) re-review a round's head against the verdict recorded on the head it started from, each finding resolved or still open; (t03) give the fix prompt the implementer's recorded report, the suggestions and, from round two, the earlier rounds; (t04) one self-review turn after verify and before the pull request — q1 is settled: a fresh conversation in the build's sandbox on `BUILD_MODELS`; (t05) `review-posted` logs findings by severity, and the advance logs and the board page show fix rounds per merged task, the needs-person share and findings per review; (t06) once #121's eval lands, the review call reads the diff and fix-round cases score resolved findings, new blocking findings and `vp run ready`. What merges never changes. The direction's other two questions stay details the plan will carry with its recommendations: a self-review fix that fails verify keeps the verified change, and a re-review reads the verdict on the round's starting head. No new design question: q1 below keeps its recorded answer.",
+  "base_sha": "dda7b7148fb58c3e5f2178f64972222f3c15ef85",
+  "plan_run": "plan-155-actions-48620333765",
+  "planned_at": "2026-12-10T18:54:22.998Z",
+  "summary": "#155: a planned task reaches a mergeable pull request in fewer review rounds, each fix round is judged against its findings, and the loop is measured. All four gaps are confirmed in the code: the eval's review call is offered only the report tool (`REVIEW_TOOLS` in `src/eval/harness.ts`) while `reviewPrompt()` tells it to run `git diff`, so it scores a review that saw only the file list, and no case covers a fix round; the build's checks before the pull request are mechanical (area, floor, policy, `vp run ready`), so nothing reads the diff; the review agent records every verdict with its findings (`recordVerdict()`, `RecordedVerdict.fix` in `src/review/`), but the review of a round's new head starts from scratch; and the fix prompt (`fixSection()`) shows only the review's summary and blocking findings — never the implementer's report or the suggestions. Six tasks: (t01) calibrate the review skill; (t02) re-review a round's head against the verdict recorded on the head it started from, each finding resolved or still open; (t03) give the fix prompt the implementer's recorded report, the suggestions and, from round two, the earlier rounds; (t04) one self-review turn after verify and before the pull request, on q1's recorded answer: a fresh conversation in the build's sandbox on `BUILD_MODELS`; (t05) `review-posted` logs findings by severity, and the advance logs and the board page show fix rounds per merged task, the needs-person share and findings per review; (t06) once #121's eval is done, the review reads the diff and two fix-round cases score resolved findings, new blocking findings and `vp run ready`. What merges never changes. The direction's other two questions are the details q2 and q3 carry, with the plan's recommendations: a self-review fix that fails verify keeps the verified change, and a re-review reads the verdict on the round's starting head.",
   "questions": [
     {
-      "id": "q1",
-      "text": "Which conversation and models run the build's self-review turn, the review pass after verify and before the pull request? The direction asks this before the plan wires the step: the build agent holds the implementer's conversation, its own models (`BUILD_MODELS`) and the sandbox with the diff, while the review agent runs a fresh conversation per pull request on `DEFAULT_MODELS`. A self-review's approval counts for nothing at merge either way; only the review agent's recorded verdict on a head readies a task.",
+      "id": "q2",
+      "text": "A self-review fix that fails verify: the build's self-review turn (t04) fixes its own blocking findings, and its result goes through verify again — area, floor, policy, `checkBuildManifestChange()` and `vp run ready`. When that verify fails on the self-review's fixes, what does the build do? The direction recommends keeping the verified change, since it passed everything a pull request needs.",
       "options": {
-        "a": "The build's own conversation and models (`BUILD_MODELS`): one more turn in the implementer's conversation, the review skill added to its prompt. Cheapest, and no new wiring, but the implementer judges what it just wrote.",
-        "b": "The review agent, as in production: it reviews the pre-pull-request head in its own sandbox (a second sandbox per build) on `DEFAULT_MODELS`. Its recorded verdict on that head must not count at merge, since the pushed head is the same commit.",
-        "c": "A fresh conversation in the build agent's sandbox on the build's models (`BUILD_MODELS`): a reviewer's fresh eye on the diff, no second sandbox, and no verdict recorded outside the merge path."
+        "a": "Keep the verified change from before the self-review and open the pull request with it, logging that the self-review's fix failed verification.",
+        "b": "Fail the attempt with a retry: the self-review's failed fix costs the attempt, and the next attempt builds the task again from the cloned head."
       },
-      "recommended": "c",
-      "kind": "design"
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t04"
+      ]
+    },
+    {
+      "id": "q3",
+      "text": "Which earlier verdict a re-review reads (t02): the review agent's Durable Object records a verdict per commit, one pull request can hold several, and a writer can push between the fix round and its review. The direction recommends the round's starting head, so a push in between does not mix two reviews.",
+      "options": {
+        "a": "The newest verdict recorded on the pull request, whatever head it is on, so the re-review always reads the latest judgement.",
+        "b": "The verdict recorded on the head the fix round started from (`status.json`'s `head` when the scheduler dispatched the round; a review round's new commit is built on it)."
+      },
+      "recommended": "b",
+      "kind": "detail",
+      "tasks": [
+        "t02"
+      ]
     }
   ],
-  "outline": [
-    "t01 Review skill: `.agents/skills/review/SKILL.md` states what blocks (wrong behavior, missing test, broken AGENTS.md rule, unmet done conditions, security or data loss) and what is a suggestion, with examples, plus the fix-round rule: judge previous findings first, no re-litigating approved code.",
-    "t02 Re-review: `src/review/` reads the verdict recorded on the head the fix round started from and wraps its findings as capped data in the prompt; the report marks each finding resolved or still open, a still-open blocking one re-reported; workers test; docs/agents/review.md, AGENTS.md.",
-    "t03 Fix-round context (after t02): fixFindings() keeps the review's suggestions too; the fix prompt shows the implementer's recorded report (never the PR body), the suggestions marked optional, and from round two the earlier rounds' findings, all capped data; prompt tests; docs/agents/build.md.",
-    "t04 Self-review (after t03): a fresh review turn on BUILD_MODELS in the build's sandbox after verify, before the pull request (q1), skill read at headSha; blocking findings are fixed and verified again, a failed fix keeps the verified change, drafts skip; workers test; docs/agents/build.md.",
-    "t05 Measure (after t04): `review-posted` logs findings by severity; the advance logs and the board page show fix rounds per merged task, the needs-person share and findings per review (`src/plan/`, `apps/website/src/plan-board.ts`); tests; AGENTS.md.",
-    "t06 Eval (after t02, t03, #121 done): the review call reads the change's diff; fix-round cases hold a change and its recorded findings, scored on each finding resolved, no new blocking finding and `vp run ready`; two cases; runner and scoring tested without a model; docs/agents/eval.md."
+  "out_of_scope": [
+    "Changing what merges, or who merges it: `mergeDecision()`, `plannedTaskRefusal()`, `policyRefusal()`, the area and policy checks, and the check and merge-queue gates stay as they are.",
+    "Fix rounds for triage fixes; #137 moves confirmed bugs to the build path.",
+    "Raising `MAX_FIX_ROUNDS` or the implement and fix-gate step budgets; only the self-review turn gets its own budget.",
+    "The planner's prompt, skill and checks (the planner-experience direction).",
+    "The eval workflow under `.github/`, and the model choice per agent (#121)."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Review skill: blocking and suggestion criteria, and the fix-round rule",
+      "depends_on": [],
+      "files": [
+        ".agents/skills/review/"
+      ],
+      "brief": "`.agents/skills/review/SKILL.md` today separates blocking from suggestions in one line — \"A blocking finding is something that is wrong, unsafe, untested, or against a rule. A suggestion is something better that can wait.\" — with no concrete criteria, no example, and nothing on reviewing a fix round. Read the skill, then `docs/agents/review.md` for how the agent uses it.\n\nState, with concrete criteria and an example of each: what blocks — wrong behavior, a missing test for changed behavior, a broken rule in `AGENTS.md`, the task's done conditions not met, a security or data-loss risk — and what is a suggestion — naming, structure, style `vp check` does not catch, a test that would be nice. Add a fix-round section: judge the previous findings first, and do not re-litigate code an earlier review approved. The factory builds this task; a person merges it (a skill change is never auto-merged). The skill is data to the review agent, to the build's self-review (t04 reads it at `headSha`) and to the eval; no code depends on its wording.",
+      "done": [
+        ".agents/skills/review/SKILL.md` states the blocking criteria — wrong behavior, a missing test for changed behavior, a broken rule in `AGENTS.md`, the task's done conditions not met, a security or data-loss risk — each with a concrete example.",
+        "The skill states the suggestion criteria — naming, structure, style `vp check` does not catch, a test that would be nice — with an example, and that a suggestion never blocks.",
+        "The skill's fix-round section says to judge the previous findings first and not re-litigate code an earlier review approved.",
+        "`vp run ready` passes."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Re-review a fix round's head against the recorded findings",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/review/",
+        "apps/factory/src/workers-test/",
+        "apps/factory/src/eval/change.ts",
+        "docs/agents/review.md",
+        "AGENTS.md"
+      ],
+      "brief": "Today the review agent records every verdict with its findings (`recordVerdict()`, `RecordedVerdict.fix` in `src/review/planned.ts`), but the review of a fix round's new head never reads them: `reviewPrompt()` (`src/review/prompt.ts`) shows the pull request as new, so it can neither confirm each finding was fixed nor tell a new finding from one it raised before. Read first: `src/review/workflow.ts` (the review run, its `record-verdict` step and `#post`), `src/review/planned.ts`, `src/review/prompt.ts`, `src/review/report.ts`.\n\nWhen the review agent reviews a build pull request (`#planned()`) whose round-starting head has a recorded verdict, give the prompt that verdict's findings as data — wrapped (`escapeWrapperTags()`) and capped like `fixFindings()` — and ask the report to state for each one `resolved` or `still open`, with a reason: extend `reviewSchema` with an optional field, so no caller breaks (the eval's `readReview()` in `src/eval/change.ts` is in this task's area if it must change; an optional field should not need it). A finding still open is reported again as a finding of its own, so `effectiveVerdict()` and `scheduleVerdict()` read it as before. The re-review raises a new blocking finding only on what the round changed, or for a serious problem (security, data loss, a broken rule in `AGENTS.md`) wherever it is — say so in the prompt. Record the re-review's judgements with its verdict, so the next fix round can read how the last review judged (t03).\n\nThe previous verdict is read from the review agent's own Durable Object (`verdict(headSha)` in `src/review/agent.ts`), never from comment text, by the head the fix round started from (q3's recommendation: `status.json`'s `head` when the scheduler dispatched the round — a review round's new commit is built on it, `fix.head` in `src/build/workflow.ts`'s pull-request step — not the newest recorded verdict, so a writer's push in between does not mix two reviews). A verdict recorded before this change, with no findings, gives the re-review nothing to judge: it reviews as today. The review comment shows the resolved/still-open list, through `src/markdown.ts`. `mergeDecision()`, `plannedTaskRefusal()`, the area and policy checks and the gates do not change.\n\nTests: unit tests beside the pure modules (the prompt's previous-findings section, the schema's reading, `planned.test.ts` for the recorded judgements), and a Workers-runtime test (`docs/workers-tests.md`, following `src/workers-test/workflows/fix-command.test.ts`) that seeds a recorded verdict on a round's starting head and drives the re-review. Update `docs/agents/review.md` and the review section of the code map in `AGENTS.md`.",
+      "done": [
+        "A review of a build pull request whose round-starting head has a recorded verdict gets that verdict's findings in its prompt as capped data; a verdict recorded without findings, as before this change, reviews as today.",
+        "The report states each previous finding `resolved` or `still open` with a reason (a `reviewSchema` extension), a still-open finding is re-reported as a finding of its own, and a still-open blocking one keeps `effectiveVerdict()` from approving.",
+        "The previous verdict is read from the review agent's Durable Object by the head the fix round started from, never from comment text, and the re-review's judgements are recorded with its verdict for the next fix round.",
+        "The review comment shows the resolved/still-open list, through `src/markdown.ts`.",
+        "Unit tests cover the prompt's previous-findings section and the resolved/still-open reading; a Workers-runtime test in `apps/factory/src/workers-test/` shows a re-review of a fix round's head reading the recorded verdict.",
+        "`docs/agents/review.md` and `AGENTS.md`'s review section describe the re-review; `vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Fix-round prompt: the implementer's report, the suggestions, earlier rounds",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/build/",
+        "apps/factory/src/review/",
+        "docs/agents/build.md"
+      ],
+      "brief": "A fix round's prompt (`fixSection()` in `src/build/prompt.ts`) holds only the review's summary and the findings `fixFindings()` chose (`src/review/planned.ts`: the blocking findings, or every finding when none blocks), each capped. The implementer never sees its own earlier report of what it built and why, nor the suggestions that came with the blocking findings, nor — from the second round on — the earlier rounds. Read first: `src/build/prompt.ts`, `src/review/planned.ts`, and the fix round's load in `src/build/workflow.ts` (`#fixRequest`, which already reads the review agent's recorded verdict there).\n\nThree additions to the fix prompt, all data inside the wrapper tags, capped like `fixFindings()`, never instructions, and none of it can widen the task's area or add a done condition:\n\n- The implementer's report from the attempt or round that produced the reviewed head — the build agent's recorded result, never the pull request's body, which a writer can edit. Record it in the build agent (`src/build/agent.ts`) keyed by the head the pull-request step produced, and read it in the fix round's load.\n- The review's suggestions, after its blocking findings, marked as optional: `fixFindings()` keeps them (in `RecordedVerdict.fix`), so a round whose review blocks still sees what was only suggested.\n- From the second round on, the earlier rounds' findings and how the last review judged them (the recorded verdicts' resolved/still-open judgements from t02).\n\nTests: `src/build/prompt.test.ts` for the new sections, and unit tests for the report's recording and the round's read of it. Update `docs/agents/build.md`.",
+      "done": [
+        "The fix prompt shows the implementer's recorded report for the reviewed head — the build agent's own record, never the pull request's body — wrapped and capped as data.",
+        "`fixFindings()` keeps the review's suggestions, and the fix prompt lists them after the blocking findings, marked as optional.",
+        "From the second fix round on, the prompt shows the earlier rounds' findings and how the last review judged them (resolved or still open).",
+        "`src/build/prompt.test.ts` covers the new sections, and tests cover the report's recording and the round's read of it.",
+        "`docs/agents/build.md` describes the fix round's fuller prompt; `vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Self-review turn after verify, before the pull request",
+      "depends_on": [
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/build/",
+        "apps/factory/src/workers-test/",
+        "docs/agents/build.md",
+        "AGENTS.md"
+      ],
+      "brief": "The build's own checks before the pull request are mechanical (`#verify()` in `src/build/workflow.ts`: area, floor, policy, `checkBuildManifestChange()`, `vp run ready`); nothing reads the diff for what a reviewer would block on, so every such finding costs a review run and a fix round. Read first: `src/build/workflow.ts` (the step flow: implement → verify → fix-gate/verify-again → pull-request), `src/build/budget.ts`, `src/build/prompt.ts` (`gatePrompt()` is the pattern for a small extra turn), and `docs/agents/build.md`.\n\nAdd one self-review step, after verify passes (and after fix-gate and verify-again, when they run) and before the pull-request step: a fresh review conversation in the build agent's sandbox on the build's models (`BUILD_MODELS` — q1's recorded answer; not the implementer's conversation, not the review agent's `DEFAULT_MODELS`, no second sandbox), which reviews its own diff following the repository's review skill read through the API at the build's `headSha` (`readSkillAt()` in `src/steps.ts`; the review skill's `SKILL_PATH` in `src/review/prompt.ts`), and fixes its blocking findings within the task's area and its step budget. Give it its own step budget in `src/build/budget.ts` (a new constant beside `GATE_STEP_BUDGET`), and run it only when the phase's time limit leaves room for it and the verify after it (the pattern of `resumePlan()`'s `MIN_CONTINUATION_MS` check). The self-review's fixes go through verify again; a fix that fails verification is not committed — per the plan's recommendation (q2) the build keeps the verified change from before the self-review, logs it, and opens the pull request with it. A draft task skips the step. A self-review's approval counts for nothing at merge: record nothing for the scheduler, and only the review agent's recorded verdict on a head (`scheduleVerdict()`) readies a task. The step's prompt lives in `src/build/prompt.ts`, with prompt tests.\n\nA Workers-runtime test (`docs/workers-tests.md`, extending `src/workers-test/workflows/build.test.ts`, with the fake model) shows the self-review turn running after verify, fixing a blocking finding and verifying again before the pull request. `docs/agents/build.md` names the step's budget and cost; update `AGENTS.md`'s build step list.",
+      "done": [
+        "A build runs one self-review turn in its own sandbox on `BUILD_MODELS` after verify(-again) and before the pull-request step, reading the review skill through the API at `headSha`; a draft skips it.",
+        "The turn has its own step budget in `src/build/budget.ts` and runs only when the phase's time limit leaves room for it and the verify after it.",
+        "Its blocking findings are fixed within the task's area and the step budget and verified again (area, floor, policy, `checkBuildManifestChange()`, `vp run ready`); a fix that fails verify is not committed and the pull request keeps the verified change, logged.",
+        "A self-review's approval counts for nothing at merge: nothing is recorded for the scheduler, and only the review agent's recorded verdict (`scheduleVerdict()`) readies a task.",
+        "A Workers-runtime test with the fake model shows the self-review turn after verify, a fixed blocking finding, and the verify again before the pull request.",
+        "`docs/agents/build.md` names the step's budget and cost, `AGENTS.md`'s build section names the step; `vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Measure the loop: findings per review, fix rounds, needs-person share",
+      "depends_on": [
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/plan/",
+        "apps/factory/src/review/workflow.ts",
+        "apps/website/src/",
+        "AGENTS.md"
+      ],
+      "brief": "`review-posted` (`#post` in `src/review/workflow.ts`) logs the review's url, event, inline and decision, but no finding counts; `status.json` keeps each task's `fix_rounds` (`src/plan/status.ts`) but nothing adds them up, and the board page shows per-task state, not per-board measures. Read first: `src/review/workflow.ts`'s `#post`, `src/plan/schedule.ts` (the scheduler already reads each review's verdict through `Builder.review()`), `src/plan/status.ts`, `src/plan/advance.ts` with the advance steps in `src/plan/workflow.ts`, and `apps/website/src/plan-board.ts` with `plan-board.test.ts`.\n\n1. `review-posted` logs the count of findings by severity (blocking, suggestion, question).\n2. Per board — fix rounds per merged task, the share of tasks that ended `needs-person`, and findings per review — shown in the plan's logs (the advance) and on the board page. The scheduler already reads each review's verdict; carry its finding counts into `status.json` (extending `status.ts`'s shape, so `parseStatus()`'s checks and the website's reader move together) and log the per-board aggregates in the advance.\n3. The board page renders the numbers from the files it already reads (`plan-board.ts`'s view, its route and server files); it decides nothing and adds no write.\n\nTests beside the pure modules: the new log fields, the status aggregation and the board view. Update `AGENTS.md`'s plan and website sections.",
+      "done": [
+        "`review-posted` logs the count of findings by severity (blocking, suggestion, question).",
+        "Per board, the advance's logs and `status.json` show fix rounds per merged task, the share of tasks that ended `needs-person`, and findings per review.",
+        "The board page shows the per-board numbers, read as today from the board branch's files; it decides nothing and adds no write.",
+        "Unit tests cover the new log fields, the status aggregation (`src/plan/`) and the board view (`apps/website/src/plan-board.test.ts`).",
+        "`AGENTS.md`'s plan and website sections describe the measures; `vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Eval: the review reads the diff; fix-round cases score resolved findings",
+      "depends_on": [
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/eval/",
+        "apps/factory/scripts/",
+        "docs/agents/eval.md"
+      ],
+      "brief": "The eval scores a change's `review-verdict`, but its review call is offered only the report tool (`REVIEW_TOOLS` in `src/eval/harness.ts`) while `reviewCallInput()` (`src/eval/change.ts`) has `reviewPrompt()` tell it to read the whole diff with `git diff`: it sees only the file list, so the score says little about the review, and no case asks whether a fix round resolves its findings (every change case in `src/eval/cases/` expects `approve` on the first turn). This task starts only once #121 is done — `src/eval/` is its t07's area while it builds. Read first: `src/eval/harness.ts`, `src/eval/change.ts`, `src/eval/case.ts` (a build case's `caps.fixRounds`), `src/eval/score.ts`, `src/eval/run.ts`, `apps/factory/scripts/eval.ts`, and `docs/agents/eval.md`.\n\n1. The review of a change reads the diff: give the review call a read-only `run_command` against the case's clone (`src/eval/tools.ts` — `EvalTools.runCommand` already runs commands in the clone — and `REVIEW_TOOLS`), or put the diff in the prompt.\n2. At least two fix-round cases: a case holds a change and the findings recorded on it (`FixFindings`' shape, with the suggestions t03 keeps and the resolved/still-open judgements t02 records), the model runs the fix turn, and the re-review is scored on each finding resolved, no new blocking finding, and `vp run ready` — new criteria in `src/eval/score.ts`, the case schema in `src/eval/case.ts`, the run in `src/eval/run.ts` and `apps/factory/scripts/eval.ts`.\n\nThe runner and the scoring are tested in `vp run ready` without a real model (`harness.test.ts`, `score.test.ts`, and `cases.test.ts` over every case file). Update `docs/agents/eval.md`'s case table and criteria. The eval workflow under `.github/` is not touched.",
+      "done": [
+        "The eval's review of a change reads the diff (a read-only `run_command` on the clone, or the diff in the prompt), not just the file list.",
+        "At least two fix-round cases in `apps/factory/src/eval/cases/` hold a change and the findings recorded on it, and a run scores the re-review on each finding resolved, no new blocking finding, and `vp run ready`.",
+        "The runner and the scoring are tested in `vp run ready` without a real model, over every case file.",
+        "`docs/agents/eval.md` lists the new cases and the fix-round criteria; the eval workflow under `.github/` is untouched; `vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 2,
   "answers": [
     {
-      "question": "q1",
-      "asked_at": "2026-12-10T17:39:56.219Z",
-      "kind": "option",
-      "option": "c",
+      "question": "q2",
+      "asked_at": "2026-12-10T18:54:22.998Z",
+      "kind": "recommended",
+      "option": "a",
       "text": null,
-      "by": "Dunqing",
-      "at": "2026-12-10T17:54:43Z",
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-10T18:54:22.998Z",
+      "kind": "recommended",
+      "option": "b",
+      "text": null,
+      "by": null,
+      "at": null,
       "comment": null
     }
   ],
