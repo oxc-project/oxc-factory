@@ -206,3 +206,7 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-10 15:45Z (r7): bug 3
 - Worker found no log access; ruled out inactivity timeout, deploys, OOM, instance cap, stale generation; leaves a platform stop. User, asked (a) sandbox-exit diagnostic vs (b) close: "go ahead" with (a), r7's recommendation. Also open: Access for the log API (C2) so sessions can read run logs.
+
+## 2026-12-10 16:24Z (r7): "i think you can decide everything, include 3"
+- Delegation widened: r7 decides next steps itself (PRs, merges, posts and filing issues still need the user's own approval where the permission check requires it).
+- r7 decided: bug 4 worker (persist a granted /fix that found no slot, else reply); draft the planner-experience issue now; #137 t02 now, with README.md, AGENTS.md, docs/**/*.md only. **/*.test.ts held: deploy.yml runs vp run ready in the same job right before the secrets step, and tests_and_build_configs_run_at_deploy is enforced only for bump-deps, so an auto-merged factory-written test would run in the deploy job. Unhold it once tests run apart from the deploy step (a .github change, the user's).
