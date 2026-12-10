@@ -14,7 +14,6 @@ import { z } from "zod";
 import { buildSchema } from "../build/report.ts";
 import { planOutputSchema } from "../plan/board.ts";
 import { reviewSchema } from "../review/report.ts";
-import { fixSchema } from "../triage/report.ts";
 
 /** `run_command`: a bash command in the clone. */
 export const RUN_COMMAND = "run_command";
@@ -26,7 +25,7 @@ export const FETCH_URL = "fetch_url";
 export const REPORT_PLAN = "report_plan";
 /**
  * The report tool the factory gives every `step.prompt` turn (`REPORT_TOOL` in
- * `src/build/prompt.ts`): the build report, the triage fix report and the review all end in it.
+ * `src/build/prompt.ts`): the build report and the review end in it.
  */
 export const REPORT_TURN = "think_final_answer";
 
@@ -58,9 +57,6 @@ export const REPORT_PLAN_DESCRIPTION =
 export const REPORT_BUILD_DESCRIPTION =
   "Return the build report: whether the workspace now holds the task's change and passes verification, what the change does and how it meets each done condition, and the tests you added. Calling it ends the turn, so call it once `vp run ready` passes.";
 
-export const REPORT_FIX_DESCRIPTION =
-  "Return the fix report: whether the workspace now holds a fix that passes verification, why not when it does not, and the regression tests you added. Calling it ends the turn, so call it once `vp run ready` passes.";
-
 export const REPORT_REVIEW_DESCRIPTION =
   "Return the review: your verdict, a short summary of the change and your assessment, your findings and the checks you ran.";
 
@@ -90,9 +86,6 @@ export const reportPlanInput = planOutputSchema;
 /** The build report an implement turn returns, with the agent's own schema. */
 export const reportBuildInput = buildSchema;
 
-/** The fix report a triage fix turn returns, with the agent's own schema. */
-export const reportFixInput = fixSchema;
-
 /** The review a review call returns, with the agent's own schema. */
 export const reportReviewInput = reviewSchema;
 
@@ -119,13 +112,6 @@ export const reportBuildTool: ReportTool = {
   name: REPORT_TURN,
   description: REPORT_BUILD_DESCRIPTION,
   schema: reportBuildInput,
-};
-
-/** The triage fix step's report tool: the fix report. */
-export const reportFixTool: ReportTool = {
-  name: REPORT_TURN,
-  description: REPORT_FIX_DESCRIPTION,
-  schema: reportFixInput,
 };
 
 /** The review step's report tool: the review. */

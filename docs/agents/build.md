@@ -49,7 +49,7 @@ The round's push is reviewed as usual, and merges as any round does ([Merging](#
 
 ## Merging
 
-A person merges a planned task's pull request unless the repository's policy lists every path it changes under `auto_merge["planned-task"]`; then the review agent may merge it, under the same rules as a triage fix, while the task is still on the approved board and every path is within its area (see [review](review.md)). This repository lists `README.md`, `AGENTS.md` and Markdown under `docs/`, so a planned task that changes only those may merge without a person. When a pull request merges, the scheduler starts the tasks that waited for it; when every task is merged, it comments on the issue and the board is done.
+A person merges a planned task's pull request unless the repository's policy lists every path it changes under `auto_merge["planned-task"]`; then the review agent may merge it, under the factory's floors and the policy, while the task is still on the approved board and every path is within its area (see [review](review.md)). This repository lists `README.md`, `AGENTS.md` and Markdown under `docs/`, so a planned task that changes only those may merge without a person. When a pull request merges, the scheduler starts the tasks that waited for it; when every task is merged, it comments on the issue and the board is done.
 
 ## Limits
 

@@ -63,8 +63,10 @@ const pattern = z
 const patterns = z.array(pattern).max(MAX_PATTERNS);
 
 /**
- * The kinds of the App's own pull requests that can merge without a person: a triage fix, a
- * bump-deps pull request, and a planned task the build agent opened from an approved plan board.
+ * The kinds of the App's own pull requests that can merge without a person: a bump-deps pull
+ * request, and a planned task the build agent opened from an approved plan board. `triage-fix` is
+ * the triage agent's old fix pull request, which the factory no longer opens: nothing reads its
+ * list, and it stays a kind so that a policy that still lists one parses, on every repository.
  */
 export const AUTO_MERGE_KINDS = ["triage-fix", "bump-deps", "planned-task"] as const;
 

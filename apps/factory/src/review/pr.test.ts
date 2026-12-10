@@ -317,3 +317,45 @@ describe("loadPullRequest", () => {
     expect(pr.eligibility).toEqual(REFUSED);
   });
 });
+
+describe("the App's own pull requests", () => {
+  /** A pull request the App opened from `ref` in this repository, all its commits its own. */
+  const app = (ref: string): Partial<Mocked> => ({
+    pr: {
+      user: { login: BOT, type: "Bot" },
+      head: {
+        sha: HEAD,
+        ref,
+        repo: { full_name: "oxc-project/oxc-factory", owner: { login: "oxc-project" } },
+      },
+    },
+    commits: [{ author: { login: BOT } }],
+  });
+
+  it("refuses triage's old fix branch, which the factory no longer opens", async () => {
+    const { pr } = await load(app("factory/triage-42"));
+    expect(pr.eligibility).toEqual({
+      eligible: false,
+      reason: "the factory opened it, but not as a planned task",
+    });
+  });
+
+  it("takes a build branch's pull request as its planned task", async () => {
+    const { pr } = await load(app("factory/build-137-t05"));
+    expect(pr.eligibility).toEqual({
+      eligible: true,
+      as: "planned-task",
+      issue: 137,
+      task: "t05",
+    });
+  });
+
+  it("refuses a build branch someone else pushed to", async () => {
+    const mocked = { ...app("factory/build-137-t05"), commits: [{ author: { login: "alice" } }] };
+    const { pr } = await load(mocked);
+    expect(pr.eligibility).toEqual({
+      eligible: false,
+      reason: "someone else pushed commits to this planned task",
+    });
+  });
+});

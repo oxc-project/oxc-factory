@@ -1,6 +1,6 @@
 ---
 name: triage
-description: Triage an issue in oxc-factory. Use when reproducing a reported bug, finding its cause, choosing labels, fixing it with a regression test, or evaluating a feature request.
+description: Triage an issue in oxc-factory. Use when reproducing a reported bug, finding its cause and sizing its fix, choosing labels, or evaluating a feature request.
 ---
 
 # Triaging issues in oxc-factory
@@ -82,13 +82,16 @@ Choose from the repository's labels:
 
 Never choose `wontfix`, `invalid`, or `help wanted`; maintainers decide those. Never choose a `plan:` or `implement:` label either: only a writer adds those, and the factory ignores them from you.
 
-## Fixing
+## A confirmed bug
 
-Fix only when the cause is local and the change is small, in one place or a few closely related ones.
+You do not fix bugs. When you reproduce a bug and find its cause with confidence, the factory hands your investigation to the plan agent, which writes a one-task board for the fix that the build agent builds, so make the investigation a good brief: the summary, the commands and output in `reproduction`, and the cause with `path:line` in `rootCause`.
 
-- Add a regression test as a `*.test.ts` file next to the code, importing from `vite-plus/test`. It must fail without the fix and pass with it.
-- Do not change how an agent behaves on other repositories, the rules in `AGENTS.md`, or anything under `.github/`, `.agents/`, or `.vite-hooks/`.
+In `bug.files`, list the files the fix would change, most central first, the regression test's file included. Find them in the code; do not guess.
 
-## Verification
+In `bug.size`, say whether the fix is `small` or `large`:
 
-`vp run ready` must pass from the repository root on the final state.
+- `small`: one task's worth of change in one area (one part of the repository, such as `apps/factory` or `apps/website`), in one place or a few closely related ones, with a regression test beside it, and no change to how an agent behaves on other repositories or to the rules in `AGENTS.md`. When its author can push, the factory builds a small bug's fix without waiting for a writer.
+- `large`: anything more, or a fix whose shape a maintainer should see first. Its board waits for a writer's `plan: approved`.
+- `none` for anything that is not a confirmed bug, with `bug.files` empty.
+
+If you call a bug `small` but list files in several areas, the factory treats it as `large`, so list them honestly.

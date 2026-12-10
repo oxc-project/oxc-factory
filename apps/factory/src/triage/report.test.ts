@@ -2,15 +2,20 @@ import { describe, expect, it } from "vite-plus/test";
 import { escapeWrapperTags, renderIssue, type IssueContext } from "./context.ts";
 import { finalState, planHandOff, selectClassificationLabels, staleStateLabels } from "./labels.ts";
 import {
+  MAX_HAND_OFF_CHARS,
+  MAX_HAND_OFF_FILES,
+  bugHandOff,
   commentMarker,
+  handOffApproves,
   investigationSchema,
+  isSmallBug,
   nextStep,
-  prTitle,
+  noHandOffReason,
   renderComment,
-  renderPrBody,
-  shouldFix,
+  renderHandOff,
+  shouldHandOff,
   spansAreas,
-  type FixReport,
+  type HandOff,
   type Investigation,
 } from "./report.ts";
 
@@ -24,6 +29,7 @@ function investigation(overrides: Partial<Investigation> = {}): Investigation {
     duplicateOf: 0,
     questions: [],
     labels: ["bug"],
+    bug: { size: "small", files: ["src/tools.ts", "src/tools.test.ts"] },
     feature: {
       recommendation: "none",
       rationale: "",
@@ -45,6 +51,7 @@ function featureRequest(
     reproduction: { status: "not-applicable", steps: "", evidence: "" },
     rootCause: "",
     labels: ["enhancement"],
+    bug: { size: "none", files: [] },
     feature: {
       recommendation,
       rationale: "It fits the mission; cc @someone <!-- x -->",
@@ -56,31 +63,21 @@ function featureRequest(
   });
 }
 
-const fixReport: FixReport = {
-  fixed: true,
-  reason: "",
-  title: "fix(factory): keep the last line in truncateTail",
-  summary: "Slice from the right offset.",
-  tests: ["apps/factory/src/tools.test.ts"],
-};
-
 describe("finalState", () => {
   it("follows the investigation", () => {
-    expect(finalState(investigation(), true)).toBe("fixProposed");
-    expect(finalState(investigation(), false)).toBe("confirmed");
+    expect(finalState(investigation())).toBe("confirmed");
     const status = (s: Investigation["reproduction"]["status"]) =>
       investigation({ reproduction: { status: s, steps: "", evidence: "" } });
-    expect(finalState(status("needs-info"), false)).toBe("needsInfo");
-    expect(finalState(status("not-reproduced"), false)).toBe("notReproduced");
-    expect(finalState(status("not-applicable"), false)).toBe("done");
-    expect(finalState(investigation({ kind: "docs" }), false)).toBe("done");
+    expect(finalState(status("needs-info"))).toBe("needsInfo");
+    expect(finalState(status("not-reproduced"))).toBe("notReproduced");
+    expect(finalState(status("not-applicable"))).toBe("done");
+    expect(finalState(investigation({ kind: "docs" }))).toBe("done");
     expect(
       finalState(
         investigation({
           kind: "question",
           reproduction: { status: "needs-info", steps: "", evidence: "" },
         }),
-        false,
       ),
     ).toBe("needsInfo");
   });
@@ -88,10 +85,10 @@ describe("finalState", () => {
 
 describe("finalState for feature requests", () => {
   it("is the recommendation, or discuss without one", () => {
-    expect(finalState(featureRequest("accept"), false)).toBe("accept");
-    expect(finalState(featureRequest("decline"), false)).toBe("decline");
-    expect(finalState(featureRequest("discuss"), false)).toBe("discuss");
-    expect(finalState(featureRequest("none"), false)).toBe("discuss");
+    expect(finalState(featureRequest("accept"))).toBe("accept");
+    expect(finalState(featureRequest("decline"))).toBe("decline");
+    expect(finalState(featureRequest("discuss"))).toBe("discuss");
+    expect(finalState(featureRequest("none"))).toBe("discuss");
   });
 
   it("asks the reporter first when the request is too vague", () => {
@@ -99,25 +96,132 @@ describe("finalState for feature requests", () => {
       reproduction: { status: "needs-info", steps: "", evidence: "" },
       questions: ["What should it improve?"],
     });
-    expect(finalState(vague, false)).toBe("needsInfo");
+    expect(finalState(vague)).toBe("needsInfo");
   });
 
-  it("never leads to a fix", () => {
-    expect(shouldFix(featureRequest("accept"))).toBe(false);
+  it("is never handed to the plan agent as a bug", () => {
+    expect(shouldHandOff(featureRequest("accept"))).toBe(false);
   });
 });
 
-describe("shouldFix", () => {
-  it("fixes only confirmed bugs with a confident cause", () => {
-    expect(shouldFix(investigation())).toBe(true);
-    expect(shouldFix(investigation({ confidence: "medium" }))).toBe(true);
-    expect(shouldFix(investigation({ confidence: "low" }))).toBe(false);
-    expect(shouldFix(investigation({ kind: "docs" }))).toBe(false);
+describe("shouldHandOff", () => {
+  it("hands over only confirmed, reproduced bugs with a confident cause", () => {
+    expect(shouldHandOff(investigation())).toBe(true);
+    expect(shouldHandOff(investigation({ confidence: "medium" }))).toBe(true);
+    expect(shouldHandOff(investigation({ confidence: "low" }))).toBe(false);
+    expect(shouldHandOff(investigation({ kind: "docs" }))).toBe(false);
+    const notReproduced = investigation({
+      reproduction: { status: "not-reproduced", steps: "", evidence: "" },
+    });
+    expect(shouldHandOff(notReproduced)).toBe(false);
+    expect(noHandOffReason(notReproduced)).toBe("the bug was not reproduced");
+    expect(noHandOffReason(investigation({ confidence: "low" }))).toBe(
+      "the root cause is not certain enough",
+    );
+    expect(noHandOffReason(investigation({ kind: "docs" }))).toBe(
+      "this looks like a documentation issue",
+    );
+  });
+});
+
+describe("the q2 classification", () => {
+  const bug = (size: Investigation["bug"]["size"], files: string[]) =>
+    investigation({ bug: { size, files } });
+
+  it("calls a bug small only when the agent does and its files lie in one area", () => {
+    expect(isSmallBug(investigation())).toBe(true);
+    expect(isSmallBug(bug("large", ["src/tools.ts"]))).toBe(false);
+    expect(isSmallBug(bug("none", ["src/tools.ts"]))).toBe(false);
+    // No files named: nothing shows it is one area.
+    expect(isSmallBug(bug("small", []))).toBe(false);
+    expect(isSmallBug(bug("small", [" ", ""]))).toBe(false);
+    // Two areas: never small, whatever the agent says.
     expect(
-      shouldFix(
-        investigation({ reproduction: { status: "not-reproduced", steps: "", evidence: "" } }),
-      ),
+      isSmallBug(bug("small", ["apps/factory/src/tools.ts", "apps/website/src/agents.ts"])),
     ).toBe(false);
+    expect(
+      isSmallBug(bug("small", ["apps/factory/src/tools.ts", "apps/factory/src/tools.test.ts"])),
+    ).toBe(true);
+  });
+
+  it("approves the board only for a small bug whose author can push", () => {
+    expect(handOffApproves(investigation(), true)).toBe(true);
+    expect(handOffApproves(investigation(), false)).toBe(false);
+    expect(handOffApproves(bug("large", ["src/tools.ts"]), true)).toBe(false);
+    expect(handOffApproves(bug("large", ["src/tools.ts"]), false)).toBe(false);
+  });
+});
+
+describe("bugHandOff", () => {
+  it("carries the investigation and the approval", () => {
+    expect(bugHandOff(investigation(), true)).toEqual({
+      summary: "truncateTail drops the last line.",
+      steps: "Run `vpx repro.ts`.",
+      evidence: "got: ''",
+      rootCause: "`src/tools.ts:17` slices one character too many.",
+      files: ["src/tools.ts", "src/tools.test.ts"],
+      approved: true,
+    });
+    expect(bugHandOff(investigation(), false).approved).toBe(false);
+  });
+
+  it("caps every piece of text and the files", () => {
+    const long = "x".repeat(MAX_HAND_OFF_CHARS + 10);
+    const files = Array.from({ length: MAX_HAND_OFF_FILES + 5 }, (_, i) => `src/f${i}.ts`);
+    const handOff = bugHandOff(
+      investigation({
+        summary: long,
+        rootCause: long,
+        reproduction: { status: "reproduced", steps: long, evidence: long },
+        bug: { size: "large", files: ["", " src/a.ts ", "src/a.ts", "y".repeat(301), ...files] },
+      }),
+      false,
+    );
+    for (const text of [handOff.summary, handOff.steps, handOff.evidence, handOff.rootCause]) {
+      expect(text).toHaveLength(MAX_HAND_OFF_CHARS);
+    }
+    expect(handOff.files).toHaveLength(MAX_HAND_OFF_FILES);
+    expect(handOff.files.slice(0, 2)).toEqual(["src/a.ts", "src/f0.ts"]);
+  });
+
+  it("never splits a surrogate pair at the cap", () => {
+    const handOff = bugHandOff(
+      investigation({ summary: "😀".repeat(MAX_HAND_OFF_CHARS + 1) }),
+      false,
+    );
+    expect(Array.from(handOff.summary)).toHaveLength(MAX_HAND_OFF_CHARS);
+    expect(handOff.summary.endsWith("😀")).toBe(true);
+  });
+});
+
+describe("renderHandOff", () => {
+  const handedOff = (approved: boolean, small: boolean, authorCanPush: boolean): HandOff => ({
+    status: "handed-off",
+    approved,
+    small,
+    authorCanPush,
+  });
+
+  it("says the build starts on its own when the hand-off approves the board", () => {
+    const text = renderHandOff(handedOff(true, true, true));
+    expect(text).toContain("handed it to the factory's plan agent");
+    expect(text).toContain("the build starts on its own");
+    expect(text).toContain("`plan: stop`");
+    expect(text).not.toContain("`plan: approved`");
+  });
+
+  it("says a writer's plan: approved starts the build otherwise, and why", () => {
+    const large = renderHandOff(handedOff(false, false, true));
+    expect(large).toContain("It is not a small bug, so the board waits for a writer");
+    expect(large).toContain("adding `plan: approved` to this issue starts the build");
+    const outsider = renderHandOff(handedOff(false, true, false));
+    expect(outsider).toContain("Its author cannot push to the repository, so the board waits");
+  });
+
+  it("says why it did not hand the bug over", () => {
+    expect(renderHandOff({ status: "not-handed-off", reason: "the bug was not reproduced" })).toBe(
+      "I did not hand it to the plan agent: the bug was not reproduced.",
+    );
   });
 });
 
@@ -273,25 +377,26 @@ describe("renderComment", () => {
       runId: "triage-7-abc",
       repo: "o/r",
       headSha: "0123456789abcdef",
-      state: "fixProposed",
+      state: "confirmed",
       investigation: investigation({ summary: "Ping @maintainer <!-- fake -->" }),
-      fix: { status: "pr-opened", number: 8, url: "https://github.com/o/r/pull/8" },
+      handOff: { status: "handed-off", approved: false, small: true, authorCanPush: false },
       duplicateOf: null,
       owners: null,
     });
     expect(body.startsWith(commentMarker("triage-7-abc"))).toBe(true);
     expect(body.split("<!--")).toHaveLength(2);
     expect(body).not.toContain("@maintainer");
-    expect(body).toContain("#8");
-    expect(body).toContain("`triage: fix proposed`");
+    expect(body).toContain("`triage: confirmed`");
+    expect(body).toContain("#### Hand-off");
+    expect(body).not.toContain("#### Fix");
   });
 
-  it("shows the agent's output and test commands as written, but for closing keywords in the body", () => {
+  it("shows the agent's output as written, but for markers", () => {
     const comment = renderComment({
       runId: "triage-7-abc",
       repo: "o/r",
       headSha: "0123456789abcdef",
-      state: "fixProposed",
+      state: "confirmed",
       investigation: investigation({
         reproduction: {
           status: "reproduced",
@@ -299,24 +404,11 @@ describe("renderComment", () => {
           evidence: "at resolve (@scope/x) fixes #3 <!-- fake -->",
         },
       }),
-      fix: { status: "pr-opened", number: 8, url: "https://github.com/o/r/pull/8" },
+      handOff: { status: "handed-off", approved: true, small: true, authorCanPush: true },
       duplicateOf: null,
       owners: null,
     });
     expect(comment).toContain("```text\nat resolve (@scope/x) fixes #3 <\u200b!-- fake -->\n```");
-    const body = renderPrBody({
-      runId: "r",
-      issue: 7,
-      repo: "o/r",
-      headSha: "0123456789abcdef",
-      investigation: investigation(),
-      fix: { ...fixReport, tests: ["cargo test resolve @x"] },
-      paths: [],
-      sensitive: [],
-    });
-    // In the pull request body, unlike the comment, a closing keyword in code is defused too: the
-    // squash commit message can be the body as plain text.
-    expect(body).toContain("- `cargo test r\u200besolve @x`");
   });
 
   it("makes the agent's relative repository links absolute", () => {
@@ -329,7 +421,10 @@ describe("renderComment", () => {
         rootCause:
           "The `if` in [Run an agent workflow](.github/workflows/run.yml) runs on every issue event.",
       }),
-      fix: { status: "not-attempted", reason: "this run only investigates" },
+      handOff: {
+        status: "not-handed-off",
+        reason: "the factory's plan agent serves another repository",
+      },
       duplicateOf: null,
       owners: null,
     });
@@ -349,7 +444,7 @@ describe("renderComment", () => {
         reproduction: { status: "needs-info", steps: "", evidence: "" },
         questions: ["Which version?"],
       }),
-      fix: { status: "not-attempted", reason: "the bug was not reproduced" },
+      handOff: { status: "not-handed-off", reason: "the bug was not reproduced" },
       duplicateOf: 3,
       owners: null,
     });
@@ -366,7 +461,7 @@ describe("renderComment for feature requests", () => {
       headSha: "0123456789abcdef",
       state: "accept",
       investigation: featureRequest("accept"),
-      fix: { status: "not-attempted", reason: "this looks like a feature request" },
+      handOff: null,
       duplicateOf: null,
       owners,
     });
@@ -419,7 +514,7 @@ describe("renderComment for feature requests", () => {
           suggestionReason: "It needs a plan across the factory and the website",
         },
       }),
-      fix: { status: "not-attempted", reason: "this looks like a feature request" },
+      handOff: null,
       duplicateOf: null,
       owners: { status: "no-owner" },
     });
@@ -436,7 +531,7 @@ describe("renderComment for feature requests", () => {
         headSha: "0123456",
         state,
         investigation: inv,
-        fix: { status: "not-attempted", reason: "this looks like a feature request" },
+        handOff: null,
         duplicateOf: null,
         owners: { status: "no-owner" },
       });
@@ -450,154 +545,6 @@ describe("renderComment for feature requests", () => {
       expect(body).not.toContain("plan: run");
       expect(body).not.toContain("Only a writer can add it");
     }
-  });
-});
-
-describe("pull request", () => {
-  it("falls back to a title from the issue", () => {
-    expect(prTitle(fixReport, "x", 7)).toBe("fix(factory): keep the last line in truncateTail");
-    for (const [title, expected] of [
-      ["fix(linter,parser): crash", "fix(linter,parser): crash"],
-      ["fix(@oxc-project/types): wrong", "fix(@\u200boxc-project/types): wrong"],
-      ["fix(parser): panic on empty input", "fix(parser): panic on empty input"],
-      ["fix(parser): Panic: on empty input", "fix(parser): Panic: on empty input"],
-      ["fix(parser): don't panic", "fix(parser): don't panic"],
-      ["fix: crash.", "fix: crash."],
-      ["fix: [linter] crash", "f\u200bix: [linter] crash"],
-      ["fix: o/r&#x23;7 crash", "f\u200bix: o/r&#x23;7 crash"],
-    ]) {
-      expect(prTitle({ ...fixReport, title }, "x", 7)).toBe(expected);
-    }
-    expect(prTitle({ ...fixReport, title: " " }, "Crash  on\nempty input", 7)).toBe(
-      "fix: Crash on empty input (#7)",
-    );
-    expect(prTitle({ ...fixReport, title: "" }, "fix: crash", 7)).toBe("fix: crash (#7)");
-    // A keyword kept because `/abc` followed it is defused once the cut leaves it last.
-    const long = `fix: ${"a".repeat(183)} x.com/fixes/abc`;
-    expect(Array.from(long.slice(0, 200)).length).toBe(200);
-    expect(long.slice(0, 200).endsWith("x.com/fixes")).toBe(true);
-    expect(prTitle({ ...fixReport, title: long }, "x", 7)).toBe(
-      `fix: ${"a".repeat(183)} x.com/f\u200bixes`,
-    );
-    expect(prTitle({ ...fixReport, title: "" }, "Fix(x): crash", 7)).toBe("fix: crash (#7)");
-    const fallback = (issueTitle: string) => prTitle({ ...fixReport, title: "" }, issueTitle, 7);
-    for (const issueTitle of [
-      "no-foo false positive",
-      "crash in #9",
-      "Crash on C# input",
-      "can't parse",
-      "Panic: x",
-    ]) {
-      expect(fallback(issueTitle)).toBe(`fix: ${issueTitle} (#7)`);
-    }
-    for (const [issueTitle, subject] of [
-      ["#9 crashes", "#9 crashes"],
-      ["fix: #9", "#9"],
-      ["GH-9 crashes", "GH-9 crashes"],
-      ["o/r#9 crashes", "o/r#9 crashes"],
-      ["https://github.com/o/r/issues/9", "https://github.com/o/r/issues/9"],
-      ["&num;9 crashes", "&num;9 crashes"],
-      ["o/r&#x23;9 crashes", "o/r&#x23;9 crashes"],
-      ["github.com/o/r/Issues/9", "github.com/o/r/Issues/9"],
-      ["[linter] crash", "[linter] crash"],
-      ["C# crash", "C# crash"],
-    ]) {
-      expect(fallback(issueTitle)).toBe(`fix: \u200b${subject} (#7)`);
-    }
-    expect(fallback("fix: fix(x): crash")).toBe("fix: crash (#7)");
-    expect(fallback("fix:")).toBe("fix: issue #7");
-    expect(fallback("fix(x):  ")).toBe("fix: issue #7");
-    expect(fallback("fixes #3 sometimes")).toBe("fix: f\u200bixes #3 sometimes (#7)");
-    // Truncation counts code points, so it never leaves half a surrogate pair.
-    expect(prTitle({ ...fixReport, title: `fix: crash ${"x".repeat(188)}😀😀` }, "x", 7)).toBe(
-      `fix: crash ${"x".repeat(188)}😀`,
-    );
-    expect(fallback(`crash ${"x".repeat(143)}😀😀`)).toBe(`fix: crash ${"x".repeat(143)}😀 (#7)`);
-  });
-
-  it("links the issue and warns about sensitive files", () => {
-    const body = renderPrBody({
-      runId: "r",
-      issue: 7,
-      repo: "o/r",
-      headSha: "0123456789abcdef",
-      investigation: investigation(),
-      fix: fixReport,
-      paths: ["apps/factory/src/tools.ts", "package.json"],
-      sensitive: ["package.json"],
-    });
-    expect(body.startsWith("Fixes #7.")).toBe(true);
-    expect(body).toContain("[!WARNING]");
-  });
-
-  it("closes only the triaged issue", () => {
-    const body = renderPrBody({
-      runId: "r",
-      issue: 7,
-      repo: "o/r",
-      headSha: "0123456789abcdef",
-      investigation: investigation({ rootCause: "Also fixes #12." }),
-      fix: { ...fixReport, summary: "Closes #3 and resolves oxc-project/oxc#4." },
-      paths: [],
-      sensitive: [],
-    });
-    const closes = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[\w.-]+\/[\w.-]+)?#\d+/gi;
-    expect(body.match(closes)).toEqual(["Fixes #7"]);
-    expect(prTitle({ ...fixReport, title: "fix: closes #3" }, "x", 7)).not.toMatch(closes);
-    const titled = (title: string) => prTitle({ ...fixReport, title }, "x", 7);
-    for (const title of ["fix: &num;7", "fix: [x][1]\n\n[1]: https://github.com/o/r/issues/7"]) {
-      expect(titled(title)).toMatch(/^f\u200bix: /);
-    }
-    const startsWithFix = renderPrBody({
-      runId: "r",
-      issue: 7,
-      repo: "o/r",
-      headSha: "0123456789abcdef",
-      investigation: investigation({ rootCause: "fix: &num;12" }),
-      fix: { ...fixReport, summary: "fix: crash" },
-      paths: [],
-      sensitive: [],
-    });
-    expect(startsWithFix).toContain("f\u200bix: crash");
-    expect(startsWithFix).toContain("f\u200bix: &num;12");
-  });
-
-  it("keeps changed paths with line breaks inside their code spans", () => {
-    const path = "a.ts\n\n@org/team\n- item";
-    const body = renderPrBody({
-      runId: "r",
-      issue: 7,
-      repo: "o/r",
-      headSha: "0123456789abcdef",
-      investigation: investigation(),
-      fix: fixReport,
-      paths: [path],
-      sensitive: [path],
-    });
-    expect(body).toContain("- `a.ts  @org/team - item`");
-    expect(body).toContain("run in CI or at deploy time: `a.ts  @org/team - item`. Check");
-    expect(body.split("\n").some((line) => /^(?:@org|- item)/.test(line))).toBe(false);
-  });
-
-  it("makes the agent's relative repository links absolute", () => {
-    const body = renderPrBody({
-      runId: "r",
-      issue: 7,
-      repo: "o/r",
-      headSha: "0123456789abcdef",
-      investigation: investigation({
-        rootCause: "[webhook.ts](apps/factory/src/triage/webhook.ts) routes the events.",
-      }),
-      fix: { ...fixReport, summary: "Gate [run.yml](.github/workflows/run.yml) on `route()`." },
-      paths: [],
-      sensitive: [],
-    });
-    expect(body).toContain(
-      "[run.yml](https://github.com/o/r/blob/0123456789abcdef/.github/workflows/run.yml)",
-    );
-    expect(body).toContain(
-      "[webhook.ts](https://github.com/o/r/blob/0123456789abcdef/apps/factory/src/triage/webhook.ts)",
-    );
   });
 });
 

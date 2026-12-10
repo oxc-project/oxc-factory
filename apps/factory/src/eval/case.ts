@@ -68,7 +68,7 @@ export interface EvalInput {
 
 /**
  * The known good outcome a case records from the factory's history: the board a maintainer
- * approved for a direction, or the change a build or triage fix landed. It is recorded data,
+ * approved for a direction, or the change a build or a triage fix landed. It is recorded data,
  * never something a run produces, and the report shows it beside the case's score.
  */
 export type EvalKnown =
@@ -107,7 +107,10 @@ export interface BuildCase extends CaseBase {
   expected: { kind: "change"; verdict: Verdict };
 }
 
-/** A triage case: the fix turn of one issue. */
+/**
+ * A triage case: a bug the triage agent confirmed, built as the factory now builds one, by the
+ * build agent's implement turn on the board its hand-off writes (`caseBugBoard()` in `change.ts`).
+ */
 export interface TriageCase extends CaseBase {
   agent: "triage";
   expected: { kind: "change"; verdict: Verdict };
