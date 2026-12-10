@@ -397,8 +397,8 @@ export function nextActions(
           // round while rounds are left, if its pull request still wants one: it is observed
           // again, like a task in review. Not when its branch moved off the head the round started
           // from (the round pushed, then failed): nothing requests a review of that head, so the
-          // task would wait in review for good. A writer's round never retries, since only its
-          // `/fix` comment names its request: the writer comments again, on the task a person has.
+          // task would wait in review for good. A writer's round never retries: it did what a
+          // writer asked once, and the writer asks again, with a new `/fix`, on the task a person has.
           const moved =
             pr !== null && pr.number === task.pr && pr.state === "open" && pr.head !== task.head;
           if (run.retry && fixCause !== "writer" && task.fix_rounds < MAX_FIX_ROUNDS && !moved) {

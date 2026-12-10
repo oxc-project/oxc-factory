@@ -788,7 +788,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     },
   ): Promise<{ ok: true; revision: QuestionsRevision | null } | { ok: false; result: PlanResult }> {
     const repo = this.env.PLAN_REPO;
-    const previousRound = questionsRoundOf(input.previousBoard);
+    const previousRound = questionsRoundOf(input.previousBoard, input.direction.pin.sha256);
     const output = await step.prompt("questions", {
       prompt: questionsPrompt({
         repo,
@@ -869,7 +869,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             tasks: [],
           }
         : // A tasks revision carries the direction's questions rounds, so a re-plan counts them.
-          { ...input.content.plan, ...carriedQuestionsRound(input.previousBoard) };
+          {
+            ...input.content.plan,
+            ...carriedQuestionsRound(input.previousBoard, direction.pin.sha256),
+          };
     // Its own step, so a retried publish-board writes the very board it wrote before.
     const plannedAt = await step.do("planned-at", async () => new Date().toISOString());
     const published = await step.do("publish-board", GITHUB_RETRY, async () => {

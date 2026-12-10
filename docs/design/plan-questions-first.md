@@ -49,7 +49,7 @@ Misclassification is the main risk. A design question asked as a detail costs wh
 
 - `phase: "questions"` on a questions revision, with `tasks: []` and `outline` (up to 12 one-line strings, the planner's text, shown as data); absent on a tasks revision.
 - `questions[].kind: "design" | "detail"` and `questions[].tasks` (detail only). Absent `kind` reads as `detail` with no `tasks`, so an old board re-plans on every answer as today.
-- `questions_round` (1 or 2) on a questions revision.
+- `questions_round` (1 or 2) on a questions revision; a tasks revision carries its direction's rounds (the same title and body), so the cap counts per direction.
 - A new answer kind `accepted`: the recommendation, with `by` and `at` of the writer who ticked the plan box. `answerErrors()` accepts it like `option`.
 
 The **status comment** shrinks to what a writer acts on (item 5). The board's full text, which the website board page (`/plans/$issue`) already renders from `board.json` (briefs, files, done conditions), moves there:

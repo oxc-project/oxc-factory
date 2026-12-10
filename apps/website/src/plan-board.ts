@@ -129,7 +129,10 @@ export interface BoardView {
    * null on a tasks revision, as on every board planned before questions had a phase.
    */
   phase: "questions" | null;
-  /** On a questions revision, which round of questions this is (`questions_round`); null otherwise. */
+  /**
+   * On a questions revision, which round of questions this is (`questions_round`); on a tasks
+   * revision, the rounds its direction has had, or null.
+   */
   questionsRound: number | null;
   /** On a questions revision, the planner's outline of the work the questions decide; empty otherwise. */
   outline: string[];

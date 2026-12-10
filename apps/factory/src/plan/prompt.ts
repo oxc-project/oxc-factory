@@ -89,7 +89,7 @@ export interface PlanPromptInput {
 }
 
 /**
- * The previous board as the planner reads it, with only people's answers (\`option\`, \`other\`)
+ * The previous board as the planner reads it, with only people's answers (\`option\`, \`accepted\`, \`other\`)
  * in \`answers\`. A \`recommended\` answer is the previous planner's own suggestion, which no one
  * chose, so the planner must not read it as a decision; the question's \`recommended\` field still
  * shows it, and the rules call it a suggestion. Text that is not a board object is passed as is.
