@@ -81,10 +81,10 @@
       "id": "t07",
       "pr": 153,
       "reason": null,
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -92,7 +92,7 @@
       "id": "t08",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     }
   ],
   "version": 1
