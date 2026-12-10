@@ -304,3 +304,4 @@
 - 14:47Z Took over from r6. #135, #140, #141 in the merge queue (merge-group CI running). #124 t05 a3 building. Hourly check-in trig_01DrfFxq1TojJormGbm5hs2c (:46). status.sh now lists #137. Open to the user: #134 (close + resume #121 t05, recommended, or a worker fixes it).
 - 14:55Z On the user's yes: closed #134, removed and re-added plan: approved on #121 to resume t05.
 - 15:00Z User: "add the /fix needs-person gap to the bug list". Added plan.md's factory bug list (/fix on needs-person, fix-round retry, container death).
+- 15:13Z User: "yes, start a worker for 1 and 2". Worker session_018ogydaEPaib4fuzgUZ2wE9, branch fix/fix-rounds-needs-person (bug list 1+2). r7 chose: /fix grants a round on a needs-person task with its PR open, the App's, at the recorded head, under MAX_FIX_ROUNDS, else a reply; a fix round failed for a retryable cause gets another round before needs-person.
