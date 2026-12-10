@@ -354,3 +354,4 @@
 - 19:50Z check-in: enqueued #156 (#123 t05, in area, approved, CI green). #155 task board published (b9433d7): t01 skill (S), t02 re-review (L), t03 fix context (M, t02), t04 self-review (L, t03), t05 measure (M, t04), t06 eval (L, t02+t03); holding plan: approved until #121 is done (t08 drafted, waits for the user) and #137 is past build/workflow.ts. #137 t05 PR plan waits for the user in session_018ogydbdKzuhyNLS3PvqfiC.
 - 19:52Z #157 opened (#137 t05 by hand, 7222672) on the user's "Go"; the user decides the merge. After merge: get #137 t05 counted (re-plan or close-out) so t06/t07 can start.
 - 19:58Z #157 approved by the factory review at 7222672 (not merging: .agents/ skill); bug 13 (rebase skill wording).
+- 20:48Z check-in: #156 (#123 t05) merged; #123 t06 #158 in review (its last task). #157 waits for the user's merge decision. No other change.
