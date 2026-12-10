@@ -329,3 +329,4 @@
 - 16:57Z #148, #150 merged. #152 dropped from the queue (MERGE_CONFLICT with #148/#151 docs); sent back to its worker to rebase on f9802e4, rerun the gate, force-with-lease.
 - 17:04Z Explainer v5 (user steering the worker directly: guide with animated walkthroughs, quizzes, playground), wip/factory-explainer @ ef23add; the worker continues until the user says stop.
 - 17:05Z #152 re-approved at 8f8198c, CI green; re-enqueued.
+- 17:12Z Read captain review suggestions on 17 merged build PRs (subagent): 15 fixed since, 4 nits skipped; added bug list 7 (questions-round cap), 8 (eval batch), 9 (docs batch). Check-in now also reads suggestions on newly merged build PRs.
