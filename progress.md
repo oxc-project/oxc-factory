@@ -355,3 +355,4 @@
 - 19:52Z #157 opened (#137 t05 by hand, 7222672) on the user's "Go"; the user decides the merge. After merge: get #137 t05 counted (re-plan or close-out) so t06/t07 can start.
 - 19:58Z #157 approved by the factory review at 7222672 (not merging: .agents/ skill); bug 13 (rebase skill wording).
 - 20:48Z check-in: #156 (#123 t05) merged; #123 t06 #158 in review (its last task). #157 waits for the user's merge decision. No other change.
+- 21:48Z check-in: #123 t06 #158 approved, CI green, in area, but changes .agents/skills/plan/SKILL.md (a person merges skills): asking the user. #157 still waits for the user. No merges since 20:46.
