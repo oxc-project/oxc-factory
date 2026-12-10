@@ -1,13 +1,15 @@
 import {
   Think,
+  type ChatErrorClassification,
   type ChatErrorContext,
   type ChatResponseResult,
+  type ThinkSession,
   type ToolCallResultContext,
   type TurnConfig,
   type TurnContext,
 } from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
-import { tool, wrapLanguageModel } from "ai";
+import { generateText, tool, wrapLanguageModel } from "ai";
 import { z } from "zod";
 import {
   MAX_OUTPUT_CHARS,
@@ -36,6 +38,7 @@ import {
   type TurnMetrics,
 } from "./turn-metrics.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
+import { createCompaction } from "./compaction.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
 import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
 import {
@@ -322,6 +325,53 @@ export abstract class SandboxAgent extends Think<Env> {
 
   override getModel() {
     return this.modelFor(this.models);
+  }
+
+  /**
+   * A turn that outgrows the model's context window is not the end of it: Think compacts the
+   * conversation (`configureSession()` registers the function) and re-runs the turn on the
+   * shortened history, within its own retry budget. Workers AI reports a full context as a 413,
+   * which `classifyChatError()` names `context_overflow`.
+   */
+  override contextOverflow = { reactive: true };
+
+  /**
+   * What an error means to Think. A context overflow, Workers AI's 413 among them (see
+   * `classifyTurnError()`), is `context_overflow`: with `contextOverflow` set, Think then
+   * compacts the conversation and re-runs the turn. Everything else is Think's own default,
+   * which leaves it to `onChatError()` and the Workflow.
+   */
+  override classifyChatError(
+    error: unknown,
+    context?: ChatErrorContext,
+  ): ChatErrorClassification | void {
+    return classifyTurnError(error, context?.classification).kind === "context-overflow"
+      ? "context_overflow"
+      : undefined;
+  }
+
+  /** Registers the factory's compaction function with the conversation (`src/compaction.ts`). */
+  override configureSession(session: ThinkSession): ThinkSession {
+    return session.onCompaction(
+      createCompaction({ summarize: (prompt) => this.#summarizeConversation(prompt) }),
+    );
+  }
+
+  /**
+   * The summary a compaction stores, from the agent's own models (`modelFor()`), so the fallback
+   * answers when the primary cannot. Logged as `compaction`: a run that had to compact is worth
+   * knowing about, and the log holds only the sizes, never the conversation.
+   */
+  async #summarizeConversation(prompt: string): Promise<string> {
+    const { text } = await generateText({ model: this.modelFor(this.models), prompt });
+    const sizes = { promptChars: prompt.length, summaryChars: text.length };
+    this.ctx.waitUntil(
+      this.#currentRunId().then(
+        (runId) => log("compaction", { runId, ...sizes }),
+        () => log("compaction", sizes),
+      ),
+    );
+    return text;
   }
 
   /**

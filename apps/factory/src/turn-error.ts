@@ -9,7 +9,7 @@ export type TurnFailure =
   | { kind: "model-http"; status: number }
   /** A model call failed without a status the factory could read. */
   | { kind: "model" }
-  /** The conversation outgrew the model's context window. */
+  /** The conversation outgrew the model's context window (Workers AI's 413, Think's own classification). */
   | { kind: "context-overflow" }
   /** The model ended the turn without calling the structured-output tool. */
   | { kind: "no-output" }
@@ -37,6 +37,8 @@ const KINDS: ReadonlySet<string> = new Set<TurnFailureKind>([
 
 /** The names of the model client's errors that carry an HTTP status. */
 const MODEL_ERRORS: ReadonlySet<string> = new Set(["CloudflareAIError", "AI_APICallError"]);
+/** The status Workers AI answers a prompt past the model's context window with. */
+const CONTEXT_OVERFLOW_STATUS = 413;
 /** The AI SDK's error once its own retries are spent; the newest attempt is `lastError`. */
 const RETRY_ERROR = "AI_RetryError";
 
@@ -87,7 +89,11 @@ export function classifyTurnError(error: unknown, classification?: string): Turn
     };
     if (typeof name === "string" && MODEL_ERRORS.has(name)) {
       const code = httpStatus(statusCode) ?? httpStatus(status);
-      return code === null ? { kind: "model" } : { kind: "model-http", status: code };
+      if (code === null) return { kind: "model" };
+      // Workers AI answers a prompt past the model's context window with 413, which is a full
+      // conversation rather than a failed call: Think compacts and re-runs the turn on it.
+      if (code === CONTEXT_OVERFLOW_STATUS) return { kind: "context-overflow" };
+      return { kind: "model-http", status: code };
     }
     if (name === "ChatStreamStalledError" || name === "StreamStalledError")
       return { kind: "stalled" };

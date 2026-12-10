@@ -28,7 +28,10 @@ export interface ScriptedToolCall {
   name: string;
   /** The call's arguments: an object, sent as its JSON text. */
   args?: unknown;
-  /** The call's id; derived from the name when omitted. */
+  /**
+   * The call's id; derived from the name when omitted, one per answer, since a turn that calls
+   * the same tool twice must not repeat an id.
+   */
   id?: string;
 }
 
@@ -47,6 +50,14 @@ export interface ModelAnswer {
   when?: string;
   /** How many calls this answer answers; unlimited by default. */
   times?: number;
+  /**
+   * The answer is an HTTP error with this status instead of a model answer: how Workers AI
+   * refuses a prompt past the model's context window (413), a rate limit (429) or a spent
+   * account (400).
+   */
+  errorStatus?: number;
+  /** The error body's message, when `errorStatus` is set. */
+  errorMessage?: string;
 }
 
 /** The body the AI SDK sent with a model call. */
@@ -121,6 +132,9 @@ export interface AssistantTurn {
   outputTokens?: number;
 }
 
+/** How many tool calls the fake has scripted, so each gets an id of its own. */
+let toolCallIds = 0;
+
 /** The chunks of one assistant turn, as the AI SDK's chat-completions parser reads them. */
 export function turnChunks(turn: AssistantTurn, model: string): Chunk[] {
   const created = Math.floor(Date.now() / 1000);
@@ -131,7 +145,7 @@ export function turnChunks(turn: AssistantTurn, model: string): Chunk[] {
   if (turn.toolCalls !== undefined && turn.toolCalls.length > 0) {
     delta.tool_calls = turn.toolCalls.map((call, index) => ({
       index,
-      id: call.id ?? `call_${index}_${call.name}`,
+      id: call.id ?? `call_${(toolCallIds += 1)}_${call.name}`,
       type: "function",
       function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) },
     }));
@@ -261,6 +275,15 @@ export class FakeModel {
         { status: 500 },
       );
     }
+    if (found.errorStatus !== undefined) {
+      return HttpResponse.json(
+        {
+          success: false,
+          errors: [{ code: found.errorStatus, message: found.errorMessage ?? "Fake model error" }],
+        },
+        { status: found.errorStatus },
+      );
+    }
     if (body.stream === true) {
       return new HttpResponse(assistantSse(found, model), {
         headers: { "content-type": "text/event-stream" },
@@ -270,7 +293,7 @@ export class FakeModel {
   }
 
   /** The next answer that is due for `call`, or null when none is scripted for it. */
-  #due(call: ModelRequest): AssistantTurn | null {
+  #due(call: ModelRequest): ModelAnswer | null {
     for (const entry of this.#answers) {
       if (entry.answer.times !== undefined && entry.used >= entry.answer.times) continue;
       const when = entry.answer.when;
