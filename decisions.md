@@ -181,3 +181,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-09 01:55Z: #109 and /fix (r4)
 - #109 (t01) review approved with two suggestions: minimumReleaseAgeExclude for @cloudflare/vitest-plugin@1.11.1 and miniflare@5.20261207.1 (published <24h), and a 30s test timeout vs a 23s cold start. No way exists for a person to ask a fix round on an approved build PR. User: "merge it as is, and add /fix to the plan". r4 enqueued #109.
+
+## 2026-12-10 02:00Z: phases 2 and 3 (r4)
+- User: "both in parallel once #119 merges". Two sessions each write one direction issue (phase 2: A3 compaction + 413, A5 eval set, #73; phase 3: questions round, detail patches, task size rule, plus /fix), started after #119 (t06) merges; the user approves filing and adds plan: run.
