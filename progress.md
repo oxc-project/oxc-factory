@@ -295,3 +295,4 @@
 - 13:51Z #138 opened (bug fix, 4da2fa1) on the user's yes in the worker session; merges under Q2 after CI + factory review. User answered #137 q1 'configurable, now a and tests' (docs incl. AGENTS.md + tests), q3 'c maybe' (**); q2/q4/q5 re-explained, pending.
 - 13:57Z Posted #137 answers + t05 feedback (7588367857). #135 worker session_018ogydbX1F841nSPEfJinuS (merge main into factory/build-123-t02, fix compaction test), on the user's yes.
 - 14:06Z #135 worker pushed factory/build-123-t02 @ f2b80d9 (merge of main 86bf6ef + test fix for compaction.test and models.test, #136's test broke the same way); gate green (worker-reported). #136 merged. Waiting for factory review on f2b80d9, then enqueue. Gotcha: vp not on PATH in a fresh container (node_modules/.bin/vp).
+- 14:08Z #138 merged cebea22, deployed (48563188268). Resumed #124 t05 (removed and re-added plan: approved). Bug-fix worker session_018ogydYicQthjWqYMbAmpGP done.
