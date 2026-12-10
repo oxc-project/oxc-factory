@@ -32,7 +32,8 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
   protected readonly snapshotName = "build";
   protected readonly workflow: string = "BUILD_WORKFLOW";
   protected readonly agentName = "build";
-  protected override readonly models = BUILD_MODELS;
+  /** The code default the run's models come from when the factory names none (`src/model.ts`). */
+  protected override readonly codeModels = BUILD_MODELS;
 
   override getSystemPrompt() {
     return SYSTEM_PROMPT;
@@ -62,7 +63,8 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
    * Caps the turn at the budget the workflow set. A turn Think runs again after a restart gets the
    * whole budget again, so it can take up to twice its budget; its count only rises, so running
    * out is still read as such. A turn the workflow set to run on the fallback first
-   * (`continueOnFallback()`) gets the models in that order.
+   * (`continueOnFallback()`) gets the run's resolved models (`models`, from `prepare()`) in that
+   * order.
    */
   override async beforeTurn(ctx?: TurnContext): Promise<TurnConfig> {
     const config = await super.beforeTurn(ctx);

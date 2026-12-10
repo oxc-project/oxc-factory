@@ -114,6 +114,30 @@ export default defineConfig({
       REBASE_REPO: bindings.text("oxc-project/oxc-factory"),
       PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
       WEBSITE_URL: bindings.text("https://oxc-factory.bchen-individual-account.workers.dev"),
+      /**
+       * The models each agent runs on, as JSON: `agents` keys each agent class's `snapshotName`
+       * to its primary and fallback, `default` is the pair for an agent it names none for, and
+       * `allow` is the models a repository's `.agents/models.json` may pick from. The ids are
+       * the ones `src/model.ts` names (`GLM_5_3`, `DEEPSEEK_V4_1_FLASH`); the build agent
+       * implements and fixes a task, every other agent plans, triages, reviews or rebases. Absent,
+       * empty or invalid, the code defaults apply and `models-invalid` is logged. Tests seed a
+       * repository's `.agents/models.json` against this allowlist.
+       */
+      FACTORY_MODELS: bindings.text(
+        JSON.stringify({
+          agents: {
+            build: {
+              primary: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+              fallback: "@cf/zai-org/glm-5.3",
+            },
+          },
+          default: {
+            primary: "@cf/zai-org/glm-5.3",
+            fallback: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+          },
+          allow: ["@cf/zai-org/glm-5.3", "@cf/deepseek-ai/deepseek-v4.1-flash-1017"],
+        }),
+      ),
       // The six secrets are fake: nothing in the tests signs a webhook or reaches GitHub for real.
       AI_GATEWAY_ACCOUNT_ID: bindings.text("test-ai-gateway-account-id"),
       AI_GATEWAY_API_TOKEN: bindings.text("test-ai-gateway-api-token"),
