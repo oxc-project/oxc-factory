@@ -309,3 +309,4 @@
 - 15:32Z User: "start a worker for bug 3". Worker session_018ogydYyxPMtCdC3YRN1jdo: evidence first (run log for #124 t05 a1), then fix on fix/build-sandbox-death or a proposal if the cause is outside the code. #145 CI green, factory review pending.
 - 15:37Z #145 approved by the factory review at 41a4f9a, CI green; enqueued (auto_merge). #135, #140, #141 merged (merge-group CI success). Added bug list 4 (granted /fix with no free slot gets no reply).
 - 15:39Z #145 merged (bug list 1+2 done). Worker session_018ogydaEPaib4fuzgUZ2wE9 done; archive after 30 min idle.
+- 15:45Z Bug 3: worker session_018ogydYyxPMtCdC3YRN1jdo builds the sandbox-exit diagnostic (container.monitor(), log only) on the user's "go ahead".

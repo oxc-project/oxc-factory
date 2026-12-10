@@ -203,3 +203,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-10 15:15Z (r7): fix-round design
 - User: "ok, go with that design" (r7's choice in progress.md 15:13Z: /fix grants a round on a needs-person task with its PR open, the App's, at the recorded head, under MAX_FIX_ROUNDS, else a reply; a fix round failed for a retryable cause gets another round before needs-person).
+
+## 2026-12-10 15:45Z (r7): bug 3
+- Worker found no log access; ruled out inactivity timeout, deploys, OOM, instance cap, stale generation; leaves a platform stop. User, asked (a) sandbox-exit diagnostic vs (b) close: "go ahead" with (a), r7's recommendation. Also open: Access for the log API (C2) so sessions can read run logs.
