@@ -22,14 +22,14 @@
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
-      "head": "22e1323e1b90abc62bd51f8f90b890f5504a7fb3",
+      "head": "f2b80d90862e113b1f12ee0c3089495aa0ceddce",
       "id": "t02",
       "pr": 135,
-      "reason": "someone else committed to its branch",
-      "state": "needs-person"
+      "reason": null,
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -37,7 +37,7 @@
       "id": "t03",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
