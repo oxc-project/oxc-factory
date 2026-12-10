@@ -5,12 +5,12 @@
   "direction": {
     "title": "Ask a plan's design questions before its tasks, and size tasks for one build",
     "sha256": "79ef3af58fccc2a64612d392e3904a3a3cdca5e895e88401c190015a79d45716",
-    "updated_at": "2026-12-10T08:56:42Z"
+    "updated_at": "2026-12-10T09:32:51Z"
   },
-  "base_sha": "a71009ebd4867b3cfb799554881a144588e88095",
-  "plan_run": "plan-123-actions-48509493572",
-  "planned_at": "2026-12-10T09:06:55.664Z",
-  "summary": "Builds phase 3 of the improvement plan: the questions-first planning flow of docs/design/plan-questions-first.md, accepted with its own recommendations. A plan run that finds a design question (a different option would give a different task list) publishes a questions revision: a summary, at most 3 design questions, an outline, no tasks. A run that finds none goes straight on to the tasks. Answers on a questions revision are recorded by a short run with no sandbox and no planner; the tasks run starts when every design question has a writer's answer, or when a writer ticks the plan box, which records each untouched recommendation as accepted. On a tasks revision, an option tick on a detail question is a patch: a new revision, no re-plan. The build prompt carries the answers for its task, a recorded answer winning over the brief; Other answers, ticks on carried design questions and task feedback re-plan as today. validatePlan() also refuses a task over a size proxy (files per task), and the plan skill states the size and dependency rules. Six tasks: board format; questions round; answers on a questions revision; detail patches; size and dependency rules; the board page's new fields.",
+  "base_sha": "48de3283ec0feb9f4162e0399667b19727f120bf",
+  "plan_run": "answer-123-actions-48515657050",
+  "planned_at": "2026-12-10T09:41:33.921Z",
+  "summary": "Builds phase 3 of the improvement plan: the questions-first planning flow of `docs/design/plan-questions-first.md`, accepted with its own recommendations. A plan run that finds a design question — one where a different option would give a different task list — publishes a questions revision: a summary, at most 3 design questions with a recommendation each, a one-line outline, no tasks; a run that finds none goes straight on to the tasks in the same conversation. Answers on a questions revision are recorded by a short run with no sandbox and no planner; the tasks run starts when every design question has a writer's answer, or when a writer ticks the plan box, which records each untouched recommendation as `accepted` by that writer. On a tasks revision, an option tick on a detail question is a patch — a new revision, no re-plan — and the build prompt carries the answers for its task, a recorded answer winning over the brief; Other answers, ticks on carried design questions and task feedback re-plan as today. `validatePlan()` also refuses a task over a size proxy (the files its area matches at the commit read), and the plan skill states the size and dependency rules.\n\nRevised by the feedback: the questions round's report and `fit.ts` work is its own task (t03), so no task is sized beyond one build; the tasks run goes through plan-started, planning-label-on and plan-ended like a plan run and refuses unless the tip is still the fully answered questions revision it was started for (t04, L); `questions[].tasks` is checked only when present, so boards approved before the change keep passing (t01); the counting step is listed among the plan run's steps in AGENTS.md (t06). Seven tasks: board format; questions round; the questions revision's comment and fit; answers and the tasks run; detail patches; size and dependency rules; the board page.",
   "questions": [],
   "out_of_scope": [
     "The status comment's overall size (#89, built in #95); only the questions revision's comment sections are in scope.",
@@ -30,9 +30,10 @@
         "apps/factory/src/plan/board.ts",
         "apps/factory/src/plan/board.test.ts"
       ],
-      "brief": "`board.json` gains optional fields so a questions revision can be committed and checked before any workflow change: `phase: \"questions\"` (with `tasks: []`, `outline` — up to 12 one-line strings of planner text, each bounded — and `questions_round`, 1 or 2), `questions[].kind: \"design\" | \"detail\"` (absent reads as detail), `questions[].tasks` (a detail question names 1+ of the board's tasks; a design question names none), and a new answer kind `accepted`: the recommendation with `by`/`at` of the writer who ticked the plan box, no text, no comment. All optional: a board without them behaves as today, `implementBoard()`'s included. In `apps/factory/src/plan/board.ts`: extend `boardMeta` and `Board`; branch `checkBoard()` so a questions revision is checked by a new questions shape (no tasks, an outline, at most 3 design questions, `questions_round` in range, `answerErrors()` over its answers, no feedback) while a tasks revision keeps today's `validatePlan()` path; `checkApprovedBoard()` refuses `phase: \"questions\"` with \"answer the questions; the factory plans the tasks next\"; `answerErrors()` accepts `accepted` like `option`. Add `MAX_DESIGN_QUESTIONS = 3` and `MAX_QUESTION_ROUNDS = 2` here. Tests beside the module in `board.test.ts`.",
+      "brief": "`board.json` and the planner's output gain optional fields so a questions revision can be committed and checked before any workflow change; all optional, so a board without them behaves as today, `implementBoard()`'s included. In `apps/factory/src/plan/board.ts`: `planOutputSchema`/`strictPlan` questions gain `kind: \"design\" | \"detail\"` (absent reads as detail) and `tasks`, **checked only when present** — a question without `tasks`, which is every board planned before this change, stays valid, so boards approved before this change keep passing `checkApprovedBoard()`; when present, each name must be a task of the board, and a question marked design carries none. `boardMeta` and `Board` gain `phase: \"questions\"` (with `tasks: []`, `outline` — up to 12 one-line strings of planner text, each bounded — and `questions_round`, 1 or 2). `checkBoard()` branches: a questions revision is checked by a new questions shape (no tasks, an outline, at most 3 design questions, `questions_round` in range, `answerErrors()` over its answers, no feedback), while a tasks revision keeps today's `validatePlan()` path. `checkApprovedBoard()` refuses `phase: \"questions\"` with \"answer the questions; the factory plans the tasks next\". A new answer kind `accepted`: the recommendation with `by`/`at` of the writer who ticked the plan box, no text, no comment; `answerErrors()` accepts it like `option`. Add `MAX_DESIGN_QUESTIONS = 3` and `MAX_QUESTION_ROUNDS = 2` here. Tests beside the module in `board.test.ts`.",
       "done": [
-        "board.test.ts shows a questions revision (phase: \"questions\", tasks: [], outline, questions_round, question kind/tasks) passing checkBoard(), and each malformation refused.",
+        "board.test.ts shows a questions revision (phase: \"questions\", tasks: [], outline, questions_round, question kind design) passing checkBoard(), and each malformation refused.",
+        "A question's `tasks` is checked only when present: a question without `tasks` stays valid, and one whose `tasks` names a task the board does not have is refused (board.test.ts).",
         "checkApprovedBoard() refuses a questions revision; an old board and implementBoard()'s still parse unchanged (board.test.ts).",
         "answerErrors() accepts a well-formed `accepted` answer (the recommendation, by/at, no text, no comment) and refuses a malformed one (board.test.ts).",
         "`vp run ready` passes."
@@ -53,13 +54,13 @@
         "AGENTS.md",
         "docs/agents/plan.md"
       ],
-      "brief": "The plan run asks before it plans. In `#planFrom` (plan/workflow.ts), after read-skill, run a scope turn (`step.prompt`) whose output is a summary, at most 3 design questions (id, text, options, recommended) and an outline of up to 12 one-line expected tasks; a new `validateQuestions()` (plan/board.ts) checks ids, options, recommendations, the caps and the round — 1 for a first round, the previous board's `questions_round` + 1 later, refused past `MAX_QUESTION_ROUNDS` (2) — with one fix turn like fix-plan; past the cap the fix turn asks the planner to plan the tasks on its own recommendations (its design questions become detail questions). The prompt (plan/prompt.ts) gives the note's test — design when a different option would give a different task list (different tasks, areas or dependencies) — and says to lean toward detail when unsure. With design questions, publish a questions revision (`phase: \"questions\"`, `tasks: []`, `outline`, `questions_round`, answers from `carryAnswers()`/`recommendedAnswers()`, `replan: false`, `out_of_scope` may be empty) and render the status comment (plan/report.ts) with the summary, the outline as data, the questions with their boxes and how to answer — no task table, no `Task tNN:` lines, no approval instructions; add the questions revision's worst case to the fit check (plan/fit.ts, `worstStatusBytes()`), and let `#boardShown()` treat a questions revision as a board that stays shown. With none, the same run and conversation continue to today's `plan` prompt and publish a tasks revision as now. Docs: the flow in `docs/agents/plan.md`, the steps and code map in `AGENTS.md`. Tests: prompt.test.ts, board.test.ts, report.test.ts, fit.test.ts, and a Workers-runtime test in `src/workers-test/` with the fake model scripted for both cases.",
+      "brief": "The plan run asks before it plans, in `#planFrom` (plan/workflow.ts) so the tasks run reuses it. After read-skill, a `questions` step (`step.prompt`) whose output schema (plan/board.ts) is a summary, at most 3 design questions (id, text, options, recommended) and an outline of up to 12 one-line expected tasks; a new `validateQuestions()` (plan/board.ts) checks ids, options, recommendations, the caps and the round — 1 for a first round, the previous board's `questions_round` + 1 later, refused past `MAX_QUESTION_ROUNDS` (2) — with one fix turn like fix-plan; past the cap the fix turn asks for no design questions, so the planner recommends and plans. The prompt (plan/prompt.ts) gives the note's test — design when a different option would give a different task list (different tasks, areas or dependencies), plus a conflict the amendment rule cannot settle and a choice of which agent or package owns the work — and says to lean toward detail when unsure. With design questions, publish a questions revision (`phase: \"questions\"`, `tasks: []`, `outline`, `questions_round`, its questions marked `kind: \"design\"`, answers from `carryAnswers()`/`recommendedAnswers()`, `replan: false`, `out_of_scope` may be empty) and label the issue `plan: ready` as today, so answer triggers still route; the approve run (`#approve`, workflow.ts) refuses a questions revision beside its `replan` check, with the same message. Until t03 lands, its status comment is today's render. With no design question, the same run and conversation continue to today's `plan` step and publish a tasks revision as now. Docs: the flow in `docs/agents/plan.md`; the questions step in the plan run's step list and the code map in `AGENTS.md`. Tests: prompt.test.ts, board.test.ts (`validateQuestions()`), and Workers-runtime tests in `src/workers-test/` with the fake model scripted for both cases.",
       "done": [
-        "Workers-runtime test: a plan: run whose planner returns a design question publishes a revision with phase: \"questions\", no tasks, the outline and questions_round: 1, and a status comment with the questions and no approval instructions.",
+        "Workers-runtime test: a `plan: run` whose planner returns a design question publishes a revision with phase: \"questions\", no tasks, the outline and questions_round: 1, and no planner turn after the questions step.",
         "Workers-runtime test: with no design question, one run publishes a tasks revision as today, in the same conversation.",
-        "validateQuestions() refuses more than 3 design questions and a third round; the scope prompt states the note's design test and says to lean toward detail when unsure (tests).",
-        "A questions revision's status comment fits STATUS_BUDGET (fit.test.ts), and an approval of one is refused.",
-        "docs/agents/plan.md and AGENTS.md describe the questions round; `vp run ready` passes."
+        "validateQuestions() refuses more than 3 design questions, a malformed question and a third round; the questions prompt states the design test and says to lean toward detail when unsure (tests).",
+        "The approve run refuses a questions revision (Workers-runtime test).",
+        "docs/agents/plan.md and AGENTS.md (the plan run's steps) describe the questions round; `vp run ready` passes."
       ],
       "size": "M",
       "build": "factory",
@@ -67,9 +68,34 @@
     },
     {
       "id": "t03",
-      "title": "Answers on a questions revision start the tasks run",
+      "title": "The questions revision's status comment and fit",
       "depends_on": [
         "t02"
+      ],
+      "files": [
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/workers-test/"
+      ],
+      "brief": "The report and `fit.ts` work the feedback moved out of the questions round. `renderStatus()` (plan/report.ts) renders a questions revision as the design's item 5 says: the markers and revision line, the summary, the outline as data (one line each, through the same neutralizing helpers — no boxes, no quotable `Task tNN:` lines), its questions with their boxes (`questionLines()` as today), and a how-to-answer text saying the factory records each answer and starts the tasks once every design question has a writer's — and no task table, no `Task tNN:` lines, no approval instructions. In `fit.ts` the questions revision's worst case joins the fit check: a variant of `worstStatusBytes()` for a questions output (the summary at its cap, 12 outline lines at their per-line cap, 3 design questions) and a `checkQuestions()` beside `checkPlan()` that the questions step's validate turn calls — the one wiring change in `workflow.ts` — so a scope output whose comment would not fit `STATUS_BUDGET` is refused with the same cut-at-least wording. Tests: `report.test.ts`, `fit.test.ts`, and a Workers-runtime test in `src/workers-test/` asserting the published questions revision's status comment shows the summary, outline and questions and no approval instructions.",
+      "done": [
+        "report.test.ts: a questions revision renders its summary and outline as data and its questions with boxes, and neither a task table, `Task tNN:` lines nor approval instructions.",
+        "fit.test.ts: a questions output's worst-case comment (the longest summary, 12 outline lines, 3 design questions) fits STATUS_BUDGET, and one that does not is refused naming what to cut.",
+        "Workers-runtime test: the published questions revision's status comment shows the questions and no approval instructions, and a board without the new fields renders exactly as today.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Answers on a questions revision start the tasks run",
+      "depends_on": [
+        "t03"
       ],
       "files": [
         "apps/factory/src/plan/",
@@ -78,23 +104,24 @@
         "docs/agents/plan.md",
         "docs/design/self-development-m2.md"
       ],
-      "brief": "Answering a questions revision records without planning. In `#answers` (plan/workflow.ts): when the tip's board is a questions revision, `resolveAnswers()` (plan/answers.ts) records ticks and quote-replies as today, but the new revision keeps `phase: \"questions\"` and `replan: false` — no plan-started, no planning label, no sandbox, no planner; re-render the status. The plan box (\"Plan the tasks with these answers\", plan/report.ts) is read by `boxes()`/`tickChanges()` (plan/answers.ts): an edit that ticks it records `accepted` for every design question still at `recommended` (by/at from the sender, checked live as today) beside any option ticks in the same edit, still refusing two boxes for one question; a tick of it anywhere else is noted and ignored. After recording, when every design question has a writer's answer (`option`, `other`, `accepted`), the run enqueues a tasks run on the plan agent: a new trigger kind in plan/webhook.ts (`planAuthority` unverified, so it never displaces a pending run; `planRunId` names it), which reads the issue and its comments live (no labeler to check — no label), takes the answered questions revision as the previous board, runs the tasks turn and publishes a tasks revision whose questions carry every answered design question in the same words with `kind: \"design\"` and its answer (`carryAnswers()` keeps it), `questions_round` carried so the cap holds; the prompt (plan/prompt.ts) says to re-ask answered design questions unchanged and to mark new questions `detail` with their `tasks`. Approval is unchanged: `pendingAnswers()`, `committedBefore()`, `planningAt()` and the direction hash hold; a questions revision is never approved. Amend M2 §7a (docs/design/self-development-m2.md) where it says an answer run \"plans again in the same run\"; follow in docs/agents/plan.md and AGENTS.md. Tests: answers.test.ts, and Workers-runtime tests in src/workers-test/ (a tick records with no prepare step and no model call; the last answer starts the tasks run; the plan box records `accepted` and starts it).",
+      "brief": "Answering a questions revision records without planning. In `#answers` (plan/workflow.ts): when the tip's board is a questions revision, `resolveAnswers()` (plan/answers.ts) records ticks and quote-replies as today, but the new revision keeps `phase: \"questions\"` and `replan: false` — no plan-started, no planning label, no sandbox, no planner — and the status step re-renders. The plan box (\"Plan the tasks with these answers\", rendered by report.ts on a questions revision) is read by `boxes()`/`tickChanges()` (plan/answers.ts): an edit that ticks it records `accepted` for every design question still at `recommended` (by/at from the sender, checked live as today) beside option ticks in the same edit, under the same rules (the revision marker, one box per question); a tick of it anywhere else is noted and ignored. After recording, when every design question has a writer's answer (`option`, `other`, `accepted`), the run enqueues the tasks run in a step. The tasks run is a new trigger kind `tasks` in plan/webhook.ts — `planAuthority` unverified, so it never displaces a pending run; `planRunId` names it (the answer run's own id, e.g. `<runId>-tasks`); excluded from `LabelKind`, since no label and no labeler to check — and it carries the SHA of the fully answered questions revision it was started for. Its steps: load-tasks reads the issue and its comments live and refuses unless the branch's tip is still that fully answered questions revision (same tip, `checkBoard()`, every design question answered), ending skipped as the answer run's skips do; then plan-started → planning-label-on → `#planFrom` with the answered questions revision as the previous board (the questions step, then the plan step, publish-board, status, labels and comment run as in a plan run) → plan-ended and cleanup (add `tasks` to the kinds the finally block ends like a plan run). The tasks revision carries every answered design question in the same words with `kind: \"design\"` and its answer (`carryAnswers()`; `previousShape` carries the kind) and `questions_round`, so the cap holds; a design question the questions step finds in a tasks run publishes a second questions revision, and past the cap the fix turn plans on the recommendations. The prompt (plan/prompt.ts) says to re-ask answered design questions unchanged and to mark new questions `detail` with their `tasks`. Approval is unchanged: `pendingAnswers()`, `committedBefore()`, `planningAt()` and the direction hash hold; a questions revision is never approved. Amend M2 §7a (docs/design/self-development-m2.md) where it says an answer run \"plans again in the same run\"; follow in docs/agents/plan.md and AGENTS.md (the answer run's steps by board, the tasks run's steps and trigger). Tests: answers.test.ts, and Workers-runtime tests in `src/workers-test/`.",
       "done": [
         "Workers-runtime test: a tick or quote-reply on a questions revision records a new revision with no prepare step and no model call, keeping phase: \"questions\".",
         "The tasks run starts when the last design question has a writer's answer, and when a writer ticks the plan box, which records `accepted` for each untouched recommendation by that writer (tests).",
-        "The tasks revision carries the answered design question in the same words with its answer and kind: \"design\" (test).",
+        "The tasks run goes through plan-started, planning-label-on and plan-ended like a plan run, and refuses unless the tip is still the fully answered questions revision it was started for (test).",
+        "The tasks revision carries the answered design question in the same words with its answer and kind: \"design\", and questions_round so the cap holds (test).",
         "After deploy, a maintainer confirms on the next direction that an answer records in seconds and the tasks run starts as designed.",
-        "M2 §7a, docs/agents/plan.md and AGENTS.md describe the answer runs; `vp run ready` passes."
+        "M2 §7a, docs/agents/plan.md and AGENTS.md describe the answer runs and the tasks run; `vp run ready` passes."
       ],
-      "size": "M",
+      "size": "L",
       "build": "factory",
       "merge": "person"
     },
     {
-      "id": "t04",
+      "id": "t05",
       "title": "Detail patches and the build prompt's answers",
       "depends_on": [
-        "t03"
+        "t04"
       ],
       "files": [
         "apps/factory/src/plan/",
@@ -104,7 +131,7 @@
         "docs/agents/plan.md",
         "docs/agents/build.md"
       ],
-      "brief": "On a tasks revision, an option tick on a detail question becomes a patch. In `#answers` (plan/workflow.ts): when the board is a tasks revision and what changed is only option ticks on questions with `kind` `detail` (absent kind counts as detail), record a new revision with the answers and `replan: false` — no sandbox, no planner — and re-render; everything else, `planned_at` included, stays, so the board can still be approved. An Other answer on a detail question, a tick on a carried design question, any task feedback, or a mix with them, keeps today's path: `replan: true` and the plan run's steps. The build prompt carries the answers: `#loadTask` (build/workflow.ts) also returns the answers of the detail questions whose `tasks` name the task, and `buildPrompt()` (build/prompt.ts) shows them beside the brief — the question, the chosen option or Other text, who answered — wrapped as data, with the rule that a recorded answer wins over the brief where they differ; fix rounds share `#loadTask`, so they show them too. The planner's prompt (plan/prompt.ts) says to write a detail question's affected briefs as \"per qN\" rather than baking the recommendation in, and the status comment's how-to-answer text (plan/report.ts) says a detail tick is recorded without a re-plan. Docs: docs/agents/build.md (the answers in the prompt), docs/agents/plan.md, AGENTS.md. Tests: the patch-or-replan decision, build/prompt.test.ts, and a Workers-runtime test that a detail tick records a patch with no model call and the task's build prompt shows the answer.",
+      "brief": "On a tasks revision, an option tick on a detail question becomes a patch. In `#answers` (plan/workflow.ts): when the board is a tasks revision and what changed is only option ticks on questions with `kind` `detail` (absent kind counts as detail), record a new revision with the answers and `replan: false` — no sandbox, no planner, no plan-started — and re-render; everything else, `planned_at` included, stays, so the board can still be approved. An Other answer on a detail question, a tick on a carried design question, any task feedback, or a mix with them, keeps today's path: `replan: true` and the plan run's steps. The build prompt carries the answers: `#loadTask` (build/workflow.ts) also returns the answers of the detail questions whose `tasks` name the task, and `buildPrompt()` (build/prompt.ts) shows them beside the brief — the question, the chosen option or Other text, who answered — wrapped as data, with the rule that a recorded answer wins over the brief where they differ; fix rounds share `#loadTask`, so they show them too. The planner's prompt (plan/prompt.ts) says to write a detail question's affected briefs as \"per qN\" rather than baking the recommendation in, and the status comment's how-to-answer text (plan/report.ts) says a detail tick is recorded without a re-plan. Docs: docs/agents/build.md (the answers in the prompt), docs/agents/plan.md, AGENTS.md. Tests: the patch-or-replan decision, build/prompt.test.ts, and a Workers-runtime test that a detail tick records a patch with no model call and the task's build prompt shows the answer.",
       "done": [
         "An option tick on a detail question of a tasks revision records a new revision with no sandbox and no planner, and the board still passes checkBoard() (Workers-runtime test).",
         "An Other answer on a detail question, a tick on a carried design question, and task feedback each still set replan: true and start the re-plan (tests).",
@@ -117,30 +144,33 @@
       "merge": "person"
     },
     {
-      "id": "t05",
+      "id": "t06",
       "title": "The size and dependency rules for tasks",
       "depends_on": [
-        "t04"
+        "t05"
       ],
       "files": [
         "apps/factory/src/plan/",
         ".agents/skills/plan/",
         "docs/agents/plan.md",
-        "docs/design/"
+        "docs/design/plan-questions-first.md",
+        "docs/design/factory-improvement-plan.md",
+        "AGENTS.md"
       ],
-      "brief": "`validatePlan()` refuses a task over a size proxy: the files its area matches at the commit the planner read. The plan run (plan/workflow.ts) counts them in a new step between the plan prompt and validate-plan — `git ls-files` in the prepared clone, or the trees API at `headSha` the way `rootFiles()` reads the root — matched with the factory's own rules (`touchesPattern`), and passes per-task counts to `validatePlan(input, policy, root?, counts?)`; `checkBoard()` keeps working without them, since like `rootError()` this is a planning check, not a safety one. The fix-plan turn re-counts. The error names the task, its count and the cap. Pick `MAX_TASK_FILES` in this task, calibrated against this repository's own areas (e.g. `apps/factory/src/plan/`) and #43's t05, so an ordinary board passes and a \"wiring\" task does not. State the rules in the system prompt (plan/prompt.ts) and the skill (`.agents/skills/plan/SKILL.md`, factory-built, a person merges it): split a task over the cap, size against the build's step budget (S 100, M 175, L 250 tool steps), and check each task can do its work within its own area — if its code or tests need something a dependency must provide (a fake, a helper, an export), that dependency's brief says so. Set the status lines of docs/design/plan-questions-first.md and docs/design/factory-improvement-plan.md to say phase 3 is built. Tests: board.test.ts with counts passed and absent, the counting step, prompt.test.ts.",
+      "brief": "`validatePlan()` refuses a task over a size proxy: the files its area matches at the commit the planner read. The plan run (plan/workflow.ts) counts them in a new `count-files` step between the plan step and validate-plan — the trees API read recursively at `headSha` (a truncated listing fails the step), or `git ls-files` in the prepared clone — matched with the factory's own matcher (`policy.ts`), and passes per-task counts to `validatePlan(input, policy, root?, counts?)`; `checkBoard()` keeps working without them, since like `rootError()` this is a planning check, not a safety one. The fix-plan round re-counts. The error names the task, its count and the cap. Pick `MAX_TASK_FILES` in this task, calibrated against this repository's own areas (`apps/factory/src/plan/` is 29 files, `apps/factory/src/` 167) and #43's t05, so an ordinary board passes and a \"wiring\" task does not. State the rules in the system prompt (plan/prompt.ts) and the skill (`.agents/skills/plan/SKILL.md`, which the factory builds and a person merges): split a task over the cap, size against the build's step budget (S 100, M 175, L 250 tool steps, `build/budget.ts`), and check each task can do its work within its own area — if its code or tests need something a dependency must provide (a fake, a helper, an export), that dependency's brief says so. In `AGENTS.md`, list the counting step among the plan run's steps and note the check in the code map. Set the status lines of docs/design/plan-questions-first.md and docs/design/factory-improvement-plan.md to say phase 3 is built. Tests: board.test.ts with counts passed and absent, the counting and matching (a unit test), prompt.test.ts.",
       "done": [
         "validatePlan() refuses a task whose area matches more files than the cap when counts are passed, naming the task and its count, and accepts the same plan without counts (board.test.ts).",
-        "The plan run counts each task's area files at the commit it read, and the fix-plan round re-counts (test).",
+        "The plan run counts each task's area files at the commit it read in its own step, the fix-plan round re-counts, and AGENTS.md lists the counting step among the plan run's steps (test).",
         ".agents/skills/plan/SKILL.md states the size rule (split over the cap, sized to the build's step budget) and the dependency rule (a task that needs a dependency's fake, helper or export says so in that dependency's brief).",
-        "The status lines of docs/design/plan-questions-first.md and docs/design/factory-improvement-plan.md say phase 3 is built; `vp run ready` passes."
+        "The status lines of docs/design/plan-questions-first.md and docs/design/factory-improvement-plan.md say phase 3 is built; `vp run ready` passes.",
+        "After deploy, a maintainer confirms on the next directions at most 2 planner runs per approved board and no task thrown away."
       ],
       "size": "M",
       "build": "factory",
       "merge": "person"
     },
     {
-      "id": "t06",
+      "id": "t07",
       "title": "The board page renders the new fields",
       "depends_on": [
         "t01"
@@ -160,40 +190,6 @@
     }
   ],
   "answers": [],
-  "replan": true,
-  "answers_read_through": 7581544255,
-  "feedback": [
-    {
-      "task": "t01",
-      "text": "Check `questions[].tasks` only when present: a question without `tasks` stays valid, so boards approved before this change keep passing `checkApprovedBoard()`.",
-      "by": "Dunqing",
-      "at": "2026-12-10T09:32:51Z",
-      "comment": 7581544255,
-      "revision": "a1eeead4f38381a20f886d8594de19498da935f1"
-    },
-    {
-      "task": "t02",
-      "text": "Size it L, or move the report and `fit.ts` work into its own task, so it fits one build's step budget.",
-      "by": "Dunqing",
-      "at": "2026-12-10T09:32:51Z",
-      "comment": 7581544255,
-      "revision": "a1eeead4f38381a20f886d8594de19498da935f1"
-    },
-    {
-      "task": "t03",
-      "text": "The tasks run goes through plan-started, planning-label-on and plan-ended like a plan run, and refuses unless the tip is still the fully answered questions revision it was started for. Size it L.",
-      "by": "Dunqing",
-      "at": "2026-12-10T09:32:51Z",
-      "comment": 7581544255,
-      "revision": "a1eeead4f38381a20f886d8594de19498da935f1"
-    },
-    {
-      "task": "t05",
-      "text": "Add `AGENTS.md` to the area and list the new counting step among the plan run's steps there.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
-      "by": "Dunqing",
-      "at": "2026-12-10T09:32:51Z",
-      "comment": 7581544255,
-      "revision": "a1eeead4f38381a20f886d8594de19498da935f1"
-    }
-  ]
+  "replan": false,
+  "answers_read_through": 7581544255
 }
