@@ -49,6 +49,16 @@ const PLANNED_DOCS = {
   auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": ["docs/"] },
 };
 
+/** The paths q1's answer lists for planned tasks: docs and tests, nothing else. */
+const PLANNED_DOCS_AND_TESTS = {
+  ...NO_POLICY,
+  auto_merge: {
+    "triage-fix": [],
+    "bump-deps": [],
+    "planned-task": ["README.md", "AGENTS.md", "docs/**/*.md", "**/*.test.ts"],
+  },
+};
+
 /** An approved planned task in `docs/`, under a policy that lets it merge there. */
 function planned(overrides: Partial<MergeInput> = {}): MergeInput {
   return input({
@@ -362,6 +372,54 @@ describe("mergeDecision", () => {
         }),
       ),
     ).toMatchObject({ merge: false, final: true });
+  });
+
+  it("merges a planned task that changes only the docs and tests the policy lists", () => {
+    const policy = { ok: true as const, policy: PLANNED_DOCS_AND_TESTS };
+    // Docs only: the two root files, and Markdown at any depth under `docs/`.
+    const docs = ["README.md", "AGENTS.md", "docs/agents/review.md"];
+    expect(
+      mergeDecision(
+        planned({
+          paths: docs,
+          policy,
+          plannedTask: { ok: true, files: ["README.md", "AGENTS.md", "docs/"] },
+        }),
+      ),
+    ).toEqual({ merge: true });
+    // Tests only, at any depth.
+    const tests = [
+      "apps/factory/src/review/report.test.ts",
+      "apps/factory/src/review/planned.test.ts",
+    ];
+    expect(
+      mergeDecision(
+        planned({
+          paths: tests,
+          policy,
+          plannedTask: { ok: true, files: ["apps/factory/src/review/"] },
+        }),
+      ),
+    ).toEqual({ merge: true });
+    // A code path is not on the list, so a person merges the pull request whole, even though the
+    // task's area covers that path too.
+    expect(
+      mergeDecision(
+        planned({
+          paths: [...docs, "apps/factory/src/review/report.ts"],
+          policy,
+          plannedTask: {
+            ok: true,
+            files: ["README.md", "AGENTS.md", "docs/", "apps/factory/src/review/"],
+          },
+        }),
+      ),
+    ).toEqual({
+      merge: false,
+      reason:
+        "this planned task changes `apps/factory/src/review/report.ts`, which the repository's policy does not list under `auto_merge.planned-task`, so a person must merge this pull request",
+      final: true,
+    });
   });
 
   it("never merges a planned task its approved board no longer stands for", () => {

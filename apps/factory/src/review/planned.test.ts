@@ -6,6 +6,7 @@ import {
   plannedTaskOf,
   scheduleVerdict,
 } from "./planned.ts";
+import { plannedTaskRefusal } from "./report.ts";
 
 type Checked = Parameters<typeof plannedTaskOf>[0];
 
@@ -78,6 +79,26 @@ describe("plannedTaskOf", () => {
       plannedTaskOf(board([t01], [{ id: "t02", state: "in-review", pr: 7 }]), planned),
     ).toEqual(unrecorded);
     expect(plannedTaskOf(board([t01], null), planned)).toEqual(unrecorded);
+  });
+});
+
+describe("plannedTaskRefusal", () => {
+  it("refuses a listed path outside the task's files on the approved board", () => {
+    // The policy may list a path, and the task's area may not cover it: the area decides.
+    expect(
+      plannedTaskRefusal({
+        paths: ["docs/a.md", "apps/factory/src/review/report.ts"],
+        plannedTask: { ok: true, files: ["docs/"] },
+      }),
+    ).toEqual({
+      merge: false,
+      reason:
+        "this planned task changes `apps/factory/src/review/report.ts`, outside the task's files on the approved board",
+      final: true,
+    });
+    expect(
+      plannedTaskRefusal({ paths: ["docs/a.md"], plannedTask: { ok: true, files: ["docs/"] } }),
+    ).toBeNull();
   });
 });
 
