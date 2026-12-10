@@ -34,7 +34,7 @@ Each was fixed where it surfaced, one at a time, after a failure on the live boa
 
 The planner writes the whole board, questions and tasks together, before anyone answers anything. On #43 it planned eight tasks on its own recommendation for q1; the maintainer answered d, and every task was thrown away for a second six-minute run (F8). A wrong path (`agents/` for `.agents/`, F1–F3) also meant a whole re-plan. A writer's comment that already answered q1 was not followed, and the unchosen recommendation was carried over (F7, fixed in #62). The status comment, which carries every brief whole, reached 33 KB on the approved board: the boxes a maintainer must tick sit among nine task briefs.
 
-The questions-first note (`docs/design/plan-questions-first.md`, branch `design/plan-questions-first`) already designs the fix: a questions round with no tasks, answers recorded without a planner run, a box that accepts the recommendations, patched detail answers, and a short comment with the details on the board page. The maintainer accepted its four recommendations (§5, Q4).
+The questions-first note ([`plan-questions-first.md`](plan-questions-first.md)) already designs the fix: a questions round with no tasks, answers recorded without a planner run, a box that accepts the recommendations, patched detail answers, and a short comment with the details on the board page. The maintainer accepted its four recommendations (§5, Q4).
 
 ### C. Failures nobody could see
 
