@@ -335,3 +335,4 @@
 - 17:20Z Review-and-fix-loop draft ready: wip/review-fix-loop-direction @ 65b9cb9 (5 items, ~6 tasks; 3 questions for the plan). Fix rounds already get the review summary; eval review fix depends on #121 done. Drafter done. File after #137 + planner-experience, on the user's yes.
 - 17:22Z #152 merged (deb1805, bug 4). Worker session_018ogydbsJNWs3mPM9zuYzJY on bugs 5, 6, 7 + docs batch 9 (fix/fix-rounds-followups).
 - 17:35Z User chose: existing sessions keep their tasks; later bugs go to the factory as guided implement: run issues (decisions.md). Seven-day usage warning on most sessions (reset Tue 12-15 01:00Z): one worker at a time, cheap check-ins.
+- 17:34Z #154 opened (bugs 5, 6, 7, 9; 75bfefb) on the user's yes in the worker session; enqueue under Q2 after CI + factory review. Pending: the user's yes to file the review-and-fix-loop issue (permission check refused it on "up to you").
