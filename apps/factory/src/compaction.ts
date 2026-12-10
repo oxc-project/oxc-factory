@@ -3,12 +3,13 @@
  * context window (`SandboxAgent.contextOverflow`) before the turn is re-run on it.
  *
  * Compaction folds the older part of a conversation into one summary. Two kinds of text must not
- * reach that summary: the data the factory's prompts wrap (`<issue>`, `<plan>`, `<task>`,
- * `<review>`) and the report a turn returns. A summary that repeated an issue's text would hand
- * it to the next turn as the factory's own words, which is what the wrappers exist to prevent,
- * and one that paraphrased a report would blur what a Workflow already read exactly. Both are
- * therefore replaced by a marker in the summarize prompt, so the summary records that such a
- * message was there and nothing of what it said.
+ * reach that summary: the data the factory's prompts wrap (every tag in `WRAPPED_TAGS`, from the
+ * plan agent's `<direction>` and `<body>` to the review agent's `<pull_request>` and `<files>`)
+ * and the report a turn returns. A summary that repeated an issue's text would hand it to the
+ * next turn as the factory's own words, which is what the wrappers exist to prevent, and one that
+ * paraphrased a report would blur what a Workflow already read exactly. Both are therefore
+ * replaced by a marker in the summarize prompt, so the summary records that such a message was
+ * there and nothing of what it said.
  *
  * The newest message stays verbatim, and so does the turn's own prompt (`summarizeRange()`), so
  * the turn that re-runs reads its task, and the work just before it, unwrapped.
@@ -17,14 +18,46 @@ import type { CompactionFunction, SessionMessage } from "agents/sessions";
 import { REPORT_TOOL } from "./build/prompt.ts";
 
 /**
- * An opening wrapper tag, such as `<plan>` or `<issue number="7">`: the four tags the factory's
- * prompts wrap untrusted data in (`<issue>` in the triage prompt, `<plan>`, `<task>` and
- * `<review>` in the build prompt).
+ * Every tag the factory's prompts wrap untrusted text in, which is what a summary must not repeat:
+ * the union of the tags each prompt's `escapeWrapperTags()` keeps text from closing. The plan
+ * agent wraps the direction, its body and its comments (`<direction>`, `<body>`, `<comments>`,
+ * `<comment>`, `<previous-plan>`); the review and rebase agents wrap the pull request
+ * (`<pull_request>`, `<body>`, `<files>`); the build prompt wraps the plan, the task, the
+ * review, a writer's `/fix` request, the skill and a gate's output (`<plan>`, `<task>`,
+ * `<review>`, `<request>`, `<skill>`, `<gate>`); the triage agent wraps the issue, its
+ * comments, the other open issues and an approval (`<issue>`, `<body>`, `<comment>`,
+ * `<open-issues>`, `<approval>`). Every agent extends `SandboxAgent`, so every one of them
+ * compacts with this list: a prompt that starts wrapping data in a new tag adds it here.
  */
-const WRAPPED_DATA = /<(issue|plan|task|review)(?:\s[^>]*)?>/;
+export const WRAPPED_TAGS = [
+  "approval",
+  "body",
+  "comment",
+  "comments",
+  "direction",
+  "files",
+  "gate",
+  "issue",
+  "open-issues",
+  "plan",
+  "previous-plan",
+  "pull_request",
+  "request",
+  "review",
+  "skill",
+  "task",
+] as const;
 
-/** The marker that stands in for wrapped data in a summary. */
-const WRAPPED_MARKER = (tag: string) => `[wrapped data omitted: ${tag}]`;
+/**
+ * An opening wrapper tag, such as `<plan>` or `<issue number="7">`: one of `WRAPPED_TAGS`, with
+ * its attributes when it has any. A word that only starts like a tag is no tag (`<planning>`), and
+ * a longer tag is read as itself rather than as the shorter one it starts with (`<comments>` is
+ * `comments`, not `comment`).
+ */
+const WRAPPED_TAG = `<(${WRAPPED_TAGS.join("|")})(?:\\s[^>]*)?>`;
+
+/** The marker that stands in for wrapped data in a summary, naming every wrapper it carried. */
+const WRAPPED_MARKER = (tags: readonly string[]) => `[wrapped data omitted: ${tags.join(", ")}]`;
 
 /** The marker that stands in for a turn's report in a summary. */
 const REPORT_MARKER = "[report omitted]";
@@ -70,11 +103,18 @@ function textOf(message: SessionMessage): string {
 }
 
 /**
- * The wrapper tag `message` carries, as in `plan` for `<plan>`, or null when it carries none:
- * the data a prompt wrapped, which a summary must not repeat.
+ * The wrapper tags `message` carries, as in `plan` for `<plan>`, in the order they appear, and
+ * none when it carries none: the data a prompt wrapped, which a summary must not repeat. A message
+ * can carry several, since a prompt wraps each kind of data in its own tag and the plan prompt's
+ * holds the skill and, below it, the issue's direction.
  */
-export function wrappedTag(message: SessionMessage): string | null {
-  return WRAPPED_DATA.exec(textOf(message))?.[1] ?? null;
+export function wrappedTags(message: SessionMessage): readonly string[] {
+  const tags: string[] = [];
+  for (const match of textOf(message).matchAll(new RegExp(WRAPPED_TAG, "g"))) {
+    const tag = match[1];
+    if (tag !== undefined && !tags.includes(tag)) tags.push(tag);
+  }
+  return tags;
 }
 
 /**
@@ -87,7 +127,7 @@ export function isReportMessage(message: SessionMessage): boolean {
 
 /** Whether a summary must never carry `message`'s content: wrapped data, or a turn's report. */
 export function isProtectedMessage(message: SessionMessage): boolean {
-  return isReportMessage(message) || wrappedTag(message) !== null;
+  return isReportMessage(message) || wrappedTags(message).length > 0;
 }
 
 /** Whether `message` is a compaction overlay rather than something the conversation said. */
@@ -152,8 +192,8 @@ export function summarizeRange(
 /** One message as the summarize prompt shows it: its text and tools, or a marker instead. */
 function renderMessage(message: SessionMessage): string {
   if (isProtectedMessage(message)) {
-    const tag = wrappedTag(message);
-    return `[${message.role}]\n${tag === null ? REPORT_MARKER : WRAPPED_MARKER(tag)}`;
+    const tags = wrappedTags(message);
+    return `[${message.role}]\n${tags.length === 0 ? REPORT_MARKER : WRAPPED_MARKER(tags)}`;
   }
   const lines = [`[${message.role}]`];
   const text = textOf(message).trim();

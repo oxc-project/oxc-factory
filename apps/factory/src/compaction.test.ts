@@ -2,13 +2,14 @@ import type { SessionMessage } from "agents/sessions";
 import { describe, expect, it } from "vite-plus/test";
 import {
   KEEP_RECENT_MESSAGES,
+  WRAPPED_TAGS,
   createCompaction,
   estimateTokens,
   isCompactionMessage,
   isProtectedMessage,
   summarizeRange,
   summaryPrompt,
-  wrappedTag,
+  wrappedTags,
 } from "./compaction.ts";
 
 /** A message that says `value`. */
@@ -50,15 +51,77 @@ function overlay(id: string, summary: string): SessionMessage {
 }
 
 describe("wrapped data and reports", () => {
-  it("finds the tag a prompt wrapped its data in", () => {
-    expect(wrappedTag(said("m", "user", "Read this.\n<plan>\nA plan.\n</plan>"))).toBe("plan");
-    expect(wrappedTag(said("m", "user", '<issue number="7" author="x">'))).toBe("issue");
-    expect(wrappedTag(said("m", "user", '<task id="t01">'))).toBe("task");
-    expect(wrappedTag(said("m", "user", "<review>"))).toBe("review");
-    expect(wrappedTag(said("m", "user", "no wrappers here"))).toBeNull();
+  it("finds the tags a prompt wrapped its data in", () => {
+    expect(wrappedTags(said("m", "user", "Read this.\n<plan>\nA plan.\n</plan>"))).toEqual([
+      "plan",
+    ]);
+    expect(wrappedTags(said("m", "user", '<issue number="7" author="x">'))).toEqual(["issue"]);
+    expect(wrappedTags(said("m", "user", '<task id="t01">'))).toEqual(["task"]);
+    expect(wrappedTags(said("m", "user", "<review>"))).toEqual(["review"]);
+    expect(wrappedTags(said("m", "user", "no wrappers here"))).toEqual([]);
     // Only the factory's own tags count: a word that starts like one is not one.
-    expect(wrappedTag(said("m", "user", "<planning> <taskforce>"))).toBeNull();
-    expect(wrappedTag(said("m", "user", "&lt;plan&gt;"))).toBeNull();
+    expect(wrappedTags(said("m", "user", "<planning> <taskforce>"))).toEqual([]);
+    expect(wrappedTags(said("m", "user", "&lt;plan&gt;"))).toEqual([]);
+  });
+
+  it("finds every wrapper, in order, when a prompt wraps more than one", () => {
+    // The plan prompt as the planner reads it: the skill, then the issue's own direction.
+    const prompt = said(
+      "m",
+      "user",
+      [
+        "<skill>",
+        "Plan it.",
+        "</skill>",
+        '<direction number="43" author="maintainer">',
+        "Title: A direction",
+        "<body>",
+        "The issue's body.",
+        "</body>",
+        "<comments>",
+        "(none)",
+        "</comments>",
+        "</direction>",
+      ].join("\n"),
+    );
+    expect(wrappedTags(prompt)).toEqual(["skill", "direction", "body", "comments"]);
+  });
+
+  it("finds the wrappers of a plan run, a review run and a build fix round", () => {
+    // The plan agent's, whose unfinished runs on #43 motivated this: the issue's own direction,
+    // its body and its comments, and the previous board the planner was given.
+    expect(wrappedTags(said("m", "user", '<direction number="43" author="maintainer">'))).toEqual([
+      "direction",
+    ]);
+    expect(wrappedTags(said("m", "user", "<body>\nThe issue's body.\n</body>"))).toEqual(["body"]);
+    expect(wrappedTags(said("m", "user", "<comments>"))).toEqual(["comments"]);
+    expect(wrappedTags(said("m", "user", '<comment author="x" created="2026-01-01">'))).toEqual([
+      "comment",
+    ]);
+    expect(wrappedTags(said("m", "user", "<previous-plan>\nThe board.\n</previous-plan>"))).toEqual(
+      ["previous-plan"],
+    );
+    // The review and rebase agents' pull request, and the writer's /fix request in a build round.
+    expect(wrappedTags(said("m", "user", '<pull_request number="7" author="x" head="y">'))).toEqual(
+      ["pull_request"],
+    );
+    expect(wrappedTags(said("m", "user", "<files>\nsrc/a.ts\n</files>"))).toEqual(["files"]);
+    expect(wrappedTags(said("m", "user", "<request>\nFix it.\n</request>"))).toEqual(["request"]);
+    // Triage's other open issues, and the skill and gate a prompt shows as data.
+    expect(wrappedTags(said("m", "user", "<open-issues>"))).toEqual(["open-issues"]);
+    expect(wrappedTags(said("m", "user", "<skill>"))).toEqual(["skill"]);
+    expect(wrappedTags(said("m", "user", "<gate>"))).toEqual(["gate"]);
+    expect(wrappedTags(said("m", "user", "<approval>"))).toEqual(["approval"]);
+  });
+
+  it("protects every tag in its list, and no word that only starts like one", () => {
+    for (const tag of WRAPPED_TAGS) {
+      const message = said("m", "user", `<${tag}>\nSECRET\n</${tag}>`);
+      expect(wrappedTags(message)).toEqual([tag]);
+      expect(isProtectedMessage(message)).toBe(true);
+      // A tag that merely starts with one is not one: `<commenting>` is no wrapper.
+      expect(wrappedTags(said("m", "user", `<${tag}ing>`))).toEqual([]);
+    }
   });
 
   it("protects a report and the data a prompt wrapped, and nothing else", () => {
@@ -112,6 +175,61 @@ describe("summaryPrompt", () => {
     expect(prompt).toContain("I will read the code first.");
     expect(prompt).toContain("src/a.ts:1");
     expect(prompt).toContain("Carry on.");
+  });
+
+  it("keeps a plan run's issue and a review run's pull request out of the summary", () => {
+    // The plan agent's first turn: the issue as the prompt wrapped it, body and comments included.
+    const planRun = summaryPrompt([
+      said(
+        "u1",
+        "user",
+        [
+          '<direction number="43" author="maintainer">',
+          "Title: SECRET ISSUE TITLE",
+          "<body>",
+          "SECRET ISSUE BODY",
+          "</body>",
+          "<comments>",
+          '<comment author="x" created="2026-01-01">',
+          "SECRET COMMENT",
+          "</comment>",
+          "</comments>",
+          "</direction>",
+        ].join("\n"),
+      ),
+      said("a1", "assistant", "I read the issue."),
+      said("u2", "user", "Carry on."),
+    ]);
+    expect(planRun).not.toContain("SECRET ISSUE TITLE");
+    expect(planRun).not.toContain("SECRET ISSUE BODY");
+    expect(planRun).not.toContain("SECRET COMMENT");
+    expect(planRun).toContain("[wrapped data omitted: direction, body, comments, comment]");
+    expect(planRun).toContain("I read the issue.");
+
+    // The review agent's: the pull request's title, body and changed files.
+    const reviewRun = summaryPrompt([
+      said(
+        "u1",
+        "user",
+        [
+          '<pull_request number="7" author="x" head="y">',
+          "Title: SECRET PR TITLE",
+          "<body>",
+          "SECRET PR BODY",
+          "</body>",
+          "<files>",
+          "SECRET FILE",
+          "</files>",
+          "</pull_request>",
+        ].join("\n"),
+      ),
+      said("a1", "assistant", "I read the pull request."),
+      said("u2", "user", "Carry on."),
+    ]);
+    expect(reviewRun).not.toContain("SECRET PR TITLE");
+    expect(reviewRun).not.toContain("SECRET PR BODY");
+    expect(reviewRun).not.toContain("SECRET FILE");
+    expect(reviewRun).toContain("[wrapped data omitted: pull_request, body, files]");
   });
 
   it("asks for a summary body, and for an update when there is a previous one", () => {

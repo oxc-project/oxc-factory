@@ -23,6 +23,9 @@ const ISSUE = 7;
 /** What the fix-plan prompt says, and what the overflow's answers are scripted by. */
 const REFUSED = "The factory refused your plan";
 
+/** The issue's body, which the plan prompt wraps in `<body>`: text no summary may repeat. */
+const SECRET_BODY = "The issue's own body, which the planner read as data.";
+
 /** A plan `validatePlan()` refuses: it depends on a task that is not there. */
 const INVALID_PLAN = {
   summary: "Add a page to the website.",
@@ -85,7 +88,7 @@ describe("a turn that overflows its context window", () => {
     fakeGitHub().seedIssue({
       number: ISSUE,
       title: "A direction",
-      body: "Plan this.",
+      body: SECRET_BODY,
       labels: ["plan: run"],
       events: [{ event: "labeled", label: "plan: run", actor: "maintainer" }],
     });
@@ -144,5 +147,9 @@ describe("a turn that overflows its context window", () => {
     const prompt = requests[summarized] ?? "";
     expect(prompt).toContain("[Tool: run_command]");
     expect(prompt).not.toContain("y".repeat(1000));
+    // The issue the planner read is data its prompt wrapped (`<direction>`, `<body>`): the
+    // summarize prompt records that a direction was there, and nothing of what it said.
+    expect(prompt).toMatch(/\[wrapped data omitted: [^\]]*\bdirection\b[^\]]*\]/);
+    expect(prompt).not.toContain(SECRET_BODY);
   });
 });
