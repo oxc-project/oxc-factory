@@ -241,6 +241,7 @@ export function continuePrompt(
     steps:
       "Your previous turn ran out of tool steps before you finished, so the factory ignored its report.",
     "no-output": `Your previous turn ended with a text answer alone, without calling the \`${REPORT_TOOL}\` tool, so the factory got no report.`,
+    invalid: `Your previous turn called the \`${REPORT_TOOL}\` tool with a report that does not match its schema, so the factory got no report. Give every field the type the schema asks for.`,
     refused:
       "Your previous turn reported the task not built after almost no work, or without a real reason, so the factory ignored its report. Work on the task; report it not built only after investigating, with the specific reason.",
   }[why];

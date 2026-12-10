@@ -92,7 +92,7 @@ const run = await startRun({
 });
 ```
 
-Prefer letting the step run against the fakes: what the tests are for is the production wiring, so a mocked step hides exactly what they should show. The two Workflow tests mock nothing.
+Prefer letting the step run against the fakes: what the tests are for is the production wiring, so a mocked step hides exactly what they should show. The plan and bump-deps tests mock nothing; the build test mocks only load-task (the approved board it reads) and the steps whose `advance`s would start plan runs that outlive it.
 
 ### Seeding the fakes
 
@@ -119,4 +119,4 @@ Prefer letting the step run against the fakes: what the tests are for is the pro
 - A Node unit test (`*.test.ts` next to the module) for pure logic: parsing, validation, rendering, a decision function. It starts in milliseconds and needs no Worker.
 - A Workers-runtime test (`src/workers-test/`) for anything that meets the runtime: a Workflow's steps and their wiring, a Durable Object's storage, alarms or queue, a binding's name or type, the Worker entry and its routes. If the code under test imports `cloudflare:workflows`, `cloudflare:workers` or a binding, it belongs here.
 
-The existing tests are the examples: `workflows/plan.test.ts` (a full plan run, and F6), `workflows/second.test.ts` (bump-deps' run and its pull request), `queues/` (the plan queue and the rebase queue), `webhook/` (signed deliveries into `POST /webhook`), `fakes/*.test.ts` (the fakes themselves, driven directly) and `smoke.test.ts` (the entrypoint and a Durable Object binding).
+The existing tests are the examples: `workflows/plan.test.ts` (a full plan run, and F6), `workflows/second.test.ts` (bump-deps' run and its pull request), `workflows/build.test.ts` (how a build turn's end reaches the attempt's outcome), `queues/` (the plan queue and the rebase queue), `webhook/` (signed deliveries into `POST /webhook`), `fakes/*.test.ts` (the fakes themselves, driven directly) and `smoke.test.ts` (the entrypoint and a Durable Object binding).

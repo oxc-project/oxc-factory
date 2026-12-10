@@ -146,6 +146,22 @@ const failed = (reason: string, retry: boolean, why: FailureWhy): Ended => ({
   why,
 });
 
+/** What `#turn()` returns for a turn whose sandbox an agent tool found gone (`sandboxLost()`). */
+const SANDBOX_LOST = Symbol("sandbox-lost");
+/** What `#turn()` returns for a report that does not match `buildSchema`. */
+const INVALID_REPORT = Symbol("invalid-report");
+
+/** How an implementer turn ended, as `#turn()` returns it. */
+type TurnOutcome = BuildReport | null | typeof INVALID_REPORT | typeof SANDBOX_LOST;
+
+/**
+ * The end of an attempt whose sandbox was lost during a turn. It gets a retry, which prepares a
+ * new sandbox: usually the container died under the turn, though the implementer's own command
+ * may have taken it down, which `MAX_RETRIES` then bounds.
+ */
+const sandboxLostEnd = (): Ended =>
+  failed("its sandbox stopped during the implementer's turn", true, { kind: "sandbox-lost" });
+
 /**
  * Progress writes: a few quick tries, then the build goes on without them. A step, so a replay
  * never writes again what it wrote.
@@ -427,7 +443,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       return Date.now();
     });
     const limitMs = fix ? FIX_STEP_MS : BUILD_STEP_MS;
-    let report: BuildReport | null = await this.#turn(
+    let report: TurnOutcome = await this.#turn(
       step,
       runId,
       "implement",
@@ -454,9 +470,13 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // in them counts.
     let earlierWork = 0;
     for (let turns = 1; ; turns++) {
-      const end: TurnEnd = report
-        ? { kind: "report", implemented: report.implemented, reason: report.reason }
-        : { kind: "no-output" };
+      if (report === SANDBOX_LOST) return sandboxLostEnd();
+      const end: TurnEnd =
+        report === INVALID_REPORT
+          ? { kind: "invalid" }
+          : report
+            ? { kind: "report", implemented: report.implemented, reason: report.reason }
+            : { kind: "no-output" };
       const next = await step.do(`implement-turn-${turns}`, async (): Promise<TurnDecision> => {
         const used = await this.agent.turnSteps();
         const decision = afterImplementTurn({
@@ -473,7 +493,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         return decision;
       });
       if (next.kind === "done") {
-        built = report;
+        // `done` comes only after a report.
+        built = typeof report === "object" ? report : null;
         break;
       }
       if (next.kind === "stopped") {
@@ -522,7 +543,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         await this.agent.setStepBudget(GATE_STEP_BUDGET, continueOnFallback(shortfalls));
         return Date.now();
       });
-      const gateReport = await this.#turn(
+      const gateTurn = await this.#turn(
         step,
         runId,
         "fix-gate",
@@ -530,6 +551,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         GATE_TURN_MS,
         typeof gateAt === "number" ? gateAt + GATE_TURN_MS : null,
       );
+      // The change was in the lost sandbox: nothing is left to check.
+      if (gateTurn === SANDBOX_LOST) return sandboxLostEnd();
+      // A report that does not match its schema is no report.
+      const gateReport = gateTurn === INVALID_REPORT ? null : gateTurn;
       const gateRanOut = await step.do("fix-gate-turn", async () => {
         const turn = await this.agent.turnSteps();
         log("build-report", { runId, round: "fix-gate", ...gateReport, turn });
@@ -954,9 +979,14 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   }
 
   /**
-   * One implementer turn, `step.prompt` step `name`: its report, or null when the model ended the
+   * One implementer turn, `step.prompt` step `name`: its report; null when the model ended the
    * turn without calling the report tool, as the agent recorded it (`TurnFailure` `no-output`,
-   * read in a step from the submission the error names, never from the error's text). A turn that
+   * read in a step from the submission the error names, never from the error's text);
+   * `INVALID_REPORT` when it called the tool with a report that does not match `buildSchema`
+   * (`ThinkPromptValidationError`: Think's report tool takes any arguments, and the Workflow checks
+   * them); `SANDBOX_LOST` when an agent tool found the sandbox gone during the turn
+   * (`sandboxLost()`, read in `<name>-sandbox`), whatever the model reported or the turn threw: the
+   * workspace is lost, which no later turn, resume or report can change. A turn that
    * failed on a transient model error (`isTransient()`) is resumed in the same conversation after
    * a wait, as `<name>-resume-<n>`, up to `TRANSIENT_RETRIES` times and within the phase's
    * `deadline` (`resumePlan()`), with the steps its budget has left, so a rate limit or a blip
@@ -969,20 +999,39 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     prompt: string,
     timeout: WorkflowSleepDuration,
     deadline: number | null,
-  ): Promise<BuildReport | null> {
+  ): Promise<TurnOutcome> {
     let current = { name, prompt, timeout };
+    // Whether an agent tool found the sandbox gone during the turn, read in its own step once the
+    // turn ended, however it ended: a lost workspace outranks the report and the turn's error.
+    const lost = (turnName: string): Promise<boolean> =>
+      step.do(`${turnName}-sandbox`, async () => {
+        const gone = await this.agent.sandboxLost();
+        if (gone) log("turn-sandbox-lost", { runId, step: turnName }, "error");
+        return gone;
+      });
     for (let resume = 1; ; resume++) {
       try {
-        return await step.prompt(current.name, {
+        const report = await step.prompt(current.name, {
           prompt: current.prompt,
           output: buildSchema,
           timeout: current.timeout,
         });
+        return (await lost(current.name)) ? SANDBOX_LOST : report;
       } catch (error) {
         const { name: errorName, submissionId } = (error ?? {}) as {
           name?: unknown;
           submissionId?: unknown;
         };
+        // The model called the report tool with arguments `buildSchema` refuses: a turn without a
+        // usable report, which continues instead of failing the attempt (`afterImplementTurn()`).
+        if (errorName === "ThinkPromptValidationError") {
+          await step.do(`${current.name}-invalid`, async () => {
+            log("build-report-invalid", { runId, step: current.name }, "warn");
+          });
+          return (await lost(current.name)) ? SANDBOX_LOST : INVALID_REPORT;
+        }
+        // Before the error is thrown or the turn resumed: neither helps a lost sandbox.
+        if (await lost(current.name)) return SANDBOX_LOST;
         if (errorName !== "ThinkPromptError" || typeof submissionId !== "string") throw error;
         // A record that cannot be read is not `no-output`: the prompt's own error is thrown.
         const noOutput = await step.do(`${current.name}-ended`, async () => {
