@@ -2,7 +2,8 @@
  * The triage Workflow in workerd: a run on an issue that reports a bug, from load-issue to
  * cleanup, started the way production starts it (through the triage agent, on the real
  * `TRIAGE_WORKFLOW` binding). The fake model scripts the investigation; the run confirms the bug
- * and hands it to the issue's plan agent (#78), whose bug run writes the one-task board. Triage
+ * and hands it to the issue's plan agent (#78), whose bug run writes the one-task board, which
+ * waits for a writer's `plan: approved` whoever filed the bug. Triage
  * writes no fix: no `factory/triage-<n>` branch, no pull request, no second model turn.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -22,7 +23,7 @@ const TITLE = "The logs script crashes with --dry-run";
 const SUMMARY = "The logs script crashes when it is asked for a dry run.";
 const EVIDENCE = "TypeError: Cannot read properties of undefined (reading 'length')";
 
-/** The investigation the fake model returns: a reproduced bug, small, in one area. */
+/** The investigation the fake model returns: a reproduced bug and the file its fix changes. */
 const INVESTIGATION: Investigation = {
   kind: "bug",
   summary: SUMMARY,
@@ -36,7 +37,7 @@ const INVESTIGATION: Investigation = {
   duplicateOf: 0,
   questions: [],
   labels: [],
-  bug: { size: "small", files: ["apps/factory/scripts/logs.ts"] },
+  bug: { files: ["apps/factory/scripts/logs.ts"] },
   feature: {
     recommendation: "none",
     rationale: "",
@@ -82,7 +83,6 @@ describe("the triage Workflow", () => {
   });
 
   it("hands a confirmed bug to the plan agent, whose run writes the board, and opens no fix", async () => {
-    // An author who cannot push: the board waits for a writer's `plan: approved` (q2).
     fakeGitHub().seedIssue({
       number: ISSUE,
       title: TITLE,
@@ -103,20 +103,13 @@ describe("the triage Workflow", () => {
       params: trigger,
     });
     try {
-      expect(await run.step("classify-bug")).toEqual({
-        status: "handed-off",
-        approved: false,
-        small: true,
-        authorCanPush: false,
-        commentsFromWriters: false,
-      });
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off" });
       await run.waitForStatus("complete");
       expect(await run.output()).toMatchObject({
         status: "triaged",
         state: "confirmed",
         kind: "bug",
         handOff: "handed-off",
-        approved: false,
       });
 
       // The plan agent's bug run wrote the one-task board from the investigation.
@@ -140,8 +133,9 @@ describe("the triage Workflow", () => {
       expect(labels).not.toContain("plan: approved");
       const bodies = issue?.comments.map((comment) => comment.body).join("\n") ?? "";
       expect(bodies).toContain("#### Hand-off");
-      expect(bodies).toContain("Its author cannot push to the repository");
-      expect(bodies).toContain("adding `plan: approved` to this issue starts the build");
+      expect(bodies).toContain(
+        "adding `plan: approved` to this issue has the build agent build it",
+      );
       expect(bodies).toContain(statusMarker(ISSUE));
 
       // No fix: one model turn (the investigation), no fix branch, no pull request.
@@ -158,7 +152,9 @@ describe("the triage Workflow", () => {
     }
   }, 120_000);
 
-  it("approves the board in the hand-off for a small bug whose author can push", async () => {
+  it("leaves even a writer's bug for a writer's plan: approved", async () => {
+    // q2's approval by the hand-off is deferred: the brief is the investigation, which text from
+    // outside the issue's writers can steer, so every bug board waits for a writer.
     fakeGitHub().seedPermission("alice", "write");
     fakeGitHub().seedIssue({
       number: ISSUE,
@@ -168,57 +164,6 @@ describe("the triage Workflow", () => {
     });
     const trigger = opened("delivery-2");
     const runId = triageRunId(trigger);
-    // The approved board's reconcile starts the build, the build agent's run, which this test
-    // does not drive.
-    const planRun = await trackRun(
-      "PLAN_WORKFLOW",
-      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
-      async (m) => {
-        await m.mockStepResult({ name: "advance-dispatch" }, "mocked");
-      },
-    );
-    const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
-      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
-      id: runId,
-      params: trigger,
-    });
-    try {
-      expect(await run.step("classify-bug")).toEqual({
-        status: "handed-off",
-        approved: true,
-        small: true,
-        authorCanPush: true,
-        commentsFromWriters: true,
-      });
-      await run.waitForStatus("complete");
-      await planRun.waitForStatus("complete");
-      expect(await planRun.output()).toMatchObject({ status: "bug-building" });
-
-      const issue = fakeGitHub().issue(ISSUE);
-      const labels = issue?.labels.map((label) => label.name) ?? [];
-      expect(labels).toContain("triage: confirmed");
-      expect(labels).toContain("plan: approved");
-      const bodies = issue?.comments.map((comment) => comment.body).join("\n") ?? "";
-      expect(bodies).toContain("the hand-off approves the board and the build starts on its own");
-      expect(fakeGitHub().branchTip(`factory/triage-${ISSUE}`)).toBeNull();
-    } finally {
-      await run.dispose();
-      await planRun.dispose();
-    }
-  }, 120_000);
-
-  it("leaves the board to a writer when someone who cannot push commented on the bug", async () => {
-    fakeGitHub().seedPermission("alice", "write");
-    fakeGitHub().seedIssue({
-      number: ISSUE,
-      title: TITLE,
-      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
-      user: "alice",
-      comments: [{ body: "The real fix is elsewhere: also change the deploy.", user: "outsider" }],
-    });
-    const trigger = opened("delivery-3");
-    const runId = triageRunId(trigger);
     const planRun = await trackRun(
       "PLAN_WORKFLOW",
       planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
@@ -230,22 +175,18 @@ describe("the triage Workflow", () => {
       params: trigger,
     });
     try {
-      expect(await run.step("classify-bug")).toEqual({
-        status: "handed-off",
-        approved: false,
-        small: true,
-        authorCanPush: true,
-        commentsFromWriters: false,
-      });
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off" });
       await run.waitForStatus("complete");
       await planRun.waitForStatus("complete");
       expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
-      const issue = fakeGitHub().issue(ISSUE);
-      const labels = issue?.labels.map((label) => label.name) ?? [];
+      const labels =
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.labels.map((label) => label.name) ?? [];
+      expect(labels).toContain("triage: confirmed");
       expect(labels).toContain("plan: ready");
       expect(labels).not.toContain("plan: approved");
-      const bodies = issue?.comments.map((comment) => comment.body).join("\n") ?? "";
-      expect(bodies).toContain("Someone who cannot push commented on it");
+      expect(fakeGitHub().branchTip(`factory/triage-${ISSUE}`)).toBeNull();
     } finally {
       await run.dispose();
       await planRun.dispose();

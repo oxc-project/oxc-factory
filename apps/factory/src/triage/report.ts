@@ -36,11 +36,6 @@ export const investigationSchema = z.object({
     .array(z.string())
     .describe("Labels from the repository's list that fit this issue, per the skill"),
   bug: z.object({
-    size: z
-      .enum(["small", "large", "none"])
-      .describe(
-        "For a confirmed bug, as the skill defines it. small: its fix is one task's worth of change in one area. large: it is more. none: the issue is not a bug, or it was not reproduced",
-      ),
     files: z
       .array(z.string())
       .describe(
@@ -77,23 +72,9 @@ export type Investigation = z.infer<typeof investigationSchema>;
 /**
  * What happened to a confirmed bug, as the comment reports it: handed to the issue's plan agent,
  * which writes a one-task board for it (`BugTrigger`), or not, and why.
+ * The board always waits for a writer's `plan: approved` (`bugHandOff()`).
  */
-export type HandOff =
-  | {
-      status: "handed-off";
-      /** Whether the hand-off approves the board, so its build starts without a writer (q2). */
-      approved: boolean;
-      /** Whether the bug is small (`isSmallBug()`). */
-      small: boolean;
-      /** Whether the issue's author can push, checked live. */
-      authorCanPush: boolean;
-      /**
-       * Whether every comment the investigation read is the factory's own or a writer's, checked
-       * live (`MAX_COMMENTER_CHECKS`): someone who cannot push may not steer an approved brief.
-       */
-      commentsFromWriters: boolean;
-    }
-  | { status: "not-handed-off"; reason: string };
+export type HandOff = { status: "handed-off" } | { status: "not-handed-off"; reason: string };
 
 /** Who decides a feature request, as the comment reports it. */
 export type OwnerOutcome =
@@ -119,19 +100,8 @@ export function noHandOffReason(investigation: Investigation): string {
 }
 
 /**
- * Whether a confirmed bug is small: the agent says so, and the files its fix would change are
- * named and lie in one area (`spansAreas()`). Decided here, not by the agent alone: a fix that
- * reaches several areas is never small, whatever the agent says.
- */
-export function isSmallBug(investigation: Investigation): boolean {
-  const files = handOffFiles(investigation);
-  return investigation.bug.size === "small" && files.length > 0 && !spansAreas(files);
-}
-
-/**
  * The files the investigation names, as the hand-off carries them: trimmed, without blanks,
- * duplicates or paths over `MAX_HAND_OFF_PATH`, at most `MAX_HAND_OFF_FILES`. `isSmallBug()` reads
- * the same list, so a bug is never small by a file the board does not name.
+ * duplicates or paths over `MAX_HAND_OFF_PATH`, at most `MAX_HAND_OFF_FILES`.
  */
 export function handOffFiles(investigation: Investigation): string[] {
   const files = investigation.bug.files
@@ -139,24 +109,6 @@ export function handOffFiles(investigation: Investigation): string[] {
     .filter((file) => file !== "" && Array.from(file).length <= MAX_HAND_OFF_PATH);
   return [...new Set(files)].slice(0, MAX_HAND_OFF_FILES);
 }
-
-/**
- * Whether the hand-off approves the bug's board, so its build starts without a writer (q2 of
- * #137): only a small bug (`isSmallBug()`) whose author can push, and whose every comment the
- * investigation read is the factory's own or a writer's, both checked live by the caller: the
- * brief is the investigation, and no one who cannot push may steer a build no writer approved.
- * Every other bug's board waits for a writer's `plan: approved`.
- */
-export function handOffApproves(
-  investigation: Investigation,
-  authorCanPush: boolean,
-  commentsFromWriters: boolean,
-): boolean {
-  return authorCanPush && commentsFromWriters && isSmallBug(investigation);
-}
-
-/** Most commenters whose push access the hand-off checks; more leaves the board to a writer. */
-export const MAX_COMMENTER_CHECKS = 10;
 
 /** Most characters of each piece of text a hand-off carries; the plan run caps the brief again. */
 export const MAX_HAND_OFF_CHARS = 4000;
@@ -166,10 +118,13 @@ const MAX_HAND_OFF_PATH = 300;
 
 /**
  * What the hand-off carries to the plan agent (`BugHandOff`): the investigation's summary,
- * reproduction, root cause and files, each capped, and whether it approves the board. The text is
- * the agent's, so the plan run treats it as data and writes it through `src/markdown.ts`.
+ * reproduction, root cause and files, each capped. It never approves the board: the brief is the
+ * investigation, which text from outside the issue's writers can steer (the issue's comments, any
+ * page the agent fetched), so a writer reads the board and adds `plan: approved` to build it. q2
+ * of #137 had a small bug whose author can push approve its own board; that is deferred. The text
+ * is the agent's, so the plan run treats it as data and writes it through `src/markdown.ts`.
  */
-export function bugHandOff(investigation: Investigation, approved: boolean): BugHandOff {
+export function bugHandOff(investigation: Investigation): BugHandOff {
   const text = (value: string) => truncate(value.trim(), MAX_HAND_OFF_CHARS);
   const files = handOffFiles(investigation);
   return {
@@ -178,7 +133,7 @@ export function bugHandOff(investigation: Investigation, approved: boolean): Bug
     evidence: text(investigation.reproduction.evidence),
     rootCause: text(investigation.rootCause),
     files,
-    approved,
+    approved: false,
   };
 }
 
@@ -354,17 +309,7 @@ export function renderHandOff(handOff: HandOff): string {
   if (handOff.status === "not-handed-off") {
     return `I did not hand it to the plan agent: ${handOff.reason}.`;
   }
-  const handed =
-    "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue: the build agent builds it, and the review agent reviews its pull request.";
-  if (handOff.approved) {
-    return `${handed} It is a small bug and its author can push, so the hand-off approves the board and the build starts on its own. A writer's \`plan: stop\` stops it.`;
-  }
-  const why = !handOff.small
-    ? "It is not a small bug"
-    : !handOff.authorCanPush
-      ? "Its author cannot push to the repository"
-      : "Someone who cannot push commented on it, and the investigation read their comments";
-  return `${handed} ${why}, so the board waits for a writer: adding \`plan: approved\` to this issue starts the build.`;
+  return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue. The board waits for a writer: adding `plan: approved` to this issue has the build agent build it, and the review agent reviews its pull request.";
 }
 
 /** Owners are logins from CODEOWNERS, not agent text, and are left unlinked: assigning notifies them. */

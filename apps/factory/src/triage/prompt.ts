@@ -69,7 +69,7 @@ export function investigatePrompt({ repo, headSha, skill, issue }: InvestigateIn
     "2. For a bug, try to reproduce it in the sandbox. Keep the commands you ran and the output that shows the behavior.",
     "3. Find the root cause in the code, with file:line references. Use `git log` and `git blame` if it looks like a regression.",
     "4. For a feature request, evaluate it as the skill says: recommend accept, decline or discuss, give your reasons, and list the files it would add or change. The factory assigns the issue to those files' code owners. If you accept it, also say in `feature.suggestion` whether it is one task's worth in one area (`implement`) or needs a plan (`plan`), with one sentence of why in `feature.suggestionReason`; otherwise `none` and empty.",
-    "5. For a bug you reproduced, list in `bug.files` the files its fix would change, most central first, and say in `bug.size` whether the fix is `small` (one task's worth of change in one area, as the skill defines it) or `large`; otherwise `none` and empty. The factory hands a confirmed bug to its plan agent with your investigation, which becomes the fix's brief.",
+    "5. For a bug you reproduced, list in `bug.files` the files its fix would change, most central first; otherwise leave it empty. The factory hands a confirmed bug to its plan agent with your investigation, which becomes the fix's brief.",
     "6. If the report lacks what you need, use needs-info and list the questions for the reporter.",
     "",
     "Do not fix anything. Scratch files are fine; nothing you change is kept. Then return the investigation.",

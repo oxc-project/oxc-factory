@@ -1,6 +1,6 @@
 ---
 name: triage
-description: Triage an issue in oxc-factory. Use when reproducing a reported bug, finding its cause and sizing its fix, choosing labels, or evaluating a feature request.
+description: Triage an issue in oxc-factory. Use when reproducing a reported bug, finding its cause and the files its fix would change, choosing labels, or evaluating a feature request.
 ---
 
 # Triaging issues in oxc-factory
@@ -88,10 +88,4 @@ You do not fix bugs. When you reproduce a bug and find its cause with confidence
 
 In `bug.files`, list the files the fix would change, most central first, the regression test's file included. Find them in the code; do not guess.
 
-In `bug.size`, say whether the fix is `small` or `large`:
-
-- `small`: one task's worth of change in one area (one part of the repository, such as `apps/factory` or `apps/website`), in one place or a few closely related ones, with a regression test beside it, and no change to how an agent behaves on other repositories or to the rules in `AGENTS.md`. When its author can push, the factory builds a small bug's fix without waiting for a writer.
-- `large`: anything more, or a fix whose shape a maintainer should see first. Its board waits for a writer's `plan: approved`.
-- `none` for anything that is not a confirmed bug, with `bug.files` empty.
-
-If you call a bug `small` but list files in several areas, the factory treats it as `large`, so list them honestly.
+A writer reads the board the plan agent writes and adds `plan: approved` to have it built.

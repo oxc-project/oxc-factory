@@ -6,17 +6,14 @@ import {
   MAX_HAND_OFF_FILES,
   bugHandOff,
   commentMarker,
-  handOffApproves,
   handOffFiles,
   investigationSchema,
-  isSmallBug,
   nextStep,
   noHandOffReason,
   renderComment,
   renderHandOff,
   shouldHandOff,
   spansAreas,
-  type HandOff,
   type Investigation,
 } from "./report.ts";
 
@@ -30,7 +27,7 @@ function investigation(overrides: Partial<Investigation> = {}): Investigation {
     duplicateOf: 0,
     questions: [],
     labels: ["bug"],
-    bug: { size: "small", files: ["src/tools.ts", "src/tools.test.ts"] },
+    bug: { files: ["src/tools.ts", "src/tools.test.ts"] },
     feature: {
       recommendation: "none",
       rationale: "",
@@ -52,7 +49,7 @@ function featureRequest(
     reproduction: { status: "not-applicable", steps: "", evidence: "" },
     rootCause: "",
     labels: ["enhancement"],
-    bug: { size: "none", files: [] },
+    bug: { files: [] },
     feature: {
       recommendation,
       rationale: "It fits the mission; cc @someone <!-- x -->",
@@ -125,55 +122,23 @@ describe("shouldHandOff", () => {
   });
 });
 
-describe("the q2 classification", () => {
-  const bug = (size: Investigation["bug"]["size"], files: string[]) =>
-    investigation({ bug: { size, files } });
-
-  it("calls a bug small only when the agent does and its files lie in one area", () => {
-    expect(isSmallBug(investigation())).toBe(true);
-    expect(isSmallBug(bug("large", ["src/tools.ts"]))).toBe(false);
-    expect(isSmallBug(bug("none", ["src/tools.ts"]))).toBe(false);
-    // No files named: nothing shows it is one area.
-    expect(isSmallBug(bug("small", []))).toBe(false);
-    expect(isSmallBug(bug("small", [" ", ""]))).toBe(false);
-    // Two areas: never small, whatever the agent says.
-    expect(
-      isSmallBug(bug("small", ["apps/factory/src/tools.ts", "apps/website/src/agents.ts"])),
-    ).toBe(false);
-    expect(
-      isSmallBug(bug("small", ["apps/factory/src/tools.ts", "apps/factory/src/tools.test.ts"])),
-    ).toBe(true);
-  });
-
-  it("approves the board only for a small bug whose author can push", () => {
-    expect(handOffApproves(investigation(), true, true)).toBe(true);
-    expect(handOffApproves(investigation(), false, true)).toBe(false);
-    expect(handOffApproves(bug("large", ["src/tools.ts"]), true, true)).toBe(false);
-    expect(handOffApproves(bug("large", ["src/tools.ts"]), false, true)).toBe(false);
-  });
-
-  it("never approves a board whose investigation read a comment by someone who cannot push", () => {
-    expect(handOffApproves(investigation(), true, false)).toBe(false);
-  });
-
-  it("judges a bug by the files the hand-off carries", () => {
-    // A path too long to carry names nothing, so it cannot make a bug small.
-    expect(isSmallBug(bug("small", ["y".repeat(301)]))).toBe(false);
-    expect(handOffFiles(bug("small", [" a.ts ", "a.ts", "", "b.ts"]))).toEqual(["a.ts", "b.ts"]);
+describe("handOffFiles", () => {
+  it("carries the files trimmed, without blanks, duplicates or overlong paths", () => {
+    const files = [" a.ts ", "a.ts", "", "y".repeat(301), "b.ts"];
+    expect(handOffFiles(investigation({ bug: { files } }))).toEqual(["a.ts", "b.ts"]);
   });
 });
 
 describe("bugHandOff", () => {
-  it("carries the investigation and the approval", () => {
-    expect(bugHandOff(investigation(), true)).toEqual({
+  it("carries the investigation, and never approves the board", () => {
+    expect(bugHandOff(investigation())).toEqual({
       summary: "truncateTail drops the last line.",
       steps: "Run `vpx repro.ts`.",
       evidence: "got: ''",
       rootCause: "`src/tools.ts:17` slices one character too many.",
       files: ["src/tools.ts", "src/tools.test.ts"],
-      approved: true,
+      approved: false,
     });
-    expect(bugHandOff(investigation(), false).approved).toBe(false);
   });
 
   it("caps every piece of text and the files", () => {
@@ -184,9 +149,8 @@ describe("bugHandOff", () => {
         summary: long,
         rootCause: long,
         reproduction: { status: "reproduced", steps: long, evidence: long },
-        bug: { size: "large", files: ["", " src/a.ts ", "src/a.ts", "y".repeat(301), ...files] },
+        bug: { files: ["", " src/a.ts ", "src/a.ts", "y".repeat(301), ...files] },
       }),
-      false,
     );
     for (const text of [handOff.summary, handOff.steps, handOff.evidence, handOff.rootCause]) {
       expect(text).toHaveLength(MAX_HAND_OFF_CHARS);
@@ -196,45 +160,17 @@ describe("bugHandOff", () => {
   });
 
   it("never splits a surrogate pair at the cap", () => {
-    const handOff = bugHandOff(
-      investigation({ summary: "😀".repeat(MAX_HAND_OFF_CHARS + 1) }),
-      false,
-    );
+    const handOff = bugHandOff(investigation({ summary: "😀".repeat(MAX_HAND_OFF_CHARS + 1) }));
     expect(Array.from(handOff.summary)).toHaveLength(MAX_HAND_OFF_CHARS);
     expect(handOff.summary.endsWith("😀")).toBe(true);
   });
 });
 
 describe("renderHandOff", () => {
-  const handedOff = (
-    approved: boolean,
-    small: boolean,
-    authorCanPush: boolean,
-    commentsFromWriters = true,
-  ): HandOff => ({
-    status: "handed-off",
-    approved,
-    small,
-    authorCanPush,
-    commentsFromWriters,
-  });
-
-  it("says the build starts on its own when the hand-off approves the board", () => {
-    const text = renderHandOff(handedOff(true, true, true));
+  it("says the board waits for a writer's plan: approved", () => {
+    const text = renderHandOff({ status: "handed-off" });
     expect(text).toContain("handed it to the factory's plan agent");
-    expect(text).toContain("the build starts on its own");
-    expect(text).toContain("`plan: stop`");
-    expect(text).not.toContain("`plan: approved`");
-  });
-
-  it("says a writer's plan: approved starts the build otherwise, and why", () => {
-    const large = renderHandOff(handedOff(false, false, true));
-    expect(large).toContain("It is not a small bug, so the board waits for a writer");
-    expect(large).toContain("adding `plan: approved` to this issue starts the build");
-    const outsider = renderHandOff(handedOff(false, true, false));
-    expect(outsider).toContain("Its author cannot push to the repository, so the board waits");
-    const commented = renderHandOff(handedOff(false, true, true, false));
-    expect(commented).toContain("Someone who cannot push commented on it");
+    expect(text).toContain("adding `plan: approved` to this issue has the build agent build it");
   });
 
   it("says why it did not hand the bug over", () => {
@@ -398,13 +334,7 @@ describe("renderComment", () => {
       headSha: "0123456789abcdef",
       state: "confirmed",
       investigation: investigation({ summary: "Ping @maintainer <!-- fake -->" }),
-      handOff: {
-        status: "handed-off",
-        approved: false,
-        small: true,
-        authorCanPush: false,
-        commentsFromWriters: false,
-      },
+      handOff: { status: "handed-off" },
       duplicateOf: null,
       owners: null,
     });
@@ -429,13 +359,7 @@ describe("renderComment", () => {
           evidence: "at resolve (@scope/x) fixes #3 <!-- fake -->",
         },
       }),
-      handOff: {
-        status: "handed-off",
-        approved: true,
-        small: true,
-        authorCanPush: true,
-        commentsFromWriters: true,
-      },
+      handOff: { status: "handed-off" },
       duplicateOf: null,
       owners: null,
     });
