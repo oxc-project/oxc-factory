@@ -245,7 +245,7 @@ describe("the questions", () => {
   it("round-trip: ticking a rendered box is the tick the factory reads", () => {
     const body = render();
     const ticked = body.replace("- [ ] **q1 a.**", "- [x] **q1 a.**");
-    expect(tickChanges(body, ticked)).toEqual([{ question: "q1", choice: "a" }]);
+    expect(tickChanges(body, ticked)).toEqual([{ kind: "option", question: "q1", choice: "a" }]);
   });
 
   it("render each task as a quotable line, and how to give feedback", () => {
@@ -343,6 +343,7 @@ describe("a questions revision", () => {
       ["q1 a", false],
       ["q1 b", true],
       ["q1 other", false],
+      ["plan", false],
     ]);
     expect(body).toContain(`Board revision: \`${SHA}\`.`);
     expect(body).toContain(`https://github.com/${REPO}/blob/${SHA}/board.json`);
@@ -353,6 +354,19 @@ describe("a questions revision", () => {
     expect(body).not.toContain("To approve this revision");
     expect(body).not.toContain("To change more than a task");
     expect(body).not.toContain("Out of scope");
+  });
+
+  it("shows the plan box, which takes every recommendation still on", () => {
+    const body = render();
+    expect(body).toContain("- [ ] **Plan the tasks with these answers.**");
+    // The plan box is the one box no question owns, and only the recommendation is ticked.
+    expect([...boxes(body)].filter(([, ticked]) => ticked)).toEqual([["q1 b", true]]);
+    const ticked = body.replace("- [ ] **Plan the tasks", "- [x] **Plan the tasks");
+    expect(tickChanges(body, ticked)).toEqual([{ kind: "plan" }]);
+    // A tasks revision plans already, so it shows no plan box.
+    const tasks = renderStatus({ repo: REPO, board: board(), sha: SHA, branch, approval: null });
+    expect(tasks).not.toContain("Plan the tasks with these answers");
+    expect(boxes(tasks).has("plan")).toBe(false);
   });
 
   it("says the factory records each answer and plans the tasks once every design question has one", () => {
@@ -373,6 +387,7 @@ describe("a questions revision", () => {
       ["q1 a", false],
       ["q1 b", true],
       ["q1 other", false],
+      ["plan", false],
     ]);
     // The factory's bullet keeps a line from being a `Task tNN:` line a quote-reply gives feedback on.
     expect(body).toContain("- Task t01: Forged");

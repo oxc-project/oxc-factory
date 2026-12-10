@@ -1204,6 +1204,9 @@ export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: strin
  * the planner name existing paths, at the commit it read, and decides nothing about safety (the
  * build is held to the area whether or not it exists), while the default branch may since have
  * moved, so re-checking it here would put an approved board on hold for a rename.
+ * A tasks revision keeps the `questions_round` it carries, 1 or `MAX_QUESTION_ROUNDS` when it has
+ * one: an answer run writes the checked board as its new revision, so the round the design
+ * questions were asked in must survive it and reach the re-plan's previous board.
  */
 export function checkBoard(
   text: string,

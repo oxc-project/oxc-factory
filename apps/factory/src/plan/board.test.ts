@@ -638,19 +638,27 @@ describe("checkBoard", () => {
     });
   });
 
-  it("keeps the questions rounds a tasks revision carries, and refuses a round past the cap", () => {
-    const carried = { ...board(), questions_round: 2 };
-    expect(checkBoard(JSON.stringify(carried), expected, NO_POLICY)).toEqual({
+  it("keeps the questions round a tasks revision carries, and refuses one out of range", () => {
+    const first = { ...board(), questions_round: 1 as const };
+    expect(checkBoard(JSON.stringify(first), expected, NO_POLICY)).toEqual({
       ok: true,
-      board: carried,
+      board: first,
     });
-    const over = checkBoard(
-      JSON.stringify({ ...board(), questions_round: 3 }),
-      expected,
-      NO_POLICY,
-    );
-    expect(over.ok).toBe(false);
-    if (!over.ok) expect(over.errors.join("\n")).toContain("questions_round is 3");
+    const second = { ...board(), questions_round: 2 as const };
+    expect(checkBoard(JSON.stringify(second), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: second,
+    });
+    const past = { ...board(), questions_round: 3 };
+    expect(checkBoard(JSON.stringify(past), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: [`board.json: questions_round is 3, not 1 or ${MAX_QUESTION_ROUNDS}`],
+    });
+    const text = { ...board(), questions_round: "1" };
+    expect(checkBoard(JSON.stringify(text), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: [`board.json: questions_round is "1", not 1 or ${MAX_QUESTION_ROUNDS}`],
+    });
   });
 
   it("keeps task feedback on a board that waits for its re-plan, and refuses it elsewhere", () => {

@@ -3,7 +3,8 @@
  * the board page and `board.json` hold (a status comment of about 33 KB, most of it briefs, took
  * no ticks in GitHub's UI, #89), so what it shows is bounded by the plan's own caps: the summary,
  * the task titles, the questions and the out-of-scope list. A questions revision, which shows its
- * outline and its questions instead, is bounded the same way (`worstQuestionsBytes()`). Its
+ * outline, its questions and the plan box instead, is bounded the same way
+ * (`worstQuestionsBytes()`). Its
  * longest render must stay within `STATUS_BUDGET`, well under both GitHub's comment limit and that
  * size, so a person can always tick its boxes. Pure, so it is unit-tested.
  */

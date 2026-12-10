@@ -16,14 +16,15 @@
  * sandbox container (`fakes/container.ts`).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { planBoxLine, type Tick } from "../../plan/answers.ts";
 import { APPROVAL_FILE, BOARD_FILE } from "../../plan/board.ts";
 import { planBranch } from "../../plan/branch.ts";
 import { BUG_HAND_OFF } from "../../plan/implement.ts";
 import { planRunId, statusMarker, type BugTrigger, type PlanTrigger } from "../../plan/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
-import { fakeGitHub } from "../fakes/github.ts";
+import { fakeGitHub, type FakeComment } from "../fakes/github.ts";
 import { fakeModel } from "../fakes/model.ts";
-import { reset, setupFakes, startRun, teardownFakes } from "../fakes/runs.ts";
+import { reset, setupFakes, startRun, teardownFakes, trackRun } from "../fakes/runs.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const ISSUE = 7;
@@ -70,6 +71,103 @@ const DESIGN_QUESTIONS = {
   ],
   outline: ["Add the page's route", "Add the page's content"],
 };
+
+/**
+ * A plan `checkPlan()` accepts that carries the answered design question as the tasks run's
+ * planner re-asks it: the same words, with its kind, and the tasks planned on its answer.
+ */
+const TASKS_PLAN = {
+  summary: "Add a page to the website, served statically.",
+  tasks: [
+    {
+      id: "t01",
+      title: "Add the page",
+      depends_on: [],
+      files: ["apps/website/src/"],
+      brief: "Add the page, served statically.",
+      done: ["the page is served"],
+      size: "S" as const,
+    },
+  ],
+  questions: [
+    {
+      id: "q1",
+      text: DESIGN_QUESTIONS.questions[0]!.text,
+      options: ["Static", "Server-rendered"],
+      recommended: "a" as const,
+      kind: "design" as const,
+    },
+  ],
+  out_of_scope: [],
+};
+
+/** The status comment the factory renders on the issue, as GitHub has it now. */
+function statusComment(): FakeComment {
+  const comment = fakeGitHub()
+    .issue(ISSUE)
+    ?.comments.find((candidate) => candidate.body.includes(statusMarker(ISSUE)));
+  if (comment === undefined) throw new Error("the issue has no status comment");
+  return comment;
+}
+
+/** The answer trigger a writer's edit of the status comment makes. */
+function answerTrigger(
+  deliveryId: string,
+  edit: { comment: number; revision: string; ticks: Tick[]; at: string },
+): PlanTrigger {
+  return { issue: ISSUE, kind: "answer", deliveryId, sender: "maintainer", edit };
+}
+
+/** The tasks trigger an answer run starts for the questions revision `tip`. */
+function tasksTrigger(answer: PlanTrigger, tip: string): PlanTrigger {
+  return {
+    issue: ISSUE,
+    kind: "tasks",
+    deliveryId: `${planRunId(answer)}-tasks`,
+    tip,
+  };
+}
+
+/** The parts of `board.json` these tests read. */
+interface WrittenBoard {
+  phase?: string;
+  questions_round?: number;
+  replan: boolean;
+  tasks: { id: string }[];
+  questions: { id: string; text: string; kind?: string }[];
+  answers: unknown[];
+}
+
+/** Publishes a questions revision: one plan run, whose one planner turn asks q1. */
+async function publishQuestions(
+  deliveryId: string,
+): Promise<{ sha: string; comment: FakeComment }> {
+  fakeModel().answers([
+    { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: DESIGN_QUESTIONS }] },
+  ]);
+  const trigger = planTrigger(deliveryId);
+  const run = await startRun<PlanTrigger>({
+    workflow: "PLAN_WORKFLOW",
+    agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+    id: planRunId(trigger),
+    params: trigger,
+  });
+  await run.waitForStatus("complete");
+  const published = (await run.output()) as { sha: string };
+  await run.dispose();
+  return { sha: published.sha, comment: statusComment() };
+}
+
+/** The tasks run's two planner turns: no new design question, then the tasks on the answer. */
+function scriptTasksRun(): void {
+  fakeModel().answers([
+    { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+    {
+      when: "Read the code you need, then return the plan.",
+      toolCalls: [{ name: "think_final_answer", args: TASKS_PLAN }],
+    },
+  ]);
+}
 
 /** A plan run's trigger: one delivery per run, since a run id names its instance. */
 function planTrigger(deliveryId: string): PlanTrigger {
@@ -577,5 +675,332 @@ describe("the plan Workflow", () => {
     expect(bodies).toContain("answer the questions; the factory plans the tasks next");
 
     await run.dispose();
+  }, 120_000);
+
+  it("records an answer on a questions revision without planning, and starts the tasks run", async () => {
+    const { sha, comment } = await publishQuestions("delivery-5");
+    // The questions run is the only run so far: one planner turn, one sandbox.
+    expect(fakeModel().requests).toHaveLength(1);
+    expect(fakeSandbox().starts).toHaveLength(1);
+    scriptTasksRun();
+
+    // The writer ticks q1's other option; GitHub's edit event gives the old body, the new one,
+    // who ticked it and when.
+    const at = "2026-12-10T10:00:00Z";
+    comment.body = comment.body
+      .replace("- [x] **q1 a.**", "- [ ] **q1 a.**")
+      .replace("- [ ] **q1 b.**", "- [x] **q1 b.**");
+    const answer = answerTrigger("delivery-6", {
+      comment: comment.id,
+      revision: sha,
+      ticks: [{ kind: "option", question: "q1", choice: "b" }],
+      at,
+    });
+    const tasks = tasksTrigger(answer, sha);
+    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const answerRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(answer),
+      params: answer,
+    });
+
+    // The answer is recorded in a revision of its own: no prepare step, so no sandbox is
+    // started, and no planner turn runs.
+    expect(await answerRun.step("load-answers")).toMatchObject({ kind: "record", tip: sha });
+    const recorded = (await answerRun.step("record-answers")) as string;
+    expect(await answerRun.step("start-tasks")).toBe(planRunId(tasks));
+    expect(fakeSandbox().starts).toHaveLength(1);
+    expect(fakeModel().requests).toHaveLength(1);
+
+    await answerRun.waitForStatus("complete");
+    expect(await answerRun.output()).toEqual({
+      status: "answers-recorded",
+      sha: recorded,
+      tasks: planRunId(tasks),
+      comment: null,
+    });
+    // The revision keeps the questions phase, waits for no re-plan and holds the answer.
+    const questions = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, recorded) ?? "") as WrittenBoard;
+    expect(questions.phase).toBe("questions");
+    expect(questions.replan).toBe(false);
+    expect(questions.questions_round).toBe(1);
+    expect(questions.tasks).toEqual([]);
+    expect(questions.answers).toEqual([
+      {
+        question: "q1",
+        asked_at: expect.any(String),
+        kind: "option",
+        option: "b",
+        text: null,
+        by: "maintainer",
+        at,
+        comment: null,
+      },
+    ]);
+    // The status comment is rendered from the board again, with the recorded answer.
+    expect(statusComment().body).toContain(
+      "- [x] **q1 b.** Server-rendered (answered by `maintainer`",
+    );
+    await answerRun.dispose();
+
+    // The tasks run plans the tasks on the answer, through plan-started, the planning label and
+    // plan-ended, as a plan run does.
+    expect(await tasksRun.step("load-tasks")).toMatchObject({ kind: "ok", tip: recorded });
+    await tasksRun.step("plan-started");
+    await tasksRun.step("planning-label-on");
+    const published = (await tasksRun.step("publish-board")) as { ok: boolean; sha: string };
+    expect(published.ok).toBe(true);
+    await tasksRun.step("plan-ended");
+    await tasksRun.step("cleanup");
+    await tasksRun.waitForStatus("complete");
+    expect(await tasksRun.output()).toEqual({
+      status: "published",
+      sha: published.sha,
+      tasks: 1,
+      comment: expect.any(String),
+    });
+
+    // The tasks revision carries the answered design question in the same words, with its kind
+    // and its answer, and the round that asked it, so the cap holds.
+    const revision = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, published.sha) ?? "",
+    ) as WrittenBoard;
+    expect(revision.phase).toBeUndefined();
+    expect(revision.questions_round).toBe(1);
+    expect(revision.questions).toEqual([
+      {
+        id: "q1",
+        text: DESIGN_QUESTIONS.questions[0]!.text,
+        options: { a: "Static", b: "Server-rendered" },
+        recommended: "a",
+        kind: "design",
+      },
+    ]);
+    expect(revision.answers).toEqual([
+      {
+        question: "q1",
+        asked_at: expect.any(String),
+        kind: "option",
+        option: "b",
+        text: null,
+        by: "maintainer",
+        at,
+        comment: null,
+      },
+    ]);
+    expect(revision.tasks.map((task) => task.id)).toEqual(["t01"]);
+    // The planner read the answered question in the previous board; one questions turn and one
+    // plan turn, in the tasks run.
+    expect(fakeModel().requests).toHaveLength(3);
+    expect(fakeModel().requests[2]?.lastUserText).toContain('"by": "maintainer"');
+    expect(fakeModel().requests[2]?.lastUserText).toContain('"kind": "design"');
+    // The tasks wait for a writer's approval, and the planning label is gone.
+    const labels =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.labels.map((label) => label.name) ?? [];
+    expect(labels).toContain("plan: ready");
+    expect(labels).not.toContain("plan: planning");
+    await tasksRun.dispose();
+  }, 120_000);
+
+  it("takes the plan box's recommendations as accepted, and starts the tasks run", async () => {
+    const { sha, comment } = await publishQuestions("delivery-7");
+    scriptTasksRun();
+    const at = "2026-12-10T11:00:00Z";
+    const box = planBoxLine();
+    comment.body = comment.body.replace(box, box.replace("- [ ]", "- [x]"));
+    const answer = answerTrigger("delivery-8", {
+      comment: comment.id,
+      revision: sha,
+      ticks: [{ kind: "plan" }],
+      at,
+    });
+    const tasks = tasksTrigger(answer, sha);
+    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const answerRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(answer),
+      params: answer,
+    });
+
+    const recorded = (await answerRun.step("record-answers")) as string;
+    await answerRun.waitForStatus("complete");
+    expect(await answerRun.output()).toMatchObject({
+      status: "answers-recorded",
+      tasks: planRunId(tasks),
+    });
+    // The recommendation no one had answered is the writer's, as accepted.
+    const questions = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, recorded) ?? "") as WrittenBoard;
+    expect(questions.answers).toEqual([
+      {
+        question: "q1",
+        asked_at: expect.any(String),
+        kind: "accepted",
+        option: "a",
+        text: null,
+        by: "maintainer",
+        at,
+        comment: null,
+      },
+    ]);
+    // The re-render ticks the recommendation the writer took.
+    expect(statusComment().body).toContain(
+      "- [x] **q1 a.** Static (recommended) (answered by `maintainer`",
+    );
+    await answerRun.dispose();
+
+    // The plan box starts the tasks run too, and its revision carries the accepted answer.
+    await tasksRun.waitForStatus("complete");
+    expect(await tasksRun.output()).toMatchObject({ status: "published", tasks: 1 });
+    const revision = JSON.parse(
+      fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE) ?? "",
+    ) as WrittenBoard;
+    expect(revision.answers).toEqual([
+      {
+        question: "q1",
+        asked_at: expect.any(String),
+        kind: "accepted",
+        option: "a",
+        text: null,
+        by: "maintainer",
+        at,
+        comment: null,
+      },
+    ]);
+    await tasksRun.dispose();
+  }, 120_000);
+
+  it("keeps the questions round when an answer on the tasks revision plans again", async () => {
+    const { sha, comment } = await publishQuestions("delivery-12");
+    scriptTasksRun();
+    // A writer answers q1: the answer run records it and starts the tasks run, which publishes
+    // the tasks revision with the round that asked the question.
+    const at = "2026-12-10T12:00:00Z";
+    comment.body = comment.body
+      .replace("- [x] **q1 a.**", "- [ ] **q1 a.**")
+      .replace("- [ ] **q1 b.**", "- [x] **q1 b.**");
+    const answer = answerTrigger("delivery-13", {
+      comment: comment.id,
+      revision: sha,
+      ticks: [{ kind: "option", question: "q1", choice: "b" }],
+      at,
+    });
+    const tasks = tasksTrigger(answer, sha);
+    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const answerRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(answer),
+      params: answer,
+    });
+    await answerRun.step("record-answers");
+    await answerRun.waitForStatus("complete");
+    await answerRun.dispose();
+    await tasksRun.waitForStatus("complete");
+    const published = (await tasksRun.output()) as { sha: string };
+    await tasksRun.dispose();
+    const tasksRevision = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, published.sha) ?? "",
+    ) as WrittenBoard;
+    expect(tasksRevision.questions_round).toBe(1);
+
+    // A writer's feedback on t01: this answer run records it and plans again in the same run.
+    const feedback = fakeGitHub().seedComment(ISSUE, {
+      body: "> Task t01: Add the page\nMake it smaller.",
+      user: "maintainer",
+      createdAt: "2030-01-01T00:00:00Z",
+    });
+    const second: PlanTrigger = {
+      issue: ISSUE,
+      kind: "answer",
+      deliveryId: "delivery-14",
+      sender: "maintainer",
+      comment: feedback.id,
+    };
+    const secondRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(second),
+      params: second,
+    });
+    const recorded = (await secondRun.step("record-answers")) as string;
+    await secondRun.waitForStatus("complete");
+
+    // The revision the answer run wrote keeps the round, so the cap is not reset by recording an
+    // answer on a tasks revision, and the re-plan's previous board carries it.
+    const recordedBoard = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, recorded) ?? "",
+    ) as WrittenBoard;
+    expect(recordedBoard.phase).toBeUndefined();
+    expect(recordedBoard.replan).toBe(true);
+    expect(recordedBoard.questions_round).toBe(1);
+    const replanned = (await secondRun.output()) as { status: string; sha: string };
+    expect(replanned.status).toBe("published");
+    const revision = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, replanned.sha) ?? "",
+    ) as WrittenBoard;
+    expect(revision.questions_round).toBe(1);
+    expect(revision.questions).toEqual([
+      {
+        id: "q1",
+        text: DESIGN_QUESTIONS.questions[0]!.text,
+        options: { a: "Static", b: "Server-rendered" },
+        recommended: "a",
+        kind: "design",
+      },
+    ]);
+    await secondRun.dispose();
+  }, 120_000);
+
+  it("refuses a tasks run unless its questions revision is the tip and fully answered", async () => {
+    const { sha } = await publishQuestions("delivery-9");
+    expect(fakeSandbox().starts).toHaveLength(1);
+
+    // A revision still on its recommendation is not answered: nothing is planned, and no
+    // sandbox starts.
+    const unanswered: PlanTrigger = {
+      issue: ISSUE,
+      kind: "tasks",
+      deliveryId: "delivery-10",
+      tip: sha,
+    };
+    const run = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(unanswered),
+      params: unanswered,
+    });
+    await run.waitForStatus("complete");
+    expect(await run.output()).toEqual({
+      status: "skipped",
+      reason: `the questions at ${sha} are not all answered`,
+    });
+    expect(fakeSandbox().starts).toHaveLength(1);
+    expect(fakeModel().requests).toHaveLength(1);
+    await run.dispose();
+
+    // A tip that has moved: the revision the run was started for is no longer the branch's.
+    const stale: PlanTrigger = {
+      issue: ISSUE,
+      kind: "tasks",
+      deliveryId: "delivery-11",
+      tip: "0".repeat(40),
+    };
+    const staleRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(stale),
+      params: stale,
+    });
+    await staleRun.waitForStatus("complete");
+    expect(await staleRun.output()).toMatchObject({
+      status: "skipped",
+      reason: expect.stringContaining("not the questions revision"),
+    });
+    expect(fakeSandbox().starts).toHaveLength(1);
+    await staleRun.dispose();
   }, 120_000);
 });

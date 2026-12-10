@@ -1,5 +1,6 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
+import { planAgent } from "../agents.ts";
 import { buildBranch } from "../branches.ts";
 import { createBuilder } from "../build/builder.ts";
 import { draftComments } from "../build/draft.ts";
@@ -65,7 +66,9 @@ import {
 import {
   MAX_QUOTE_CHECKS,
   MAX_QUOTE_WRITERS,
+  allAnswered,
   carryAnswers,
+  carryQuestionKinds,
   pendingAnswers,
   previousAnswers,
   quoteReplies,
@@ -156,6 +159,7 @@ import { labelNames } from "../webhook.ts";
 export type PlanResult =
   | { status: "skipped"; reason: string }
   | { status: "answers-ignored"; notes: string[]; comment: string | null }
+  | { status: "answers-recorded"; sha: string; tasks: string | null; comment: string | null }
   | { status: "published"; sha: string; tasks: number; comment: string }
   | { status: "plan-invalid"; errors: string[]; comment: string }
   | { status: "refused"; reason: string; comment: string }
@@ -385,13 +389,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           ? await this.#advance(tracked, runId, trigger)
           : trigger.kind === "answer"
             ? await this.#answer(trigger, runId, tracked)
-            : trigger.kind === "approve"
-              ? await this.#approve(trigger as LabelTrigger, runId, tracked)
-              : trigger.kind === "implement"
-                ? await this.#implement(trigger as LabelTrigger, runId, tracked)
-                : trigger.kind === "bug"
-                  ? await this.#bug(trigger as BugTrigger, runId, tracked)
-                  : await this.#plan(trigger as LabelTrigger, runId, tracked);
+            : trigger.kind === "tasks"
+              ? await this.#tasks(trigger, runId, tracked)
+              : trigger.kind === "approve"
+                ? await this.#approve(trigger as LabelTrigger, runId, tracked)
+                : trigger.kind === "implement"
+                  ? await this.#implement(trigger as LabelTrigger, runId, tracked)
+                  : trigger.kind === "bug"
+                    ? await this.#bug(trigger as BugTrigger, runId, tracked)
+                    : await this.#plan(trigger as LabelTrigger, runId, tracked);
     } catch (error) {
       const failedStep = rejectedStep(rejections, error);
       const late = timedOut(error, failedStep);
@@ -432,8 +438,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       failed = { step: failedStep, timedOut: late, detail: detail ?? null };
       throw error;
     } finally {
-      // An approval or an advance never starts the sandbox; only a plan run cleans it up.
-      if (trigger.kind === "plan" || trigger.kind === "answer") {
+      // An approval or an advance never starts the sandbox; only a plan, answer or tasks run
+      // cleans it up.
+      if (trigger.kind === "plan" || trigger.kind === "answer" || trigger.kind === "tasks") {
         await step.do("plan-ended", () => this.agent.planEnded(runId));
         if (this.#planning) await this.#planningLabel(step, runId, trigger.issue, "off");
         await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
@@ -446,7 +453,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // After the reconcile, so its re-render of the status comment cannot hide the notice
       // (`failureNotice()`). An approval or an advance never renders a plan, so it leaves the
       // status comment as is.
-      if (failed && (trigger.kind === "plan" || trigger.kind === "answer")) {
+      if (
+        failed &&
+        (trigger.kind === "plan" || trigger.kind === "answer" || trigger.kind === "tasks")
+      ) {
         try {
           await step.do("mark-failed", GITHUB_RETRY, async () => {
             const { github, botLogin } = await connectApp(this.#creds, this.#repo);
@@ -872,6 +882,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const repo = this.env.PLAN_REPO;
     const branch = planBranch(input.issue);
     const { direction, headSha } = input;
+    const previous = previousAnswers(input.previousBoard);
     const content =
       "phase" in input.content
         ? {
@@ -883,9 +894,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             out_of_scope: [],
             tasks: [],
           }
-        : // A tasks revision carries the direction's questions rounds, so a re-plan counts them.
-          {
+        : {
             ...input.content.plan,
+            // A tasks revision carries the answered design questions in the same words, with
+            // their kind, so their answers stay, and the direction's questions rounds, so a
+            // re-plan counts them.
+            questions: carryQuestionKinds(previous, input.content.plan.questions),
             ...carriedQuestionsRound(input.previousBoard, direction.pin.sha256),
           };
     // Its own step, so a retried publish-board writes the very board it wrote before.
@@ -897,7 +911,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if (current.tip !== null && current.problem !== null) {
         return { ok: false as const, refused: current.problem as string };
       }
-      const previous = previousAnswers(input.previousBoard);
       const board: Board = {
         version: 1,
         repo,
@@ -1771,8 +1784,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * An answer run: records the answers writers gave since the board's last revision, the boxes
    * the trigger's edit ticked in the status comment and the comments that quote-reply a question,
    * and the task feedback of comments that quote-reply a task line (`resolveAnswers()`), in a
-   * revision of its own (`replan: true`), then plans again with them (`#planFrom`). Answers that change nothing, or that may not be recorded, end the run with a
-   * note, and the status comment is rendered from the board again, which undoes stray ticks.
+   * revision of its own, then plans again with them (`#planFrom`). A questions revision's answers
+   * are recorded the same way but plan nothing: the revision keeps `phase: "questions"` and
+   * `replan: false`, with no sandbox and no planner, and once every design question has a
+   * writer's answer the run starts the tasks run (`#tasks`). Answers that change nothing, or that
+   * may not be recorded, end the run with a note, and the status comment is rendered from the
+   * board again, which undoes stray ticks.
    */
   async #answer(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
     const repo = this.env.PLAN_REPO;
@@ -1888,6 +1905,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tasks: board.tasks,
         plannedAt: board.planned_at,
         feedback: board.feedback ?? [],
+        phase: board.phase,
         edit: edit && writer ? { ...edit, sender } : null,
         comments: quotes,
       });
@@ -1923,7 +1941,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           ...board,
           answers: resolved.answers,
           ...(resolved.feedback.length > 0 ? { feedback: resolved.feedback } : {}),
-          replan: true,
+          // A questions revision waits for its answers, not for a re-plan: it keeps its phase,
+          // and the tasks run plans them once every design question has a writer's answer.
+          replan: board.phase === "questions" ? false : true,
           answers_read_through: readThrough,
         },
         notes,
@@ -1978,9 +1998,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return { status: "answers-ignored", notes: loaded.notes, comment: notesComment };
     }
 
-    // From here on an approval waits for this run's board.
-    await step.do("plan-started", () => this.agent.planStarted(runId));
-    await this.#planningLabel(step, runId, trigger.issue, "on");
+    // A questions revision records its answers without planning anything: the tasks run plans
+    // them once every design question has a writer's answer (`#tasks()`), and until then this run
+    // has no sandbox, no planner and no approval to hold off.
+    const questions = loaded.board.phase === "questions";
+    if (!questions) {
+      // From here on an approval waits for this run's board.
+      await step.do("plan-started", () => this.agent.planStarted(runId));
+      await this.#planningLabel(step, runId, trigger.issue, "on");
+    }
     const boardText = `${JSON.stringify(loaded.board, null, 2)}\n`;
     const recorded = await step.do("record-answers", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
@@ -2036,10 +2062,109 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         }),
       );
     });
+    if (questions) {
+      // Every design question has a writer's answer: the tasks run plans them, in a run of its
+      // own, which refuses unless this revision is still the branch's tip.
+      const started = allAnswered(loaded.board.answers)
+        ? await step.do("start-tasks", async () => {
+            const next: PlanTrigger = {
+              issue: trigger.issue,
+              kind: "tasks",
+              deliveryId: `${runId}-tasks`,
+              tip: recorded,
+            };
+            const result = await (await planAgent(this.env, trigger.issue)).enqueue(next);
+            log("tasks-requested", { runId, trigger: next, ...result });
+            return result.id;
+          })
+        : null;
+      await step.do("record-end", async () => {
+        log("run-end", {
+          runId,
+          status: "answers-recorded",
+          sha: recorded,
+          questions: questions,
+          tasks: started,
+        });
+      });
+      return { status: "answers-recorded", sha: recorded, tasks: started, comment: notesComment };
+    }
     return this.#planFrom(step, runId, trigger.issue, {
       direction: loaded.direction,
       previousBoard: boardText,
       boardTip: recorded,
+    });
+  }
+
+  /**
+   * A tasks run (`tasks`, started in a step of an answer run on a questions revision): plans the
+   * tasks on the writers' answers, as a plan run does, in a fresh conversation and sandbox. It
+   * has no label and no labeler to check — the answer run's live checks are the ones that counted
+   * its answers — and it refuses unless the branch's tip is still the fully answered questions
+   * revision it was started for, so a later answer's own run plans the tasks it answered.
+   */
+  async #tasks(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
+    const repo = this.env.PLAN_REPO;
+    const branch = planBranch(trigger.issue);
+
+    const loaded = await step.do("load-tasks", GITHUB_RETRY, async () => {
+      log("tasks-start", { runId, repo, trigger });
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const skip = (reason: string) => {
+        log("run-end", { runId, status: "skipped", reason });
+        return { kind: "skip" as const, skip: reason };
+      };
+      const { data: issue } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: trigger.issue,
+      });
+      if (issue.pull_request || issue.state !== "open") return skip("the issue is not open");
+      const tip = trigger.tip;
+      if (tip === undefined) return skip("the run names no questions revision");
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip === null || current.problem !== null || current.board === null) {
+        return skip(`\`${branch}\` holds no board of the factory's`);
+      }
+      if (current.tip !== tip) {
+        return skip(
+          `\`${branch}\` is at ${current.tip}, not the questions revision ${tip} this run was started for; that revision's own answer run starts the tasks`,
+        );
+      }
+      const defaultBranch = (await github.rest.repos.get(this.#repo)).data.default_branch;
+      const head = await branchTip(github, this.#repo, defaultBranch);
+      if (head === null) throw new Error(`The default branch ${defaultBranch} is missing`);
+      const policy = await readPolicyFile(github, this.#repo, head, runId);
+      if (!policy.ok) return skip(`\`${POLICY_PATH}\` on the default branch is invalid`);
+      const checked = checkBoard(current.board, { repo, issue: trigger.issue }, policy.policy);
+      if (!checked.ok) return skip(`the board at ${tip} does not pass the factory's checks`);
+      if (checked.board.phase !== "questions") {
+        return skip(`the board at ${tip} is not a questions revision`);
+      }
+      if (!allAnswered(checked.board.answers)) {
+        return skip(`the questions at ${tip} are not all answered`);
+      }
+      log("tasks-loaded", {
+        runId,
+        tip,
+        questions: checked.board.questions.length,
+        answers: checked.board.answers.map((answer) => answer.kind),
+      });
+      return {
+        kind: "ok" as const,
+        tip,
+        // The questions revision itself, answers and all, is the previous board the planner reads.
+        previousBoard: current.board,
+        direction: await readDirection(github, this.#repo, issue),
+      };
+    });
+    if (loaded.kind === "skip") return { status: "skipped", reason: loaded.skip };
+
+    await step.do("plan-started", () => this.agent.planStarted(runId));
+    await this.#planningLabel(step, runId, trigger.issue, "on");
+    return this.#planFrom(step, runId, trigger.issue, {
+      direction: loaded.direction,
+      previousBoard: loaded.previousBoard,
+      boardTip: loaded.tip,
     });
   }
 

@@ -136,6 +136,12 @@ describe("questionsPrompt", () => {
     expect(prompt).toContain("at most two rounds of design questions");
     expect(prompt).toContain('"kind": "option"');
     expect(prompt).not.toContain('"kind": "recommended"');
+    // An answered design question is carried unchanged into the tasks revision; a new question
+    // is a detail one, with the tasks it changes.
+    expect(prompt).toContain("must carry it in the same words");
+    expect(prompt).toContain('with `kind: "design"`');
+    expect(prompt).toContain("A new question is a detail question");
+    expect(prompt).toContain('with `kind: "detail"`');
   });
 
   it("gives the fix turn every error, and allows a round with no design question", () => {
@@ -147,5 +153,9 @@ describe("questionsPrompt", () => {
   it("tells the planner in the system prompt which question is which", () => {
     expect(SYSTEM_PROMPT).toContain("would change the task list");
     expect(SYSTEM_PROMPT).toContain("Lean toward detail when you are unsure");
+    // An answered question keeps its kind, and a new one is a detail question naming its tasks.
+    expect(SYSTEM_PROMPT).toContain("a design question keeps");
+    expect(SYSTEM_PROMPT).toContain('a design question keeps `kind: "design"`');
+    expect(SYSTEM_PROMPT).toContain("A new question is a detail question");
   });
 });
