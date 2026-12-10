@@ -32,13 +32,14 @@ export interface TurnSteps {
 
 /**
  * Whether a continuation, and the turn that fixes the gate after it, run on the fallback model
- * first: once a turn of the phase ended without the report tool (`no-output`). A model that
+ * first: once a turn of the phase ended without the report tool (`no-output`) or with a report
+ * that missed its schema (`invalid`). A model that
  * answers with text alone has not failed the call, so no fallback answers it, and asking it again
  * in the same conversation tends to end the same way. The turn's answer is almost always the
  * primary's: the fallback answers only a call the primary failed before any output.
  */
 export function continueOnFallback(shortfalls: readonly TurnShortfall[]): boolean {
-  return shortfalls.includes("no-output");
+  return shortfalls.includes("no-output") || shortfalls.includes("invalid");
 }
 
 /**
@@ -96,6 +97,11 @@ export type TurnShortfall =
    */
   | "no-output"
   /**
+   * The model called the report tool with arguments that do not match the report's schema
+   * (`ThinkPromptValidationError`), within its budget.
+   */
+  | "invalid"
+  /**
    * It reported the task not built within its budget, but not credibly (`credibleRefusal()`):
    * after almost no steps, or with an empty or placeholder reason.
    */
@@ -104,7 +110,9 @@ export type TurnShortfall =
 /** How an implement turn ended, as the factory read it. */
 export type TurnEnd =
   | { kind: "report"; implemented: boolean; reason: string }
-  | { kind: "no-output" };
+  | { kind: "no-output" }
+  /** The report did not match its schema. */
+  | { kind: "invalid" };
 
 /** What follows an implement turn (`afterImplementTurn()`). */
 export type TurnDecision =
@@ -132,7 +140,7 @@ export type TurnDecision =
   | {
       kind: "stopped";
       turns: number;
-      why: Exclude<TurnShortfall, "refused">;
+      why: Extract<TurnShortfall, "steps" | "no-output">;
       outOfSteps: number;
       refused: number;
       outOfTime: boolean;
@@ -141,7 +149,8 @@ export type TurnDecision =
 /**
  * What follows the implement phase's `turns`-th turn. A turn that reports the task not built
  * after running out of steps or without credibility (`credibleRefusal()`), or that ended without
- * a report, gets a continuation, up to
+ * a report or with one that does not match its schema (out of steps, that counts as running out),
+ * gets a continuation, up to
  * `MAX_CONTINUATIONS`, while the phase, started at `startedAt` with `limitMs` in all, has
  * `MIN_CONTINUATION_MS` left. A retry would start over, so continuing keeps what the turn did.
  */
@@ -160,6 +169,7 @@ export function afterImplementTurn(input: {
   const { end } = input;
   let why: TurnShortfall;
   if (end.kind === "no-output") why = "no-output";
+  else if (end.kind === "invalid") why = ranOutOfSteps(input.steps) ? "steps" : "invalid";
   else if (end.implemented) return { kind: "done" };
   else if (ranOutOfSteps(input.steps)) why = "steps";
   else if (!credibleRefusal(end.reason, input.steps, input.earlierWork)) why = "refused";

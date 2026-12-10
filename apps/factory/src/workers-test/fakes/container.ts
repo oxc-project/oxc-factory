@@ -17,6 +17,11 @@ export interface ScriptedResult {
   stdout?: string;
   stderr?: string;
   exitCode?: number;
+  /**
+   * The sandbox stops while the command runs, as a container that died does: the command fails
+   * with the runtime's error, and `running` reads false from then on.
+   */
+  stops?: boolean;
 }
 
 /** One scripted answer, for the commands whose argv (joined by spaces) it matches. */
@@ -196,6 +201,10 @@ export class FakeSandbox implements Container {
       stdin: stdin === "" ? undefined : stdin,
     });
     const answer = this.#answer(argv);
+    if (answer.stops) {
+      this.#running = false;
+      throw new Error("Container exited unexpectedly");
+    }
     const stdout = new TextEncoder().encode(answer.stdout ?? "");
     const stderr = new TextEncoder().encode(answer.stderr ?? "");
     const exitCode = answer.exitCode ?? 0;

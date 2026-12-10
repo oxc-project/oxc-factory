@@ -193,6 +193,29 @@ describe("afterImplementTurn", () => {
     );
   });
 
+  it("continues a turn whose report missed its schema, as out of steps when it ran out", () => {
+    const invalid = { kind: "invalid" } as const;
+    expect(
+      afterImplementTurn({ ...base, end: invalid, steps: { steps: 40, budget: 250 }, now: HOUR }),
+    ).toMatchObject({ kind: "continue", timeoutMs: HOUR, why: "invalid" });
+    // A forced report that also missed its schema still counts as running out of steps.
+    expect(afterImplementTurn({ ...base, end: invalid, now: HOUR })).toMatchObject({
+      kind: "continue",
+      why: "steps",
+    });
+    // The last one stops as `no-output`, which retries.
+    expect(
+      afterImplementTurn({
+        ...base,
+        end: invalid,
+        earlier: ["invalid", "invalid"],
+        steps: { steps: 40, budget: 250 },
+        turns: MAX_CONTINUATIONS + 1,
+        now: HOUR,
+      }),
+    ).toMatchObject({ kind: "stopped", why: "no-output", outOfSteps: 0 });
+  });
+
   it("continues a turn that ended without its report, whatever its step count", () => {
     expect(
       afterImplementTurn({ ...base, end: noOutput, steps: { steps: 1, budget: 250 }, now: HOUR }),
@@ -283,6 +306,7 @@ describe("continueOnFallback", () => {
     expect(continueOnFallback([])).toBe(false);
     expect(continueOnFallback(["steps", "refused"])).toBe(false);
     expect(continueOnFallback(["no-output"])).toBe(true);
+    expect(continueOnFallback(["invalid"])).toBe(true);
     expect(continueOnFallback(["no-output", "steps"])).toBe(true);
   });
 });

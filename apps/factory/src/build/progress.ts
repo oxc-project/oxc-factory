@@ -49,6 +49,8 @@ export type FailureWhy =
       outOfTime?: boolean;
     }
   | { kind: "moved-head" }
+  /** An agent tool found the sandbox gone during a turn (`SandboxAgent.sandboxLost()`). */
+  | { kind: "sandbox-lost" }
   | { kind: "no-changes" }
   | { kind: "unsupported" }
   | { kind: "area"; outside: PathList; links: PathList }
@@ -431,6 +433,8 @@ export function failurePhrase(why: FailureWhy): string {
       return noReportPhrase(why.turns, why.outOfTime, why.outOfSteps, why.refused);
     case "moved-head":
       return "the workspace moved off the cloned commit";
+    case "sandbox-lost":
+      return "its sandbox stopped during the implementer's turn, taking the workspace with it";
     case "no-changes":
       return "the change was empty";
     case "unsupported":

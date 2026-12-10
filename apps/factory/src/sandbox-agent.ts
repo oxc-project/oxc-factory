@@ -148,6 +148,17 @@ const SNAPSHOT_TIMEOUT_MS = 5 * 60 * 1000;
 /** The environment build ran out of its time budget. */
 class BuildTimedOut extends Error {}
 
+/**
+ * The storage key under which an agent tool records that it found the sandbox gone: the sandbox
+ * generation the call started in (`sandboxLost()`).
+ */
+const SANDBOX_LOST_KEY = "sandboxLost";
+/** The storage key holding the generation of the last `prepare()` that finished. */
+const PREPARED_KEY = "preparedGeneration";
+
+/** A sandbox operation found the sandbox stopped since `prepare()` (`#runningContainer()`). */
+class SandboxStopped extends Error {}
+
 /** A time budget, which the environment build spends across its phases. */
 class Deadline {
   readonly #end: number;
@@ -547,7 +558,8 @@ export abstract class SandboxAgent extends Think<Env> {
             .optional()
             .describe(`Time limit, default ${COMMAND_TIMEOUT_S}`),
         }),
-        execute: ({ command, timeoutSeconds }) => this.#runCommand(command, timeoutSeconds),
+        execute: ({ command, timeoutSeconds }) =>
+          this.#sandboxTool(() => this.#runCommand(command, timeoutSeconds)),
       }),
       write_file: tool({
         description: "Create or replace a file inside /workspace with the given content.",
@@ -557,9 +569,11 @@ export abstract class SandboxAgent extends Think<Env> {
         }),
         execute: async ({ path, content }) => {
           const target = resolveWorkspacePath(path);
-          const result = await this.#exec(
-            ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", target],
-            { stdin: content, source: "write_file" },
+          const result = await this.#sandboxTool(() =>
+            this.#exec(["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", target], {
+              stdin: content,
+              source: "write_file",
+            }),
           );
           return result.exitCode === 0
             ? `Wrote ${target}`
@@ -590,6 +604,44 @@ export abstract class SandboxAgent extends Think<Env> {
         },
       }),
     };
+  }
+
+  /**
+   * Runs an agent tool's sandbox operation. When it fails because the sandbox is gone (it stopped
+   * since `prepare()`, or the container is no longer running after the failure), records that,
+   * under the generation the call started in, before the error reaches the model, so the Workflow
+   * reads the loss from the factory's own record (`sandboxLost()`), never from the model's report.
+   * Only a call that started and failed on the sandbox the last finished `prepare()` started, with
+   * no newer generation claimed since, records anything: a call left over from an earlier run's
+   * turn, before or while a newer `prepare()` replaces its sandbox, neither marks the new sandbox
+   * lost nor overwrites a loss recorded for it.
+   */
+  async #sandboxTool<T>(run: () => Promise<T>): Promise<T> {
+    const generation = this.#generations.current();
+    try {
+      return await run();
+    } catch (error) {
+      const current =
+        generation === this.#generations.current() &&
+        this.ctx.storage.kv.get(PREPARED_KEY) === generation;
+      if (current && (error instanceof SandboxStopped || this.container?.running === false)) {
+        await this.ctx.storage.put(SANDBOX_LOST_KEY, generation);
+        log(
+          "sandbox-lost",
+          { runId: await this.#currentRunId(), ...describeError(error) },
+          "error",
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Whether an agent tool found the sandbox gone that the last `prepare()` started: its workspace,
+   * and the agent's change in it, are lost, which no turn in this run can recover from.
+   */
+  async sandboxLost(): Promise<boolean> {
+    return (await this.ctx.storage.get(SANDBOX_LOST_KEY)) === this.#generations.current();
   }
 
   // -------------------------------------------------------------------------
@@ -729,7 +781,7 @@ export abstract class SandboxAgent extends Think<Env> {
     const container = this.container;
     if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
     if (!container.running) {
-      throw new Error(
+      throw new SandboxStopped(
         "The sandbox stopped since prepare(); its workspace is gone. Rerun the workflow.",
       );
     }
@@ -1008,7 +1060,11 @@ export abstract class SandboxAgent extends Think<Env> {
     );
     this.#assertOk("vp install", install);
     log("prepare-phases", { runId, environment, ...phases.durations });
-    return { headSha: await this.#revParse("HEAD", attempt), baseSha };
+    const headSha = await this.#revParse("HEAD", attempt);
+    // The sandbox an agent tool may now find gone (`#sandboxTool()`).
+    this.#generations.assertCurrent(attempt, "prepare");
+    this.ctx.storage.kv.put(PREPARED_KEY, attempt);
+    return { headSha, baseSha };
   }
 
   /**
