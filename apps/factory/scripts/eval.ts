@@ -1,43 +1,64 @@
 /**
- * Runs the eval's planner cases against one Workers AI model, through the AI Gateway.
+ * Runs the eval's cases against one Workers AI model, through the AI Gateway: the planner's turn
+ * of a plan case, the implement turn of a build case, or the fix turn of a triage case, and, for
+ * a change, the review agent's verdict on it.
  *
  *   vpx apps/factory/scripts/eval.ts --model @cf/zai-org/glm-5.3
  *   vpx apps/factory/scripts/eval.ts --model @cf/zai-org/glm-5.3 --case plan-43 --limit 60
  *   vpx apps/factory/scripts/eval.ts --model @cf/deepseek-ai/deepseek-v4.1-flash-1017 --out eval-report
  *
  * Each case is cloned at its commit into a temporary directory, which the model's tools run
- * against, and driven the way the plan agent's `plan` step drives it (`src/eval/harness.ts`); the
- * model's calls go through `createAI`, the AI Gateway client (`src/eval/gateway.ts`). The run
- * writes `report.json` and `report.md` into `--out`, naming the model, each case and the
- * factory's own commit. `--case` runs one case and every loaded case is run without it.
+ * against, and driven the way its agent's step drives it (`src/eval/harness.ts`); the model's
+ * calls go through `createAI`, the AI Gateway client (`src/eval/gateway.ts`). A build case also
+ * needs the board revision it names, read from the clone, and its dependencies installed, as the
+ * sandbox's prepare does; a triage case needs its dependencies too. After a change is built,
+ * `vp run ready` runs in the clone — the command CI runs — and the review agent is asked for its
+ * verdict on the change's diff, in one more model call.
+ *
+ * The run writes `report.json` and `report.md` into `--out`, naming the model, each case and the
+ * factory's own commit. `--case` runs one case; every loaded case is run without it, whichever
+ * agent's case it is. `--limit` overrides the case's step budget.
  *
  * Needs AI_GATEWAY_ACCOUNT_ID and AI_GATEWAY_API_TOKEN in the environment: it reads them from
- * nowhere else, and no file of the repository holds them. It needs `git` and `bash`, and nothing
- * else: no container, no deployed Worker.
+ * nowhere else, and no file of the repository holds them. It needs `git`, `bash` and `vp`, and
+ * nothing else: no container, no deployed Worker.
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type CaseFile, loadCases } from "../src/eval/case.ts";
+import { SKILL_PATH as BUILD_SKILL_PATH } from "../src/build/prompt.ts";
+import { type CaseFile, type ChangeCase, loadCases, type PlanCase } from "../src/eval/case.ts";
 import { gatewayCredentials, gatewayModel } from "../src/eval/gateway.ts";
+import type { EvalModel } from "../src/eval/harness.ts";
 import {
   CASES_DIR,
   buildRunReport,
   invalidPolicyScore,
   parseArgs,
+  runChangeCase,
   runPlanCase,
   selectCases,
+  unrunnableScore,
 } from "../src/eval/run.ts";
+import type { CaseScore } from "../src/eval/score.ts";
+import { type Board, checkBoard } from "../src/plan/board.ts";
+import { SKILL_PATH as PLAN_SKILL_PATH } from "../src/plan/prompt.ts";
+import { SKILL_PATH as REVIEW_SKILL_PATH } from "../src/review/prompt.ts";
+import { SKILL_PATH as TRIAGE_SKILL_PATH } from "../src/triage/prompt.ts";
 import {
   cloneAt,
+  commitChange,
   factoryCommit,
+  installDependencies,
   localTools,
+  readBoard,
   readCaseFiles,
-  readPlanSkill,
   readPolicy,
   readRootNames,
+  readSkill,
   repoUrl,
+  runReady,
   writeRunReport,
 } from "./local.ts";
 
@@ -84,24 +105,16 @@ async function main(): Promise<number> {
   console.log(
     `${selection.run.length} case(s) on ${args.model}, factory ${short(factory)}${args.limit === null ? "" : `, limit ${args.limit} steps`}`,
   );
-  const scores = [];
+  const scores: CaseScore[] = [];
   for (const entry of selection.run) {
     const dir = await mkdtemp(join(tmpdir(), "oxc-eval-"));
     try {
       console.log(`${entry.id}: cloning ${entry.input.repo} at ${short(entry.commit)}`);
       await cloneAt(repoUrl(entry.input.repo), entry.commit, dir);
-      const policy = await readPolicy(dir);
-      const score = policy.ok
-        ? await runPlanCase(entry, {
-            model: args.model,
-            client,
-            tools: localTools(dir),
-            policy: policy.policy,
-            root: await readRootNames(dir),
-            skill: await readPlanSkill(dir),
-            limit: args.limit ?? undefined,
-          })
-        : invalidPolicyScore(entry, args.model, policy.error);
+      const score =
+        entry.agent === "plan"
+          ? await planScore(entry, dir, args.model, client, args.limit ?? undefined)
+          : await changeScore(entry, dir, args.model, client, args.limit ?? undefined);
       scores.push(score);
       const failed = score.criteria.filter((criterion) => !criterion.passed);
       console.log(
@@ -114,13 +127,90 @@ async function main(): Promise<number> {
   const report = buildRunReport({
     factory,
     scores,
-    skipped: selection.skipped,
     name: `${args.model} on factory ${short(factory)}`,
   });
   const { json, markdown } = await writeRunReport(report, resolve(args.out));
   console.log(`wrote ${json} and ${markdown}`);
-  for (const skip of selection.skipped) console.log(`skipped ${skip.case}: ${skip.reason}`);
   return 0;
+}
+
+/** Runs one plan case: the planner's turn on the clone, scored on its board. */
+async function planScore(
+  entry: PlanCase,
+  dir: string,
+  model: string,
+  client: EvalModel,
+  limit: number | undefined,
+): Promise<CaseScore> {
+  const policy = await readPolicy(dir);
+  if (!policy.ok) return invalidPolicyScore(entry, model, policy.error);
+  return runPlanCase(entry, {
+    model,
+    client,
+    tools: localTools(dir),
+    policy: policy.policy,
+    root: await readRootNames(dir),
+    skill: await readSkill(dir, PLAN_SKILL_PATH),
+    limit,
+  });
+}
+
+/**
+ * Runs one build or triage case: its turn on the clone, then `vp run ready` and the review's
+ * verdict. A build case's board is read from the clone and checked as the build's load-task
+ * checks it; both agents' turns need the clone's dependencies installed, as the sandbox's prepare
+ * installs them before a turn.
+ */
+async function changeScore(
+  entry: ChangeCase,
+  dir: string,
+  model: string,
+  client: EvalModel,
+  limit: number | undefined,
+): Promise<CaseScore> {
+  const policy = await readPolicy(dir);
+  if (!policy.ok) {
+    return unrunnableScore(
+      entry,
+      model,
+      `the policy at the case's commit is invalid: ${policy.error}`,
+    );
+  }
+  let board: Board | null = null;
+  if (entry.agent === "build") {
+    const sha = entry.input.board;
+    if (sha === undefined) return unrunnableScore(entry, model, "the case names no board");
+    const read = await readBoard(dir, sha);
+    if (!read.ok) return unrunnableScore(entry, model, read.error);
+    const checked = checkBoard(
+      read.text,
+      { repo: entry.input.repo, issue: entry.input.issue },
+      policy.policy,
+    );
+    if (!checked.ok) {
+      return unrunnableScore(entry, model, checked.errors[0] ?? "the board fails its checks");
+    }
+    board = checked.board;
+  }
+  const installed = await installDependencies(dir);
+  if (!installed.passed) {
+    return unrunnableScore(entry, model, `vp install failed in the clone: ${installed.log}`);
+  }
+  return runChangeCase(entry, {
+    model,
+    client,
+    tools: localTools(dir),
+    skill: await readSkill(dir, entry.agent === "build" ? BUILD_SKILL_PATH : TRIAGE_SKILL_PATH),
+    reviewSkill: await readSkill(dir, REVIEW_SKILL_PATH),
+    board,
+    diff: () => commitChange(dir, entry.commit),
+    ready: async () => {
+      const run = await runReady(dir);
+      if (!run.passed) console.log(`${entry.id}: vp run ready failed`);
+      return run;
+    },
+    limit,
+  });
 }
 
 main().then(

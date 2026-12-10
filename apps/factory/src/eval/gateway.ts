@@ -4,18 +4,21 @@
  * come from the environment (`AI_GATEWAY_ACCOUNT_ID`, `AI_GATEWAY_API_TOKEN`) and nowhere else:
  * the eval's workflow holds them as secrets, and no file of the repository has them.
  *
- * Each call requires a tool call, as the plan step's structured-output turn does, and asks a
- * model that answers text alone again in the same step with its answer and `TOOL_CALL_NUDGE`,
- * which is what `requiredToolCallMiddleware()` does for the agents' streamed calls
- * (`src/tool-choice.ts`): a model is measured doing what the factory asks of it, not what a
- * stricter client would make of it.
+ * Each call requires a tool call, as the agents' structured-output steps do, and asks a model that
+ * answers text alone again in the same step with its answer and `TOOL_CALL_NUDGE`, which is what
+ * `requiredToolCallMiddleware()` does for the agents' streamed calls (`src/tool-choice.ts`): a
+ * model is measured doing what the factory asks of it, not what a stricter client would make of
+ * it. A call is offered only the tools its turn may call (`EvalModelRequest.tools`), and the
+ * report tool the turn ends in, with that turn's schema.
  */
 import { type AI, type CloudflareLanguageModelId, createAI } from "agents/models/ai-sdk";
 import {
   type ModelMessage,
   type TextPart,
+  type Tool,
   type ToolCallPart,
   type ToolResultPart,
+  type ToolSet,
   ToolChoiceViolationError,
   generateText,
   tool,
@@ -25,14 +28,11 @@ import type { EvalMessage, EvalModel, EvalModelRequest, EvalToolCall } from "./h
 import {
   FETCH_URL,
   FETCH_URL_DESCRIPTION,
-  REPORT_PLAN,
-  REPORT_PLAN_DESCRIPTION,
   RUN_COMMAND,
   RUN_COMMAND_DESCRIPTION,
   WRITE_FILE,
   WRITE_FILE_DESCRIPTION,
   fetchUrlInput,
-  reportPlanInput,
   runCommandInput,
   writeFileInput,
 } from "./tools.ts";
@@ -75,23 +75,33 @@ export function gatewayCredentials(
 }
 
 /**
- * The tools the model may call, with the agent's descriptions and schemas. They have no
- * `execute`: the harness runs each call in the clone, so the model's step ends with the call
- * rather than with a tool the client ran.
+ * The workspace tools a call may be offered, by name, with the agent's descriptions and schemas.
+ * They have no `execute`: the harness runs each call in the clone, so the model's step ends with
+ * the call rather than with a tool the client ran.
  */
-function gatewayTools() {
-  return {
-    [RUN_COMMAND]: tool({
-      description: RUN_COMMAND_DESCRIPTION,
-      inputSchema: runCommandInput,
-    }),
-    [WRITE_FILE]: tool({ description: WRITE_FILE_DESCRIPTION, inputSchema: writeFileInput }),
-    [FETCH_URL]: tool({ description: FETCH_URL_DESCRIPTION, inputSchema: fetchUrlInput }),
-    [REPORT_PLAN]: tool({
-      description: REPORT_PLAN_DESCRIPTION,
-      inputSchema: reportPlanInput,
-    }),
-  };
+const TOOL_DEFINITIONS: Readonly<Record<string, () => Tool>> = {
+  [RUN_COMMAND]: () => tool({ description: RUN_COMMAND_DESCRIPTION, inputSchema: runCommandInput }),
+  [WRITE_FILE]: () => tool({ description: WRITE_FILE_DESCRIPTION, inputSchema: writeFileInput }),
+  [FETCH_URL]: () => tool({ description: FETCH_URL_DESCRIPTION, inputSchema: fetchUrlInput }),
+};
+
+/**
+ * The tools a call is offered: the workspace tools its turn named (`EvalModelRequest.tools`), and
+ * the structured-output tool the turn ends in, with that turn's own schema — the plan's report,
+ * the build report, the fix report or the review. A name with no definition is left out, so the
+ * model cannot call a tool the harness would not answer.
+ */
+function gatewayTools(request: EvalModelRequest): ToolSet {
+  const tools: ToolSet = {};
+  for (const name of request.tools) {
+    const definition = TOOL_DEFINITIONS[name];
+    if (definition !== undefined) tools[name] = definition();
+  }
+  tools[request.output.name] = tool({
+    description: request.output.description,
+    inputSchema: request.output.schema,
+  });
+  return tools;
 }
 
 /**
@@ -174,13 +184,14 @@ export function gatewayModel(model: string, credentials: GatewayCredentials): Ev
   return {
     async call(request: EvalModelRequest) {
       const messages = toModelMessages(request.messages);
+      const tools = gatewayTools(request);
       for (let nudges = 0; ; nudges += 1) {
         try {
           const result = await generateText({
             model: languageModel,
             system: request.system,
             messages,
-            tools: gatewayTools(),
+            tools,
             toolChoice: "required",
           });
           return { text: result.text, toolCalls: toToolCalls(result.toolCalls) };
