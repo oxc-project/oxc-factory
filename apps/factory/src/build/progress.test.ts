@@ -264,7 +264,23 @@ describe("renderProgress", () => {
       { end: { kind: "failed", retry: true, why } },
       { trigger: fix, runId: "f" },
     )!;
-    expect(render(round)).toContain("The task goes to a person.");
+    expect(render(round)).toContain(
+      "The scheduler starts another fix round if the task has one left and still needs it; otherwise the task goes to a person.",
+    );
+    // A writer's round, and a failure a retry cannot change, go to a person.
+    const writer = { ...fix, cause: "writer" as const, comment: 900 };
+    for (const [trigger, retry] of [
+      [writer, true],
+      [fix, false],
+    ] as const) {
+      const ended = apply(
+        apply(null, { stage: "verifying" }, { trigger, runId: "f" })!,
+        { end: { kind: "failed", retry, why } },
+        { trigger, runId: "f" },
+      )!;
+      expect(render(ended)).toContain("The task goes to a person.");
+      expect(render(ended)).not.toContain("another fix round");
+    }
   });
 
   it("drops the oldest runs until the comment fits", () => {

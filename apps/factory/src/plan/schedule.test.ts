@@ -515,15 +515,13 @@ describe("nextActions", () => {
       expect(review.status.sandbox_ms).toBe(5);
       expect(check(b, review.status)).toMatchObject({ ok: true });
 
-      // A conflict's round retries on the head read live.
       const conflict = nextActions(
         b,
         fixing(b, { fix_cause: "conflict" }),
-        facts({ t01: { run: failed(true), pr: openPr({ mergeable: false, head: HEAD2 }) } }),
+        facts({ t01: { run: failed(true), pr: openPr({ mergeable: false }) } }),
         SHA,
       );
       expect(conflict.actions[0]).toMatchObject({ kind: "fix", round: 2, cause: "conflict" });
-      expect(conflict.actions[0]).toMatchObject({ head: HEAD2 });
     });
 
     it("leaves the task in review when its pull request no longer wants a round", () => {
@@ -553,12 +551,14 @@ describe("nextActions", () => {
       }
     });
 
-    it("hands the task to a person on a failure a retry cannot change, a writer's, or the last", () => {
+    it("hands the task to a person on a failure a retry cannot change, a writer's, the last, or one that moved its branch", () => {
       const b = board([task("t01")]);
       for (const [status, run] of [
         [fixing(b), failed(false)],
         [fixing(b, { fix_cause: "writer" }), failed(true)],
         [fixing(b, { fix_rounds: MAX_FIX_ROUNDS }), failed(true)],
+        // The round moved the branch, then failed: nothing would review the new head.
+        [fixing(b, { head: HEAD2 }), failed(true)],
       ] as const) {
         const next = nextActions(
           b,
