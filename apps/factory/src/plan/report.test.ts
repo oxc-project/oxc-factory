@@ -247,6 +247,15 @@ describe("noHtml", () => {
     expect(noHtml("a `b\nc` </details> `d`")).toBe("a `b\nc` &lt;/details> `d`");
     expect(noHtml("p `\n> `a` <y> `b`")).toBe("p `\n> `a` &lt;y> `b`");
     expect(noHtml("p `\n\n`<x>`")).toBe("p `\n\n`<x>`");
+    // A backtick in a link's destination or title opens no span, so a paragraph with a bracket
+    // keeps none (micromark reads `</details>` here as HTML).
+    expect(noHtml("[x](y`z) </details>`")).toBe("[x](y`z) &lt;/details>`");
+    expect(noHtml('[x](y "`") <b>`')).toBe('[x](y "`") &lt;b>`');
+    expect(noHtml("[x]: y`z\n\n`<i>`")).toBe("[x]: y`z\n\n`<i>`");
+    // An autolink or a tag needs a `<` outside a span, which is escaped.
+    expect(noHtml("<https://a.example/`>`")).toBe("&lt;https://a.example/`>`");
+    expect(noHtml("<`a`>")).toBe("&lt;`a`>");
+    expect(noHtml("`a`<b>`c`")).toBe("`a`&lt;b>`c`");
   });
 });
 

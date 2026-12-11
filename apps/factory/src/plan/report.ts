@@ -48,8 +48,9 @@ export interface RecordedApproval {
  * GitHub shows a code span's text as written (an entity there would show as `&lt;`, #176): once
  * every `<` outside the spans is escaped, no HTML tag or autolink can form to outrank one.
  *
- * Spans are kept only where they are certain: in a paragraph (lines between blank lines) whose
- * every backtick run closes on its own line. A span can run across lines in Markdown, and a line
+ * Spans are kept only where they are certain: in a paragraph (lines between blank lines) with no
+ * `[` or `]`, which could start a link whose destination holds a backtick, and whose every
+ * backtick run closes on its own line. A span can run across lines in Markdown, and a line
  * that starts a block (`> `, `- `) can end a paragraph early, so a run left open on one line
  * makes the pairing on later lines depend on where Markdown's paragraph starts; such a paragraph
  * keeps no span, and every `<` in it is escaped. `lt` replaces an escaped `<`: the entity, or
@@ -66,7 +67,9 @@ export function noHtml(text: string, lt = "&lt;"): string {
 function paragraphNoHtml(paragraph: string, lt: string): string {
   const lines = paragraph.split("\n");
   const spans = lines.map(lineSpans);
-  const certain = spans.every((line) => line !== null);
+  // A bracket may start a link whose destination or title holds a backtick, which then opens no
+  // span (`[x](y\`z)`), so a paragraph with one keeps no span either.
+  const certain = !/[[\]]/.test(paragraph) && spans.every((line) => line !== null);
   return lines
     .map((line, index) => {
       const kept = certain ? spans[index]! : [];

@@ -1064,8 +1064,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       input.issue,
       renderPlanReady(runId, repo, published.sha, status),
     );
-    // The board asked for before this one can no longer be approved.
-    await this.#minimizeAsks(step, runId, input.issue, ["plan-ready"], comment);
+    // The board asked for before this one can no longer be approved. Only with this run's own
+    // comment to keep, so it never minimizes the ask it just posted.
+    if (typeof comment === "string") {
+      await this.#minimizeAsks(step, runId, input.issue, ["plan-ready"], comment);
+    }
     await step.do("record-end", async () => {
       log("run-end", {
         runId,
