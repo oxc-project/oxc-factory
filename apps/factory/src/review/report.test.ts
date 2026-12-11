@@ -240,7 +240,7 @@ describe("mergeDecision", () => {
     expect(fix(["docs/a.txt", "src/a.ts"], docs)).toEqual({
       merge: false,
       reason:
-        "this planned task changes `src/a.ts`, which the repository's policy does not list under `auto_merge.planned-task`, so a person must merge this pull request",
+        "the repository's policy does not list one of the paths it changes under `auto_merge.planned-task`, so a person merges it",
       final: true,
     });
     // A glob names files, not directories: a test inside a directory named like a match is not
@@ -431,7 +431,7 @@ describe("mergeDecision", () => {
     ).toEqual({
       merge: false,
       reason:
-        "this planned task changes `apps/factory/src/review/report.ts`, which the repository's policy does not list under `auto_merge.planned-task`, so a person must merge this pull request",
+        "the repository's policy does not list one of the paths it changes under `auto_merge.planned-task`, so a person merges it",
       final: true,
     });
   });
@@ -652,7 +652,10 @@ describe("renderReviewBody", () => {
     expect(body).toContain("@​alice");
     expect(body).not.toContain("<!-- marker");
     expect(body).toContain("I won't merge this: the review did not approve.");
-    expect(body).toContain("- ``vp `run` ready``");
+    expect(body).toContain("Verified: vp `run` ready");
+    expect(body).toContain("`/review` to rerun");
+    expect(body).toContain("a language model");
+    expect(body).not.toContain("Checks I ran");
     expect(body.startsWith("<!-- oxc-factory:review run=review-15-actions-1 -->")).toBe(true);
   });
 });

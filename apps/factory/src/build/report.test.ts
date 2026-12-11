@@ -4,7 +4,6 @@ import { MAX_FIX_TEXT } from "../review/planned.ts";
 import {
   buildPrTitle,
   closingLine,
-  MAX_REPORT_TESTS,
   recordedReport,
   renderBuildPrBody,
   withClosingLine,
@@ -46,10 +45,10 @@ function bodyFor(overrides: Partial<BuildPrBodyInput> = {}): string {
     approvedSha: "b".repeat(40),
     headSha: "c".repeat(40),
     task,
-    report: { implemented: true, reason: "", summary: "Adds it. Closes #9.", tests: [] },
-    paths: ["docs/build.md"],
+    report: { implemented: true, reason: "", summary: "Adds it. Closes #9." },
     sensitive: [],
     closes: false,
+    website: "https://site.example",
     ...overrides,
   });
 }
@@ -57,11 +56,28 @@ function bodyFor(overrides: Partial<BuildPrBodyInput> = {}): string {
 describe("renderBuildPrBody", () => {
   const body = bodyFor();
 
-  it("links the approved board and names the task", () => {
+  it("links the approved board and the task's brief, and names the task", () => {
     expect(body).toContain(`https://github.com/o/r/blob/${"b".repeat(40)}/board.json`);
+    expect(body).toContain("https://site.example/plans/5#t01");
     expect(body).toContain("`t01`");
-    expect(body).toContain("- `docs/`");
-    expect(body).toContain("- `docs/build.md`");
+    expect(body).toContain("Verified: `vp run ready` passed");
+  });
+
+  it("lists no files, tests or the task's brief", () => {
+    expect(body).not.toContain("`docs/`");
+    expect(body).not.toContain(task.brief);
+    expect(body).not.toMatch(/^#+ /m);
+  });
+
+  it("warns about files that run in CI or at deploy", () => {
+    const warned = bodyFor({
+      report: { implemented: true, reason: "", summary: "Adds it." },
+      sensitive: [".github/workflows/ci.yml"],
+      website: null,
+    });
+    expect(warned).toContain("[!WARNING]");
+    expect(warned).toContain("`.github/workflows/ci.yml`");
+    expect(warned).not.toContain("[brief]");
   });
 
   it("holds no closing keyword or mention from board or agent text", () => {
@@ -115,31 +131,18 @@ describe("withClosingLine", () => {
 });
 
 describe("recordedReport", () => {
-  it("keeps the summary and the test paths, capped like a review's findings", () => {
+  it("keeps the summary alone, capped like a review's findings", () => {
     const long = "x".repeat(MAX_FIX_TEXT + 10);
-    const tests = Array.from({ length: MAX_REPORT_TESTS + 5 }, (_, index) => `docs/${index}.md`);
     const record = recordedReport({
       implemented: true,
       reason: "the reason is not kept",
       summary: `  Adds it. ${long}  `,
-      tests: [...tests, long],
+      tests: ["docs/a.md"],
     });
-    expect(record.tests).toEqual(tests.slice(0, MAX_REPORT_TESTS));
     expect(Array.from(record.summary)).toHaveLength(MAX_FIX_TEXT + 1);
     expect(record.summary.startsWith("Adds it. x")).toBe(true);
     expect(record.summary.endsWith("…")).toBe(true);
-    // Only what a fix round's prompt shows: the summary and the tests.
-    expect(Object.keys(record).sort()).toEqual(["summary", "tests"]);
-  });
-
-  it("cuts a test path that is far too long", () => {
-    const record = recordedReport({
-      implemented: true,
-      reason: "",
-      summary: "",
-      tests: ["x".repeat(600)],
-    });
-    expect(record.tests[0]).toHaveLength(501);
-    expect(record.tests[0]?.endsWith("…")).toBe(true);
+    // Only what a fix round's prompt shows: the summary. The report's `tests` is unused.
+    expect(Object.keys(record)).toEqual(["summary"]);
   });
 });

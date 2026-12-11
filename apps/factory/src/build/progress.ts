@@ -195,11 +195,9 @@ export function implementerReason(text: string): string {
 
 export const MAX_SHOWN_PATHS = 10;
 export const MAX_PATH_CHARS = 200;
-/** The runs the comment shows, newest last; older ones are counted. */
-export const MAX_SHOWN_RUNS = 30;
 /** The runs the agent keeps. */
 export const MAX_KEPT_RUNS = 50;
-/** The progress comment's budget: GitHub's comment cap, less a margin for its escapes. */
+/** The builds comment's budget: GitHub's comment cap, less a margin for its escapes. */
 export const MAX_PROGRESS_CHARS = 60_000;
 /** The longest website URL the factory links (`websiteUrl()`), so the status comment's bound holds. */
 export const MAX_WEBSITE_URL_CHARS = 200;
@@ -214,9 +212,50 @@ export function pathList(paths: readonly string[]): PathList {
   };
 }
 
-/** The progress comment's marker, by which a write finds it again. */
+/**
+ * A per-task progress comment's marker, as the factory wrote one before the builds comment
+ * (`buildsMarker()`); `progressComments()` still links one for a task the builds comment does not
+ * show yet.
+ */
 export function progressMarker(issue: number, task: string): string {
   return `<!-- oxc-factory:build-progress issue=${issue} task=${task} -->`;
+}
+
+/** The marker of the issue's one builds comment, by which a write finds it again. */
+export function buildsMarker(issue: number): string {
+  return `<!-- oxc-factory:builds issue=${issue} -->`;
+}
+
+/** The marker of a task's section in the builds comment, by which `progressComments()` links it. */
+export function buildsTaskMarker(task: string): string {
+  return `<!-- oxc-factory:builds-task task=${task} -->`;
+}
+
+/** The tasks whose sections `body`, the builds comment of `issue`, shows; empty for any other. */
+export function buildsTasks(body: string, issue: number): string[] {
+  if (!body.startsWith(buildsMarker(issue))) return [];
+  return [...body.matchAll(/^<!-- oxc-factory:builds-task task=(t\d{2,3}) -->$/gm)].map(
+    (match) => match[1]!,
+  );
+}
+
+/**
+ * The App's builds comment among `comments` on `issue`: the oldest, so when two runs created one
+ * at once, every writer settles on the same one (`upsertBuildsComment()` deletes the other).
+ */
+export function buildsComment(
+  comments: readonly { id: number; user?: { login: string } | null; body?: string | null }[],
+  botLogin: string,
+  issue: number,
+): { id: number; body: string } | null {
+  let found: { id: number; body: string } | null = null;
+  for (const comment of comments) {
+    if (comment.user?.login !== botLogin) continue;
+    const body = comment.body ?? "";
+    if (!body.startsWith(buildsMarker(issue))) continue;
+    if (found === null || comment.id < found.id) found = { id: comment.id, body };
+  }
+  return found;
 }
 
 /** The task's id in a progress comment's marker, or null when `body` holds none for `issue`. */
@@ -228,9 +267,9 @@ export function progressTask(body: string, issue: number): string | null {
 }
 
 /**
- * The build progress comments among `comments` on `issue`, by task id: only the App's (`botLogin`),
- * the newest for each task, as a write finds it (`upsertProgressComment()`), so a duplicate a
- * retried write created is the one linked and edited.
+ * Where each task's build progress shows among `comments` on `issue`, by task id: the App's
+ * (`botLogin`) builds comment for each task its sections show (`buildsComment()`), else, for a
+ * task built before it, the newest per-task progress comment.
  */
 export function progressComments(
   comments: readonly { id: number; user?: { login: string } | null; body?: string | null }[],
@@ -243,6 +282,8 @@ export function progressComments(
     const task = progressTask(comment.body ?? "", issue);
     if (task !== null && comment.id > (found.get(task) ?? -1)) found.set(task, comment.id);
   }
+  const builds = buildsComment(comments, botLogin, issue);
+  if (builds) for (const task of buildsTasks(builds.body, issue)) found.set(task, builds.id);
   return found;
 }
 
@@ -529,43 +570,69 @@ function endPhrase(repo: string, issue: number, run: RunProgress, end: ProgressE
   }
 }
 
-/**
- * The progress comment for `task` of `issue` at `now`. `website` (from `websiteUrl()`) adds links
- * to the board page and each run's page there.
- */
-export function renderProgress(input: {
-  repo: string;
-  issue: number;
+/** The runs each task's section shows at most, newest last; older ones are counted. */
+export const MAX_SHOWN_RUNS_PER_TASK = 5;
+
+/** One task's progress, as the builds comment shows it. */
+export interface TaskBuilds {
   task: string;
   progress: TaskProgress;
+}
+
+/**
+ * The issue's builds comment at `now`: a section per task that has run, in board order, each with
+ * its newest runs. `website` (from `websiteUrl()`) adds a link to each run's page there. Fewer
+ * runs show per task until it fits `MAX_PROGRESS_CHARS`: with `MAX_TASKS` tasks of one run each,
+ * a run's line at its longest (`MAX_SHOWN_PATHS` paths of `MAX_PATH_CHARS`, a reason of
+ * `MAX_REASON_CHARS`) still fits.
+ */
+export function renderBuilds(input: {
+  repo: string;
+  issue: number;
+  tasks: readonly TaskBuilds[];
   now: number;
   website: string | null;
 }): string {
-  for (let shown = MAX_SHOWN_RUNS; ; shown--) {
-    const body = renderRuns(input, shown);
+  for (let shown = MAX_SHOWN_RUNS_PER_TASK; ; shown--) {
+    const body = renderBuildsShowing(input, shown);
     if (body.length <= MAX_PROGRESS_CHARS || shown <= 1) return body;
   }
 }
 
-/** `renderProgress()` with the newest `shown` runs. */
-function renderRuns(input: Parameters<typeof renderProgress>[0], shown: number): string {
-  const { repo, issue, task, progress, now, website } = input;
-  const title = neutralize(progress.title.replaceAll(/\s+/g, " "), { comment: true });
-  const lines = [progressMarker(issue, task), `### Build of ${inlineCode(task)}: ${title}`, ""];
-  const runs = progress.runs.slice(-shown);
-  const hidden = progress.runs.length - runs.length;
-  if (hidden > 0) lines.push(`${hidden} earlier runs are not shown.`, "");
-  for (const run of runs) {
-    const page = website ? ` ([log](${website}/agents/build/runs/${run.runId}))` : "";
-    const state =
-      run.end !== null
-        ? endPhrase(repo, issue, run, run.end)
-        : `${stagePhrase(run)} since ${clock(run.stageAt)}; ${duration(run.updatedAt - run.startedAt)} in at ${clock(run.updatedAt)}.`;
-    lines.push(`- **${runLabel(run)}**, started ${utc(run.startedAt)}${page}: ${state}`);
+/** `renderBuilds()` with the newest `shown` runs of each task. */
+function renderBuildsShowing(input: Parameters<typeof renderBuilds>[0], shown: number): string {
+  const { repo, issue, now, website } = input;
+  const lines = [buildsMarker(issue), "### Builds", ""];
+  for (const { task, progress } of input.tasks) {
+    if (progress.runs.length === 0) continue;
+    const title = neutralize(progress.title.replaceAll(/\s+/g, " "), { comment: true });
+    lines.push(buildsTaskMarker(task), `**${inlineCode(task)}** ${title}`, "");
+    const runs = progress.runs.slice(-shown);
+    const hidden = progress.runs.length - runs.length;
+    if (hidden > 0) lines.push(`- ${hidden} earlier runs`);
+    for (const run of runs) {
+      const page = website ? ` ([log](${website}/agents/build/runs/${run.runId}))` : "";
+      const state =
+        run.end !== null
+          ? endPhrase(repo, issue, run, run.end)
+          : `${stagePhrase(run)} since ${clock(run.stageAt)}; ${duration(run.updatedAt - run.startedAt)} in at ${clock(run.updatedAt)}.`;
+      lines.push(`- **${runLabel(run)}**, started ${utc(run.startedAt)}${page}: ${state}`);
+    }
+    lines.push("");
   }
-  lines.push(
-    "",
-    `The factory edits this comment as each run of ${inlineCode(task)} goes: preparing the sandbox, implementing, verifying (the task's area, the policy, then \`vp run ready\`), and opening the pull request. Last updated ${utc(now)}.${website ? ` The [board page](${website}/plans/${issue}) shows every task.` : ""}`,
-  );
+  lines.push(`<sub>Updated ${utc(now)}</sub>`);
   return lines.join("\n");
+}
+
+/**
+ * What a builds comment rendered from `tasks` shows, as a key: a writer renders again when the
+ * key it rendered is no longer the agents' (another task's run wrote in between).
+ */
+export function buildsVersion(tasks: readonly TaskBuilds[]): string {
+  return JSON.stringify(
+    tasks.map(({ task, progress }) => {
+      const last = progress.runs.at(-1);
+      return [task, progress.runs.length, last?.updatedAt ?? 0, last?.endedAt ?? 0];
+    }),
+  );
 }

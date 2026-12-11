@@ -19,10 +19,10 @@ import {
   failureDetail,
   failureNotice,
   failureSummary,
+  noHtml,
   problemMarker,
   renderNotices,
   renderProblem,
-  renderApproved,
   renderPlanInvalid,
   renderPlanReady,
   renderRefused,
@@ -154,7 +154,9 @@ describe("renderStatus", () => {
     // The summary's fence is inside a longer one, so the board's SHA stays outside any code block.
     expect(body).toContain("````\nEnds with an open fence\n```\n````");
     expect(body).toMatch(new RegExp(`\n\nBoard revision: \`${SHA}\`\\.\n`));
-    expect(body).not.toContain("</details>");
+    // Only the factory's own collapsed sections open and close.
+    expect(body.match(/<\/details>/g)?.length).toBe(body.match(/<details>/g)?.length);
+    expect(body).not.toMatch(/Approved<\/details>|<\/details>\n- /);
   });
 
   it("says who approved, from the factory's own record", () => {
@@ -170,6 +172,54 @@ describe("renderStatus", () => {
     expect(body).not.toContain("Board revision:");
   });
 
+  it("shows an approved board's questions as their answers, with who gave them, and no boxes", () => {
+    const answer = board().answers[0]!;
+    const approval = { by: "carol", sha: SHA, commit: "c".repeat(40), at: "2026-12-04T01:02:03Z" };
+    const body = renderStatus({
+      repo: REPO,
+      board: board({
+        answers: [
+          { ...answer, kind: "option", option: "a", by: "dave", at: "2026-12-04T02:00:00Z" },
+        ],
+      }),
+      sha: SHA,
+      branch,
+      approval,
+    });
+    expect(body).toContain(
+      "- **q1** Which way? → **a.** this (answered by `dave` at 2026-12-04T02:00:00Z)",
+    );
+    expect([...boxes(body)]).toEqual([]);
+    const recommended = renderStatus({ repo: REPO, board: board(), sha: SHA, branch, approval });
+    expect(recommended).toContain("- **q1** Which way? → **b.** that (the recommendation)");
+  });
+
+  it("keeps a task's quotable line, collapsed, before approval only", () => {
+    const body = renderStatus({ repo: REPO, board: board(), sha: SHA, branch, approval: null });
+    expect(body).toContain("<summary>How to change the plan</summary>");
+    expect(body).toMatch(/\n\nTask t01: [^\n]+\n\n/);
+    expect(
+      renderStatus({
+        repo: REPO,
+        board: board(),
+        sha: SHA,
+        branch,
+        approval: { by: "carol", sha: SHA, commit: "c".repeat(40), at: "2026-12-04T01:02:03Z" },
+      }),
+    ).not.toContain("Task t01:");
+  });
+
+  it("shows a `<` inside inline code as written, and escapes it elsewhere (#176)", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ summary: "Titles read `Builds #<n> t<NN>`, not <b>." }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    expect(body).toContain("`Builds #<n> t<NN>`, not &lt;b>.");
+  });
+
   it("leaves out empty sections", () => {
     const body = renderStatus({
       repo: REPO,
@@ -180,6 +230,32 @@ describe("renderStatus", () => {
     });
     expect(body).not.toContain("Questions");
     expect(body).not.toContain("Out of scope");
+  });
+});
+
+describe("noHtml", () => {
+  it("keeps `<` only inside a code span closed on the same line", () => {
+    expect(noHtml("`<a>` <b>")).toBe("`<a>` &lt;b>");
+    expect(noHtml("``x`<y`` <z")).toBe("``x`<y`` &lt;z");
+    expect(noHtml("`<a>\n` <b>")).toBe("`&lt;a>\n` &lt;b>");
+    expect(noHtml("\\`<a>`")).toBe("\\`&lt;a>`");
+    expect(noHtml("\\``<a>`")).toBe("\\``&lt;a>`");
+    expect(noHtml("\\\\`<a>`")).toBe("\\\\`<a>`");
+    expect(noHtml("`<a> <b>", "")).toBe("`a> b>");
+    // A run left open on one line keeps no span in its paragraph: Markdown may pair it with the
+    // next line's, or start a new paragraph at a block line, and either way `<y>` may be HTML.
+    expect(noHtml("a `b\nc` </details> `d`")).toBe("a `b\nc` &lt;/details> `d`");
+    expect(noHtml("p `\n> `a` <y> `b`")).toBe("p `\n> `a` &lt;y> `b`");
+    expect(noHtml("p `\n\n`<x>`")).toBe("p `\n\n`<x>`");
+    // A backtick in a link's destination or title opens no span, so a paragraph with a bracket
+    // keeps none (micromark reads `</details>` here as HTML).
+    expect(noHtml("[x](y`z) </details>`")).toBe("[x](y`z) &lt;/details>`");
+    expect(noHtml('[x](y "`") <b>`')).toBe('[x](y "`") &lt;b>`');
+    expect(noHtml("[x]: y`z\n\n`<i>`")).toBe("[x]: y`z\n\n`<i>`");
+    // An autolink or a tag needs a `<` outside a span, which is escaped.
+    expect(noHtml("<https://a.example/`>`")).toBe("&lt;https://a.example/`>`");
+    expect(noHtml("<`a`>")).toBe("&lt;`a`>");
+    expect(noHtml("`a`<b>`c`")).toBe("`a`&lt;b>`c`");
   });
 });
 
@@ -314,7 +390,7 @@ describe("the questions", () => {
   it("says a detail question's tick is recorded without a re-plan", () => {
     const body = render();
     expect(body).toContain(
-      "the factory records a tick on a detail question's option without planning again, and plans again for an Other answer or task feedback",
+      "A tick on a detail question's option is recorded without planning again; the factory plans again for an Other answer or task feedback",
     );
     // A carried design question's answer still plans again.
     const design = render({ questions: [{ ...board().questions[0]!, kind: "design" }] });
@@ -388,7 +464,7 @@ describe("a questions revision", () => {
     const body = render();
     expect(body).toContain("The factory records each answer");
     expect(body).toContain("once every design question has a writer's answer");
-    expect(body).toContain("ticks by anyone else are undone");
+    expect(body).toContain("Ticks by anyone else are undone");
     expect(body).not.toContain("plans again");
   });
 
@@ -424,7 +500,6 @@ describe("a questions revision", () => {
 describe("the run comments", () => {
   it("carry the run's marker", () => {
     expect(renderPlanReady("run-1", REPO, SHA, "https://s")).toContain(runMarker("run-1"));
-    expect(renderApproved("run-1", REPO, "carol", SHA, "https://s")).toContain("`carol`");
     expect(renderStatusFailed(42, "run-1")).toContain(statusMarker(42));
   });
 
@@ -533,9 +608,7 @@ describe("renderStatus with a build status", () => {
       "| [t02](https://site.example/plans/42#t02) | Then this | t01 | S | person | person | person-builds |",
     );
     expect(body).toContain("[Board page](https://site.example/plans/42).");
-    expect(body).toContain(
-      `on [the board page](https://site.example/plans/42), which shows the board branch's newest revision, and in [\`board.json\`](https://github.com/${REPO}/blob/${SHA}/board.json) at this one;`,
-    );
+    expect(body).not.toContain("on [the board page]");
     expect(render(status)).not.toContain("Board page");
   });
 

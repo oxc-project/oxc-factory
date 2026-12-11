@@ -4,7 +4,7 @@
  * with an Octokit the step connected itself.
  */
 import type { Octokit, RepoRef } from "../github.ts";
-import { checkApprovedBoard } from "../plan/board.ts";
+import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
 import { STATUS_CAPS, type ReviewVerdict } from "../plan/schedule.ts";
 import { STATUS_FILE, type TaskState } from "../plan/status.ts";
@@ -57,6 +57,53 @@ export async function readPlannedTask(
     STATUS_CAPS,
   );
   return plannedTaskOf(checked, planned);
+}
+
+/** What the review prompt shows of a build pull request's approved task (`readReviewTask()`). */
+export type ReviewTask = Pick<BoardTask, "id" | "title" | "brief" | "done" | "files">;
+
+/**
+ * Task `task` of the approved plan board on issue `issue`, for the review prompt: the spec the
+ * build pull request is checked against, now that its body no longer restates it. Read live from
+ * the board branch (`readApprovedBoard()`); null when the board is missing, unapproved, fails the
+ * branch's checks, or no longer has the task, in which case the review goes on without it. It
+ * decides nothing: the merge reads the board again under `readPlannedTask()`.
+ */
+export async function readReviewTask(
+  github: Octokit,
+  ref: RepoRef,
+  planned: { issue: number; task: string },
+  botLogin: string,
+): Promise<ReviewTask | null> {
+  const read = await readApprovedBoard(github, ref, planned.issue, botLogin);
+  if (read.kind !== "approved") return null;
+  return reviewTaskOf(read.board, planned.task);
+}
+
+/**
+ * Task `id` of a `board.json` text, as the review prompt shows it, or null when the text holds no
+ * such task in the board's shape. Only the fields the prompt shows are checked: the merge never
+ * reads this. Pure, so it is unit-tested.
+ */
+export function reviewTaskOf(boardText: string, id: string): ReviewTask | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(boardText);
+  } catch {
+    return null;
+  }
+  const tasks = (json as { tasks?: unknown } | null)?.tasks;
+  if (!Array.isArray(tasks)) return null;
+  const strings = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every((item) => typeof item === "string");
+  for (const task of tasks as Record<string, unknown>[]) {
+    if (task?.id !== id) continue;
+    const { title, brief, done, files } = task;
+    if (typeof title !== "string" || typeof brief !== "string") return null;
+    if (!strings(done) || !strings(files)) return null;
+    return { id, title, brief, done: [...done], files: [...files] };
+  }
+  return null;
 }
 
 /** The states in which `status.json` names the task's open pull request. */
