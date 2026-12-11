@@ -155,7 +155,7 @@ Bound as `BUILD_AGENT` and `BUILD_WORKFLOW`, with its own container `factory-bui
 - `.github/workflows/relay.yml`: forwards issue, comment and pull request events to `POST /webhook`, signed like an App delivery ([Relay](#relay)).
 - `.github/workflows/relay-watch.yml`: hourly; keeps one alert issue (opened by `github-actions[bot]`, which every `route()` ignores) on relay runs that ended in `startup_failure` in the last day or since the newest alert closed. It edits the body's per-event counts quietly, and opens the issue, or comments and fails its own run, only when a new event starts failing. No secrets, no checkout, no `uses:`; only run events, times and URLs reach its commands and the issue, never a run's title or branch.
 - `.github/ISSUE_TEMPLATE/direction.yml`: the direction issue form. It applies no labels: GitHub applies a form's labels for any author, so a `plan:` or `implement:` label there would let anyone opt an issue out of triage.
-- `.agents/skills/{bump-deps,triage,review,plan,build}/SKILL.md`: the skills the agents follow here. Changing one changes what that agent does.
+- `.agents/skills/{bump-deps,triage,review,plan,build,rebase}/SKILL.md`: the skills the agents follow here. Changing one changes what that agent does.
 
 ## Rules
 
@@ -420,27 +420,34 @@ For every agent:
 - Keep `README.md` for humans: what the factory is, its rules in brief, how to run, deploy and configure it. How each agent works, and the repository files that configure it, go in `docs/agents/`; update the agent's page when you change what it does.
 - Keep `README.md` about the project, not one organization's custom setup.
 
+<!--VITE PLUS START-->
+
 # Using Vite+, the Unified Toolchain for the Web
 
-This project uses Vite+, a unified toolchain built on Vite, Rolldown, Vitest, tsdown, Oxlint, Oxfmt and Vite Task. Vite+ wraps runtime management, package management and frontend tooling in one global CLI, `vp`. Vite+ is not Vite; it runs Vite through `vp dev` and `vp build`. Run `vp help` for the commands and `vp <command> --help` for one.
+This project is using Vite+, a unified toolchain built on top of Vite, Rolldown, Vitest, tsdown, Oxlint, Oxfmt, and Vite Task. Vite+ wraps runtime management, package management, and frontend tooling in a single global CLI called `vp`. Vite+ is distinct from Vite, and it invokes Vite through `vp dev` and `vp build`. Run `vp help` to print a list of commands and `vp <command> --help` for information about a specific command.
 
-Docs: `node_modules/vite-plus/docs`, or https://viteplus.dev/guide/.
+Docs are local at `node_modules/vite-plus/docs` or online at https://viteplus.dev/guide/.
 
 ## Built-in Commands vs Scripts
 
-`vp <name>` runs a built-in command. `vp run <name>` runs a `package.json` script or a `vite.config.ts` task. Scripts cannot override built-ins, so `vp dev` and `vp run dev` may differ. Check `package.json` and `vite.config.ts` first, and use `vp run <name>` when the project defines that script or task.
+`vp <name>` runs a built-in command. `vp run <name>` runs a `package.json` script or a `vite.config.ts` task. Scripts cannot overwrite built-ins, so `vp dev` and `vp run dev` may do different things. Check `package.json` and `vite.config.ts` first, and run `vp run <name>` when the project defines a script or task with that name.
 
 ## Running Scripts
 
-Run TypeScript and JavaScript files with `vpx <file>`, for example `vpx ./scripts/seed.ts --dry-run`. It handles enums, decorators, JSX and tsconfig `paths`, so do not add `tsx` or `ts-node`. `vpx --watch <file>` reruns the file when a file it uses changes, in place of `tsx watch`. `vp node <file>` runs plain Node.js.
+Run TypeScript and JavaScript files with `vpx <file>`, for example `vpx ./scripts/seed.ts --dry-run`. It handles enums, decorators, JSX, and tsconfig `paths`, so do not add `tsx` or `ts-node` to run scripts. `vpx --watch <file>` reruns the file when a file it uses changes, in place of `tsx watch`. `vp node <file>` runs plain Node.js.
 
 ## Tool Versions
 
-`vp toolchain` shows the active Vite+ release's versions and how they relate; `vp toolchain vite` shows part of the graph. `--global` ignores the local `vite-plus` package. `vp why <package>` shows the package manager's dependency graph.
+Run `vp toolchain` to show versions and relationships in the active Vite+
+release. Add a tool name to select part of the graph. For example, run
+`vp toolchain vite`. Use `--global` to ignore the local `vite-plus` package. Use
+`vp why <package>` to show the package-manager dependency graph.
 
 ## Review Checklist
 
 - [ ] Run `vp install` after pulling remote changes and before getting started.
 - [ ] Run `vp check` and `vp test` to format, lint, type check and test changes.
-- [ ] Check for `vite.config.ts` tasks or `package.json` scripts needed for validation, and run them with `vp run <script>`.
-- [ ] If setup, runtime or package manager behavior looks wrong, run `vp env doctor` and include its output when asking for help.
+- [ ] Check if there are `vite.config.ts` tasks or `package.json` scripts necessary for validation, run via `vp run <script>`.
+- [ ] If setup, runtime, or package-manager behavior looks wrong, run `vp env doctor` and include its output when asking for help.
+
+<!--VITE PLUS END-->
