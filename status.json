@@ -3,7 +3,7 @@
   "budget_ms": 43200000,
   "handled_resume": 38981251422,
   "sandbox_ms": 6774837,
-  "state": "building",
+  "state": "done",
   "stopped": null,
   "tasks": [
     {
@@ -59,7 +59,7 @@
       "id": "t05",
       "pr": 175,
       "reason": null,
-      "state": "ready"
+      "state": "merged"
     }
   ],
   "version": 1
