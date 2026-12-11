@@ -4,9 +4,18 @@ import {
   MAX_FIX_TEXT,
   fixFindings,
   plannedTaskOf,
+  reReviewed,
   scheduleVerdict,
+  type RecordedVerdict,
 } from "./planned.ts";
-import { plannedTaskRefusal } from "./report.ts";
+import {
+  effectiveVerdict,
+  plannedTaskRefusal,
+  type Finding,
+  type Judgement,
+  type RecordedFinding,
+  type ReReview,
+} from "./report.ts";
 
 type Checked = Parameters<typeof plannedTaskOf>[0];
 
@@ -140,5 +149,110 @@ describe("fixFindings", () => {
     expect(capped.findings).toHaveLength(MAX_FIX_FINDINGS);
     expect(Array.from(capped.summary)).toHaveLength(MAX_FIX_TEXT + 1);
     expect(capped.findings[0]!.body.endsWith("…")).toBe(true);
+  });
+});
+
+describe("reReviewed", () => {
+  /** A finding as the verdict on the head the round started from recorded it. */
+  const recorded = (overrides: Partial<RecordedFinding> = {}): RecordedFinding => ({
+    path: "docs/a.md",
+    line: 3,
+    severity: "blocking",
+    body: "The note is not under docs/.",
+    ...overrides,
+  });
+
+  /** The verdict recorded on the head the round started from, as the re-review read it. */
+  function previous(findings: RecordedFinding[], judgements: Judgement[]): ReReview {
+    return { head: "b".repeat(40), runId: "review-15-build-bbbbbbbbbbbb", findings, judgements };
+  }
+
+  const empty = { verdict: "approve" as const, summary: "Fixed.", findings: [], checks: [] };
+
+  it("reports a still-open finding again, with the previous text and the new reason", () => {
+    const review = reReviewed(
+      empty,
+      previous([recorded()], [{ finding: 1, state: "still-open", reason: "Still missing." }]),
+    );
+    expect(review.findings).toEqual([
+      {
+        path: "docs/a.md",
+        line: 3,
+        severity: "blocking",
+        body: "The note is not under docs/.\n\nStill open: Still missing.",
+      },
+    ]);
+    // A still-open blocking finding keeps the approval from counting, as any finding would.
+    expect(effectiveVerdict(review)).toBe("request-changes");
+    expect(fixFindings(review).findings).toHaveLength(1);
+  });
+
+  it("adds nothing for a resolved finding, so the approval stands", () => {
+    const review = reReviewed(
+      empty,
+      previous([recorded()], [{ finding: 1, state: "resolved", reason: "It is under docs/ now." }]),
+    );
+    expect(review).toBe(empty);
+    expect(effectiveVerdict(review)).toBe("approve");
+  });
+
+  it("does not add a finding the re-review already reports at the same place", () => {
+    const reported: Finding = {
+      path: "docs/a.md",
+      line: 3,
+      severity: "blocking",
+      body: "Still not under docs/.",
+    };
+    const review = {
+      verdict: "request-changes" as const,
+      summary: "No.",
+      findings: [reported],
+      checks: [],
+    };
+    expect(
+      reReviewed(
+        review,
+        previous([recorded()], [{ finding: 1, state: "still-open", reason: "No." }]),
+      ),
+    ).toBe(review);
+  });
+
+  it("ignores a judgement that names no finding the prompt showed", () => {
+    expect(
+      reReviewed(empty, previous([recorded()], [{ finding: 2, state: "still-open", reason: "x" }])),
+    ).toBe(empty);
+    expect(
+      reReviewed(empty, previous([], [{ finding: 1, state: "still-open", reason: "x" }])),
+    ).toBe(empty);
+  });
+
+  it("counts a recorded severity the schema does not name as blocking", () => {
+    const review = reReviewed(
+      empty,
+      previous(
+        [recorded({ severity: "minor" })],
+        [{ finding: 1, state: "still-open", reason: "x" }],
+      ),
+    );
+    expect(review.findings[0]?.severity).toBe("blocking");
+    expect(effectiveVerdict(review)).toBe("request-changes");
+  });
+
+  it("records the judgements with the verdict, for the next fix round", () => {
+    const verdict: RecordedVerdict = {
+      verdict: "request-changes",
+      runId: "review-15-build-cccccccccccc",
+      fix: { summary: "No.", findings: [recorded()] },
+      previous: {
+        head: "b".repeat(40),
+        runId: "review-15-build-bbbbbbbbbbbb",
+        judgements: [{ finding: 1, state: "still-open", reason: "Still missing." }],
+      },
+    };
+    // As the Durable Object stores it and the next fix round reads it.
+    const stored = JSON.parse(JSON.stringify(verdict)) as RecordedVerdict;
+    expect(stored.previous).toEqual(verdict.previous);
+    expect(scheduleVerdict(stored)).toBe("blocking");
+    expect(scheduleVerdict({ verdict: "approve", runId: "r" })).toBe("approve");
   });
 });

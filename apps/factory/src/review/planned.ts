@@ -9,7 +9,16 @@ import { readApprovedBoard } from "../plan/branch.ts";
 import { STATUS_CAPS, type ReviewVerdict } from "../plan/schedule.ts";
 import { STATUS_FILE, type TaskState } from "../plan/status.ts";
 import { POLICY_PATH, type ParsedPolicy } from "../policy.ts";
-import type { PlannedTask, Review, Verdict } from "./report.ts";
+import {
+  findingSeverity,
+  type Finding,
+  type Judgement,
+  type PlannedTask,
+  type RecordedFinding,
+  type ReReview,
+  type Review,
+  type Verdict,
+} from "./report.ts";
 
 /**
  * Task `task` of the plan board on issue `issue`, read live from the board branch as the builder
@@ -105,12 +114,23 @@ export interface RecordedVerdict {
    * Missing on a verdict recorded before fix rounds existed: the build refuses that round.
    */
   fix?: FixFindings;
+  /**
+   * How this review judged the verdict recorded on the head its round started from, when it
+   * re-reviewed one (`reReviewed()`): the head, the review that posted that verdict, and a
+   * judgement of each of its findings. Missing on a first review, and on every verdict recorded
+   * before re-reviews existed.
+   */
+  previous?: {
+    head: string;
+    runId: string;
+    judgements: Judgement[];
+  };
 }
 
 /** A review's findings as a fix round's prompt shows them: the reviewer's own text, capped. */
 export interface FixFindings {
   summary: string;
-  findings: { path: string; line: number; severity: string; body: string }[];
+  findings: RecordedFinding[];
 }
 
 /** Findings a fix round is shown at most, and the code points kept of each text. */
@@ -142,6 +162,44 @@ export function fixFindings(review: Pick<Review, "summary" | "findings">): FixFi
       body: cap(finding.body, MAX_FIX_TEXT),
     })),
   };
+}
+
+/**
+ * The review the factory acts on after a re-review (`ReviewAgent.verdict()` read the verdict on
+ * the head the fix round started from): each previous finding the review leaves `still-open` is
+ * reported again as a finding of its own, with the previous review's text and this one's reason,
+ * so `effectiveVerdict()` and `fixFindings()` read it as they read any finding — a still-open
+ * blocking finding keeps the review from approving. A finding the review already reports at the
+ * same path, line and severity is not added twice. A judgement that names no finding the prompt
+ * showed adds nothing. Pure, so it is unit-tested.
+ */
+export function reReviewed(review: Review, previous: ReReview): Review {
+  const open = stillOpen(previous);
+  if (open.length === 0) return review;
+  const reported = new Set(
+    review.findings.map((finding) => `${finding.path}:${finding.line}:${finding.severity}`),
+  );
+  const added = open.filter(
+    (finding) => !reported.has(`${finding.path}:${finding.line}:${finding.severity}`),
+  );
+  return added.length === 0 ? review : { ...review, findings: [...review.findings, ...added] };
+}
+
+/** The previous findings a re-review leaves open, as findings of its own. */
+function stillOpen(previous: ReReview): Finding[] {
+  const findings: Finding[] = [];
+  for (const judgement of previous.judgements) {
+    if (judgement.state !== "still-open") continue;
+    const finding = previous.findings[judgement.finding - 1];
+    if (!finding) continue;
+    const reason = judgement.reason.trim();
+    findings.push({
+      ...finding,
+      severity: findingSeverity(finding.severity),
+      body: reason === "" ? finding.body : `${finding.body.trim()}\n\nStill open: ${reason}`,
+    });
+  }
+  return findings;
 }
 
 /**

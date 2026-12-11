@@ -1,0 +1,427 @@
+/**
+ * A re-review of a fix round's head, in workerd: the review of a build pull request whose head a
+ * fix round committed on top of the head the scheduler recorded reads the verdict recorded on
+ * that head, from the review agent's own Durable Object, and gives its findings to the model as
+ * data (`ReviewWorkflow#review()`, `reviewPrompt()`); the model judges each finding, and the run
+ * records those judgements with its verdict for the next fix round (`recordVerdict()`).
+ *
+ * Everything is seeded as `fix-command.test.ts` seeds it: the board branch's commits are the App's
+ * own (`writeRevision()`, `writeStatus()` on `factory/plan-7`), and the pull request, its head and
+ * the review's recorded verdict are the fakes'. The review run's steps run against the fakes,
+ * except its hand-back, whose `advance` would start a plan run that outlives this test.
+ */
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { buildBranch } from "../../branches.ts";
+import { appCredentials, connectApp, parseRepo } from "../../github.ts";
+import type { PlanAgent } from "../../plan/agent.ts";
+import { APPROVAL_FILE, BOARD_FILE, validatePlan } from "../../plan/board.ts";
+import { readApprovedBoard, writeRevision, writeStatus } from "../../plan/branch.ts";
+import { BOARD_BUDGET_MS } from "../../plan/schedule.ts";
+import type { BuildStatus, TaskStatus } from "../../plan/status.ts";
+import { NO_POLICY } from "../../policy.ts";
+import type { ReviewAgent } from "../../review/agent.ts";
+import { reviewRunId, type Trigger as ReviewTrigger } from "../../review/webhook.ts";
+import { fakeSandbox } from "../fakes/container.ts";
+import { fakeGitHub } from "../fakes/github.ts";
+import { fakeModel } from "../fakes/model.ts";
+import {
+  reset,
+  setupFakes,
+  startRun,
+  teardownFakes,
+  type RunHandle,
+  type RunModifier,
+} from "../fakes/runs.ts";
+
+const REPO = "oxc-project/oxc-factory";
+const ISSUE = 7;
+const TASK = "t01";
+const PR = 3;
+const MAINTAINER = "maintainer";
+const AT = "2026-01-01T00:00:00Z";
+/** The head the fix round started from: the head the scheduler recorded for the task. */
+const ROUND_HEAD = "1".repeat(40);
+/** The head the round pushed: the reviewed commit, built on `ROUND_HEAD`. */
+const REVIEWED_HEAD = "2".repeat(40);
+/** The review that recorded its verdict on `ROUND_HEAD`. */
+const ROUND_REVIEW_RUN = `review-${PR}-build-111111111111`;
+const FINDINGS = {
+  summary: "The note needs to say why it exists.",
+  findings: [
+    {
+      path: "docs/a.md",
+      line: 1,
+      severity: "blocking",
+      body: "The note does not say why it exists.",
+    },
+    {
+      path: "docs/a.md",
+      line: 0,
+      severity: "suggestion",
+      body: "Name the reader.",
+    },
+  ],
+};
+
+/** The review agent's Durable Object: a real one, whose `env` is the Worker's. */
+function reviewAgent(): DurableObjectStub<ReviewAgent> {
+  const namespace = env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>;
+  return namespace.getByName(`${env.REVIEW_REPO}#${PR}`);
+}
+
+/** The plan agent's Durable Object, for seeding the board the merge rule reads. */
+function planAgent(): DurableObjectStub<PlanAgent> {
+  const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return namespace.getByName(`${REPO}#${ISSUE}`);
+}
+
+/** `board.json`: one small task the factory builds, so its pull request is a planned task. */
+function boardText(): string {
+  const checked = validatePlan(
+    {
+      summary: "Add a note to the docs.",
+      tasks: [
+        {
+          id: TASK,
+          title: "Add the note",
+          depends_on: [],
+          files: ["docs/"],
+          brief: "Add a note under docs/.",
+          done: ["docs/a.md says why it exists"],
+          build: "factory",
+          merge: "factory",
+          size: "S",
+        },
+      ],
+      questions: [],
+      out_of_scope: [],
+    },
+    NO_POLICY,
+  );
+  if (!checked.ok) throw new Error(checked.errors.join("; "));
+  return JSON.stringify({
+    version: 1,
+    repo: REPO,
+    issue: ISSUE,
+    direction: { title: "A direction", sha256: "b".repeat(64), updated_at: AT },
+    base_sha: "c".repeat(40),
+    plan_run: `plan-${ISSUE}-1`,
+    planned_at: AT,
+    ...checked.plan,
+    answers: [],
+    replan: false,
+    answers_read_through: 0,
+  });
+}
+
+/** `approval.json` for the board revision `approvedSha`. */
+function approvalText(approvedSha: string): string {
+  return JSON.stringify({ approved_sha: approvedSha, by: MAINTAINER, event_id: 1, at: AT });
+}
+
+/** `status.json` for the approved revision `approvedSha`: the task in review on `PR` at `head`. */
+function statusText(approvedSha: string, head: string): BuildStatus {
+  return {
+    version: 1,
+    board_sha: approvedSha,
+    state: "building",
+    stopped: null,
+    sandbox_ms: 0,
+    budget_ms: BOARD_BUDGET_MS,
+    handled_resume: null,
+    tasks: [
+      {
+        id: TASK,
+        state: "in-review",
+        attempt: 1,
+        failures: 0,
+        fix_rounds: 1,
+        fix_cause: null,
+        pr: PR,
+        head,
+        reason: null,
+      } satisfies TaskStatus,
+    ],
+  };
+}
+
+/**
+ * Seeds the issue's approved board on `factory/plan-7`, in the App's own commits as the planner,
+ * the approval and the scheduler leave it.
+ */
+async function seedApprovedBoard(head: string): Promise<void> {
+  await runInDurableObject(planAgent(), async () => {
+    const ref = parseRepo(REPO);
+    const { github, botLogin } = await connectApp(appCredentials(env), ref);
+    const repositoryId = (await github.rest.repos.get(ref)).data.node_id;
+    const board = boardText();
+    const approvedSha = await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: null,
+      parent: null,
+      files: { [BOARD_FILE]: board },
+      message: `Plan #${ISSUE}`,
+    });
+    await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: approvedSha,
+      parent: approvedSha,
+      files: { [BOARD_FILE]: board, [APPROVAL_FILE]: approvalText(approvedSha) },
+      message: `Approve #${ISSUE}`,
+    });
+    const read = await readApprovedBoard(github, ref, ISSUE, botLogin);
+    if (read.kind !== "approved") {
+      throw new Error(`The seeded board is not an approved one: ${JSON.stringify(read)}`);
+    }
+    await writeStatus(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      read,
+      parent: read.tip,
+      policy: NO_POLICY,
+      status: statusText(approvedSha, head),
+      message: `Advance the build of #${ISSUE}`,
+    });
+  });
+}
+
+/**
+ * The repository, its default branch with the review skill the run reads, the issue the board is
+ * on, the fix round's two commits, and the build pull request at `headSha`. Returns the default
+ * branch's head.
+ */
+async function seedRepository(headSha: string = REVIEWED_HEAD): Promise<string> {
+  const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc-factory" });
+  github.seedPermission(MAINTAINER, "admin");
+  const head = await github.seedCommit({
+    message: "Seed the repository",
+    files: {
+      "AGENTS.md": "# Agents\n",
+      ".agents/skills/review/SKILL.md": "---\nname: review\ndescription: review\n---\nReview.\n",
+      "docs/a.md": "A note.\n",
+    },
+  });
+  github.seedBranch("main", head);
+  github.seedIssue({ number: ISSUE, title: "Add a note", body: "Plan this.", user: MAINTAINER });
+  // The build's commit, which the review of the first round read and asked to change.
+  await github.seedCommit({
+    sha: ROUND_HEAD,
+    message: `Add the note\n\nAutomated by the oxc-factory build agent (build-${ISSUE}-${TASK}-1) for ${TASK} of #${ISSUE}.`,
+    parents: [head],
+    files: { "docs/a.md": "A note.\n" },
+  });
+  // The fix round's commit, built on it, as the build commits its round's change on the head.
+  await github.seedCommit({
+    sha: REVIEWED_HEAD,
+    message: `Add the note\n\nAutomated by the oxc-factory build agent (build-${ISSUE}-${TASK}-1-fix-1) for ${TASK} of #${ISSUE}.`,
+    parents: [ROUND_HEAD],
+    files: { "docs/a.md": "A note.\n\nWhy: readers need it.\n" },
+  });
+  github.seedPullRequest({
+    number: PR,
+    title: `Build ${TASK}`,
+    head: buildBranch(ISSUE, TASK),
+    headSha,
+    files: [
+      {
+        filename: "docs/a.md",
+        status: "modified",
+        additions: 2,
+        deletions: 0,
+        changes: 2,
+      },
+    ],
+  });
+  return head;
+}
+
+/** The verdict the first round's review recorded on `ROUND_HEAD`, as the fix round read it. */
+async function seedVerdict(): Promise<void> {
+  await runInDurableObject(reviewAgent(), async (agent: ReviewAgent) => {
+    await agent.recordVerdict(ROUND_HEAD, {
+      verdict: "request-changes",
+      runId: ROUND_REVIEW_RUN,
+      fix: FINDINGS,
+    });
+  });
+}
+
+/**
+ * The review run's trigger: the build workflow handing the head over (`handOverId()` names the
+ * commit, so each test's run is an instance of its own).
+ */
+function trigger(headSha: string): ReviewTrigger {
+  return { pr: PR, kind: "build", deliveryId: `build-${headSha.slice(0, 12)}` };
+}
+
+/** Mocks the hand-back, whose `advance` would start a plan run that outlives this test. */
+async function mockOutside(m: RunModifier): Promise<void> {
+  await m.mockStepResult({ name: "hand-back-review" }, "mocked");
+}
+
+/** The bodies of the reviews the factory (`oxc-factory[bot]`) posted on `PR`. */
+function postedReviews(): string[] {
+  return (fakeGitHub().pullRequest(PR)?.reviews ?? []).map((review) => review.body);
+}
+
+describe("a re-review of a fix round's head", () => {
+  /** The runs each test opened, released after it: none may keep its introspector into the next. */
+  const opened: RunHandle[] = [];
+
+  beforeAll(setupFakes);
+  afterAll(teardownFakes);
+  beforeEach(() => {
+    reset();
+  });
+  afterEach(async () => {
+    for (const run of opened.splice(0)) {
+      await run.terminate().catch(() => {
+        // A run that never started has no instance to stop.
+      });
+      await run.dispose();
+    }
+  });
+
+  /** `startRun()`, kept for the test's end. */
+  async function start(
+    params: ReviewTrigger,
+    modify?: (m: RunModifier) => Promise<void>,
+  ): Promise<RunHandle> {
+    const run = await startRun({
+      workflow: "REVIEW_WORKFLOW",
+      agent: { binding: "REVIEW_AGENT", name: `${REPO}#${PR}` },
+      id: reviewRunId(params),
+      params,
+      modify,
+    });
+    opened.push(run);
+    return run;
+  }
+
+  it("reads the verdict on the head the round started from and records its judgements", async () => {
+    const head = await seedRepository();
+    await seedApprovedBoard(REVIEWED_HEAD);
+    await seedVerdict();
+    // The clone's default branch, and the pull request's head under `refs/pull/`, as prepare reads
+    // them.
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: REVIEWED_HEAD },
+    });
+    // The model approves, and leaves the blocking finding open: the review may not approve.
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "approve",
+            summary: "The round addressed the suggestion.",
+            findings: [],
+            previous: [
+              {
+                finding: 1,
+                state: "still-open",
+                reason: "The note still does not say why it exists.",
+              },
+              { finding: 2, state: "resolved", reason: "It names the reader now." },
+            ],
+            checks: ["vp run ready"],
+          },
+        },
+      ],
+    });
+
+    const run = await start(trigger(REVIEWED_HEAD), mockOutside);
+
+    // The verdict was read by the reviewed commit's parent, from the review agent's own record.
+    expect(await run.step("read-previous-verdict")).toEqual({
+      head: ROUND_HEAD,
+      runId: ROUND_REVIEW_RUN,
+      findings: FINDINGS.findings,
+    });
+
+    // The review turn is over: its prompt showed the findings as data, numbered, and asked the
+    // report to judge each.
+    await run.step("record-review");
+    const asked = fakeModel().requests[0]?.lastUserText ?? "";
+    expect(asked).toContain(`<review head="${ROUND_HEAD}" run="${ROUND_REVIEW_RUN}">`);
+    expect(asked).toContain("1. blocking docs/a.md:1");
+    expect(asked).toContain("The note does not say why it exists.");
+    expect(asked).toContain("`still-open`");
+    expect(asked).toContain(`git diff ${ROUND_HEAD}..HEAD`);
+
+    await run.waitForStatus("complete");
+
+    // A still-open blocking finding is a finding of its own again, so the review does not approve,
+    // and the comment lists what the re-review judged.
+    const [body = ""] = postedReviews();
+    expect(body).toContain("### Review: changes requested");
+    expect(body).toContain(`#### Previous findings at ${ROUND_HEAD.slice(0, 7)}`);
+    expect(body).toContain(": **still open** — The note still does not say why it exists.");
+    expect(body).toContain(": **resolved** — It names the reader now.");
+    expect(body).toContain("Still open: The note still does not say why it exists.");
+
+    // The verdict recorded on the reviewed head keeps the judgements, for the next fix round.
+    const recorded = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.verdict(REVIEWED_HEAD),
+    );
+    expect(recorded).toMatchObject({
+      verdict: "request-changes",
+      runId: reviewRunId(trigger(REVIEWED_HEAD)),
+      previous: {
+        head: ROUND_HEAD,
+        runId: ROUND_REVIEW_RUN,
+        judgements: [
+          { finding: 1, state: "still-open" },
+          { finding: 2, state: "resolved" },
+        ],
+      },
+    });
+    expect(recorded?.fix?.findings).toEqual([
+      {
+        path: "docs/a.md",
+        line: 1,
+        severity: "blocking",
+        body: "The note does not say why it exists.\n\nStill open: The note still does not say why it exists.",
+      },
+    ]);
+  }, 120_000);
+
+  it("reviews a first review as before: no previous verdict, nothing to judge", async () => {
+    // The pull request's head is the build's own first commit, whose parent is the default
+    // branch's, which no review recorded anything on: the run reads only the parent's verdict.
+    const head = await seedRepository(ROUND_HEAD);
+    await seedApprovedBoard(ROUND_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: ROUND_HEAD },
+    });
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "approve",
+            summary: "Fine as it is.",
+            findings: [],
+            checks: [],
+          },
+        },
+      ],
+    });
+
+    const run = await start(trigger(ROUND_HEAD), mockOutside);
+    expect(await run.step("read-previous-verdict")).toBeNull();
+    await run.waitForStatus("complete");
+    expect(fakeModel().requests[0]?.lastUserText ?? "").not.toContain("<review head=");
+    expect(postedReviews()[0]).toContain("### Review: approved");
+    const recorded = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.verdict(ROUND_HEAD),
+    );
+    expect(recorded?.previous).toBeUndefined();
+  }, 120_000);
+});
