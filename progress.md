@@ -390,3 +390,4 @@
 - 08:48Z check-in: #168 merged. #155 t03 building. #169 approved by its implement run, t01 building. #170 (#159 t04, board page) approved, CI green: asking the user.
 - 08:52Z User "yes": auto-merge on #170 (97e8ed8).
 - 09:05Z User "yes": closed #121 #123 #124 #137 #73 #76 #78 as completed, one-line comment each. Idea raised by the user: the factory closes a direction issue itself when its board is done (build PRs carry no closing keyword by design).
+- 09:40Z User "yes": filed #173 (Part of #N on build PRs, Closes #N on the last, scheduler closes as fallback) with implement: run. Its PR: user merges.
