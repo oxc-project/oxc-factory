@@ -310,14 +310,6 @@ const BUILD_REPORT = {
   tests: ["src/eval/change.test.ts"],
 };
 
-const FIX_REPORT = {
-  fixed: true,
-  reason: "",
-  title: "fix(eval): run the fix turn",
-  summary: "It fixes it.",
-  tests: ["src/eval/change.test.ts"],
-};
-
 const REVIEW = {
   verdict: "approve",
   summary: "The change does what the task asks.",
@@ -359,17 +351,17 @@ describe("runChangeTurn", () => {
     expect(result?.role === "tool" ? result.result : "").toContain("export const flag = true;");
   });
 
-  it("offers a triage turn the fix report, and reads its own report tool", async () => {
-    const { model, requests } = scripted([call("c1", "think_final_answer", FIX_REPORT)]);
+  it("offers a triage case's turn the build report, since the build agent fixes its bug", async () => {
+    const { model, requests } = scripted([call("c1", "think_final_answer", BUILD_REPORT)]);
     const turn = await runChangeTurn({
       entry: triageCase(),
       model,
       tools: temporaryClone(files()).tools,
-      system: "the triage agent's system prompt",
+      system: "the build agent's system prompt",
       prompt: CHANGE_PROMPT,
     });
     expect(turn.finished).toBe(true);
-    expect(turn.report).toEqual(FIX_REPORT);
+    expect(turn.report).toEqual(BUILD_REPORT);
     expect(turn.steps).toEqual({ steps: 1, budget: 4 });
     expect([...requests[0]!.tools]).toEqual(CHANGE_TOOLS);
   });

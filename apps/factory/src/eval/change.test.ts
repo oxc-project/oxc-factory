@@ -6,7 +6,7 @@ import {
   CHANGE_BASE_REF,
   type ChangeDiff,
   boardTask,
-  caseInvestigation,
+  caseBugBoard,
   changePrompt,
   changePullRequest,
   changeStepBudget,
@@ -104,9 +104,8 @@ const REVIEW = {
 };
 
 describe("changeSystemPrompt", () => {
-  it("gives each agent its own system prompt", () => {
-    expect(changeSystemPrompt("build")).toContain("oxc-factory **build** agent");
-    expect(changeSystemPrompt("triage")).toContain("oxc-factory **triage** agent");
+  it("is the build agent's, which builds a triage case's bug too", () => {
+    expect(changeSystemPrompt()).toContain("oxc-factory **build** agent");
   });
 });
 
@@ -119,7 +118,11 @@ describe("changeStepBudget", () => {
     expect(changeStepBudget(buildCase(), { ...BOARD, source: "implement" })).toBe(STEP_BUDGETS.L);
   });
 
-  it("runs a triage case, and a build with no board, under the case's own cap", () => {
+  it("gives a triage case's bug board the largest budget, as the build agent does", () => {
+    expect(changeStepBudget(triageCase(), caseBugBoard(triageCase()))).toBe(STEP_BUDGETS.L);
+  });
+
+  it("runs a case with no board under the case's own cap", () => {
     expect(changeStepBudget(triageCase(), null)).toBe(80);
     expect(changeStepBudget(buildCase(), null)).toBe(60);
     expect(changeStepBudget(buildCase(), { ...BOARD, tasks: [] })).toBe(60);
@@ -161,14 +164,26 @@ describe("changePrompt", () => {
     expect(prepared.prompt).toContain("as it stands, without a plan");
   });
 
-  it("asks a triage case's fix turn with the issue as its investigation", () => {
+  it("asks a triage case's implement turn on its bug board, with the issue as the brief", () => {
     const entry = triageCase();
-    const prepared = changePrompt({ entry, skill: "# Triage", board: null, steps: 80 });
+    const prepared = changePrompt({
+      entry,
+      skill: "# Build",
+      board: caseBugBoard(entry),
+      steps: STEP_BUDGETS.L,
+    });
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
-    expect(prepared.prompt).toContain(`detached checkout of ${COMMIT}`);
-    expect(prepared.prompt).toContain(entry.input.body);
-    expect(prepared.prompt).toContain("return fixed: false");
+    expect(prepared.prompt).toContain(`commit ${COMMIT}`);
+    expect(prepared.prompt).toContain('<task id="t01">');
+    expect(prepared.prompt).toContain(`Title: ${entry.input.title}`);
+    expect(prepared.prompt).toContain("fails on a fresh clone since #101.");
+    expect(prepared.prompt).toContain("- **");
+  });
+
+  it("cannot run a triage case without its board", () => {
+    const prepared = changePrompt({ entry: triageCase(), skill: "", board: null, steps: 80 });
+    expect(prepared).toEqual({ ok: false, error: "the case's board has no task t01" });
   });
 
   it("says a build case's board has no task by its id instead of asking for it", () => {
@@ -192,41 +207,39 @@ describe("boardTask", () => {
   });
 });
 
-describe("caseInvestigation", () => {
-  it("turns the case's issue into the report a fix turn starts from", () => {
+describe("caseBugBoard", () => {
+  it("is the board the hand-off of the case's bug writes, its issue as the brief", () => {
     const entry = triageCase();
-    const investigation = caseInvestigation(entry);
-    expect(investigation.kind).toBe("bug");
-    expect(investigation.summary).toBe(entry.input.title);
-    expect(investigation.rootCause).toBe(entry.input.body);
-    expect(investigation.reproduction.status).toBe("not-applicable");
+    const board = caseBugBoard(entry);
+    expect(board.source).toBe("bug");
+    expect(board.repo).toBe(entry.input.repo);
+    expect(board.issue).toBe(entry.input.issue);
+    expect(board.base_sha).toBe(COMMIT);
+    expect(board.tasks).toHaveLength(1);
+    const [task] = board.tasks;
+    expect(task?.id).toBe("t01");
+    expect(task?.title).toBe(entry.input.title);
+    expect(task?.files).toEqual(["**"]);
+    expect(task?.brief).toContain("fails on a fresh clone since #101.");
   });
 });
 
 describe("readChangeReport", () => {
   it("reads the build report's implemented", () => {
-    expect(readChangeReport("build", BUILD_REPORT)).toEqual({
+    expect(readChangeReport(BUILD_REPORT)).toEqual({
       ok: true,
       built: true,
       reason: "",
     });
-    expect(
-      readChangeReport("build", { ...BUILD_REPORT, implemented: false, reason: "too big" }),
-    ).toEqual({ ok: true, built: false, reason: "too big" });
-  });
-
-  it("reads the fix report's fixed and its reason", () => {
-    const fix = { fixed: true, reason: "", title: "fix(x): y", summary: "It fixes it.", tests: [] };
-    expect(readChangeReport("triage", fix)).toEqual({ ok: true, built: true, reason: "" });
-    expect(readChangeReport("triage", { ...fix, fixed: false, reason: "no idea" })).toEqual({
+    expect(readChangeReport({ ...BUILD_REPORT, implemented: false, reason: "too big" })).toEqual({
       ok: true,
       built: false,
-      reason: "no idea",
+      reason: "too big",
     });
   });
 
   it("refuses a report the agent's schema does not take", () => {
-    const read = readChangeReport("build", { implemented: "yes" });
+    const read = readChangeReport({ implemented: "yes" });
     expect(read.ok).toBe(false);
     if (read.ok) return;
     expect(read.error).toContain("the input does not match");
@@ -283,9 +296,12 @@ describe("changePullRequest", () => {
       issue: 121,
       task: "t06",
     });
+    // A triage case's change is its bug board's task, built as a planned task.
     expect(changePullRequest(triageCase(), diff()).eligibility).toEqual({
       eligible: true,
-      as: "triage-fix",
+      as: "planned-task",
+      issue: 107,
+      task: "t01",
     });
   });
 

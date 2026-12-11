@@ -4,7 +4,7 @@ import { STEP_BUDGETS } from "../build/budget.ts";
 import type { Board } from "../plan/board.ts";
 import { NO_POLICY } from "../policy.ts";
 import type { BuildCase, EvalCase, PlanCase, TriageCase } from "./case.ts";
-import { CHANGE_BASE_REF, type ChangeDiff } from "./change.ts";
+import { CHANGE_BASE_REF, type ChangeDiff, caseBugBoard } from "./change.ts";
 import { clonePath, commandResult } from "./workspace.ts";
 import type { EvalModel, EvalModelRequest, EvalModelStep, EvalTools } from "./harness.ts";
 import {
@@ -209,10 +209,6 @@ function buildReportStep(input: unknown): EvalModelStep {
   return { text: "", toolCalls: [{ id: "c1", name: "think_final_answer", input }] };
 }
 
-function fixReportStep(input: unknown): EvalModelStep {
-  return { text: "", toolCalls: [{ id: "c1", name: "think_final_answer", input }] };
-}
-
 function reviewStep(input: unknown): EvalModelStep {
   return { text: "", toolCalls: [{ id: "c1", name: "think_final_answer", input }] };
 }
@@ -221,14 +217,6 @@ const BUILD_REPORT = {
   implemented: true,
   reason: "",
   summary: "Adds the implement turn to the eval.",
-  tests: ["src/eval/change.test.ts"],
-};
-
-const FIX_REPORT = {
-  fixed: true,
-  reason: "",
-  title: "fix(eval): run the fix turn",
-  summary: "It fixes it.",
   tests: ["src/eval/change.test.ts"],
 };
 
@@ -387,11 +375,11 @@ describe("runChangeCase", () => {
     expect(score.passed).toBe(true);
   });
 
-  it("runs a triage case's fix turn under the case's own cap", async () => {
+  it("runs a triage case's implement turn on its bug board", async () => {
     const score = await runChangeCase(triageCase(), {
       ...CHANGE_RUN,
-      board: null,
-      client: scripted([fixReportStep(FIX_REPORT), reviewStep(REVIEW)]),
+      board: caseBugBoard(triageCase()),
+      client: scripted([buildReportStep(BUILD_REPORT), reviewStep(REVIEW)]),
     });
     expect(score.agent).toBe("triage");
     expect(score.passed).toBe(true);
@@ -569,8 +557,8 @@ describe("the run's report", () => {
     });
     const triage = await runChangeCase(triageCase(), {
       ...CHANGE_RUN,
-      board: null,
-      client: scripted([fixReportStep(FIX_REPORT), reviewStep(REVIEW)]),
+      board: caseBugBoard(triageCase()),
+      client: scripted([buildReportStep(BUILD_REPORT), reviewStep(REVIEW)]),
     });
     const runReport = buildRunReport({
       factory: FACTORY,

@@ -750,8 +750,8 @@ export function renderBugReady(runId: string, repo: string, sha: string, statusU
 }
 
 /**
- * The comment of a bug hand-off whose board it approved itself (q2: a small bug whose author can
- * push a fix), and which the factory builds.
+ * The comment of a bug hand-off whose board it approved itself (`BugHandOff.approved`, which
+ * triage never sets today), and which the factory builds.
  */
 export function renderBugBuilding(runId: string, repo: string, sha: string, statusUrl: string) {
   return [

@@ -1,6 +1,6 @@
 /**
  * Runs the eval's cases against one Workers AI model, through the AI Gateway: the planner's turn
- * of a plan case, the implement turn of a build case, or the fix turn of a triage case, and, for
+ * of a plan case, or the implement turn of a build case or of a triage case's bug board, and, for
  * a change, the review agent's verdict on it.
  *
  *   vpx apps/factory/scripts/eval.ts --model @cf/zai-org/glm-5.3
@@ -11,7 +11,8 @@
  * against, and driven the way its agent's step drives it (`src/eval/harness.ts`); the model's
  * calls go through `createAI`, the AI Gateway client (`src/eval/gateway.ts`). A build case also
  * needs the board revision it names, read from the clone, and its dependencies installed, as the
- * sandbox's prepare does; a triage case needs its dependencies too. After a change is built,
+ * sandbox's prepare does; a triage case builds the board its bug's hand-off would write
+ * (`caseBugBoard()`), and needs its dependencies too. After a change is built,
  * `vp run ready` runs in the clone — the command CI runs — and the review agent is asked for its
  * verdict on the change's diff, in one more model call.
  *
@@ -29,6 +30,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SKILL_PATH as BUILD_SKILL_PATH } from "../src/build/prompt.ts";
 import { type CaseFile, type ChangeCase, loadCases, type PlanCase } from "../src/eval/case.ts";
+import { caseBugBoard } from "../src/eval/change.ts";
 import { gatewayCredentials, gatewayModel } from "../src/eval/gateway.ts";
 import type { EvalModel } from "../src/eval/harness.ts";
 import {
@@ -45,7 +47,6 @@ import type { CaseScore } from "../src/eval/score.ts";
 import { type Board, checkBoard } from "../src/plan/board.ts";
 import { SKILL_PATH as PLAN_SKILL_PATH } from "../src/plan/prompt.ts";
 import { SKILL_PATH as REVIEW_SKILL_PATH } from "../src/review/prompt.ts";
-import { SKILL_PATH as TRIAGE_SKILL_PATH } from "../src/triage/prompt.ts";
 import {
   cloneAt,
   commitChange,
@@ -158,7 +159,7 @@ async function planScore(
 /**
  * Runs one build or triage case: its turn on the clone, then `vp run ready` and the review's
  * verdict. A build case's board is read from the clone and checked as the build's load-task
- * checks it; both agents' turns need the clone's dependencies installed, as the sandbox's prepare
+ * checks it, and a triage case's is its bug's board (`caseBugBoard()`); both cases' turns need the clone's dependencies installed, as the sandbox's prepare
  * installs them before a turn.
  */
 async function changeScore(
@@ -176,7 +177,7 @@ async function changeScore(
       `the policy at the case's commit is invalid: ${policy.error}`,
     );
   }
-  let board: Board | null = null;
+  let board: Board | null = entry.agent === "triage" ? caseBugBoard(entry) : null;
   if (entry.agent === "build") {
     const sha = entry.input.board;
     if (sha === undefined) return unrunnableScore(entry, model, "the case names no board");
@@ -200,7 +201,7 @@ async function changeScore(
     model,
     client,
     tools: localTools(dir),
-    skill: await readSkill(dir, entry.agent === "build" ? BUILD_SKILL_PATH : TRIAGE_SKILL_PATH),
+    skill: await readSkill(dir, BUILD_SKILL_PATH),
     reviewSkill: await readSkill(dir, REVIEW_SKILL_PATH),
     board,
     diff: () => commitChange(dir, entry.commit),

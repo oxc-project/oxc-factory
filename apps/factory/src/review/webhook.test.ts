@@ -222,7 +222,6 @@ describe("reviewRunId", () => {
     for (const deliveryId of [
       DELIVERY,
       "actions-47026461958",
-      handOverId("fix", sha),
       handOverId("build", sha),
       rebaseHandOverId(sha, "actions-48031726752"),
     ]) {
@@ -234,7 +233,6 @@ describe("reviewRunId", () => {
 describe("handOverId", () => {
   it("names a hand-over by its kind and head commit", () => {
     const sha = "0123456789abcdef0123456789abcdef01234567";
-    expect(handOverId("fix", sha)).toBe("fix-0123456789ab");
     expect(handOverId("build", sha)).toBe("build-0123456789ab");
   });
 

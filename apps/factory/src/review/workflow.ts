@@ -653,7 +653,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     }
 
     const verdict = effectiveVerdict(review);
-    // A triage fix or a planned task must also obey the repository's policy, read from the base
+    // A planned task must also obey the repository's policy, read from the base
     // commit like the skill, so the pull request cannot change the rules it is merged under; a
     // planned task also its approved board, read against that policy.
     const paths = changedPaths(files);
@@ -989,7 +989,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   /**
-   * `policyRefusal()` for a triage fix or a planned task against the policy at the tip of
+   * `policyRefusal()` for a planned task against the policy at the tip of
    * `baseRef` now, and for a planned task `plannedTaskRefusal()` against its approved board read
    * now under that policy, or null if they allow it.
    */

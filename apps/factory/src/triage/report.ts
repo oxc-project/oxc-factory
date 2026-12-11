@@ -1,11 +1,6 @@
 import { z } from "zod";
-import {
-  agentMarkdown,
-  fence,
-  inlineCode,
-  neutralizeTitle,
-  neutralizeAfterKeyword,
-} from "../markdown.ts";
+import { agentMarkdown, fence, inlineCode } from "../markdown.ts";
+import type { BugHandOff } from "../plan/webhook.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -40,6 +35,13 @@ export const investigationSchema = z.object({
   labels: z
     .array(z.string())
     .describe("Labels from the repository's list that fit this issue, per the skill"),
+  bug: z.object({
+    files: z
+      .array(z.string())
+      .describe(
+        "For a bug: the files its fix would change, relative to the repository root, most central first. Empty otherwise",
+      ),
+  }),
   feature: z.object({
     recommendation: z
       .enum(["accept", "decline", "discuss", "none"])
@@ -67,32 +69,12 @@ export const investigationSchema = z.object({
 
 export type Investigation = z.infer<typeof investigationSchema>;
 
-/** What the agent returns after trying to fix the issue. */
-export const fixSchema = z.object({
-  fixed: z.boolean().describe("Whether the workspace now holds a fix that passes verification"),
-  reason: z.string().describe("If not fixed: why. Otherwise empty"),
-  title: z
-    .string()
-    .describe("Conventional-commit pull request title, e.g. `fix(website): ...`, or empty"),
-  summary: z.string().describe("Markdown: what the fix changes and why"),
-  tests: z.array(z.string()).describe("Paths of the regression tests you added or changed"),
-});
-
-export type FixReport = z.infer<typeof fixSchema>;
-
-/** What happened to the fix, as the comment reports it. */
-export type FixOutcome =
-  /** `policyInvalid`: the repository's policy file is invalid, so the factory tried no fix. */
-  | { status: "not-attempted"; reason: string; policyInvalid?: true }
-  | { status: "not-fixed"; reason: string }
-  | { status: "discarded"; reason: string }
-  | { status: "human-pr"; url: string }
-  | { status: "pr-opened"; number: number; url: string };
-
-/** Whether `fix` was not attempted because the repository's policy file is invalid. */
-export function isPolicyInvalid(fix: FixOutcome): boolean {
-  return fix.status === "not-attempted" && fix.policyInvalid === true;
-}
+/**
+ * What happened to a confirmed bug, as the comment reports it: handed to the issue's plan agent,
+ * which writes a one-task board for it (`BugTrigger`), or not, and why.
+ * The board always waits for a writer's `plan: approved` (`bugHandOff()`).
+ */
+export type HandOff = { status: "handed-off" } | { status: "not-handed-off"; reason: string };
 
 /** Who decides a feature request, as the comment reports it. */
 export type OwnerOutcome =
@@ -101,8 +83,8 @@ export type OwnerOutcome =
   | { status: "already-assigned" }
   | { status: "no-owner" };
 
-/** Whether the investigation is solid enough to try a fix. */
-export function shouldFix(investigation: Investigation): boolean {
+/** Whether the investigation is solid enough to hand the bug to the plan agent. */
+export function shouldHandOff(investigation: Investigation): boolean {
   return (
     investigation.kind === "bug" &&
     investigation.reproduction.status === "reproduced" &&
@@ -110,11 +92,49 @@ export function shouldFix(investigation: Investigation): boolean {
   );
 }
 
-/** Why `shouldFix` said no, for the comment. */
-export function noFixReason(investigation: Investigation): string {
+/** Why `shouldHandOff` said no, for the comment. */
+export function noHandOffReason(investigation: Investigation): string {
   if (investigation.kind !== "bug") return `this looks like a ${KIND_NAMES[investigation.kind]}`;
   if (investigation.reproduction.status !== "reproduced") return "the bug was not reproduced";
   return "the root cause is not certain enough";
+}
+
+/**
+ * The files the investigation names, as the hand-off carries them: trimmed, without blanks,
+ * duplicates or paths over `MAX_HAND_OFF_PATH`, at most `MAX_HAND_OFF_FILES`.
+ */
+export function handOffFiles(investigation: Investigation): string[] {
+  const files = investigation.bug.files
+    .map((file) => file.trim())
+    .filter((file) => file !== "" && Array.from(file).length <= MAX_HAND_OFF_PATH);
+  return [...new Set(files)].slice(0, MAX_HAND_OFF_FILES);
+}
+
+/** Most characters of each piece of text a hand-off carries; the plan run caps the brief again. */
+export const MAX_HAND_OFF_CHARS = 4000;
+/** Most files a hand-off names, and most characters of each. */
+export const MAX_HAND_OFF_FILES = 20;
+const MAX_HAND_OFF_PATH = 300;
+
+/**
+ * What the hand-off carries to the plan agent (`BugHandOff`): the investigation's summary,
+ * reproduction, root cause and files, each capped. It never approves the board: the brief is the
+ * investigation, which text from outside the issue's writers can steer (the issue's comments, any
+ * page the agent fetched), so a writer reads the board and adds `plan: approved` to build it. q2
+ * of #137 had a small bug whose author can push approve its own board; that is deferred. The text
+ * is the agent's, so the plan run treats it as data and writes it through `src/markdown.ts`.
+ */
+export function bugHandOff(investigation: Investigation): BugHandOff {
+  const text = (value: string) => truncate(value.trim(), MAX_HAND_OFF_CHARS);
+  const files = handOffFiles(investigation);
+  return {
+    summary: text(investigation.summary),
+    steps: text(investigation.reproduction.steps),
+    evidence: text(investigation.reproduction.evidence),
+    rootCause: text(investigation.rootCause),
+    files,
+    approved: false,
+  };
 }
 
 /** The next step a writer can take on an accepted feature request, as the comment suggests it. */
@@ -187,7 +207,6 @@ const HEADLINES: Record<TriageState, string> = {
   inProgress: "in progress",
   needsInfo: "more information needed",
   confirmed: "bug confirmed",
-  fixProposed: "bug confirmed, fix proposed",
   notReproduced: "could not reproduce",
   accept: "feature request, recommended",
   decline: "feature request, not recommended",
@@ -203,7 +222,8 @@ export interface CommentInput {
   headSha: string;
   state: TriageState;
   investigation: Investigation;
-  fix: FixOutcome;
+  /** What happened to a bug; null for anything else. */
+  handOff: HandOff | null;
   /** `duplicateOf`, if it is another open issue the workflow loaded; otherwise null. */
   duplicateOf: number | null;
   /** Who decides it, for a feature request; otherwise null. */
@@ -211,7 +231,7 @@ export interface CommentInput {
 }
 
 export function renderComment(input: CommentInput): string {
-  const { investigation: inv, fix } = input;
+  const { investigation: inv, handOff } = input;
   const agentText = (text: string) =>
     agentMarkdown(text, input.repo, input.headSha, { comment: true });
   // For text the comment puts at the start of a line, after a blank line.
@@ -250,8 +270,8 @@ export function renderComment(input: CommentInput): string {
     lines.push("", "#### Recommendation", "");
     lines.push(agentBlock(inv.feature.rationale.trim()) || "_No reasons given._");
     lines.push("", "#### Owner", "", renderOwners(input.owners));
-  } else {
-    lines.push("", "#### Fix", "", renderFix(fix, agentText));
+  } else if (handOff !== null) {
+    lines.push("", "#### Hand-off", "", renderHandOff(handOff));
   }
 
   if (inv.reproduction.status === "needs-info" && inv.questions.length > 0) {
@@ -284,19 +304,12 @@ function isFeature(investigation: Investigation): boolean {
   return investigation.kind === "feature";
 }
 
-function renderFix(fix: FixOutcome, agentText: (text: string) => string): string {
-  switch (fix.status) {
-    case "pr-opened":
-      return `I opened #${fix.number} with a fix and a regression test. The factory's review agent reviews it, and merges it if it approves and the fix touches no file that runs in CI or at deploy time; otherwise a maintainer does.`;
-    case "human-pr":
-      return `A fix branch already has commits from someone else (${fix.url}), so I left it alone.`;
-    case "discarded":
-      return `I wrote a fix but discarded it: ${agentText(fix.reason)}`;
-    case "not-fixed":
-      return `I tried to fix it but could not: ${agentText(fix.reason)}`;
-    case "not-attempted":
-      return `I did not try a fix: ${fix.reason}.`;
+/** The comment's hand-off section: what was handed over, and what starts the build. */
+export function renderHandOff(handOff: HandOff): string {
+  if (handOff.status === "not-handed-off") {
+    return `I did not hand it to the plan agent: ${handOff.reason}.`;
   }
+  return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue. The board waits for a writer: adding `plan: approved` to this issue has the build agent build it, and the review agent reviews its pull request.";
 }
 
 /** Owners are logins from CODEOWNERS, not agent text, and are left unlinked: assigning notifies them. */
@@ -313,72 +326,7 @@ function renderOwners(owners: OwnerOutcome | null): string {
   }
 }
 
-/** The pull request title: the agent's conventional-commit title, or one from the issue. */
-export function prTitle(fix: FixReport, issueTitle: string, issue: number): string {
-  // Cut before defusing: a keyword kept because text followed it must not end up at the cut.
-  const title = neutralizeTitle(truncate(fix.title.replaceAll(/\s+/g, " ").trim(), 200));
-  if (title) return title;
-  // An issue titled `fix: crash` would otherwise give `fix: fix: crash`.
-  const subject = issueTitle
-    .replaceAll(/\s+/g, " ")
-    .trim()
-    .replace(/^(?:fix(?:\([^()]*\))?!?:\s*)+/i, "");
-  if (!subject) return `fix: issue #${issue}`;
-  // The literal `fix: ` stays the type; a leading reference in the subject is defused instead.
-  return `fix: ${neutralizeAfterKeyword(truncate(subject, 150))} (#${issue})`;
-}
-
 /** The first `max` code points of `text`, so a cut never splits a surrogate pair. */
 function truncate(text: string, max: number): string {
   return Array.from(text).slice(0, max).join("");
-}
-
-export interface PrBodyInput {
-  runId: string;
-  issue: number;
-  /** `owner/repo`, for absolute links: relative ones resolve against the page and 404. */
-  repo: string;
-  /** The commit the investigation and the fix are based on, for absolute links. */
-  headSha: string;
-  investigation: Investigation;
-  fix: FixReport;
-  /** Changed paths. */
-  paths: string[];
-  /** Changed paths that run in CI or at deploy time; see `isSensitivePath`. */
-  sensitive: string[];
-}
-
-export function renderPrBody(input: PrBodyInput): string {
-  // `neutralize()` defuses closing keywords in the agent's text, so this line is the only one
-  // that closes an issue on merge.
-  const agentText = (text: string) => agentMarkdown(text, input.repo, input.headSha);
-  const lines: string[] = [
-    `Fixes #${input.issue}.`,
-    "",
-    "Automated fix by the oxc-factory **triage** agent, written from the issue's report. The factory's **review** agent reviews it and merges it if it approves, its checks pass (the ones the base branch requires, or every check if it requires none), and it changes no file that runs in CI or at deploy time, nor one the repository's policy leaves to a person to merge. Review it as you would a contribution from a stranger.",
-    "",
-    "### Changes",
-    "",
-    agentText(input.fix.summary.trim()) || "_No summary._",
-  ];
-  if (input.investigation.rootCause.trim()) {
-    lines.push("", "### Root cause", "", agentText(input.investigation.rootCause.trim()));
-  }
-  lines.push("", "### Tests", "");
-  if (input.fix.tests.length === 0) lines.push("_None reported._");
-  for (const test of input.fix.tests) lines.push(`- ${inlineCode(test)}`);
-  lines.push("", "### Files", "");
-  for (const path of input.paths) lines.push(`- ${inlineCode(path)}`);
-  if (input.sensitive.length > 0) {
-    lines.push(
-      "",
-      `> [!WARNING]`,
-      `> This fix changes files that run in CI or at deploy time: ${input.sensitive.map((path) => inlineCode(path)).join(", ")}. Check them closely.`,
-    );
-  }
-  lines.push(
-    "",
-    `<sub>Run \`${input.runId}\`. \`vp run ready\` passed in the factory sandbox before this PR was opened.</sub>`,
-  );
-  return lines.join("\n");
 }

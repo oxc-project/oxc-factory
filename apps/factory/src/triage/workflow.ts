@@ -1,19 +1,6 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { reviewAgent } from "../agents.ts";
-import { triageFixBranch } from "../branches.ts";
-import {
-  alreadyOnBranch,
-  branchState,
-  commitChanges,
-  describeChanges,
-  forceBranch,
-  openOrUpdatePullRequest,
-  isLinkFileChange,
-  isUnsupportedModeError,
-  restoreBranch,
-  unsupportedPaths,
-} from "../changes.ts";
+import { planAgent } from "../agents.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import {
   appCredentials,
@@ -23,24 +10,13 @@ import {
   parseRepo,
   upsertMarkedComment,
   type AppCredentials,
-  type FileChange,
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
 import { inlineCode } from "../markdown.ts";
-import { POLICY_PATH, type RepoPolicy } from "../policy.ts";
-import { isLinkChange, isSensitivePath, triageForbidden, type PathChange } from "../protected.ts";
-import type { Trigger as ReviewTrigger } from "../review/webhook.ts";
-import {
-  CLEANUP_STEP,
-  GITHUB_RETRY,
-  PREPARE_STEP,
-  prepareSandbox,
-  readChanges,
-  readPolicyFile,
-} from "../steps.ts";
+import type { BugTrigger } from "../plan/webhook.ts";
+import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
-import type { IssueContext } from "./context.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
 import {
   STATE_LABELS,
@@ -48,18 +24,15 @@ import {
   selectClassificationLabels,
   type TriageState,
 } from "./labels.ts";
-import { SKILL_PATH, fixPrompt, investigatePrompt } from "./prompt.ts";
+import { SKILL_PATH, investigatePrompt } from "./prompt.ts";
 import {
+  bugHandOff,
   commentMarker,
-  fixSchema,
   investigationSchema,
-  isPolicyInvalid,
-  noFixReason,
-  prTitle,
+  noHandOffReason,
   renderComment,
-  renderPrBody,
-  shouldFix,
-  type FixOutcome,
+  shouldHandOff,
+  type HandOff,
   type Investigation,
   type OwnerOutcome,
 } from "./report.ts";
@@ -72,22 +45,12 @@ export type TriageResult =
       state: TriageState;
       kind: Investigation["kind"];
       reproduction: Investigation["reproduction"]["status"];
-      fix: FixOutcome["status"];
-      /** Whether the fix was not attempted because the repository's policy file is invalid. */
-      policyInvalid: boolean;
-      pr: string | null;
+      /** Whether a confirmed bug was handed to the plan agent; null for anything else. */
+      handOff: HandOff["status"] | null;
       /** Who the run assigned the issue to, for a feature request. */
       owners: string[];
       comment: string;
     };
-
-/**
- * A fix that leaves nothing to change on the default branch. It is discarded like any other, and
- * an earlier run's pull request for the issue is closed (`#closeStalePullRequest`).
- */
-type UpToDate = { status: "up-to-date"; reason: string };
-
-type VerifyResult = { ok: true } | { ok: false; outcome: FixOutcome };
 
 /** Most code owners a feature request is assigned to. */
 const MAX_ASSIGNEES = 3;
@@ -96,47 +59,8 @@ const MAX_FEATURE_PATHS = 50;
 const MAX_OWNER_CHECKS = 10;
 
 /**
- * The outcome for a fix that changes paths no triage fix may change (see src/protected.ts and
- * the repository's `.agents/policy.json`), or null if it changes none. A hard rule, independent
- * of the prompt and the skill.
- */
-function forbiddenChange(
-  changes: readonly PathChange[],
-  policy: RepoPolicy,
-  runId: string,
-): FixOutcome | null {
-  const forbidden = changes.filter(triageForbidden(policy)).map((change) => change.path);
-  if (forbidden.length === 0) return null;
-  log("protected-change-rejected", { runId, paths: forbidden }, "error");
-  return {
-    status: "discarded",
-    reason: `it changed ${forbidden.map((path) => inlineCode(path)).join(", ")}, which a triage fix may not touch.`,
-  };
-}
-
-const NOT_COMMITTED = "(a submodule, say), which the factory does not commit.";
-
-/** `paths`, and that they are not files: what the factory does not commit. */
-function notFiles(paths: readonly string[]): string {
-  const list = paths.map((path) => inlineCode(path)).join(", ");
-  return paths.length === 1
-    ? `${list}, which is not a file or a symbolic link ${NOT_COMMITTED}`
-    : `${list}, which are not files or symbolic links ${NOT_COMMITTED}`;
-}
-
-/** The outcome for a fix that changed `paths`, which are not files (`unsupportedPaths()`). */
-function unsupportedChange(paths: readonly string[], runId: string): FixOutcome | null {
-  if (paths.length === 0) return null;
-  log("unsupported-change-rejected", { runId, paths }, "error");
-  return {
-    status: "discarded",
-    reason: `it changed ${notFiles(paths)}`,
-  };
-}
-
-/**
- * One triage run on one issue: investigate in the sandbox, fix when the bug is confirmed,
- * verify the fix independently, then report on the issue. The agent never writes to GitHub;
+ * One triage run on one issue: investigate in the sandbox, hand a confirmed bug to the issue's
+ * plan agent, which writes a one-task board for its fix (`BugTrigger`), then report on the issue. The agent never writes to GitHub;
  * every write happens in a step here, from what the agent returned.
  */
 export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
@@ -251,23 +175,25 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     );
     if (handedOff) return handedOff;
 
-    const fix: FixOutcome = shouldFix(investigation)
-      ? await this.#fix(issue, investigation, headSha, since, runId, step)
-      : { status: "not-attempted", reason: noFixReason(investigation) };
-    if (fix.status !== "pr-opened") {
-      // Checked again before reporting (and assigning owners). The pull-request step checks
-      // before it opens a fix pull request; once open, that is reported as usual.
-      const late = await this.#handedToPlan(
-        "check-plan-label-again",
-        issue.number,
-        since,
-        runId,
-        step,
-      );
-      if (late) return late;
-    }
+    // Whether a bug is handed over is decided before the report, which says it; the hand-off
+    // itself is the run's last write, after the report, so the plan run it starts never races it.
+    const handOff: HandOff | null =
+      investigation.kind === "feature"
+        ? null
+        : !shouldHandOff(investigation)
+          ? { status: "not-handed-off", reason: noHandOffReason(investigation) }
+          : // In a step, so a replay reads the decision the comment was posted with, never the
+            // bindings as a later deploy has them.
+            await step.do("decide-hand-off", async (): Promise<HandOff> => {
+              if (this.env.PLAN_REPO.toLowerCase() === this.env.TRIAGE_REPO.toLowerCase()) {
+                return { status: "handed-off" };
+              }
+              const reason = "the factory's plan agent serves another repository";
+              log("bug-not-handed-off", { runId, reason }, "warn");
+              return { status: "not-handed-off", reason };
+            });
 
-    const state = finalState(investigation, fix.status === "pr-opened");
+    const state = finalState(investigation);
     const duplicateOf =
       investigation.duplicateOf !== issue.number &&
       issue.openIssues.some((other) => other.number === investigation.duplicateOf)
@@ -279,29 +205,33 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         ? await this.#assignOwners(issue.number, investigation.feature.paths, headSha, runId, step)
         : null;
 
-    const comment = await step.do("comment", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const body = renderComment({
-        runId,
-        repo,
-        headSha,
-        state,
-        investigation,
-        fix,
-        duplicateOf,
-        owners,
+    // The run's one comment, under its marker: posted with the decided hand-off, and posted again
+    // when the hand-off did not happen after all, so it never claims one that did not.
+    const postComment = (name: string, outcome: HandOff | null) =>
+      step.do(name, GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const body = renderComment({
+          runId,
+          repo,
+          headSha,
+          state,
+          investigation,
+          handOff: outcome,
+          duplicateOf,
+          owners,
+        });
+        const url = await upsertMarkedComment(
+          github,
+          this.#repo,
+          issue.number,
+          botLogin,
+          commentMarker(runId),
+          body,
+        );
+        log("comment", { runId, url });
+        return url;
       });
-      const url = await upsertMarkedComment(
-        github,
-        this.#repo,
-        issue.number,
-        botLogin,
-        commentMarker(runId),
-        body,
-      );
-      log("comment", { runId, url });
-      return url;
-    });
+    const comment = await postComment("comment", handOff);
 
     await step.do("labels", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
@@ -318,11 +248,30 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         });
       }
       log("labels", { runId, state: STATE_LABELS[state].name, added });
+    });
+
+    // The hand-off is the run's last write, after the comment and labels.
+    let outcome = handOff;
+    if (handOff?.status === "handed-off") {
+      try {
+        outcome = await this.#handOff(issue.number, investigation, since, runId, step);
+      } catch (error) {
+        await postComment("comment-hand-off-failed", {
+          status: "not-handed-off",
+          reason:
+            "the hand-off to the plan agent did not complete. A maintainer can comment `/triage` to try again",
+        }).catch(() => {
+          // Best effort; the hand-off's own error is the one to report.
+        });
+        throw error;
+      }
+      if (outcome.status !== "handed-off") await postComment("comment-not-handed-off", outcome);
+    }
+    await step.do("record-end", async () => {
       log("run-end", {
         runId,
         status: state,
-        fix: fix.status,
-        policyInvalid: isPolicyInvalid(fix),
+        handOff: outcome?.status ?? null,
       });
     });
 
@@ -331,9 +280,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       state,
       kind: investigation.kind,
       reproduction: investigation.reproduction.status,
-      fix: fix.status,
-      policyInvalid: isPolicyInvalid(fix),
-      pr: fix.status === "pr-opened" ? fix.url : null,
+      handOff: outcome?.status ?? null,
       owners: owners?.status === "assigned" ? owners.owners : [],
       comment,
     };
@@ -411,331 +358,50 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     return owners;
   }
 
-  /** Has the agent fix the bug, checks the fix independently, and opens the pull request. */
-  async #fix(
-    issue: IssueContext,
+  /**
+   * Hands the bug to the issue's plan agent: a `bug` trigger carrying the capped investigation
+   * (`bugHandOff()`), which never approves the board, named after this run, so a retried
+   * step finds the run it started instead of starting another. Directly, not through a webhook:
+   * the plan run reads the issue and the policy live and refuses an issue that already has a
+   * board. A `plan:` or `implement:` label added since the run loaded the issue (checked in a step
+   * of its own just before) hands it to the plan agent already, so nothing is enqueued then. A
+   * trigger the queue drops fails the step, so it is tried again.
+   */
+  async #handOff(
+    issue: number,
     investigation: Investigation,
-    headSha: string,
     since: string | null,
     runId: string,
     step: ThinkWorkflowStep,
-  ): Promise<FixOutcome> {
-    // From GitHub at the cloned commit, before the agent writes the fix; see readPolicyFile().
-    const read = await step.do("read-policy", GITHUB_RETRY, async () => {
+  ): Promise<HandOff> {
+    // Its own step, before the one that enqueues: a retry of that one must not read the label its
+    // own plan run added as a writer's.
+    const label = await step.do("check-plan-label-before-hand-off", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      return readPolicyFile(github, this.#repo, headSha, runId);
+      const label = await handOffToPlan(github, this.#repo, issue, since);
+      if (label) log("bug-not-handed-off", { runId, reason: `labeled ${label}` });
+      return label;
     });
-    // An invalid policy stops the fix, never the run: the investigation is still posted. The
-    // error itself stays in the `policy-invalid` log, since it can quote the file.
-    if (!read.ok) {
+    if (label) {
       return {
-        status: "not-attempted",
-        policyInvalid: true,
-        reason: `the repository's ${inlineCode(POLICY_PATH)} at ${headSha.slice(0, 7)} is invalid, so the factory cannot tell which paths a fix may change; fix it on the default branch`,
+        status: "not-handed-off",
+        reason: `it was labeled ${inlineCode(label, { comment: true })} meanwhile, which is the plan agent's`,
       };
     }
-    const policy = read.policy;
-
-    // Investigation leaves scratch files behind, and may have checked out another commit (a
-    // bisect); the fix starts from the cloned commit, as its prompt says.
-    await step.do("reset-workspace", { timeout: "20 minutes" }, () =>
-      this.agent.resetWorkspace(headSha),
-    );
-
-    const report = await step.prompt("fix", {
-      prompt: fixPrompt(headSha, investigation),
-      output: fixSchema,
-      timeout: "2 hours",
-    });
-
-    // Do not take the agent's word for it.
-    const verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
-      log("fix-report", { runId, ...report });
-      return this.#verify(report.fixed, report.reason, policy, headSha, runId);
-    });
-    const result = verified.ok
-      ? await this.#pullRequest(policy, headSha, runId, step, {
-          issue: issue.number,
-          since,
-          branch: triageFixBranch(issue.number),
-          title: prTitle(report, issue.title, issue.number),
-          body: (paths) =>
-            renderPrBody({
-              runId,
-              issue: issue.number,
-              repo: this.env.TRIAGE_REPO,
-              headSha,
-              investigation,
-              fix: report,
-              paths,
-              sensitive: paths.filter(isSensitivePath),
-            }),
-        })
-      : verified.outcome;
-    if (result.status === "up-to-date") {
-      await this.#closeStalePullRequest(issue.number, runId, step);
-      return { status: "discarded", reason: result.reason };
-    }
-    if (result.status === "pr-opened") await this.#requestReview(result.number, runId, step);
-    return result;
-  }
-
-  /**
-   * Commits a verified fix on `headSha` to `pr.branch`, and
-   * opens its pull request.
-   */
-  async #pullRequest(
-    policy: RepoPolicy,
-    headSha: string,
-    runId: string,
-    step: ThinkWorkflowStep,
-    pr: {
-      issue: number;
-      since: string | null;
-      branch: string;
-      title: string;
-      body: (paths: string[]) => string;
-    },
-  ): Promise<FixOutcome | UpToDate> {
-    return step.do("pull-request", GITHUB_RETRY, async (): Promise<FixOutcome | UpToDate> => {
-      // Checked again here because verification itself can move HEAD.
-      const moved = await this.#movedHead(headSha, runId);
-      if (moved) return moved;
-      // Read and commit in one step so file contents never land in persisted step output.
-      let files: FileChange[];
-      try {
-        files = await readChanges(this.agent, headSha);
-      } catch (error) {
-        // Verification itself can add a submodule after verify's check.
-        if (!isUnsupportedModeError(error)) throw error;
-        log("unsupported-change-rejected", { runId, error: (error as Error).message }, "error");
-        return {
-          status: "discarded",
-          reason: `it changed something that is not a file or a symbolic link ${NOT_COMMITTED}`,
-        };
-      }
-      const paths = files.map((file) => file.path);
-      log("changed-files", { runId, files: describeChanges(files) });
-      // Checked again here because verification itself can change files.
-      const changes = files.map((file) => ({ path: file.path, link: isLinkFileChange(file) }));
-      const forbidden = forbiddenChange(changes, policy, runId);
-      if (forbidden) return forbidden;
-      // Nothing to commit is the agent failing to fix a bug it just reproduced, not the default
-      // branch having the fix: only `alreadyOnBranch` below says that.
-      if (files.length === 0) return { status: "discarded", reason: "it changed no files." };
-
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      // The fix and its verification take most of the run: a pull request that says
-      // `Fixes #<n>` must not open on an issue the plan agent now has. Checked in this step, so
-      // every attempt checks; check-plan-label-again then stops the run.
-      const handedTo = await handOffToPlan(github, this.#repo, pr.issue, pr.since);
-      if (handedTo) {
-        log("fix-handed-to-plan", { runId, label: handedTo });
-        return { status: "discarded", reason: "the issue was handed to the plan agent." };
-      }
-      const repo = this.#repo;
-      const branch = pr.branch;
-      const { data: repository } = await github.rest.repos.get(repo);
-      const base = repository.default_branch;
-      // A person's open pull request from the branch is theirs, whatever commits it holds:
-      // taking it over would retitle it and merge the App's fix under their authorship.
-      const { data: open } = await github.rest.pulls.list({
-        ...repo,
-        state: "open",
-        head: `${repo.owner}:${branch}`,
-      });
-      const theirs = open.find((pull) => pull.user?.login !== botLogin);
-      if (theirs) {
-        log("fix-branch-has-other-pr", { runId, branch, url: theirs.html_url });
-        return { status: "human-pr", url: theirs.html_url };
-      }
-      // The branch is force-updated below; never drop someone's commits on it, whether or not
-      // a pull request is open for it.
-      const { tip, foreign: others } = await branchState(github, repo, { branch, base, botLogin });
-      if (others.length > 0) {
-        // The App's open pull request, else the branch itself: a closed or merged one never
-        // holds the commits that block it.
-        const url =
-          open[0]?.html_url ?? `https://github.com/${repo.owner}/${repo.repo}/tree/${branch}`;
-        log("fix-branch-has-other-commits", { runId, branch, url, commits: others });
-        return { status: "human-pr", url };
-      }
-
-      const title = pr.title;
-      // Built on the cloned commit, so main's newer commits are merged, never reverted.
-      const commit = await commitChanges(github, repo, {
-        base: headSha,
-        files,
-        message: `${title}\n\nAutomated by the oxc-factory triage agent (${runId}) for #${pr.issue}.`,
-      });
-      if (!commit) return { status: "discarded", reason: "GitHub saw no changes in it." };
-      if (await alreadyOnBranch(github, repo, base, commit.entries)) {
-        log("already-on-default-branch", { runId, branch: base });
-        return { status: "up-to-date", reason: `${inlineCode(base)} already has the same change.` };
-      }
-      const branchRef = { repositoryId: repository.node_id, branch };
-      // Moves the branch only from the tip read above, so a push since then fails the step and
-      // its retry finds that push; and only if no one else has a pull request open from it.
-      const outcome = await openOrUpdatePullRequest(github, repo, {
-        head: branch,
-        base,
-        title,
-        body: pr.body(paths),
-        botLogin,
-        moveHead: () => forceBranch(github, { ...branchRef, from: tip, sha: commit.sha }),
-        restoreHead: async (move) => {
-          try {
-            const restore = await restoreBranch(github, repo, { ...branchRef, move });
-            log("branch-restore", { runId, ...move, restore });
-            return restore;
-          } catch (error) {
-            log(
-              "branch-restore",
-              { runId, ...move, restore: "failed", ...describeError(error) },
-              "error",
-            );
-            throw error;
-          }
-        },
-      });
-      if (outcome.status === "human-pr") {
-        const { url, restore } = outcome;
-        log("fix-branch-has-other-pr", { runId, branch, url, restore }, restore ? "warn" : "info");
-        return { status: "human-pr", url };
-      }
-      const { number, html_url } = outcome;
-      log("pull-request", { runId, number, url: html_url, commit: commit.sha });
-      return { status: "pr-opened", number, url: html_url };
-    });
-  }
-
-  /**
-   * Closes the issue's open fix pull request when a new run finds the default branch already
-   * has the fix. Only the App's own pull request, at the branch tip it read, and only when no
-   * one else's commits or pull request are on the branch. A failure here leaves the pull request
-   * open and does not fail the triage.
-   */
-  async #closeStalePullRequest(
-    issue: number,
-    runId: string,
-    step: ThinkWorkflowStep,
-  ): Promise<void> {
-    await step
-      .do("close-stale-pr", GITHUB_RETRY, async () => {
-        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-        const repo = this.#repo;
-        const branch = triageFixBranch(issue);
-        const { data: repository } = await github.rest.repos.get(repo);
-        const base = repository.default_branch;
-        const { tip, foreign } = await branchState(github, repo, { branch, base, botLogin });
-        // No branch, or a person's work on it: theirs to close.
-        if (tip === null || foreign.length > 0) return;
-        const { data: open } = await github.rest.pulls.list({
-          ...repo,
-          state: "open",
-          head: `${repo.owner}:${branch}`,
-        });
-        if (open.some((pull) => pull.user?.login !== botLogin)) return;
-        for (const stale of open) {
-          // Pushed to since `tip` was read: someone's work, so theirs to close.
-          if (stale.head.sha !== tip) {
-            log("stale-pr-moved", { runId, pr: stale.html_url, tip, head: stale.head.sha }, "warn");
-            continue;
-          }
-          await github.rest.issues.createComment({
-            ...repo,
-            issue_number: stale.number,
-            body: `A new triage run of #${issue} found that ${inlineCode(base)} already has this fix. Closing.`,
-          });
-          await github.rest.pulls.update({ ...repo, pull_number: stale.number, state: "closed" });
-          log("stale-pr-closed", { runId, pr: stale.html_url });
-        }
-      })
-      .catch(() => {
-        // The step's own error is recorded with the run; the triage carries on.
-      });
-  }
-
-  /**
-   * Hands the fix pull request to the review agent, which merges it if it approves. Directly,
-   * not through a webhook: the relay ignores the factory's own events. A failure here leaves
-   * the fix for a maintainer (or their `/review`) and does not fail the triage.
-   */
-  async #requestReview(pr: number, runId: string, step: ThinkWorkflowStep): Promise<void> {
-    if (this.env.REVIEW_REPO.toLowerCase() !== this.env.TRIAGE_REPO.toLowerCase()) return;
-    await step
-      .do("request-review", GITHUB_RETRY, async () => {
-        const { github } = await connectApp(this.#creds, this.#repo);
-        const { data } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
-        // Named after the commit, so a retried step finds its run instead of starting another.
-        const trigger: ReviewTrigger = {
-          pr,
-          kind: "fix",
-          deliveryId: `fix-${data.head.sha.slice(0, 12)}`,
-        };
-        const result = await (await reviewAgent(this.env, pr)).enqueue(trigger);
-        log("review-requested", { runId, trigger, ...result });
-      })
-      .catch(() => {
-        // The step's own error is recorded with the run; the triage carries on.
-      });
-  }
-
-  /**
-   * The outcome for a fix whose workspace HEAD is no longer `headSha` or a descendant of it, or
-   * null if it is: the diff against `headSha` would then revert or re-add others' commits.
-   */
-  async #movedHead(headSha: string, runId: string): Promise<FixOutcome | null> {
-    if (await this.agent.headDescendsFrom(headSha)) return null;
-    log("fix-moved-head", { runId, headSha }, "error");
-    return {
-      status: "discarded",
-      reason: `it moved the workspace off ${inlineCode(headSha)}, the commit it was to fix.`,
-    };
-  }
-
-  /** The factory's own check of the agent's change; `done` is whether the agent says it is. */
-  async #verify(
-    done: boolean,
-    reason: string,
-    policy: RepoPolicy,
-    headSha: string,
-    runId: string,
-  ): Promise<VerifyResult> {
-    if (!done) {
-      return {
-        ok: false,
-        outcome: { status: "not-fixed", reason: reason.trim() || "no reason given." },
+    return step.do("hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
+      const trigger: BugTrigger = {
+        issue,
+        kind: "bug",
+        deliveryId: runId,
+        bug: bugHandOff(investigation),
       };
-    }
-    // First, so a diff from another commit is reported as that, not as what it touches.
-    const moved = await this.#movedHead(headSha, runId);
-    if (moved) return { ok: false, outcome: moved };
-    const entries = await this.agent.changedPaths(headSha);
-    const changes = entries.map((entry) => ({
-      path: entry.path,
-      link: isLinkChange(entry.oldMode, entry.newMode),
-    }));
-    if (changes.length === 0) {
-      return { ok: false, outcome: { status: "discarded", reason: "it changed no files." } };
-    }
-    // The pull-request step cannot commit these, so a fix that has them is discarded here.
-    const unsupported = unsupportedChange(unsupportedPaths(entries), runId);
-    if (unsupported) return { ok: false, outcome: unsupported };
-    const forbidden = forbiddenChange(changes, policy, runId);
-    if (forbidden) return { ok: false, outcome: forbidden };
-    const result = await this.agent.verify();
-    log(
-      "verify",
-      { runId, ok: result.ok, log: result.ok ? undefined : result.log },
-      result.ok ? "info" : "warn",
-    );
-    if (!result.ok) {
-      return {
-        ok: false,
-        outcome: { status: "discarded", reason: "`vp run ready` failed on it in the sandbox." },
-      };
-    }
-    return { ok: true };
+      const result = await (await planAgent(this.env, issue)).enqueue(trigger);
+      if (result.disposition === "dropped") {
+        log("bug-not-handed-off", { runId, ...result }, "warn");
+        throw new Error("the plan agent's queue did not take the bug hand-off");
+      }
+      log("bug-handed-off", { runId, ...result });
+      return { status: "handed-off" };
+    });
   }
 }

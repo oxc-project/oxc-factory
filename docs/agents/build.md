@@ -23,7 +23,7 @@ The writes are best effort: a failed write is logged (`progress-write-failed`) a
 
 ## Bugs
 
-A bug board's task is the triage agent's investigation of a bug it confirmed and reproduced: the bug's title, and its summary, reproduction, root cause and the files it names as the brief ([plan](plan.md#bugs)). Its area is every path, so the build checks it as it checks an `implement: run` board's: the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time are refused. The board is approved by the hand-off itself when the bug is small and its author can push a fix, so the factory builds it without waiting for a person; every other bug's board waits for a writer's `plan: approved`. A person merges the pull request unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
+A bug board's task is the triage agent's investigation of a bug it confirmed and reproduced: the bug's title, and its summary, reproduction, root cause and the files it names as the brief ([plan](plan.md#bugs)). Its area is every path, so the build checks it as it checks an `implement: run` board's: the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time are refused. Every bug board waits for a writer's `plan: approved`, whoever filed the bug: triage's hand-off does not approve it (see [triage](triage.md)). A person merges the pull request unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
 
 ## Drafts
 
@@ -49,7 +49,7 @@ The round's push is reviewed as usual, and merges as any round does ([Merging](#
 
 ## Merging
 
-A person merges a planned task's pull request unless the repository's policy lists every path it changes under `auto_merge["planned-task"]`; then the review agent may merge it, under the same rules as a triage fix, while the task is still on the approved board and every path is within its area (see [review](review.md)). This repository lists `README.md`, `AGENTS.md` and Markdown under `docs/`, so a planned task that changes only those may merge without a person. When a pull request merges, the scheduler starts the tasks that waited for it; when every task is merged, it comments on the issue and the board is done.
+A person merges a planned task's pull request unless the repository's policy lists every path it changes under `auto_merge["planned-task"]`; then the review agent may merge it, under the factory's floors and the policy, while the task is still on the approved board and every path is within its area (see [review](review.md)). This repository lists `README.md`, `AGENTS.md` and Markdown under `docs/`, so a planned task that changes only those may merge without a person. When a pull request merges, the scheduler starts the tasks that waited for it; when every task is merged, it comments on the issue and the board is done.
 
 ## Limits
 

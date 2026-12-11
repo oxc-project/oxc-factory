@@ -66,6 +66,24 @@ describe("parsePolicy", () => {
     ).toMatchObject({ ok: false });
   });
 
+  it("still parses a triage-fix list, though the factory no longer opens triage fixes", () => {
+    // Other repositories' policies may list one; a policy that fails to parse would stop their
+    // bump-deps runs and hold every planned task, so the kind stays.
+    const text = JSON.stringify({
+      auto_merge: { "triage-fix": ["README.md", "docs/**/*.md"], "planned-task": ["docs/"] },
+    });
+    expect(parsePolicy(text)).toEqual({
+      ok: true,
+      policy: expect.objectContaining({
+        auto_merge: {
+          "triage-fix": ["README.md", "docs/**/*.md"],
+          "bump-deps": [],
+          "planned-task": ["docs/"],
+        },
+      }),
+    });
+  });
+
   it("reads auto_merge per kind, each list empty when left out", () => {
     expect(parsePolicy('{"auto_merge": {"triage-fix": ["docs/"]}}')).toMatchObject({
       ok: true,

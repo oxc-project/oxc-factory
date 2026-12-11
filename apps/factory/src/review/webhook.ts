@@ -17,8 +17,8 @@ export { FIX_COMMAND };
 /**
  * What started a review run. `command` is checked again by the workflow; `fix-command` is a
  * writer's `/fix` comment on a build pull request, which the workflow reads live and hands to the
- * issue's plan agent (`src/fix-command.ts`); `fix` is the triage workflow handing over the fix
- * pull request it just pushed, `build` the build workflow handing over a planned task's, and
+ * issue's plan agent (`src/fix-command.ts`); `build` is the build workflow handing over a planned
+ * task's pull request, and
  * `rebase` the rebase queue handing over the pull request it just rebased (`src/rebase/`), whose
  * head the review refuses to merge until a person takes it over (`eligibility()` in `pr.ts`).
  */
@@ -29,7 +29,6 @@ export type TriggerKind =
   | "ready"
   | "command"
   | "fix-command"
-  | "fix"
   | "build"
   | "rebase";
 
@@ -39,7 +38,7 @@ export interface Trigger {
   kind: TriggerKind;
   /**
    * GitHub's `X-GitHub-Delivery`, or the hand-over id of the workflow handing it over:
-   * `fix-<sha>` or `build-<sha>` (`handOverId()`), or `rebase-<sha>-<entry delivery>`, the rebase queue's
+   * `build-<sha>` (`handOverId()`), or `rebase-<sha>-<entry delivery>`, the rebase queue's
    * (`handOverId()` in `src/rebase/webhook.ts`). Part of the run id, so redeliveries dedupe.
    */
   deliveryId: string;
@@ -72,12 +71,12 @@ export function reviewRunId(trigger: Pick<Trigger, "pr" | "deliveryId">): string
 }
 
 /**
- * The delivery id of a hand-over from the triage and build workflows: `kind` and the head
+ * The delivery id of a hand-over from the build workflow: `kind` and the head
  * commit, so a retried hand-over finds its run instead of starting another, and a new head gets
  * a new one. The rebase queue's hand-over id has the same shape, from its own `handOverId()`
  * in `src/rebase/webhook.ts`.
  */
-export function handOverId(kind: "fix" | "build", headSha: string): string {
+export function handOverId(kind: "build", headSha: string): string {
   return `${kind}-${headSha.slice(0, 12)}`;
 }
 
@@ -118,7 +117,7 @@ export function isPullRequestEvent(event: string, payload: WebhookPayload): bool
  *   `fix-command`: the workflow reads the pull request and the comment live, and hands the
  *   request to the issue's plan agent, whose scheduler decides whether a fix round starts.
  *
- * Bots (the factory included: triage, build and the rebase queue hand their pull requests over
+ * Bots (the factory included: build and the rebase queue hand their pull requests over
  * directly), drafts, closed pull requests, `review: skip`, bump-deps' pull request and other
  * repositories never do. `review: skip` keeps the factory off a pull request's reviews; a `/fix`
  * asks for a fix round, not a review, so it is routed anyway.

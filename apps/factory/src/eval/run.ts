@@ -1,7 +1,7 @@
 /**
  * The eval's runner: what a run of the cases is made of, in one place, so a test runs it without
  * a model, a network or a clone. It reads the CLI's flags, selects the cases a run runs, runs the
- * harness on a case — the planner's turn, or a build's implement turn or a triage fix turn and the
+ * harness on a case — the planner's turn, or the implement turn of a build or triage case and the
  * review that follows it — and scores it with `scoreCase()`, and builds the report that names the
  * model, the cases and the factory's own commit. The same flags and the same report serve the
  * three agents' cases.
@@ -99,7 +99,7 @@ export type CaseSelection = { ok: true; run: EvalCase[] } | { ok: false; error: 
 
 /**
  * The cases a run runs: the one `id` names, or every loaded case, whichever agent's case it is —
- * the harness runs the planner's turn, a build's implement turn and a triage fix turn. A case that
+ * the harness runs the planner's turn, and the implement turn of a build or triage case. A case that
  * is not loaded is an error, since a run of one case that cannot run has nothing to report.
  */
 export function selectCases(cases: readonly EvalCase[], id: string | null): CaseSelection {
@@ -163,11 +163,14 @@ export interface ChangeRunOptions {
   client: EvalModel;
   /** The tools the turn's model calls run, on the case's clone. */
   tools: EvalTools;
-  /** The repository's build or triage skill at the case's commit, as the turn's prompt shows it. */
+  /** The repository's build skill at the case's commit, as the turn's prompt shows it. */
   skill: string;
   /** The repository's review skill at the case's commit, as the review's prompt shows it. */
   reviewSkill: string;
-  /** The approved board a build case builds, checked with `checkBoard()`; null for a triage case. */
+  /**
+   * The board the case builds: a build case's approved board, checked with `checkBoard()`, or a
+   * triage case's bug board (`caseBugBoard()`).
+   */
   board: Board | null;
   /** The change the turn left, as the review reads it; the CLI commits it in the clone first. */
   diff: () => Promise<ChangeDiff>;
@@ -179,7 +182,7 @@ export interface ChangeRunOptions {
 
 /**
  * Runs one build or triage case and scores it: the harness runs the case's turn — a build's
- * implement turn under the task's step budget, a triage fix turn under the case's — and then,
+ * implement turn, or a triage case's on its bug board, under the task's step budget — and then,
  * when the turn reported the change built, `vp run ready` runs in the clone and the review agent
  * is asked for its verdict in one more model call over the diff the turn left. `scoreCase()` reads
  * whether the turn finished, whether it built within its steps, `vp run ready`'s result and the
@@ -202,7 +205,7 @@ export async function runChangeCase(
     entry,
     model: options.client,
     tools: options.tools,
-    system: changeSystemPrompt(entry.agent),
+    system: changeSystemPrompt(),
     prompt: prepared.prompt,
     limit: budget,
   });
@@ -215,7 +218,7 @@ export async function runChangeCase(
     change,
   });
   if (!turn.finished) return scoreCase(entry, outcome(false, turn.reason, null));
-  const reported = readChangeReport(entry.agent, turn.report);
+  const reported = readChangeReport(turn.report);
   if (!reported.ok) {
     return scoreCase(
       entry,

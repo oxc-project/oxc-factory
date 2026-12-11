@@ -1,7 +1,7 @@
 /**
  * The eval's harness: one agent turn, driven the way the agent's own step drives it. It builds the
  * agent's prompts from a case (`SYSTEM_PROMPT` and `planPrompt()` for the planner, and
- * `change.ts`'s prompts for a build's implement turn or a triage fix turn), runs a tool loop over
+ * `change.ts`'s prompts for the implement turn of a build or triage case), runs a tool loop over
  * the case's clone with the agent's tools, ends on the report tool, and caps the turn at a step
  * limit. A change is then reviewed the way the review agent reviews a pull request: one more model
  * call, with the review agent's prompt and its own report tool. The model and the tools are
@@ -26,7 +26,6 @@ import {
   fetchUrlInput,
   readToolInput,
   reportBuildTool,
-  reportFixTool,
   reportPlanInput,
   reportPlanTool,
   reportReviewTool,
@@ -39,15 +38,15 @@ export const TURN_TOOLS = [...WORKSPACE_TOOL_NAMES, REPORT_PLAN] as const;
 
 /**
  * Every tool a change turn's model may call: the workspace tools and the report tool the
- * factory's `step.prompt` gives the turn, which a build's implement turn and a triage fix turn
- * share, each with its own schema (`CHANGE_REPORT_TOOLS`).
+ * factory's `step.prompt` gives the turn: the build report's, for a triage case too, whose bug
+ * the build agent builds (`CHANGE_REPORT_TOOLS`).
  */
 export const CHANGE_TOOLS = [...WORKSPACE_TOOL_NAMES, REPORT_TURN] as const;
 
 /** The report tool each change turn ends in, with the schema its report must match. */
 export const CHANGE_REPORT_TOOLS: Readonly<Record<ChangeCase["agent"], ReportTool>> = {
   build: reportBuildTool,
-  triage: reportFixTool,
+  triage: reportBuildTool,
 };
 
 /**
@@ -207,7 +206,7 @@ export interface ChangeTurnOptions {
   tools: EvalTools;
   /** The turn's system prompt: the agent's own (`changeSystemPrompt()`). */
   system: string;
-  /** The turn's prompt (`changePrompt()`): the implement step's, or the triage fix step's. */
+  /** The turn's prompt (`changePrompt()`): the implement step's. */
   prompt: string;
   /** The most model calls the turn may make; the case's cap when absent. */
   limit?: number;

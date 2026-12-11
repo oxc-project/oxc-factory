@@ -1,6 +1,6 @@
 ---
 name: triage
-description: Triage an issue in oxc-factory. Use when reproducing a reported bug, finding its cause, choosing labels, fixing it with a regression test, or evaluating a feature request.
+description: Triage an issue in oxc-factory. Use when reproducing a reported bug, finding its cause and the files its fix would change, choosing labels, or evaluating a feature request.
 ---
 
 # Triaging issues in oxc-factory
@@ -82,13 +82,10 @@ Choose from the repository's labels:
 
 Never choose `wontfix`, `invalid`, or `help wanted`; maintainers decide those. Never choose a `plan:` or `implement:` label either: only a writer adds those, and the factory ignores them from you.
 
-## Fixing
+## A confirmed bug
 
-Fix only when the cause is local and the change is small, in one place or a few closely related ones.
+You do not fix bugs. When you reproduce a bug and find its cause with confidence, the factory hands your investigation to the plan agent, which writes a one-task board for the fix that the build agent builds, so make the investigation a good brief: the summary, the commands and output in `reproduction`, and the cause with `path:line` in `rootCause`.
 
-- Add a regression test as a `*.test.ts` file next to the code, importing from `vite-plus/test`. It must fail without the fix and pass with it.
-- Do not change how an agent behaves on other repositories, the rules in `AGENTS.md`, or anything under `.github/`, `.agents/`, or `.vite-hooks/`.
+In `bug.files`, list the files the fix would change, most central first, the regression test's file included. Find them in the code; do not guess.
 
-## Verification
-
-`vp run ready` must pass from the repository root on the final state.
+A writer reads the board the plan agent writes and adds `plan: approved` to have it built.

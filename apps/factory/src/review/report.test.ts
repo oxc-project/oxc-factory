@@ -33,15 +33,19 @@ function review(overrides: Partial<Review> = {}): Review {
   };
 }
 
-/** A policy that lets a triage fix to any path merge, so the other rules show. */
+/** A policy that lets a planned task to any path merge, so the other rules show. */
 const ALLOW_ALL = {
   ...NO_POLICY,
-  auto_merge: { "triage-fix": ["**"], "bump-deps": [], "planned-task": [] },
+  auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": ["**"] },
 };
 
 const MAINTAINER: Eligibility = { eligible: true, as: "maintainer" };
-const TRIAGE_FIX: Eligibility = { eligible: true, as: "triage-fix" };
 const PLANNED: Eligibility = { eligible: true, as: "planned-task", issue: 43, task: "t01" };
+/** A planned task whose area on the approved board is every path, so the policy's rules show. */
+const ANY_TASK: Partial<MergeInput> = {
+  eligibility: PLANNED,
+  plannedTask: { ok: true, files: ["**"] },
+};
 
 /** A policy that lets a planned task merge within `docs/`. */
 const PLANNED_DOCS = {
@@ -104,8 +108,8 @@ describe("mergeDecision", () => {
   });
 
   it("never merges when GitHub may not have listed every changed path", () => {
-    for (const eligibility of [MAINTAINER, TRIAGE_FIX]) {
-      expect(mergeDecision(input({ eligibility, complete: false }))).toEqual({
+    for (const app of [{ eligibility: MAINTAINER }, ANY_TASK]) {
+      expect(mergeDecision(input({ ...app, complete: false }))).toEqual({
         merge: false,
         reason: "GitHub did not list all of its changed files",
       });
@@ -127,9 +131,19 @@ describe("mergeDecision", () => {
     });
   });
 
-  it("merges an approved triage fix that touches only code", () => {
+  it("merges an approved planned task that touches only code its policy lists", () => {
     const paths = ["apps/factory/src/triage/report.ts", "apps/factory/src/triage/report.test.ts"];
-    expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths }))).toEqual({ merge: true });
+    expect(mergeDecision(input({ ...ANY_TASK, paths }))).toEqual({ merge: true });
+  });
+
+  it("never merges triage's old fix pull requests, which are no longer the factory's", () => {
+    // `eligibility()` refuses a `factory/triage-<n>` pull request; its reason is the refusal.
+    const reason = "the factory opened it, but not as a planned task";
+    const paths = ["docs/a.md"];
+    expect(mergeDecision(input({ eligibility: { eligible: false, reason }, paths }))).toEqual({
+      merge: false,
+      reason,
+    });
   });
 
   it("merges nothing it did not approve", () => {
@@ -148,8 +162,8 @@ describe("mergeDecision", () => {
 
   it("never merges a change to CI, skills or Git hooks, whoever wrote it", () => {
     for (const path of [".github/workflows/deploy.yml", ".agents/skills/review/SKILL.md"]) {
-      for (const eligibility of [MAINTAINER, TRIAGE_FIX]) {
-        const decision = mergeDecision(input({ eligibility, paths: ["src/a.ts", path] }));
+      for (const app of [{ eligibility: MAINTAINER }, ANY_TASK]) {
+        const decision = mergeDecision(input({ ...app, paths: ["src/a.ts", path] }));
         expect(decision).toMatchObject({ merge: false });
       }
     }
@@ -161,10 +175,10 @@ describe("mergeDecision", () => {
     expect(mergeDecision(input({ paths: changedPaths(files) }))).toMatchObject({ merge: false });
   });
 
-  it("never merges a triage fix that changes what runs in CI or at deploy time", () => {
+  it("never merges a planned task that changes what runs in CI or at deploy time", () => {
     for (const path of ["package.json", "pnpm-lock.yaml", "apps/factory/cloudflare.config.ts"]) {
       const paths = ["src/a.ts", path];
-      expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths }))).toMatchObject({
+      expect(mergeDecision(input({ ...ANY_TASK, paths }))).toMatchObject({
         merge: false,
       });
       // A maintainer may change them.
@@ -172,22 +186,22 @@ describe("mergeDecision", () => {
     }
   });
 
-  it("never merges a triage fix that changes what the base commit's policy forbids", () => {
+  it("never merges a planned task that changes what the base commit's policy forbids", () => {
     const policy = { ok: true as const, policy: { ...ALLOW_ALL, triage_forbidden: ["infra/"] } };
     const paths = ["src/a.ts", "infra/deploy.sh"];
-    expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths, policy }))).toEqual({
+    expect(mergeDecision(input({ ...ANY_TASK, paths, policy }))).toEqual({
       merge: false,
       reason:
-        "this triage fix changes `infra/deploy.sh`, which the repository's policy forbids a triage fix",
+        "this planned task changes `infra/deploy.sh`, which the repository's policy forbids a planned task",
       final: true,
     });
     // A symbolic link at `app` makes `app/src/` a path the glob forbids; a file there does not.
     const globbed = { ok: true as const, policy: { ...ALLOW_ALL, triage_forbidden: ["*/src/"] } };
-    const fix = { eligibility: TRIAGE_FIX, paths: ["app", "README.md"], policy: globbed };
+    const fix = { ...ANY_TASK, paths: ["app", "README.md"], policy: globbed };
     expect(mergeDecision(input({ ...fix, links: new Set(["app"]) }))).toEqual({
       merge: false,
       reason:
-        "this triage fix changes `app`, a symbolic link or other non-file, which can stand in for a path the repository's policy forbids a triage fix",
+        "this planned task changes `app`, a symbolic link or other non-file, which can stand in for a path the repository's policy forbids a planned task",
       final: true,
     });
     expect(mergeDecision(input(fix))).toEqual({ merge: true });
@@ -198,49 +212,49 @@ describe("mergeDecision", () => {
     });
     // That may change on another run, so it is not final.
     expect(mergeDecision(input({ ...fix, links: null }))).not.toHaveProperty("final");
-    expect(mergeDecision(input({ eligibility: TRIAGE_FIX, paths: ["docs/a.md"], policy }))).toEqual(
-      { merge: true },
-    );
-    // The policy is the repository's rule for triage fixes; a maintainer's merge does not read it.
+    expect(mergeDecision(input({ ...ANY_TASK, paths: ["docs/a.md"], policy }))).toEqual({
+      merge: true,
+    });
+    // The policy is the repository's rule for planned taskes; a maintainer's merge does not read it.
     expect(mergeDecision(input({ paths, policy: null }))).toEqual({ merge: true });
   });
 
-  it("merges a triage fix only where the policy's auto_merge lists every path", () => {
+  it("merges a planned task only where the policy's auto_merge lists every path", () => {
     const fix = (paths: string[], policy = NO_POLICY) =>
-      mergeDecision(input({ eligibility: TRIAGE_FIX, paths, policy: { ok: true, policy } }));
-    // Empty by default: a person merges every triage fix.
+      mergeDecision(input({ ...ANY_TASK, paths, policy: { ok: true, policy } }));
+    // Empty by default: a person merges every planned task.
     expect(fix(["README.md"])).toEqual({
       merge: false,
       reason:
-        "the repository's policy lists no path under `auto_merge.triage-fix`, so a person merges every triage fix",
+        "the repository's policy lists no path under `auto_merge.planned-task`, so a person merges every planned task",
       final: true,
     });
     const docs = {
       ...NO_POLICY,
-      auto_merge: { "triage-fix": ["docs/", "**/*.md"], "bump-deps": [], "planned-task": [] },
+      auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": ["docs/", "**/*.md"] },
     };
     expect(fix(["docs/guide/a.txt", "README.md", "src/x.md"], docs)).toEqual({ merge: true });
     // One path outside the list leaves the whole fix to a person.
     expect(fix(["docs/a.txt", "src/a.ts"], docs)).toEqual({
       merge: false,
       reason:
-        "this triage fix changes `src/a.ts`, which the repository's policy does not list under `auto_merge.triage-fix`, so a person must merge this pull request",
+        "this planned task changes `src/a.ts`, which the repository's policy does not list under `auto_merge.planned-task`, so a person must merge this pull request",
       final: true,
     });
     // A glob names files, not directories: a test inside a directory named like a match is not
     // listed.
     expect(fix(["x.md/a.test.ts"], docs)).toMatchObject({ merge: false, final: true });
-    // The bump-deps list does not let a triage fix merge.
+    // The bump-deps list, or the old triage-fix one, does not let a planned task merge.
     const bumpOnly = {
       ...NO_POLICY,
-      auto_merge: { "triage-fix": [], "bump-deps": ["**"], "planned-task": [] },
+      auto_merge: { "triage-fix": ["**"], "bump-deps": ["**"], "planned-task": [] },
     };
     expect(fix(["README.md"], bumpOnly)).toMatchObject({ merge: false, final: true });
     // A symbolic link never merges without a person, even at a listed path.
     expect(
       mergeDecision(
         input({
-          eligibility: TRIAGE_FIX,
+          ...ANY_TASK,
           paths: ["docs/a.md"],
           policy: { ok: true, policy: docs },
           links: new Set(["docs/a.md"]),
@@ -249,13 +263,13 @@ describe("mergeDecision", () => {
     ).toEqual({
       merge: false,
       reason:
-        "this triage fix changes `docs/a.md`, a symbolic link or other non-file, so a person must merge this pull request",
+        "this planned task changes `docs/a.md`, a symbolic link or other non-file, so a person must merge this pull request",
       final: true,
     });
     // Nor does any path when the modes are unread; another run may read them, so not final.
     const unread = mergeDecision(
       input({
-        eligibility: TRIAGE_FIX,
+        ...ANY_TASK,
         paths: ["docs/a.md"],
         policy: { ok: true, policy: docs },
         links: null,
@@ -278,11 +292,10 @@ describe("mergeDecision", () => {
     });
   });
 
-  it("auto-merges no triage fix to what runs at deploy under this repository's policy", () => {
+  it("auto-merges no planned task to what runs at deploy under this repository's policy", () => {
     const policy = parsePolicy(policyText);
-    const fix = (path: string) =>
-      mergeDecision(input({ eligibility: TRIAGE_FIX, paths: [path], policy }));
-    for (const path of ["README.md", "docs/design/m1.md"]) {
+    const fix = (path: string) => mergeDecision(input({ ...ANY_TASK, paths: [path], policy }));
+    for (const path of ["README.md", "AGENTS.md", "docs/design/m1.md"]) {
       expect([path, fix(path)]).toEqual([path, { merge: true }]);
     }
     for (const path of [
@@ -294,7 +307,6 @@ describe("mergeDecision", () => {
       "apps/website/src/routes/index.tsx",
       "apps/website/vitest.config.mts",
       "vitest.workspace.json",
-      "AGENTS.md",
       "docs/a.md/b.test.ts",
     ]) {
       expect([path, fix(path)]).toEqual([
@@ -304,17 +316,17 @@ describe("mergeDecision", () => {
     }
   });
 
-  it("never merges a triage fix when the base commit's policy is invalid or unread", () => {
+  it("never merges a planned task when the base commit's policy is invalid or unread", () => {
     for (const policy of [{ ok: false as const, error: "not JSON" }, null]) {
-      expect(mergeDecision(input({ eligibility: TRIAGE_FIX, policy }))).toMatchObject({
+      expect(mergeDecision(input({ ...ANY_TASK, policy }))).toMatchObject({
         merge: false,
         reason: expect.stringContaining("`.agents/policy.json`"),
       });
     }
   });
 
-  it("never merges a triage fix whose file list may be incomplete", () => {
-    const fix = { eligibility: TRIAGE_FIX, paths: ["docs/a.md"] };
+  it("never merges a planned task whose file list may be incomplete", () => {
+    const fix = { ...ANY_TASK, paths: ["docs/a.md"] };
     expect(mergeDecision(input({ ...fix, fileCount: { listed: 1, changed: 1 } }))).toEqual({
       merge: true,
     });
@@ -327,7 +339,7 @@ describe("mergeDecision", () => {
     ]) {
       expect(mergeDecision(input({ ...fix, fileCount }))).toEqual({
         merge: false,
-        reason: `GitHub listed ${fileCount.listed} of the ${fileCount.changed} files this triage fix changes, so the factory cannot check them all`,
+        reason: `GitHub listed ${fileCount.listed} of the ${fileCount.changed} files this planned task changes, so the factory cannot check them all`,
       });
     }
     // A maintainer's pull request does not read it.
@@ -337,7 +349,7 @@ describe("mergeDecision", () => {
 
   it("merges a planned task only within auto_merge.planned-task and its task's files", () => {
     expect(mergeDecision(planned())).toEqual({ merge: true });
-    // Its own list, never triage-fix's.
+    // Its own list, never another kind's.
     const triageOnly = {
       ...NO_POLICY,
       auto_merge: { "triage-fix": ["**"], "bump-deps": ["**"], "planned-task": [] },
@@ -434,7 +446,7 @@ describe("mergeDecision", () => {
     });
   });
 
-  it("holds a planned task to the triage fix's floors", () => {
+  it("holds a planned task to the triage floors", () => {
     const all = {
       ...NO_POLICY,
       auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": ["**"] },

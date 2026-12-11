@@ -22,11 +22,6 @@ export const STATE_LABELS = {
     color: "d93f0b",
     description: "The factory reproduced this bug",
   },
-  fixProposed: {
-    name: "triage: fix proposed",
-    color: "0e8a16",
-    description: "The factory opened a pull request with a fix",
-  },
   notReproduced: {
     name: "triage: not reproduced",
     color: "c5def5",
@@ -120,8 +115,7 @@ const FEATURE_STATES = {
 } as const satisfies Record<Investigation["feature"]["recommendation"], TriageState>;
 
 /** The state an investigation ends in. Decided here, not by the agent. */
-export function finalState(investigation: Investigation, prOpened: boolean): TriageState {
-  if (prOpened) return "fixProposed";
+export function finalState(investigation: Investigation): TriageState {
   if (investigation.reproduction.status === "needs-info") return "needsInfo";
   if (investigation.kind === "feature") {
     return FEATURE_STATES[investigation.feature.recommendation];

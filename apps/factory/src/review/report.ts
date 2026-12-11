@@ -68,21 +68,21 @@ export interface MergeInput {
   draft: boolean;
   skipped: boolean;
   /**
-   * The repository's policy at the base commit (`readPolicyFile`), which a triage fix must also
-   * obey; null when it was not read. Only a triage fix needs it, and none merges without a valid
+   * The repository's policy at the base commit (`readPolicyFile`), which a planned task must also
+   * obey; null when it was not read. Only a planned task needs it, and none merges without a valid
    * one.
    */
   policy: ParsedPolicy | null;
   /**
    * The paths in `paths` that are, or were, symbolic links or not files at all
    * (`nonFilePaths`); null when the factory could not read the modes, which counts every path
-   * as one. Only a triage fix needs it.
+   * as one. Only a planned task needs it.
    */
   links: ReadonlySet<string> | null;
   /**
    * How many files GitHub listed (`listed`: the compare API's list when the review decides,
    * `pulls.listFiles` at merge) and how many the pull request says it changes (`changed_files`).
-   * Only a triage fix needs it: its `paths` are checked against the policy, so they must be every
+   * Only a planned task needs it: its `paths` are checked against the policy, so they must be every
    * path it changes.
    */
   fileCount: { listed: number; changed: number };
@@ -111,17 +111,16 @@ export type PlannedTask = { ok: true; files: string[] } | { ok: false; reason: s
 export const LIST_FILES_LIMIT = 3000;
 
 export type Eligibility =
-  | { eligible: true; as: "maintainer" | "triage-fix" }
+  | { eligible: true; as: "maintainer" }
   /** The build agent's pull request for task `task` of the plan board on issue `issue`. */
   | { eligible: true; as: "planned-task"; issue: number; task: string }
   | { eligible: false; reason: string };
 
 /** The App's own pull requests that merge only within the policy's `auto_merge` for their kind. */
-export type AppKind = Extract<AutoMergeKind, "triage-fix" | "planned-task">;
+export type AppKind = Extract<AutoMergeKind, "planned-task">;
 
 /** How a merge refusal names the pull request of `kind`. */
 const KIND_NAME: Record<AppKind, string> = {
-  "triage-fix": "triage fix",
   "planned-task": "planned task",
 };
 
@@ -141,18 +140,20 @@ function listPaths(paths: readonly string[]): string {
  * agent: the agent only gives the verdict. Hard rules, whatever the skill or the verdict say:
  *
  * - only an approval merges;
- * - only a maintainer's pull request (its author can push) or the factory's own triage fix;
+ * - only a maintainer's pull request (its author can push) or the factory's own planned task;
  * - only when every changed path is known, so the rules below see all of them;
  * - never a change to `.github/`, `.agents/` or `.vite-hooks/`: workflows run with deploy
  *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines;
- * - a triage fix, written from an untrusted issue, also never changes a file that runs in CI
- *   or at deploy time (`isSensitivePath`), nor a path the base commit's policy forbids a triage
- *   fix (`triageForbidden`), and merges only when that policy lists every changed path under
- *   `auto_merge["triage-fix"]` (`autoMergeAllows`), none a symbolic link, so a person merges
- *   every triage fix by default; never when that policy is invalid or unread;
- * - a planned task, built from an approved plan board, is held to the same rules as a triage fix,
- *   with `auto_merge["planned-task"]` in place of `auto_merge["triage-fix"]`, and merges only when
- *   its task is still on the approved board and every changed path is within the task's `files`.
+ * - a planned task, built by the factory's agents from an approved plan board (a bug board from
+ *   an untrusted issue included), also never changes a file that runs in CI or at deploy time
+ *   (`isSensitivePath`), nor a path the base commit's policy forbids (`triageForbidden`), and
+ *   merges only when that policy lists every changed path under `auto_merge["planned-task"]`
+ *   (`autoMergeAllows`), none a symbolic link, so a person merges every planned task by default;
+ *   never when that policy is invalid or unread; and only when its task is still on the approved
+ *   board and every changed path is within the task's `files`.
+ *
+ * The factory's triage agent no longer opens fix pull requests, so a `factory/triage-<n>` pull
+ * request left from before is not the factory's to merge (`eligibility()` in `pr.ts`).
  */
 export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.verdict !== "approve") return { merge: false, reason: "the review did not approve" };
@@ -179,9 +180,8 @@ export function mergeDecision(input: MergeInput): MergeDecision {
     };
   }
   const kind = input.eligibility.as;
-  if (kind === "triage-fix" || kind === "planned-task") {
-    const refused =
-      policyRefusal(input, kind) ?? (kind === "planned-task" ? plannedTaskRefusal(input) : null);
+  if (kind === "planned-task") {
+    const refused = policyRefusal(input, kind) ?? plannedTaskRefusal(input);
     if (refused) return refused;
     const sensitive = input.paths.filter(isSensitivePath);
     if (sensitive.length > 0) {
@@ -222,10 +222,11 @@ export function plannedTaskRefusal(
 
 /**
  * Why the repository's policy (`policy`, read at the base commit) refuses to merge an App pull
- * request of `kind` (a triage fix or a planned task) that changes `paths`, or null if it allows it. It refuses a file list that may be incomplete
+ * request of `kind` (a planned task) that changes `paths`, or null if it allows it. It refuses a
+ * file list that may be incomplete
  * (`fileCount`: GitHub lists at most `LIST_FILES_LIMIT` files), an invalid or unread policy, a path
- * the policy forbids a triage fix, or a symbolic link (`links`) that can stand in for one, as
- * `touchesPattern` explains, and then any path its `auto_merge["triage-fix"]` does not list
+ * the policy forbids (`triage_forbidden`), or a symbolic link (`links`) that can stand in for one, as
+ * `touchesPattern` explains, and then any path its `auto_merge[kind]` does not list
  * (`autoMergeAllows`), and any symbolic link, or any path at all when the modes are unknown. The
  * merge step checks it again against the newest base commit.
  */

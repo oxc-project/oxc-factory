@@ -1,26 +1,26 @@
 /**
- * The eval's build and triage cases: what the implement or fix turn is asked, what its report
- * says, and what the review that follows reads. Pure, so a test runs it with no model and no
- * clone: the runner injects the model, the tools, the diff and the `vp run ready` run, and this
- * module only shapes the agent's own prompts (`buildPrompt()`, `fixPrompt()`, `reviewPrompt()`),
+ * The eval's build and triage cases: what the implement turn is asked, what its report says, and
+ * what the review that follows reads. Pure, so a test runs it with no model and no clone: the
+ * runner injects the model, the tools, the diff and the `vp run ready` run, and this module only
+ * shapes the agent's own prompts (`buildPrompt()`, `reviewPrompt()`),
  * its own step budget (`implementStepBudget()`), its own report schemas and its own verdict
  * (`effectiveVerdict()`), so the eval and the factory cannot drift apart.
  *
  * A build case runs the implement turn of a task on an approved board, under the step budget the
- * task's size gets (`implementStepBudget()`), and a triage case the fix turn of an issue, under
- * the case's own cap. The case records only the issue, so the investigation a fix turn starts
- * from is the issue's own report (`caseInvestigation()`).
+ * task's size gets (`implementStepBudget()`). A triage case runs what the factory now does with a
+ * bug the triage agent confirmed: the implement turn of the one task on the board its hand-off
+ * writes (`caseBugBoard()`, `bugBoard()`). The case records only the issue, so the investigation
+ * the board's brief carries is the issue's own report.
  */
 import { implementStepBudget } from "../build/budget.ts";
 import { buildPrompt, SYSTEM_PROMPT as BUILD_SYSTEM_PROMPT } from "../build/prompt.ts";
 import { buildSchema } from "../build/report.ts";
 import type { Board, BoardTask } from "../plan/board.ts";
+import { bugBoard } from "../plan/implement.ts";
 import type { ChangedFile } from "../review/merge.ts";
 import type { PullRequestContext } from "../review/pr.ts";
 import { reviewPrompt, SYSTEM_PROMPT as REVIEW_SYSTEM_PROMPT } from "../review/prompt.ts";
 import { effectiveVerdict, reviewSchema, type Review, type Verdict } from "../review/report.ts";
-import { fixPrompt, SYSTEM_PROMPT as TRIAGE_SYSTEM_PROMPT } from "../triage/prompt.ts";
-import { fixSchema, type Investigation } from "../triage/report.ts";
 import type { ChangeCase } from "./case.ts";
 import { readToolInput } from "./tools.ts";
 
@@ -32,9 +32,43 @@ import { readToolInput } from "./tools.ts";
 export const CHANGE_BASE_REF = "eval-base";
 export const CHANGE_HEAD_REF = "eval";
 
-/** The system prompt the case's turn runs under: the agent's own, unchanged. */
-export function changeSystemPrompt(agent: ChangeCase["agent"]): string {
-  return agent === "build" ? BUILD_SYSTEM_PROMPT : TRIAGE_SYSTEM_PROMPT;
+/**
+ * The system prompt the case's turn runs under: the build agent's own, unchanged, for a triage
+ * case too, since the build agent fixes a bug the triage agent hands over.
+ */
+export function changeSystemPrompt(): string {
+  return BUILD_SYSTEM_PROMPT;
+}
+
+/** The task a triage case's bug board holds (`bugBoard()`). */
+const BUG_TASK = "t01";
+
+/**
+ * The board a triage case builds: the one the plan agent writes from the triage agent's hand-off
+ * of the case's bug (`bugBoard()`). The case records the issue, not the investigation the triage
+ * agent made of it, so the hand-off's summary is the issue's body, and nothing is claimed that
+ * the case did not record: no reproduction, root cause or files. The direction pin is never read
+ * by the turn's prompt, so its hash is left empty.
+ */
+export function caseBugBoard(entry: ChangeCase): Board {
+  const { repo, issue, title, body } = entry.input;
+  return bugBoard({
+    repo,
+    issue,
+    url: `https://github.com/${repo}/issues/${issue}`,
+    title,
+    body,
+    direction: { title, sha256: "", updated_at: "" },
+    baseSha: entry.commit,
+    runId: entry.id,
+    plannedAt: "",
+    bug: { summary: body, steps: "", evidence: "", rootCause: "", files: [], approved: false },
+  });
+}
+
+/** The task the case's turn builds: a build case's own, or a triage case's bug board's. */
+function caseTask(entry: ChangeCase): string | undefined {
+  return entry.agent === "triage" ? BUG_TASK : entry.input.task;
 }
 
 /** The task a build case builds, or null when the board has none by that id. */
@@ -44,69 +78,38 @@ export function boardTask(board: Board, id: string | undefined): BoardTask | nul
 
 /**
  * The step budget the case's turn runs under, as the factory sets the turn's `maxSteps`: the
- * implement budget of the task's size on the board (the largest for an `implement: run` board,
- * `implementStepBudget()`), or, for a triage case — whose fix turn runs on the agent's own cap —
- * and for a build case whose board is missing, the case's cap.
+ * implement budget of the task's size on the board (the largest for an `implement: run` board or
+ * a bug board, whose area is the whole repository, `implementStepBudget()`), or, for a case whose
+ * board is missing, the case's cap.
  */
 export function changeStepBudget(entry: ChangeCase, board: Board | null): number {
-  if (entry.agent !== "build" || board === null) return entry.caps.steps;
-  const task = boardTask(board, entry.input.task);
+  if (board === null) return entry.caps.steps;
+  const task = boardTask(board, caseTask(entry));
   if (task === null) return entry.caps.steps;
-  return implementStepBudget(task, board.source === "implement");
-}
-
-/**
- * The investigation a triage case's fix turn starts from. The case records the issue, not the
- * investigation the triage agent made of it, so the report is the issue itself: a bug, with the
- * title as its summary and the body as what the fix is for. Nothing is claimed that the case did
- * not record — the reproduction is `not-applicable` and the confidence low.
- */
-export function caseInvestigation(entry: ChangeCase): Investigation {
-  return {
-    kind: "bug",
-    summary: entry.input.title,
-    reproduction: { status: "not-applicable", steps: "", evidence: "" },
-    rootCause: entry.input.body,
-    confidence: "low",
-    duplicateOf: 0,
-    questions: [],
-    labels: [],
-    feature: {
-      recommendation: "none",
-      rationale: "",
-      paths: [],
-      suggestion: "none",
-      suggestionReason: "",
-    },
-  };
+  return implementStepBudget(task, board.source === "implement" || board.source === "bug");
 }
 
 export type ChangePrompt = { ok: true; prompt: string } | { ok: false; error: string };
 
 /**
- * The case's turn's prompt: the implement step's for a build case, with the approved board's
- * summary and the task, or the triage fix step's. A build case whose board has no task by its id
+ * The case's turn's prompt: the implement step's, with the board's summary and the task (a
+ * triage case's from its bug board, `caseBugBoard()`). A case whose board has no task by its id
  * cannot be run, and says so instead.
  */
 export function changePrompt(input: {
   entry: ChangeCase;
-  /** The repository's build or triage skill at the case's commit, as the prompt shows it. */
+  /** The repository's build skill at the case's commit, as the prompt shows it. */
   skill: string;
-  /** The approved board a build case builds; null for a triage case. */
+  /** The board the case builds: a build case's approved board, or a triage case's bug board. */
   board: Board | null;
   /** The turn's step budget, which the implement prompt states. */
   steps: number;
 }): ChangePrompt {
   const { entry, skill, board, steps } = input;
-  if (entry.agent === "triage") {
-    return { ok: true, prompt: fixPrompt(entry.commit, caseInvestigation(entry)) };
-  }
-  const task = board === null ? null : boardTask(board, entry.input.task);
+  const id = caseTask(entry);
+  const task = board === null ? null : boardTask(board, id);
   if (board === null || task === null) {
-    return {
-      ok: false,
-      error: `the case's board has no task ${entry.input.task ?? "(none)"}`,
-    };
+    return { ok: false, error: `the case's board has no task ${id ?? "(none)"}` };
   }
   return {
     ok: true,
@@ -129,16 +132,12 @@ export type ChangeReport =
   | { ok: false; error: string };
 
 /**
- * Reads the report the case's turn returned with the agent's own schema, as the step's structured
- * output would: the build report's `implemented`, or the fix report's `fixed` and its reason.
+ * Reads the report the case's turn returned with the build agent's own schema, as the step's
+ * structured output would: the build report's `implemented` and its reason.
  */
-export function readChangeReport(agent: ChangeCase["agent"], input: unknown): ChangeReport {
-  if (agent === "build") {
-    const read = readToolInput(buildSchema, input);
-    return read.ok ? { ok: true, built: read.input.implemented, reason: read.input.reason } : read;
-  }
-  const read = readToolInput(fixSchema, input);
-  return read.ok ? { ok: true, built: read.input.fixed, reason: read.input.reason } : read;
+export function readChangeReport(input: unknown): ChangeReport {
+  const read = readToolInput(buildSchema, input);
+  return read.ok ? { ok: true, built: read.input.implemented, reason: read.input.reason } : read;
 }
 
 /** What a command the runner runs in the clone answered. */
@@ -171,7 +170,7 @@ export interface ChangeDiff {
  * case is, so the review sees a pull request shaped like the one the agent reviews in production.
  */
 export function changePullRequest(entry: ChangeCase, diff: ChangeDiff): PullRequestContext {
-  const task = entry.input.task;
+  const task = caseTask(entry);
   return {
     number: entry.input.issue,
     url: `https://github.com/${entry.input.repo}/issues/${entry.input.issue}`,
@@ -186,9 +185,9 @@ export function changePullRequest(entry: ChangeCase, diff: ChangeDiff): PullRequ
     labels: [],
     files: diff.files,
     eligibility:
-      entry.agent === "build" && task !== undefined
+      task !== undefined
         ? { eligible: true, as: "planned-task", issue: entry.input.issue, task }
-        : { eligible: true, as: "triage-fix" },
+        : { eligible: false, reason: "the case names no task" },
   };
 }
 

@@ -22,7 +22,7 @@ export interface PlanRun {
 
 /** What a build or triage case's run left, as its steps read it. */
 export interface ChangeRun {
-  /** Whether the run built the change: the build agent's report, or the triage fix's. */
+  /** Whether the run built the change, by the build agent's report. */
   built: boolean;
   /** The model calls of the turn that did the work, as the agent counted them (`TurnSteps`). */
   steps: TurnSteps | null;
