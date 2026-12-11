@@ -420,3 +420,4 @@
 - 15:28Z Captain spec b659d43 approved: spec worker opens the docs PR; step 1a session worker queued after bugs 12+15.
 - 15:35Z User "yes": captain step 1 goes to the factory as one direction (relay.yml as a draft), filed with plan: run once the captain spec PR merges; text approved (text/issue-captain-step1.md). No session worker for 1a.
 - 15:40Z #188 merged (captain spec on main). Filed #191 (captain step 1) with plan: run.
+- 15:50Z check-in: #181–#183 closed by Closes #N but status/label stale (bug 17). #155 t04 #192 fixing, t06 #189 in review; #177 t02 #190 fixing; #191 planning.
