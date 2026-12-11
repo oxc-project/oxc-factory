@@ -398,3 +398,4 @@
 - 09:44Z #176 board out (5 tasks, q1). q1 a re-ticked as the user. Text audit at scratchpad factory-text-audit.md: cleaner-text direction proposed (file after #169/#173 merge), plus #176 summary double-escape bug.
 - 10:00Z User: "change all of them in a single pr in our session". Audit (2 passes) + web research in text/ on this branch; starting one worker.
 - 09:52Z Text worker session_018ogydbuVafe7VMHh5RnWmU (text/cleaner-factory-text). User added: simple English everywhere; AGENTS.md cleanup + guide for new skills/agents → same worker, second PR docs/agents-md-cleanup after the first.
+- 09:50Z check-in: #159 done (t05 #175 merged on its own). #171 (#169, 167dd31, +1143/-64) and #172 (#155 t03, a0b1401, +622/-44) approved, CI green, in area: asking the user. #176 board published (q1 answered a); #177 planning. #173 building.
