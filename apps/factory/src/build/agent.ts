@@ -13,12 +13,15 @@ import {
 } from "./outcome.ts";
 import { applyProgress, type TaskProgress } from "./progress.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
+import { recordedReport, type BuildReport, type RecordedReport } from "./report.ts";
 import { buildRunId, type LegacyBuildTrigger } from "./trigger.ts";
 
 /** Durable Object storage: each run's recorded result, by run id. */
 const RESULT_PREFIX = "result:";
 /** Durable Object storage: the task's progress comment and its runs (`TaskProgress`). */
 const PROGRESS_KEY = "progress";
+/** Durable Object storage: the implementer's report for each head it produced, by commit. */
+const REPORT_PREFIX = "report:";
 /** Durable Object storage: the newest turn's budget and the steps it started (`TurnSteps`). */
 const TURN_STEPS_KEY = "turnSteps";
 
@@ -111,6 +114,24 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
     const next = applyProgress(current, { ...input, now: Date.now() });
     if (next) await this.ctx.storage.put(PROGRESS_KEY, next);
     return next;
+  }
+
+  /**
+   * Records the implementer's own report for head `head`, the commit its pull-request step
+   * produced, capped (`recordedReport()`), so a later fix round's prompt shows what it built and
+   * why. The factory's own record of the report, never the pull request's body, which a writer can
+   * edit. Called from the workflow, in its pull-request step.
+   */
+  async recordReport(head: string, report: BuildReport): Promise<void> {
+    await this.ctx.storage.put(`${REPORT_PREFIX}${head}`, recordedReport(report));
+  }
+
+  /**
+   * The implementer's report for head `head`, or null when the factory kept none (a head built
+   * before it recorded one). Read by a fix round's load, for the head the review asked to change.
+   */
+  async report(head: string): Promise<RecordedReport | null> {
+    return (await this.ctx.storage.get<RecordedReport>(`${REPORT_PREFIX}${head}`)) ?? null;
   }
 
   /** Records the id of the task's progress comment, once a write created or found it. */

@@ -138,9 +138,31 @@ describe("fixFindings", () => {
       summary: "No.",
       findings: [finding("suggestion"), finding("blocking", "Broken."), finding("question")],
     });
-    expect(mixed).toEqual({ summary: "No.", findings: [finding("blocking", "Broken.")] });
+    expect(mixed.findings).toEqual([finding("blocking", "Broken.")]);
     const soft = fixFindings({ summary: "No.", findings: [finding("suggestion")] });
     expect(soft.findings).toEqual([finding("suggestion")]);
+  });
+
+  it("keeps the suggestions beside the blocking findings, and not twice when none blocks", () => {
+    const mixed = fixFindings({
+      summary: "No.",
+      findings: [finding("suggestion", "Consider it."), finding("blocking", "Broken.")],
+    });
+    expect(mixed).toEqual({
+      summary: "No.",
+      findings: [finding("blocking", "Broken.")],
+      suggestions: [finding("suggestion", "Consider it.")],
+    });
+    // With nothing blocking, every finding is already in `findings`.
+    const soft = fixFindings({ summary: "No.", findings: [finding("suggestion")] });
+    expect(soft.suggestions).toBeUndefined();
+  });
+
+  it("caps the suggestions too", () => {
+    const many = Array.from({ length: MAX_FIX_FINDINGS + 5 }, () => finding("suggestion"));
+    const capped = fixFindings({ summary: "No.", findings: [finding("blocking"), ...many] });
+    expect(capped.findings).toHaveLength(1);
+    expect(capped.suggestions).toHaveLength(MAX_FIX_FINDINGS);
   });
 
   it("caps the number of findings and the length of each text", () => {

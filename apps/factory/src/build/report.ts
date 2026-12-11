@@ -1,11 +1,13 @@
 /**
  * The build agent's output schema and what the factory writes from it: the pull request's title
- * and body. Pure, so it is unit-tested. Every piece of board or agent text reaches GitHub through
+ * and body, and the implementer's own report as the agent records it for a fix round's prompt.
+ * Pure, so it is unit-tested. Every piece of board or agent text reaches GitHub through
  * `src/markdown.ts`.
  */
 import { z } from "zod";
 import { agentMarkdown, blobLink, inlineCode, neutralize, neutralizeTitle } from "../markdown.ts";
 import type { BoardTask } from "../plan/board.ts";
+import { MAX_FIX_TEXT } from "../review/planned.ts";
 
 /** What the implementer returns at the end of its turn. */
 export const buildSchema = z.object({
@@ -29,6 +31,35 @@ function truncate(text: string, max: number): string {
 /** One line of board text: its whitespace collapsed. */
 function oneLine(text: string): string {
   return text.replaceAll(/\s+/g, " ").trim();
+}
+
+/** The first `max` code points of `text`, with an ellipsis when it was longer. */
+function cap(text: string, max: number): string {
+  const points = Array.from(text);
+  return points.length > max ? `${points.slice(0, max).join("")}…` : text;
+}
+
+/** Test paths a fix round's prompt shows at most, and the code points kept of one. */
+export const MAX_REPORT_TESTS = 20;
+const MAX_TEST_PATH = 500;
+
+/**
+ * The implementer's own report as the build agent records it for a fix round
+ * (`BuildAgent.recordReport()`): what it built and how it met the done conditions, and the tests it
+ * added or changed, each capped so the record stays small, as `fixFindings()` caps a review's. The
+ * factory's own record of the report, never the pull request's body, which a writer can edit.
+ */
+export interface RecordedReport {
+  summary: string;
+  tests: string[];
+}
+
+/** `report` as the build agent records it, for the head its pull-request step produced. */
+export function recordedReport(report: BuildReport): RecordedReport {
+  return {
+    summary: cap(report.summary.trim(), MAX_FIX_TEXT),
+    tests: report.tests.slice(0, MAX_REPORT_TESTS).map((path) => cap(path, MAX_TEST_PATH)),
+  };
 }
 
 /**

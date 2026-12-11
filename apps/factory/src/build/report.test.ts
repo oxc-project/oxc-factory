@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { BoardTask } from "../plan/board.ts";
+import { MAX_FIX_TEXT } from "../review/planned.ts";
 import {
   buildPrTitle,
   closingLine,
+  MAX_REPORT_TESTS,
+  recordedReport,
   renderBuildPrBody,
   withClosingLine,
   type BuildPrBodyInput,
@@ -108,5 +111,35 @@ describe("withClosingLine", () => {
   it("leaves another issue's closing line alone", () => {
     const other = `${body}\n\nCloses #8`;
     expect(withClosingLine(other, 7, false)).toBe(other);
+  });
+});
+
+describe("recordedReport", () => {
+  it("keeps the summary and the test paths, capped like a review's findings", () => {
+    const long = "x".repeat(MAX_FIX_TEXT + 10);
+    const tests = Array.from({ length: MAX_REPORT_TESTS + 5 }, (_, index) => `docs/${index}.md`);
+    const record = recordedReport({
+      implemented: true,
+      reason: "the reason is not kept",
+      summary: `  Adds it. ${long}  `,
+      tests: [...tests, long],
+    });
+    expect(record.tests).toEqual(tests.slice(0, MAX_REPORT_TESTS));
+    expect(Array.from(record.summary)).toHaveLength(MAX_FIX_TEXT + 1);
+    expect(record.summary.startsWith("Adds it. x")).toBe(true);
+    expect(record.summary.endsWith("…")).toBe(true);
+    // Only what a fix round's prompt shows: the summary and the tests.
+    expect(Object.keys(record).sort()).toEqual(["summary", "tests"]);
+  });
+
+  it("cuts a test path that is far too long", () => {
+    const record = recordedReport({
+      implemented: true,
+      reason: "",
+      summary: "",
+      tests: ["x".repeat(600)],
+    });
+    expect(record.tests[0]).toHaveLength(501);
+    expect(record.tests[0]?.endsWith("…")).toBe(true);
   });
 });
