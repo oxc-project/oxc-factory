@@ -2,7 +2,7 @@
   "board_sha": "b9433d7ac9ebe67a1c3b86cd80f9bb1e3bd1e42f",
   "budget_ms": 43200000,
   "handled_resume": 39020998062,
-  "sandbox_ms": 12124009,
+  "sandbox_ms": 14136453,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -31,13 +31,13 @@
     {
       "attempt": 1,
       "failures": 0,
-      "fix_cause": "conflict",
+      "fix_cause": null,
       "fix_rounds": 2,
-      "head": "eb00310e84fe842367fa627fe00679c172737d9d",
+      "head": "a6d0c46a45f3001efeb6deabfb34557d918bb6dc",
       "id": "t03",
       "pr": 172,
-      "reason": null,
-      "state": "fixing"
+      "reason": "its pull request conflicts, and its 2 fix rounds are used",
+      "state": "needs-person"
     },
     {
       "attempt": 0,
