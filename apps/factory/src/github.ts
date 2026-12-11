@@ -67,8 +67,23 @@ export function createReadToken(creds: AppCredentials, ref: RepoRef): Promise<Re
   return createScopedToken(creds, ref, { contents: "read" });
 }
 
-/** Read-only permissions a scoped token may ask for. */
-export type ReadPermissions = { contents?: "read"; metadata?: "read" };
+/**
+ * Read-only permissions a scoped token may ask for. `issues`, `pull_requests`, `contents`,
+ * `checks` and `actions` are what the captain's read tools need.
+ */
+export type ReadPermissions = {
+  contents?: "read";
+  metadata?: "read";
+  issues?: "read";
+  pull_requests?: "read";
+  checks?: "read";
+  actions?: "read";
+};
+
+/** Revokes an installation token right away, instead of waiting for its 1-hour expiry. */
+async function revokeInstallationToken(token: string): Promise<void> {
+  await new OctokitCore({ auth: token }).rest.apps.revokeInstallationAccessToken();
+}
 
 /**
  * A short-lived installation token for `ref` alone, with only `permissions`, all read-only.
@@ -90,9 +105,78 @@ export async function createScopedToken(
     token: data.token,
     appSlug: installation.app_slug,
     revoke: async () => {
-      await new OctokitCore({ auth: data.token }).rest.apps.revokeInstallationAccessToken();
+      await revokeInstallationToken(data.token);
     },
   };
+}
+
+/** A read-only token for one installation, and the repositories it covers. */
+export interface InstallationReadToken extends ReadToken {
+  /** The full names (`owner/repo`) of the repositories this token may read. */
+  repositories: string[];
+}
+
+/**
+ * One short-lived read-only token per installation that `refs` reach, each covering every
+ * repository in `refs` on that installation: the captain's read tools read this repository and
+ * the allowlist's with one token per installation, not one per repository.
+ *
+ * A repository the App is not installed on is left out of the tokens, so the caller sees it by
+ * comparing `repositories` with what it asked for. Revoke every token when the turn ends, and
+ * never let a token's text reach a step's result: create, use and revoke it inside the Durable
+ * Object or the step.
+ */
+export async function createInstallationReadTokens(
+  creds: AppCredentials,
+  refs: readonly RepoRef[],
+  permissions: ReadPermissions,
+): Promise<InstallationReadToken[]> {
+  const app = new App({ appId: creds.appId, privateKey: creds.privateKey });
+  const installations = new Map<number, { appSlug: string; owner: string; repos: string[] }>();
+  for (const ref of refs) {
+    let installation: { id: number; app_slug: string };
+    try {
+      ({ data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref));
+    } catch (error) {
+      // 404: the App is not installed on this repository, so no token can read it.
+      if (httpStatus(error) === 404) continue;
+      throw error;
+    }
+    const known = installations.get(installation.id);
+    if (known) {
+      if (!known.repos.includes(ref.repo)) known.repos.push(ref.repo);
+    } else {
+      // One installation belongs to one account, so its repositories share this owner.
+      installations.set(installation.id, {
+        appSlug: installation.app_slug,
+        owner: ref.owner,
+        repos: [ref.repo],
+      });
+    }
+  }
+  const tokens: InstallationReadToken[] = [];
+  try {
+    for (const [installationId, installation] of installations) {
+      const { data } = await app.octokit.rest.apps.createInstallationAccessToken({
+        installation_id: installationId,
+        repositories: installation.repos,
+        permissions,
+      });
+      tokens.push({
+        token: data.token,
+        appSlug: installation.appSlug,
+        repositories: installation.repos.map((repo) => `${installation.owner}/${repo}`),
+        revoke: async () => {
+          await revokeInstallationToken(data.token);
+        },
+      });
+    }
+  } catch (error) {
+    // Do not leave the tokens already made live behind when a later one fails.
+    await Promise.all(tokens.map((token) => token.revoke().catch(() => {})));
+    throw error;
+  }
+  return tokens;
 }
 
 /**
@@ -193,6 +277,29 @@ export async function hasWriteAccess(
     });
     // `permission` folds maintain into write and triage into read.
     return data.permission === "admin" || data.permission === "write";
+  } catch (error) {
+    if (httpStatus(error) === 404) return false;
+    throw error;
+  }
+}
+
+/**
+ * Whether `login` is a maintainer of `ref`: `maintain` or `admin`, read live. Stricter than
+ * `hasWriteAccess()`, which folds maintain into write; only the captain's requests need it.
+ */
+export async function hasMaintainAccess(
+  github: Octokit,
+  ref: RepoRef,
+  login: string,
+): Promise<boolean> {
+  try {
+    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+      ...ref,
+      username: login,
+    });
+    // `permission` folds maintain into write, so only `role_name` tells a maintainer from a
+    // writer.
+    return data.role_name === "admin" || data.role_name === "maintain";
   } catch (error) {
     if (httpStatus(error) === 404) return false;
     throw error;
