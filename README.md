@@ -67,7 +67,7 @@ How each agent works, and how to use it on a repository, is in [`docs/agents/`](
 
 ## Deploy
 
-The [Deploy workflow](.github/workflows/deploy.yml) runs on every push to `main` that touches the apps or the dependencies, and on demand from the Actions tab. It runs `vp run ready`, then deploys both Workers with their secrets, so code and secrets always change together. It needs no Docker.
+The [Deploy workflow](.github/workflows/deploy.yml) runs on every push to `main` that touches the apps or the dependencies, and on demand from the Actions tab. It runs `vp run ready` in a job with no secrets, then, in a second job that holds them, builds again from its own checkout and deploys both Workers with their secrets, so code and secrets always change together. No test runs where the secrets are. It needs no Docker.
 
 To set up a factory of your own:
 

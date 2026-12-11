@@ -499,17 +499,34 @@ describe("mergeDecision", () => {
     expect(decide(["src/a.ts"], { verdict: "comment" })).toMatchObject({ merge: false });
   });
 
-  it("auto-merges only docs planned tasks under this repository's policy", () => {
+  it("auto-merges only docs and test planned tasks under this repository's policy", () => {
     const policy = parsePolicy(policyText);
-    for (const path of ["README.md", "AGENTS.md", "docs/design/m1.md"]) {
+    for (const path of [
+      "README.md",
+      "AGENTS.md",
+      "docs/design/m1.md",
+      "apps/factory/src/review/report.test.ts",
+      "apps/factory/src/workers-test/workflows/plan.test.ts",
+      "apps/factory/src/eval/case.test.ts",
+      "apps/website/src/run-text.test.ts",
+    ]) {
       expect(
         mergeDecision(planned({ paths: [path], policy, plannedTask: { ok: true, files: ["**"] } })),
       ).toEqual({ merge: true });
     }
-    // Tests run in the deploy job before its secrets step, so they stay a person's.
+    // Tests run in a deploy job without secrets. What runs with them stays a person's: the
+    // Worker's code, the test fakes it does not bundle but that are no test, the eval (which runs
+    // with the AI Gateway secrets), the build configs, and a website route, which a `.test.ts`
+    // under `routes/` would be.
     for (const path of [
       "apps/factory/src/index.ts",
-      "apps/factory/src/review/report.test.ts",
+      "apps/factory/src/workers-test/fakes/github.ts",
+      "apps/factory/src/eval/case.ts",
+      "apps/factory/src/eval/cases/build-107-t01.json",
+      "apps/factory/scripts/eval.ts",
+      "apps/factory/src/review/report.test.tsx",
+      "apps/website/src/routes/x.test.ts",
+      "apps/website/src/server/runs.ts",
       "docs/x.test.ts",
       "docs/a.md/b.test.ts",
       "apps/factory/vite.config.ts",
