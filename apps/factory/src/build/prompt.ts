@@ -78,14 +78,16 @@ export interface TaskAnswer {
 /**
  * The answers the build prompt shows for task `taskId`: those of the detail questions whose
  * `tasks` name it (`BoardQuestion["tasks"]`), in the board's order. A design question's answer
- * changed the task list itself, so no brief follows it, and a question that names no task (a
- * design question, or one planned before questions named tasks) is not shown.
+ * changed the task list itself, so no brief follows it. A detail question that names no tasks at
+ * all (one planned before questions named tasks) is shown to every task, so the answer of a patch
+ * reaches the build; a question with `tasks: []` names no task, and is shown to none.
  */
 export function answersForTask(board: Board, taskId: string): TaskAnswer[] {
   const answers: TaskAnswer[] = [];
   for (const [index, question] of board.questions.entries()) {
     if (question.kind === "design") continue;
-    if (!(question.tasks ?? []).includes(taskId)) continue;
+    // Absent `tasks` is every task (a board planned before questions named tasks); `[]` is none.
+    if (question.tasks !== undefined && !question.tasks.includes(taskId)) continue;
     const answer = board.answers[index];
     if (answer === undefined) continue;
     answers.push({ question, answer });

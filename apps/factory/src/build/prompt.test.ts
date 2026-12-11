@@ -205,11 +205,38 @@ describe("the answers beside a task's brief", () => {
       question,
       { ...question, id: "q2", tasks: ["t02"] },
       { ...question, id: "q3", kind: "design", tasks: undefined },
-      { ...question, id: "q4", tasks: undefined },
+      { ...question, id: "q4", tasks: [] },
     ];
     const answers = questions.map((item) => ({ ...answer, question: item.id }));
     expect(answersForTask(board(questions, answers), "t01")).toEqual([{ question, answer }]);
     expect(answersForTask(board(questions, answers), "t03")).toEqual([]);
+  });
+
+  it("takes a question with no tasks at all for every task, in the board's order", () => {
+    // A board planned before questions named tasks: no `kind`, no `tasks`, so its patch's
+    // answer would otherwise reach no build.
+    const everyTask: BoardQuestion = { ...question, id: "q5", kind: undefined, tasks: undefined };
+    const named: BoardQuestion = { ...question, id: "q2", tasks: ["t02"] };
+    const questions: BoardQuestion[] = [everyTask, named];
+    const answers = questions.map((item) => ({ ...answer, question: item.id }));
+    const forT02 = answersForTask(board(questions, answers), "t02");
+    expect(forT02.map((item) => item.question.id)).toEqual(["q5", "q2"]);
+    expect(forT02).toEqual([
+      { question: everyTask, answer: { ...answer, question: "q5" } },
+      { question: named, answer: { ...answer, question: "q2" } },
+    ]);
+    expect(answersForTask(board(questions, answers), "t03")).toEqual([
+      { question: everyTask, answer: { ...answer, question: "q5" } },
+    ]);
+  });
+
+  it("leaves out a design question with no tasks, and a question with no tasks listed", () => {
+    const design: BoardQuestion = { ...question, id: "q3", kind: "design", tasks: undefined };
+    const none: BoardQuestion = { ...question, id: "q4", tasks: [] };
+    const questions: BoardQuestion[] = [design, none];
+    const answers = questions.map((item) => ({ ...answer, question: item.id }));
+    expect(answersForTask(board(questions, answers), "t01")).toEqual([]);
+    expect(answersForTask(board(questions, answers), "t02")).toEqual([]);
   });
 
   it("shows the question, the chosen option and who answered, with the precedence rule", () => {
