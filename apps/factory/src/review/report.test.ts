@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import policyText from "../../../../.agents/policy.json?raw";
 import { NO_POLICY, parsePolicy } from "../policy.ts";
+import type { ImportEvidence } from "./imports.ts";
 import { changedPaths, retargetedReason } from "./merge.ts";
 import { headControlledByAuthor, type PullRequestContext } from "./pr.ts";
 import { escapeWrapperTags, renderFiles, renderPullRequest } from "./prompt.ts";
@@ -76,6 +77,30 @@ function planned(overrides: Partial<MergeInput> = {}): MergeInput {
   });
 }
 
+/**
+ * The import check's evidence for a change: each file's text at the reviewed head and at the base
+ * commit, with a line the diff adds unless `additions` says otherwise.
+ */
+function imported(
+  files: readonly {
+    path: string;
+    head?: string | null;
+    base?: string | null;
+    additions?: number;
+  }[],
+): ImportEvidence {
+  return {
+    changed: files.map((file) => ({
+      path: file.path,
+      status: "modified",
+      additions: file.additions ?? 1,
+      deletions: 0,
+      head: file.head === undefined ? "" : file.head,
+      base: file.base === undefined ? null : file.base,
+    })),
+  };
+}
+
 function input(overrides: Partial<MergeInput> = {}): MergeInput {
   return {
     verdict: "approve",
@@ -90,6 +115,7 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     fileCount: { listed: 1, changed: 1 },
     retargetedTo: null,
     plannedTask: null,
+    imports: null,
     ...overrides,
   };
 }
@@ -302,8 +328,17 @@ describe("mergeDecision", () => {
         auto_merge_except: { "planned-task": ["apps/factory/src/review/"] },
       },
     };
+    // The import check's evidence for a file that adds no import, so its rules show alone.
     const decide = (path: string, extra: Partial<MergeInput> = {}) =>
-      mergeDecision(input({ ...ANY_TASK, paths: [path], policy, ...extra }));
+      mergeDecision(
+        input({
+          ...ANY_TASK,
+          paths: [path],
+          policy,
+          imports: imported([{ path }]),
+          ...extra,
+        }),
+      );
     // auto_merge allows every path, and the deny-list names this one.
     expect(decide("apps/factory/src/review/report.ts")).toEqual({
       merge: false,
@@ -330,7 +365,15 @@ describe("mergeDecision", () => {
       policy: { ...ALLOW_ALL, auto_merge_except: { "planned-task": ["apps/*/src/"] } },
     };
     const link = (links: ReadonlySet<string> | null) =>
-      mergeDecision(input({ ...ANY_TASK, paths: ["apps/web"], policy: globbed, links }));
+      mergeDecision(
+        input({
+          ...ANY_TASK,
+          paths: ["apps/web"],
+          policy: globbed,
+          links,
+          imports: imported([{ path: "apps/web" }]),
+        }),
+      );
     expect(link(new Set(["apps/web"]))).toEqual({
       merge: false,
       reason:
@@ -353,6 +396,55 @@ describe("mergeDecision", () => {
           policy: { ok: true, policy: ALLOW_ALL },
         }),
       ),
+    ).toEqual({ merge: true });
+  });
+
+  it("never merges a planned task that adds an import of a module auto_merge_except denies", () => {
+    const policy = {
+      ok: true as const,
+      policy: {
+        ...ALLOW_ALL,
+        auto_merge_except: { "planned-task": ["apps/factory/src/sandbox/"] },
+      },
+    };
+    const path = "apps/factory/src/review/a.test.ts";
+    const decide = (imports: ImportEvidence | null) =>
+      mergeDecision(input({ ...ANY_TASK, paths: [path], policy, imports }));
+    expect(
+      decide(imported([{ path, head: 'import { agent } from "../sandbox/agent.ts";\n' }])),
+    ).toEqual({
+      merge: false,
+      reason:
+        'this planned task adds an import of `apps/factory/src/sandbox/agent.ts` in `apps/factory/src/review/a.test.ts`, which the repository\'s policy lists under auto_merge_except["planned-task"], so a person must merge this pull request',
+      final: true,
+    });
+    // An import the deny-list does not name still merges.
+    expect(
+      decide(imported([{ path, head: 'import { importsDenied } from "./imports.ts";\n' }])),
+    ).toEqual({ merge: true });
+    // A dynamic import and a statement the check cannot read refuse too.
+    expect(
+      decide(imported([{ path, head: 'const m = await import("../sandbox/agent.ts");\n' }])),
+    ).toMatchObject({ merge: false, final: true });
+    expect(decide(imported([{ path, head: "import { a }\n" }]))).toMatchObject({
+      merge: false,
+      final: true,
+    });
+    // A file the check cannot read, and evidence it was never given, fail closed.
+    const unread = decide(imported([{ path, head: null }]));
+    expect(unread).toMatchObject({ merge: false, reason: expect.stringContaining(path) });
+    expect(unread).not.toHaveProperty("final");
+    const missing = decide(null);
+    expect(missing).toMatchObject({
+      merge: false,
+      reason: expect.stringContaining('auto_merge_except["planned-task"]'),
+    });
+    expect(missing).not.toHaveProperty("final");
+    // A file the diff only removes imports nothing, and is never read.
+    expect(decide(imported([{ path, head: null, additions: 0 }]))).toEqual({ merge: true });
+    // A policy without the key behaves exactly as before, with or without evidence.
+    expect(
+      mergeDecision(input({ ...ANY_TASK, paths: [path], policy: { ok: true, policy: ALLOW_ALL } })),
     ).toEqual({ merge: true });
   });
 
