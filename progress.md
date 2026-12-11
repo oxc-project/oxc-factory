@@ -409,3 +409,4 @@
 - 12:30Z User "merge?": auto-merge on #179 (fcbf0de, factory-approved, skills). Next: #180 rebase, approve #177.
 - 12:41Z #179 merged (cleaner factory text). Approved #177 (q1 detail, recommended a stands; within delegation). #180 worker rebasing + retargeting to main. Watch the first run after deploy for asks-minimize-failed.
 - 12:50Z User "yes": filed #181 (eval: budget/report/compare, bug 8 minus A1), #182 (bug-board prompt + docs, bugs 10+16), #183 (detail question without tasks → every task, bug 14), each implement: run. #180 at 37126c6 awaiting factory review.
+- 12:58Z #176 t01 failed non-retryable (area missing closing.test.ts from #178). User "yes": posted the amendment comment as the user and added plan: run on #176 (task feedback isn't taken after approval). Re-approve the new board after review. Gotcha: a board planned before a sibling merge can miss new files that fixtures need.
