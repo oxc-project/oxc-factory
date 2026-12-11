@@ -380,3 +380,4 @@
 - 05:02Z t08 close-out ticked 04:55Z; #121 done (t08 merged, plan: building off). plan: approved on #155 waits for the user's approval (permission check).
 - 05:16Z #155 approved 05:03Z (user's go): plan: building, t01+t02 building. Reviewed #159's board (q1 a by the user, no replan, areas in plan/, plan skill, website plan-board, docs; overlaps #155 only at t05 and AGENTS.md): approving it.
 - 05:48Z check-in: #159 approved 05:17Z, building. #163 (#155 t01, review skill, 6b7bdb6) and #164 (#159 t02, plan skill + prompt.ts, 20726cb) approved, CI green, in area, both change .agents/skills: asking the user to enqueue. #165 (#159 t01) in review.
+- 05:55Z User "yes": enabled auto-merge (squash) on #163 (6b7bdb6) and #164 (20726cb).
