@@ -19,6 +19,7 @@ oxc-factory is a Vite+ monorepo of Cloudflare Workers (pnpm workspace under `app
 - **The cap.** A task's area is what one build reads and changes: at most 40 files at the commit you plan from (`MAX_TASK_FILES` in `apps/factory/src/plan/board.ts`). The factory counts the files each task's area matches there and refuses a plan over the cap, naming the task and its count. Split the task, or narrow its area to the files the work needs: a task that names a package's whole `src/` is several tasks.
 - **The step budget.** Size a task against the build's step budget: S gets 100 tool steps, M 175 and L 250 (`STEP_BUDGETS` in `apps/factory/src/build/budget.ts`), a step being one tool call, and a turn that spends its steps ends before the work does. Work that would not fit L is two tasks.
 - **Its own area.** Check that each task can do its work within its own area. When its code or tests need something a dependency must provide — a fake, a helper, an export, a type — that dependency's brief says to provide it, and the task's `depends_on` names it. Otherwise the task reaches for a file it may not change, and the build stops.
+  Its area also holds every file its change must touch, the callers of what it changes included: when a task changes a type, a function or an export, search the clone for the files that read it, and add them to its area. When that pulls in another task's files, merge the two tasks or make one depend on the other.
 
 ## File areas
 

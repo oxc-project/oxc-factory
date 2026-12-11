@@ -184,4 +184,12 @@ describe("the system prompt's size and dependency rules", () => {
       "a fake, a helper, an export — that dependency's brief says to provide it",
     );
   });
+
+  it("holds the callers of what a task changes in its area", () => {
+    expect(SYSTEM_PROMPT).toContain(
+      "the callers of a type, a function or an export it changes included",
+    );
+    expect(SYSTEM_PROMPT).toContain("search the clone for the files that read it");
+    expect(SYSTEM_PROMPT).toContain("merge the two tasks or make one depend on the other");
+  });
 });
