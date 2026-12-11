@@ -21,6 +21,7 @@ export const PROGRESS_STAGES = [
   "verifying",
   "fixing-gate",
   "verifying-again",
+  "self-reviewing",
   "opening-pr",
   "drafting",
 ] as const;
@@ -396,6 +397,7 @@ const STAGE_PHRASES: Record<ProgressStage, string> = {
   verifying: "verifying the change (area, policy, `vp run ready`)",
   "fixing-gate": "fixing what `vp run ready` reported",
   "verifying-again": "verifying the change again",
+  "self-reviewing": "reviewing its own change",
   "opening-pr": "opening the pull request",
   drafting: "posting the drafted diff",
 };
