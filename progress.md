@@ -395,3 +395,4 @@
 - 09:02Z M3 spec draft: wip/self-development-m3 @ 14413d1 (questions A-H to the user).
 - 09:22Z #174 merged (M3 spec on main). Filed #176 (M3 direction 1: conflict rounds + person close-out) with plan: run. Direction 2 waits for the user's yes on adding index.ts, tools.ts, run-queue-decision.ts, fix-command.ts, model.ts to its deny-list (#174 review suggestion); direction 3 file area to include relay.yml, plan/webhook.ts, plan/workflow.ts when drafted (other #174 suggestion).
 - 09:30Z User "yes": filed #177 (M3 direction 2: auto_merge_except deny-list + importsDenied(); plus index.ts, tools.ts, run-queue-decision.ts, fix-command.ts, model.ts) with plan: run. A person merges every PR of it.
+- 09:44Z #176 board out (5 tasks, q1). q1 a re-ticked as the user. Text audit at scratchpad factory-text-audit.md: cleaner-text direction proposed (file after #169/#173 merge), plus #176 summary double-escape bug.

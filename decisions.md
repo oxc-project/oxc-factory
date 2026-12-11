@@ -231,3 +231,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-11 09:10Z (r8): M3 spec questions
 - Spec: wip/self-development-m3 @ 14413d1 (docs/design/self-development-m3.md). User: "all recommended, H in parallel" → A data-gated two-step widening (≥20 reviewed tasks, no approved defect, needs-person <10 %, <1.5 fix rounds/merged task); B the full deny-list table; C no stacks in M3; D MAX_CONFLICT_ROUNDS=3 separate cap; E prose coordinator replies with an optional one-tick proposal; F token+time caps with a writer's /budget; G a writer-merged PR with "Builds #<n> tNN" closes out a person/drafted task (tick stays); H directions 1 (conflicts + close-outs) and 2 (auto-merge machinery) filed in parallel, 3 (budgets + coordinator) after #155 lands.
+
+## 2026-12-11 09:44Z (r8): #176 q1
+- User: "a" (advance step re-reads siblings' mergeable in the existing pull-request read). r8 unticked and re-ticked q1 a as the user.
