@@ -21,11 +21,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: deploy
+  # Every check and test, in a job that holds no secrets: a test file can merge without a
+  # person (`.agents/policy.json`, `auto_merge["planned-task"]`), so no test runs where the
+  # deploy's secrets are.
+  ready:
+    name: ready
     runs-on: ubuntu-latest
-    env:
-      CF_SEND_TELEMETRY: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,8 +35,30 @@ jobs:
         with:
           node-version: "26"
           cache: true
-      # Generates Worker types, checks, and builds; the deploy below uploads this build.
       - run: vp run ready
+
+  deploy:
+    name: deploy
+    needs: ready
+    runs-on: ubuntu-latest
+    env:
+      CF_SEND_TELEMETRY: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No dependency cache: a job that runs tests (`ready` above, ci.yml on `main`) can write
+      # the cache this would restore, and so reach the deploy through it. The install fetches
+      # every package by its lockfile integrity instead.
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          node-version: "26"
+          cache: false
+      # Generates Worker types and builds, from this job's own checkout, never from the `ready`
+      # job's output; the deploy below uploads this build. No test runs here. The build runs the
+      # Vite and Cloudflare configs and the package scripts, which the policy's
+      # `tests_and_build_configs_run_at_deploy` keeps from merging without a person.
+      - run: vp run -r typegen && vp run -r build
       # Secrets reach only this step. They are uploaded with the new Worker version, so code
       # and secrets always change together.
       - name: Deploy factory

@@ -4,7 +4,13 @@
   "auto_merge": {
     "triage-fix": ["README.md", "docs/**/*.md"],
     "bump-deps": [],
-    "planned-task": ["README.md", "AGENTS.md", "docs/**/*.md"]
+    "planned-task": [
+      "README.md",
+      "AGENTS.md",
+      "docs/**/*.md",
+      "apps/factory/src/**/*.test.ts",
+      "apps/website/src/*.test.ts"
+    ]
   },
   "tests_and_build_configs_run_at_deploy": true
 }
