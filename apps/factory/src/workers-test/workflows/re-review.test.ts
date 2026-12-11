@@ -348,7 +348,7 @@ describe("a re-review of a fix round's head", () => {
     // report to judge each.
     await run.step("record-review");
     const asked = fakeModel().requests[0]?.lastUserText ?? "";
-    expect(asked).toContain(`<previous_review head="${ROUND_HEAD}" run="${ROUND_REVIEW_RUN}">`);
+    expect(asked).toContain(`<review head="${ROUND_HEAD}" run="${ROUND_REVIEW_RUN}">`);
     expect(asked).toContain("1. blocking docs/a.md:1");
     expect(asked).toContain("The note does not say why it exists.");
     expect(asked).toContain("`still-open`");
@@ -417,7 +417,7 @@ describe("a re-review of a fix round's head", () => {
     const run = await start(trigger(ROUND_HEAD), mockOutside);
     expect(await run.step("read-previous-verdict")).toBeNull();
     await run.waitForStatus("complete");
-    expect(fakeModel().requests[0]?.lastUserText ?? "").not.toContain("<previous_review");
+    expect(fakeModel().requests[0]?.lastUserText ?? "").not.toContain("<review head=");
     expect(postedReviews()[0]).toContain("### Review: approved");
     const recorded = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
       agent.verdict(ROUND_HEAD),
