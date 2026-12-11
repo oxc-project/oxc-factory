@@ -418,3 +418,4 @@
 - 15:00Z #184 #187 #185 #186 merged (#181/#182/#183 done; #177 t01 in). User "get all pr merge first": #172 approved at eeec418, auto-merge on; #180 rebases once more after #172 (then nothing else lands before it). #176 stuck on bug 15 (two plan: runs gave questions revisions): bugs 12+15 worker waits until the PRs are merged.
 - 15:18Z #180 merged (AGENTS.md cleanup, docs/adding-agents.md, simple English). All open PRs merged. Bug list: review sandbox lost mid-review twice on #180 (bug 3 again): review should retry, not post a partial comment. Captain spec answers to the user pending confirm.
 - 15:28Z Captain spec b659d43 approved: spec worker opens the docs PR; step 1a session worker queued after bugs 12+15.
+- 15:35Z User "yes": captain step 1 goes to the factory as one direction (relay.yml as a draft), filed with plan: run once the captain spec PR merges; text approved (text/issue-captain-step1.md). No session worker for 1a.
