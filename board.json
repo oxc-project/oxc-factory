@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 159,
+  "direction": {
+    "title": "Planner experience: name a plan's schema failure, and keep each brief's changes inside its task's area",
+    "sha256": "da1379868ecfd210420be28a33a2cb2926135165d67e99e31109b772ec011f99",
+    "updated_at": "2026-12-11T00:46:54Z"
+  },
+  "base_sha": "a1a743fc3680a4dda5b8d0fc445b115a0c7a2010",
+  "plan_run": "plan-159-actions-48684578181",
+  "planned_at": "2026-12-11T00:51:56.518Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Two failures on #124 cost a writer time: a plan run whose schema failure the notice could only call \"the plan did not match its schema\", and a task whose widened types were read by files outside its area, so its build could not pass `vp check`. Three changes fix both.\n\n**The notice names a schema failure.** A planner turn whose output fails its schema is reported with up to three failing paths, such as `questions[0].options[0]: expected string`, read from the Zod error's issues (`path`, `code`, `expected`) in the record-failure step, never from message text. A segment shows only when it is an array index or a key the output schema declares there; a key the model chose shows as `?`. The `questions` and `fix-questions` steps get the planner's cause in the notice, as `plan` and `fix-plan` already do.\n\n**The callers rule.** The plan skill and the planner's system prompt tell the planner a task's area holds every file its change must touch, including the callers of a type, function or export it changes, which it finds by searching the clone; when that pulls in another task's files, it merges the tasks or adds a dependency. The skill's diff stays small; a person merges it.\n\n**A factory check.** `validatePlan()` refuses a task whose named change lies outside its area, naming the task, file and area, before a board is published, so the fix-plan round fixes it. How it finds them is q1; on its recommendation each task returns an optional `changes` list checked against its `files`, resolved against the tree the plan run reads — a path naming no file at the commit (one the task creates) is no error. It runs in the plan run only, like the file count: `checkBoard()` and every existing board are unchanged, and the board page shows the list.\n\n`docs/agents/plan.md` and `AGENTS.md` describe all three. Out of scope: retrying the planner on its schema errors, the build agent's failure phrases, #123's own rules, widening an area after approval.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "`validatePlan()` is to refuse a task whose named change lies outside its area, before a board is published. How does the check find a task's named changes? (The direction's own question. Whatever the answer, files named only to read stay allowed, and the check runs in the plan run only, never on an approval.)",
+      "options": {
+        "a": "A new optional `changes` list per task: the paths the build creates or edits, checked against `files`. Structured data the check reads without parsing prose, and the board page can show it.",
+        "b": "The brief's backticked paths, with a fixed `Read first:` line exempt: the check reads the brief's own prose.",
+        "c": "No factory check: the skill's callers rule alone guides the planner, and nothing is refused."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "t01 (M): the notice names a schema failure: up to three paths from the Zod issues, a model-chosen key as `?`, expected type and code, and the count of the rest; `questions`/`fix-questions` steps get the planner's cause too (plan/report.ts, report.test.ts, workflow.ts)",
+    "t02 (S): the callers rule in the skill and the system prompt: a task's area holds every file its change touches, callers of what it changes included, found by searching the clone; merge tasks or depend when that pulls in another's (.agents/skills/plan/SKILL.md, plan/prompt.ts, prompt.test.ts)",
+    "t03 (M): validatePlan() refuses a named change outside its task's area: per q1, an optional `changes` list per task checked against `files`, paths resolved against the tree the count-files step reads; a path naming no file at the commit is no error (plan/board.ts, count.ts, fit.ts, workflow.ts)",
+    "t04 (S): the board page shows each task's `changes` beside its files (apps/website/src/plan-board.ts, plan-board.test.ts, routes/plans/)",
+    "t05 (S): docs/agents/plan.md (the failure notice and the checks) and AGENTS.md (the plan rules and the code map) describe the changes"
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-11T00:51:56.518Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
