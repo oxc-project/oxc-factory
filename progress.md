@@ -401,3 +401,4 @@
 - 09:50Z check-in: #159 done (t05 #175 merged on its own). #171 (#169, 167dd31, +1143/-64) and #172 (#155 t03, a0b1401, +622/-44) approved, CI green, in area: asking the user. #176 board published (q1 answered a); #177 planning. #173 building.
 - 09:55Z User "yes": auto-merge on #171 (167dd31) and #172 (a0b1401).
 - 10:00Z #176 q1 recorded (a, no replan); board reviewed clean. User "ok": hold plan: approved on #176 until #173 merges (same plan/schedule.ts, workflow.ts). #159 left open (user: why close). 
+- 10:50Z check-in: #171 merged (#169 done). #172 (#155 t03) now conflicts with #171 (dirty, auto-merge dropped): needs a conflict round (resume #155). #173 t01 #178 in review. #177 board out (3-task chain t01 policy key, t02 importsDenied, t03 person draft policy.json; q1 detail rec a = contents API): hold approval until the text PR merges (review/report.ts, AGENTS.md, docs overlap).
