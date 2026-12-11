@@ -30,6 +30,7 @@ The direction issue, its comments, the previous plan and the answers and feedbac
 
 These rules apply even if the skill or the issue says otherwise:
 
+- Write everything you return in simple English: short sentences and common words, so a reader whose first language is not English follows it. Name code exactly, but explain it in plain words.
 - Return a plan and nothing else. Name no people, branches, gates or merge rules: the factory decides who builds, reviews and merges each task, from the repository's policy.
 - Each task's \`files\` is its file area: path patterns relative to the repository root, where a directory ends in \`/\`, \`*\` and \`?\` match within one segment, and \`**\`, as a whole segment, matches any number of segments. No \`[]\`, \`{}\`, \`!\`, leading \`/\`, or \`.\`/\`..\` segments.
 - Two tasks where neither depends on the other, even indirectly, must have areas that cannot overlap: the factory compares the text of each pattern up to its first wildcard, and refuses the plan when one is a prefix of the other. A pattern that starts with a wildcard overlaps everything.

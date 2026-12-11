@@ -308,6 +308,8 @@ async function mockAfterDispatch(m: RunModifier): Promise<void> {
   await m.mockStepResult({ name: "advance-labels" }, "mocked");
   await m.mockStepResult({ name: "advance-closing" }, "mocked");
   await m.mockStepResult({ name: "advance-status" }, "https://example.test/status");
+  // The advance hides the earlier notices once nothing is asked; a write after the dispatch too.
+  await m.mockStepResult({ name: "minimize-asks" }, "mocked");
 }
 
 describe("a writer's /fix on a build pull request", () => {

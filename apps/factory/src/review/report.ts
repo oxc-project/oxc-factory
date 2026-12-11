@@ -21,7 +21,9 @@ export const reviewSchema = z.object({
     ),
   summary: z
     .string()
-    .describe("Markdown: what the pull request does and your assessment, in a few sentences"),
+    .describe(
+      "Markdown, at most 3 sentences: your assessment. Whether the change is right and meets the task or description, the main risk, and what would change your verdict (or what a person merging must check by hand). When you do not approve, say why. Do not describe the change, list what you read or ran, or repeat your findings",
+    ),
   findings: z
     .array(
       z.object({
@@ -58,7 +60,9 @@ export const reviewSchema = z.object({
     .optional(),
   checks: z
     .array(z.string())
-    .describe("The commands you ran to check the change, such as tests. Empty if none"),
+    .describe(
+      "The checks you ran, each a few words with its result, such as `vp run ready` passed. Not the files you read. Empty if none",
+    ),
 });
 
 export type Review = z.infer<typeof reviewSchema>;
@@ -342,7 +346,7 @@ function autoMergeRefusal(
     return {
       merge: false,
       reason: listed
-        ? `this ${name} changes ${listPaths(outside)}, which the repository's policy does not list under \`auto_merge.${kind}\`, so a person must merge this pull request`
+        ? `the repository's policy does not list ${outside.length === 1 ? "one" : outside.length} of the paths it changes under \`auto_merge.${kind}\`, so a person merges it`
         : `the repository's policy lists no path under \`auto_merge.${kind}\`, so a person merges every ${name}`,
       final: true,
     };
@@ -535,6 +539,11 @@ export function renderNotMergedComment(
   return `${mergeMarker(runId)}\nI approved this at ${headSha.slice(0, 7)} but did not merge it: ${neutralize(reason, { comment: true, ownTextAfter: true })}.${next}`;
 }
 
+/** One line of agent text: its whitespace collapsed. */
+function oneLine(text: string): string {
+  return text.replaceAll(/\s+/g, " ").trim();
+}
+
 const HEADLINES: Record<Verdict, string> = {
   approve: "approved",
   "request-changes": "changes requested",
@@ -574,7 +583,7 @@ export function renderReviewBody(input: ReviewBodyInput): string {
   );
   lines.push(
     input.decision.merge
-      ? "**Merge:** I'll merge this once its checks pass (the ones the base branch requires, or every check if it requires none), if no one pushes to it first."
+      ? "**Merge:** I'll merge this once its checks pass, unless someone pushes first."
       : `**Merge:** I won't merge this: ${neutralize(input.decision.reason, { comment: true, ownTextAfter: true })}.`,
   );
   if (input.general.length > 0) {
@@ -605,16 +614,13 @@ export function renderReviewBody(input: ReviewBodyInput): string {
       );
     });
   }
-  if (review.checks.length > 0) {
-    lines.push("", "#### Checks I ran", "");
-    for (const check of review.checks) {
-      lines.push(`- ${inlineCode(check.trim(), { comment: true })}`);
-    }
+  const checks = review.checks.map((check) => oneLine(check)).filter((check) => check !== "");
+  if (checks.length > 0) {
+    lines.push("", `Verified: ${agentText(checks.join("; "))}`);
   }
   lines.push(
     "",
-    "---",
-    `<sub>Automated review by the oxc-factory **review** agent at ${input.headSha.slice(0, 7)}, run \`${input.runId}\`. It is a language model and can be wrong. Maintainers can rerun it by commenting \`/review\`.</sub>`,
+    `<sub>oxc-factory review agent (a language model; it can be wrong) at ${input.headSha.slice(0, 7)} · run \`${input.runId}\` · comment \`/review\` to rerun</sub>`,
   );
   return lines.join("\n");
 }

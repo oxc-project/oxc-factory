@@ -3,7 +3,7 @@ import {
   MAX_KEPT_RUNS,
   MAX_PROGRESS_CHARS,
   MAX_SHOWN_PATHS,
-  MAX_SHOWN_RUNS,
+  MAX_SHOWN_RUNS_PER_TASK,
   applyProgress,
   duration,
   MAX_REASON_CHARS,
@@ -13,10 +13,16 @@ import {
   promptCause,
   progressComments,
   progressMarker,
-  renderProgress,
+  buildsComment,
+  buildsMarker,
+  buildsTaskMarker,
+  buildsTasks,
+  buildsVersion,
+  renderBuilds,
   websiteUrl,
   type TaskProgress,
 } from "./progress.ts";
+import { MAX_TASKS } from "../plan/board.ts";
 import type { BuildTrigger } from "./trigger.ts";
 
 const REPO = "oxc-project/oxc-factory";
@@ -168,9 +174,15 @@ describe("applyProgress", () => {
   });
 });
 
-describe("renderProgress", () => {
+describe("renderBuilds", () => {
   const render = (progress: TaskProgress, website: string | null = null) =>
-    renderProgress({ repo: REPO, issue: 43, task: "t01", progress, now: T0 + 15 * MIN, website });
+    renderBuilds({
+      repo: REPO,
+      issue: 43,
+      tasks: [{ task: "t01", progress }],
+      now: T0 + 15 * MIN,
+      website,
+    });
 
   it("shows the running step, its start and the time so far", () => {
     const progress = apply(
@@ -181,19 +193,64 @@ describe("renderProgress", () => {
       },
     )!;
     const body = render(progress);
-    expect(body.startsWith(progressMarker(43, "t01"))).toBe(true);
-    expect(body).toContain("### Build of `t01`: Add the thing");
+    expect(body.startsWith(buildsMarker(43))).toBe(true);
+    expect(body).toContain(`${buildsTaskMarker("t01")}\n**\`t01\`** Add the thing\n`);
     expect(body).toContain(
       "- **Attempt 1**, started 2026-12-08 10:02 UTC: implementing the task since 10:05 UTC; 3 min in at 10:05 UTC.",
     );
-    expect(body).toContain("Last updated 2026-12-08 10:17 UTC.");
-    expect(body).not.toContain("Board page");
+    expect(body).toContain("<sub>Updated 2026-12-08 10:17 UTC</sub>");
+    expect(body).not.toContain("The factory edits this comment");
   });
 
-  it("links the website's run and board pages when it has one", () => {
+  it("links the website's run page when it has one", () => {
     const body = render(apply(null, { stage: "preparing" })!, "https://site.example");
     expect(body).toContain("([log](https://site.example/agents/build/runs/build-43-t01-a1))");
-    expect(body).toContain("[board page](https://site.example/plans/43)");
+  });
+
+  it("shows a section per task that has run, in the order given", () => {
+    const one = apply(null, { stage: "preparing" })!;
+    const two = apply(null, { stage: "implementing" }, { title: "Second" })!;
+    const body = renderBuilds({
+      repo: REPO,
+      issue: 43,
+      tasks: [
+        { task: "t02", progress: two },
+        { task: "t03", progress: { ...one, runs: [] } },
+        { task: "t01", progress: one },
+      ],
+      now: T0,
+      website: null,
+    });
+    expect(buildsTasks(body, 43)).toEqual(["t02", "t01"]);
+    expect(buildsTasks(body, 44)).toEqual([]);
+  });
+
+  it("fits every task's longest run within the budget", () => {
+    const long = Array.from({ length: 10 }, (_, index) => `${index}${"p".repeat(300)}`);
+    let progress: TaskProgress | null = null;
+    for (let attempt = 1; attempt <= MAX_SHOWN_RUNS_PER_TASK; attempt++) {
+      const runId = `run-${attempt}`;
+      progress = apply(progress, { stage: "verifying" }, { runId });
+      progress = apply(
+        progress,
+        {
+          end: {
+            kind: "failed",
+            retry: false,
+            why: { kind: "area", outside: pathList(long), links: pathList(long) },
+          },
+        },
+        { runId, title: "t".repeat(500) },
+      );
+    }
+    const tasks = Array.from({ length: MAX_TASKS }, (_, index) => ({
+      task: `t${String(index + 1).padStart(2, "0")}`,
+      progress: progress!,
+    }));
+    const body = renderBuilds({ repo: REPO, issue: 43, tasks, now: T0, website: null });
+    expect(body.length).toBeLessThanOrEqual(MAX_PROGRESS_CHARS);
+    expect(buildsTasks(body, 43)).toHaveLength(MAX_TASKS);
+    expect(body).toMatch(/^- \d+ earlier runs$/m);
   });
 
   it("shows a fix round's own phrases and the pull request it pushed to", () => {
@@ -283,42 +340,50 @@ describe("renderProgress", () => {
     }
   });
 
-  it("drops the oldest runs until the comment fits", () => {
-    let progress: TaskProgress | null = null;
-    const long = Array.from({ length: 10 }, (_, index) => `${index}${"p".repeat(300)}`);
-    for (let attempt = 1; attempt <= MAX_SHOWN_RUNS; attempt++) {
-      const runId = `run-${attempt}`;
-      progress = apply(progress, { stage: "verifying" }, { runId });
-      progress = apply(
-        progress,
-        {
-          end: {
-            kind: "failed",
-            retry: false,
-            why: { kind: "area", outside: pathList(long), links: pathList(long) },
-          },
-        },
-        { runId },
-      );
-    }
-    const body = render(progress!);
-    expect(body.length).toBeLessThanOrEqual(MAX_PROGRESS_CHARS);
-    expect(body).toMatch(/^\d+ earlier runs are not shown\.$/m);
-  });
-
   it("neutralizes the task's title", () => {
     const body = render(apply(null, { stage: "preparing" }, { title: "Ping @alice\nfixes #1" })!);
-    expect(body).toContain(`### Build of \`t01\`: Ping @${ZWSP}alice f${ZWSP}ixes #1`);
+    expect(body).toContain(`**\`t01\`** Ping @${ZWSP}alice f${ZWSP}ixes #1`);
   });
 
-  it("shows only the newest MAX_SHOWN_RUNS runs", () => {
+  it("shows only the newest MAX_SHOWN_RUNS_PER_TASK runs", () => {
     let progress: TaskProgress | null = null;
-    for (let attempt = 1; attempt <= MAX_SHOWN_RUNS + 2; attempt++) {
+    for (let attempt = 1; attempt <= MAX_SHOWN_RUNS_PER_TASK + 2; attempt++) {
       progress = apply(progress, { stage: "preparing" }, { runId: `run-${attempt}` });
     }
     const body = render(progress!);
-    expect(body).toContain("2 earlier runs are not shown.");
-    expect(body.match(/^- \*\*Attempt/gm)).toHaveLength(MAX_SHOWN_RUNS);
+    expect(body).toContain("- 2 earlier runs");
+    expect(body.match(/^- \*\*Attempt/gm)).toHaveLength(MAX_SHOWN_RUNS_PER_TASK);
+  });
+
+  it("changes its version when any task's newest run does", () => {
+    const one = apply(null, { stage: "preparing" })!;
+    const later = apply(one, { stage: "implementing" }, { now: T0 + 9 * MIN })!;
+    expect(buildsVersion([{ task: "t01", progress: one }])).toBe(
+      buildsVersion([{ task: "t01", progress: { ...one } }]),
+    );
+    expect(buildsVersion([{ task: "t01", progress: one }])).not.toBe(
+      buildsVersion([{ task: "t01", progress: later }]),
+    );
+  });
+});
+
+describe("the builds comment's links", () => {
+  const bot = { login: "oxc-factory[bot]" };
+  const body = `${buildsMarker(43)}\n### Builds\n\n${buildsTaskMarker("t02")}\n**\`t02\`** x\n`;
+
+  it("links each task its oldest builds comment shows, else a per-task progress comment", () => {
+    const comments = [
+      { id: 5, user: bot, body: `${progressMarker(43, "t01")}\nold` },
+      { id: 6, user: bot, body: `${progressMarker(43, "t02")}\nold` },
+      { id: 9, user: bot, body },
+      { id: 12, user: bot, body: body.replace("t02", "t03") },
+      { id: 13, user: { login: "someone" }, body },
+    ];
+    expect(buildsComment(comments, bot.login, 43)?.id).toBe(9);
+    expect([...progressComments(comments, bot.login, 43)]).toEqual([
+      ["t01", 5],
+      ["t02", 9],
+    ]);
   });
 });
 

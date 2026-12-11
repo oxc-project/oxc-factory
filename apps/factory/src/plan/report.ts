@@ -44,10 +44,88 @@ export interface RecordedApproval {
 
 /**
  * `<` as an entity, so agent text cannot open or close the HTML around it (`</details>`,
- * `<summary>`) and restructure the comment. A `<` in inline code shows as `&lt;`.
+ * `<summary>`) and restructure the comment. A `<` inside an inline code span is kept, since
+ * GitHub shows a code span's text as written (an entity there would show as `&lt;`, #176): once
+ * every `<` outside the spans is escaped, no HTML tag or autolink can form to outrank one.
+ *
+ * Spans are kept only where they are certain: in a paragraph (lines between blank lines) with no
+ * `[` or `]`, which could start a link whose destination holds a backtick, and whose every
+ * backtick run closes on its own line. A span can run across lines in Markdown, and a line
+ * that starts a block (`> `, `- `) can end a paragraph early, so a run left open on one line
+ * makes the pairing on later lines depend on where Markdown's paragraph starts; such a paragraph
+ * keeps no span, and every `<` in it is escaped. `lt` replaces an escaped `<`: the entity, or
+ * nothing where the text must not grow (`cutShown()`).
  */
-function noHtml(text: string): string {
-  return text.replaceAll("<", "&lt;");
+export function noHtml(text: string, lt = "&lt;"): string {
+  return text
+    .split(/(\n[ \t]*\n)/)
+    .map((part, index) => (index % 2 === 1 ? part : paragraphNoHtml(part, lt)))
+    .join("");
+}
+
+/** `noHtml()` of one paragraph. */
+function paragraphNoHtml(paragraph: string, lt: string): string {
+  const lines = paragraph.split("\n");
+  const spans = lines.map(lineSpans);
+  // A bracket may start a link whose destination or title holds a backtick, which then opens no
+  // span (`[x](y\`z)`), so a paragraph with one keeps no span either.
+  const certain = !/[[\]]/.test(paragraph) && spans.every((line) => line !== null);
+  return lines
+    .map((line, index) => {
+      const kept = certain ? spans[index]! : [];
+      let out = "";
+      for (let i = 0; i < line.length; i++) {
+        const inSpan = kept.some(([start, end]) => i > start && i < end);
+        out += line[i] === "<" && !inSpan ? lt : line[i];
+      }
+      return out;
+    })
+    .join("\n");
+}
+
+/**
+ * The inline code spans of one line, as `[opening run's start, closing run's end)`, or null when
+ * a backtick run on it closes nothing there or a backslash escapes one. A span opens at a run and
+ * closes at the next run of the same length.
+ */
+function lineSpans(line: string): [number, number][] | null {
+  const spans: [number, number][] = [];
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      i++;
+      continue;
+    }
+    // An escaped backtick is text, and what follows it is left uncertain.
+    if (escapedAt(line, i)) return null;
+    let ticks = 0;
+    while (line[i + ticks] === "`") ticks++;
+    let close = -1;
+    for (let j = i + ticks; j < line.length;) {
+      if (line[j] !== "`") {
+        j++;
+        continue;
+      }
+      let run = j;
+      while (line[run] === "`") run++;
+      if (run - j === ticks) {
+        close = run;
+        break;
+      }
+      j = run;
+    }
+    if (close === -1) return null;
+    spans.push([i, close]);
+    i = close;
+  }
+  return spans;
+}
+
+/** Whether the character at `i` follows an odd number of backslashes, which escape it. */
+function escapedAt(text: string, i: number): boolean {
+  let slashes = 0;
+  while (i - slashes - 1 >= 0 && text[i - slashes - 1] === "\\") slashes++;
+  return slashes % 2 === 1;
 }
 
 /** Agent text in a table cell: one line, neutralized, its pipes and `<` escaped. */
@@ -99,13 +177,15 @@ function writerText(board: Board, text: string, comment: number | null): string 
 
 /**
  * Escaped text cut to `max` characters with `…`. A `&lt;` or a `\|` the cut splits is dropped
- * whole, so the cut never leaves half an escape.
+ * whole, so the cut never leaves half an escape; and a code span the cut opens but no longer
+ * closes no longer keeps its `<` (`noHtml()`), which is dropped, so the text never grows.
  */
 function cutShown(shown: string, max: number): string {
   if (shown.length <= max) return shown;
-  return `${clip(shown, max)
+  const cut = clip(shown, max)
     .slice(0, -1)
-    .replace(/&(?:lt?)?$|\\$/, "")}…`;
+    .replace(/&(?:lt?)?$|\\$/, "");
+  return `${noHtml(cut, "")}…`;
 }
 
 /**
@@ -118,6 +198,34 @@ export const SHOWN_REASON_CHARS = 200;
 function answeredBy(answer: BoardAnswer): string {
   if (answer.by === null) return "";
   return ` (answered by ${inlineCode(answer.by)}${answer.at ? ` at ${answer.at}` : ""})`;
+}
+
+/**
+ * The questions of an approved board, one line each: the question and the answer approved with
+ * it, and who gave it. No boxes: nothing records an answer on an approved board, so a tick there
+ * would only be undone.
+ */
+function answeredLines(board: Board): string[] {
+  const lines: string[] = [];
+  for (const [index, question] of board.questions.entries()) {
+    const answer = board.answers[index];
+    const chosen =
+      answer?.kind === "other" && answer.text !== null
+        ? `Other: ${writerText(board, answer.text, answer.comment)}`
+        : answer && answer.kind !== "other" && answer.option !== null
+          ? `**${answer.option}.** ${inline(question.options[answer.option] ?? "")}`
+          : "_no answer_";
+    const by =
+      answer?.kind === "recommended" ? " (the recommendation)" : answer ? answeredBy(answer) : "";
+    lines.push(`- **${question.id}** ${inline(question.text)} → ${chosen}${by}`);
+  }
+  lines.push("");
+  return lines;
+}
+
+/** Collapsed how-to text: a `<details>` block, its markdown kept apart from the tags. */
+function collapsed(summary: string, body: readonly string[]): string[] {
+  return ["<details>", `<summary>${summary}</summary>`, "", ...body, "</details>", ""];
 }
 
 /**
@@ -253,8 +361,9 @@ function questionsRevisionLines(
   // The plan box: a writer takes every recommendation still on, and the tasks run starts.
   lines.push(planBoxLine(), "");
   lines.push(
-    "To answer, someone who can push ticks a box, or, for Other, quote-replies the line `Question qN:` and writes the answer below the quote (several questions can be answered in one comment); ticks by anyone else are undone. The factory records each answer and starts planning the tasks once every design question has a writer's answer.",
-    "",
+    ...collapsed("How to answer", [
+      "Someone who can push ticks a box. For Other, they quote-reply the line `Question qN:` and write the answer below the quote; one comment can answer several questions. Ticks by anyone else are undone. The factory records each answer, and plans the tasks once every design question has a writer's answer.",
+    ]),
   );
   lines.push(...boardLines(repo, board, sha, branch, links));
   lines.push(`Board revision: \`${sha}\`.`);
@@ -282,12 +391,15 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
   ];
   if (status.state === "building") {
     lines.push(
-      `To stop starting new work, someone who can push adds \`${PLAN_LABELS.stop.name}\`; running attempts finish and open pull requests stay open. Adding \`${PLAN_LABELS.approved.name}\` again resumes, and gives each failed task one more attempt.`,
-      "",
+      ...collapsed("How to stop or resume", [
+        `To stop new work, someone who can push adds \`${PLAN_LABELS.stop.name}\`. Running attempts finish, and open pull requests stay open. Adding \`${PLAN_LABELS.approved.name}\` again resumes, and gives each failed task one more attempt.`,
+      ]),
     );
   } else if (status.state === "stopped") {
+    // A stopped board waits for a writer: the one step that resumes it stays in view.
     lines.push(
-      `To resume, someone who can push adds \`${PLAN_LABELS.approved.name}\` again (remove it first if it is still there); each failed task gets one more attempt${status.stopped === "budget" ? ", and the board one more budget" : ""}.`,
+      "> [!WARNING]",
+      `> To resume, someone who can push adds \`${PLAN_LABELS.approved.name}\` again (remove it first if it is still there); each failed task gets one more attempt${status.stopped === "budget" ? ", and the board one more budget" : ""}.`,
       "",
     );
   }
@@ -305,7 +417,7 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
     lines.push(
       "#### Close out",
       "",
-      "A person builds these tasks, or applies the factory's drafted diff for them. Once your pull request for one is merged, someone who can push ticks its box; ticks by anyone else, or on an older version of this comment, are undone.",
+      "When a person's pull request for one of these tasks (or for its drafted diff) is merged, someone who can push ticks its box. Other ticks, and ticks on an older version of this comment, are undone.",
       "",
       ...boxes.map(
         (task) => `- [ ] ${doneLabel(task.id)} My pull request for ${cell(task.id)} is merged`,
@@ -370,19 +482,8 @@ export function renderStatus(input: {
       `| [${id}](${briefs.url}${anchor}) | ${cell(task.title)} | ${deps} | ${task.size} | ${task.build} | ${task.merge} |${state}`,
     );
   }
-  lines.push(
-    "",
-    briefs.page
-      ? `Each task's brief, files and done-when list are on [the board page](${briefs.url}), which shows the board branch's newest revision, and in [\`${BOARD_FILE}\`](https://github.com/${repo}/blob/${sha}/${BOARD_FILE}) at this one; a task's id links to the page.`
-      : `Each task's brief, files and done-when list are in [\`${BOARD_FILE}\`](${briefs.url}); a task's id links to it.`,
-    "",
-  );
-  if (!approval) {
-    // `taskLine()`, which a quote-reply of the line quotes to give feedback on the task. Each on
-    // its own paragraph, ending with the title, which `sameTitle()` compares.
-    for (const task of board.tasks)
-      lines.push(`${taskLine(cell(task.id))} ${cell(task.title)}`, "");
-  }
+  // Each task's id links to its brief; the board line at the end links the board once more.
+  lines.push("");
   const feedback = board.feedback ?? [];
   if (feedback.length > 0) {
     lines.push(
@@ -396,13 +497,10 @@ export function renderStatus(input: {
       "Feedback was recorded after these tasks were planned; the factory is planning again.",
       "",
     );
-  } else if (!approval && !board.replan) {
-    lines.push(
-      `To change a task, someone who can push quote-replies its line \`Task tNN:\` above (select the line, then Quote reply) and writes what should change below the quote; one comment can give feedback on several tasks. The factory records it and plans again, without a label.`,
-      "",
-    );
   }
-  if (board.questions.length > 0) {
+  if (board.questions.length > 0 && approval) {
+    lines.push("#### Questions", "", ...answeredLines(board));
+  } else if (board.questions.length > 0) {
     lines.push("#### Questions", "", ...questionLines(board));
     if (board.replan) {
       if (feedback.length === 0) {
@@ -418,8 +516,9 @@ export function renderStatus(input: {
         ? "an Other answer, a design question's answer or task feedback"
         : "an Other answer or task feedback";
       lines.push(
-        `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for Other, quote-replies the line \`Question qN:\` and writes the answer below the quote (several questions can be answered in one comment); the factory records a tick on a detail question's option without planning again, and plans again for ${again}. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
-        "",
+        ...collapsed("How to answer", [
+          `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box. For Other, they quote-reply the line \`Question qN:\` and write the answer below the quote; one comment can answer several questions. A tick on a detail question's option is recorded without planning again; the factory plans again for ${again}. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
+        ]),
       );
     }
   }
@@ -443,9 +542,26 @@ export function renderStatus(input: {
     lines.push(
       `Board revision: \`${sha}\`.`,
       "",
-      `To approve this revision, someone who can push adds the \`${PLAN_LABELS.approved.name}\` label. It approves the latest revision committed before the label was added, and is refused if a newer one exists or a plan run is in progress.`,
+      `To approve this revision, someone who can push adds the \`${PLAN_LABELS.approved.name}\` label.`,
       "",
-      `To change more than a task, comment what should change, then add \`${PLAN_LABELS.run.name}\`. Nothing is built yet.`,
+    );
+    // `taskLine()`, which a quote-reply of the line quotes to give feedback on the task. Each on
+    // its own paragraph, ending with the title, which `sameTitle()` compares. Collapsed, with the
+    // rest of how to change the plan: a writer opens it to quote a line.
+    const change = [
+      ...(board.replan
+        ? []
+        : [
+            `To change a task, someone who can push quote-replies its line \`Task tNN:\` below (select the line, then Quote reply) and writes the change below the quote. One comment can cover several tasks. The factory records it and plans again; no label is needed.`,
+            "",
+          ]),
+      ...board.tasks.flatMap((task) => [`${taskLine(cell(task.id))} ${cell(task.title)}`, ""]),
+    ];
+    lines.push(
+      ...collapsed("How to change the plan", [
+        ...change,
+        `To change more than a task, comment what should change, then add \`${PLAN_LABELS.run.name}\`. \`${PLAN_LABELS.approved.name}\` approves the newest revision from before the label was added. It is refused if there is a newer revision, or a plan run is going on.`,
+      ]),
     );
   }
   return lines.join("\n");
@@ -838,11 +954,18 @@ export function failureNotice(input: {
   };
 }
 
-/** The short comment of a run that published a board. */
+/**
+ * The asks a writer must act on start with GitHub's `[!IMPORTANT]` alert, which renders as a
+ * callout, then the factory's first words (`askKind()` reads them).
+ */
+const IMPORTANT = "> [!IMPORTANT]";
+
+/** The short comment of a run that published a board: an ask to approve it. */
 export function renderPlanReady(runId: string, repo: string, sha: string, statusUrl: string) {
   return [
     runMarker(runId),
-    `Plan ready: ${commitLink(repo, sha)}. See [the plan](${statusUrl}) to review and approve it.`,
+    IMPORTANT,
+    `> **Plan ready:** ${commitLink(repo, sha)}. A writer reviews [the plan](${statusUrl}) and approves it with \`${PLAN_LABELS.approved.name}\`.`,
   ].join("\n");
 }
 
@@ -878,20 +1001,6 @@ export function renderRefused(input: {
   return lines.join("\n");
 }
 
-/** The comment of an approval the factory recorded. */
-export function renderApproved(
-  runId: string,
-  repo: string,
-  by: string,
-  sha: string,
-  statusUrl: string,
-) {
-  return [
-    runMarker(runId),
-    `Approved by ${inlineCode(by)}: ${commitLink(repo, sha)}. See [the plan](${statusUrl}).`,
-  ].join("\n");
-}
-
 /** The comment of an implement run, which wrote the board from the issue and approved it. */
 export function renderImplementing(
   runId: string,
@@ -913,7 +1022,8 @@ export function renderImplementing(
 export function renderBugReady(runId: string, repo: string, sha: string, statusUrl: string) {
   return [
     runMarker(runId),
-    `The triage agent confirmed and reproduced this bug, so the factory wrote it as a one-task board, ${commitLink(repo, sha)}. A writer's \`${PLAN_LABELS.approved.name}\` starts it. See [the plan](${statusUrl}).`,
+    IMPORTANT,
+    `> The triage agent confirmed and reproduced this bug, so the factory wrote it as a one-task board, ${commitLink(repo, sha)}. A writer's \`${PLAN_LABELS.approved.name}\` starts it. See [the plan](${statusUrl}).`,
   ].join("\n");
 }
 
@@ -1010,7 +1120,7 @@ function noticeLine(repo: string, notice: Notice): string {
     case "failed":
       return `- ${inlineCode(notice.task)} failed: ${inline(notice.reason)}. Adding \`${PLAN_LABELS.approved.name}\` again gives it one more attempt.`;
     case "ready":
-      return `- ${inlineCode(notice.task)} is ready to merge: [#${notice.pr}](https://github.com/${repo}/pull/${notice.pr}).`;
+      return `- Merge [#${notice.pr}](https://github.com/${repo}/pull/${notice.pr}) (${inlineCode(notice.task)}).`;
     case "stopped":
       return notice.reason === "budget"
         ? `- The board stopped: its sandbox time is spent. Adding \`${PLAN_LABELS.approved.name}\` again resumes it with one more budget.`
@@ -1020,7 +1130,10 @@ function noticeLine(repo: string, notice: Notice): string {
   }
 }
 
-/** The short comment of an advance with notices a writer must act on. */
+/**
+ * The short comment of an advance with notices: what a writer must act on now (`openAsks()`), so
+ * it replaces the earlier one, which the advance then minimizes.
+ */
 export function renderNotices(
   marker: string,
   repo: string,
@@ -1029,9 +1142,10 @@ export function renderNotices(
 ): string {
   return [
     marker,
-    `The plan's build needs attention (see [the plan](${statusUrl})):`,
-    "",
-    ...notices.map((notice) => noticeLine(repo, notice)),
+    IMPORTANT,
+    `> **Needs a writer** ([the plan](${statusUrl})):`,
+    ">",
+    ...notices.map((notice) => `> ${noticeLine(repo, notice)}`),
   ].join("\n");
 }
 

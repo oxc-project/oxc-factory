@@ -328,8 +328,11 @@ describe("the board's pull requests and the issue", () => {
     });
     await first.waitForStatus("complete");
 
-    // The done notice says the factory closes the issue, and the factory did.
-    expect(factoryComments(ISSUE).join("\n")).toContain("The factory closes the issue.");
+    // The closing comment says the factory closed the issue, and it did; a done board asks no
+    // writer, so no "Needs a writer" notice repeats it.
+    const comments = factoryComments(ISSUE).join("\n");
+    expect(comments).toContain("so the factory closed this issue as completed");
+    expect(comments).not.toContain("Needs a writer");
     const issue = github.issue(ISSUE)!;
     expect(issue.state).toBe("closed");
     expect(issue.stateReason).toBe("completed");

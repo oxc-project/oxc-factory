@@ -1,7 +1,7 @@
 import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { planAgent, reviewAgent } from "../agents.ts";
+import { buildAgent, planAgent, reviewAgent } from "../agents.ts";
 import { buildBranch } from "../branches.ts";
 import {
   alreadyOnBranch,
@@ -79,12 +79,16 @@ import {
   pathList,
   promptCause,
   tooBigPhrase,
-  progressMarker,
-  renderProgress,
+  buildsComment,
+  buildsMarker,
+  buildsVersion,
+  renderBuilds,
+  type TaskBuilds,
   websiteUrl,
   type FailureWhy,
   type ProgressEnd,
   type ProgressUpdate,
+  type TaskProgress,
 } from "./progress.ts";
 import {
   SKILL_PATH,
@@ -138,6 +142,8 @@ type LoadedTask =
        */
       source: "implement" | "bug" | null;
       approvedSha: string;
+      /** The approved board's task ids, in board order; absent in a result recorded before. */
+      tasks?: string[];
       /** For a `fix` trigger, what the round fixes; set by `#loadFix()` in load-task. */
       fix: FixRequest | null;
       /**
@@ -178,6 +184,9 @@ type TurnOutcome = BuildReport | null | typeof INVALID_REPORT | typeof SANDBOX_L
 const sandboxLostEnd = (): Ended =>
   failed("its sandbox stopped during the implementer's turn", true, { kind: "sandbox-lost" });
 
+/** Most writes of the builds comment one progress step makes before it leaves it to the next. */
+const BUILDS_WRITES = 3;
+
 /**
  * Progress writes: a few quick tries, then the build goes on without them. A step, so a replay
  * never writes again what it wrote.
@@ -195,6 +204,8 @@ interface Progress {
   startedAt: number;
   approvedSha: string | null;
   title: string | null;
+  /** The approved board's task ids, once load-task read it, whose sections the builds comment shows. */
+  tasks: string[];
 }
 
 /**
@@ -275,6 +286,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       startedAt: event.timestamp.getTime(),
       approvedSha: null,
       title: null,
+      tasks: [],
     };
     let result: BuildResult | null = null;
     let failure: { error: unknown } | null = null;
@@ -380,6 +392,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     const wide = implement || source === "bug";
     progress.approvedSha = approvedSha;
     progress.title = task.title;
+    // A load-task result recorded before the ids were kept shows this task alone.
+    progress.tasks = loaded.tasks ?? [];
 
     // A fresh conversation: earlier attempts are on GitHub, not in the agent's memory. A step,
     // so a replay never clears a prompt this run already submitted.
@@ -809,9 +823,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           headSha: base,
           task,
           report: finalReport,
-          paths,
           sensitive: paths.filter(isSensitivePath),
           closes,
+          website: websiteUrl(this.env.WEBSITE_URL),
         }),
         botLogin,
         moveHead: async () => {
@@ -925,6 +939,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       answers: answersForTask(checked.board, task.id),
       source: checked.board.source ?? null,
       approvedSha: read.approvedSha,
+      tasks: checked.board.tasks.map((one) => one.id),
       fix: null,
       closes: closing !== null && closing.task === task.id && closing.pr === current.pr,
     };
@@ -1303,9 +1318,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   }
 
   /**
-   * Records `update` in the task's build agent and shows it in the task's progress comment on the
-   * issue (`renderProgress()`): edited by the id the agent keeps, else found by its marker among
-   * the App's comments, else created. Best effort: a failed write never fails or retries the
+   * Records `update` in the task's build agent and shows it in the issue's builds comment, with
+   * every task's runs (`renderBuilds()`): edited by the id the agent keeps, else found by its
+   * marker among the App's comments, else created (`upsertBuildsComment()`). Best effort: a failed write never fails or retries the
    * build. A step, so a replay never writes again; a retried step finds the comment it created.
    */
   async #progress(
@@ -1327,21 +1342,29 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         });
         if (!recorded) return;
         const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-        const body = renderProgress({
-          repo: this.env.PLAN_REPO,
-          issue: trigger.issue,
-          task: trigger.task,
-          progress: recorded,
-          now: Date.now(),
-          website: websiteUrl(this.env.WEBSITE_URL),
-        });
-        const id = await upsertProgressComment(github, this.#repo, {
-          issue: trigger.issue,
-          botLogin,
-          marker: progressMarker(trigger.issue, trigger.task),
-          known: recorded.commentId,
-          body,
-        });
+        // Every task's progress, from each task's build agent, so the comment shows the board's
+        // runs; after the write, read again, and write again if another task's run recorded
+        // meanwhile, so the last writer never leaves the comment behind the agents.
+        const read = () => this.#allProgress(trigger, progress, recorded);
+        let tasks = await read();
+        let id = -1;
+        for (let write = 0; write < BUILDS_WRITES; write++) {
+          id = await upsertBuildsComment(github, this.#repo, {
+            issue: trigger.issue,
+            botLogin,
+            known: write === 0 ? recorded.commentId : id,
+            body: renderBuilds({
+              repo: this.env.PLAN_REPO,
+              issue: trigger.issue,
+              tasks,
+              now: Date.now(),
+              website: websiteUrl(this.env.WEBSITE_URL),
+            }),
+          });
+          const again = await read();
+          if (buildsVersion(again) === buildsVersion(tasks)) break;
+          tasks = again;
+        }
         if (id === recorded.commentId) return;
         // A comment the agent did not know yet, which the status comment, rendered by the advance
         // that started this run, may not link: another advance shows the link now. Before the id
@@ -1366,6 +1389,31 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           })
           .catch(() => {});
       });
+  }
+
+  /**
+   * The progress of each task of the board `progress` names, in board order, read from each task's
+   * build agent: this task's as just `recorded`, the others' as they stand, those on the same
+   * approved revision only, so a re-plan's comment shows no run of the replaced board.
+   */
+  async #allProgress(
+    trigger: LegacyBuildTrigger,
+    progress: Progress,
+    recorded: TaskProgress,
+  ): Promise<TaskBuilds[]> {
+    const ids = progress.tasks.includes(trigger.task) ? progress.tasks : [trigger.task];
+    const tasks: TaskBuilds[] = [];
+    for (const task of ids) {
+      const record =
+        task === trigger.task
+          ? await this.agent.readProgress()
+          : await (await buildAgent(this.env, trigger.issue, task)).readProgress();
+      const shown = record ?? (task === trigger.task ? recorded : null);
+      if (!shown || shown.runs.length === 0) continue;
+      if ((shown.approvedSha ?? null) !== (recorded.approvedSha ?? null)) continue;
+      tasks.push({ task, progress: shown });
+    }
+    return tasks;
   }
 
   /**
@@ -1531,20 +1579,23 @@ async function readTipCommit(
 }
 
 /**
- * Writes the task's progress comment: by `known`, the id the build agent kept, unless that
- * comment is gone or is not the App's; else the App's newest comment with `marker`
- * (`progressComments()` links the same one); else a new one. Returns its id.
+ * Writes the issue's builds comment: by `known`, the id the build agent kept, unless that comment
+ * is gone or is not the App's builds comment; else the App's oldest builds comment
+ * (`buildsComment()`, which `progressComments()` links too); else a new one. When two runs
+ * created one at once, the newer is deleted after a fresh read, so every writer settles on the
+ * oldest. Returns its id.
  */
-async function upsertProgressComment(
+async function upsertBuildsComment(
   github: Octokit,
   ref: RepoRef,
-  input: { issue: number; botLogin: string; marker: string; known: number | null; body: string },
+  input: { issue: number; botLogin: string; known: number | null; body: string },
 ): Promise<number> {
-  const { issue, botLogin, marker, known, body } = input;
+  const { issue, botLogin, known, body } = input;
+  const marker = buildsMarker(issue);
   if (known !== null) {
     try {
       const { data } = await github.rest.issues.getComment({ ...ref, comment_id: known });
-      if (data.user?.login === botLogin && data.body?.includes(marker)) {
+      if (data.user?.login === botLogin && data.body?.startsWith(marker)) {
         await github.rest.issues.updateComment({ ...ref, comment_id: known, body });
         return known;
       }
@@ -1552,18 +1603,23 @@ async function upsertProgressComment(
       if ((error as { status?: unknown }).status !== 404) throw error;
     }
   }
-  const comments = await github.paginate(github.rest.issues.listComments, {
-    ...ref,
-    issue_number: issue,
-    per_page: 100,
-  });
-  const existing = comments
-    .filter((comment) => comment.user?.login === botLogin && comment.body?.includes(marker))
-    .at(-1);
+  const list = () =>
+    github.paginate(github.rest.issues.listComments, {
+      ...ref,
+      issue_number: issue,
+      per_page: 100,
+    });
+  const existing = buildsComment(await list(), botLogin, issue);
   if (existing) {
     await github.rest.issues.updateComment({ ...ref, comment_id: existing.id, body });
     return existing.id;
   }
   const { data } = await github.rest.issues.createComment({ ...ref, issue_number: issue, body });
+  const oldest = buildsComment(await list(), botLogin, issue);
+  if (oldest && oldest.id !== data.id) {
+    await github.rest.issues.deleteComment({ ...ref, comment_id: data.id });
+    await github.rest.issues.updateComment({ ...ref, comment_id: oldest.id, body });
+    return oldest.id;
+  }
   return data.id;
 }

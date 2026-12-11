@@ -98,7 +98,11 @@ const planOptions = z.preprocess(
  * the prompt step.
  */
 export const planOutputSchema = z.object({
-  summary: z.string().describe("Markdown, at most 2000 characters: the plan in a paragraph or two"),
+  summary: z
+    .string()
+    .describe(
+      "Markdown, at most 600 characters (2000 is refused): the goal and the approach in a short paragraph. The task table follows it, so no task list, file list or per-task detail",
+    ),
   tasks: z
     .array(
       z.object({
@@ -175,7 +179,7 @@ export const questionsOutputSchema = z.object({
   summary: z
     .string()
     .describe(
-      "Markdown, at most 2000 characters: the plan's summary, which the questions revision shows",
+      "Markdown, at most 600 characters (2000 is refused): the plan's goal and approach in a short paragraph, which the questions revision shows",
     ),
   questions: z
     .array(

@@ -43,10 +43,10 @@ function bodyFor(overrides: Partial<BuildPrBodyInput> = {}): string {
     approvedSha: "b".repeat(40),
     headSha: "c".repeat(40),
     task,
-    report: { implemented: true, reason: "", summary: "Adds it. Closes #9.", tests: [] },
-    paths: ["docs/build.md"],
+    report: { implemented: true, reason: "", summary: "Adds it. Closes #9." },
     sensitive: [],
     closes: false,
+    website: "https://site.example",
     ...overrides,
   });
 }
@@ -54,11 +54,28 @@ function bodyFor(overrides: Partial<BuildPrBodyInput> = {}): string {
 describe("renderBuildPrBody", () => {
   const body = bodyFor();
 
-  it("links the approved board and names the task", () => {
+  it("links the approved board and the task's brief, and names the task", () => {
     expect(body).toContain(`https://github.com/o/r/blob/${"b".repeat(40)}/board.json`);
+    expect(body).toContain("https://site.example/plans/5#t01");
     expect(body).toContain("`t01`");
-    expect(body).toContain("- `docs/`");
-    expect(body).toContain("- `docs/build.md`");
+    expect(body).toContain("Verified: `vp run ready` passed");
+  });
+
+  it("lists no files, tests or the task's brief", () => {
+    expect(body).not.toContain("`docs/`");
+    expect(body).not.toContain(task.brief);
+    expect(body).not.toMatch(/^#+ /m);
+  });
+
+  it("warns about files that run in CI or at deploy", () => {
+    const warned = bodyFor({
+      report: { implemented: true, reason: "", summary: "Adds it." },
+      sensitive: [".github/workflows/ci.yml"],
+      website: null,
+    });
+    expect(warned).toContain("[!WARNING]");
+    expect(warned).toContain("`.github/workflows/ci.yml`");
+    expect(warned).not.toContain("[brief]");
   });
 
   it("holds no closing keyword or mention from board or agent text", () => {

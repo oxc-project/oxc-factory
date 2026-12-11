@@ -113,7 +113,12 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
     return next;
   }
 
-  /** Records the id of the task's progress comment, once a write created or found it. */
+  /** The task's progress record, for the issue's builds comment that another task's run writes. */
+  async readProgress(): Promise<TaskProgress | null> {
+    return (await this.ctx.storage.get<TaskProgress>(PROGRESS_KEY)) ?? null;
+  }
+
+  /** Records the id of the issue's builds comment, once a write of this task's created or found it. */
   async setProgressComment(commentId: number): Promise<void> {
     const current = await this.ctx.storage.get<TaskProgress>(PROGRESS_KEY);
     if (current) await this.ctx.storage.put(PROGRESS_KEY, { ...current, commentId });
