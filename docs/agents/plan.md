@@ -36,7 +36,7 @@ Then the run commits a questions revision instead of a plan. The revision has `p
 
 `plan: approved` is refused on a questions revision ("answer the questions; the factory plans the tasks next"). The tasks come once the questions are answered. An answer run records the answers with no sandbox and no planner. Then the tasks run plans the tasks (see [Answering questions](#answering-questions)).
 
-With no design question, the same run and the same conversation go on to plan the tasks.
+With no design question, the same run and the same conversation go on to plan the tasks. A round that asks only design questions a writer already answered on the previous board, in the same words (id, text and options) and for the same title and body, asks nothing new, so it goes on to plan the tasks too, whatever the round.
 
 ## The plan
 
@@ -116,8 +116,9 @@ Once every design question has a writer's answer (`option`, `other` or `accepted
 - Its trigger kind is `tasks`. No label starts it. Its authority is unverified, so it never displaces a pending run. Its id is the id of the answer run plus `-tasks`.
 - It carries the tip of the questions revision that it was started for.
 - Its `load-tasks` step reads the issue and its comments live. It ends skipped, as the skips of an answer run do, unless all of these hold: that tip is still the tip of the branch, the board passes the checks, it is a questions revision, and every design question has a writer's answer.
+- The queue can drop it, when another run is already waiting. Then the answer run posts a comment that says so. If the waiting run does not plan the tasks, a writer adds `plan: run`.
 - Then it goes through `plan-started`, `plan: planning` and the questions and plan steps of the plan run, with the answered questions revision as the previous board. It ends with `plan-ended` and cleanup.
-- Its tasks revision carries every answered design question in the same words, with `kind: "design"`, its answer and the round that asked it, so the cap holds. A design question that its questions step finds publishes a second questions revision. Past the cap, the fix turn plans on the recommendations.
+- Its tasks revision carries every answered design question in the same words, with `kind: "design"`, its answer and the round that asked it, so the cap holds. A new design question that its questions step finds publishes a second questions revision; one it asks again in the same words is already answered, so it asks nothing. Past the cap, the fix turn plans on the recommendations.
 
 A re-plan keeps only answers that people gave. It keeps them only for questions that it asks again in the same words (id, text and options), whatever the new recommendation is. A writer's comment after an answer can say otherwise. Then the question is reopened: the planner rewords it, so it is asked again. The recommendation of an unanswered question is decided again from the issue and its comments, so a comment can change it.
 

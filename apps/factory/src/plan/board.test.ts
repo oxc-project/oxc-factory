@@ -17,6 +17,7 @@ import {
   parseApproval,
   planOutputSchema,
   carriedQuestionsRound,
+  plannedFor,
   questionsRoundOf,
   rootError,
   validatePlan,
@@ -589,6 +590,16 @@ describe("question kinds and tasks", () => {
       questions: [{ ...detail, kind: "design" as const }],
     });
     expect(errors(bare)).toEqual([]);
+  });
+});
+
+describe("plannedFor", () => {
+  it("names the direction a board was planned for", () => {
+    const board = JSON.stringify({ direction: { sha256: "abc" } });
+    expect(plannedFor(board, "abc")).toBe(true);
+    expect(plannedFor(board, "def")).toBe(false);
+    expect(plannedFor(null, "abc")).toBe(false);
+    expect(plannedFor("not json", "abc")).toBe(false);
   });
 });
 
