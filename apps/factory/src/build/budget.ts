@@ -12,6 +12,22 @@ export const STEP_BUDGETS: Readonly<Record<BoardTask["size"], number>> = { S: 10
 export const GATE_STEP_BUDGET = 80;
 
 /**
+ * Steps for the `self-review` turn: after the factory's own checks passed, a fresh conversation
+ * reads the change as the repository's review agent would and fixes what a reviewer would block
+ * on. Fewer than a build's, since it changes what is already there.
+ */
+export const SELF_REVIEW_STEP_BUDGET = 60;
+
+/** The `self-review` turn's own time limit, as the `fix-gate` turn's (`GATE_TURN_MS`). */
+export const SELF_REVIEW_TURN_MS = 45 * 60 * 1000;
+
+/**
+ * Time the `self-review` turn and the `vp run ready` after it need, out of what the phase's limit
+ * leaves: a turn started with less is not worth it, since its fix could not be verified.
+ */
+export const MIN_SELF_REVIEW_MS = 30 * 60 * 1000;
+
+/**
  * The `implement` turn's budget. An `implement: run` board's or a bug hand-off's one task is the
  * issue or the bug as written, which no planner sized (its board says `M`), and its area is the
  * whole repository, so it gets the largest.
@@ -187,6 +203,27 @@ export function afterImplementTurn(input: {
   if (remaining < MIN_CONTINUATION_MS) return stopped(true);
   const work = (input.earlierWork ?? 0) + workSteps(input.steps);
   return { kind: "continue", timeoutMs: remaining, why, work };
+}
+
+/**
+ * The `self-review` turn's plan, or null when the phase's time limit leaves no room for the turn
+ * and the `vp run ready` after it (`MIN_SELF_REVIEW_MS`): the turn runs within
+ * `SELF_REVIEW_TURN_MS` and within what the phase, started at `startedAt` with `limitMs` in all,
+ * leaves (the check `resumePlan()` makes), and its resumes within `deadline`. A phase start the
+ * run cannot read (`null`) plans nothing, as it resumes nothing.
+ */
+export function selfReviewPlan(input: {
+  /** The phase's start, as its `step-budget` step recorded it. */
+  startedAt: number | null;
+  limitMs: number;
+  now: number;
+}): { timeoutMs: number; deadline: number } | null {
+  const { startedAt, limitMs, now } = input;
+  if (startedAt === null) return null;
+  const left = startedAt + limitMs - now;
+  if (left < MIN_SELF_REVIEW_MS) return null;
+  const timeoutMs = Math.min(SELF_REVIEW_TURN_MS, left);
+  return { timeoutMs, deadline: now + timeoutMs };
 }
 
 /**

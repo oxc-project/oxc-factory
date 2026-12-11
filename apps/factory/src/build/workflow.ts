@@ -36,6 +36,7 @@ import { readApprovedBoard } from "../plan/branch.ts";
 import { rejectedStep, trackSteps } from "../plan/track-steps.ts";
 import { BUILD_STEP_MS, FIX_STEP_MS, STATUS_CAPS, closingPull } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
+import { SKILL_PATH as REVIEW_SKILL_PATH } from "../review/prompt.ts";
 import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
 import {
   draftForbidden,
@@ -61,12 +62,14 @@ import { areaViolations, implementForbidden } from "./area.ts";
 import {
   GATE_STEP_BUDGET,
   MAX_CONTINUATIONS,
+  SELF_REVIEW_STEP_BUDGET,
   afterImplementTurn,
   continueOnFallback,
   credibleRefusal,
   implementStepBudget,
   ranOutOfSteps,
   resumePlan,
+  selfReviewPlan,
   type TurnDecision,
   type TurnEnd,
   type TurnShortfall,
@@ -98,10 +101,12 @@ import {
   gatePrompt,
   resumePrompt,
   reviewFix,
+  selfReviewPrompt,
   type FixRequest,
   type TaskAnswer,
 } from "./prompt.ts";
 import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
+import { selfReviewOutcome } from "./self-review.ts";
 import {
   fixPullProblem,
   fixTipProblem,
@@ -242,7 +247,7 @@ const GATE_TURN_MS = 60 * 60 * 1000;
 
 /** Whether `step` is one of the build's `step.prompt` steps, whose errors carry the agent's text. */
 function isPromptStep(step: string | null): boolean {
-  return /^(implement|implement-continue-\d+|fix-gate)(-resume-\d+)?$/.test(step ?? "");
+  return /^(implement|implement-continue-\d+|fix-gate|self-review)(-resume-\d+)?$/.test(step ?? "");
 }
 
 /** The sandbox's start, set by the prepare-start step just before prepare (or its replay). */
@@ -623,9 +628,117 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       log("build-verified", { runId, task: task.id, headSha: base });
     });
 
+    // One self-review turn, after verify passed (and after fix-gate and verify-again, when they
+    // ran) and before the pull request: a fresh conversation in this sandbox, on the build's own
+    // models (`BUILD_MODELS`, the agent's `codeModels`, since nothing changes them), which reads
+    // the change as the repository's review agent would — its skill, through the API at the
+    // default branch's head — and fixes what a reviewer would block on. A draft skips it, and so
+    // does a phase whose time limit leaves no room for it and the verify after it. It records no
+    // verdict: only the review agent's verdict on a head readies a task (`scheduleVerdict()`).
+    const selfReview =
+      task.build === "draft"
+        ? null
+        : await step.do(
+            "self-review-plan",
+            async (): Promise<{ timeoutMs: number; deadline: number } | null> => {
+              const planned = selfReviewPlan({
+                startedAt: typeof implementAt === "number" ? implementAt : null,
+                limitMs,
+                now: Date.now(),
+              });
+              log("self-review-plan", { runId, planned }, planned ? "info" : "warn");
+              return planned;
+            },
+          );
+    // The report the pull request shows, and, when the self-review's fix fails verification, the
+    // change the factory verified before it (`self-review-kept`).
+    let shown = report;
+    let kept: FileChange[] | null = null;
+    if (selfReview) {
+      const reviewSkill = await step.do("read-review-skill", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        try {
+          const content = await readSkillAt(github, this.#repo, headSha, REVIEW_SKILL_PATH);
+          log("review-skill", { runId, path: REVIEW_SKILL_PATH, at: headSha, content });
+          return { ok: true as const, content };
+        } catch (error) {
+          // A missing or invalid review skill is the same on every attempt: the self-review is
+          // skipped, logged, and the verified change goes on to the pull request.
+          if (!(error instanceof NonRetryableError)) throw error;
+          log(
+            "review-skill-invalid",
+            { runId, path: REVIEW_SKILL_PATH, error: error.message },
+            "warn",
+          );
+          return { ok: false as const };
+        }
+      });
+      if (!reviewSkill.ok) {
+        log("self-review-skipped", { runId, reason: "review-skill" }, "warn");
+      } else {
+        // The verified change, kept so the pull request commits it rather than a self-review fix
+        // that fails verification. Its contents are persisted with this step's result, which is
+        // what keeping it costs.
+        kept = await step.do("self-review-kept", { timeout: "10 minutes" }, () =>
+          readChanges(this.agent, base),
+        );
+        // A fresh conversation, never the implementer's: the turn reviews the change, it does not
+        // carry the build on.
+        await step.do("self-review-conversation", () => this.agent.resetConversation());
+        await this.#progress(step, "progress-self-reviewing", progress, {
+          stage: "self-reviewing",
+        });
+        const selfAt: unknown = await step.do("self-review-step-budget", async () => {
+          await this.agent.setStepBudget(SELF_REVIEW_STEP_BUDGET);
+          return Date.now();
+        });
+        const turn = await this.#turn(
+          step,
+          runId,
+          "self-review",
+          selfReviewPrompt({
+            repo,
+            headSha,
+            baseSha: base,
+            skill: reviewSkill.content,
+            steps: SELF_REVIEW_STEP_BUDGET,
+          }),
+          selfReview.timeoutMs,
+          typeof selfAt === "number" ? selfAt + selfReview.timeoutMs : null,
+        );
+        if (turn === SANDBOX_LOST) return sandboxLostEnd();
+        // A report that does not match its schema is no report: what the turn left is checked as
+        // it stands, as for the fix-gate turn.
+        const selfReport = turn === INVALID_REPORT ? null : turn;
+        const checked = await step.do("self-review-verify", { timeout: "40 minutes" }, async () => {
+          log("build-report", { runId, round: "self-review", ...selfReport });
+          return this.#verify(selfReport ?? report, true, task, wide, policy, base, runId);
+        });
+        const outcome = await step.do("self-review-outcome", async () => {
+          const used = await this.agent.turnSteps();
+          const decided = selfReviewOutcome({
+            verified: report,
+            report: selfReport,
+            ranOut: ranOutOfSteps(used),
+            ok: checked.ok,
+          });
+          log(
+            "self-review",
+            { runId, ok: checked.ok, kept: decided.keepVerified, turn: used, report: selfReport },
+            decided.keepVerified ? "warn" : "info",
+          );
+          return decided;
+        });
+        shown = outcome.report;
+        // Only a fix that failed verification keeps the verified change: one that passed is the
+        // change the pull request commits.
+        if (!outcome.keepVerified) kept = null;
+      }
+    }
+
     if (task.build === "draft") {
       await this.#progress(step, "progress-drafting", progress, { stage: "drafting" });
-      const draftReport = report;
+      const draftReport = shown;
       return step.do("draft", GITHUB_RETRY, () =>
         this.#draft({
           trigger,
@@ -641,23 +754,32 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     }
 
     await this.#progress(step, "progress-opening-pr", progress, { stage: "opening-pr" });
-    const finalReport = report;
+    const finalReport = shown;
+    // The change the pull request commits: the verified one a self-review fix that failed
+    // verification kept, else what the sandbox holds.
+    const keptChange = kept;
     return step.do("pull-request", GITHUB_RETRY, async (): Promise<Ended> => {
       // Checked again here because verification itself can move HEAD or change files.
       if (!(await this.agent.headDescendsFrom(base))) {
         log("build-moved-head", { runId, headSha: base }, "error");
         return failed("it moved the workspace off the cloned commit", true, { kind: "moved-head" });
       }
-      // Read and commit in one step so file contents never land in persisted step output.
+      // Read and commit in one step so file contents never land in persisted step output — but for
+      // the change a self-review kept, which was read before it for exactly this.
       let files: FileChange[];
-      try {
-        files = await readChanges(this.agent, base);
-      } catch (error) {
-        if (!isUnsupportedModeError(error)) throw error;
-        log("unsupported-change-rejected", { runId, error: (error as Error).message }, "error");
-        return failed("it changed something that is not a file or a symbolic link", false, {
-          kind: "unsupported",
-        });
+      if (keptChange) {
+        files = keptChange;
+        log("self-review-kept-change", { runId, files: describeChanges(files) }, "warn");
+      } else {
+        try {
+          files = await readChanges(this.agent, base);
+        } catch (error) {
+          if (!isUnsupportedModeError(error)) throw error;
+          log("unsupported-change-rejected", { runId, error: (error as Error).message }, "error");
+          return failed("it changed something that is not a file or a symbolic link", false, {
+            kind: "unsupported",
+          });
+        }
       }
       log("changed-files", { runId, files: describeChanges(files) });
       const changes = files.map((file) => ({ path: file.path, link: isLinkFileChange(file) }));
