@@ -509,6 +509,25 @@ export function mergeMarker(runId: string): string {
   return `<!-- oxc-factory:review-merge run=${runId} -->`;
 }
 
+/** Identifies a run's note that its review could not finish, so a retried step updates it. */
+export function incompleteMarker(runId: string): string {
+  return `<!-- oxc-factory:review-incomplete run=${runId} -->`;
+}
+
+/**
+ * The note a run posts instead of a review when its sandbox stopped in every review turn: fixed
+ * text, never the model's, so a partial review is never posted as a verdict.
+ */
+export function renderIncomplete(runId: string, headSha: string, queued = false): string {
+  const again = queued
+    ? "A writer can add `merge: run` or comment `/merge` to queue the merge again."
+    : "A writer can comment `/review` to run it again.";
+  return [
+    incompleteMarker(runId),
+    `The review of ${headSha.slice(0, 12)} is incomplete: its sandbox stopped before the review could finish, so no verdict was posted. ${again}`,
+  ].join("\n\n");
+}
+
 /**
  * Identifies a run's answer to a writer's `/fix` it did not hand on, so a retried step updates
  * its own answer instead of posting another.

@@ -87,6 +87,8 @@ export interface FakeIssue {
   pullRequest: boolean;
   /** GitHub's `state_reason` the last close set, or null. */
   stateReason: string | null;
+  /** The merged pull request whose `Closes #N` closed the issue last (GraphQL's `closer`). */
+  closedBy: number | null;
 }
 
 /** One file of a pull request, as `pulls.listFiles` returns it. */
@@ -238,6 +240,8 @@ export interface SeedIssueOptions {
   createdAt?: string;
   updatedAt?: string;
   closedAt?: string | null;
+  /** The merged pull request that closed the issue, for GraphQL's `ClosedEvent.closer`. */
+  closedBy?: number | null;
   lastEditedAt?: string | null;
   titleRenamedAt?: string | null;
 }
@@ -435,6 +439,7 @@ export class FakeGitHub {
       updatedAt: options.updatedAt ?? created,
       closedAt: options.closedAt ?? null,
       stateReason: options.state === "closed" ? "completed" : null,
+      closedBy: options.closedBy ?? null,
       lastEditedAt: options.lastEditedAt ?? null,
       titleRenamedAt: options.titleRenamedAt ?? null,
       pullRequest: false,
@@ -542,6 +547,7 @@ export class FakeGitHub {
       titleRenamedAt: null,
       pullRequest: true,
       stateReason: null,
+      closedBy: null,
     });
     return pull;
   }
@@ -725,6 +731,7 @@ export class FakeGitHub {
         };
         if (body.state !== undefined) {
           issue.state = body.state;
+          issue.closedBy = null;
           issue.stateReason = body.state === "closed" ? (body.state_reason ?? null) : null;
           issue.closedAt = body.state === "closed" ? iso(new Date()) : null;
         }
@@ -1037,6 +1044,15 @@ export class FakeGitHub {
           if (issue) {
             issue.state = "closed";
             issue.closedAt = pull.mergedAt;
+          }
+          // GitHub closes the issues the body's closing keywords name, as the pull request's merge.
+          for (const match of pull.body.matchAll(/\bCloses #(\d+)\b/g)) {
+            const closed = this.#issues.get(Number(match[1]));
+            if (closed === undefined || closed.pullRequest || closed.state !== "open") continue;
+            closed.state = "closed";
+            closed.closedAt = pull.mergedAt;
+            closed.stateReason = "completed";
+            closed.closedBy = pull.number;
           }
           return HttpResponse.json({
             merged: true,
@@ -1872,6 +1888,27 @@ export class FakeGitHub {
         }
       }
       return this.#graphqlError("NOT_FOUND", "No such review thread");
+    }
+    if (query.includes("CLOSED_EVENT")) {
+      const issue = this.#issues.get(Number(variables.number));
+      if (issue === undefined) return HttpResponse.json({ data: { repository: { issue: null } } });
+      const nodes =
+        issue.state !== "closed"
+          ? []
+          : [
+              {
+                closer:
+                  issue.closedBy === null
+                    ? null
+                    : {
+                        __typename: "PullRequest",
+                        number: issue.closedBy,
+                        merged: true,
+                        repository: { nameWithOwner: `${this.#owner}/${this.#repo}` },
+                      },
+              },
+            ];
+      return HttpResponse.json({ data: { repository: { issue: { timelineItems: { nodes } } } } });
     }
     if (query.includes("isInMergeQueue")) {
       const pull = this.#pullByNodeId(String(variables.id));
