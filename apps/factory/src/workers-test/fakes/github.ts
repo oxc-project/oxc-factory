@@ -9,7 +9,9 @@
  *
  * The handlers cover the Octokit surface the factory uses: `apps.*` (the App's installation and
  * installation tokens), `repos.*`, `issues.*`, `pulls.*`, `git.*`, `checks.*`, and the GraphQL
- * operations (`updateRefs`, the issue's edit times, the pull request's auto-merge and merge queue).
+ * operations (`updateRefs`, the issue's edit times, the pull request's auto-merge and merge queue,
+ * and its review threads, which a re-review's answers read and resolve). A review's inline
+ * comments start threads of their own, as GitHub's do, with ids the factory records and answers.
  * They are registered once, by `setupFakes()` (`./runs.ts`); what changes per test is the seeded
  * state, so no test adds an endpoint. Every call the factory makes is recorded in `requests` — its
  * method and URL, oldest first — for a test that asserts what a step asked GitHub for.
@@ -104,6 +106,38 @@ export interface FakeReview {
   submittedAt: string;
 }
 
+/** An inline review comment: a finding a review posted on a line, or a reply to one. */
+export interface FakeReviewComment {
+  id: number;
+  /** The review that posted it, or null for a reply. */
+  reviewId: number | null;
+  path: string;
+  line: number | null;
+  body: string;
+  user: FakeUser;
+  createdAt: string;
+  /** The comment it replies to, or null for the one a thread starts with. */
+  inReplyToId: number | null;
+}
+
+/** A review thread: an inline review comment and its replies, which either side can resolve. */
+export interface FakeThread {
+  id: string;
+  isResolved: boolean;
+  comments: FakeReviewComment[];
+}
+
+/** A review thread a seeded pull request starts with, as a previous review left it. */
+export interface SeedThread {
+  /** The id of the inline review comment the thread starts with, as the verdict records it. */
+  comment: number;
+  body: string;
+  /** Whether a person resolved it already. */
+  resolved?: boolean;
+  /** The bodies of the replies it already holds, oldest first, as a retried answer left them. */
+  replies?: readonly string[];
+}
+
 /** A pull request. */
 export interface FakePull {
   number: number;
@@ -122,6 +156,8 @@ export interface FakePull {
   labels: FakeLabel[];
   files: FakePullFile[];
   reviews: FakeReview[];
+  /** Its review threads, oldest first: one per inline comment a review posted, and its replies. */
+  threads: FakeThread[];
   commits: string[];
   /** Whether the factory asked GitHub to auto-merge it, for the GraphQL mutations. */
   autoMerge: boolean;
@@ -218,6 +254,8 @@ export interface SeedPullOptions {
   labels?: readonly string[];
   files?: readonly FakePullFile[];
   reviews?: readonly FakeReview[];
+  /** The review threads it starts with, as a previous review left them. */
+  threads?: readonly SeedThread[];
   commits?: readonly string[];
   autoMerge?: boolean;
   /** The pull request's issue events, as `SeedIssueOptions.events`. */
@@ -449,6 +487,32 @@ export class FakeGitHub {
       labels: (options.labels ?? []).map((name) => this.#label(name)),
       files: [...(options.files ?? [])],
       reviews: [...(options.reviews ?? [])],
+      threads: (options.threads ?? []).map((thread) => ({
+        id: nodeId(`thread-${thread.comment}`),
+        isResolved: thread.resolved ?? false,
+        comments: [
+          {
+            id: thread.comment,
+            reviewId: null,
+            path: "",
+            line: null,
+            body: thread.body,
+            user: this.#user(`${this.#appSlug}[bot]`),
+            createdAt: created,
+            inReplyToId: null,
+          },
+          ...(thread.replies ?? []).map((body) => ({
+            id: this.#id(),
+            reviewId: null,
+            path: "",
+            line: null,
+            body,
+            user: this.#user(`${this.#appSlug}[bot]`),
+            createdAt: created,
+            inReplyToId: thread.comment,
+          })),
+        ],
+      })),
       commits: [...(options.commits ?? [])],
       autoMerge: options.autoMerge ?? false,
       inMergeQueue: false,
@@ -830,6 +894,7 @@ export class FakeGitHub {
             body?: string;
             event?: string;
             commit_id?: string;
+            comments?: readonly { path: string; line?: number; body: string }[];
           };
           const review: FakeReview = {
             id: this.#id(),
@@ -845,7 +910,62 @@ export class FakeGitHub {
             submittedAt: iso(new Date()),
           };
           pull.reviews.push(review);
+          // Each inline comment starts a thread of its own, as GitHub does, with an id of its
+          // own that a re-review answers (`listCommentsForReview`, `reviewThreads`).
+          for (const placed of body.comments ?? []) {
+            const comment: FakeReviewComment = {
+              id: this.#id(),
+              reviewId: review.id,
+              path: placed.path,
+              line: placed.line ?? null,
+              body: placed.body,
+              user: this.#user(`${this.#appSlug}[bot]`),
+              createdAt: iso(new Date()),
+              inReplyToId: null,
+            };
+            pull.threads.push({
+              id: nodeId(`thread-${comment.id}`),
+              isResolved: false,
+              comments: [comment],
+            });
+          }
           return HttpResponse.json(this.#reviewJson(review), { status: 201 });
+        },
+      ),
+      http.get(
+        `${API}/repos/:owner/:repo/pulls/:pull_number/reviews/:review_id/comments`,
+        ({ params }) => {
+          const pull = this.#pulls.get(Number(params.pull_number));
+          if (pull === undefined) return notFound("pull request");
+          const reviewId = Number(params.review_id);
+          return HttpResponse.json(
+            pull.threads
+              .flatMap((thread) => thread.comments)
+              .filter((comment) => comment.reviewId === reviewId)
+              .map((comment) => this.#reviewCommentJson(comment)),
+          );
+        },
+      ),
+      http.post(
+        `${API}/repos/:owner/:repo/pulls/:pull_number/comments/:comment_id/replies`,
+        async ({ params, request }) => {
+          const pull = this.#pulls.get(Number(params.pull_number));
+          if (pull === undefined) return notFound("pull request");
+          const body = (await request.json()) as { body?: string };
+          const found = this.#findReviewComment(pull, Number(params.comment_id));
+          if (found === null) return notFound("review comment");
+          const comment: FakeReviewComment = {
+            id: this.#id(),
+            reviewId: null,
+            path: found.comment.path,
+            line: found.comment.line,
+            body: body.body ?? "",
+            user: this.#user(`${this.#appSlug}[bot]`),
+            createdAt: iso(new Date()),
+            inReplyToId: found.comment.id,
+          };
+          found.thread.comments.push(comment);
+          return HttpResponse.json(this.#reviewCommentJson(comment), { status: 201 });
         },
       ),
       http.put(
@@ -1275,6 +1395,32 @@ export class FakeGitHub {
     };
   }
 
+  #reviewCommentJson(comment: FakeReviewComment) {
+    return {
+      id: comment.id,
+      node_id: nodeId(`review-comment-${comment.id}`),
+      body: comment.body,
+      path: comment.path,
+      line: comment.line,
+      user: this.#userJson(comment.user),
+      created_at: comment.createdAt,
+      updated_at: comment.createdAt,
+      in_reply_to_id: comment.inReplyToId ?? undefined,
+    };
+  }
+
+  /** The thread of the pull request that holds review comment `id`, and the comment itself. */
+  #findReviewComment(
+    pull: FakePull,
+    id: number,
+  ): { thread: FakeThread; comment: FakeReviewComment } | null {
+    for (const thread of pull.threads) {
+      const comment = thread.comments.find((candidate) => candidate.id === id);
+      if (comment) return { thread, comment };
+    }
+    return null;
+  }
+
   #reviewJson(review: FakeReview) {
     return {
       id: review.id,
@@ -1641,6 +1787,41 @@ export class FakeGitHub {
       return HttpResponse.json({
         data: { enablePullRequestAutoMerge: { pullRequest: { number: pull.number } } },
       });
+    }
+    if (query.includes("reviewThreads")) {
+      const pull = this.#pullByNodeId(String(variables.id));
+      if (pull === undefined) return this.#graphqlError("NOT_FOUND", "No such pull request");
+      return HttpResponse.json({
+        data: {
+          node: {
+            reviewThreads: {
+              nodes: pull.threads.map((thread) => ({
+                id: thread.id,
+                isResolved: thread.isResolved,
+                comments: {
+                  nodes: thread.comments.map((comment) => ({
+                    databaseId: comment.id,
+                    body: comment.body,
+                  })),
+                },
+              })),
+            },
+          },
+        },
+      });
+    }
+    if (query.includes("resolveReviewThread")) {
+      const id = String(variables.id);
+      for (const pull of this.#pulls.values()) {
+        const thread = pull.threads.find((candidate) => candidate.id === id);
+        if (thread !== undefined) {
+          thread.isResolved = true;
+          return HttpResponse.json({
+            data: { resolveReviewThread: { thread: { id: thread.id, isResolved: true } } },
+          });
+        }
+      }
+      return this.#graphqlError("NOT_FOUND", "No such review thread");
     }
     if (query.includes("isInMergeQueue")) {
       const pull = this.#pullByNodeId(String(variables.id));

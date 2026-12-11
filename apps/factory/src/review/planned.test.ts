@@ -3,6 +3,7 @@ import {
   MAX_FIX_FINDINGS,
   MAX_FIX_TEXT,
   fixFindings,
+  judgedFindings,
   plannedTaskOf,
   reReviewed,
   scheduleVerdict,
@@ -150,6 +151,34 @@ describe("fixFindings", () => {
     expect(Array.from(capped.summary)).toHaveLength(MAX_FIX_TEXT + 1);
     expect(capped.findings[0]!.body.endsWith("…")).toBe(true);
   });
+
+  it("keeps each finding's review comment through the filter and the cap", () => {
+    // Three findings, each posted inline: the suggestion is filtered out, so the first blocking
+    // finding keeps its own comment, never its neighbour's.
+    const kept = fixFindings(
+      {
+        summary: "No.",
+        findings: [finding("suggestion"), finding("blocking", "One."), finding("blocking", "Two.")],
+      },
+      [11, 12, 13],
+    );
+    expect(kept.findings.map((one) => one.comment)).toEqual([12, 13]);
+    // A finding the review kept in its body has no comment, and one the cap drops is gone.
+    const capped = fixFindings(
+      {
+        summary: "No.",
+        findings: [
+          finding("blocking", "Body only."),
+          ...Array.from({ length: MAX_FIX_FINDINGS }, () => finding("blocking")),
+        ],
+      },
+      [null, ...Array.from({ length: MAX_FIX_FINDINGS }, (_, index) => 100 + index)],
+    );
+    expect(capped.findings).toHaveLength(MAX_FIX_FINDINGS);
+    expect(capped.findings[0]?.comment).toBeUndefined();
+    expect("comment" in capped.findings[0]!).toBe(false);
+    expect(capped.findings[MAX_FIX_FINDINGS - 1]?.comment).toBe(100 + MAX_FIX_FINDINGS - 2);
+  });
 });
 
 describe("reReviewed", () => {
@@ -218,8 +247,10 @@ describe("reReviewed", () => {
   });
 
   it("ignores a judgement that names no finding the prompt showed", () => {
+    // A suggestion is the one kind an unjudged finding may be: a blocking one stays open.
+    const suggestion = recorded({ severity: "suggestion" });
     expect(
-      reReviewed(empty, previous([recorded()], [{ finding: 2, state: "still-open", reason: "x" }])),
+      reReviewed(empty, previous([suggestion], [{ finding: 2, state: "still-open", reason: "x" }])),
     ).toBe(empty);
     expect(
       reReviewed(empty, previous([], [{ finding: 1, state: "still-open", reason: "x" }])),
@@ -236,6 +267,71 @@ describe("reReviewed", () => {
     );
     expect(review.findings[0]?.severity).toBe("blocking");
     expect(effectiveVerdict(review)).toBe("request-changes");
+  });
+
+  it("reports a blocking finding the re-review left unjudged, with a fixed reason", () => {
+    const review = reReviewed(empty, previous([recorded()], []));
+    expect(review.findings).toEqual([
+      {
+        path: "docs/a.md",
+        line: 3,
+        severity: "blocking",
+        body: "The note is not under docs/.\n\nStill open: not judged by the re-review",
+      },
+    ]);
+    // Nobody confirmed the fix, so the approval never stands.
+    expect(effectiveVerdict(review)).toBe("request-changes");
+    expect(fixFindings(review).findings).toHaveLength(1);
+  });
+
+  it("drops a suggestion the re-review left unjudged, so the approval stands", () => {
+    const suggestion = recorded({ severity: "suggestion", body: "Name the reader." });
+    expect(reReviewed(empty, previous([suggestion], []))).toBe(empty);
+    expect(judgedFindings(previous([suggestion], []))).toEqual([]);
+  });
+
+  it("lets still-open win when two judgements name the same finding, in either order", () => {
+    const judgements: Judgement[] = [
+      { finding: 1, state: "resolved", reason: "Fixed." },
+      { finding: 1, state: "still-open", reason: "Not fixed." },
+    ];
+    for (const ordered of [judgements, [...judgements].reverse()]) {
+      const review = reReviewed(empty, previous([recorded()], ordered));
+      expect(review.findings).toEqual([
+        {
+          path: "docs/a.md",
+          line: 3,
+          severity: "blocking",
+          body: "The note is not under docs/.\n\nStill open: Not fixed.",
+        },
+      ]);
+    }
+  });
+
+  it("judges each finding it leaves open, and names the comment it was posted as", () => {
+    expect(judgedFindings(previous([recorded({ comment: 1001 })], []))).toEqual([
+      {
+        finding: 1,
+        recorded: recorded({ comment: 1001 }),
+        state: "still-open",
+        reason: "not judged by the re-review",
+      },
+    ]);
+    expect(
+      judgedFindings(
+        previous(
+          [recorded()],
+          [{ finding: 1, state: "resolved", reason: " It is under docs/ now. " }],
+        ),
+      ),
+    ).toEqual([
+      {
+        finding: 1,
+        recorded: recorded(),
+        state: "resolved",
+        reason: "It is under docs/ now.",
+      },
+    ]);
   });
 
   it("records the judgements with the verdict, for the next fix round", () => {

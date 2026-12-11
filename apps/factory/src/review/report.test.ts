@@ -601,7 +601,7 @@ describe("diffLines", () => {
 describe("placeFindings", () => {
   it("comments inline on diff lines and keeps the rest for the body", () => {
     const commentable = new Map([["src/a.ts", new Set([10, 11])]]);
-    const { inline, general } = placeFindings(
+    const { inline, general, placed } = placeFindings(
       [
         { path: "./src/a.ts", line: 11, severity: "blocking", body: "Ask @alice." },
         { path: "/src/a.ts", line: 10, severity: "question", body: "Rooted." },
@@ -622,6 +622,9 @@ describe("placeFindings", () => {
       "Whole file.",
       "Not in the diff.",
     ]);
+    // The findings behind the inline comments, in posting order: what the review's own
+    // comments are matched to (`#commentIds()`), never by path and line, which they may share.
+    expect(placed).toEqual([0, 1]);
   });
 });
 
@@ -875,8 +878,24 @@ describe("renderReviewBody on a re-review", () => {
   });
 
   it("says a finding the re-review did not judge, and reads an unknown severity as blocking", () => {
-    expect(body).toContain(": **not judged**");
+    // Fail closed: an unjudged finding blocks, so it counts as still open (`reReviewed()`).
+    expect(body).toContain(": **not judged**, so still open");
     expect(body).toContain("3. **Blocking**");
+  });
+
+  it("leaves an unjudged suggestion without a state, since it blocks nothing", () => {
+    const unjudged = renderReviewBody({
+      runId: "review-15-build-cccccccccccc",
+      repo: "oxc-project/oxc-factory",
+      headSha: SHA,
+      verdict: "approve",
+      review: review(),
+      general: [],
+      decision: { merge: true },
+      previous: { ...reReview, findings: [reReview.findings[1]!], judgements: [] },
+    });
+    expect(unjudged).toContain(": **not judged**");
+    expect(unjudged).not.toContain("so still open");
   });
 
   it("shows nothing for a first review", () => {

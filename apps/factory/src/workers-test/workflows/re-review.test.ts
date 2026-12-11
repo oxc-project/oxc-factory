@@ -22,9 +22,10 @@ import { BOARD_BUDGET_MS } from "../../plan/schedule.ts";
 import type { BuildStatus, TaskStatus } from "../../plan/status.ts";
 import { NO_POLICY } from "../../policy.ts";
 import type { ReviewAgent } from "../../review/agent.ts";
+import { answerMarker } from "../../review/answer.ts";
 import { reviewRunId, type Trigger as ReviewTrigger } from "../../review/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
-import { fakeGitHub } from "../fakes/github.ts";
+import { fakeGitHub, type SeedThread } from "../fakes/github.ts";
 import { fakeModel } from "../fakes/model.ts";
 import {
   reset,
@@ -45,6 +46,12 @@ const AT = "2026-01-01T00:00:00Z";
 const ROUND_HEAD = "1".repeat(40);
 /** The head the round pushed: the reviewed commit, built on `ROUND_HEAD`. */
 const REVIEWED_HEAD = "2".repeat(40);
+/** Heads the answer tests push: one per test, since each run id names its head. */
+const ANSWERED_HEAD = "3".repeat(40);
+const RETRIED_HEAD = "4".repeat(40);
+const DELETED_HEAD = "5".repeat(40);
+const COMMENTED_HEAD = "6".repeat(40);
+
 /** The review that recorded its verdict on `ROUND_HEAD`. */
 const ROUND_REVIEW_RUN = `review-${PR}-build-111111111111`;
 const FINDINGS = {
@@ -55,15 +62,24 @@ const FINDINGS = {
       line: 1,
       severity: "blocking",
       body: "The note does not say why it exists.",
+      // The review comment the first round posted it as, which the re-review answers.
+      comment: 1001,
     },
     {
       path: "docs/a.md",
       line: 0,
       severity: "suggestion",
       body: "Name the reader.",
+      comment: 1002,
     },
   ],
 };
+
+/** The review threads the pull request starts with: the two comments `FINDINGS` names. */
+const THREADS: SeedThread[] = [
+  { comment: 1001, body: "**Blocking**: The note does not say why it exists." },
+  { comment: 1002, body: "**Suggestion**: Name the reader." },
+];
 
 /** The review agent's Durable Object: a real one, whose `env` is the Worker's. */
 function reviewAgent(): DurableObjectStub<ReviewAgent> {
@@ -194,7 +210,12 @@ async function seedApprovedBoard(head: string): Promise<void> {
  * on, the fix round's two commits, and the build pull request at `headSha`. Returns the default
  * branch's head.
  */
-async function seedRepository(headSha: string = REVIEWED_HEAD): Promise<string> {
+async function seedRepository(
+  headSha: string = REVIEWED_HEAD,
+  threads: readonly SeedThread[] = THREADS,
+  /** The sha of the fix round's commit, which a re-review's head must be. */
+  fixHead: string = REVIEWED_HEAD,
+): Promise<string> {
   const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc-factory" });
   github.seedPermission(MAINTAINER, "admin");
   const head = await github.seedCommit({
@@ -216,7 +237,7 @@ async function seedRepository(headSha: string = REVIEWED_HEAD): Promise<string> 
   });
   // The fix round's commit, built on it, as the build commits its round's change on the head.
   await github.seedCommit({
-    sha: REVIEWED_HEAD,
+    sha: fixHead,
     message: `Add the note\n\nAutomated by the oxc-factory build agent (build-${ISSUE}-${TASK}-1-fix-1) for ${TASK} of #${ISSUE}.`,
     parents: [ROUND_HEAD],
     files: { "docs/a.md": "A note.\n\nWhy: readers need it.\n" },
@@ -226,6 +247,7 @@ async function seedRepository(headSha: string = REVIEWED_HEAD): Promise<string> 
     title: `Build ${TASK}`,
     head: buildBranch(ISSUE, TASK),
     headSha,
+    threads,
     files: [
       {
         filename: "docs/a.md",
@@ -261,6 +283,13 @@ function trigger(headSha: string): ReviewTrigger {
 /** Mocks the hand-back, whose `advance` would start a plan run that outlives this test. */
 async function mockOutside(m: RunModifier): Promise<void> {
   await m.mockStepResult({ name: "hand-back-review" }, "mocked");
+}
+
+/** The thread of the pull request that starts with review comment `comment`. */
+function thread(comment: number) {
+  return fakeGitHub()
+    .pullRequest(PR)
+    ?.threads.find((one) => one.comments[0]?.id === comment);
 }
 
 /** The bodies of the reviews the factory (`oxc-factory[bot]`) posted on `PR`. */
@@ -423,5 +452,206 @@ describe("a re-review of a fix round's head", () => {
       agent.verdict(ROUND_HEAD),
     );
     expect(recorded?.previous).toBeUndefined();
+  }, 120_000);
+
+  it("answers each previous comment, and resolves only the fixed finding's thread", async () => {
+    const head = await seedRepository(ANSWERED_HEAD, THREADS, ANSWERED_HEAD);
+    await seedApprovedBoard(ANSWERED_HEAD);
+    await seedVerdict();
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: ANSWERED_HEAD },
+    });
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "request-changes",
+            summary: "The note still needs a reason.",
+            findings: [],
+            previous: [
+              {
+                finding: 1,
+                state: "still-open",
+                reason: "The note still does not say why it exists.",
+              },
+              { finding: 2, state: "resolved", reason: "It names the reader now." },
+            ],
+            checks: [],
+          },
+        },
+      ],
+    });
+
+    const run = await start(trigger(ANSWERED_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    // One reply to each earlier comment, in the re-review's own words, marked with the run and
+    // the comment it answers: the inline comments themselves stay as they were.
+    const runId = reviewRunId(trigger(ANSWERED_HEAD));
+    const open = thread(1001);
+    const fixed = thread(1002);
+    expect(open?.comments).toHaveLength(2);
+    expect(open?.comments[1]?.body).toBe(
+      `${answerMarker(runId, 1001)}\nStill open: The note still does not say why it exists.`,
+    );
+    expect(fixed?.comments).toHaveLength(2);
+    expect(fixed?.comments[1]?.body).toBe(
+      `${answerMarker(runId, 1002)}\nResolved in \`${ANSWERED_HEAD.slice(0, 7)}\`: It names the reader now.`,
+    );
+    // The thread of the finding the round fixed is resolved; the still-open one is left open.
+    expect(fixed?.isResolved).toBe(true);
+    expect(open?.isResolved).toBe(false);
+  }, 120_000);
+
+  it("posts no reply twice when a retried step finds its own answer", async () => {
+    const runId = reviewRunId(trigger(RETRIED_HEAD));
+    const answered = `${answerMarker(runId, 1002)}\nResolved in \`${RETRIED_HEAD.slice(0, 7)}\`: It names the reader now.`;
+    const head = await seedRepository(
+      RETRIED_HEAD,
+      [
+        { comment: 1001, body: "**Blocking**: The note does not say why it exists." },
+        { comment: 1002, body: "**Suggestion**: Name the reader.", replies: [answered] },
+      ],
+      RETRIED_HEAD,
+    );
+    await seedApprovedBoard(RETRIED_HEAD);
+    await seedVerdict();
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: RETRIED_HEAD },
+    });
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "request-changes",
+            summary: "The note still needs a reason.",
+            findings: [],
+            previous: [
+              {
+                finding: 1,
+                state: "still-open",
+                reason: "The note still does not say why it exists.",
+              },
+              { finding: 2, state: "resolved", reason: "It names the reader now." },
+            ],
+            checks: [],
+          },
+        },
+      ],
+    });
+
+    const run = await start(trigger(RETRIED_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    // The answer a previous attempt posted is found by its marker, so the retry adds none.
+    const fixed = thread(1002);
+    expect(fixed?.comments).toHaveLength(2);
+    expect(fixed?.comments[1]?.body).toBe(answered);
+    // It still resolves the thread the answer left unresolved.
+    expect(fixed?.isResolved).toBe(true);
+  }, 120_000);
+
+  it("skips a comment whose thread is gone, and answers the others", async () => {
+    const head = await seedRepository(
+      DELETED_HEAD,
+      [{ comment: 1001, body: "**Blocking**: The note does not say why it exists." }],
+      DELETED_HEAD,
+    );
+    await seedApprovedBoard(DELETED_HEAD);
+    await seedVerdict();
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: DELETED_HEAD },
+    });
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "request-changes",
+            summary: "The note still needs a reason.",
+            findings: [],
+            previous: [
+              {
+                finding: 1,
+                state: "still-open",
+                reason: "The note still does not say why it exists.",
+              },
+              { finding: 2, state: "resolved", reason: "It names the reader now." },
+            ],
+            checks: [],
+          },
+        },
+      ],
+    });
+
+    const run = await start(trigger(DELETED_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    // The comment `FINDINGS` recorded at 1002 has no thread: it was deleted, so it is skipped,
+    // and the run still ends with the review it posted and the verdict it recorded.
+    expect(thread(1002)).toBeUndefined();
+    expect(thread(1001)?.comments).toHaveLength(2);
+    const recorded = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.verdict(DELETED_HEAD),
+    );
+    expect(recorded?.verdict).toBe("request-changes");
+  }, 120_000);
+
+  it("records the review comment each finding was posted as, for the next round", async () => {
+    const head = await seedRepository(COMMENTED_HEAD, [], COMMENTED_HEAD);
+    // A first review: the head's parent is the default branch's, which no review recorded
+    // anything on, so there is nothing to re-review.
+    await fakeGitHub().seedCommit({
+      sha: COMMENTED_HEAD,
+      message: "Add the note",
+      parents: [head],
+      files: { "docs/a.md": "A note.\n\nWhy: readers need it.\n" },
+    });
+    await seedApprovedBoard(COMMENTED_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: COMMENTED_HEAD },
+    });
+    // The diff shows line 2, so the review posts its finding there as an inline comment.
+    fakeGitHub().pullRequest(PR)!.files[0]!.patch =
+      "@@ -1,2 +1,3 @@\n A note.\n+Why: readers need it.\n";
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "request-changes",
+            summary: "Say why.",
+            findings: [
+              { path: "docs/a.md", line: 2, severity: "blocking", body: "Say why it exists." },
+            ],
+            checks: [],
+          },
+        },
+      ],
+    });
+
+    const run = await start(trigger(COMMENTED_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    const comment = fakeGitHub().pullRequest(PR)?.threads[0]?.comments[0];
+    expect(comment?.body).toContain("Say why it exists.");
+    const recorded = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.verdict(COMMENTED_HEAD),
+    );
+    expect(recorded?.fix?.findings).toEqual([
+      {
+        path: "docs/a.md",
+        line: 2,
+        severity: "blocking",
+        body: "Say why it exists.",
+        comment: comment?.id,
+      },
+    ]);
   }, 120_000);
 });
