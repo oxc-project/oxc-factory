@@ -70,6 +70,10 @@ export interface WebhookPayload {
     number: number;
     state?: string;
     draft?: boolean;
+    /** Whether GitHub merged it, which it reports on a `closed` pull request. */
+    merged?: boolean;
+    /** The body, which its author writes: untrusted text, which only names things. */
+    body?: string;
     user?: User;
     labels?: ({ name?: string } | string)[];
     /** The head branch, and the repository it is in, which is null when that repository is gone. */

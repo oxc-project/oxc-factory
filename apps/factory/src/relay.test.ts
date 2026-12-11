@@ -197,6 +197,36 @@ function* pullHappenings(): Generator<Happening> {
 }
 
 /**
+ * A person's own pull request closing out their task: merged, its body naming the task
+ * (`personBuildLine()`), from a branch that is not a build branch. `relay.yml` forwards a closed
+ * pull request GitHub reports merged whatever its head branch, since a person's pull request comes
+ * from a branch of the person's choosing.
+ */
+function* personBuildHappenings(): Generator<Happening> {
+  for (const body of ["Builds #1 t01", "Work on the task.\n\nBuilds #1 t01\n"]) {
+    yield {
+      name: `pull request closed merged from ${REPO}:feature, its body naming a task: ${JSON.stringify(body)}`,
+      events: ["pull_request", "pull_request_target"],
+      payload: {
+        action: "closed",
+        sender: PERSON,
+        repository: { full_name: REPO },
+        pull_request: {
+          number: 2,
+          state: "closed",
+          merged: true,
+          body,
+          user: AUTHOR,
+          labels: [],
+          head: { ref: "feature", repo: { full_name: REPO } },
+          base: { ref: "main", repo: { default_branch: "main" } },
+        },
+      },
+    };
+  }
+}
+
+/**
  * What a command needs after it to act: a `/fix` asks for nothing on its own
  * (`fixRequestText()` returns null for a bare one), so its happenings carry a request, as the
  * relay forwards a comment that contains it.
@@ -258,7 +288,12 @@ function* commentHappenings(): Generator<Happening> {
   }
 }
 
-const HAPPENINGS = [...issueHappenings(), ...pullHappenings(), ...commentHappenings()];
+const HAPPENINGS = [
+  ...issueHappenings(),
+  ...pullHappenings(),
+  ...personBuildHappenings(),
+  ...commentHappenings(),
+];
 
 /**
  * Events a route acts on that the relay drops on purpose, each for a reason AGENTS.md records.
@@ -326,6 +361,19 @@ describe("relay.yml", () => {
       ]),
     );
     expect(COMMANDS).toEqual(expect.arrayContaining(["/review", "/triage", "/fix"]));
+  });
+
+  it("forwards a person's merged pull request that names its task from any branch", () => {
+    const person = HAPPENINGS.find(
+      (h) =>
+        h.name.startsWith("pull request closed merged from") &&
+        h.payload.pull_request?.body === "Builds #1 t01",
+    );
+    expect(person).toBeDefined();
+    expect(routes("pull_request", person!.payload)).toMatchObject({
+      "plan (build closed)": true,
+    });
+    expect(relays("pull_request", person!.payload)).toBe(true);
   });
 
   it("skips what no route acts on, such as a bot's events and a fork's pull request", () => {

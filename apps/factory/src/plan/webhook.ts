@@ -135,8 +135,8 @@ export function isPlanLabel(name: string): boolean {
  *   and it refuses unless the branch's tip is still that questions revision, fully answered;
  * - `advance`: something an approved board's build waits for may have happened (`plan: stop`
  *   added, a build pull request closed, a person's task ticked done, a build run ended, a writer
- *   commented `/fix` on a build pull request); the run recomputes the board's status from GitHub
- *   (`nextActions()`) and acts on it.
+ *   commented `/fix` on a build pull request, a person's pull request merged naming its task);
+ *   the run recomputes the board's status from GitHub (`nextActions()`) and acts on it.
  * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
  * queue drops behind a pending run loses nothing.
  */
@@ -152,9 +152,18 @@ export type PlanTriggerKind =
 /**
  * What an `advance` trigger is about; the run recomputes everything whatever it is. A
  * `fix-request` is a writer's `/fix` on a build pull request (`src/fix-command.ts`), which the
- * review agent routed: the run reads the comment live again and the scheduler decides.
+ * review agent routed: the run reads the comment live again and the scheduler decides. A
+ * `person-pr` is a person's own pull request that closed merged, its body naming the task it
+ * closes out (`personBuildLine()`): the run re-reads the pull request and its merger live.
  */
-export type AdvanceReason = "stop" | "pr-closed" | "close-out" | "build" | "review" | "fix-request";
+export type AdvanceReason =
+  | "stop"
+  | "pr-closed"
+  | "close-out"
+  | "build"
+  | "review"
+  | "fix-request"
+  | "person-pr";
 
 /** A request to the issue's plan agent; also the PlanWorkflow's params. */
 export interface PlanTrigger {
@@ -189,7 +198,8 @@ export interface PlanTrigger {
   reason?: AdvanceReason;
   /**
    * A `pr-closed` advance: the build pull request that closed. A `fix-request` advance: the build
-   * pull request the `/fix` comment is on.
+   * pull request the `/fix` comment is on. A `person-pr` advance: the merged pull request whose
+   * body named the task, which the run re-reads live.
    */
   pr?: number;
   /**
@@ -407,12 +417,34 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
   };
 }
 
+/** A line of a pull request's body that names a task: `Builds #<n> t<NN>`, the whole line. */
+const PERSON_BUILD_LINE = /^Builds #([1-9]\d{0,9}) (t\d{2})$/;
+
 /**
- * Decides whether a pull request delivery reaches a plan's scheduler: a `closed` pull request in
- * `repo` from a build branch in `repo` (`parseBuildBranch()`), merged or not, starts an advance
- * of the board of the issue the branch names. `src/index.ts` tries this before review's route,
- * which ignores closed pull requests. Whoever closed it, the run reads the pull request from
- * GitHub, never from the payload.
+ * The issue and task a person's pull request body names, or null: the first line that is exactly
+ * `Builds #<n> t<NN>`, with nothing else on it. A body is untrusted text, so this only says
+ * which task the pull request is about; the run reads the pull request, the merge and the task
+ * live (`routeBuildClosed()` starts the advance, and its run decides).
+ */
+export function personBuildLine(body: string): { issue: number; task: string } | null {
+  for (const line of body.split(/\r?\n/)) {
+    const match = PERSON_BUILD_LINE.exec(line);
+    if (match) return { issue: Number(match[1]), task: match[2]! };
+  }
+  return null;
+}
+
+/**
+ * Decides whether a pull request delivery reaches a plan's scheduler, on a `closed` pull request
+ * in `repo`:
+ * - from a build branch in `repo` (`parseBuildBranch()`), merged or not, it starts an advance of
+ *   the board of the issue the branch names;
+ * - from any other branch, it starts an advance only when GitHub reports it merged and its body
+ *   names a task (`personBuildLine()`): a person's pull request closing out their own task.
+ *   That advance's issue comes from the body, which only names the task; the run reads the pull
+ *   request, its merge and the merger live, never from the payload.
+ * `src/index.ts` tries this before review's route, which ignores closed pull requests. Whoever
+ * closed it, the run reads the pull request from GitHub, never from the payload.
  */
 export function routeBuildClosed(
   event: string,
@@ -434,12 +466,25 @@ export function routeBuildClosed(
     return { ignore: "head is not in the repository" };
   }
   const build = parseBuildBranch(head.ref ?? "");
-  if (!build) return { ignore: "not a build branch" };
+  if (build) {
+    return {
+      trigger: {
+        issue: build.issue,
+        kind: "advance",
+        reason: "pr-closed",
+        pr: pr.number,
+        deliveryId,
+      },
+    };
+  }
+  // The build branch's route stays first: a build pull request's body never names another task.
+  const person = pr.merged === true ? personBuildLine(pr.body ?? "") : null;
+  if (!person) return { ignore: "not a build branch, and no merged task line" };
   return {
     trigger: {
-      issue: build.issue,
+      issue: person.issue,
       kind: "advance",
-      reason: "pr-closed",
+      reason: "person-pr",
       pr: pr.number,
       deliveryId,
     },
