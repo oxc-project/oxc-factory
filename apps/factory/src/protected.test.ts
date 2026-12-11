@@ -4,6 +4,7 @@ import policyText from "../../../.agents/policy.json?raw";
 import { NO_POLICY, parsePolicy, type RepoPolicy } from "./policy.ts";
 import {
   autoMergeAllows,
+  autoMergeExcept,
   BUILD_CONFIG_NAMES,
   bumpDepsForbidden,
   draftForbidden,
@@ -388,6 +389,7 @@ describe("repository policy", () => {
       bump_deps_forbidden: ["crates/*/src/**/*.rs"],
       triage_forbidden: ["deploy/", ".github/workflows/release.yml"],
       auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [] },
+      auto_merge_except: { "planned-task": [] },
       tests_and_build_configs_run_at_deploy: false,
     };
     const bump = byPath(bumpDepsForbidden(policy));
@@ -419,6 +421,7 @@ describe("repository policy", () => {
     const policy: RepoPolicy = {
       ...NO_POLICY,
       auto_merge: { "triage-fix": ["docs/"], "bump-deps": ["pnpm-lock.yaml"], "planned-task": [] },
+      auto_merge_except: { "planned-task": [] },
     };
     const fix = byPath(autoMergeAllows(policy, "triage-fix"));
     const bump = byPath(autoMergeAllows(policy, "bump-deps"));
@@ -447,5 +450,39 @@ describe("repository policy", () => {
     for (const path of ["package.json", "pnpm-lock.yaml", "README.md"]) {
       expect([path, bump(path)]).toEqual([path, false]);
     }
+  });
+
+  it("denies a planned task's paths under auto_merge_except, as the bars match", () => {
+    const policy: RepoPolicy = {
+      ...NO_POLICY,
+      auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": ["apps/"] },
+      auto_merge_except: { "planned-task": ["apps/factory/src/review/"] },
+    };
+    const denies = byPath(autoMergeExcept(policy));
+    // The path itself, the directory it names, and anything inside it.
+    expect(denies("apps/factory/src/review/report.ts")).toBe(true);
+    expect(denies("apps/factory/src/review/")).toBe(true);
+    expect(denies("apps/factory/src/review/deeper/a.ts")).toBe(true);
+    expect(denies("Apps/Factory/SRC/Review/report.ts")).toBe(true);
+    // A file written at a parent of a denied path replaces what is below it.
+    expect(denies("apps/factory/src")).toBe(true);
+    expect(denies("apps")).toBe(true);
+    // A sibling, or another app, is not denied.
+    expect(denies("apps/factory/src/protected.ts")).toBe(false);
+    expect(denies("apps/website/src/index.ts")).toBe(false);
+    // A symbolic link at a parent of a possible match is denied where a file there is not.
+    const globbed: RepoPolicy = {
+      ...NO_POLICY,
+      auto_merge_except: { "planned-task": ["apps/*/src/"] },
+    };
+    expect(byPath(autoMergeExcept(globbed), true)("apps/web")).toBe(true);
+    expect(byPath(autoMergeExcept(globbed))("apps/web")).toBe(false);
+    expect(byPath(autoMergeExcept(globbed))("apps/web/src/a.ts")).toBe(true);
+    // Empty by default: it denies nothing, and it only narrows the allow list.
+    expect(byPath(autoMergeExcept(NO_POLICY))("apps/factory/src/review/report.ts")).toBe(false);
+    expect(byPath(autoMergeExcept(ownPolicy()))("apps/factory/src/review/report.ts")).toBe(false);
+    const allows = byPath(autoMergeAllows(policy, "planned-task"));
+    expect(allows("apps/factory/src/review/report.ts")).toBe(true);
+    expect(allows("apps/factory/src/other.ts")).toBe(true);
   });
 });

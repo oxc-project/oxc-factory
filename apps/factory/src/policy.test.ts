@@ -27,6 +27,7 @@ describe("parsePolicy", () => {
         bump_deps_forbidden: ["src/"],
         triage_forbidden: [],
         auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [] },
+        auto_merge_except: { "planned-task": [] },
         tests_and_build_configs_run_at_deploy: true,
       },
     });
@@ -95,6 +96,46 @@ describe("parsePolicy", () => {
     });
   });
 
+  it("reads auto_merge_except only for planned tasks, with auto_merge's syntax and caps", () => {
+    // Missing, or an object without the kind: it lists nothing, so it only ever narrows.
+    expect(parsePolicy("{}")).toMatchObject({
+      ok: true,
+      policy: { auto_merge_except: { "planned-task": [] } },
+    });
+    expect(parsePolicy('{"auto_merge_except": {}}')).toMatchObject({
+      ok: true,
+      policy: { auto_merge_except: { "planned-task": [] } },
+    });
+    expect(
+      parsePolicy('{"auto_merge_except": {"planned-task": ["apps/factory/src/review/"]}}'),
+    ).toMatchObject({
+      ok: true,
+      policy: { auto_merge_except: { "planned-task": ["apps/factory/src/review/"] } },
+    });
+    for (const value of [
+      // Only a planned task has a list: any other kind, or one the schema does not know, is invalid.
+      { auto_merge_except: { "bump-deps": ["pnpm-lock.yaml"] } },
+      { auto_merge_except: { "triage-fix": ["docs/"] } },
+      { auto_merge_except: { maintainer: ["**"] } },
+      { auto_merge_except: ["docs/"] },
+      { auto_merge_except: { "planned-task": "docs/" } },
+      { auto_merge_except: null },
+      // The same pattern syntax and caps as auto_merge's lists.
+      { auto_merge_except: { "planned-task": ["/docs"] } },
+      { auto_merge_except: { "planned-task": ["../src"] } },
+      { auto_merge_except: { "planned-task": [""] } },
+      { auto_merge_except: { "planned-task": ["a".repeat(201)] } },
+      { auto_merge_except: { "planned-task": Array.from({ length: 101 }, () => "a") } },
+    ]) {
+      expect([value, parsePolicy(JSON.stringify(value)).ok]).toEqual([value, false]);
+    }
+    // The error names the key, so a policy author sees which one is wrong.
+    expect(parsePolicy('{"auto_merge_except": {"bump-deps": []}}')).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("auto_merge_except"),
+    });
+  });
+
   it("refuses an auto_merge it does not understand, and the old triage_human_merge", () => {
     for (const value of [
       { auto_merge: { "triage-fixes": ["docs/"] } },
@@ -119,6 +160,9 @@ describe("parsePolicy", () => {
       ok: false,
       error: 'duplicate key "triage-fix"',
     });
+    expect(
+      parsePolicy('{"auto_merge_except": {"planned-task": [], "planned-task": ["**"]}}'),
+    ).toEqual({ ok: false, error: 'duplicate key "planned-task"' });
     // Escapes are decoded first, and keys inside strings or other objects do not count.
     expect(duplicateKey('{"a": 1, "\\u0061": 2}')).toBe("a");
     expect(duplicateKey('{"a": ["a", "\\"a"], "b": {"a": 1}, "c": [{"a": 1}, {"a": 2}]}')).toBe(

@@ -294,6 +294,68 @@ describe("mergeDecision", () => {
     });
   });
 
+  it("never merges a planned task the policy's auto_merge_except denies, whatever auto_merge lists", () => {
+    const policy = {
+      ok: true as const,
+      policy: {
+        ...ALLOW_ALL,
+        auto_merge_except: { "planned-task": ["apps/factory/src/review/"] },
+      },
+    };
+    const decide = (path: string, extra: Partial<MergeInput> = {}) =>
+      mergeDecision(input({ ...ANY_TASK, paths: [path], policy, ...extra }));
+    // auto_merge allows every path, and the deny-list names this one.
+    expect(decide("apps/factory/src/review/report.ts")).toEqual({
+      merge: false,
+      reason:
+        'this planned task changes `apps/factory/src/review/report.ts`, which the repository\'s policy lists under auto_merge_except["planned-task"], so a person must merge this pull request',
+      final: true,
+    });
+    // A path inside a denied directory, and a parent of a denied path, are denied too, and the
+    // denial does not wait for the modes: the path itself matches.
+    expect(decide("apps/factory/src/review/deeper/a.ts")).toMatchObject({
+      merge: false,
+      final: true,
+    });
+    expect(decide("apps/factory/src")).toMatchObject({ merge: false, final: true });
+    expect(decide("apps/factory/src/review/report.ts", { links: null })).toMatchObject({
+      merge: false,
+      final: true,
+    });
+    // A path the deny-list does not name still merges.
+    expect(decide("apps/factory/src/build/area.ts")).toEqual({ merge: true });
+    // A symbolic link at a parent of a possible match is denied where a file there is not.
+    const globbed = {
+      ok: true as const,
+      policy: { ...ALLOW_ALL, auto_merge_except: { "planned-task": ["apps/*/src/"] } },
+    };
+    const link = (links: ReadonlySet<string> | null) =>
+      mergeDecision(input({ ...ANY_TASK, paths: ["apps/web"], policy: globbed, links }));
+    expect(link(new Set(["apps/web"]))).toEqual({
+      merge: false,
+      reason:
+        'this planned task changes `apps/web`, a symbolic link or other non-file, which can stand in for a path the repository\'s policy lists under auto_merge_except["planned-task"], so a person must merge this pull request',
+      final: true,
+    });
+    expect(link(new Set())).toEqual({ merge: true });
+    // Modes unread: every path may be a symbolic link, and another run may read them.
+    expect(link(null)).toMatchObject({
+      merge: false,
+      reason: expect.stringContaining("may be a symbolic link"),
+    });
+    expect(link(null)).not.toHaveProperty("final");
+    // A policy without the key behaves exactly as before.
+    expect(
+      mergeDecision(
+        input({
+          ...ANY_TASK,
+          paths: ["apps/factory/src/review/report.ts"],
+          policy: { ok: true, policy: ALLOW_ALL },
+        }),
+      ),
+    ).toEqual({ merge: true });
+  });
+
   it("auto-merges no planned task to what runs at deploy under this repository's policy", () => {
     const policy = parsePolicy(policyText);
     const fix = (path: string) => mergeDecision(input({ ...ANY_TASK, paths: [path], policy }));

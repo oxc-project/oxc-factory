@@ -228,6 +228,18 @@ export function autoMergeAllows(
 }
 
 /**
+ * Whether a planned task may not make `change` even when `autoMergeAllows` allows it, on the
+ * repository with `policy`: the path matches one of the policy's
+ * `auto_merge_except["planned-task"]` patterns, or, for a symbolic link, is a parent of a possible
+ * match (`touchesPattern`, as the bars match). It is the only kind with a list. It only narrows:
+ * an empty list denies nothing.
+ */
+export function autoMergeExcept(policy: RepoPolicy): (change: PathChange) => boolean {
+  return ({ path, link }) =>
+    policy.auto_merge_except["planned-task"].some((pattern) => touchesPattern(path, pattern, link));
+}
+
+/**
  * Whether bump-deps may not make `change`, on the repository with `policy`:
  * - the floor: `BUMP_DEPS_FORBIDDEN_PREFIXES` and the package manager files in `PACKAGE_SOURCE`;
  * - the policy's `bump_deps_forbidden` and `triage_forbidden`;
