@@ -364,3 +364,4 @@
 - 00:17Z #158 merged: #123 board done. #157 worker done (archive later). Next: file the planner-experience issue on the user's yes.
 - 00:20Z Filed #159 (planner experience) with plan: run on the user's "Yes". Approve its board after #155's build is under way. Branch to delete: wip/planner-experience-direction.
 - 00:50Z #137 q6/q7 answered a (recorded, answered-by on the status). #159 plan failed (summary 2,178 > 2,000), plan: run re-added. Check-in back to hourly.
+- 01:50Z #137 tasks run re-asked as a questions revision (q6/q7 a recorded, 0 tasks); r7 ticked "Plan the tasks with these answers". #159 board out: q1 (changes list, rec a) for the user.
