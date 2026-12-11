@@ -234,3 +234,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-11 09:44Z (r8): #176 q1
 - User: "a" (advance step re-reads siblings' mergeable in the existing pull-request read). r8 unticked and re-ticked q1 a as the user.
+
+## 2026-12-11 13:05Z (r8): stacked session PRs
+- User "ok": workers that open dependent PRs create them as a native stack with `gh stack` (stacked-prs skill) so `gh stack merge` queues them together; no base-branch stacking with manual rebase/retarget (#179/#180 cost a rebase and a retarget).
