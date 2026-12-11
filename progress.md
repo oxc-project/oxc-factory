@@ -400,3 +400,4 @@
 - 09:52Z Text worker session_018ogydbuVafe7VMHh5RnWmU (text/cleaner-factory-text). User added: simple English everywhere; AGENTS.md cleanup + guide for new skills/agents → same worker, second PR docs/agents-md-cleanup after the first.
 - 09:50Z check-in: #159 done (t05 #175 merged on its own). #171 (#169, 167dd31, +1143/-64) and #172 (#155 t03, a0b1401, +622/-44) approved, CI green, in area: asking the user. #176 board published (q1 answered a); #177 planning. #173 building.
 - 09:55Z User "yes": auto-merge on #171 (167dd31) and #172 (a0b1401).
+- 10:00Z #176 q1 recorded (a, no replan); board reviewed clean. User "ok": hold plan: approved on #176 until #173 merges (same plan/schedule.ts, workflow.ts). #159 left open (user: why close). 
