@@ -147,20 +147,30 @@ function cap(text: string, max: number): string {
  * What a fix round of a build pull request is asked to address, from the review the agent
  * returned: its summary and its blocking findings, or every finding when none blocks (a
  * `request-changes` whose reasons are only suggestions), each capped so the record stays small.
- * The text is the reviewer's, which read the pull request's untrusted code: the fix prompt wraps
- * it as data. Pure, so it is unit-tested.
+ * `comments` gives the id of the review comment each finding was posted as, by its index in
+ * `review.findings` (`null` where the review kept it in its body), which the record keeps so the
+ * next re-review can answer that comment (`answer.ts`). The text is the reviewer's, which read
+ * the pull request's untrusted code: the fix prompt wraps it as data. Pure, so it is unit-tested.
  */
-export function fixFindings(review: Pick<Review, "summary" | "findings">): FixFindings {
-  const blocking = review.findings.filter((finding) => finding.severity === "blocking");
-  const chosen = (blocking.length > 0 ? blocking : review.findings).slice(0, MAX_FIX_FINDINGS);
+export function fixFindings(
+  review: Pick<Review, "summary" | "findings">,
+  comments: readonly (number | null)[] = [],
+): FixFindings {
+  const indexed = review.findings.map((finding, index) => ({ finding, index }));
+  const blocking = indexed.filter(({ finding }) => finding.severity === "blocking");
+  const chosen = (blocking.length > 0 ? blocking : indexed).slice(0, MAX_FIX_FINDINGS);
   return {
     summary: cap(review.summary, MAX_FIX_TEXT),
-    findings: chosen.map((finding) => ({
-      path: cap(finding.path, 500),
-      line: finding.line,
-      severity: finding.severity,
-      body: cap(finding.body, MAX_FIX_TEXT),
-    })),
+    findings: chosen.map(({ finding, index }) => {
+      const comment = comments[index];
+      return {
+        path: cap(finding.path, 500),
+        line: finding.line,
+        severity: finding.severity,
+        body: cap(finding.body, MAX_FIX_TEXT),
+        ...(comment === undefined || comment === null ? {} : { comment }),
+      };
+    }),
   };
 }
 
@@ -171,7 +181,9 @@ export function fixFindings(review: Pick<Review, "summary" | "findings">): FixFi
  * so `effectiveVerdict()` and `fixFindings()` read it as they read any finding — a still-open
  * blocking finding keeps the review from approving. A finding the review already reports at the
  * same path, line and severity is not added twice. A judgement that names no finding the prompt
- * showed adds nothing. Pure, so it is unit-tested.
+ * showed adds nothing. It fails closed (`judgedFindings()`): a blocking finding the re-review
+ * left unjudged is reported again too, with the reason `not judged by the re-review`, so an
+ * approval never stands without someone having confirmed the fix. Pure, so it is unit-tested.
  */
 export function reReviewed(review: Review, previous: ReReview): Review {
   const open = stillOpen(previous);
@@ -185,21 +197,72 @@ export function reReviewed(review: Review, previous: ReReview): Review {
   return added.length === 0 ? review : { ...review, findings: [...review.findings, ...added] };
 }
 
+/** The reason a blocking finding the re-review left unjudged is reported and answered with. */
+export const NOT_JUDGED_REASON = "not judged by the re-review";
+
+/**
+ * How a re-review leaves one finding of the verdict recorded on the head its round started from:
+ * `resolved`, or `still-open` with the reason to report it and answer its comment with.
+ */
+export interface JudgedFinding {
+  /** The number the prompt gave the finding: its position in the verdict's findings, plus one. */
+  finding: number;
+  /** The finding as that verdict recorded it, with the review comment it was posted as. */
+  recorded: RecordedFinding;
+  state: "resolved" | "still-open";
+  /** Why, from the judgement, or `NOT_JUDGED_REASON` for a blocking finding left unjudged. */
+  reason: string;
+}
+
+/**
+ * How a re-review left each finding of the verdict recorded on the head its round started from.
+ * It walks the findings, not the judgements, and fails closed: a finding is open unless a
+ * judgement marks it `resolved`, so one the re-review never judged is still open when it blocks
+ * (`findingSeverity()`) and only a suggestion or a question is dropped. When two judgements name
+ * the same finding, `still-open` wins, whichever order they came in; a judgement that names no
+ * finding the prompt showed changes nothing. Pure, so it is unit-tested.
+ */
+export function judgedFindings(previous: ReReview): JudgedFinding[] {
+  const judgements = new Map<number, Judgement>();
+  for (const judgement of previous.judgements) {
+    const before = judgements.get(judgement.finding);
+    if (before?.state !== "still-open") judgements.set(judgement.finding, judgement);
+  }
+  const judged: JudgedFinding[] = [];
+  previous.findings.forEach((recorded, index) => {
+    const judgement = judgements.get(index + 1);
+    if (judgement) {
+      judged.push({
+        finding: index + 1,
+        recorded,
+        state: judgement.state,
+        reason: judgement.reason.trim(),
+      });
+    } else if (findingSeverity(recorded.severity) === "blocking") {
+      judged.push({
+        finding: index + 1,
+        recorded,
+        state: "still-open",
+        reason: NOT_JUDGED_REASON,
+      });
+    }
+  });
+  return judged;
+}
+
 /** The previous findings a re-review leaves open, as findings of its own. */
 function stillOpen(previous: ReReview): Finding[] {
-  const findings: Finding[] = [];
-  for (const judgement of previous.judgements) {
-    if (judgement.state !== "still-open") continue;
-    const finding = previous.findings[judgement.finding - 1];
-    if (!finding) continue;
-    const reason = judgement.reason.trim();
-    findings.push({
-      ...finding,
-      severity: findingSeverity(finding.severity),
-      body: reason === "" ? finding.body : `${finding.body.trim()}\n\nStill open: ${reason}`,
-    });
-  }
-  return findings;
+  return judgedFindings(previous)
+    .filter((one) => one.state === "still-open")
+    .map((one) => ({
+      path: one.recorded.path,
+      line: one.recorded.line,
+      severity: findingSeverity(one.recorded.severity),
+      body:
+        one.reason === ""
+          ? one.recorded.body
+          : `${one.recorded.body.trim()}\n\nStill open: ${one.reason}`,
+    }));
 }
 
 /**

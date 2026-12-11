@@ -81,6 +81,13 @@ export interface RecordedFinding {
   line: number;
   severity: string;
   body: string;
+  /**
+   * The id of the review comment the review posted it as, when it placed it inline: the answer
+   * step replies to that comment (`answer.ts`). Missing for a finding the review kept in its
+   * body, for every finding of a review GitHub refused inline (the 422 fallback), and on every
+   * verdict recorded before the factory kept the ids.
+   */
+  comment?: number;
 }
 
 /**
@@ -447,10 +454,20 @@ export function placeFindings(
   /** `owner/repo`, for absolute links: relative ones resolve against the page and 404. */
   repo: string,
   headSha: string,
-): { inline: InlineComment[]; general: Finding[] } {
+): {
+  inline: InlineComment[];
+  general: Finding[];
+  /**
+   * The index in `findings` of each inline comment, in the order GitHub posts them, so the
+   * review's comments can be matched to the findings they post by that order alone (`#post()`),
+   * never by path and line, which two findings may share.
+   */
+  placed: number[];
+} {
   const inline: InlineComment[] = [];
   const general: Finding[] = [];
-  for (const finding of findings) {
+  const placed: number[] = [];
+  findings.forEach((finding, index) => {
     const path = repoPath(finding.path);
     if (finding.line > 0 && commentable.get(path)?.has(finding.line)) {
       inline.push({
@@ -459,11 +476,12 @@ export function placeFindings(
         side: "RIGHT",
         body: `${SEVERITY[finding.severity]}: ${agentMarkdown(finding.body.trim(), repo, headSha, { comment: true })}`,
       });
+      placed.push(index);
     } else {
       general.push(finding);
     }
-  }
-  return { inline, general };
+  });
+  return { inline, general, placed };
 }
 
 /** Identifies a run's review, so a retried step finds it instead of posting a second one. */
@@ -572,11 +590,15 @@ export function renderReviewBody(input: ReviewBodyInput): string {
     lines.push("", `#### Previous findings at ${input.previous.head.slice(0, 7)}`, "");
     input.previous.findings.forEach((finding, index) => {
       const judgement = judged.get(index + 1);
-      const state = !judgement
-        ? "**not judged**"
-        : judgement.state === "resolved"
+      // Fail closed, as `reReviewed()` does: a finding the re-review left unjudged is still open
+      // when it blocks, and only one that does not goes without a state.
+      const state = judgement
+        ? judgement.state === "resolved"
           ? "**resolved**"
-          : "**still open**";
+          : "**still open**"
+        : findingSeverity(finding.severity) === "blocking"
+          ? "**not judged**, so still open"
+          : "**not judged**";
       const why = judgement ? ` — ${agentText(judgement.reason.trim())}` : "";
       lines.push(
         `- ${index + 1}. ${SEVERITY[findingSeverity(finding.severity)]} ${blobLink(input.repo, input.headSha, finding.path, finding.line, { comment: true })}: ${state}${why}`,

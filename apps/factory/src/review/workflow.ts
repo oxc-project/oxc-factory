@@ -34,6 +34,15 @@ import {
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { ReviewAgent } from "./agent.ts";
 import {
+  answered,
+  answerMarker,
+  renderAnswer,
+  threadOf,
+  threadsOf,
+  type ReviewThread,
+  type ReviewThreadNode,
+} from "./answer.ts";
+import {
   changedPaths,
   comparedFiles,
   mergeReadiness,
@@ -63,7 +72,13 @@ import {
   loadPullRequest,
   type PullRequestContext,
 } from "./pr.ts";
-import { fixFindings, readPlannedTask, reReviewed } from "./planned.ts";
+import {
+  fixFindings,
+  judgedFindings,
+  readPlannedTask,
+  reReviewed,
+  type JudgedFinding,
+} from "./planned.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
   diffLines,
@@ -147,7 +162,17 @@ type Decided =
 
 type Posted =
   | { status: "superseded"; reason: string }
-  | { status: "posted"; url: string; verdict: Verdict; decision: MergeDecision };
+  | {
+      status: "posted";
+      url: string;
+      verdict: Verdict;
+      decision: MergeDecision;
+      /**
+       * The review comment each finding of the review was posted as, by its index in its
+       * findings, or null where it went in the review body (`RecordedFinding.comment`).
+       */
+      comments: readonly (number | null)[];
+    };
 
 /** A run's end, as the rebase queue's report of the entry it was handed needs it. */
 type QueueEnded = { status: QueueEndKind; reason?: string; final?: true };
@@ -463,8 +488,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         await this.agent.recordVerdict(pr.headSha, {
           verdict: posted.verdict,
           runId,
-          // From the review run's own output, never from comment text on GitHub.
-          fix: fixFindings(review),
+          // From the review run's own output, never from comment text on GitHub, with the
+          // review comment each finding was posted as, so the next round can answer it.
+          fix: fixFindings(review, posted.comments),
           // How it judged the verdict on the head its round started from, for the next round.
           ...(reReview
             ? {
@@ -482,6 +508,20 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           verdict: posted.verdict,
           previous: reReview?.head ?? null,
         });
+      });
+    }
+    // After the verdict, so the record the next round reads is never held up by it: a re-review
+    // answers the previous round's comments, best effort, in a step of its own that never fails
+    // the run (`#answerPrevious()`).
+    if (reReview) {
+      await step.do("answer-previous", async () => {
+        try {
+          const { github } = await connectApp(this.#creds, this.#repo);
+          await this.#answerPrevious(github, pr, reReview, runId);
+        } catch (error) {
+          // Never the run: the verdict, the merge decision and the hand-back stand as they are.
+          log("answer-previous-skipped", { runId, ...describeError(error) }, "warn");
+        }
       });
     }
     return { pr, posted };
@@ -758,7 +798,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
 
   /**
    * Posts the review on the commit that was reviewed, with the decision `#decide` recorded in
-   * its body. A retry that finds the review already posted returns that same decision.
+   * its body, and the review comment each finding was posted as. A retry that finds the review
+   * already posted reads those comments back and returns that same decision.
    */
   async #post(
     github: Octokit,
@@ -781,8 +822,21 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       })
     ).find((r) => r.user?.login === botLogin && r.body?.includes(marker));
     if (existing) {
+      const placed = placeFindings(
+        review.findings,
+        await this.#commentable(github, pr.number),
+        this.env.REVIEW_REPO,
+        pr.headSha,
+      );
+      const comments = await this.#commentIds(
+        github,
+        pr.number,
+        existing.id,
+        placed.placed,
+        review.findings.length,
+      );
       log("review-posted", { runId, url: existing.html_url, retried: true, decision });
-      return { status: "posted", url: existing.html_url, verdict, decision };
+      return { status: "posted", url: existing.html_url, verdict, decision, comments };
     }
 
     const moved = await this.#moved(github, pr.number, pr.headSha);
@@ -791,20 +845,16 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       return { status: "superseded", reason: moved };
     }
 
-    // Only for placing comments: the merge decision does not depend on this list.
-    const files = await github.paginate(github.rest.pulls.listFiles, {
-      ...ref,
-      pull_number: pr.number,
-      per_page: 100,
-    });
-    const commentable = new Map(
-      files.map((file) => [file.filename, diffLines(file.patch ?? "")] as const),
+    const placed = placeFindings(
+      review.findings,
+      await this.#commentable(github, pr.number),
+      this.env.REVIEW_REPO,
+      pr.headSha,
     );
     const event = reviewEvent(verdict, pr.ownPullRequest);
     const create = async (inline: boolean) => {
-      const { inline: comments, general } = inline
-        ? placeFindings(review.findings, commentable, this.env.REVIEW_REPO, pr.headSha)
-        : { inline: [], general: review.findings };
+      const comments = inline ? placed.inline : [];
+      const general = inline ? placed.general : review.findings;
       const body = renderReviewBody({
         runId,
         repo: this.env.REVIEW_REPO,
@@ -823,19 +873,172 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         body,
         comments,
       });
-      return { url: data.html_url, inline: comments.length };
+      return { id: data.id, url: data.html_url, inline: comments.length };
     };
-    let created: { url: string; inline: number };
+    let created: { id: number; url: string; inline: number };
     try {
       created = await create(true);
     } catch (error) {
-      // GitHub rejects the whole review if one inline comment does not fit the diff.
+      // GitHub rejects the whole review if one inline comment does not fit the diff. The retry
+      // puts every finding in the body, so the review has no comments of its own to answer.
       if (httpStatus(error) !== 422) throw error;
       log("review-inline-rejected", { runId, ...describeError(error) }, "warn");
       created = await create(false);
     }
+    const comments = await this.#commentIds(
+      github,
+      pr.number,
+      created.id,
+      created.inline === 0 ? [] : placed.placed,
+      review.findings.length,
+    );
     log("review-posted", { runId, url: created.url, event, inline: created.inline, decision });
-    return { status: "posted", url: created.url, verdict, decision };
+    return { status: "posted", url: created.url, verdict, decision, comments };
+  }
+
+  /** The lines of each changed file the diff shows, for placing findings inline. */
+  async #commentable(github: Octokit, number: number): Promise<Map<string, Set<number>>> {
+    // Only for placing comments: the merge decision does not depend on this list.
+    const files = await github.paginate(github.rest.pulls.listFiles, {
+      ...this.#repo,
+      pull_number: number,
+      per_page: 100,
+    });
+    return new Map(files.map((file) => [file.filename, diffLines(file.patch ?? "")] as const));
+  }
+
+  /**
+   * The review comment each finding of `review` was posted as, by its index in its findings:
+   * `placed` names the findings the review placed inline, in the order GitHub posted their
+   * comments, and `pulls.listCommentsForReview` lists them in that same order, so the ids are
+   * matched by posting order alone, never by path and line, which two findings may share. A
+   * finding the review kept in its body has none.
+   */
+  async #commentIds(
+    github: Octokit,
+    number: number,
+    reviewId: number,
+    placed: readonly number[],
+    findings: number,
+  ): Promise<(number | null)[]> {
+    const ids: (number | null)[] = Array.from<number | null>({ length: findings }).fill(null);
+    if (placed.length === 0) return ids;
+    const comments = await github.paginate(github.rest.pulls.listCommentsForReview, {
+      ...this.#repo,
+      pull_number: number,
+      review_id: reviewId,
+      per_page: 100,
+    });
+    // By id, the order GitHub created them in, so a list that came back in another order still
+    // lines up with the findings that were placed inline.
+    const sorted = comments.map((comment) => comment.id).sort((a, b) => a - b);
+    placed.forEach((finding, index) => {
+      ids[finding] = sorted[index] ?? null;
+    });
+    if (sorted.length !== placed.length) {
+      log(
+        "review-comments-unmatched",
+        { reviewId, placed: placed.length, comments: sorted.length },
+        "warn",
+      );
+    }
+    return ids;
+  }
+
+  /**
+   * Answers the previous round's inline comments (`answer.ts`), on a re-review: the thread of
+   * each judged previous finding that has a `comment` id gets a reply with the re-review's reason
+   * — `Resolved in <head>` for one the round fixed, `Still open` for one it left open (judged, or
+   * unjudged and blocking) — and a resolved finding's thread is resolved too. A thread already
+   * resolved is left as it is, and a still-open one is never reopened, so a person's resolution
+   * stands. The comment ids come from the review agent's own record, never from comment text, and
+   * only the answer's own marker is read back from a thread, so a retried step posts no reply
+   * twice. Best effort: a deleted comment or thread, a refusal and a rate limit each skip that
+   * finding and are logged, and the verdict, the merge decision and the hand-back never change.
+   */
+  async #answerPrevious(
+    github: Octokit,
+    pr: PullRequestContext,
+    previous: ReReview,
+    runId: string,
+  ): Promise<void> {
+    // Only a finding whose review comment the factory recorded can be answered.
+    const judged: { comment: number; state: JudgedFinding["state"]; reason: string }[] = [];
+    for (const one of judgedFindings(previous)) {
+      if (one.recorded.comment === undefined) continue;
+      judged.push({ comment: one.recorded.comment, state: one.state, reason: one.reason });
+    }
+    if (judged.length === 0) return;
+    const threads = await this.#reviewThreads(github, pr.number);
+    for (const one of judged) {
+      const { comment } = one;
+      try {
+        const thread = threadOf(threads, comment);
+        if (!thread) {
+          log(
+            "answer-previous-skipped",
+            { runId, comment, reason: "no review thread holds the comment" },
+            "warn",
+          );
+          continue;
+        }
+        const marker = answerMarker(runId, comment);
+        const replied = !answered(thread, marker);
+        if (replied) {
+          await github.rest.pulls.createReplyForReviewComment({
+            ...this.#repo,
+            pull_number: pr.number,
+            comment_id: comment,
+            body: renderAnswer({
+              runId,
+              repo: this.env.REVIEW_REPO,
+              headSha: pr.headSha,
+              comment,
+              state: one.state,
+              reason: one.reason,
+            }),
+          });
+        }
+        const resolved = one.state === "resolved" && !thread.isResolved;
+        if (resolved) {
+          await github.graphql(
+            `mutation ($id: ID!) {
+              resolveReviewThread(input: { threadId: $id }) {
+                thread { id isResolved }
+              }
+            }`,
+            { id: thread.id },
+          );
+        }
+        log("answer-previous", { runId, comment, state: one.state, replied, resolved });
+      } catch (error) {
+        log("answer-previous-skipped", { runId, comment, reason: answerSkipReason(error) }, "warn");
+      }
+    }
+  }
+
+  /** The pull request's review threads, as the answer step reads them (`answer.ts`). */
+  async #reviewThreads(github: Octokit, number: number): Promise<ReviewThread[]> {
+    const { data: current } = await github.rest.pulls.get({ ...this.#repo, pull_number: number });
+    const { node } = await github.graphql<{
+      node: { reviewThreads: { nodes: ReviewThreadNode[] } } | null;
+    }>(
+      `query ($id: ID!) {
+        node(id: $id) {
+          ... on PullRequest {
+            reviewThreads(first: 100) {
+              nodes {
+                id
+                isResolved
+                comments(first: 100) { nodes { databaseId body } }
+              }
+            }
+          }
+        }
+      }`,
+      { id: current.node_id },
+    );
+    return threadsOf(node?.reviewThreads.nodes ?? []);
   }
 
   /**
@@ -1303,6 +1506,18 @@ function mergeState(current: {
     draft: current.draft ?? false,
     labels: labelNames(current.labels),
   };
+}
+
+/**
+ * Why the answer step left a previous finding's comment alone: the comment or its thread is gone
+ * (a 404), a GraphQL refusal, a rate limit, or whatever else went wrong. Best effort either way.
+ */
+function answerSkipReason(error: unknown): string {
+  if (httpStatus(error) === 404) return "the comment or its thread is deleted";
+  return (
+    graphqlRefusal(error) ??
+    (isRateLimited(error) ? "GitHub rate-limited it" : describeError(error).message)
+  );
 }
 
 /** Why the reviewed commit no longer stands for the pull request: closed, or pushed to. */
