@@ -5,6 +5,7 @@ import {
   MAX_PLAN_BYTES,
   MAX_QUESTION_ROUNDS,
   MAX_TASK_FILES,
+  MAX_TASK_PATTERNS,
   answerErrors,
   areaTouches,
   buildBy,
@@ -23,7 +24,7 @@ import {
   type BoardQuestion,
   type PlanOutput,
 } from "./board.ts";
-import { implementBoard } from "./implement.ts";
+import { bugBoard, implementBoard, type BugBoardInput } from "./implement.ts";
 import { recommendedAnswers } from "./answers.ts";
 import { STATUS_CAPS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
@@ -242,6 +243,23 @@ describe("planOutputSchema", () => {
     expect(optionText({ letter: "a" }, "a")).toEqual({ letter: "a" });
     expect(planOutputSchema.safeParse(sent([{ description: "why" }, "z"])).success).toBe(false);
   });
+
+  it("takes a task's changes as an optional list of paths, and caps it as it caps files", () => {
+    expect(planOutputSchema.parse(plan([task("t01", ["apps/website/"])])).tasks[0]!.changes).toBe(
+      undefined,
+    );
+    const listed = { ...task("t01", ["apps/website/"]), changes: ["apps/website/src/index.ts"] };
+    expect(planOutputSchema.parse(plan([listed])).tasks[0]!.changes).toEqual([
+      "apps/website/src/index.ts",
+    ]);
+    // The caps are `validatePlan()`'s, as `files`'s are: the output schema is loose on purpose.
+    const many = {
+      ...listed,
+      changes: Array.from({ length: MAX_TASK_PATTERNS + 1 }, (_, i) => `apps/website/${i}.ts`),
+    };
+    expect(errors(plan([many]))).not.toEqual([]);
+    expect(errors(plan([{ ...listed, changes: ["x".repeat(201)] }]))).not.toEqual([]);
+  });
 });
 
 describe("validatePlan", () => {
@@ -414,6 +432,115 @@ describe("validatePlan", () => {
     expect(errors(null)).not.toEqual([]);
     expect(errors({})).not.toEqual([]);
     expect(errors(undefined)).not.toEqual([]);
+  });
+});
+
+describe("a task's changes", () => {
+  /** The files the plan run read at #124's commit, a few of them, as `count-files` lists them. */
+  const PATHS = [
+    "apps/factory/src/fix-command.ts",
+    "apps/factory/src/fix-command.test.ts",
+    "apps/factory/src/plan/board.ts",
+    "apps/factory/src/plan/schedule.ts",
+    "apps/factory/src/plan/workflow.ts",
+    "apps/factory/src/build/trigger.ts",
+    "apps/factory/src/build/builder.ts",
+    "apps/factory/src/build/progress.ts",
+    "apps/factory/src/build/workflow.ts",
+    "apps/factory/src/build/prompt.ts",
+  ];
+
+  /**
+   * #124's t02 as its first board planned it: the area was the scheduler's, the command's and
+   * `build/trigger.ts`, and its build had to widen the fix cause in `build/builder.ts`,
+   * `build/progress.ts` and `build/workflow.ts`, outside it.
+   */
+  const first = (): Task => ({
+    ...task("t02", [
+      "apps/factory/src/plan/",
+      "apps/factory/src/build/trigger.ts",
+      "apps/factory/src/fix-command.ts",
+    ]),
+    title: "The /fix command read live; the scheduler grants and the build runs the writer's round",
+    brief: "#124's first t02, whose area left out the build's files.",
+    changes: ["build/trigger.ts", "build/builder.ts", "build/progress.ts", "build/workflow.ts"],
+    size: "L",
+  });
+
+  /** #124's t02 as the re-plan `f79279f` planned it: the area names the build's files too. */
+  const replanned = (): Task => ({
+    ...task("t02", [
+      "apps/factory/src/fix-command.ts",
+      "apps/factory/src/fix-command.test.ts",
+      "apps/factory/src/plan/",
+      "apps/factory/src/build/trigger.ts",
+      "apps/factory/src/build/trigger.test.ts",
+      "apps/factory/src/build/builder.ts",
+      "apps/factory/src/build/builder.test.ts",
+      "apps/factory/src/build/progress.ts",
+      "apps/factory/src/build/progress.test.ts",
+      "apps/factory/src/build/workflow.ts",
+      "apps/factory/src/build/prompt.ts",
+      "apps/factory/src/build/prompt.test.ts",
+    ]),
+    title: "The /fix command read live; the scheduler grants and the build runs the writer's round",
+    brief: "#124's re-planned t02 (f79279f), its area widened to the build's files.",
+    changes: [
+      "apps/factory/src/fix-command.ts",
+      "plan/schedule.ts",
+      "plan/workflow.ts",
+      "build/trigger.ts",
+      "build/builder.ts",
+      "build/progress.ts",
+      "build/workflow.ts",
+      "build/prompt.ts",
+    ],
+    size: "L",
+  });
+
+  const outside = (change: string, file: string, area: string[]) =>
+    `t02: its changes name ${file} (written ${JSON.stringify(change)}), which matches none of its area patterns (${area.map((pattern) => JSON.stringify(pattern)).join(", ")}); add the file to its area, or drop it from its changes`;
+
+  it("refuses #124's first t02: a change resolves to a file outside its area", () => {
+    const input = plan([first()]);
+    const checked = validatePlan(input, NO_POLICY, undefined, undefined, PATHS);
+    expect(checked.ok ? [] : checked.errors).toEqual([
+      outside("build/builder.ts", "apps/factory/src/build/builder.ts", first().files),
+      outside("build/progress.ts", "apps/factory/src/build/progress.ts", first().files),
+      outside("build/workflow.ts", "apps/factory/src/build/workflow.ts", first().files),
+    ]);
+    // The area's own file passes, by the brief's relative form: `build/trigger.ts` resolves to
+    // `apps/factory/src/build/trigger.ts`, which the area names.
+    const inside = { ...first(), changes: ["build/trigger.ts"] };
+    expect(validatePlan(plan([inside]), NO_POLICY, undefined, undefined, PATHS).ok).toBe(true);
+  });
+
+  it("accepts #124's re-planned t02 (f79279f), whose area names the build's files", () => {
+    const checked = validatePlan(plan([replanned()]), NO_POLICY, undefined, undefined, PATHS);
+    expect(checked.ok ? [] : checked.errors).toEqual([]);
+  });
+
+  it("takes a change that names no file at the commit as one the task creates", () => {
+    const created = {
+      ...task("t01", ["apps/factory/src/plan/"]),
+      changes: ["apps/factory/src/plan/new.ts", "plan/other-new.ts"],
+    };
+    expect(validatePlan(plan([created]), NO_POLICY, undefined, undefined, PATHS).ok).toBe(true);
+  });
+
+  it("does not refuse a task that names none", () => {
+    const none = task("t01", ["apps/factory/src/plan/"]);
+    expect("changes" in none).toBe(false);
+    expect(validatePlan(plan([none]), NO_POLICY, undefined, undefined, PATHS).ok).toBe(true);
+    expect(
+      validatePlan(plan([{ ...none, changes: [] }]), NO_POLICY, undefined, undefined, PATHS).ok,
+    ).toBe(true);
+  });
+
+  it("resolves nothing without the tree, as a board check has none", () => {
+    // Like the file count, this is the plan run's check: `checkBoard()` passes no tree, and the
+    // build is held to the area either way.
+    expect(validatePlan(plan([first()]), NO_POLICY).ok).toBe(true);
   });
 });
 
@@ -1090,8 +1217,8 @@ describe("checkBoard", () => {
     expect(checkBoard(JSON.stringify(json), expected, NO_POLICY)).toEqual({ ok: true, board: old });
   });
 
-  it("still parses implementBoard()'s board", () => {
-    const implement = implementBoard({
+  it("still parses implementBoard()'s and bugBoard()'s boards, which carry no changes", () => {
+    const input = {
       repo: expected.repo,
       issue: expected.issue,
       url: `https://github.com/${expected.repo}/issues/${expected.issue}`,
@@ -1105,11 +1232,37 @@ describe("checkBoard", () => {
       baseSha: "b".repeat(40),
       runId: "implement-42-x",
       plannedAt: "2026-12-04T00:00:00Z",
-    });
+    };
+    const implement = implementBoard(input);
     expect(implement.phase).toBeUndefined();
+    expect(implement.tasks[0]!.changes).toBeUndefined();
     expect(checkBoard(JSON.stringify(implement), expected, NO_POLICY)).toEqual({
       ok: true,
       board: implement,
+    });
+    const bugInput: BugBoardInput = {
+      ...input,
+      runId: "bug-42-triage-42",
+      bug: {
+        summary: "The logs script crashes on a dry run.",
+        steps: "node scripts/logs.js --dry-run",
+        evidence: "TypeError: Cannot read properties of undefined",
+        rootCause: "The flag is read before it is parsed, in scripts/logs.ts:42.",
+        files: ["scripts/logs.ts"],
+        approved: true,
+      },
+    };
+    const bug = bugBoard(bugInput);
+    expect(bug.tasks[0]!.changes).toBeUndefined();
+    expect(checkBoard(JSON.stringify(bug), expected, NO_POLICY)).toEqual({ ok: true, board: bug });
+  });
+
+  it("keeps a task's changes without resolving them, since it reads no tree", () => {
+    const listed = board();
+    listed.tasks[0]!.changes = ["apps/website/src/index.ts", "apps/website/src/new.ts"];
+    expect(checkBoard(JSON.stringify(listed), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: listed,
     });
   });
 });

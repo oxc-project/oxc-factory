@@ -122,6 +122,18 @@ describe("checkPlan", () => {
     expect(checkPlan(wide, NO_POLICY).ok).toBe(false);
   });
 
+  it("passes the tree through, so a task's change outside its area is refused", () => {
+    const input = plan(["brief"]);
+    input.tasks[0]!.changes = ["src/board.ts"];
+    // `t01/src/board.ts` lies in the task's area, and `other/src/board.ts` does not.
+    const paths = ["t01/src/board.ts", "other/src/board.ts"];
+    expect(checkPlan(input, NO_POLICY).ok).toBe(true);
+    const checked = checkPlan(input, NO_POLICY, undefined, undefined, paths);
+    expect(checked.ok ? [] : checked.errors).toEqual([
+      expect.stringContaining("t01: its changes name other/src/board.ts"),
+    ]);
+  });
+
   it("counts a drafted task as no longer than the worst state cell it renders", () => {
     const checked = checkPlan(plan(Array.from({ length: 12 }, () => "b".repeat(100))), NO_POLICY);
     if (!checked.ok) throw new Error(checked.errors.join("; "));
