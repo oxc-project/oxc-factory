@@ -51,11 +51,11 @@ Mark each finding `blocking` or `suggestion`, and say which kind of the above it
 
 ## Fix rounds
 
-A fix round reviews a new head of a pull request an earlier review already saw, and its prompt carries that earlier round's findings. Judge those first, then the code the round changed:
+A fix round reviews a new head of a pull request an earlier review already saw. When your prompt carries the earlier round's findings, judge those first, then the code the round changed. When it carries none, do not guess them: review the new head as the change it is, and say in your summary that the earlier findings were not given to you.
 
-- Go through every finding of the earlier round and say whether the new head resolves it or it is still open. A blocking finding that is still open blocks again; one the new head resolves is done, and is not repeated. A suggestion the round acted on is done, and one it left is still a suggestion, never a block.
+- Go through every finding your prompt carries from the earlier round and say whether the new head resolves it or it is still open. A blocking finding that is still open blocks again; one the new head resolves is done, and is not repeated. A suggestion the round acted on is done, and one it left is still a suggestion, never a block.
 - Then review what the round changed, as you would any change: the new code can bring new blocking findings of its own.
-- Do not re-litigate code an earlier review approved. Code that round saw and approved stays approved unless this round's change touches it, and a preference you did not raise then is not a blocking finding now.
+- Do not re-litigate code an earlier review approved. A preference you did not raise then is not a blocking finding now, and code that round saw and approved stays approved unless this round's change touches it, with one exception: a serious problem blocks wherever it is, in untouched code an earlier review approved as much as in the round's own. A leaked credential or a broken rule in `AGENTS.md` is a blocking finding even when this round did not write that line.
 
 ## Checks
 
