@@ -392,3 +392,4 @@
 - 09:05Z User "yes": closed #121 #123 #124 #137 #73 #76 #78 as completed, one-line comment each. Idea raised by the user: the factory closes a direction issue itself when its board is done (build PRs carry no closing keyword by design).
 - 09:40Z User "yes": filed #173 (Part of #N on build PRs, Closes #N on the last, scheduler closes as fallback) with implement: run. Its PR: user merges.
 - 08:58Z User "yes": M3 spec drafter session_018ogydbsigaEH1QJrJEiopK (wip/self-development-m3; docs only; scope: fewer hand-merges first, prose coordinator, stacks, budgets, person-PR link; later bump-deps task type). User answers its questions, then 2-3 directions filed. Archive the #167 worker session_018ogydcidzyJxu5zLawZqCK at next check-in.
+- 09:02Z M3 spec draft: wip/self-development-m3 @ 14413d1 (questions A-H to the user).
