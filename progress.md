@@ -372,3 +372,4 @@
 - 03:48Z check-in: #160 (#137 t02, docs) merged on its own. Enqueued #161 (#137 t01, in workers-test area, approved, CI green) — #137's last task. #159's tasks run came back as questions again (bug 15 repeats, 02:47Z); re-added plan: run.
 - 04:30Z #162 opened (#121 t08 eval.yml verbatim, 633fa4f) on the user's yes; user merges + ticks close-out.
 - 04:37Z User "ye s": enqueued #162 (#121 t08 eval.yml). After merge: t08 close-out tick (user or r7 on request).
+- 04:42Z User "yes": r7 ticks #121 t08's close-out box after #162 merges.
