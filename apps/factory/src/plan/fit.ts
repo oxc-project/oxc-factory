@@ -161,6 +161,7 @@ export function worstStatusBytes(plan: ValidPlan & { source?: "implement" | "bug
       attempt: BIG,
       failures: BIG,
       fix_rounds: BIG,
+      conflict_rounds: BIG,
       fix_cause: null,
       pr: BIG,
       head: SHA,

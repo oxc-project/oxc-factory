@@ -53,8 +53,14 @@ export interface TaskStatus {
   attempt: number;
   /** Failed build attempts counted against the retry cap since the last grant. */
   failures: number;
-  /** Fix rounds dispatched on its pull request (review findings, a conflict or a writer's `/fix`). */
+  /**
+   * Fix rounds dispatched on its pull request: a review's findings or a writer's `/fix`
+   * (`MAX_FIX_ROUNDS` of them). A conflict spends `conflict_rounds` instead, so it never uses up
+   * the review's rounds.
+   */
   fix_rounds: number;
+  /** Conflict rounds dispatched on its pull request (`MAX_CONFLICT_ROUNDS` of them). */
+  conflict_rounds: number;
   /** What the running fix round fixes; set exactly while `fixing`. */
   fix_cause: "review" | "conflict" | "writer" | null;
   /**
@@ -125,6 +131,8 @@ const statusSchema = z
           attempt: count,
           failures: count,
           fix_rounds: count,
+          // A status written before conflict rounds had a counter of their own reads as 0.
+          conflict_rounds: count.default(0),
           fix_cause: z.enum(["review", "conflict", "writer"]).nullable(),
           fix_comment: z.number().int().positive().optional(),
           pr: z.number().int().positive().nullable(),
@@ -155,7 +163,7 @@ export type StatusCheck = { ok: true; status: BuildStatus } | { ok: false; error
 function taskErrors(
   status: TaskStatus,
   task: BoardTask,
-  caps: { retries: number; fixRounds: number },
+  caps: { retries: number; fixRounds: number; conflictRounds: number },
 ): string[] {
   const errors: string[] = [];
   const at = `${STATUS_FILE}: ${status.id}`;
@@ -163,7 +171,12 @@ function taskErrors(
     if (status.state !== "person-builds" && status.state !== "merged") {
       errors.push(`${at}: a person builds it, but it is ${status.state}`);
     }
-    if (status.attempt !== 0 || status.fix_rounds !== 0 || status.pr !== null) {
+    if (
+      status.attempt !== 0 ||
+      status.fix_rounds !== 0 ||
+      status.conflict_rounds !== 0 ||
+      status.pr !== null
+    ) {
       errors.push(`${at}: a person builds it, but it records a factory build`);
     }
   } else if (status.state === "person-builds") {
@@ -173,7 +186,7 @@ function taskErrors(
     if (!DRAFT_STATES.includes(status.state)) {
       errors.push(`${at}: a draft task, but it is ${status.state}`);
     }
-    if (status.fix_rounds !== 0 || status.pr !== null) {
+    if (status.fix_rounds !== 0 || status.conflict_rounds !== 0 || status.pr !== null) {
       errors.push(`${at}: a draft task, but it records a pull request`);
     }
   } else if (status.state === "drafted") {
@@ -200,11 +213,14 @@ function taskErrors(
   if (status.fix_comment !== undefined && status.fix_cause !== "writer") {
     errors.push(`${at}: a fix comment goes with a writer's fix round only`);
   }
-  if (status.state === "fixing" && status.fix_rounds === 0) {
+  if (status.state === "fixing" && status.fix_rounds + status.conflict_rounds === 0) {
     errors.push(`${at}: fixing, but no fix round was dispatched`);
   }
   if (status.fix_rounds > caps.fixRounds) {
     errors.push(`${at}: ${status.fix_rounds} fix rounds, over ${caps.fixRounds}`);
+  }
+  if (status.conflict_rounds > caps.conflictRounds) {
+    errors.push(`${at}: ${status.conflict_rounds} conflict rounds, over ${caps.conflictRounds}`);
   }
   if ((status.state === "failed" || status.state === "needs-person") !== (status.reason !== null)) {
     errors.push(`${at}: a reason goes with failed and needs-person only`);
@@ -229,7 +245,7 @@ export function parseStatus(
   text: string,
   board: Board,
   boardSha: string,
-  caps: { retries: number; fixRounds: number },
+  caps: { retries: number; fixRounds: number; conflictRounds: number },
 ): StatusCheck {
   let json: unknown;
   try {
@@ -274,6 +290,7 @@ function freshTask(task: BoardTask): TaskStatus {
     attempt: 0,
     failures: 0,
     fix_rounds: 0,
+    conflict_rounds: 0,
     fix_cause: null,
     pr: null,
     head: null,

@@ -25,6 +25,7 @@ const task = (state: TaskStatus["state"]): TaskStatus => ({
   attempt: 2,
   failures: 0,
   fix_rounds: 1,
+  conflict_rounds: 0,
   fix_cause: state === "fixing" ? "review" : null,
   pr: 9,
   head: "a".repeat(40),
@@ -103,6 +104,10 @@ describe("build triggers", () => {
   it("finds the current run's id from the status", () => {
     expect(currentRunId(42, BOARD, task("building"))).toBe("build-42-t02-bbbbbbbbbbbb-a2");
     expect(currentRunId(42, BOARD, task("fixing"))).toBe("build-42-t02-bbbbbbbbbbbb-a2-f1");
+    // A round is named by the sum of the two counters: a conflict round raised `conflict_rounds`
+    // alone, so the round after a review round is the second.
+    const both = { ...task("fixing"), fix_rounds: 1, conflict_rounds: 1 };
+    expect(currentRunId(42, BOARD, both)).toBe("build-42-t02-bbbbbbbbbbbb-a2-f2");
   });
 
   it("keeps run ids within the Workflows limit", () => {
@@ -151,6 +156,17 @@ describe("namesRun", () => {
     expect(namesRun(task("building"), NEXT, build)).toBe(false);
     expect(namesRun(task("building"), BOARD, { ...build, board: NEXT })).toBe(false);
     expect(namesRun(fixing, NEXT, fix)).toBe(false);
+  });
+
+  it("names the round the sum of the two counters gives", () => {
+    const both: TaskStatus = { ...fixing, conflict_rounds: 1, fix_cause: "conflict" };
+    const second: BuildTrigger = { ...fix, round: 2, cause: "conflict" };
+    expect(namesRun(both, BOARD, second)).toBe(true);
+    expect(namesRun(both, BOARD, fix)).toBe(false);
+    expect(namesRun(fixing, BOARD, second)).toBe(false);
+    expect(supersededReason(both, BOARD, fix)).toBe(
+      "the status shows t02 fixing, attempt 2, fix round 2",
+    );
   });
 
   it("names a fix round only for the same round, cause, pull request and head", () => {

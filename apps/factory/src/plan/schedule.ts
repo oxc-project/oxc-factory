@@ -23,10 +23,16 @@ export const MAX_RUNNING_TASKS = 3;
 /** Automatic retries of a failed build attempt, before the task is `failed`. */
 export const MAX_RETRIES = 1;
 /**
- * Fix rounds per task, before it needs a person: the review's findings, a merge conflict, or a
- * writer's `/fix` (each takes one, and a review's or a conflict's cause wins a shared round).
+ * Fix rounds per task, before it needs a person: the review's findings or a writer's `/fix` (each
+ * takes one, and a review's cause wins a shared round).
  */
 export const MAX_FIX_ROUNDS = 2;
+/**
+ * Conflict rounds per task, before it needs a person, counted apart from `MAX_FIX_ROUNDS`: a
+ * conflict comes from a sibling's merge, not from the task being wrong, so fixing one never uses
+ * up the rounds a review's findings have.
+ */
+export const MAX_CONFLICT_ROUNDS = 3;
 
 /** What a fix round fixes: a review's findings, a merge conflict, or a writer's `/fix`. */
 export type FixCause = "review" | "conflict" | "writer";
@@ -39,14 +45,19 @@ export const FIX_STEP_MS = 60 * 60 * 1000;
 export const BOARD_BUDGET_MS = 12 * 60 * 60 * 1000;
 
 /** The caps `parseStatus()` checks a status against. */
-export const STATUS_CAPS = { retries: MAX_RETRIES, fixRounds: MAX_FIX_ROUNDS } as const;
+export const STATUS_CAPS = {
+  retries: MAX_RETRIES,
+  fixRounds: MAX_FIX_ROUNDS,
+  conflictRounds: MAX_CONFLICT_ROUNDS,
+} as const;
 
 /**
- * The outcome of the task's current run: the build attempt `attempt`, or, in `fixing`, fix round
- * `fix_rounds` of it. `none` means no such run is known (its trigger may have been lost); `ms` is
- * the sandbox time its build or fix step took. A failure with `retry: false` is one a retry cannot
- * change: an area or policy violation, or an invalid policy. `drafted`: the run of a draft task
- * posted its diff on the issue, instead of opening a pull request.
+ * The outcome of the task's current run: the build attempt `attempt`, or, in `fixing`, the fix
+ * round `fix_rounds + conflict_rounds` of it. `none` means no such run is known (its trigger may
+ * have been lost); `ms` is the sandbox time its build or fix step took. A failure with
+ * `retry: false` is one a retry cannot change: an area or policy violation, or an invalid policy.
+ * `drafted`: the run of a draft task posted its diff on the issue, instead of opening a pull
+ * request.
  */
 export type RunOutcome =
   | { kind: "none" }
@@ -126,7 +137,8 @@ export type Action =
    */
   | { kind: "build"; task: string; attempt: number; board: string }
   /**
-   * Start fix round `round` of board revision `board`, on the task's pull request, at `head`.
+   * Start fix round `round` (`fix_rounds + conflict_rounds`, so each round has its own) of board
+   * revision `board`, on the task's pull request, at `head`.
    * `comment` is the writer's `/fix` comment id (`cause: "writer"`, `TaskStatus.fix_comment`),
    * which the round reads again, a resent trigger included; absent on a review's or a conflict's
    * round, and on a writer's round dispatched before the status recorded it.
@@ -167,6 +179,18 @@ function unblocked(board: Board, status: BuildStatus, id: string): boolean {
   return task.depends_on.every((dep) => status.tasks.find((t) => t.id === dep)?.state === "merged");
 }
 
+/** The number of the task's current fix round: each round raises exactly one counter. */
+function roundOf(task: TaskStatus): number {
+  return task.fix_rounds + task.conflict_rounds;
+}
+
+/** What the rounds of `cause` have spent on the task, and their cap. */
+function roundsOf(task: TaskStatus, cause: FixCause | null): { spent: number; cap: number } {
+  return cause === "conflict"
+    ? { spent: task.conflict_rounds, cap: MAX_CONFLICT_ROUNDS }
+    : { spent: task.fix_rounds, cap: MAX_FIX_ROUNDS };
+}
+
 function toPerson(task: TaskStatus, reason: string, notices: Notice[]): void {
   task.state = "needs-person";
   task.reason = reason;
@@ -203,12 +227,13 @@ function observePull(
   task.head = pr.head;
   const cause = pr.mergeable === false ? "conflict" : review === "blocking" ? "review" : null;
   if (cause) {
-    if (task.fix_rounds >= MAX_FIX_ROUNDS) {
+    const { spent, cap } = roundsOf(task, cause);
+    if (spent >= cap) {
       toPerson(
         task,
         cause === "conflict"
-          ? `its pull request conflicts, and its ${MAX_FIX_ROUNDS} fix rounds are used`
-          : `the review still blocks it after ${MAX_FIX_ROUNDS} fix rounds`,
+          ? `its pull request conflicts, and its ${cap} conflict rounds are used`
+          : `the review still blocks it after ${cap} fix rounds`,
         notices,
       );
       return null;
@@ -379,7 +404,12 @@ export function nextActions(
         task.state === "failed" ||
         (task.state === "needs-person" && (!pr || pr.number !== task.pr || pr.state === "closed"));
       if (restart) {
-        Object.assign(task, { state: "waiting", failures: MAX_RETRIES, fix_rounds: 0 });
+        Object.assign(task, {
+          state: "waiting",
+          failures: MAX_RETRIES,
+          fix_rounds: 0,
+          conflict_rounds: 0,
+        });
         Object.assign(task, { pr: null, head: null, reason: null });
       }
     }
@@ -424,12 +454,13 @@ export function nextActions(
           // writer asked once, and the writer asks again, with a new `/fix`, on the task a person has.
           const moved =
             pr !== null && pr.number === task.pr && pr.state === "open" && pr.head !== task.head;
-          if (run.retry && fixCause !== "writer" && task.fix_rounds < MAX_FIX_ROUNDS && !moved) {
+          const { spent, cap } = roundsOf(task, fixCause);
+          if (run.retry && fixCause !== "writer" && spent < cap && !moved) {
             task.state = "in-review";
             const cause = observePull(task, pr, review, notices);
             if (cause) wantsFix.set(task.id, cause);
           } else {
-            toPerson(task, `fix round ${task.fix_rounds} failed`, notices);
+            toPerson(task, `fix round ${roundOf(task)} failed`, notices);
           }
         } else {
           task.failures += 1;
@@ -584,7 +615,9 @@ export function nextActions(
           task.reason = null;
         }
         task.state = "fixing";
-        task.fix_rounds += 1;
+        // A conflict spends its own rounds; a review's or a writer's spend `fix_rounds`.
+        if (cause === "conflict") task.conflict_rounds += 1;
+        else task.fix_rounds += 1;
         task.fix_cause = cause;
         // A writer's round names the comment it must read again, a resent trigger too; a review's
         // or conflict's none.
@@ -629,7 +662,7 @@ function dispatch(task: TaskStatus, board: string): Action {
       kind: "fix" as const,
       task: task.id,
       attempt: task.attempt,
-      round: task.fix_rounds,
+      round: roundOf(task),
       cause: task.fix_cause!,
       pr: task.pr!,
       head: task.head!,

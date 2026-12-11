@@ -136,6 +136,7 @@ function statusText(approvedSha: string, overrides: Partial<TaskStatus> = {}): B
         attempt: 1,
         failures: 0,
         fix_rounds: 0,
+        conflict_rounds: 0,
         fix_cause: null,
         pr: PR,
         head: BUILD_HEAD,
