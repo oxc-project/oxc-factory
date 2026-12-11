@@ -5,14 +5,12 @@
   "direction": {
     "title": "Planner experience: name a plan's schema failure, and keep each brief's changes inside its task's area",
     "sha256": "da1379868ecfd210420be28a33a2cb2926135165d67e99e31109b772ec011f99",
-    "updated_at": "2026-12-11T02:43:47Z"
+    "updated_at": "2026-12-11T03:46:50Z"
   },
-  "base_sha": "a1a743fc3680a4dda5b8d0fc445b115a0c7a2010",
-  "plan_run": "tasks-159-answer-159-actions-48700351621-tasks",
-  "planned_at": "2026-12-11T02:47:09.520Z",
-  "phase": "questions",
-  "questions_round": 2,
-  "summary": "Two failures on #124 cost a writer time: a plan run whose schema failure the notice could only call \"the plan did not match its schema\", and a task whose widened types were read outside its area, so its build could not pass `vp check`. Three changes fix both.\n\n**The notice names a schema failure.** A planner turn whose output fails its schema is reported with up to three failing paths, such as `questions[0].options[0]: expected string`, read from the Zod error's issues (`path`, `code`, `expected`) in the record-failure step, never from message text. A segment shows only when it is an array index or a key the output schema declares there; a key the model chose shows as `?`. The `questions` and `fix-questions` steps get the planner's cause too, as `plan` and `fix-plan` already do.\n\n**The callers rule.** The plan skill and the planner's system prompt tell the planner that a task's area holds every file its change must touch, callers of what it changes included, found by searching the clone; when that pulls in another task's files, it merges the tasks or adds a dependency. The skill's diff stays small; a person merges it.\n\n**A factory check (q1: a).** Each task returns an optional `changes` list, the paths its build creates or edits, which `validatePlan()` checks against its `files`, resolved against the tree the plan run reads: a path naming no file at the commit (one the task creates) is no error, and a task that names none is not refused. Like the file count, the check runs in the plan run only, so `checkBoard()` and every existing board are unchanged, and the board page shows the list beside each task's files.\n\n`docs/agents/plan.md` and `AGENTS.md` describe all three. Out of scope: retrying the planner on its schema errors, the build agent's failure phrases, #123's own rules.",
+  "base_sha": "61f284889836c5b5e3d9f3c32957b347d6a226af",
+  "plan_run": "plan-159-actions-48708345025",
+  "planned_at": "2026-12-11T03:54:12.108Z",
+  "summary": "Two failures on #124 cost a writer time: a plan run whose schema failure the notice could only call \"the plan did not match its schema\", and a task whose widened types were read outside its area, so its build could not pass `vp check`. Three changes fix both.\n\n**The notice names a schema failure.** A planner turn whose output fails its schema is reported with up to three failing paths, such as `questions[0].options[0]: expected string`, read from the Zod error's issues (`path`, `code`, `expected`) in the record-failure step, never from message text. A segment shows only when it is an array index or a key the output schema declares there; a key the model chose shows as `?`. The `questions` and `fix-questions` steps get the planner's cause too, as `plan` and `fix-plan` already do.\n\n**The callers rule.** The plan skill and the planner's system prompt tell the planner that a task's area holds every file its change must touch, callers of what it changes included, found by searching the clone; when that pulls in another task's files, it merges the tasks or adds a dependency.\n\n**A factory check (q1: a).** Each task returns an optional `changes` list, the paths its build creates or edits, which `validatePlan()` checks against its `files`, resolved against the tree the plan run reads: a path naming no file at the commit is no error, and a task that names none is not refused. Like the file count, the check runs in the plan run only, so `checkBoard()` and every existing board are unchanged, and the board page shows the list beside each task's files.\n\n`docs/agents/plan.md` and `AGENTS.md` describe all three. Out of scope: retrying the planner on its schema errors, the build agent's failure phrases, #123's own rules.",
   "questions": [
     {
       "id": "q1",
@@ -23,18 +21,125 @@
         "c": "No factory check: the skill's callers rule alone guides the planner, and nothing is refused."
       },
       "recommended": "a",
-      "kind": "design"
+      "kind": "design",
+      "tasks": []
     }
   ],
-  "outline": [
-    "t01 (M): the notice names a schema failure: up to three paths from the Zod issues, a model-chosen key as `?`, the expected type and code, and the count of the rest; the questions and fix-questions steps get the planner's cause too (apps/factory/src/plan/report.ts, report.test.ts, workflow.ts)",
-    "t02 (S): the callers rule in the skill and the planner's system prompt: a task's area holds every file its change touches, callers of what it changes included, found by searching the clone; merge or depend when that pulls in another's (.agents/skills/plan/SKILL.md, plan/prompt.ts, prompt.test.ts)",
-    "t03 (M, after t01: both touch plan/workflow.ts): per q1, each task gains an optional `changes` list that validatePlan() checks against its `files`, resolved against the tree the count-files step reads; a path naming no file is no error (plan/board.ts, count.ts, fit.ts, workflow.ts, and their tests)",
-    "t04 (S, after t03): the board page shows each task's `changes` beside its files (apps/website/src/plan-board.ts, plan-board.test.ts, routes/plans/)",
-    "t05 (S): docs/agents/plan.md (the failure notice and the checks) and AGENTS.md (the plan rules and the code map) describe the changes"
+  "out_of_scope": [
+    "Retrying the planner's turn with its schema errors: the schema failure is still reported, not fixed.",
+    "The build agent's `-invalid` turns and the progress comment's failure phrases.",
+    "#123's size and dependency rules and its `count-files` step, which this builds on.",
+    "Widening an area after approval without a re-plan."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "The failure notice names a planner schema failure, and the questions steps' cause",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/workflow.ts"
+      ],
+      "brief": "A plan run failed at step `plan` because its planner output did not match the schema, and the notice could say only \"the planner did not finish (the plan did not match its schema)\". The reason, a list of Zod issues such as `questions[0].options[0]: expected string`, sat in the run's log, and a maintainer had to read it and paste it on the issue (#124). The notice should name the paths itself.\n\nRead first: `failureDetail()`, `plannerDetail()`, `plannerText()`, `detailText()` and `failureSummary()` in `apps/factory/src/plan/report.ts`, and the `record-failure` step in `apps/factory/src/plan/workflow.ts` (where `turnFailure()` is fetched).\n\n- A `ThinkPromptValidationError` from `@cloudflare/think` carries the Zod error as its `cause`; each `cause.issues` entry has `path`, `code`, `expected`. Extend the `schema` planner cause to hold what the notice names: up to three paths, each with the issue's `code` and its `expected` type when the issue carries a string one, and the count of the issues beyond them. Read only `path`, `code` and `expected`: never an issue's `message`, which can quote the model's output.\n- Mask each path segment: show a number (an array index) or a key the output schema declares at that point; any other segment, a key the model chose, shows `?`. Walk the schema of the failed step: `planOutputSchema` for `plan`/`fix-plan`, `questionsOutputSchema` for `questions`/`fix-questions`, both exported from `board.ts`, which report.ts already imports; unwrap what `z.preprocess` wraps (`planOptions`).\n- `failureDetail()` and `failureSummary()` treat `questions` and `fix-questions` like `plan` and `fix-plan`: today such a failure reads \"the run stopped unexpectedly\". The record-failure step fetches the turn classification for those steps too.\n- The paths and codes reach GitHub through `inlineCode()` from `../markdown.ts`, and the detail is read inside the step, as the others are, so a replay shows the same notice.",
+      "done": [
+        "`vp run ready` passes.",
+        "A unit test feeds `failureDetail()` a `ThinkPromptValidationError` whose Zod issues include a model-chosen key and an object where a string belongs: the notice shows `?` for the key, the expected type and code for the object, and no message text.",
+        "A unit test shows a failure at `questions` or `fix-questions` names the planner's cause, as `plan` and `fix-plan` do, not \"the run stopped unexpectedly\".",
+        "A unit test shows a schema failure with more than three issues names three paths and the count of the rest."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "The callers rule in the plan skill and the planner's system prompt",
+      "depends_on": [],
+      "files": [
+        ".agents/skills/plan/SKILL.md",
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts"
+      ],
+      "brief": "On #124's first board, a task widened types that files outside its area read, so its build could not pass `vp check` without changing them and failed in a way a retry could not change. The planner has a rule for what a dependency must provide, but none for the other direction: the callers of what a task changes.\n\nRead first: the `Its own area` bullet in the `Size and dependencies` section of `.agents/skills/plan/SKILL.md`, and the matching rules in `SYSTEM_PROMPT` in `apps/factory/src/plan/prompt.ts`; both already state #123's dependency rule (a dependency's brief says what it provides), which this sits beside.\n\nAdd the callers rule to both, in a few lines of your own words: a task's area holds every file its change must touch, including the callers of a type, function or export it changes, which the planner finds by searching the clone it has; when that pulls in another task's files, it merges the tasks or adds a dependency. Keep the skill's diff small: the factory builds it, and a person merges it.",
+      "done": [
+        "`.agents/skills/plan/SKILL.md` and `SYSTEM_PROMPT` state the callers rule beside the dependency rule, in a few lines; `prompt.test.ts` asserts the prompt's.",
+        "`vp run ready` passes."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "An optional `changes` list per task, checked against its area by `validatePlan()`",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/plan/board.ts",
+        "apps/factory/src/plan/board.test.ts",
+        "apps/factory/src/plan/count.ts",
+        "apps/factory/src/plan/count.test.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/plan/workflow.ts"
+      ],
+      "brief": "`validatePlan()` cannot see that a task's build will change a file its area does not match, so #124's first board was published with a task whose widened types were read in `build/builder.ts`, `build/progress.ts` and `build/workflow.ts` (`apps/factory/src/build/`), outside its area of `apps/factory/src/plan/`, `apps/factory/src/build/trigger.ts` and `apps/factory/src/fix-command.ts`. Per q1 (answered: the `changes` list), each task now names its changes as data the factory checks.\n\nRead first: `planOutputSchema`, `strictPlan`, `BoardTask` and `validatePlan()` in `apps/factory/src/plan/board.ts` (note how `root` and `counts` make `rootError()` and the `MAX_TASK_FILES` count planning checks that `checkBoard()`, called without them, never runs); `treePaths()` in `apps/factory/src/plan/count.ts`; `checkPlan()` in `apps/factory/src/plan/fit.ts`; and the `count-files` and `count-fixed-files` steps (`countFilesAt()`) in `apps/factory/src/plan/workflow.ts`.\n\n- A task gains an optional `changes` list, the paths its build creates or edits: in `planOutputSchema` (with a `.describe()` and limits like `files`'s), in `strictPlan`, and as `changes?: string[]` on `BoardTask`, so it reaches `board.json` through the publish step, which spreads the plan. A task that names none passes, and every existing board, `implementBoard()`'s and `bugBoard()`'s included, still parses and approves.\n- In `validatePlan()`, given the tree the plan run reads: a `changes` path that matches one of the task's `files` patterns passes; one that resolves to a file at the commit — as written, or by the relative form briefs use (`build/builder.ts` for `apps/factory/src/build/builder.ts`: a tree path ends at it) — but matches no pattern is an error naming the task, the file and the area; one that resolves to no file is no error, for a file the task creates. Nothing else is refused, and the brief's own prose is never read.\n- The count steps already read the tree recursively: return its paths beside the counts, pass them through `checkPlan()` to `validatePlan()` in both validate steps, and put the path resolution in `count.ts` as pure functions.\n- `board.test.ts` covers both boards of #124: the first t02, refused when its `changes` name `build/builder.ts` against that narrow area; the re-planned t02 (`f79279f`), whose area also lists `apps/factory/src/build/builder.ts`, `progress.ts` and `workflow.ts`, accepted.",
+      "done": [
+        "`board.test.ts` shows `validatePlan()` refusing a task whose `changes` path resolves to a file outside its area, naming the task, the file and the area, and accepting #124's re-planned t02 (`f79279f`), whose area lists the `apps/factory/src/build/` files.",
+        "`board.test.ts` shows a `changes` path that names no file at the commit, one the task creates, is no error, and a task that lists none is not refused.",
+        "A test shows `checkBoard()` without the tree still parses and approves boards that carry no `changes`, `implementBoard()`'s and `bugBoard()`'s included.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "The board page shows each task's `changes` beside its files",
+      "depends_on": [
+        "t03"
+      ],
+      "files": [
+        "apps/website/src/plan-board.ts",
+        "apps/website/src/plan-board.test.ts",
+        "apps/website/src/routes/plans/"
+      ],
+      "brief": "A task's `changes` — the paths its build creates or edits, returned by the planner, checked by `validatePlan()` (t03) and kept in `board.json` — is shown nowhere; the board page lists each task's files and done conditions only.\n\nRead first: `TaskView` and the task reader in `apps/website/src/plan-board.ts` (its helpers throw on a field that is not the factory's shape), and `TaskDetails` in `apps/website/src/routes/plans/$issue.tsx`, which lists each task's files under a `Files` heading.\n\n`TaskView` gains an optional `changes: string[]`, read as optional (absent on every board planned before t03; the page keeps reading those), and `TaskDetails` shows the list beside the files when present, styled like them. The page decides nothing: it keeps reading the branch's files at one tip and refusing a `board.json` that is not the factory's shape.",
+      "done": [
+        "`plan-board.test.ts` shows a task that carries `changes` renders them beside its files, and a board whose tasks carry none still renders.",
+        "`vp run ready` passes."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "docs/agents/plan.md and AGENTS.md describe the notice and the checks",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "docs/agents/plan.md",
+        "AGENTS.md"
+      ],
+      "brief": "All three changes are behavior a writer sees, and the docs still describe the old one: `docs/agents/plan.md` lists what the factory checks a plan for with no named-changes check, and its failure phrases say a planner turn's cause comes from the factory's classification, with nothing of a schema's failing paths; `AGENTS.md`'s code map says the planner's steps are `plan` and `fix-plan` and that the failure detail carries \"at most a number\".\n\nRead first: `docs/agents/plan.md`, steps 4 and 5 of the plan run and its failure-notice sentence, and in `AGENTS.md` the plan workflow's failure-notice entry, the `board.ts`, `count.ts` and `report.ts` code-map entries, and the plan rules.\n\nDescribe, in the repo's own voice: the notice of a planner turn whose output failed its schema (up to three paths with the expected type and the issue's code, `?` for a key the model chose, the count of the rest, and the `questions` and `fix-questions` steps naming the planner's cause like `plan` and `fix-plan`); the callers rule the skill and the system prompt state; and the `changes` check (a task may name the paths its build creates or edits; the plan run resolves them against the tree it reads and refuses one that resolves outside its area — a planning check like the file count, never run on an approval; the board page shows the list). Update the code-map entries to match. Keep `README.md` as it is.",
+      "done": [
+        "`docs/agents/plan.md` names the schema-path notice and the `changes` check, and `AGENTS.md`'s plan rules and code map match the landed code.",
+        "`vp run ready` passes."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 2,
   "answers": [
     {
       "question": "q1",
