@@ -4,7 +4,7 @@
  * `src/markdown.ts`.
  */
 import { z } from "zod";
-import { agentMarkdown, blobLink, inlineCode, neutralize, neutralizeTitle } from "../markdown.ts";
+import { agentMarkdown, blobLink, inlineCode, neutralizeTitle } from "../markdown.ts";
 import type { BoardTask } from "../plan/board.ts";
 
 /** What the implementer returns at the end of its turn. */
@@ -15,8 +15,11 @@ export const buildSchema = z.object({
   reason: z.string().describe("If not implemented: why, or your questions. Otherwise empty"),
   summary: z
     .string()
-    .describe("Markdown: what the change does and how it meets each done condition"),
-  tests: z.array(z.string()).describe("Paths of the tests you added or changed"),
+    .describe(
+      "Markdown, a few short lines: Why (the problem), Behavior (before and after, in user terms), Risk (what could break and what you could not check in the sandbox). No file or test lists, no per-file walk-through, no restated task, no headings",
+    ),
+  // Optional and unused, so a turn written against the old schema still validates.
+  tests: z.array(z.string()).optional().describe("Unused; leave out"),
 });
 
 export type BuildReport = z.infer<typeof buildSchema>;
@@ -50,59 +53,37 @@ export interface BuildPrBodyInput {
   headSha: string;
   task: BoardTask;
   report: BuildReport;
-  /** The paths the commit changes. */
-  paths: readonly string[];
-  /** The paths among `paths` that run in CI or at deploy (`isSensitivePath()`). */
+  /** The paths among the commit's that run in CI or at deploy (`isSensitivePath()`). */
   sensitive: readonly string[];
   /**
    * Whether the task is the board's last (`closingPull()` in `plan/schedule.ts`): its pull
    * request then ends with `Closes #<issue>`, so its merge closes the issue.
    */
   closes: boolean;
+  /** The website's base URL (`websiteUrl()`), for a link to the task's brief on the board page. */
+  website?: string | null;
 }
 
 /**
- * The pull request body of a task's build. It names the issue and links the approved board
- * revision, and says `Part of #<issue>`, so the issue's timeline lists it. A task that is the
- * board's last (`closes`) ends it with `Closes #<issue>`, whose merge closes the issue; the
- * scheduler adds that line to the board's last pull request, and takes it off every other
- * (`withClosingLine()`). A pull request body can become the squash commit's message, so the text
- * goes through `neutralize()` without `comment`.
+ * The pull request body of a task's build: the task it builds, the implementer's summary (why,
+ * behavior, risk), what the factory verified, and a warning when CI or deploy files change. It
+ * lists no files or tests, and does not restate the brief: the reviewer reads the approved task
+ * from the board, and the diff shows the files. It says `Part of #<issue>`, so the issue's
+ * timeline lists it. A task that is the board's last (`closes`) ends it with `Closes #<issue>`,
+ * whose merge closes the issue; the scheduler adds that line to the board's last pull request,
+ * and takes it off every other (`withClosingLine()`). A pull request body can become the squash
+ * commit's message, so the summary goes through `agentMarkdown()`, never with `comment`.
  */
 export function renderBuildPrBody(input: BuildPrBodyInput): string {
   const { task } = input;
-  const board = (text: string) => neutralize(text);
+  const brief = input.website
+    ? `[brief](${input.website}/plans/${input.issue}#${encodeURIComponent(task.id)}), `
+    : "";
   const lines: string[] = [
-    `Builds task ${inlineCode(task.id)} of the plan for #${input.issue}, as approved at ${blobLink(input.repo, input.approvedSha, "board.json")}.`,
-    "",
-    "Automated by the oxc-factory **build** agent from an approved plan. The factory checked that every path it changes is within the task's area and outside the paths it never commits. Review it as you would a contribution from a stranger.",
-    "",
-    "### Task",
-    "",
-    `**${board(oneLine(task.title))}**`,
-    "",
-    board(task.brief.trim()) || "_No brief._",
-    "",
-    "### Done when",
-    "",
-  ];
-  for (const done of task.done) lines.push(`- ${board(oneLine(done))}`);
-  if (task.done.length === 0) lines.push("_No conditions listed._");
-  lines.push("", "### Area", "");
-  for (const pattern of task.files) lines.push(`- ${inlineCode(pattern)}`);
-  lines.push(
-    "",
-    "### Changes",
+    `Builds task ${inlineCode(task.id)} of #${input.issue} (${brief}approved ${blobLink(input.repo, input.approvedSha, "board.json")}), by the oxc-factory build agent. Review it as a stranger's change.`,
     "",
     agentMarkdown(input.report.summary.trim(), input.repo, input.headSha) || "_No summary._",
-    "",
-    "### Tests",
-    "",
-  );
-  if (input.report.tests.length === 0) lines.push("_None reported._");
-  for (const test of input.report.tests) lines.push(`- ${inlineCode(test)}`);
-  lines.push("", "### Files", "");
-  for (const path of input.paths) lines.push(`- ${inlineCode(path)}`);
+  ];
   if (input.sensitive.length > 0) {
     lines.push(
       "",
@@ -112,7 +93,9 @@ export function renderBuildPrBody(input: BuildPrBodyInput): string {
   }
   lines.push(
     "",
-    `<sub>Run \`${input.runId}\`. \`vp run ready\` passed in the factory sandbox before this PR was opened.</sub>`,
+    "Verified: `vp run ready` passed in the factory sandbox.",
+    "",
+    `<sub>Run \`${input.runId}\`</sub>`,
     "",
     `Part of #${input.issue}.`,
   );

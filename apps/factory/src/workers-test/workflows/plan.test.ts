@@ -287,6 +287,12 @@ describe("the plan Workflow", () => {
   });
 
   it("runs a plan from load-direction to cleanup, and writes its board, status and labels", async () => {
+    // An earlier run's ask to approve its board, which this run's board supersedes.
+    const earlier = fakeGitHub().seedComment(ISSUE, {
+      body: "<!-- oxc-factory:plan run=plan-earlier -->\nPlan ready: `abc`. A writer reviews it.",
+      user: "oxc-factory[bot]",
+      createdAt: "2026-01-01T00:00:00Z",
+    });
     const run = await startRun({
       workflow: "PLAN_WORKFLOW",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
@@ -382,6 +388,11 @@ describe("the plan Workflow", () => {
       url: `${API}/repos/${REPO}/issues/${ISSUE}/labels`,
     });
     expect(requests).toContainEqual({ method: "POST", url: `${API}/graphql` });
+    // The earlier ask is minimized as outdated; this run's own stays.
+    expect(earlier.minimized).toBe(true);
+    const own = issue?.comments.find((comment) => comment.body.includes(`plan run=${run.id} `));
+    expect(own?.body).toContain("> [!IMPORTANT]\n> **Plan ready:** ");
+    expect(own?.minimized).not.toBe(true);
     // Cleanup destroyed the sandbox prepare started.
     expect(fakeSandbox().destroys).toBe(1);
 

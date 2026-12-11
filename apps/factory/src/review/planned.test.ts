@@ -6,6 +6,7 @@ import {
   judgedFindings,
   plannedTaskOf,
   reReviewed,
+  reviewTaskOf,
   scheduleVerdict,
   type RecordedVerdict,
 } from "./planned.ts";
@@ -29,6 +30,32 @@ function board(
   const status = statusTasks && { tasks: statusTasks };
   return { ok: true, board: { tasks }, status } as unknown as Checked;
 }
+
+describe("reviewTaskOf", () => {
+  const text = JSON.stringify({
+    tasks: [
+      { id: "t01", title: "A", brief: "Do A.", done: ["a"], files: ["a/"], size: "S" },
+      { id: "t02", title: "B", brief: 3, done: [], files: [] },
+    ],
+  });
+
+  it("reads the task the review prompt shows", () => {
+    expect(reviewTaskOf(text, "t01")).toEqual({
+      id: "t01",
+      title: "A",
+      brief: "Do A.",
+      done: ["a"],
+      files: ["a/"],
+    });
+  });
+
+  it("reads nothing from a missing task, a malformed one or text that is not JSON", () => {
+    expect(reviewTaskOf(text, "t03")).toBeNull();
+    expect(reviewTaskOf(text, "t02")).toBeNull();
+    expect(reviewTaskOf("{", "t01")).toBeNull();
+    expect(reviewTaskOf("null", "t01")).toBeNull();
+  });
+});
 
 describe("plannedTaskOf", () => {
   const planned = { issue: 43, task: "t01", pr: 7 };

@@ -13,7 +13,7 @@ Read `AGENTS.md` from the base branch, not from the pull request: `git show orig
 
 Go through the whole diff, then the code around it.
 
-- **Correctness.** Does it do what the description says? Look for edge cases, error handling, and retries. Workflow steps rerun, so any GitHub write in a step must be safe to repeat.
+- **Correctness.** Does it do what the description says, and, for a build pull request, what the task in your prompt asks: its brief, each done condition, within its area? Look for edge cases, error handling, and retries. Workflow steps rerun, so any GitHub write in a step must be safe to repeat.
 - **Security.** These are the rules in `AGENTS.md` that matter most:
   - Credentials stay in Workflow steps. Nothing passes a token to the sandbox or the agent's tools, and no step returns one.
   - Agent-written text reaches GitHub only through `neutralize()` in `apps/factory/src/markdown.ts`.
@@ -47,7 +47,7 @@ A **suggestion** is something better that can wait. Say so, and it still approve
 - **Style that `vp check` does not catch.** A wording, a heading order, a comment that is stale. Example: a doc paragraph that repeats the line above it.
 - **A test that would be nice.** A case beyond the changed behavior's own. Example: another edge case for a parser whose behavior is already covered.
 
-Mark each finding `blocking` or `suggestion`, and say which kind of the above it is when that is not obvious. A finding that only asks for a decision is a `question`: it is not a block either.
+Mark each finding `blocking` or `suggestion`, and say which kind of the above it is when that is not obvious. A finding that only asks for a decision is a `question`: it is not a block either. A finding asks for a change or a decision; leave out notes that need neither, such as "nothing to do here".
 
 ## Fix rounds
 
@@ -64,4 +64,8 @@ Most changes need no commands beyond reading: CI runs `vp run ready` on every pu
 - `vp test` in `apps/factory`, or one test file with `vp test <path>`;
 - a short script with `vpx <file>`, to try a pure function on an edge case.
 
-List what you ran in `checks`.
+List what you ran in `checks`, each a few words with its result (`vp test` in `apps/factory` passed), never the files you read.
+
+## Summary
+
+The pull request's description already says what it does, and your findings and checks are shown below the summary. So the summary is your assessment only, in at most three sentences: whether the change is right and meets the task's done conditions (name any it does not meet), the main risk, and what would change your verdict or what a person merging must check by hand. When you do not approve, say why. Do not narrate how you reviewed.

@@ -110,7 +110,6 @@ import {
 import {
   closingMarker,
   renderAnswerNotes,
-  renderApproved,
   renderBugBuilding,
   renderBugReady,
   renderClosing,
@@ -142,6 +141,7 @@ import {
   type RunOutcome,
   type TaskFacts,
 } from "./schedule.ts";
+import { commentIdOf, minimizeSupersededAsks, openAsks, type AskKind } from "./asks.ts";
 import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
 import { rejectedStep, trackSteps } from "./track-steps.ts";
 import { areaCounts, treePaths, type TreeRead } from "./count.ts";
@@ -178,7 +178,7 @@ export type PlanResult =
   | { status: "plan-invalid"; errors: string[]; comment: string }
   | { status: "refused"; reason: string; comment: string }
   | { status: "label-refused"; reason: string; comment: string }
-  | { status: "approved"; sha: string; by: string; commit: string; comment: string }
+  | { status: "approved"; sha: string; by: string; commit: string }
   | { status: "implementing"; sha: string; by: string; commit: string; comment: string }
   /** A bug hand-off published its board, which waits for a writer's `plan: approved`. */
   | { status: "bug-ready"; sha: string; comment: string }
@@ -589,6 +589,41 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       await step
         .do(`planning-label-${to}-failed`, async () => {
           log("planning-label-failed", { runId, to, ...describeError(error) }, "warn");
+        })
+        .catch(() => {});
+    }
+  }
+
+  /**
+   * Minimizes the App's earlier asks of `kinds` on `issue` as outdated (`minimizeSupersededAsks()`),
+   * keeping the comment at `keep`. Best effort, like the planning label: a failure is logged, and
+   * the run goes on.
+   */
+  async #minimizeAsks(
+    step: ThinkWorkflowStep,
+    runId: string,
+    issue: number,
+    kinds: readonly AskKind[],
+    keep: string | null,
+  ): Promise<void> {
+    try {
+      await step.do("minimize-asks", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const keepId = keep === null ? null : commentIdOf(keep);
+        const count = await minimizeSupersededAsks(
+          github,
+          this.#repo,
+          issue,
+          botLogin,
+          kinds,
+          keepId,
+        );
+        log("asks-minimized", { runId, issue, kinds, count });
+      });
+    } catch (error) {
+      await step
+        .do("minimize-asks-failed", async () => {
+          log("asks-minimize-failed", { runId, issue, ...describeError(error) }, "warn");
         })
         .catch(() => {});
     }
@@ -1029,6 +1064,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       input.issue,
       renderPlanReady(runId, repo, published.sha, status),
     );
+    // The board asked for before this one can no longer be approved.
+    await this.#minimizeAsks(step, runId, input.issue, ["plan-ready"], comment);
     await step.do("record-end", async () => {
       log("run-end", {
         runId,
@@ -1291,7 +1328,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       checked.boardBlob,
     );
 
-    const status = await step.do("status", GITHUB_RETRY, async () => {
+    await step.do("status", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       return upsertMarkedComment(
         github,
@@ -1314,16 +1351,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const { github } = await connectApp(this.#creds, this.#repo);
       await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.ready.name]);
     });
-    const comment = await this.#comment(
-      step,
-      runId,
-      trigger.issue,
-      renderApproved(runId, repo, loaded.by, sha, status),
-    );
+    // No comment of its own: the status comment shows the approval, and the label's adder knows.
+    // The asks to approve are answered.
+    await this.#minimizeAsks(step, runId, trigger.issue, ["plan-ready"], null);
     await step.do("record-end", async () => {
       log("run-end", { runId, status: "approved", sha, by: loaded.by, commit });
     });
-    return { status: "approved", sha, by: loaded.by, commit, comment };
+    return { status: "approved", sha, by: loaded.by, commit };
   }
 
   /**
@@ -2648,7 +2682,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       .filter((action): action is { kind: "notify"; notice: Notice } => action.kind === "notify")
       .map((action) => action.notice);
     if (notices.length > 0) {
-      await step.do("advance-notices", GITHUB_RETRY, async () => {
+      // A new comment notifies; it lists every ask still open, so the earlier one can go.
+      const asks = openAsks(advanced.status);
+      const shown = asks.length > 0 ? asks : notices;
+      const url = await step.do("advance-notices", GITHUB_RETRY, async () => {
         const { github, botLogin } = await connectApp(this.#creds, this.#repo);
         const marker = runMarker(`${runId}-advance`);
         const url = await upsertMarkedComment(
@@ -2657,10 +2694,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           issue,
           botLogin,
           marker,
-          renderNotices(marker, repo, notices, statusUrl),
+          renderNotices(marker, repo, shown, statusUrl),
         );
-        log("advance-notices", { runId, issue, url, notices });
+        log("advance-notices", { runId, issue, url, notices, asks: shown });
+        return url;
       });
+      // A result recorded before the step returned its URL keeps nothing, so it minimizes none.
+      if (typeof url === "string") await this.#minimizeAsks(step, runId, issue, ["notices"], url);
+    } else if (openAsks(advanced.status).length === 0) {
+      // Nothing is asked any more (the last ready pull request merged, say): no notice stays up.
+      await this.#minimizeAsks(step, runId, issue, ["notices"], null);
     }
     // The issue closes when the board is done, unless its last pull request's merge did. Only on
     // the move into done, so an issue a person reopens is never closed again, and a re-plan that

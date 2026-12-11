@@ -76,8 +76,10 @@ import {
   fixFindings,
   judgedFindings,
   readPlannedTask,
+  readReviewTask,
   reReviewed,
   type JudgedFinding,
+  type ReviewTask,
 } from "./planned.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
@@ -394,8 +396,29 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       },
     );
 
+    // A build pull request's approved task, from its plan board through the API: the spec the
+    // review checks the change against, since the pull request's body no longer restates it. It
+    // decides nothing (the merge reads the board again), so a board it cannot read reviews without.
+    const task = await step
+      .do("read-task", GITHUB_RETRY, async (): Promise<ReviewTask | null> => {
+        const planned = this.#planned(pr);
+        if (!planned) return null;
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const task = await readReviewTask(github, this.#repo, planned, botLogin);
+        log("review-task", { runId, ...planned, found: task !== null });
+        return task;
+      })
+      .catch(async (error: unknown) => {
+        await step
+          .do("read-task-failed", async () => {
+            log("review-task-failed", { runId, ...describeError(error) }, "warn");
+          })
+          .catch(() => {});
+        return null;
+      });
+
     const reported = await step.prompt("review", {
-      prompt: reviewPrompt({ repo, baseSha: prepared.baseSha, skill, pr, previous }),
+      prompt: reviewPrompt({ repo, baseSha: prepared.baseSha, skill, pr, previous, task }),
       output: reviewSchema,
       timeout: "60 minutes",
     });

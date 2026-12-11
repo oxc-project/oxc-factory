@@ -51,6 +51,8 @@ export interface FakeComment {
   user: FakeUser;
   createdAt: string;
   updatedAt: string;
+  /** Whether GraphQL `minimizeComment` hid it. */
+  minimized?: boolean;
 }
 
 /** A timeline event of an issue, as `issues.listEvents` returns it. */
@@ -796,6 +798,12 @@ export class FakeGitHub {
           return HttpResponse.json(this.#commentJson(found.comment, found.issue.number));
         },
       ),
+      http.delete(`${API}/repos/:owner/:repo/issues/comments/:comment_id`, ({ params }) => {
+        const found = this.#findComment(Number(params.comment_id));
+        if (found === null) return notFound("comment");
+        found.issue.comments.splice(found.issue.comments.indexOf(found.comment), 1);
+        return new HttpResponse(null, { status: 204 });
+      }),
       http.post(
         `${API}/repos/:owner/:repo/issues/:issue_number/labels`,
         async ({ params, request }) => {
@@ -1781,6 +1789,25 @@ export class FakeGitHub {
     const body = (await request.json()) as { query: string; variables?: Record<string, unknown> };
     const query = body.query;
     const variables = body.variables ?? {};
+    if (query.includes("minimizeComment")) {
+      const comment = this.#commentByNodeId(String(variables.id));
+      if (comment === undefined) return this.#graphqlError("NOT_FOUND", "No such comment");
+      comment.minimized = true;
+      return HttpResponse.json({
+        data: { minimizeComment: { minimizedComment: { isMinimized: true } } },
+      });
+    }
+    if (query.includes("isMinimized")) {
+      const ids = (variables.ids ?? []) as string[];
+      return HttpResponse.json({
+        data: {
+          nodes: ids.map((id) => {
+            const comment = this.#commentByNodeId(id);
+            return comment === undefined ? null : { id, isMinimized: comment.minimized === true };
+          }),
+        },
+      });
+    }
     if (query.includes("updateRefs")) {
       return this.#updateRefs(variables);
     }
@@ -1868,6 +1895,14 @@ export class FakeGitHub {
       });
     }
     return this.#graphqlError("BAD_REQUEST", "The fake GitHub has no such GraphQL operation");
+  }
+
+  #commentByNodeId(id: string): FakeComment | undefined {
+    for (const issue of this.#issues.values()) {
+      const found = issue.comments.find((comment) => nodeId(`comment-${comment.id}`) === id);
+      if (found !== undefined) return found;
+    }
+    return undefined;
   }
 
   #pullByNodeId(id: string): FakePull | undefined {

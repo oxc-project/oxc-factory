@@ -99,17 +99,16 @@ export function renderDraft(input: DraftInput): string | null {
     draftMarker(issue, task.id),
     `### Drafted change for ${inlineCode(task.id)}: ${title}`,
     "",
-    "The factory built this task but commits nothing under `.github/`: a workflow on a pushed branch runs with the repository's secrets before anyone reviews it. Someone who can push reviews the diff below, applies it in a pull request of their own (save it to a file and run `git apply` on it at the repository's root), and once that is merged ticks the task's box in the plan's status comment. GitHub shows who edited a comment: apply only a revision the factory wrote. The build agent wrote it from the approved plan: review it as you would a contribution from a stranger.",
-    "",
-    `Run ${inlineCode(runId)}, from the approved revision ${inlineCode(approvedSha.slice(0, 7))} of the plan, on ${inlineCode(baseSha.slice(0, 7))} of the default branch.`,
-    "",
-    "#### The implementer's summary",
+    "> [!IMPORTANT]",
+    "> The factory commits nothing under `.github/`, so someone who can push applies this diff in a pull request of their own (`git apply` at the repository's root) and ticks the task's box in the plan once it is merged. Apply only a revision of this comment the factory wrote (GitHub shows who edited it), and review it as a stranger's change.",
     "",
     summary,
     "",
     "#### Diff",
     "",
     verbatimFence(input.diff, "diff"),
+    "",
+    `<sub>Run ${inlineCode(runId)}, approved revision ${inlineCode(approvedSha.slice(0, 7))}, on ${inlineCode(baseSha.slice(0, 7))}</sub>`,
   ].join("\n");
   return body.length <= MAX_DRAFT_CHARS ? body : null;
 }
