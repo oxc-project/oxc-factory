@@ -58,7 +58,7 @@ export const REPORT_BUILD_DESCRIPTION =
   "Return the build report: whether the workspace now holds the task's change and passes verification, and a summary: why, how behavior differs before and after, and the risks, with no file or test lists. Calling it ends the turn, so call it once `vp run ready` passes.";
 
 export const REPORT_REVIEW_DESCRIPTION =
-  "Return the review: your verdict, a short summary of the change and your assessment, your findings and the checks you ran.";
+  "Return the review: your verdict, your assessment in the summary (not a description of the change), your findings and the checks you ran.";
 
 export const runCommandInput = z.object({
   command: z.string().describe("The command, run with bash -lc"),

@@ -22,7 +22,8 @@ import { REPORT_TOOL } from "./build/prompt.ts";
  * the union of the tags each prompt's `escapeWrapperTags()` keeps text from closing. The plan
  * agent wraps the direction, its body and its comments (`<direction>`, `<body>`, `<comments>`,
  * `<comment>`, `<previous-plan>`); the review and rebase agents wrap the pull request
- * (`<pull_request>`, `<body>`, `<files>`); the build prompt wraps the plan, the task, the
+ * (`<pull_request>`, `<body>`, `<files>`), and review a build pull request's approved task and a
+ * re-review's previous findings (`<task>`, `<review>`); the build prompt wraps the plan, the task, the
  * review, a writer's `/fix` request, the skill and a gate's output (`<plan>`, `<task>`,
  * `<review>`, `<request>`, `<skill>`, `<gate>`); the triage agent wraps the issue, its
  * comments, the other open issues and an approval (`<issue>`, `<body>`, `<comment>`,
