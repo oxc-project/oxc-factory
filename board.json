@@ -5,12 +5,14 @@
   "direction": {
     "title": "Conflict rounds of their own, and a person's pull request closes out its task",
     "sha256": "37972f73cf762a5d9761fc4bafab6dfe80799d475aa1580b9b2797ca9dfe2dca",
-    "updated_at": "2026-12-11T09:20:55Z"
+    "updated_at": "2026-12-11T12:50:03Z"
   },
-  "base_sha": "11169f39aaa4fe13e8b96a1bba716703849dbb05",
-  "plan_run": "plan-176-actions-48753228327",
-  "planned_at": "2026-12-11T09:33:22.044Z",
-  "summary": "Two scheduler features from `docs/design/self-development-m3.md` §2 and §6, in five tasks. t01 gives conflict rounds their own cap: `MAX_CONFLICT_ROUNDS = 3` spent from a new per-task `conflict_rounds` in `status.json`, review and writer rounds keep spending `fix_rounds`, `parseStatus()` reads an older status as 0 and still fails closed on unknown fields and counts over a cap, and the `needs-person` reason names the cap that ran out; a fix round keeps a run id unique per dispatched round (the two counters' sum), so a round in flight across the deploy keeps its name. t03 makes the advance that records a merged task re-read `mergeable` on the board's other open pull requests, retrying a `null` a few times within the step — where the read lives is the direction's own question, asked here as q1 — and a conflict it finds starts a conflict round within `MAX_RUNNING_TASKS`; the fake GitHub learns an uncomputed `mergeable`, and a Workers-runtime test shows both. t02 drafts the relay change under `.github/` (forward a closed pull request GitHub reports merged) for a writer to apply, before t04 widens `routeBuildClosed()` with a `personBuildLine()` parser for a `Builds #<n> t<NN>` line and adds the event shape to `relay.test.ts`. t05 closes the loop: the advance re-reads that pull request live — merged into the default branch, the body still naming the task, the merger passing `hasWriteAccess`, the task `person-builds` or `drafted` with its dependencies merged — and marks it `merged` with the pull request as its `pr`, which the status comment links; the tick stays. `docs/agents/plan.md` describes both features, and every code task keeps `vp run ready` passing.",
+  "base_sha": "af9932f461e59aba5894b463900d781bd1d34efc",
+  "plan_run": "plan-176-actions-48786086318",
+  "planned_at": "2026-12-11T12:52:05.938Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Two scheduler features from `self-development-m3.md` §2 and §6, in five tasks kept from the previous board. t01 gives conflict rounds their own cap (`MAX_CONFLICT_ROUNDS = 3`, a new `conflict_rounds` in `status.json`; review and writer rounds keep `fix_rounds`) and now also holds `closing.test.ts` (#178), whose `taskStatus()` fixture needs the field. t03 makes the advance that records a merge re-read siblings' `mergeable` (per q1, same step) and start a conflict round. t02 drafts the relay change, t04 routes a merged `Builds #<n> t<NN>` pull request, t05 closes the task out on live reads.",
   "questions": [
     {
       "id": "q1",
@@ -20,192 +22,18 @@
         "b": "A step of its own after the advance step: once the advance records a merge, the step re-reads the board's open pull requests, re-runs `nextActions()` on the fresh facts, and writes a second status revision when it finds a conflict."
       },
       "recommended": "a",
-      "kind": "detail",
-      "tasks": [
-        "t03"
-      ]
+      "kind": "design"
     }
   ],
-  "out_of_scope": [
-    "Stacking dependents on unmerged branches (`self-development-m3.md` §3: not in M3).",
-    "Rebasing conflicts with the rebase queue instead of rebuilding.",
-    "Raising `MAX_FIX_ROUNDS`, and anything in `review/` (#155, #169).",
-    "Closing the direction issue (#173).",
-    "The other M3 directions: the merge widening (§1), and the budgets and coordinator (§4, §5).",
-    "The website's board page: it reads `status.json` loosely and needs no change for the new field or a merged person task's pull request.",
-    "Reading a person's close-out pull request on every advance: the close-out is read on the trigger t04 routes, and a dropped advance waits for the writer's tick, as a dropped close-out tick does today."
+  "outline": [
+    "t01 Conflict rounds of their own: `MAX_CONFLICT_ROUNDS = 3` and a per-task `conflict_rounds` in `status.json`, in `schedule.ts`, `status.ts`, `board.ts` and their tests, the `TaskStatus` fixtures (now also `closing.test.ts`), the run-id sum in `build/trigger.ts`, and `docs/agents/plan.md`.",
+    "t02 Draft the relay change (`.github/workflows/relay.yml`): forward a closed pull request GitHub reports merged, whatever its head branch; a writer applies the draft before t04 lands.",
+    "t03 The advance that records a merge re-reads the board's other open pull requests' `mergeable` in the same step (q1's answer), retrying a null a few times within the step; a conflict starts a conflict round. Fake GitHub and Workers-runtime tests.",
+    "t04 `personBuildLine()` and the route in `plan/webhook.ts`: a merged pull request whose body has a `Builds #<n> t<NN>` line routes as an advance with a new reason; tests in `plan/webhook.test.ts` and `src/relay.test.ts`.",
+    "t05 The advance re-reads that pull request live (merged into the default branch, body still naming the task, merger with write access, task `person-builds` or `drafted` with dependencies merged) and marks it `merged` with the pull request as its `pr`."
   ],
-  "tasks": [
-    {
-      "id": "t01",
-      "title": "Conflict rounds of their own: a conflict_rounds cap beside fix_rounds",
-      "depends_on": [],
-      "files": [
-        "apps/factory/src/plan/schedule.ts",
-        "apps/factory/src/plan/status.ts",
-        "apps/factory/src/plan/board.ts",
-        "apps/factory/src/plan/schedule.test.ts",
-        "apps/factory/src/plan/fit.ts",
-        "apps/factory/src/plan/branch.test.ts",
-        "apps/factory/src/build/trigger.ts",
-        "apps/factory/src/build/trigger.test.ts",
-        "apps/factory/src/workers-test/workflows/fix-command.test.ts",
-        "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
-        "apps/factory/src/workers-test/workflows/re-review.test.ts",
-        "docs/agents/plan.md"
-      ],
-      "changes": [
-        "apps/factory/src/plan/schedule.ts",
-        "apps/factory/src/plan/status.ts",
-        "apps/factory/src/plan/board.ts",
-        "apps/factory/src/plan/schedule.test.ts",
-        "apps/factory/src/plan/fit.ts",
-        "apps/factory/src/plan/branch.test.ts",
-        "apps/factory/src/build/trigger.ts",
-        "apps/factory/src/build/trigger.test.ts",
-        "apps/factory/src/workers-test/workflows/fix-command.test.ts",
-        "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
-        "apps/factory/src/workers-test/workflows/re-review.test.ts",
-        "docs/agents/plan.md"
-      ],
-      "brief": "Conflict rounds share a review's cap today: `nextActions()` counts every fix round in `fix_rounds` against `MAX_FIX_ROUNDS` (2), so a task that spent its rounds on review findings falls to `needs-person` when a sibling's merge conflicts its pull request (#149, #123 t04). Read `plan/schedule.ts` (`observePull()`, the dispatch loop, the failed-round retry, `writerFix()`, `STATUS_CAPS`), `plan/status.ts` (`statusSchema`, `taskErrors()`, `freshTask()`, `carryStatus()`), and `build/trigger.ts` (`currentRunId()`, `namesRun()`, `supersededReason()`), which names a fixing run by `fix_rounds`.\n\n- `MAX_CONFLICT_ROUNDS = 3` beside `MAX_FIX_ROUNDS`; `STATUS_CAPS` gains `conflictRounds`, and the `caps` parameter types in `plan/status.ts` and `plan/board.ts` follow.\n- `TaskStatus` gains a required `conflict_rounds`; `statusSchema` reads it with a default of 0, so a status written before the field parses as 0, and `.strict()` keeps refusing any field the factory does not know; `taskErrors()` fails a count over the conflict cap as it fails `fix_rounds` over its own.\n- A dispatched round with `fix_cause: \"conflict\"` increments `conflict_rounds` only; review and writer rounds increment `fix_rounds` as today. `freshTask()` starts at 0, `carryStatus()` treats the field exactly as it treats `fix_rounds`, and the resume path that resets `fix_rounds` resets it too.\n- The cap checks pick the round's own cap: `observePull()` sends a conflicting pull request past its conflict rounds to `needs-person` naming that cap, the review's reason still names `MAX_FIX_ROUNDS`, the failed-round retry checks the cause's own counter, and `writerFix()`'s `cap` refusal on a task a person has checks `fix_rounds` only — a writer's `/fix` stays grantable while fix rounds remain, since a writer's round spends `fix_rounds`. A conflict found while a review also blocks keeps today's tie: the conflict cause wins the round.\n- Run naming must stay unique per dispatched round and keep naming the rounds an in-flight status already names: the fix trigger's `round` becomes the sum `fix_rounds + conflict_rounds` — every round dispatched before this change spent `fix_rounds`, so old ids are unchanged — and `currentRunId()`, `namesRun()` and `supersededReason()` compute the same sum (`buildRunId()` itself is untouched).\n- Add `conflict_rounds: 0` to every typed `TaskStatus` literal the required field touches: `plan/fit.ts`, `plan/branch.test.ts`, `build/trigger.test.ts`, and the three workers-test fixtures.\n- `docs/agents/plan.md`'s fix-rounds sentence (\"review findings, conflicts and a writer's `/fix` ... get up to two fix rounds\") separates the conflict cap; the sibling read is t03's to add.\n\nUnit tests in `schedule.test.ts` (which holds the `parseStatus()` and `carryStatus()` describes) and `build/trigger.test.ts`. The Workers-runtime tests in this task's area only need the new field added to their fixtures.",
-      "done": [
-        "`vp run ready` passes.",
-        "A dispatched conflict round spends `conflict_rounds` and not `fix_rounds`, and a review or writer round spends `fix_rounds` as today: `schedule.test.ts`.",
-        "A task whose pull request conflicts with its conflict rounds used up goes `needs-person` with a reason naming that cap, and the review still names `MAX_FIX_ROUNDS`: `schedule.test.ts`.",
-        "`parseStatus()` reads a status written before the field as 0, fails a count over `MAX_CONFLICT_ROUNDS`, and still fails an unknown field; `carryStatus()` treats the field as it treats `fix_rounds`: `schedule.test.ts`.",
-        "`build/trigger.test.ts` shows a review round and a conflict round of one attempt name different runs, and a status written before the field still names an in-flight round id.",
-        "`docs/agents/plan.md` build section separates the conflict cap from the review rounds."
-      ],
-      "size": "M",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
-      "id": "t02",
-      "title": "The relay forwards a closed pull request GitHub reports merged (draft)",
-      "depends_on": [],
-      "files": [
-        ".github/workflows/relay.yml"
-      ],
-      "changes": [
-        ".github/workflows/relay.yml"
-      ],
-      "brief": "The relay forwards `pull_request.closed` only for `factory/build-` heads, so a person's merged pull request never reaches the factory and its task waits for a tick. `.github/` is a draft, as the direction says: the build posts the change as a diff on the issue and a writer applies it; this task's files stay under `.github/`.\n\nIn `.github/workflows/relay.yml`, widen the `pull_request` clause of the job's `if` so a closed pull request that GitHub reports merged is forwarded whatever its head branch: today's `(github.event.action == 'closed' && startsWith(github.event.pull_request.head.ref, 'factory/build-'))` becomes `(github.event.action == 'closed' && (github.event.pull_request.merged || startsWith(github.event.pull_request.head.ref, 'factory/build-')))`, keeping the same-repository head check and the global Bot skip. The `if` may only skip events every `route()` ignores: until t04 widens `routeBuildClosed()`, a merged pull request without a `Builds` line is ignored by every route, and forwarding it is harmless — `src/relay.test.ts` (t04's change) is the proof. Update the header comment block, which describes exactly what is forwarded and why; its note that GitHub runs no `pull_request` workflow for a conflicted pull request, not even its closing, stays true (the merged sibling is not the conflicted one). No `uses:` lines and no `${{ }}` inside commands (AGENTS.md, and `relay.test.ts` checks both).",
-      "done": [
-        "The draft build posts the relay change as a diff on the issue and the task shows `drafted`, linking it; it commits and pushes nothing.",
-        "`vp run ready` passes in the draft sandbox, with `src/relay.test.ts` reading the drafted workflow.",
-        "A maintainer applies and merges the drafted workflow before t04 lands; after that, the relay run for a person merged pull request reaches the factory."
-      ],
-      "size": "S",
-      "build": "draft",
-      "merge": "person"
-    },
-    {
-      "id": "t03",
-      "title": "The advance that records a merge re-reads its siblings' mergeable",
-      "depends_on": [
-        "t01"
-      ],
-      "files": [
-        "apps/factory/src/plan/workflow.ts",
-        "apps/factory/src/workers-test/fakes/github.ts",
-        "apps/factory/src/workers-test/workflows/conflict.test.ts",
-        "docs/agents/plan.md"
-      ],
-      "changes": [
-        "apps/factory/src/plan/workflow.ts",
-        "apps/factory/src/workers-test/fakes/github.ts",
-        "apps/factory/src/workers-test/workflows/conflict.test.ts",
-        "docs/agents/plan.md"
-      ],
-      "brief": "A sibling's conflict is read only when some trigger advances the board: #144 conflicted after #143 merged and waited for a writer's `plan: approved`. The `advance` step in `plan/workflow.ts` already reads each task's own pull request (`pulls.get`, through `pullFacts()`); a `null` `mergeable` — GitHub computes it in the background, and right after a merge it is usually `null` — passes through and is read again only at the next advance, which nothing may trigger.\n\nWhere the re-read lives is per q1. On its recommended option it is that same step: when the advance records a merged task — a task's pull request that reads merged in the facts it gathered (the `pr-closed` advance's own pull request, from `routeBuildClosed()` or review's `hand-back-merge`, or one merged during a fix round) — the reads of the board's other open pull requests retry a `null` `mergeable` a few times within the step (a small bounded count, e.g. 3 reads with short waits between), then leave it for the next advance. On q1's other option it is a step of its own after the advance step, which re-reads the siblings once a merge is recorded and re-runs `nextActions()` on the fresh facts. Either way `nextActions()` gets one set of facts per call, a read that fails fails the step (never leave a task out), and a conflict the re-read finds needs no scheduler change: `observePull()` already reports the `conflict` cause and the dispatch phase starts the round within `MAX_RUNNING_TASKS`, spending the `conflict_rounds` t01 counts.\n\nThe fake GitHub (`workers-test/fakes/github.ts`) holds `mergeable: boolean`; it must also model GitHub's not-yet-computed `null` — for instance seeded `null` and computed on a later read — with its own test. A Workers-runtime test (`workers-test/workflows/conflict.test.ts`, on `fix-retry.test.ts`'s `seedApprovedBoard`/`seedBuildPull` seeding) shows both cases below.\n\n`docs/agents/plan.md`'s build section describes the sibling read where q1's answer puts it. The sentence about adding `plan: approved` after a conflicted build pull request's own closing stays: GitHub runs no `pull_request` workflow for a conflicted pull request, not even its closing.",
-      "done": [
-        "`vp run ready` passes.",
-        "A Workers-runtime test shows an advance that records a merged task starts a conflict round for a conflicting sibling in the same run, within `MAX_RUNNING_TASKS`, spending `conflict_rounds` and not `fix_rounds`.",
-        "A Workers-runtime test shows a `null` `mergeable` that stays null through the step retries starts nothing and is left to the next advance.",
-        "The fake GitHub serves a `null` `mergeable` that a later read computes, with its own test.",
-        "`docs/agents/plan.md` describes the sibling read, where q1 puts it."
-      ],
-      "size": "M",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
-      "id": "t04",
-      "title": "personBuildLine() and the route for a merged pull request that names its task",
-      "depends_on": [
-        "t02"
-      ],
-      "files": [
-        "apps/factory/src/plan/webhook.ts",
-        "apps/factory/src/plan/webhook.test.ts",
-        "apps/factory/src/relay.test.ts"
-      ],
-      "changes": [
-        "apps/factory/src/plan/webhook.ts",
-        "apps/factory/src/plan/webhook.test.ts",
-        "apps/factory/src/relay.test.ts"
-      ],
-      "brief": "A person task closes out today only by a writer's tick (`closedOutFact()`); the pull request the person merged says nothing to the board. This task is the route half of the fix; t05 is the advance. Read `routeBuildClosed()` and `doneBoxes()` in `plan/webhook.ts` (the parser sits beside it), its tests in `plan/webhook.test.ts`, and `src/relay.test.ts`'s `pullHappenings()` and `EXCEPTIONS`.\n\n- `personBuildLine(body)`: the lines of a pull request's body of the exact shape `Builds #<n> t<NN>` — one line, nothing else on it; a line with extra text, a different shape, or the line as part of a longer sentence does not count. It returns the `{issue, task}` pairs the body names. The body is untrusted text: this parser only names; every fact is re-read live in t05's advance.\n- `routeBuildClosed()` keeps today's build-branch route and adds: a `closed` pull request in `repo`, its head in `repo`, that the payload reports merged and whose body has at least one `Builds` line routes as `{kind: \"advance\", reason: <a new `AdvanceReason`, e.g. \"person-merged\">, issue: <the first line's issue>, pr: <the pull request's number>, deliveryId}`. A merged pull request without the line, a closed unmerged one, and a fork's head stay ignored. The trigger carries no body text and no sender; `planAuthority()` needs no change (an advance is unverified, like a close-out tick's).\n- `plan/webhook.test.ts`: the parser's exact shape and its refusals; the route's new case and the unchanged build-branch one.\n- `src/relay.test.ts`: `pullHappenings()` payloads gain a body and `merged`, and a merged pull request with a `Builds` line from a non-build branch is routed by plan and relayed — this is why t02's workflow change must be applied first. Keep `EXCEPTIONS` honest: the App's own merged pull requests are still skipped by the relay (their sender is a Bot), as the build-branch hand-back exception records today.",
-      "done": [
-        "`vp run ready` passes.",
-        "`personBuildLine()` parses a `Builds #<n> t<NN>` line of that exact shape and nothing looser: `plan/webhook.test.ts`.",
-        "`routeBuildClosed()` routes a merged pull request whose body has the line as an advance with the new reason, carrying only the issue named, the pull request number and the delivery; without the line, unmerged, or from a fork it ignores: `plan/webhook.test.ts`.",
-        "`src/relay.test.ts` covers the merged `Builds`-line event from a non-build branch and passes."
-      ],
-      "size": "M",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
-      "id": "t05",
-      "title": "A person's merged pull request closes out its task",
-      "depends_on": [
-        "t01",
-        "t03",
-        "t04"
-      ],
-      "files": [
-        "apps/factory/src/plan/advance.ts",
-        "apps/factory/src/plan/advance.test.ts",
-        "apps/factory/src/plan/schedule.ts",
-        "apps/factory/src/plan/schedule.test.ts",
-        "apps/factory/src/plan/status.ts",
-        "apps/factory/src/plan/workflow.ts",
-        "apps/factory/src/plan/report.ts",
-        "apps/factory/src/plan/report.test.ts",
-        "apps/factory/src/workers-test/fakes/github.ts",
-        "apps/factory/src/workers-test/workflows/person-merge.test.ts",
-        "docs/agents/plan.md"
-      ],
-      "changes": [
-        "apps/factory/src/plan/advance.ts",
-        "apps/factory/src/plan/advance.test.ts",
-        "apps/factory/src/plan/schedule.ts",
-        "apps/factory/src/plan/schedule.test.ts",
-        "apps/factory/src/plan/status.ts",
-        "apps/factory/src/plan/workflow.ts",
-        "apps/factory/src/plan/report.ts",
-        "apps/factory/src/plan/report.test.ts",
-        "apps/factory/src/workers-test/fakes/github.ts",
-        "apps/factory/src/workers-test/workflows/person-merge.test.ts",
-        "docs/agents/plan.md"
-      ],
-      "brief": "The advance half: the trigger t04 routes must close the task out, on live reads only — a pull request body is untrusted text, and the `Builds` line only names a task. Read `plan/advance.ts` (`closedOutFact()`, `pullFacts()`, `ListedPull`), the `advance` step in `plan/workflow.ts` (how `close-out` and `fix-request` are re-read live: `canPush`, `fixCommandProblem()`), `plan/schedule.ts` (`BoardFacts`, the close-out apply), `plan/status.ts` (`taskErrors()`), `docs/workers-tests.md`, and `workers-test/workflows/fix-retry.test.ts`'s seeding helpers.\n\n- `plan/advance.ts` gains a pure fact beside `closedOutFact()` (say `personMergeFact()`): from the live pull request (merged, its base ref, its body), the default branch, the merger's login and whether they can push, the board and the status this advance passes to `nextActions()`, it returns the pull request's number and head and the tasks it closes, or null. A task qualifies exactly when the live body still names it (`personBuildLine()`), the pull request is merged with the default branch as its base, the merger can push, and the task is `person-builds` or `drafted` with every dependency `merged` in that status. Unit tests in `advance.test.ts`.\n- `plan/schedule.ts`: `BoardFacts` carries the close-out; `nextActions()` applies it beside the tick, setting each task it names to `merged` with the pull request as its `pr` and its head. The tick stays, and a close-out that qualifies nothing closes nothing. Tests in `schedule.test.ts`.\n- `plan/status.ts`: `taskErrors()` lets a merged `person-builds` or `drafted` task name its pull request and head (today any `pr` on a person's task is \"a factory build\"); attempts and fix rounds stay 0.\n- `plan/workflow.ts`: on the new reason, the `advance` step re-reads the trigger's pull request live: `pulls.get` for merged, base ref and body; the merger, whom REST does not give, live through GraphQL (`mergedBy { login }`, as `review/workflow.ts` uses GraphQL for what REST will not); and `hasWriteAccess` on that login through the advance's `canPush` cache. Only the pull request's number comes from the trigger. The fact is built for this reason only, like a close-out tick's: an advance the queue drops behind a pending run (a pending slot taken) closes nothing durably — the writer's tick is the fallback, as it is for a dropped tick today.\n- `plan/report.ts`: the close-out boxes' sentence says the pull request may name the task instead of a tick (`Builds #<n> t<NN>`); the state cell already links `task.pr`, so the closed task links its pull request. `report.test.ts` covers the sentence.\n- The fake GitHub serves the merger (e.g. a `mergedBy` on its pull requests, through its GraphQL handler), and `workers-test/workflows/person-merge.test.ts` shows: a merged pull request with the line, merged by a writer, closes the `person-builds` task (dependencies merged first, no tick); the same pull request merged by someone who cannot push closes nothing; one naming a task whose dependencies are not merged closes nothing.\n- `docs/agents/plan.md` describes the close-out beside the tick, and its build section's trigger list gains the merged pull request that names a task.",
-      "done": [
-        "`vp run ready` passes.",
-        "A Workers-runtime test shows a merged pull request with `Builds #<n> t<NN>`, merged by a writer, closes the `person-builds` task: `merged` with the pull request as its `pr`, the status comment linking it, no tick needed.",
-        "Workers-runtime tests show the same pull request merged by someone who cannot push closes nothing, and one naming a task whose dependencies are not merged closes nothing.",
-        "`personMergeFact()` is unit-tested in `advance.test.ts` and its apply in `schedule.test.ts`: only a merged, default-branch, writer-merged pull request naming a `person-builds` or `drafted` task with its dependencies merged closes it.",
-        "`parseStatus()` accepts a merged person or draft task that names its pull request and head, and still refuses one with attempts or fix rounds.",
-        "`docs/agents/plan.md` describes the close-out by a pull request beside the tick."
-      ],
-      "size": "L",
-      "build": "factory",
-      "merge": "person"
-    }
-  ],
+  "out_of_scope": [],
+  "tasks": [],
   "answers": [
     {
       "question": "q1",
