@@ -366,3 +366,4 @@
 - 00:50Z #137 q6/q7 answered a (recorded, answered-by on the status). #159 plan failed (summary 2,178 > 2,000), plan: run re-added. Check-in back to hourly.
 - 01:50Z #137 tasks run re-asked as a questions revision (q6/q7 a recorded, 0 tasks); r7 ticked "Plan the tasks with these answers". #159 board out: q1 (changes list, rec a) for the user.
 - 02:05Z #137 re-plan published tasks (1706bce): t01 workers-test tests, t02 design-doc status line; r7 reviewed it clean and added plan: approved. Bug 15 (tasks run came back as questions).
+- 02:47Z check-in: #137 t01 building, t02 #160 in review. #159 planning its tasks. Nothing for the user beyond #121 t08.
