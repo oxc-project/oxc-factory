@@ -233,6 +233,18 @@ export function addedLines(base: string | null, head: string): Set<number> {
   return added;
 }
 
+/**
+ * The extensions TypeScript also resolves a specifier written with another extension to: it maps
+ * `./x.js` to `x.ts`, `x.tsx` and `x.d.ts`, so the code a task imports may sit in the `.ts` file
+ * while the specifier names the `.js` file the build writes.
+ */
+const SUBSTITUTIONS: Record<string, readonly string[]> = {
+  ".js": [".ts", ".tsx", ".d.ts", ".jsx"],
+  ".jsx": [".tsx", ".d.ts"],
+  ".mjs": [".mts", ".d.mts"],
+  ".cjs": [".cts", ".d.cts"],
+};
+
 /** How many line pairs `addedLines()` diffs before it counts a change as all added. */
 const DIFF_CELLS = 250_000;
 
@@ -249,7 +261,8 @@ interface Statement {
 /**
  * The `import` and `export … from` statements of `text`, whole statements rather than lines, so a
  * multi-line import is read as one. A dynamic `import()` counts wherever it appears, in a
- * statement of its own or inside an expression.
+ * statement of its own or inside an expression, but not a method that happens to be named
+ * `import`: `registry.import("./x")` imports nothing.
  */
 export function statements(text: string): Statement[] {
   const tokens = tokenize(text);
@@ -262,6 +275,9 @@ export function statements(text: string): Statement[] {
       // `import.meta` names no module.
       if (next?.kind === "punct" && next.text === ".") continue;
       if (next?.kind === "punct" && next.text === "(") {
+        // A property access, `registry.import(…)` or `registry?.import(…)`, names no module.
+        const previous = tokens[i - 1];
+        if (previous?.kind === "punct" && previous.text === ".") continue;
         const close = matching(tokens, i + 1);
         found.push({ kind: "dynamic", specifier: "", from: token.line, to: tokens[close]!.line });
         continue;
@@ -358,6 +374,7 @@ function importStatement(tokens: readonly Token[], start: number): Statement {
       tokens[start + 3]?.text === "require" &&
       tokens[start + 4]?.text === "(" &&
       specifier?.kind === "string" &&
+      !specifier.broken &&
       tokens[start + 6]?.text === ")"
     ) {
       return { kind: "specifier", specifier: specifier.text, from: line, to: last };
@@ -367,7 +384,7 @@ function importStatement(tokens: readonly Token[], start: number): Statement {
   // `import "./x"`: a side-effect import, whose own string is what it names.
   const first = tokens[start + 1];
   if (first?.kind === "string") {
-    return { kind: "specifier", specifier: first.text, from: line, to: last };
+    return first.broken ? fail : { kind: "specifier", specifier: first.text, from: line, to: last };
   }
   const clause = fromClause(tokens, start + 1, end);
   if (clause.kind !== "specifier") return fail;
@@ -428,7 +445,7 @@ function fromClause(tokens: readonly Token[], from: number, to: number): FromCla
     }
     if (depth !== 0 || token.kind !== "ident" || token.text !== "from") continue;
     const next = tokens[i + 1];
-    return next?.kind === "string"
+    return next?.kind === "string" && !next.broken
       ? { kind: "specifier", specifier: next.text }
       : { kind: "unreadable" };
   }
@@ -441,22 +458,161 @@ interface Token {
   text: string;
   /** The 1-based line the token starts on. */
   line: number;
+  /**
+   * A string literal the factory could not read as JavaScript reads it: an escape it cannot
+   * decode, or a literal that never closes. `text` is then not what the string names.
+   */
+  broken?: boolean;
 }
 
-/** The escapes a specifier may carry; anything else is kept as written. */
-const ESCAPES: Record<string, string> = {
+/** The escape sequences JavaScript reads as one fixed character. */
+const SIMPLE_ESCAPES: Record<string, string> = {
   n: "\n",
   t: "\t",
   r: "\r",
   b: "\b",
   f: "\f",
   v: "\v",
-  "0": "\0",
 };
 
+/** Whether `text` is one or more hexadecimal digits, as `\x` and `\u` need. */
+function isHex(text: string): boolean {
+  return /^[0-9A-Fa-f]+$/.test(text);
+}
+
 /**
- * `text` as tokens, comments and template literals skipped, so an `import` in a comment or a
- * template is no statement.
+ * The escape sequence that starts at `start` (a backslash) in `text`: the character JavaScript
+ * reads it as, and how many characters it spans. `null` when JavaScript cannot spell it, or reads
+ * it only in a script that is not a module, so the string's value is not known.
+ *
+ * It decodes every escape a module may carry, because a specifier's value decides which path it
+ * names: `"./repo\u0072t.ts"` names `./report.ts`, and a reader that kept the backslash would miss
+ * that.
+ */
+function readEscape(text: string, start: number): { value: string; length: number } | null {
+  const next = text[start + 1];
+  if (next === undefined) return null;
+  const simple = SIMPLE_ESCAPES[next];
+  if (simple !== undefined) return { value: simple, length: 2 };
+  switch (next) {
+    // `\0` is the null character, but `\0` before a digit is a legacy octal escape, which a
+    // module may not carry.
+    case "0":
+      return /[0-9]/.test(text[start + 2] ?? "") ? null : { value: "\0", length: 2 };
+    // A line continuation: the backslash and the line break name nothing.
+    case "\n":
+      return { value: "", length: 2 };
+    case "\r":
+      return { value: "", length: text[start + 2] === "\n" ? 3 : 2 };
+    case "x": {
+      const hex = text.slice(start + 2, start + 4);
+      return isHex(hex) && hex.length === 2
+        ? { value: String.fromCodePoint(Number.parseInt(hex, 16)), length: 4 }
+        : null;
+    }
+    case "u": {
+      if (text[start + 2] === "{") {
+        const close = text.indexOf("}", start + 3);
+        if (close < 0) return null;
+        const hex = text.slice(start + 3, close);
+        if (!isHex(hex) || hex.length > 6) return null;
+        const code = Number.parseInt(hex, 16);
+        if (code > 0x10ffff) return null;
+        return { value: String.fromCodePoint(code), length: close - start + 1 };
+      }
+      const hex = text.slice(start + 2, start + 6);
+      return isHex(hex) && hex.length === 4
+        ? { value: String.fromCodePoint(Number.parseInt(hex, 16)), length: 6 }
+        : null;
+    }
+    default:
+      // `\1` to `\9` are legacy octal or decimal escapes, which a module may not carry. Every
+      // other escaped character stands for itself: `\'` is `'`, and `\q` is `q`.
+      return /[1-9]/.test(next) ? null : { value: next, length: 2 };
+  }
+}
+
+/** The tokens after which a `/` starts a regular expression rather than a division. */
+const REGEX_AFTER_PUNCT = new Set([
+  "(",
+  "[",
+  "{",
+  "}",
+  ",",
+  ";",
+  ":",
+  "=",
+  "!",
+  "&",
+  "|",
+  "?",
+  "+",
+  "-",
+  "*",
+  "%",
+  "<",
+  ">",
+  "~",
+  "^",
+]);
+
+/** The words after which a `/` starts a regular expression rather than a division. */
+const REGEX_AFTER_WORD = new Set([
+  "return",
+  "typeof",
+  "instanceof",
+  "in",
+  "of",
+  "new",
+  "delete",
+  "void",
+  "throw",
+  "case",
+  "do",
+  "else",
+  "yield",
+  "await",
+]);
+
+/**
+ * Whether the `/` after `tokens` starts a regular expression rather than divides. JavaScript's
+ * grammar decides this by what comes before, and so does this: after an operator, an opening
+ * bracket or a word like `return` a `/` starts a literal, and after a name, a string, a number or
+ * a closing bracket it divides.
+ */
+function startsRegex(tokens: readonly Token[]): boolean {
+  const previous = tokens[tokens.length - 1];
+  if (!previous) return true;
+  if (previous.kind === "punct") return REGEX_AFTER_PUNCT.has(previous.text);
+  if (previous.kind === "ident") return REGEX_AFTER_WORD.has(previous.text);
+  return false;
+}
+
+/**
+ * The index just after the regular expression literal that starts at `start`, or null when the
+ * literal does not close on its line, and the `/` divides after all. A literal's own `/` inside a
+ * `[…]` class, or escaped, does not close it.
+ */
+function regexEnd(text: string, start: number): number | null {
+  let inClass = false;
+  for (let i = start + 1; i < text.length; i++) {
+    const char = text[i]!;
+    if (char === "\n") return null;
+    if (char === "\\") {
+      i++;
+      continue;
+    }
+    if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    else if (char === "/" && !inClass) return i + 1;
+  }
+  return null;
+}
+
+/**
+ * `text` as tokens, comments, template literals and regular expression literals skipped, so an
+ * `import` in a comment, a template or a regex is no statement, and a quote inside a regex does not
+ * swallow the statements after it.
  */
 function tokenize(text: string): Token[] {
   const tokens: Token[] = [];
@@ -486,24 +642,46 @@ function tokenize(text: string): Token[] {
       i += 2;
       continue;
     }
+    if (char === "/" && startsRegex(tokens)) {
+      const end = regexEnd(text, i);
+      if (end !== null) {
+        tokens.push({ kind: "punct", text: "regex", line });
+        i = end;
+        continue;
+      }
+    }
     if (char === '"' || char === "'") {
       const start = line;
       i++;
       let value = "";
+      let broken = false;
       while (i < text.length && text[i] !== char) {
         if (text[i] === "\\") {
-          const escape = text[i + 1] ?? "";
-          value += ESCAPES[escape] ?? escape;
-          if (escape === "\n") line++;
-          i += 2;
+          const escape = readEscape(text, i);
+          if (escape === null) {
+            // The string's value is unknown, so the check refuses rather than guesses.
+            broken = true;
+            i += 2;
+            continue;
+          }
+          line += escape.value.split("\n").length - 1;
+          value += escape.value;
+          i += escape.length;
           continue;
         }
         if (text[i] === "\n") line++;
         value += text[i];
         i++;
       }
+      // A literal that never closes is not the string JavaScript would read.
+      if (i >= text.length) broken = true;
       i++;
-      tokens.push({ kind: "string", text: value, line: start });
+      tokens.push({
+        kind: "string",
+        text: value,
+        line: start,
+        ...(broken ? { broken: true } : {}),
+      });
       continue;
     }
     if (char === "`") {
@@ -572,12 +750,18 @@ export function resolve(importer: string, raw: string): Resolution {
   }
   if (segments.length === 0) return { kind: "unresolvable" };
   const path = segments.join("/");
-  const candidates = MODULE_EXTENSIONS.some((extension) => path.endsWith(extension))
-    ? [path]
-    : [
+  const written = MODULE_EXTENSIONS.find((extension) => path.endsWith(extension));
+  if (written === undefined) {
+    return {
+      kind: "relative",
+      candidates: [
         path,
         ...MODULE_EXTENSIONS.map((extension) => path + extension),
         ...MODULE_EXTENSIONS.map((extension) => `${path}/index${extension}`),
-      ];
-  return { kind: "relative", candidates };
+      ],
+    };
+  }
+  const stem = path.slice(0, -written.length);
+  const substituted = (SUBSTITUTIONS[written] ?? []).map((extension) => stem + extension);
+  return { kind: "relative", candidates: [path, ...substituted] };
 }

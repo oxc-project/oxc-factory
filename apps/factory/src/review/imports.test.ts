@@ -92,6 +92,70 @@ describe("importsDenied", () => {
     ).toMatchObject({ merge: false, final: true });
   });
 
+  it("refuses a `.js` specifier that TypeScript resolves to a denied `.ts` file", () => {
+    // TypeScript and Vite map `./report.js` to `report.ts`, so the import loads the denied file.
+    for (const [specifier, denied] of [
+      ["./report.js", "apps/factory/src/review/report.ts"],
+      ["./report.jsx", "apps/factory/src/review/report.tsx"],
+      ["./report.mjs", "apps/factory/src/review/report.mts"],
+      ["./report.cjs", "apps/factory/src/review/report.cts"],
+    ] as const) {
+      const text = `import x from "${specifier}";`;
+      expect([specifier, importsDenied(policy([denied]), evidence(file(IMPORTER, text)))]).toEqual([
+        specifier,
+        expect.objectContaining({ merge: false, final: true }),
+      ]);
+    }
+    // The reason names the denied file, not the `.js` name the specifier writes.
+    expect(
+      importsDenied(
+        policy(["apps/factory/src/review/report.ts"]),
+        evidence(file(IMPORTER, 'import { mergeDecision } from "./report.js";')),
+      ),
+    ).toMatchObject({
+      merge: false,
+      final: true,
+      reason: expect.stringContaining("`apps/factory/src/review/report.ts`"),
+    });
+  });
+
+  it("reads a specifier's escapes as JavaScript does", () => {
+    // Each of these is `"./report.ts"` to JavaScript, so it loads the denied file.
+    for (const specifier of [
+      String.raw`./repo\u0072t.ts`,
+      String.raw`./repo\x72t.ts`,
+      String.raw`./repo\u{72}t.ts`,
+      String.raw`./report\u002ets`,
+      String.raw`.\u002freport.ts`,
+      // A line continuation names nothing, so the two lines are one specifier.
+      "./rep\\\nort.ts",
+    ]) {
+      const text = `import x from "${specifier}";`;
+      expect([specifier, importsDenied(DENIED, evidence(file(IMPORTER, text)))]).toEqual([
+        specifier,
+        expect.objectContaining({ merge: false, final: true }),
+      ]);
+    }
+    // An escape the factory cannot decode leaves the string's value unknown, so it refuses.
+    for (const specifier of [
+      String.raw`./report.ts\u12`,
+      String.raw`./report.ts\xzz`,
+      String.raw`./report.ts\8`,
+    ]) {
+      const text = `import x from "${specifier}";`;
+      expect([specifier, importsDenied(DENIED, evidence(file(IMPORTER, text)))]).toEqual([
+        specifier,
+        expect.objectContaining({ merge: false, final: true }),
+      ]);
+    }
+    // A literal that never closes is not the string JavaScript would read.
+    const open = 'import x from "./report.ts';
+    expect([open, importsDenied(DENIED, evidence(file(IMPORTER, open)))]).toEqual([
+      open,
+      expect.objectContaining({ merge: false, final: true }),
+    ]);
+  });
+
   it("merges a file that imports nothing the deny-list names", () => {
     // A bare specifier names a package, and a relative one another path.
     for (const text of [
@@ -104,9 +168,29 @@ describe("importsDenied", () => {
       'const text = `import x from "./report.ts"`;',
       "export const x = 1;",
       "export { a };",
+      // A method named `import` names no module.
+      'const m = registry.import("./report.ts");',
+      'const m = registry?.import("./report.ts");',
+      // A regular expression names no module either.
+      "const re = /import(\\w*)/g;",
+      "const quote = /['\"]/;",
     ]) {
       expect([text, importsDenied(DENIED, evidence(file(IMPORTER, text)))]).toEqual([text, null]);
     }
+  });
+
+  it("still reads the imports after a regular expression that holds a quote", () => {
+    // Read as a string, `/"` would swallow the import that follows it.
+    const hidden = 'const quote = /"/;\nimport x from "./report.ts";\n';
+    expect(importsDenied(DENIED, evidence(file(IMPORTER, hidden)))).toMatchObject({
+      merge: false,
+      final: true,
+    });
+    const hiddenExport = 'const re = /[\'"]/g;\nexport * from "./report.js";\n';
+    expect(importsDenied(DENIED, evidence(file(IMPORTER, hiddenExport)))).toMatchObject({
+      merge: false,
+      final: true,
+    });
   });
 
   it("checks only the lines the diff adds", () => {
@@ -204,6 +288,20 @@ describe("statements", () => {
     expect(statements('if (a) {\n  import(\n    "./x",\n  );\n}')).toEqual([
       { kind: "dynamic", specifier: "", from: 2, to: 4 },
     ]);
+    // A property access is not a dynamic import.
+    expect(statements('const m = registry.import("./x");')).toEqual([]);
+    expect(statements('const m = registry?.import("./x");')).toEqual([]);
+  });
+
+  it("skips a regular expression literal", () => {
+    // A regex that holds the word `import`, a quote or a brace is not code.
+    expect(statements("const re = /import(\\w*)/g;")).toEqual([]);
+    expect(statements("const re = /[\"']/;")).toEqual([]);
+    expect(statements("if (x) return /a\\/b/.test(y);")).toEqual([]);
+    // A `/` that divides is not a regex, and the import after it is still read.
+    expect(statements('const half = total / 2;\nimport x from "./x";')).toEqual([
+      { kind: "specifier", specifier: "./x", from: 2, to: 2 },
+    ]);
   });
 });
 
@@ -230,9 +328,24 @@ describe("resolve", () => {
       kind: "relative",
       candidates: expect.arrayContaining(["apps/factory/src/review/a/index.ts"]),
     });
+    // A specifier written with an extension also names the files TypeScript substitutes for it.
     expect(resolve(IMPORTER, "../a/b.js")).toEqual({
       kind: "relative",
-      candidates: ["apps/factory/src/a/b.js"],
+      candidates: [
+        "apps/factory/src/a/b.js",
+        "apps/factory/src/a/b.ts",
+        "apps/factory/src/a/b.tsx",
+        "apps/factory/src/a/b.d.ts",
+        "apps/factory/src/a/b.jsx",
+      ],
+    });
+    expect(resolve(IMPORTER, "./a.mjs")).toEqual({
+      kind: "relative",
+      candidates: [
+        "apps/factory/src/review/a.mjs",
+        "apps/factory/src/review/a.mts",
+        "apps/factory/src/review/a.d.mts",
+      ],
     });
     expect(resolve(IMPORTER, "/a.ts")).toEqual({ kind: "relative", candidates: ["a.ts"] });
     // Vite's queries name the file without them.
