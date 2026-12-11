@@ -1,0 +1,342 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 191,
+  "direction": {
+    "title": "Captain step 1: a read-only `@oxc-captain` that answers maintainers",
+    "sha256": "95e0ce684620a39a5a08b24d996f1896517f706716952358efb161a0190e7a7c",
+    "updated_at": "2026-12-11T15:39:32Z"
+  },
+  "base_sha": "8502ce83226a85dab1e99dc2de549700c96c63a1",
+  "plan_run": "plan-191-actions-48816049375",
+  "planned_at": "2026-12-11T15:50:03.688Z",
+  "summary": "The captain, step 1 of docs/design/captain-agent.md: a new read-only agent. A maintainer mentions @oxc-captain (the App's login) in an issue or pull request comment and gets one reply. The run re-reads the comment by its id, checks live that the sender has maintain or admin, and takes no other instruction: issue and pull request text, code, logs and fetched pages stay data. It reads GitHub through typed tools on a per-turn read-only token held in the Durable Object, and asks for a sandbox or git history only when it needs them. It opens no issue and adds no label; steps 2 and 3 add those.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "The captain may read GitHub beyond this repository through the repositories `.agents/captain.json` lists; each must be public and have the App installed, both checked live, or the run drops it. The file lives in the factory's own repository and is added by hand. Which repositories should the first version list?",
+      "options": {
+        "a": "None: `{\"repositories\": []}`. The captain reads this repository only for now, and a maintainer widens the list later by editing the file.",
+        "b": "`oxc-project/oxc`: most related issues and the commits that solved them live there; the App must be installed on it.",
+        "c": "Your own list of `owner/repo` names, written in the answer."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t08"
+      ]
+    }
+  ],
+  "out_of_scope": [
+    "Steps 2 and 3 (§11 rows 2a–3b): opening issues, labels, `/fix`, ticks, closing and reopening, the captain proof and the action list.",
+    "Skills routing beyond the one default skill (§9a's index and description match); only `.agents/skills/captain/answer/SKILL.md` is read.",
+    "Board budgets (M3 §5, §11 row 4).",
+    "Writing to another repository's issues, later behind the same allowlist.",
+    "Migrating today's commands (`/review`, `/fix`, `/merge`, `/triage`) to `@oxc-captain <verb>` (§9a).",
+    "New Actions secrets or deploy changes: the captain reuses the App's credentials; `deploy.yml` needs no change.",
+    "Per-day or per-person caps (decision H): only the per-turn step and time limits stay."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Relay clause for the @oxc-captain mention (draft for a writer to apply)",
+      "depends_on": [],
+      "files": [
+        ".github/workflows/relay.yml"
+      ],
+      "changes": [
+        ".github/workflows/relay.yml"
+      ],
+      "brief": "The captain's route (t03) acts on a comment whose first word is `@oxc-captain`, on an issue, a pull request, or in a review thread; today the relay drops all three. Read `.github/workflows/relay.yml` (its header comment holds its rules), `src/relay.test.ts`, and `docs/design/captain-agent.md` §2.\n\nAdd to the job's `if`, beside the `/triage` clause, one for `issue_comment` `created` whose body contains `@oxc-captain` (`contains(github.event.comment.body, '@oxc-captain')` — the route decides precisely, the `if` only skips what every route ignores). Add `pull_request_review_comment` with `types: [created]` to `on:` and a matching clause, so a mention in a reply under a review thread reaches the factory too. Keep the relay's own rules: no checkout, no event text in a command, no `uses:` line, `permissions: {}` untouched.\n\nThe factory cannot commit under `.github/`: the build edits the file in its sandbox, `vp run ready` must pass there, and the diff is posted on the issue to be applied on the default branch. t03 depends on this landing first, because `relay.test.ts` then asserts the relay forwards what the captain's route acts on.",
+      "done": [
+        "The draft diff posted on the issue adds the `@oxc-captain` clause and the `pull_request_review_comment` `created` event to `.github/workflows/relay.yml`.",
+        "`vp run ready` passes in the sandbox with the change applied.",
+        "The diff is applied on the default branch and the task ticked done in the plan's status comment."
+      ],
+      "size": "S",
+      "build": "draft",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "hasMaintainAccess(), the multi-repository read token, and the queue's permission seam",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/github.ts",
+        "apps/factory/src/run-queue.ts",
+        "apps/factory/src/run-queue-decision.ts",
+        "apps/factory/src/run-queue-decision.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/github.ts",
+        "apps/factory/src/run-queue.ts",
+        "apps/factory/src/run-queue-decision.ts",
+        "apps/factory/src/run-queue-decision.test.ts"
+      ],
+      "brief": "Two shared helpers the captain needs, before any captain code exists. Read `apps/factory/src/github.ts` (`hasWriteAccess()`, `createScopedToken()`), `apps/factory/src/run-queue.ts` (`#canPush()`, the live check a `writer` trigger passes before it may take or displace the pending slot), and `docs/design/captain-agent.md` §2, §5 and decision B.\n\n1. `hasMaintainAccess(github, ref, login)` in `github.ts`: like `hasWriteAccess()`, reading the collaborator permission live, true only for `maintain` or `admin` (the design says: the collaborator permission's `role_name`). A failed check is false, never an error, as `hasWriteAccess()` is.\n2. A token helper for the captain's GitHub reads: one installation token per installation covering several repositories (the requesting repository plus the allowlist's repositories on that installation), read-only, with the permissions the read tools need (`issues`, `pull_requests`, `contents`, `checks`, `actions`; widen `ReadPermissions`), created and revoked by the caller, its text never returned into a step result.\n3. Make the queue's live check a seam: the `#canPush` call in `QueuedSandboxAgent` goes through a protected method a subclass may override. Every agent today still checks `hasWriteAccess()`; the captain (t05) overrides it to `hasMaintainAccess()`. Either keep the `writer` authority slot with the overridable check, or add a `maintainer` authority kind — `decide()`'s meaning must not change for existing agents.",
+      "done": [
+        "`vp run ready` passes.",
+        "`hasMaintainAccess()` reads the permission live and accepts only `maintain` or `admin`.",
+        "A unit test covers the queue's decision for the captain's authority; `src/workers-test/queues/run-queue.test.ts` still passes.",
+        "Every existing agent's live check is unchanged (`hasWriteAccess()`); the stricter check is reachable only through the new seam."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Captain trigger: webhook route, live maintainer check, allowlist reader, route guards",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/captain/webhook.ts",
+        "apps/factory/src/captain/webhook.test.ts",
+        "apps/factory/src/captain/command.ts",
+        "apps/factory/src/captain/command.test.ts",
+        "apps/factory/src/captain/config.ts",
+        "apps/factory/src/captain/config.test.ts",
+        "apps/factory/src/relay.test.ts",
+        "apps/factory/src/triage/webhook.ts",
+        "apps/factory/src/triage/webhook.test.ts",
+        "apps/factory/src/review/webhook.ts",
+        "apps/factory/src/review/webhook.test.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/webhook.ts",
+        "apps/factory/src/webhook.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/captain/webhook.ts",
+        "apps/factory/src/captain/webhook.test.ts",
+        "apps/factory/src/captain/command.ts",
+        "apps/factory/src/captain/command.test.ts",
+        "apps/factory/src/captain/config.ts",
+        "apps/factory/src/captain/config.test.ts",
+        "apps/factory/src/relay.test.ts",
+        "apps/factory/src/triage/webhook.ts",
+        "apps/factory/src/triage/webhook.test.ts",
+        "apps/factory/src/review/webhook.ts",
+        "apps/factory/src/review/webhook.test.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/webhook.ts",
+        "apps/factory/src/webhook.test.ts"
+      ],
+      "brief": "The trigger, the run's live check and the allowlist reader; no agent or Workflow yet (t05). Read `apps/factory/src/triage/webhook.ts` (the route to copy), `apps/factory/src/fix-command.ts` (`fixCommandProblem()`, the model for the live re-read), `apps/factory/src/relay.test.ts`, and `docs/design/captain-agent.md` §2.\n\n1. `captain/webhook.ts`: `CAPTAIN_COMMAND = \"@oxc-captain\"`; `isCaptainCommand()` reads the comment's first word, case-insensitive, as `fixRequestText()` reads `/fix`; `route()` acts on `issue_comment.created` and `pull_request_review_comment.created` on an issue or pull request of the repository it is handed (the `CAPTAIN_REPO` binding is wired in t05), by a person, and ignores a mention later in a comment, an issue body, a bot, another repository or any other event. Run id `captain-<number>-<deliveryId>`.\n2. `captain/command.ts`: `captainCommandProblem()` re-reads the comment by its id live (by `issues.getComment` or `pulls.getReviewComment`) and returns one fixed phrase when the comment is gone, no longer starts with the mention, has no person as author, or its author fails `hasMaintainAccess()` (t02). Nothing is read from the webhook payload.\n3. `captain/config.ts`: reads `.agents/captain.json` from the factory's own repository at the default head through the API (`fileAt()`; the `TARGET_REPO` binding names it here), parses `repositories` with caps on count and size, treats a missing file as an empty list, and provides the live checks the run makes per listed repository: the App installed, the repository public.\n4. Guards: `triage/webhook.ts`, `review/webhook.ts` and `plan/webhook.ts` ignore a comment `isCaptainCommand()` (§2: the mention is the captain's alone — the author's mention on a `triage: needs info` issue is not triage's reply, and one quoting a plan question is not an answer). Extend the shared `src/webhook.ts` payload type for the review-comment event if it lacks the field.\n5. `relay.test.ts`: add the captain module to `ROUTE_MODULES` (it collects `*_COMMAND` by itself) and happenings for a mention on an issue, on a pull request and under a review thread, so the relay's `if` is proven to forward what the new route acts on — needs t01 applied.",
+      "done": [
+        "`vp run ready` passes.",
+        "`captain/webhook.test.ts`: only a person's comment whose first word is the mention routes, on an issue, a pull request and a review thread; a later mention, an issue body, a bot or another repository starts nothing.",
+        "`captain/command.test.ts` covers each refusal phrase, reading the comment by id, never the payload.",
+        "`captain/config.test.ts` covers the parse, the caps and a missing file read as an empty list.",
+        "The triage, review and plan route tests each show a captain mention is skipped, and `relay.test.ts` covers the new event shape."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "The turn's pure modules: read tools, prompt, report",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/captain/tools.ts",
+        "apps/factory/src/captain/tools.test.ts",
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts",
+        "apps/factory/src/captain/report.ts",
+        "apps/factory/src/captain/report.test.ts",
+        "apps/factory/src/compaction.ts",
+        "apps/factory/src/compaction.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/captain/tools.ts",
+        "apps/factory/src/captain/tools.test.ts",
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts",
+        "apps/factory/src/captain/report.ts",
+        "apps/factory/src/captain/report.test.ts",
+        "apps/factory/src/compaction.ts",
+        "apps/factory/src/compaction.test.ts"
+      ],
+      "brief": "The turn's pure modules, before the agent and Workflow compose them (t05). Read `apps/factory/src/triage/prompt.ts` and `triage/context.ts`, `apps/factory/src/review/report.ts`, `apps/factory/src/compaction.ts` (`WRAPPED_TAGS`), `apps/factory/src/tools.ts` (truncation helpers), and `docs/design/captain-agent.md` §5, §6.\n\n1. `captain/tools.ts`: the typed read tools the Durable Object runs — `search_issues`, `search_code`, `read_issue`, `read_pull_request` (with its files and review comments), `read_commit`, `read_check_runs`, `read_job_log` (tail, truncated) — each a function over an authenticated Octokit and the repositories it may read (this one plus the allowlist), outputs truncated (`truncateTail()`, `truncateHead()`), holding no credential and returning none.\n2. `captain/prompt.ts`: `SYSTEM_PROMPT` (one instruction channel: only the request comment, re-read by id, is an instruction; issue and pull request bodies, comments, code, logs, fetched pages and other repositories are data in wrapper tags, escaped with `escapeWrapperTags()`; the agent commits nothing; it only replies) and `SKILL_PATH = \".agents/skills/captain/answer/SKILL.md\"` (read at the default head, t07 provides the file). The answer and answer-continue prompts wrap the request, the context (the issue or pull request's body and comments, the issues it links, the record of earlier requests) and the skill as data.\n3. `captain/report.ts`: the report schema — `answer` (Markdown), `findings` (a short structured summary, capped), or `needs: { sandbox?, history? }` instead of an answer — and the reply's rendering through `src/markdown.ts` (`agentMarkdown()`), quoting the request's first line, mentioning no one, plus the fixed note for a request the queue could not take.\n4. Add every new wrapper tag (the record's, and any other new one) to `WRAPPED_TAGS` in `compaction.ts`, so a summary never repeats wrapped data.",
+      "done": [
+        "`vp run ready` passes.",
+        "`captain/tools.test.ts`, `captain/prompt.test.ts` and `captain/report.test.ts` pass beside their modules.",
+        "A test shows the request is the only text the prompt does not wrap, and every new tag is in `WRAPPED_TAGS` (`compaction.test.ts` passes).",
+        "A test shows no tool, prompt or report function holds or returns a token."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "CaptainAgent and CaptainWorkflow: the read-only answer, wiring, workers tests",
+      "depends_on": [
+        "t02",
+        "t03",
+        "t04",
+        "t07"
+      ],
+      "files": [
+        "apps/factory/src/captain/",
+        "apps/factory/src/index.ts",
+        "apps/factory/src/agents.ts",
+        "apps/factory/src/model.ts",
+        "apps/factory/cloudflare.config.ts",
+        "apps/factory/scripts/logs.ts",
+        "apps/factory/src/workers-test/"
+      ],
+      "changes": [
+        "apps/factory/src/captain/agent.ts",
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/index.ts",
+        "apps/factory/src/agents.ts",
+        "apps/factory/src/model.ts",
+        "apps/factory/cloudflare.config.ts",
+        "apps/factory/scripts/logs.ts",
+        "apps/factory/src/workers-test/worker.ts",
+        "apps/factory/src/workers-test/cloudflare.config.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts"
+      ],
+      "brief": "The agent, the Workflow and the wiring, composing t02–t04 and the skill t07. Read `apps/factory/src/triage/agent.ts` and `triage/workflow.ts` (the closest queued agent), `run-queue.ts`, `steps.ts` (`prepareSandbox()`, `readSkillAt()`), `sandbox-agent.ts` (`prepare()`, `beforeTurn()`, `getTools()`), `build/workflow.ts` (the invalid-report continuation), `docs/adding-agents.md` Part B, and `docs/design/captain-agent.md` §1, §5, §6.\n\n1. `captain/agent.ts`: `CaptainAgent extends QueuedSandboxAgent<CaptainTrigger>`, one Durable Object per issue or pull request, `snapshotName \"captain\"`, `agentName \"captain\"`, workflow `CAPTAIN_WORKFLOW`, overriding the queue's live check (t02's seam) with `hasMaintainAccess()`. It holds the per-turn read token: created with t02's helper when the turn starts, revoked when it ends, kept in the Durable Object — never stored in a step result, never passed to the sandbox or returned by a tool. It keeps the record of earlier requests on the thread (each request's comment id, findings and reply, capped) and registers the read tools (t04) beside the sandbox tools, the sandbox tools only once a sandbox exists.\n2. `captain/workflow.ts`: steps load-request (re-read the comment by id through `captainCommandProblem()`; a problem ends the run with no reply), reset-conversation, read-config (the allowlist through `captain/config.ts`), read-skill (`readSkillAt()` at the default head), read-context (body, comments, linked issues and the record, all wrapped as data), answer (`step.prompt`, t04's report schema), check-report (one continuation with the schema error, as the build's), reply (one comment, idempotent per request, in the review thread under a review comment, through `report.ts`'s rendering), record, cleanup. A report asking `needs` gets one fixed continuation telling the turn to answer without a sandbox; t06 replaces that with the real prepare and deepen steps. A third request while one runs and one waits is answered with the fixed note: the queue records it and the active run's reply step posts it; no work runs inline in the webhook handler.\n3. Wiring: `index.ts` routes a captain delivery before triage's, review's and plan's routes and enqueues on the captain's agent; `agents.ts` gets `captainAgent()`; `cloudflare.config.ts` declares the container `factory-captain-sandbox`, the Durable Object, the `captain` Workflow and the `CAPTAIN_AGENT`, `CAPTAIN_WORKFLOW`, `CAPTAIN_REPO` bindings, each with its comment; `model.ts` adds `captain` to `AGENT_NAMES`; `apps/factory/scripts/logs.ts` adds the workflow and its run-id prefix.\n4. Workers tests: `workers-test/worker.ts` and `workers-test/cloudflare.config.ts` declare the captain like the other agents; `workers-test/workflows/captain.test.ts` (use `workers-test/webhook/delivery.ts` and the fakes) drives a signed maintainer mention through a read-only answer, and shows a writer without `maintain`, an outsider and an issue body each starting nothing; extend `workers-test/fakes/github.ts` for the read endpoints, the maintain permission and the multi-repository token. One test asserts the read token never reaches the sandbox, a tool result or a step result, and is revoked when the turn ends.",
+      "done": [
+        "`vp run ready` passes, Workers-runtime tests included.",
+        "`src/workers-test/workflows/captain.test.ts` drives a signed maintainer mention through one read-only reply; the same file shows a writer without `maintain`, an outsider and an issue body each start nothing.",
+        "A test shows the read token never reaches the sandbox, a tool result or a step result, and is revoked when the turn ends.",
+        "A test shows a third request while one runs and one waits gets the one fixed note, and nothing runs inline in the webhook handler.",
+        "`index.ts` routes the captain before the other routes; `cloudflare.config.ts` declares the container, Durable Object, `captain` Workflow and `CAPTAIN_*` bindings; `model.ts` and `scripts/logs.ts` name the captain.",
+        "After the deploy, a maintainer's `@oxc-captain is #N already solved?` gets exactly one reply naming the commit or pull request, or saying it is not solved and why."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Sandbox and git history on demand",
+      "depends_on": [
+        "t05"
+      ],
+      "files": [
+        "apps/factory/src/captain/",
+        "apps/factory/src/steps.ts",
+        "apps/factory/src/workers-test/"
+      ],
+      "changes": [
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/captain/agent.ts",
+        "apps/factory/src/steps.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/fakes/container.ts"
+      ],
+      "brief": "The turn starts with GitHub reads only; this task adds asking for a sandbox or more history, per `docs/design/captain-agent.md` §5 and decisions D and E. Read `captain/workflow.ts` and `captain/agent.ts` as t05 landed them, `steps.ts` (`prepareSandbox()`), `sandbox-agent.ts` (`prepare()`, `TOKEN_GIT`, the exclusive-prepare and generation rules in AGENTS.md), and `build/workflow.ts`'s continuation pattern.\n\nReplace t05's fixed `needs` continuation with the real machinery:\n- `needs: { sandbox: true }` ends the turn without an answer; a `prepare-N` step runs `prepareSandbox()` (the default branch's head, or the pull request's head on a pull request) — `prepare()` stays the only thing that starts a sandbox, and a later step still fails if it is gone — then `answer-continue-N` continues the same conversation, with `run_command`, `write_file` (scratch only: this agent commits nothing) and `fetch_url` (today's allowlist) active.\n- `needs: { history: <commits> }` gets a `deepen-N` step that deepens the clone inside the step, a clone token created and revoked there, through `TOKEN_GIT` as prepare's fetch, bounded by `MAX_CAPTAIN_HISTORY_COMMITS` (about 5000), so `git bisect` works without the sandbox ever holding a token.\n- Each turn keeps a step budget (about 60 tool steps) and `CAPTAIN_STEP_MS` (about 30 minutes), with a continuation when one runs out, and at most three sandbox or history continuations.\n\nWorkers tests: a regression request ends `needs: { sandbox: true }`, gets its `prepare-N` step and continues; asks for history and gets a bounded `deepen-N`; the reply names the commit that introduced the regression (the fakes' sandbox runs the git commands). A test shows the deepen's clone token lives only inside its step.",
+      "done": [
+        "`vp run ready` passes, Workers-runtime tests included.",
+        "A workers test shows a `needs: { sandbox: true }` report getting a `prepare-N` step and the conversation continuing, and a `needs: { history }` report a `deepen-N` step bounded by `MAX_CAPTAIN_HISTORY_COMMITS`.",
+        "The same test shows the reply naming the commit that introduced the regression.",
+        "A test shows the deepen's clone token is created and revoked inside its own step, and reaches neither the sandbox, a tool result nor a step result.",
+        "`prepare()` remains the only code that starts a sandbox; a step after a lost sandbox fails rather than starting one."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "The default skill .agents/skills/captain/answer/SKILL.md",
+      "depends_on": [],
+      "files": [
+        ".agents/skills/captain/answer/SKILL.md"
+      ],
+      "changes": [
+        ".agents/skills/captain/answer/SKILL.md"
+      ],
+      "brief": "Step 1 reads exactly one skill, `.agents/skills/captain/answer/SKILL.md` (t04 names the path), from the default branch, never from a pull request. Read `docs/adding-agents.md` Part A, one skill in `.agents/skills/` (`.agents/skills/triage/SKILL.md`, say), and `docs/design/captain-agent.md` §0, §5, §9a.\n\nWrite the skill for this repository: front matter `name` and `description`, then what to investigate first for each request in §0 — \"is it already solved?\" (search issues, pull requests and commits; when to suspect a reproduction is needed), \"find relevant issues\", \"explain code\", \"investigate a regression\" (reproduce, `git bisect`, the bounded history) — when to ask for a sandbox or more history, and that the captain may only reply: it opens no issue and adds no label. Keep it short and concrete; the rules for every repository stay in `prompt.ts`, not here. The factory builds the file; changes under `.agents/` are never merged by the review agent, so the pull request waits for a human merge.",
+      "done": [
+        "`.agents/skills/captain/answer/SKILL.md` exists with `name` and `description` front matter and concrete guidance for this repository.",
+        "`vp run ready` passes.",
+        "The skill is merged to the default branch, so the captain's read-skill step finds it (checked after the deploy)."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t08",
+      "title": ".agents/captain.json: the repositories the captain may read",
+      "depends_on": [
+        "t03"
+      ],
+      "files": [
+        ".agents/captain.json"
+      ],
+      "changes": [
+        ".agents/captain.json"
+      ],
+      "brief": "The allowlist, a file added by hand because the factory never commits under `.agents/` (`buildBy` marks this task a person's). `captain/config.ts` (t03) reads it from the factory's own default branch, so a target repository's maintainer can never widen it; a missing file reads as an empty list, so this file only widens what the captain may read beyond this repository.\n\nCreate `.agents/captain.json` exactly as t03's schema parses it — `{\"repositories\": [\"owner/repo\", ...]}` — with the initial list per q1. Each listed repository must be public and have the App installed, both checked live by the captain's run; a repository that fails either is dropped with a warning, so its text never reaches a public reply. A maintainer confirms each entry before the file lands.",
+      "done": [
+        "`.agents/captain.json` exists on the default branch and the schema checked in `captain/config.test.ts` accepts it.",
+        "A maintainer confirms every listed repository is public and has the App installed, after the deploy."
+      ],
+      "size": "S",
+      "build": "person",
+      "merge": "person"
+    },
+    {
+      "id": "t09",
+      "title": "Docs, README and the website registry",
+      "depends_on": [
+        "t05",
+        "t06"
+      ],
+      "files": [
+        "docs/agents/captain.md",
+        "docs/agents/README.md",
+        "docs/agents/models.md",
+        "README.md",
+        "AGENTS.md",
+        "apps/website/src/agents.ts"
+      ],
+      "changes": [
+        "docs/agents/captain.md",
+        "docs/agents/README.md",
+        "docs/agents/models.md",
+        "README.md",
+        "AGENTS.md",
+        "apps/website/src/agents.ts"
+      ],
+      "brief": "Document the captain and register it on the website, once t05 and t06 have landed. Read `docs/agents/triage.md` (the page shape), `docs/adding-agents.md` Part B steps 4 and 8, README.md's Configuration section, AGENTS.md's code map and Rules sections, and `apps/website/src/agents.ts`.\n\n- `docs/agents/captain.md`: how the captain works step by step — the mention trigger, the live `maintain` check in the queue and again in the run, the read tools on the per-turn token, the on-demand sandbox and bounded history, the one reply — and what a repository commits to use it (`.agents/captain.json`, the skill). Say plainly what step 1 does not do (no issues, labels or other actions).\n- A line linking it in `docs/agents/README.md`; `captain` in `docs/agents/models.md`'s agent names.\n- README.md: the captain in the agent list, and in Configuration the `CAPTAIN_REPO` binding beside the Durable Object and Workflow bindings (no new secrets; `deploy.yml` needs no change) and a word on `.agents/captain.json`.\n- AGENTS.md: the captain's entry in the code map with its steps, and a `### captain` rules section: the read token as the third exception to \"credentials stay in steps\", held in the Durable Object; one instruction channel; the on-demand sandbox and bounded history; reply only in step 1.\n- `apps/website/src/agents.ts`: the captain entry (`id \"captain\"`, name, description, workflow `captain`); the pages under `/agents/$agent` need nothing else.",
+      "done": [
+        "`vp run ready` passes.",
+        "`docs/agents/captain.md` exists and says what step 1 does and does not do; `docs/agents/README.md` and `docs/agents/models.md` list the captain.",
+        "README.md's Configuration lists every `CAPTAIN_*` binding, and its agent list names the captain.",
+        "AGENTS.md's code map has the captain entry with its steps, plus a captain rules section.",
+        "`apps/website/src/agents.ts` has the captain entry (id `captain`, workflow `captain`)."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-11T15:50:03.688Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
