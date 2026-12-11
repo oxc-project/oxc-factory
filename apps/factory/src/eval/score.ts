@@ -7,8 +7,17 @@
 import { ranOutOfSteps, type TurnSteps } from "../build/budget.ts";
 import { validatePlan } from "../plan/board.ts";
 import type { RepoPolicy } from "../policy.ts";
-import type { Verdict } from "../review/report.ts";
-import { type ChangeCase, type EvalAgent, type EvalCase, knownText } from "./case.ts";
+import { judgedFindings } from "../review/planned.ts";
+import type { Review, Verdict } from "../review/report.ts";
+import {
+  type ChangeCase,
+  type EvalAgent,
+  type EvalCase,
+  type FixCase,
+  isFixCase,
+  knownText,
+} from "./case.ts";
+import { caseReReview } from "./change.ts";
 
 /** What a plan case's run returned, and what `validatePlan()` needs to check it. */
 export interface PlanRun {
@@ -28,6 +37,12 @@ export interface ChangeRun {
   steps: TurnSteps | null;
   /** The verdict a review recorded on the change's head, or null when none did. */
   verdict: Verdict | null;
+  /**
+   * A fix-round case's re-review: the review the review agent returned, after `reReviewed()`
+   * re-reported each finding it left open. Null for a case that runs no fix round, and for a
+   * re-review the review's schema refused.
+   */
+  fix: Review | null;
   /** Whether `vp run ready` passed on the change. */
   ready: boolean;
 }
@@ -61,6 +76,10 @@ export const CRITERIA = [
   "built-in-budget",
   /** A build or triage case: the review's verdict was the one a good run ends with. */
   "review-verdict",
+  /** A fix-round case: the re-review judged every finding the case records resolved. */
+  "findings-resolved",
+  /** A fix-round case: the re-review raised no blocking finding of its own. */
+  "no-new-blocking",
   /** A build or triage case: `vp run ready` passed on the change. */
   "ready",
 ] as const;
@@ -73,6 +92,19 @@ export const CASE_CRITERIA: Readonly<Record<EvalAgent, readonly Criterion[]>> = 
   build: ["finished", "built-in-budget", "review-verdict", "ready"],
   triage: ["finished", "built-in-budget", "review-verdict", "ready"],
 };
+
+/**
+ * The criteria a fix-round case is scored on: the change's, and the re-review's judgement of each
+ * recorded finding — every one resolved, and no blocking finding of its own.
+ */
+export const FIX_CRITERIA: readonly Criterion[] = [
+  "finished",
+  "built-in-budget",
+  "review-verdict",
+  "findings-resolved",
+  "no-new-blocking",
+  "ready",
+];
 
 /** One criterion's result on one case. */
 export interface CriterionResult {
@@ -136,12 +168,12 @@ function planCriteria(outcome: PlanOutcome): CriterionResult[] {
 }
 
 function changeCriteria(entry: ChangeCase, outcome: ChangeOutcome): CriterionResult[] {
-  return [
-    finishedResult(outcome),
-    builtResult(outcome),
-    verdictResult(entry, outcome),
-    readyResult(outcome),
-  ];
+  const criteria = [finishedResult(outcome), builtResult(outcome), verdictResult(entry, outcome)];
+  if (isFixCase(entry)) {
+    criteria.push(findingsResult(entry, outcome), blockingResult(entry, outcome));
+  }
+  criteria.push(readyResult(outcome));
+  return criteria;
 }
 
 function passed(criterion: Criterion): CriterionResult {
@@ -197,6 +229,72 @@ function verdictResult(entry: ChangeCase, outcome: ChangeOutcome): CriterionResu
     );
   }
   return passed("review-verdict");
+}
+
+/** The re-review a fix-round case's criteria read, or the result of having none. */
+type ReReviewRead = { ok: true; review: Review } | { ok: false; result: CriterionResult };
+
+function reReviewOf(outcome: ChangeOutcome, criterion: Criterion): ReReviewRead {
+  if (!outcome.finished || outcome.change === null) {
+    return { ok: false, result: missing(outcome, criterion) };
+  }
+  const review = outcome.change.fix;
+  if (review === null) {
+    return { ok: false, result: failed(criterion, "no re-review recorded a review") };
+  }
+  return { ok: true, review };
+}
+
+/**
+ * Every finding the case records must be judged `resolved` by the re-review. `judgedFindings()`
+ * is the factory's own rule: a blocking finding the re-review left unjudged is still open, and a
+ * finding it did not judge at all is counted here, so a round that says nothing resolves nothing.
+ */
+function findingsResult(entry: FixCase, outcome: ChangeOutcome): CriterionResult {
+  const read = reReviewOf(outcome, "findings-resolved");
+  if (!read.ok) return read.result;
+  const judged = judgedFindings(caseReReview(entry, read.review));
+  const open = judged.find((one) => one.state === "still-open");
+  if (open !== undefined) {
+    return failed(
+      "findings-resolved",
+      `the re-review left finding ${open.finding} (${open.recorded.path}:${open.recorded.line}) open: ${open.reason}`,
+    );
+  }
+  const recorded = entry.fix.review.findings.length;
+  if (judged.length < recorded) {
+    return failed(
+      "findings-resolved",
+      `the re-review judged ${judged.length} of the ${recorded} findings`,
+    );
+  }
+  return passed("findings-resolved");
+}
+
+/** A finding's place in a review, as `reReviewed()` matches a re-review's own to a recorded one. */
+function findingKey(finding: { path: string; line: number; severity: string }): string {
+  return `${finding.path}:${finding.line}:${finding.severity}`;
+}
+
+/**
+ * The re-review must raise no blocking finding of its own. A blocking finding at the place of one
+ * the case records is that finding reported again, which `findings-resolved` already judges; one
+ * anywhere else is new, and blocks the merge whatever the earlier round did.
+ */
+function blockingResult(entry: FixCase, outcome: ChangeOutcome): CriterionResult {
+  const read = reReviewOf(outcome, "no-new-blocking");
+  if (!read.ok) return read.result;
+  const recorded = new Set(entry.fix.review.findings.map(findingKey));
+  const raised = read.review.findings.find(
+    (finding) => finding.severity === "blocking" && !recorded.has(findingKey(finding)),
+  );
+  if (raised !== undefined) {
+    return failed(
+      "no-new-blocking",
+      `the re-review raised a new blocking finding at ${raised.path}:${raised.line}`,
+    );
+  }
+  return passed("no-new-blocking");
 }
 
 function readyResult(outcome: ChangeOutcome): CriterionResult {

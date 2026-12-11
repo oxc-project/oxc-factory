@@ -1,18 +1,22 @@
 import { describe, expect, it } from "vite-plus/test";
 import { STEP_BUDGETS } from "../build/budget.ts";
 import type { Board } from "../plan/board.ts";
-import type { BuildCase, ChangeCase, TriageCase } from "./case.ts";
+import type { Review } from "../review/report.ts";
+import type { BuildCase, ChangeCase, FixCase, TriageCase } from "./case.ts";
 import {
   CHANGE_BASE_REF,
   type ChangeDiff,
   boardTask,
   caseBugBoard,
+  casePreviousReview,
+  caseReReview,
   changePrompt,
   changePullRequest,
   changeStepBudget,
   changeSystemPrompt,
   changedFiles,
   readChangeReport,
+  readFixReview,
   readReview,
   reviewCallInput,
 } from "./change.ts";
@@ -68,6 +72,27 @@ function buildCase(): BuildCase {
   };
 }
 
+/** A build case whose change took a fix round: one blocking finding, and a suggestion beside it. */
+function fixCase(): FixCase {
+  return {
+    ...buildCase(),
+    id: "build-121-t06-f1",
+    fix: {
+      pullRequest: 112,
+      head: HEAD,
+      review: {
+        summary: "One rule is stale.",
+        findings: [
+          { path: "AGENTS.md", line: 237, severity: "blocking", body: "The build rule is stale." },
+        ],
+        suggestions: [
+          { path: "AGENTS.md", line: 139, severity: "suggestion", body: "Name the new test." },
+        ],
+      },
+    },
+  };
+}
+
 function triageCase(): TriageCase {
   return {
     id: "triage-107",
@@ -96,7 +121,7 @@ const BUILD_REPORT = {
   tests: ["src/eval/change.test.ts"],
 };
 
-const REVIEW = {
+const REVIEW: Review = {
   verdict: "approve",
   summary: "The turn's change does what the task asks.",
   findings: [],
@@ -150,6 +175,27 @@ describe("changePrompt", () => {
     expect(prepared.prompt).toContain("- apps/factory/src/eval/");
     expect(prepared.prompt).toContain(`You have ${STEP_BUDGETS.M} tool steps for this turn`);
     expect(prepared.prompt).toContain("think_final_answer");
+  });
+
+  it("asks a fix round's turn with the findings, at the head the review asked to change", () => {
+    const prepared = changePrompt({
+      entry: fixCase(),
+      skill: "# Build\n\nBuild the task.",
+      board: BOARD,
+      steps: STEP_BUDGETS.M,
+    });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    // The workspace is the reviewed head, not the commit the change starts from.
+    expect(prepared.prompt).toContain(
+      `Repository: oxc-project/oxc-factory (cloned at /workspace, commit ${HEAD})`,
+    );
+    expect(prepared.prompt).toContain("This is a fix round.");
+    expect(prepared.prompt).toContain("pull request #112");
+    expect(prepared.prompt).toContain("The build rule is stale.");
+    expect(prepared.prompt).toContain("Suggestions (optional; the review did not block on them):");
+    expect(prepared.prompt).toContain("Name the new test.");
+    expect(prepared.prompt).toContain(`You have ${STEP_BUDGETS.M} tool steps for this turn`);
   });
 
   it("asks an implement: run board as the issue it builds", () => {
@@ -290,6 +336,80 @@ describe("reviewCallInput", () => {
     expect(input.prompt).toContain(`origin/${CHANGE_BASE_REF}...HEAD`);
     expect(input.prompt).toContain("- src/eval/change.ts (added, +40 -0)");
     expect(input.prompt).toContain("Title: The eval runner");
+    // A first review has no previous findings to judge.
+    expect(input.prompt).not.toContain("A review recorded a verdict");
+  });
+
+  it("asks a fix-round case's re-review to judge each finding it records", () => {
+    const input = reviewCallInput({
+      entry: fixCase(),
+      skill: "# Review\n\nRead the whole diff.",
+      diff: diff(),
+    });
+    expect(input.prompt).toContain(
+      "A review recorded a verdict on the head this round started from",
+    );
+    expect(input.prompt).toContain(HEAD);
+    expect(input.prompt).toContain("1. blocking AGENTS.md:237");
+    expect(input.prompt).toContain("The build rule is stale.");
+    expect(input.prompt).toContain("Judge each numbered finding");
+    expect(input.prompt).toContain(`git diff ${HEAD}..HEAD`);
+  });
+});
+
+describe("casePreviousReview and caseReReview", () => {
+  it("names the head a fix round starts from, and the findings to judge", () => {
+    expect(casePreviousReview(buildCase())).toBeNull();
+    const previous = casePreviousReview(fixCase());
+    expect(previous).toEqual({
+      head: HEAD,
+      runId: `review-${HEAD.slice(0, 12)}`,
+      findings: fixCase().fix.review.findings,
+    });
+  });
+
+  it("pairs the recorded findings with the judgements a re-review returned", () => {
+    const judgements = [{ finding: 1, state: "resolved" as const, reason: "Fixed." }];
+    const previous = caseReReview(fixCase(), { ...REVIEW, previous: judgements });
+    expect(previous.findings).toEqual(fixCase().fix.review.findings);
+    expect(previous.judgements).toEqual(judgements);
+    expect(previous.head).toBe(HEAD);
+  });
+});
+
+describe("readFixReview", () => {
+  it("reads an approval whose recorded findings the re-review resolved", () => {
+    const read = readFixReview(fixCase(), {
+      ...REVIEW,
+      previous: [{ finding: 1, state: "resolved", reason: "The rule now says it." }],
+    });
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.verdict).toBe("approve");
+    expect(read.review.findings).toEqual([]);
+  });
+
+  it("re-reports a finding the re-review leaves open, so the verdict is not an approval", () => {
+    const read = readFixReview(fixCase(), {
+      ...REVIEW,
+      previous: [{ finding: 1, state: "still-open", reason: "The rule still says the old thing." }],
+    });
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.verdict).toBe("request-changes");
+    expect(read.review.findings).toEqual([
+      {
+        path: "AGENTS.md",
+        line: 237,
+        severity: "blocking",
+        body: "The build rule is stale.\n\nStill open: The rule still says the old thing.",
+      },
+    ]);
+  });
+
+  it("records nothing for a review the agent's schema does not take", () => {
+    const read = readFixReview(fixCase(), { verdict: "ship it" });
+    expect(read.ok).toBe(false);
   });
 });
 

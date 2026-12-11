@@ -50,6 +50,8 @@ describe("buildReport", () => {
       { criterion: "plan-valid", scored: 3, passed: 2 },
       { criterion: "built-in-budget", scored: 0, passed: 0 },
       { criterion: "review-verdict", scored: 0, passed: 0 },
+      { criterion: "findings-resolved", scored: 0, passed: 0 },
+      { criterion: "no-new-blocking", scored: 0, passed: 0 },
       { criterion: "ready", scored: 0, passed: 0 },
     ]);
     const deepseek = report.models[0]!;
@@ -59,6 +61,8 @@ describe("buildReport", () => {
       { criterion: "plan-valid", scored: 0, passed: 0 },
       { criterion: "built-in-budget", scored: 1, passed: 1 },
       { criterion: "review-verdict", scored: 1, passed: 1 },
+      { criterion: "findings-resolved", scored: 0, passed: 0 },
+      { criterion: "no-new-blocking", scored: 0, passed: 0 },
       { criterion: "ready", scored: 1, passed: 1 },
     ]);
   });
@@ -88,7 +92,9 @@ describe("buildReport", () => {
     expect(report).toContain("# Eval report: baseline");
     expect(report).toContain(`## ${DEEPSEEK}`);
     expect(report).toContain("| case | agent | known | finished | plan-valid | built-in-budget |");
-    expect(report).toContain(`| plan-2 | plan | board ${BOARD} | pass | fail | — | — | — | fail |`);
+    expect(report).toContain(
+      `| plan-2 | plan | board ${BOARD} | pass | fail | — | — | — | — | — | fail |`,
+    );
     expect(report).toContain("1 of 2 cases passed.");
     expect(report).toContain("Totals: finished 2/2, plan-valid 1/2");
     expect(report).toContain("- plan-2: plan-valid — plan-valid failed");
@@ -194,6 +200,8 @@ describe("compareReports", () => {
       expect(glm?.criteria.map((criterion) => [criterion.before, criterion.after])).toEqual([
         [2, 2],
         [1, 1],
+        [0, 0],
+        [0, 0],
         [0, 0],
         [0, 0],
         [0, 0],

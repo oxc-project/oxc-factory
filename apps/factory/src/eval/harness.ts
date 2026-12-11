@@ -3,10 +3,10 @@
  * agent's prompts from a case (`SYSTEM_PROMPT` and `planPrompt()` for the planner, and
  * `change.ts`'s prompts for the implement turn of a build or triage case), runs a tool loop over
  * the case's clone with the agent's tools, ends on the report tool, and caps the turn at a step
- * limit. A change is then reviewed the way the review agent reviews a pull request: one more model
- * call, with the review agent's prompt and its own report tool. The model and the tools are
- * injected, so a test runs the loops with a scripted model and a temporary clone: no network and
- * no real model.
+ * limit. A change is then reviewed the way the review agent reviews a pull request: the review
+ * agent's prompt, its report tool, and `run_command` over the clone, in as many calls as it needs
+ * to read the change. The model and the tools are injected, so a test runs the loops with a
+ * scripted model and a temporary clone: no network and no real model.
  *
  * The harness reads no clock and writes no file of its own: a run's only effects are the tool
  * calls the model made in its clone.
@@ -50,11 +50,20 @@ export const CHANGE_REPORT_TOOLS: Readonly<Record<ChangeCase["agent"], ReportToo
 };
 
 /**
- * The tools a review call may use: the review's report tool alone. The eval asks the review in one
- * call, not a turn, so a call that ran a command instead of reporting would leave no verdict to
- * score; the review agent's prompt still has the clone's tools in production.
+ * The tools a review call may use: `run_command`, which reads the change in the clone as the
+ * review agent does in production (`git diff origin/<base>...HEAD`), and the review's report
+ * tool. The call gets no `write_file` and no `fetch_url`: it reads the change and the code
+ * around it, and the runner makes its command read-only by putting the clone back after each one
+ * (`reviewTools()` in `scripts/local.ts`).
  */
-export const REVIEW_TOOLS = [REPORT_TURN] as const;
+export const REVIEW_TOOLS = [RUN_COMMAND, REPORT_TURN] as const;
+
+/**
+ * The most model calls one review may make. The review step's turn sets no `maxSteps` of its own,
+ * so the eval caps it here: a review that spends the whole cap reading records no verdict, and the
+ * score fails closed rather than guess one.
+ */
+export const REVIEW_STEPS = 12;
 
 /** One tool call a model made, as its step reported it. */
 export interface EvalToolCall {
@@ -290,37 +299,65 @@ export interface ReviewCallOptions {
   /** The review agent's system prompt and prompt (`reviewCallInput()`). */
   system: string;
   prompt: string;
+  /** The tools the review's calls run, in the clone the change was made in. */
+  tools: EvalTools;
+  /** The most model calls the review may make; `REVIEW_STEPS` when absent. */
+  limit?: number;
 }
 
 /**
- * Asks the review agent's verdict on a change: one model call, with the review agent's prompt and
- * the review's report tool, as the review step's structured output asks it. A call that answers
- * without that tool leaves no verdict, and says so instead of guessing one.
+ * Asks the review agent's verdict on a change: the review agent's prompt, then model calls that
+ * read the clone with `run_command` until one returns the review in the report tool, as the
+ * review step's turn does. A call that answers with text alone leaves no verdict, and the call says
+ * so instead of guessing one; a call that spends its whole budget reading does too.
  */
 export async function runReviewCall(options: ReviewCallOptions): Promise<ReviewCall> {
-  const step = await options.model.call({
-    system: options.system,
-    messages: [{ role: "user", text: options.prompt }],
-    tools: REVIEW_TOOLS,
-    output: reportReviewTool,
-  });
-  const call = step.toolCalls.find((each) => each.name === REPORT_TURN);
-  if (call === undefined) {
-    return {
-      report: null,
-      finished: false,
-      reason: `the review's call did not return ${REPORT_TURN}`,
-    };
+  const limit = options.limit ?? REVIEW_STEPS;
+  const messages: EvalMessage[] = [{ role: "user", text: options.prompt }];
+  let steps = 0;
+  while (steps < limit) {
+    steps += 1;
+    const step = await options.model.call({
+      system: options.system,
+      messages,
+      tools: REVIEW_TOOLS,
+      output: reportReviewTool,
+    });
+    messages.push({ role: "assistant", text: step.text, toolCalls: step.toolCalls });
+    if (step.toolCalls.length === 0) {
+      return {
+        report: null,
+        finished: false,
+        reason: `the review's call did not return ${REPORT_TURN}`,
+      };
+    }
+    for (const call of step.toolCalls) {
+      if (call.name === REPORT_TURN) return { report: call.input, finished: true, reason: "" };
+      messages.push({
+        role: "tool",
+        call,
+        result: await runTool(call, options.tools, REVIEW_TOOLS),
+      });
+    }
   }
-  return { report: call.input, finished: true, reason: "" };
+  return {
+    report: null,
+    finished: false,
+    reason: `the review used its whole ${limit}-call budget without returning ${REPORT_TURN}`,
+  };
 }
 
-/** Runs one tool call in the clone, answering the model with its result or its error. */
+/**
+ * Runs one tool call in the clone, answering the model with its result or its error. A tool the
+ * step was not offered is refused, whatever it is: a review call has no `write_file`, and a turn
+ * that calls one anyway must not reach the clone through the harness.
+ */
 async function runTool(
   call: EvalToolCall,
   tools: EvalTools,
   names: readonly string[],
 ): Promise<string> {
+  if (!names.includes(call.name)) return unknownTool(call.name, names);
   try {
     switch (call.name) {
       case RUN_COMMAND: {
@@ -339,9 +376,14 @@ async function runTool(
         return await tools.fetchUrl(input.input.url);
       }
       default:
-        return `Error: there is no tool named ${JSON.stringify(call.name)}; the tools are ${names.join(", ")}.`;
+        return unknownTool(call.name, names);
     }
   } catch (error) {
     return `Error: ${error instanceof Error ? error.message : String(error)}`;
   }
+}
+
+/** What a step is told when it calls a tool it was not offered. */
+function unknownTool(name: string, names: readonly string[]): string {
+  return `Error: there is no tool named ${JSON.stringify(name)}; the tools are ${names.join(", ")}.`;
 }
