@@ -28,7 +28,34 @@ Go through the whole diff, then the code around it.
   - A change to what an agent does on a repository belongs in that repository's skill, not in the factory code.
 - **Generated files.** `apps/website/src/routeTree.gen.ts` is generated: commit it, never edit it by hand. Lockfile changes should match `package.json` changes.
 
-Do not block on style that `vp check` would catch; CI runs it. A blocking finding is something that is wrong, unsafe, untested, or against a rule. A suggestion is something better that can wait.
+## Blocking findings and suggestions
+
+Do not block on style that `vp check` would catch; CI runs it. Every other finding is one of two kinds, and the kind is what the factory's merge decision and a fix round read: a blocking finding means you do not approve, and a suggestion never holds a merge.
+
+A **blocking finding** is something that must change before the pull request merges. It is one of these, each with the kind of thing that makes it blocking:
+
+- **Wrong behavior.** The change does not do what its description, its task, or its issue says, or it does something else as well. Example: a Workflow step's GitHub write is not safe to repeat, so a retry posts the same comment twice; or a task whose area is `.agents/skills/review/` changes a file outside it, which the factory discards.
+- **A missing test for changed behavior.** New behavior comes without a `*.test.ts` next to it that shows it, or a test is weakened to pass. Example: a new pure module under `apps/factory/src/` has no test, or a test drops the assertion that failed.
+- **A broken rule in `AGENTS.md`.** The change breaks a rule the base branch's `AGENTS.md` states, unless the same pull request changes the rule on purpose and says why. Example: agent-written text reaches GitHub without `neutralize()`, or a token is passed into the sandbox.
+- **The task's done conditions not met.** On a planned task, the brief names done conditions, and the change misses one or builds more than the task asked. Example: a task whose done conditions name a test and a doc page lands the test and not the page, or the skill the task asks for leaves one of its criteria unwritten.
+- **A security or data-loss risk.** Something can leak a credential, let untrusted text act as an instruction, or lose a person's work. Example: a workflow checks out the pull request's code with the factory's secrets; or a step force-pushes over a commit that is not the factory's own.
+
+A **suggestion** is something better that can wait. Say so, and it still approves if nothing blocks:
+
+- **Naming.** A clearer name for a variable, function, file or step. Example: `doIt()` where `postReview()` says what it does.
+- **Structure.** Code that would read better split, joined or moved. Example: a pure decision inside a `workflow.ts`, where a module next to it would let a test cover it.
+- **Style that `vp check` does not catch.** A wording, a heading order, a comment that is stale. Example: a doc paragraph that repeats the line above it.
+- **A test that would be nice.** A case beyond the changed behavior's own. Example: another edge case for a parser whose behavior is already covered.
+
+Mark each finding `blocking` or `suggestion`, and say which kind of the above it is when that is not obvious. A finding that only asks for a decision is a `question`: it is not a block either.
+
+## Fix rounds
+
+A fix round reviews a new head of a pull request an earlier review already saw. When your prompt carries the earlier round's findings, judge those first, then the code the round changed. When it carries none, do not guess them: review the new head as the change it is, and say in your summary that the earlier findings were not given to you.
+
+- Go through every finding your prompt carries from the earlier round and say whether the new head resolves it or it is still open. A blocking finding that is still open blocks again; one the new head resolves is done, and is not repeated. A suggestion the round acted on is done, and one it left is still a suggestion, never a block.
+- Then review what the round changed, as you would any change: the new code can bring new blocking findings of its own.
+- Do not re-litigate code an earlier review approved. A preference you did not raise then is not a blocking finding now, and code that round saw and approved stays approved unless this round's change touches it, with one exception: a serious problem blocks wherever it is, in untouched code an earlier review approved as much as in the round's own. A leaked credential or a broken rule in `AGENTS.md` is a blocking finding even when this round did not write that line.
 
 ## Checks
 
