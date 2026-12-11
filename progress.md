@@ -421,3 +421,4 @@
 - 15:35Z User "yes": captain step 1 goes to the factory as one direction (relay.yml as a draft), filed with plan: run once the captain spec PR merges; text approved (text/issue-captain-step1.md). No session worker for 1a.
 - 15:40Z #188 merged (captain spec on main). Filed #191 (captain step 1) with plan: run.
 - 15:50Z check-in: #181–#183 closed by Closes #N but status/label stale (bug 17). #155 t04 #192 fixing, t06 #189 in review; #177 t02 #190 fixing; #191 planning.
+- 16:20Z #193 merged + deployed (8c6abf3). plan: run on #176. #191 board (9 tasks, t01 relay draft, t08 .agents/captain.json person, q1 detail rec a) reviewed and approved (delegation). #155 t06 #189 needs-person: eval case build-173-t01-f1 records a conflict round as a findings round (fix it from #178's real review at 4a0bb89, or replace the case; fix docs/agents/eval.md). #177 t02 #190 fixing; #155 t04 #192 in review.
