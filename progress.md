@@ -387,3 +387,4 @@
 - 07:50Z check-in: #167 merged by the user (tests auto-merge live). #165 merged. #166 (#155 t02, d570893) and #168 (#159 t03, 017cb22) approved, CI green, in area: asking the user to enqueue (#166 touches review/workflow.ts verdict path; stricter only). Archive the #167 worker after 07:35+30m.
 - 07:55Z User "yes": enabled auto-merge on #166 (d570893) and #168 (017cb22).
 - 08:20Z #166 merged (eaf6880). User "yes": filed #169 (review: answer earlier findings' comments after a fix round, resolve threads; fail closed on unjudged blocking findings) with implement: run. Its PR touches review/: the user merges. Add #169 to status.sh.
+- 08:48Z check-in: #168 merged. #155 t03 building. #169 approved by its implement run, t01 building. #170 (#159 t04, board page) approved, CI green: asking the user.
