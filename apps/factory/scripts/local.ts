@@ -110,16 +110,32 @@ export function reviewTools(root: string): EvalTools {
   return {
     ...tools,
     async runCommand(command, timeoutSeconds) {
+      // The commit the review reads, taken before its first command can move HEAD.
+      const head = await cloneHead(root);
       const result = await tools.runCommand(command, timeoutSeconds);
-      await restoreClone(root);
+      try {
+        await restoreClone(root, head);
+      } catch (error) {
+        return `${result}\n(The eval could not put the clone back after this command: ${String(error)})`;
+      }
       return result;
     },
   };
 }
 
-/** Puts the clone's working tree back as its commit left it, keeping the files git ignores. */
-async function restoreClone(root: string): Promise<void> {
-  await execFileAsync("git", ["checkout", "--quiet", "--", "."], { cwd: root });
+/** The commit the clone's HEAD is at. */
+async function cloneHead(root: string): Promise<string> {
+  const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: root });
+  return stdout.trim();
+}
+
+/**
+ * Puts the clone back at `head` as that commit left it: HEAD and the working tree, keeping the
+ * files git ignores (the installed dependencies), whatever a command checked out, committed or
+ * wrote.
+ */
+async function restoreClone(root: string, head: string): Promise<void> {
+  await execFileAsync("git", ["reset", "--quiet", "--hard", head], { cwd: root });
   await execFileAsync("git", ["clean", "--quiet", "-fd"], { cwd: root });
 }
 
@@ -286,45 +302,42 @@ async function runInClone(root: string, command: string, timeoutMs: number): Pro
 }
 
 /**
- * Commits the change the turn left in the clone, on top of `base` (the case's commit), and points
- * `origin/<CHANGE_BASE_REF>` at `base`: the review agent's prompt reads the change with
- * `git diff origin/<baseRef>...HEAD`, as it reads a pull request's, so the change is a commit it
- * can read. Answers the files the commit changes and the commit that holds them; a turn that
- * changed nothing answers no files and `base` as the head.
+ * Commits the change the turn left in the clone, on top of the clone's HEAD (the case's commit, or
+ * a fix round's head), and points `origin/<CHANGE_BASE_REF>` at `base` (the case's commit): the
+ * review agent's prompt reads the change with `git diff origin/<baseRef>...HEAD`, as it reads a
+ * pull request's, so the change is a commit it can read. Answers the files the whole change
+ * changes, `base..HEAD` (a fix round's head included, as a pull request's file list would), and the
+ * commit that holds them; a change that is empty answers no files and `base` as the head.
  */
 export async function commitChange(root: string, base: string): Promise<ChangeDiff> {
   const git = (args: readonly string[]) =>
     execFileAsync("git", [...args], { cwd: root, maxBuffer: MAX_BUFFER });
   await git(["update-ref", `refs/remotes/origin/${CHANGE_BASE_REF}`, base]);
-  const unchanged: ChangeDiff = {
-    files: [],
-    baseSha: base,
-    headSha: base,
-    baseRef: CHANGE_BASE_REF,
-  };
   const status = await git(["status", "--porcelain"]);
-  if (status.stdout.trim() === "") return unchanged;
-  await git(["add", "--all"]);
-  const nameStatus = await git(["diff", "--cached", "--name-status", "--no-renames"]);
-  const numstat = await git(["diff", "--cached", "--numstat", "--no-renames"]);
-  await git([
-    "-c",
-    "user.name=oxc-factory",
-    "-c",
-    "user.email=oxc-factory@users.noreply.github.com",
-    "-c",
-    "commit.gpgsign=false",
-    "commit",
-    "--quiet",
-    "--no-verify",
-    "-m",
-    `The eval's turn's change on ${base}`,
-  ]);
-  const head = await git(["rev-parse", "HEAD"]);
+  if (status.stdout.trim() !== "") {
+    await git(["add", "--all"]);
+    await git([
+      "-c",
+      "user.name=oxc-factory",
+      "-c",
+      "user.email=oxc-factory@users.noreply.github.com",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--quiet",
+      "--no-verify",
+      "-m",
+      `The eval's turn's change on ${base}`,
+    ]);
+  }
+  const head = (await git(["rev-parse", "HEAD"])).stdout.trim();
+  const nameStatus = await git(["diff", "--name-status", "--no-renames", base, head]);
+  const numstat = await git(["diff", "--numstat", "--no-renames", base, head]);
+  const files = changedFiles(nameStatus.stdout, numstat.stdout);
   return {
-    files: changedFiles(nameStatus.stdout, numstat.stdout),
+    files,
     baseSha: base,
-    headSha: head.stdout.trim(),
+    headSha: files.length === 0 ? base : head,
     baseRef: CHANGE_BASE_REF,
   };
 }

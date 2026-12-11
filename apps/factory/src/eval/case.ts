@@ -125,9 +125,10 @@ export interface BuildCase extends CaseBase {
   agent: "build";
   expected: { kind: "change"; verdict: Verdict };
   /**
-   * The fix round the case records, for a change whose history took one: the run starts at the
-   * reviewed head, the turn is the build's fix round (`FixRequest`), and the review is a
-   * re-review of the findings (`FixFindings`). Absent for a case whose turn makes the change.
+   * The fix round the case records, for a change whose history took a round that a review's
+   * findings started (never a conflict's or a writer's round, which have no findings): the run
+   * starts at the reviewed head, the turn is the build's fix round (`FixRequest`), and the review
+   * is a re-review of the findings (`FixFindings`). Absent for a case whose turn makes the change.
    */
   fix?: CaseFix;
 }

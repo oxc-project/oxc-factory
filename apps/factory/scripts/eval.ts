@@ -197,6 +197,11 @@ async function changeScore(
     }
     board = checked.board;
   }
+  // Both skills are read at the case's commit, the base of the change, before a fix round's head
+  // is checked out: the review reads its skill at the base so a change cannot instruct its own
+  // reviewer, and a round builds under the skill its board was built under.
+  const skill = await readSkill(dir, BUILD_SKILL_PATH);
+  const reviewSkill = await readSkill(dir, REVIEW_SKILL_PATH);
   if (entry.agent === "build" && entry.fix !== undefined) {
     const checked = await checkoutCommit(dir, entry.fix.head);
     if (!checked.passed) {
@@ -216,8 +221,8 @@ async function changeScore(
     client,
     tools: localTools(dir),
     reviewTools: reviewTools(dir),
-    skill: await readSkill(dir, BUILD_SKILL_PATH),
-    reviewSkill: await readSkill(dir, REVIEW_SKILL_PATH),
+    skill,
+    reviewSkill,
     board,
     diff: () => commitChange(dir, entry.commit),
     ready: async () => {
