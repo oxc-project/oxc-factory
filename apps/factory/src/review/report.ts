@@ -11,6 +11,7 @@ import {
   type PathChange,
 } from "../protected.ts";
 import { MERGE_COMMAND, MERGE_LABEL } from "../rebase/webhook.ts";
+import { importsDenied, type ImportEvidence } from "./imports.ts";
 import { retargetedReason } from "./merge.ts";
 
 /** What the agent returns after reviewing. Every field is required but `previous`. */
@@ -172,6 +173,13 @@ export interface MergeInput {
    * when it was not read. Only a planned task needs it, and none merges without its task's `files`.
    */
   plannedTask: PlannedTask | null;
+  /**
+   * What the import check reads (`importsDenied()`): every changed file, and, for the ones
+   * `importCheckedFiles()` names, its text at the reviewed head and at the base commit. Gathered
+   * only while the policy's `auto_merge_except["planned-task"]` lists a path; null when it was
+   * not gathered, which refuses the merge then, since the check fails closed.
+   */
+  imports: ImportEvidence | null;
 }
 
 /**
@@ -223,8 +231,11 @@ function listPaths(paths: readonly string[]): string {
  *   (`isSensitivePath`), nor a path the base commit's policy forbids (`triageForbidden`), and
  *   merges only when that policy lists every changed path under `auto_merge["planned-task"]`
  *   (`autoMergeAllows`), none a symbolic link, and none under
- *   `auto_merge_except["planned-task"]` (`autoMergeExcept`, which narrows the allow list), so a
- *   person merges every planned task by default; never when that policy is invalid or unread; and
+ *   `auto_merge_except["planned-task"]` (`autoMergeExcept`, which narrows the allow list), and
+ *   none of its files adds an import of a module that list names (`importsDenied()`, which fails
+ *   closed on a dynamic import, a statement it cannot parse, a specifier it cannot resolve or a
+ *   file it could not read), so a person merges every planned task by default; never when that
+ *   policy is invalid or unread; and
  *   only when its task is still on the approved board and every changed path is within the task's
  *   `files`.
  *
@@ -257,7 +268,8 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   }
   const kind = input.eligibility.as;
   if (kind === "planned-task") {
-    const refused = policyRefusal(input, kind) ?? plannedTaskRefusal(input);
+    const refused =
+      policyRefusal(input, kind) ?? importsRefusal(input) ?? plannedTaskRefusal(input);
     if (refused) return refused;
     const sensitive = input.paths.filter(isSensitivePath);
     if (sensitive.length > 0) {
@@ -268,6 +280,17 @@ export function mergeDecision(input: MergeInput): MergeDecision {
     }
   }
   return { merge: true };
+}
+
+/**
+ * `importsDenied()` for a planned task whose policy `policyRefusal()` has already found valid:
+ * a file the change adds an import of a denied module to never merges without a person, and the
+ * check fails closed on what it cannot read.
+ */
+function importsRefusal(input: Pick<MergeInput, "policy" | "imports">): MergeDecision | null {
+  const policy = input.policy;
+  // An invalid or unread policy is `policyRefusal()`'s refusal; there is nothing to deny.
+  return policy?.ok ? importsDenied(policy.policy, input.imports) : null;
 }
 
 /**

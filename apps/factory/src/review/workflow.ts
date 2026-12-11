@@ -3,6 +3,7 @@ import type { AgentWorkflowEvent } from "agents/workflows";
 import {
   appCredentials,
   connectApp,
+  fileAt,
   httpStatus,
   parseRepo,
   removeLabels,
@@ -21,6 +22,7 @@ import {
 } from "../fix-command.ts";
 import { describeError, log } from "../log.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
+import type { RepoPolicy } from "../policy.ts";
 import { mergeCommandProblem } from "../rebase/command.ts";
 import { MERGE_LABEL } from "../rebase/webhook.ts";
 import {
@@ -43,6 +45,12 @@ import {
   type ReviewThreadNode,
 } from "./answer.ts";
 import {
+  importCheckedFiles,
+  importsDenied,
+  type CheckedFile,
+  type ImportEvidence,
+} from "./imports.ts";
+import {
   changedPaths,
   comparedFiles,
   mergeReadiness,
@@ -56,6 +64,7 @@ import {
   stopReason,
   toChangedFile,
   waitedReason,
+  type ChangedFile,
   type MergeOrder,
   type MergeState,
   type MergeStop,
@@ -784,6 +793,12 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       pr.eligibility.eligible && pr.eligibility.as === "planned-task" && policy
         ? await this.#readTask(github, { ...pr.eligibility, pr: pr.number }, policy)
         : null;
+    // The import check's evidence, read at the reviewed head and at the base commit the review
+    // compared against, so the diff is the one the review read.
+    const imports =
+      policy?.ok === true
+        ? await this.#importEvidence(github, policy.policy, files, pr.headSha, baseSha, runId)
+        : null;
     const decision = mergeDecision({
       verdict,
       eligibility: pr.eligibility,
@@ -798,6 +813,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       // No run starts for a retarget, so the decision posted with this review says it.
       retargetedTo: current.base.ref === pr.baseRef ? null : current.base.ref,
       plannedTask,
+      imports,
     });
     log("merge-decision", { runId, files: files.length, complete, compareError: error, decision });
     return { status: "decided", verdict, decision };
@@ -1275,9 +1291,49 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   /**
+   * What the import check reads for a planned task: every changed file, and the text of each file
+   * `importCheckedFiles()` names, through the contents API at the reviewed head `headSha` and at
+   * the base commit it merges into. Null when the policy denies no path, so nothing is read, or
+   * when a read fails, which the check refuses the merge on.
+   */
+  async #importEvidence(
+    github: Octokit,
+    policy: RepoPolicy,
+    files: readonly ChangedFile[],
+    headSha: string,
+    baseSha: string,
+    runId: string,
+  ): Promise<ImportEvidence | null> {
+    if (policy.auto_merge_except["planned-task"].length === 0) return null;
+    const ref = this.#repo;
+    const checked = new Set(importCheckedFiles(policy, files).map((file) => file.path));
+    try {
+      const changed: CheckedFile[] = [];
+      for (const file of files) {
+        changed.push(
+          checked.has(file.path)
+            ? {
+                ...file,
+                head: await fileAt(github, ref, file.path, headSha),
+                base: await fileAt(github, ref, file.path, baseSha),
+              }
+            : { ...file, head: null, base: null },
+        );
+      }
+      log("import-check", { runId, head: headSha, base: baseSha, checked: checked.size });
+      return { changed };
+    } catch (error) {
+      // The check fails closed: the decision reads this as evidence it was not given.
+      log("import-check-unread", { runId, ...describeError(error) }, "warn");
+      return null;
+    }
+  }
+
+  /**
    * `policyRefusal()` for a planned task against the policy at the tip of
-   * `baseRef` now, and for a planned task `plannedTaskRefusal()` against its approved board read
-   * now under that policy, or null if they allow it.
+   * `baseRef` now, `importsDenied()` against the files' imports at the reviewed head, and for a
+   * planned task `plannedTaskRefusal()` against its approved board read now under that policy, or
+   * null if they allow it.
    */
   async #policyAtMerge(
     github: Octokit,
@@ -1295,11 +1351,25 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       pull_number: pr.number,
       per_page: 100,
     });
-    const paths = changedPaths(files.map(toChangedFile));
+    const changed = files.map(toChangedFile);
+    const paths = changedPaths(changed);
     const policy = await readPolicyFile(github, ref, baseSha, runId);
     const links = await nonFilePaths(github, ref, [pr.headSha, baseSha], paths);
     const fileCount = { listed: files.length, changed: changedFiles };
     let refused = policyRefusal({ paths, policy, links, fileCount }, kind);
+    if (!refused && policy.ok) {
+      // The head is pinned to the one the review read (`pr.headSha`), so the diff is of what it
+      // reviewed, against the base branch it is about to merge into.
+      const imports = await this.#importEvidence(
+        github,
+        policy.policy,
+        changed,
+        pr.headSha,
+        baseSha,
+        runId,
+      );
+      refused = importsDenied(policy.policy, imports);
+    }
     if (!refused && pr.eligibility.eligible && pr.eligibility.as === "planned-task") {
       const plannedTask = await this.#readTask(
         github,
