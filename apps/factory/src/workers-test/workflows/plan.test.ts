@@ -753,7 +753,10 @@ describe("the plan Workflow", () => {
     // started, and no planner turn runs.
     expect(await answerRun.step("load-answers")).toMatchObject({ kind: "record", tip: sha });
     const recorded = (await answerRun.step("record-answers")) as string;
-    expect(await answerRun.step("start-tasks")).toBe(planRunId(tasks));
+    expect(await answerRun.step("start-tasks")).toEqual({
+      disposition: "queued",
+      id: planRunId(tasks),
+    });
     expect(fakeSandbox().starts).toHaveLength(1);
     expect(fakeModel().requests).toHaveLength(1);
 
@@ -846,6 +849,52 @@ describe("the plan Workflow", () => {
         ?.labels.map((label) => label.name) ?? [];
     expect(labels).toContain("plan: ready");
     expect(labels).not.toContain("plan: planning");
+    await tasksRun.dispose();
+  }, 120_000);
+
+  it("plans the tasks when the questions turn asks only questions a writer already answered", async () => {
+    const { sha, comment } = await publishQuestions("delivery-30");
+    // The tasks run's planner asks the answered design question again, in the same words (#176):
+    // it is settled, so the run plans the tasks instead of publishing another questions revision.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: DESIGN_QUESTIONS }] },
+      {
+        when: "Read the code you need, then return the plan.",
+        toolCalls: [{ name: "think_final_answer", args: TASKS_PLAN }],
+      },
+    ]);
+    comment.body = comment.body
+      .replace("- [x] **q1 a.**", "- [ ] **q1 a.**")
+      .replace("- [ ] **q1 b.**", "- [x] **q1 b.**");
+    const answer = answerTrigger("delivery-31", {
+      comment: comment.id,
+      revision: sha,
+      ticks: [{ kind: "option", question: "q1", choice: "b" }],
+      at: "2026-12-10T10:00:00Z",
+    });
+    const tasks = tasksTrigger(answer, sha);
+    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const answerRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(answer),
+      params: answer,
+    });
+    await answerRun.waitForStatus("complete");
+    await answerRun.dispose();
+
+    expect(await tasksRun.step("validate-questions")).toEqual({ ok: true, revision: null });
+    const published = (await tasksRun.step("publish-board")) as { ok: boolean; sha: string };
+    expect(published.ok).toBe(true);
+    await tasksRun.waitForStatus("complete");
+    expect(await tasksRun.output()).toMatchObject({ status: "published", tasks: 1 });
+    const revision = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, published.sha) ?? "",
+    ) as WrittenBoard;
+    expect(revision.phase).toBeUndefined();
+    expect(revision.questions_round).toBe(1);
+    expect(revision.tasks.map((task) => task.id)).toEqual(["t01"]);
+    expect(revision.answers).toMatchObject([{ question: "q1", kind: "option", option: "b" }]);
     await tasksRun.dispose();
   }, 120_000);
 
