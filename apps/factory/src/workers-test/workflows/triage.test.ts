@@ -4,18 +4,20 @@
  * `TRIAGE_WORKFLOW` binding). The fake model scripts the investigation; the run confirms the bug
  * and hands it to the issue's plan agent (#78), whose bug run writes the one-task board, which
  * waits for a writer's `plan: approved` whoever filed the bug. Triage
- * writes no fix: no `factory/triage-<n>` branch, no pull request, no second model turn.
+ * writes no fix: no `factory/triage-<n>` branch, no pull request, no second model turn. A run
+ * whose issue gains a `plan:` label mid-run stands down instead, posting nothing (#107).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { BOARD_FILE } from "../../plan/board.ts";
 import { planBranch } from "../../plan/branch.ts";
 import { planRunId, statusMarker } from "../../plan/webhook.ts";
+import { STATE_LABELS } from "../../triage/labels.ts";
 import type { Investigation } from "../../triage/report.ts";
 import { triageRunId, type Trigger } from "../../triage/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
 import { fakeModel } from "../fakes/model.ts";
-import { reset, setupFakes, startRun, teardownFakes, trackRun } from "../fakes/runs.ts";
+import { reset, setupFakes, startRun, teardownFakes, trackAll, trackRun } from "../fakes/runs.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const ISSUE = 78;
@@ -149,6 +151,67 @@ describe("the triage Workflow", () => {
     } finally {
       await run.dispose();
       await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("stands down when the issue gains a plan: label mid-run, posting nothing", async () => {
+    // #107: a writer hands the issue to the plan agent while the run investigates. The label is
+    // read live after the investigation (and again before a hand-off), and the run ends skipped:
+    // it posts no comment, sets no state label, and takes back the one it set itself.
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    // Nothing may start the plan agent: the hand-off is not this run's to make any more.
+    const plans = await trackAll("PLAN_WORKFLOW");
+    const trigger = opened("delivery-3");
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      // load-issue read the issue and set `triage: in progress`.
+      const loaded = (await run.step("load-issue")) as { since: string };
+      expect(loaded).toMatchObject({ since: expect.any(String) });
+      expect(
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.labels.map((label) => label.name),
+      ).toContain(STATE_LABELS.inProgress.name);
+      // The writer's label lands now, after load-issue: the label, and the event GitHub records.
+      const before = fakeGitHub().issue(ISSUE)!;
+      fakeGitHub().labelIssue(ISSUE, "plan: run", {
+        actor: "maintainer",
+        at: new Date(Date.parse(before.createdAt) + 60_000).toISOString(),
+      });
+
+      // The step after the investigation sees it, and the run ends there.
+      expect(await run.step("check-plan-label")).toBe("plan: run");
+      await run.waitForStatus("complete");
+      expect(await run.output()).toEqual({
+        status: "skipped",
+        reason: "the issue was labeled plan: run",
+      });
+
+      const issue = fakeGitHub().issue(ISSUE)!;
+      // No comment, no state label set, and the label the run set itself is gone.
+      expect(issue.labels.map((label) => label.name)).toEqual(["plan: run"]);
+      expect(issue.comments).toEqual([]);
+      expect(
+        fakeGitHub().requests.filter(
+          (request) => request.method === "POST" && request.url.endsWith("/comments"),
+        ),
+      ).toEqual([]);
+      expect(await plans.get()).toHaveLength(0);
+      // The run reached the investigation, so the label landed mid-run, not before it.
+      expect(fakeModel().requests).toHaveLength(1);
+    } finally {
+      await run.dispose();
+      await plans.dispose();
     }
   }, 120_000);
 
