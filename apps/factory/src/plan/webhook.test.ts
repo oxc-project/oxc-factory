@@ -10,6 +10,7 @@ import {
   isImplementLabel,
   isPlanLabel,
   parseBuildBranch,
+  personBuildLine,
   planAuthority,
   planRunId,
   route,
@@ -477,10 +478,49 @@ describe("close-out boxes", () => {
   });
 });
 
+describe("personBuildLine", () => {
+  it("reads the first line that is exactly `Builds #<n> t<NN>`", () => {
+    expect(personBuildLine("Builds #176 t04")).toEqual({ issue: 176, task: "t04" });
+    expect(personBuildLine("Closes it out.\n\nBuilds #7 t01\n\nThanks.")).toEqual({
+      issue: 7,
+      task: "t01",
+    });
+    expect(personBuildLine("Builds #7 t01\r\nBuilds #8 t02")).toEqual({ issue: 7, task: "t01" });
+  });
+
+  it("reads nothing looser than that line", () => {
+    for (const body of [
+      "",
+      "Builds #176 t04.\n",
+      "Builds #176 t04 and more",
+      " Builds #176 t04",
+      "Builds  #176 t04",
+      "Builds #176  t04",
+      "Builds #176 t4",
+      "Builds #176 t004",
+      "Builds #0176 t04",
+      "Builds #0 t04",
+      "builds #176 t04",
+      "Fixes #176 t04",
+      "> Builds #176 t04",
+      "- Builds #176 t04",
+      "Builds #176 t04 #177 t05",
+    ]) {
+      expect(personBuildLine(body)).toBe(null);
+    }
+  });
+});
+
 describe("routeBuildClosed", () => {
   function closed(
     ref: string,
-    options: { headRepo?: string | null; action?: string; repo?: string } = {},
+    options: {
+      headRepo?: string | null;
+      action?: string;
+      repo?: string;
+      merged?: boolean;
+      body?: string;
+    } = {},
   ): WebhookPayload {
     const headRepo = options.headRepo === undefined ? REPO : options.headRepo;
     return {
@@ -490,6 +530,8 @@ describe("routeBuildClosed", () => {
       pull_request: {
         number: 9,
         state: "closed",
+        ...(options.merged === undefined ? {} : { merged: options.merged }),
+        ...(options.body === undefined ? {} : { body: options.body }),
         head: { ref, ...(headRepo === null ? { repo: null } : { repo: { full_name: headRepo } }) },
       } as WebhookPayload["pull_request"],
     };
@@ -521,6 +563,49 @@ describe("routeBuildClosed", () => {
     expect(planAuthority((routed as { trigger: PlanTrigger }).trigger)).toEqual({
       kind: "unverified",
     });
+  });
+
+  it("starts an advance of the issue a person's merged pull request names in its body", () => {
+    const routed = routeBuildClosed(
+      "pull_request",
+      closed("person/t04", { merged: true, body: "Some work.\n\nBuilds #176 t04\n" }),
+      REPO,
+      DELIVERY,
+    );
+    expect(routed).toEqual({
+      trigger: {
+        issue: 176,
+        kind: "advance",
+        reason: "person-pr",
+        pr: 9,
+        deliveryId: DELIVERY,
+      },
+    });
+    expect(planAuthority((routed as { trigger: PlanTrigger }).trigger)).toEqual({
+      kind: "unverified",
+    });
+  });
+
+  it("keeps the build branch's route first, whatever the body says", () => {
+    const routed = routeBuildClosed(
+      "pull_request_target",
+      closed("factory/build-42-t01", { merged: true, body: "Builds #176 t04" }),
+      REPO,
+      DELIVERY,
+    );
+    expect((routed as { trigger: PlanTrigger }).trigger).toMatchObject({
+      issue: 42,
+      reason: "pr-closed",
+    });
+  });
+
+  it("ignores a person's pull request that closed unmerged, or names no task", () => {
+    const ignored = (payload: WebhookPayload) =>
+      "ignore" in routeBuildClosed("pull_request", payload, REPO, DELIVERY);
+    expect(ignored(closed("person/t04", { merged: false, body: "Builds #176 t04" }))).toBe(true);
+    expect(ignored(closed("person/t04", { body: "Builds #176 t04" }))).toBe(true);
+    expect(ignored(closed("person/t04", { merged: true, body: "No line here." }))).toBe(true);
+    expect(ignored(closed("person/t04", { merged: true }))).toBe(true);
   });
 
   it("ignores other pull requests, forks, other events and other repositories", () => {
