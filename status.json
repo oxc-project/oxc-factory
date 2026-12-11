@@ -33,14 +33,14 @@
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 2,
-      "head": "a6d0c46a45f3001efeb6deabfb34557d918bb6dc",
+      "head": "eeec418d8f74f225fad7b17428ace740d95499f0",
       "id": "t03",
       "pr": 172,
-      "reason": "its pull request conflicts, and its 2 fix rounds are used",
-      "state": "needs-person"
+      "reason": null,
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -48,7 +48,7 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
@@ -62,7 +62,7 @@
       "state": "waiting"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -70,7 +70,7 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     }
   ],
   "version": 1
