@@ -9,13 +9,13 @@
     {
       "attempt": 1,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 1,
+      "fix_cause": "review",
+      "fix_rounds": 2,
       "head": "a3074090410664cfe9f4635940aaf0f82c1454b8",
       "id": "t01",
       "pr": 178,
       "reason": null,
-      "state": "in-review"
+      "state": "fixing"
     }
   ],
   "version": 1
