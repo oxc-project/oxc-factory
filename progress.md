@@ -406,3 +406,4 @@
 - 11:48Z check-in: #178 (#173 t01) approved, CI green: asking the user. #172 still dirty (conflict round needs the #155 resume: asked). #179 fixed at a58df4a (noHtml link-destination hole + guard), threads answered; awaiting re-review.
 - 12:00Z User "Yes": auto-merge on #178 (#173 t01, 51b7dd6); resumed #155 (plan: approved off/on) for #172's conflict round. After #178 merges: user comments /merge on #179; then #180 retarget + /merge. /merge-for-any-PR worker queued (plan.md).
 - 11:58Z #178 merged (#173 done; auto-close live after deploy). Approved #176 (plan: approved) per the user's hold-until-#173. Told the #179 worker to rebase. #179 approved by factory at a58df4a; user merges (skills).
+- 12:30Z User "merge?": auto-merge on #179 (fcbf0de, factory-approved, skills). Next: #180 rebase, approve #177.
