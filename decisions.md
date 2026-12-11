@@ -222,3 +222,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-10 19:35Z (r7): #137 t05 auto-approval deferred
 - Two review rounds on the t05 worker's branch kept finding ways outside text could steer an auto-approved small bug (capped file list, fetch_url reading comments the check never saw, relayed text), plus an unfixable residual (the agent can fetch any public page), with docs incl. AGENTS.md auto-merging since #151. User: "Yes" to option B: t05 ships without q2's auto-approval; every bug board waits for a writer's plan: approved. Revisit auto-approval later with a design that bounds what the investigation reads.
+
+## 2026-12-11 00:49Z (r7): #137 q6, q7
+- The re-plan after #157 asked whether to undo the two deferrals (q6 tests in auto_merge, q7 small-bug auto-approval), recommending b (undo). User: "Yes" to a for both: the deferrals stand. r7 ticked a as the user.
