@@ -363,3 +363,4 @@
 - 00:16Z #157 merged (#137 t05 by hand). Added plan: run on #137 so a re-plan drops or re-scopes t05 (carryStatus keeps merged tasks); review the new board, then approve.
 - 00:17Z #158 merged: #123 board done. #157 worker done (archive later). Next: file the planner-experience issue on the user's yes.
 - 00:20Z Filed #159 (planner experience) with plan: run on the user's "Yes". Approve its board after #155's build is under way. Branch to delete: wip/planner-experience-direction.
+- 00:50Z #137 q6/q7 answered a (recorded, answered-by on the status). #159 plan failed (summary 2,178 > 2,000), plan: run re-added. Check-in back to hourly.
