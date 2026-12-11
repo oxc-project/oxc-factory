@@ -385,3 +385,4 @@
 - 06:46Z #163, #164 merged. Enqueued #165 (#159 t01, 679c676, in area). #166 (#155 t02) fixing after changes requested.
 - 07:04Z #167 opened (tests auto-merge: deploy.yml ready/deploy split, cache off, policy apps/factory/src/**/*.test.ts + apps/website/src/*.test.ts; eval code left out) at 201373e on the user's approval. Merge is the user's (.github/.agents). Branch to delete after merge: policy/auto-merge-tests-eval.
 - 07:50Z check-in: #167 merged by the user (tests auto-merge live). #165 merged. #166 (#155 t02, d570893) and #168 (#159 t03, 017cb22) approved, CI green, in area: asking the user to enqueue (#166 touches review/workflow.ts verdict path; stricter only). Archive the #167 worker after 07:35+30m.
+- 07:55Z User "yes": enabled auto-merge on #166 (d570893) and #168 (017cb22).
