@@ -7,6 +7,7 @@ import {
   isTriageForbiddenPath,
   triageForbidden,
   autoMergeAllows,
+  autoMergeExcept,
   type PathChange,
 } from "../protected.ts";
 import { MERGE_COMMAND, MERGE_LABEL } from "../rebase/webhook.ts";
@@ -221,9 +222,11 @@ function listPaths(paths: readonly string[]): string {
  *   an untrusted issue included), also never changes a file that runs in CI or at deploy time
  *   (`isSensitivePath`), nor a path the base commit's policy forbids (`triageForbidden`), and
  *   merges only when that policy lists every changed path under `auto_merge["planned-task"]`
- *   (`autoMergeAllows`), none a symbolic link, so a person merges every planned task by default;
- *   never when that policy is invalid or unread; and only when its task is still on the approved
- *   board and every changed path is within the task's `files`.
+ *   (`autoMergeAllows`), none a symbolic link, and none under
+ *   `auto_merge_except["planned-task"]` (`autoMergeExcept`, which narrows the allow list), so a
+ *   person merges every planned task by default; never when that policy is invalid or unread; and
+ *   only when its task is still on the approved board and every changed path is within the task's
+ *   `files`.
  *
  * The factory's triage agent no longer opens fix pull requests, so a `factory/triage-<n>` pull
  * request left from before is not the factory's to merge (`eligibility()` in `pr.ts`).
@@ -299,9 +302,10 @@ export function plannedTaskRefusal(
  * file list that may be incomplete
  * (`fileCount`: GitHub lists at most `LIST_FILES_LIMIT` files), an invalid or unread policy, a path
  * the policy forbids (`triage_forbidden`), or a symbolic link (`links`) that can stand in for one, as
- * `touchesPattern` explains, and then any path its `auto_merge[kind]` does not list
- * (`autoMergeAllows`), and any symbolic link, or any path at all when the modes are unknown. The
- * merge step checks it again against the newest base commit.
+ * `touchesPattern` explains, any path its `auto_merge_except[kind]` lists (`autoMergeExcept`, which
+ * a person merges whatever the allow list says), and then any path its `auto_merge[kind]` does
+ * not list (`autoMergeAllows`), and any symbolic link, or any path at all when the modes are
+ * unknown. The merge step checks it again against the newest base commit.
  */
 export function policyRefusal(
   input: Pick<MergeInput, "paths" | "policy" | "links" | "fileCount">,
@@ -324,7 +328,14 @@ export function policyRefusal(
       triageForbidden(input.policy.policy),
       `the repository's policy forbids a ${KIND_NAME[kind]}`,
       kind,
-    ) ?? autoMergeRefusal(input, input.policy.policy, kind)
+    ) ??
+    matchRefusal(
+      input,
+      autoMergeExcept(input.policy.policy),
+      `the repository's policy lists under auto_merge_except["${kind}"], so a person must merge this pull request`,
+      kind,
+    ) ??
+    autoMergeRefusal(input, input.policy.policy, kind)
   );
 }
 

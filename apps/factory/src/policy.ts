@@ -80,6 +80,17 @@ const autoMerge = z
   })
   .strict();
 
+/**
+ * Paths that `auto_merge` may not merge even when it lists them: a person merges a pull request
+ * that changes one. Only a planned task has a list, since it is the one kind the review agent
+ * merges on its own judgement; a bump-deps pull request merges without a review to narrow.
+ */
+const autoMergeExcept = z
+  .object({
+    "planned-task": patterns.default([]),
+  })
+  .strict();
+
 const policySchema = z
   .object({
     /** Paths bump-deps may not change, on top of the floor and `triage_forbidden`. */
@@ -92,6 +103,11 @@ const policySchema = z
      * every such pull request.
      */
     auto_merge: autoMerge.default({ "triage-fix": [], "bump-deps": [], "planned-task": [] }),
+    /**
+     * Paths each kind may not change even when `auto_merge` lists them (`touchesPattern`, as the
+     * bars match). It only narrows: an empty list, or no field, denies nothing.
+     */
+    auto_merge_except: autoMergeExcept.default({ "planned-task": [] }),
     /**
      * The repository runs its tests and build configs where its deploy credentials are (CI that
      * deploys after the tests, a deploy that builds with the configs). bump-deps then may not
@@ -109,6 +125,7 @@ export const NO_POLICY: RepoPolicy = {
   bump_deps_forbidden: [],
   triage_forbidden: [],
   auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [] },
+  auto_merge_except: { "planned-task": [] },
   tests_and_build_configs_run_at_deploy: false,
 };
 
