@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 169,
+  "direction": {
+    "title": "Review: answer each earlier finding's comment after a fix round, and fail closed on an unjudged one",
+    "sha256": "d8a4c02eda390aec15454bfe117ddf80c3cae7c15602a207e224eed1f77bc1e9",
+    "updated_at": "2026-12-11T08:04:39Z"
+  },
+  "base_sha": "ec7942fe89772a607dd14203d217852301e925af",
+  "plan_run": "implement-169-actions-48741626523",
+  "planned_at": "2026-12-11T08:04:52.546Z",
+  "summary": "Issue #169, built as one task without a plan: a writer added `implement: run`, which approves this board.",
+  "questions": [],
+  "out_of_scope": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Review: answer each earlier finding's comment after a fix round, and fail closed on an unjudged one",
+      "depends_on": [],
+      "files": [
+        "**"
+      ],
+      "brief": "Since #166, a re-review of a fix round's head judges each finding recorded on the head the round started from as `resolved` or `still-open`, with a reason. The judgement shows only in the new review's body: the earlier inline comments stay open on GitHub, so a person reading the pull request cannot tell which were fixed. And a previous blocking finding the re-review leaves unjudged is dropped: `stillOpen()` (`apps/factory/src/review/planned.ts`) re-reports only findings judged `still-open`, so the approval stands with nobody having confirmed the fix (review suggestion on #166, `planned.ts:189`).\n\n## Change\n\n1. **Fail closed.** `stillOpen()` walks `previous.findings` by index, not the judgements: a finding is open unless a judgement marks it `resolved`. An unjudged finding whose `findingSeverity()` is blocking is re-reported with its original text and the fixed reason \"not judged by the re-review\"; an unjudged suggestion is not. When two judgements name the same finding, `still-open` wins. Update `reReviewed()`'s doc comment and the \"not judged\" line in `renderReviewBody()` to match.\n\n2. **Record each finding's comment.** `#post()` (`review/workflow.ts`) keeps the review id from `pulls.createReview` (or from the existing review its retry finds by `reviewMarker(runId)`) and reads the review's comments with `pulls.listCommentsForReview`. Each finding placed inline (`placeFindings()`) gets its comment's id, matched per finding in posting order before `fixFindings()` filters and caps, never by path and line alone. `RecordedFinding` (`review/report.ts`) gains an optional `comment` id: a finding in the body only, every finding after the 422 fallback, and every verdict recorded before this change have none.\n\n3. **Answer the earlier comments.** After `record-verdict`, on a re-review, a new best-effort step `answer-previous` goes through the judged previous findings that have a `comment` id:\n   - `resolved`: reply `Resolved in <head sha>: <reason>` (`pulls.createReplyForReviewComment`), then resolve the thread (GraphQL `resolveReviewThread`, thread found by `reviewThreads` on the pull request's node id, matching the first comment's `databaseId`). A thread already resolved is not resolved again.\n   - `still-open` (judged, or unjudged and blocking per 1): reply `Still open: <reason>` and leave the thread as it is; never reopen a thread a person resolved.\n   - The reason is model text: it goes through `agentMarkdown(…, { comment: true })`. Each reply carries a hidden marker with the run id and the finding's comment id, so a retried step finds its own replies (by listing the thread's comments) and posts none twice.\n   - Never read a comment's text back: ids only. A 404 (comment or thread deleted), a GraphQL refusal (`graphqlRefusal()`) or a rate limit (`isRateLimited()`) is logged (`answer-previous-skipped`) and skips that finding; the step never fails or retries the run, and never changes the verdict, the merge decision or the hand-back.\n   - A re-added still-open finding is posted again as a new inline comment, and its new id is what the next round's re-review answers.\n\n## Tests\n\n- Unit: `stillOpen()`/`reReviewed()` fail closed (unjudged blocking re-reported, unjudged suggestion not, duplicate judgements); the comment ids matched to findings through `fixFindings()`'s filter and cap; the reply text escaped and marked.\n- Workers-runtime (`workers-test/workflows/re-review.test.ts`): a fix round whose re-review resolves one finding and leaves one open: one reply and one resolved thread, one reply and an open thread; a retried `answer-previous` posts nothing twice; a deleted comment is skipped. Extend `fakes/github.ts`: keep `createReview`'s comments, `listCommentsForReview`, the reply route, and `reviewThreads`/`resolveReviewThread` in its GraphQL.\n\n## Docs\n\n`docs/agents/review.md` and AGENTS.md's review section and code map: the new step, the recorded comment ids, and the fail-closed rule.\n\nOut of scope: `mergeDecision()`, the merge checks, and writer `/fix` rounds whose parent verdict recorded no findings (nothing to answer).\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
+      "done": [
+        "What issue #169 asks for works, with tests that show it."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [],
+  "replan": false,
+  "answers_read_through": 0,
+  "source": "implement"
+}
