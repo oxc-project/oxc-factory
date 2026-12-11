@@ -1,0 +1,110 @@
+{
+  "board_sha": "910866058ec79824d27fcfbc3b12d80469b8e1f0",
+  "budget_ms": 43200000,
+  "handled_resume": 39042889392,
+  "sandbox_ms": 0,
+  "state": "building",
+  "stopped": null,
+  "tasks": [
+    {
+      "attempt": 1,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t01",
+      "pr": null,
+      "reason": null,
+      "state": "building"
+    },
+    {
+      "attempt": 1,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t02",
+      "pr": null,
+      "reason": null,
+      "state": "building"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t03",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t04",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t05",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t06",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 1,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t07",
+      "pr": null,
+      "reason": null,
+      "state": "building"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t08",
+      "pr": null,
+      "reason": null,
+      "state": "person-builds"
+    },
+    {
+      "attempt": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t09",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    }
+  ],
+  "version": 1
+}
