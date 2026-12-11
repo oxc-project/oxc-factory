@@ -77,6 +77,14 @@ export function boardTask(board: Board, id: string | undefined): BoardTask | nul
 }
 
 /**
+ * The board's shortcut, when it has one (`source`): an `implement: run` board's or a bug
+ * hand-off's, whose area is the whole repository.
+ */
+function shortcutSource(board: Board): "implement" | "bug" | undefined {
+  return board.source === "implement" || board.source === "bug" ? board.source : undefined;
+}
+
+/**
  * The step budget the case's turn runs under, as the factory sets the turn's `maxSteps`: the
  * implement budget of the task's size on the board (the largest for an `implement: run` board or
  * a bug board, whose area is the whole repository, `implementStepBudget()`), or, for a case whose
@@ -86,7 +94,7 @@ export function changeStepBudget(entry: ChangeCase, board: Board | null): number
   if (board === null) return entry.caps.steps;
   const task = boardTask(board, caseTask(entry));
   if (task === null) return entry.caps.steps;
-  return implementStepBudget(task, board.source === "implement" || board.source === "bug");
+  return implementStepBudget(task, shortcutSource(board) !== undefined);
 }
 
 export type ChangePrompt = { ok: true; prompt: string } | { ok: false; error: string };
@@ -111,6 +119,7 @@ export function changePrompt(input: {
   if (board === null || task === null) {
     return { ok: false, error: `the case's board has no task ${id ?? "(none)"}` };
   }
+  const source = shortcutSource(board);
   return {
     ok: true,
     prompt: buildPrompt({
@@ -120,7 +129,7 @@ export function changePrompt(input: {
       issue: entry.input.issue,
       summary: board.summary,
       task,
-      implement: board.source === "implement",
+      ...(source ? { source } : {}),
       steps,
     }),
   };

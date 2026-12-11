@@ -387,9 +387,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     }
     const { task, summary, answers, source, approvedSha, fix, closes } = loaded;
     // The board's shortcut, if any: an `implement: run` board, whose prompt says so, or a bug
-    // hand-off's, whose task is the bug. Both have every path as their area (`wide`).
-    const implement = source === "implement";
-    const wide = implement || source === "bug";
+    // hand-off's, whose task is the bug. Both have every path as their area.
+    const shortcut = source === "implement" || source === "bug" ? source : undefined;
+    const wide = shortcut !== undefined;
     progress.approvedSha = approvedSha;
     progress.title = task.title;
     // A load-task result recorded before the ids were kept shows this task alone.
@@ -489,7 +489,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         summary,
         task,
         answers,
-        implement,
+        ...(shortcut ? { source: shortcut } : {}),
         steps,
         ...(fix ? { fix } : {}),
       }),

@@ -178,7 +178,12 @@ describe("changePrompt", () => {
     expect(prepared.prompt).toContain('<task id="t01">');
     expect(prepared.prompt).toContain(`Title: ${entry.input.title}`);
     expect(prepared.prompt).toContain("fails on a fresh clone since #101.");
-    expect(prepared.prompt).toContain("- **");
+    // A bug board's prompt is the bug hand-off's, not a planned task's.
+    expect(prepared.prompt).toContain(
+      "The triage agent confirmed and reproduced a bug in issue #107",
+    );
+    expect(prepared.prompt).toContain("The task's area is the whole repository");
+    expect(prepared.prompt).not.toContain("- **");
   });
 
   it("cannot run a triage case without its board", () => {
