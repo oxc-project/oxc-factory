@@ -204,6 +204,19 @@ describe("scoreCase on a build case", () => {
     });
   });
 
+  it("fails built-in-budget when the run recorded no step count", () => {
+    const score = scoreCase(
+      buildCase,
+      changeOutcome("build-43-t01", { ...goodChange, steps: null }),
+    );
+    expect(score.criteria[1]).toEqual({
+      criterion: "built-in-budget",
+      passed: false,
+      reason: "the run recorded no step count",
+    });
+    expect(score.passed).toBe(false);
+  });
+
   it("fails review-verdict when the verdict is not the one a good run ends with", () => {
     const score = scoreCase(
       buildCase,

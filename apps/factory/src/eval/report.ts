@@ -101,7 +101,10 @@ export interface ModelDiff {
   /** The model's report in the earlier run, or null when that run did not run it. */
   before: ModelReport | null;
   after: ModelReport | null;
-  /** Every criterion, in `CRITERIA` order; a count is 0 where a run did not score it. */
+  /**
+   * Every criterion, in `CRITERIA` order, over the cases both runs scored; empty when only one
+   * run has the model, since there is nothing to compare against.
+   */
   criteria: CriterionDelta[];
   /** The cases both runs have whose result changed, sorted by id. */
   changed: CaseChange[];
@@ -116,7 +119,8 @@ export interface ReportDiff {
 /**
  * Compares two runs, aligned by model name and then by case id: each criterion's passed count in
  * each run and their difference, and the cases whose result changed. A model or a case only one
- * run has is left out of the deltas; the run's own report shows it.
+ * run has is left out of the deltas, which are counted over the cases both runs scored; the run's
+ * own report shows it.
  */
 export function compareReports(before: EvalReport, after: EvalReport): ReportDiff {
   const names = [
@@ -130,19 +134,37 @@ export function compareReports(before: EvalReport, after: EvalReport): ReportDif
         model,
         before: earlier,
         after: later,
-        criteria: CRITERIA.map((criterion) => {
-          const from = passedOn(earlier, criterion);
-          const to = passedOn(later, criterion);
-          return { criterion, before: from, after: to, delta: to - from };
-        }),
+        criteria: earlier === null || later === null ? [] : deltas(earlier, later),
         changed: changes(earlier, later),
       };
     }),
   };
 }
 
-function passedOn(report: ModelReport | null, criterion: Criterion): number {
-  return report?.totals.find((total) => total.criterion === criterion)?.passed ?? 0;
+/** Each criterion's passed count in each run over the cases both runs scored, and its difference. */
+function deltas(before: ModelReport, after: ModelReport): CriterionDelta[] {
+  const ids = sharedCases(before, after);
+  return CRITERIA.map((criterion) => {
+    const from = passedOn(before, criterion, ids);
+    const to = passedOn(after, criterion, ids);
+    return { criterion, before: from, after: to, delta: to - from };
+  });
+}
+
+/** The ids of the cases both runs scored. */
+function sharedCases(before: ModelReport, after: ModelReport): ReadonlySet<string> {
+  const ids = new Set(after.cases.map((score) => score.id));
+  return new Set(before.cases.map((score) => score.id).filter((id) => ids.has(id)));
+}
+
+function passedOn(report: ModelReport, criterion: Criterion, ids: ReadonlySet<string>): number {
+  let passed = 0;
+  for (const score of report.cases) {
+    if (!ids.has(score.id)) continue;
+    const result = score.criteria.find((each) => each.criterion === criterion);
+    if (result?.passed === true) passed += 1;
+  }
+  return passed;
 }
 
 function changes(before: ModelReport | null, after: ModelReport | null): CaseChange[] {
@@ -169,18 +191,28 @@ export function renderReport(report: EvalReport): string {
     for (const score of model.cases) {
       const cells = CRITERIA.map((criterion) => cell(score, criterion));
       lines.push(
-        `| ${score.id} | ${score.agent} | ${score.known} | ${cells.join(" | ")} | ${result(score.passed)} |`,
+        `| ${tableText(score.id)} | ${tableText(score.agent)} | ${tableText(score.known)} | ${cells.join(" | ")} | ${result(score.passed)} |`,
       );
     }
     lines.push("", totalsLine(model.totals));
     const failures = model.cases.flatMap((score) =>
       score.criteria
         .filter((criterion) => !criterion.passed)
-        .map((criterion) => `- ${score.id}: ${criterion.criterion} — ${criterion.reason}`),
+        .map((criterion) => `- ${score.id}: ${criterion.criterion} — ${oneLine(criterion.reason)}`),
     );
     if (failures.length > 0) lines.push("", ...failures);
   }
   return `${lines.join("\n")}\n`;
+}
+
+/** Text with any run of whitespace as one space, so a reason stays on the line it is written on. */
+function oneLine(text: string): string {
+  return text.replaceAll(/\s+/g, " ");
+}
+
+/** Text as one Markdown table cell: a `|` would start another column. */
+function tableText(text: string): string {
+  return oneLine(text).replaceAll("|", "\\|");
 }
 
 function cell(score: CaseScore, criterion: Criterion): string {
@@ -203,6 +235,10 @@ export function renderDiff(diff: ReportDiff): string {
   if (diff.models.length === 0) lines.push("", "Nothing to compare.");
   for (const model of diff.models) {
     lines.push("", `## ${model.model}`);
+    if (model.before === null || model.after === null) {
+      lines.push("", model.before === null ? "Only in the later run." : "Only in the earlier run.");
+      continue;
+    }
     const moved = model.criteria
       .filter((criterion) => criterion.delta !== 0)
       .map(

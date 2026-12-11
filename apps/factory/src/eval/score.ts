@@ -179,8 +179,9 @@ function builtResult(outcome: ChangeOutcome): CriterionResult {
   if (!outcome.finished || outcome.change === null) return missing(outcome, "built-in-budget");
   const change = outcome.change;
   if (!change.built) return failed("built-in-budget", "the run did not build the change");
+  if (change.steps === null) return failed("built-in-budget", "the run recorded no step count");
   if (ranOutOfSteps(change.steps)) {
-    return failed("built-in-budget", `the turn used its whole ${change.steps!.budget}-step budget`);
+    return failed("built-in-budget", `the turn used its whole ${change.steps.budget}-step budget`);
   }
   return passed("built-in-budget");
 }
