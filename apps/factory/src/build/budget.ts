@@ -12,11 +12,12 @@ export const STEP_BUDGETS: Readonly<Record<BoardTask["size"], number>> = { S: 10
 export const GATE_STEP_BUDGET = 80;
 
 /**
- * The `implement` turn's budget. An `implement: run` board's one task is the issue as written,
- * which no planner sized (its board says `M`), so it gets the largest.
+ * The `implement` turn's budget. An `implement: run` board's or a bug hand-off's one task is the
+ * issue or the bug as written, which no planner sized (its board says `M`), and its area is the
+ * whole repository, so it gets the largest.
  */
-export function implementStepBudget(task: Pick<BoardTask, "size">, implement: boolean): number {
-  return STEP_BUDGETS[implement ? "L" : task.size];
+export function implementStepBudget(task: Pick<BoardTask, "size">, wide: boolean): number {
+  return STEP_BUDGETS[wide ? "L" : task.size];
 }
 
 /**

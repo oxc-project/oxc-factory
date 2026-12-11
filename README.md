@@ -101,8 +101,8 @@ Set the Actions secrets on the repository or the organization; a repository secr
 
 The AI Gateway, which serves the model calls:
 
-- `AI_GATEWAY_ACCOUNT_ID` (secret): the AI Gateway account's ID. The factory Worker (`src/sandbox-agent.ts`) makes every model call through that account's `default` gateway.
-- `AI_GATEWAY_API_TOKEN` (secret): an API token for the AI Gateway account, with **Workers AI: Read**, for the same calls. That account pays for the Workers AI models.
+- `AI_GATEWAY_ACCOUNT_ID` (secret): the AI Gateway account's ID. The factory Worker (`src/sandbox-agent.ts`) makes every model call through that account's `default` gateway. The `eval` workflow also passes it, as an Actions secret, to the eval run.
+- `AI_GATEWAY_API_TOKEN` (secret): an API token for the AI Gateway account, with **Workers AI: Read**, for the same calls. That account pays for the Workers AI models. The `eval` workflow also passes it, as an Actions secret, to the eval run.
 
 Cloudflare, the account the Workers run in:
 
