@@ -1,0 +1,22 @@
+{
+  "board_sha": "d52733be61528bdb518a0e397e6082f229a3ac7c",
+  "budget_ms": 43200000,
+  "handled_resume": 39020291905,
+  "sandbox_ms": 0,
+  "state": "building",
+  "stopped": null,
+  "tasks": [
+    {
+      "attempt": 1,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t01",
+      "pr": null,
+      "reason": null,
+      "state": "building"
+    }
+  ],
+  "version": 1
+}
