@@ -5,14 +5,14 @@
   "direction": {
     "title": "Conflict rounds of their own, and a person's pull request closes out its task",
     "sha256": "37972f73cf762a5d9761fc4bafab6dfe80799d475aa1580b9b2797ca9dfe2dca",
-    "updated_at": "2026-12-11T12:50:03Z"
+    "updated_at": "2026-12-11T14:31:22Z"
   },
   "base_sha": "af9932f461e59aba5894b463900d781bd1d34efc",
-  "plan_run": "plan-176-actions-48786086318",
-  "planned_at": "2026-12-11T12:52:05.938Z",
+  "plan_run": "plan-176-actions-48803239123",
+  "planned_at": "2026-12-11T14:34:29.593Z",
   "phase": "questions",
-  "questions_round": 1,
-  "summary": "Two scheduler features from `self-development-m3.md` §2 and §6, in five tasks kept from the previous board. t01 gives conflict rounds their own cap (`MAX_CONFLICT_ROUNDS = 3`, a new `conflict_rounds` in `status.json`; review and writer rounds keep `fix_rounds`) and now also holds `closing.test.ts` (#178), whose `taskStatus()` fixture needs the field. t03 makes the advance that records a merge re-read siblings' `mergeable` (per q1, same step) and start a conflict round. t02 drafts the relay change, t04 routes a merged `Builds #<n> t<NN>` pull request, t05 closes the task out on live reads.",
+  "questions_round": 2,
+  "summary": "Two scheduler changes from `self-development-m3.md` §2 and §6. A conflict round gets a cap of its own (`MAX_CONFLICT_ROUNDS = 3`, a new per-task `conflict_rounds` in `status.json`), so it no longer spends a task's review rounds; and the advance that records a merge re-reads its siblings' `mergeable` in the same step (q1: a) and starts a conflict round at once. A person task also closes out when its own merged pull request names the task in its body (`Builds #<n> t<NN>`); the relay learns to forward it, and every fact is read live.",
   "questions": [
     {
       "id": "q1",
@@ -26,11 +26,11 @@
     }
   ],
   "outline": [
-    "t01 Conflict rounds of their own: `MAX_CONFLICT_ROUNDS = 3` and a per-task `conflict_rounds` in `status.json`, in `schedule.ts`, `status.ts`, `board.ts` and their tests, the `TaskStatus` fixtures (now also `closing.test.ts`), the run-id sum in `build/trigger.ts`, and `docs/agents/plan.md`.",
+    "t01 Conflict rounds of their own: `MAX_CONFLICT_ROUNDS = 3` and `conflict_rounds` in `status.json`, across `schedule.ts`, `status.ts`, `board.ts` and their tests, the `TaskStatus` fixtures (`closing.test.ts` of #178 included), the run-id sum in `build/trigger.ts`, and `docs/agents/plan.md`.",
     "t02 Draft the relay change (`.github/workflows/relay.yml`): forward a closed pull request GitHub reports merged, whatever its head branch; a writer applies the draft before t04 lands.",
-    "t03 The advance that records a merge re-reads the board's other open pull requests' `mergeable` in the same step (q1's answer), retrying a null a few times within the step; a conflict starts a conflict round. Fake GitHub and Workers-runtime tests.",
-    "t04 `personBuildLine()` and the route in `plan/webhook.ts`: a merged pull request whose body has a `Builds #<n> t<NN>` line routes as an advance with a new reason; tests in `plan/webhook.test.ts` and `src/relay.test.ts`.",
-    "t05 The advance re-reads that pull request live (merged into the default branch, body still naming the task, merger with write access, task `person-builds` or `drafted` with dependencies merged) and marks it `merged` with the pull request as its `pr`."
+    "t03 The advance that records a merge re-reads the board's other open pull requests' `mergeable` in the same step (q1: a), retrying a null a few times within the step; a conflict it finds starts a conflict round. Workers-runtime test.",
+    "t04 `personBuildLine()` and the route in `plan/webhook.ts`: a merged pull request whose body has a `Builds #<n> t<NN>` line routes as an advance with a new reason; tests in `plan/webhook.test.ts` and `apps/factory/src/relay.test.ts`.",
+    "t05 The advance re-reads that pull request live (merged into the default branch, body still naming the task, merger with write access, task `person-builds` or `drafted` with dependencies merged) and marks it `merged` with the pull request as its `pr`; Workers-runtime test."
   ],
   "out_of_scope": [],
   "tasks": [],
