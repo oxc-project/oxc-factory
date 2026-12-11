@@ -417,3 +417,4 @@
 - 13:58Z User "go ahead": auto-merge #184 (6c6c736); then #187, #185, #186 one at a time as each merges. plan: run on #176 (bug 15 again). /review posted on #180 as the user. Worker for #172 (merge main into factory/build-155-t03).
 - 15:00Z #184 #187 #185 #186 merged (#181/#182/#183 done; #177 t01 in). User "get all pr merge first": #172 approved at eeec418, auto-merge on; #180 rebases once more after #172 (then nothing else lands before it). #176 stuck on bug 15 (two plan: runs gave questions revisions): bugs 12+15 worker waits until the PRs are merged.
 - 15:18Z #180 merged (AGENTS.md cleanup, docs/adding-agents.md, simple English). All open PRs merged. Bug list: review sandbox lost mid-review twice on #180 (bug 3 again): review should retry, not post a partial comment. Captain spec answers to the user pending confirm.
+- 15:28Z Captain spec b659d43 approved: spec worker opens the docs PR; step 1a session worker queued after bugs 12+15.
