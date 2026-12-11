@@ -368,3 +368,4 @@
 - 02:05Z #137 re-plan published tasks (1706bce): t01 workers-test tests, t02 design-doc status line; r7 reviewed it clean and added plan: approved. Bug 15 (tasks run came back as questions).
 - 02:47Z check-in: #137 t01 building, t02 #160 in review. #159 planning its tasks. Nothing for the user beyond #121 t08.
 - 03:22Z User "Yes": worker session_018ogydaSgFvfkUsd2pAnY5c applies #121 t08's eval.yml draft (comment 7595281171) verbatim on apply/121-t08-eval-workflow; user approves the PR, merges, ticks close-out.
+- 03:29Z t08 apply worker ready: apply/121-t08-eval-workflow @ 633fa4f, byte-identical to the draft; waits for the user's PR approval. Bug 16 (README secrets line; eval.yml timeout).
