@@ -1,5 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vite-plus/test";
 import { PLAN_REPO, boardState, boardView, findRef, parseIssue, taskRuns } from "./plan-board.ts";
+import { TaskDetails } from "./routes/plans/$issue.tsx";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -221,6 +224,12 @@ describe("boardView", () => {
         board: JSON.stringify(board({ tasks: [{ ...task("t01"), files: "docs/" }] })),
       }),
     ).toThrow(/files/);
+    expect(() =>
+      boardView(43, {
+        ...files,
+        board: JSON.stringify(board({ tasks: [{ ...task("t01"), changes: "docs/" }] })),
+      }),
+    ).toThrow(/changes/);
   });
 
   test("a malformed status is dropped with a warning, keeping the board", () => {
@@ -408,6 +417,7 @@ describe("boardView with the questions-first fields", () => {
           title: "Task t01",
           dependsOn: [],
           files: ["docs/"],
+          changes: [],
           brief: "Do it.",
           done: ["It is done."],
           size: "S",
@@ -420,6 +430,7 @@ describe("boardView with the questions-first fields", () => {
           title: "Task t02",
           dependsOn: ["t01"],
           files: ["docs/"],
+          changes: [],
           brief: "Do it.",
           done: ["It is done."],
           size: "S",
@@ -476,5 +487,51 @@ describe("boardView with the questions-first fields", () => {
         approval: { approvedSha: B, by: "maintainer", at: "x" },
       }),
     ).toBe("questions");
+  });
+});
+
+describe("TaskDetails", () => {
+  test("a task that names its changes renders them beside its files", () => {
+    const view = boardView(43, {
+      tip: C,
+      board: JSON.stringify(
+        board({
+          tasks: [{ ...task("t01"), changes: ["apps/factory/src/plan/board.ts"] }],
+        }),
+      ),
+      status: null,
+      approval: null,
+    });
+    const shown = view.tasks.find((viewed) => viewed.id === "t01");
+    if (!shown) throw new Error("t01 is not on the board");
+    expect(shown.changes).toEqual(["apps/factory/src/plan/board.ts"]);
+    const html = renderToStaticMarkup(createElement(TaskDetails, { task: shown }));
+    // The changes come after the files they sit beside, and before the done conditions.
+    const files = html.indexOf("<h4>Files</h4>");
+    const change = html.indexOf("apps/factory/src/plan/board.ts");
+    const done = html.indexOf("<h4>Done when</h4>");
+    expect(files).toBeGreaterThanOrEqual(0);
+    expect(change).toBeGreaterThan(files);
+    expect(done).toBeGreaterThan(change);
+    expect(html).toContain(
+      '<h4>Changes</h4><ul><li class="mono">apps/factory/src/plan/board.ts</li>',
+    );
+  });
+
+  test("a board whose tasks name no changes still renders, files and all", () => {
+    // Every board planned before the planner named changes: the view reads them as empty and the
+    // page shows no changes list, as it did before.
+    const view = boardView(43, {
+      tip: C,
+      board: JSON.stringify(board()),
+      status: null,
+      approval: null,
+    });
+    expect(view.tasks.map((viewed) => viewed.changes)).toEqual([[], []]);
+    for (const viewed of view.tasks) {
+      const html = renderToStaticMarkup(createElement(TaskDetails, { task: viewed }));
+      expect(html).toContain('<h4>Files</h4><ul><li class="mono">docs/</li></ul>');
+      expect(html).not.toContain("Changes");
+    }
   });
 });
