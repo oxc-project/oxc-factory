@@ -8,7 +8,7 @@ Triage reads a repository's issues. When an issue is opened or reopened:
    - A **bug**: it tries to reproduce the bug in the sandbox and finds the root cause.
    - A **feature request**: it judges the request against the skill. It recommends to accept it, decline it or discuss it.
    - Anything else: it classifies the issue, or asks the reporter what it needs to know.
-4. A bug may be reproduced and have a confident root cause. Then triage does not fix it. It hands the bug to the [plan](plan.md) agent:
+4. For a reproduced bug with a confident root cause, triage does not write a fix. It hands the bug to the [plan](plan.md) agent:
    - The issue's plan agent gets a `bug` trigger. The trigger carries the investigation: the summary, the reproduction, the root cause and the files the fix would change. Each part has a size cap.
    - The plan agent writes a one-task board for the fix. The task's area is every path under the build's forbidden-path checks (see [plan](plan.md)).
    - The [build](build.md) agent builds the task. The [review](review.md) agent reviews its pull request, as for any planned task.
