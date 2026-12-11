@@ -360,3 +360,4 @@
 - 23:47Z check-in: no change. Check-in moved to every 4 hours (:46 at 00,04,08,...) while everything waits on the user; set it back to hourly when work moves.
 - 00:10Z The user enqueued #157 (#137 t05).
 - 00:12Z User "Yes": enqueued #158 (#123 t06, incl. .agents/skills/plan/SKILL.md).
+- 00:16Z #157 merged (#137 t05 by hand). Added plan: run on #137 so a re-plan drops or re-scopes t05 (carryStatus keeps merged tasks); review the new board, then approve.
