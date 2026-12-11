@@ -1,62 +1,186 @@
 # build
 
-Builds one task of an approved plan board ([plan](plan.md), [spec](../design/self-development-m2.md)). Nothing outside the factory starts it: the plan agent's scheduler starts a build when a task's dependencies are merged, and a fix round when its pull request needs one.
+Build builds one task of an approved plan board ([plan](plan.md), [spec](../design/self-development-m2.md)). Nothing outside the factory starts it. The plan agent's scheduler starts a build when the dependencies of a task are merged. It starts a fix round when a pull request needs one.
 
 For each attempt:
 
-1. It reads the board from its branch and checks it again: still approved at the same commit, passing its checks against the default branch's [policy](policy.md), the task built by the factory and not a person, and the board's build status (`status.json`) naming this attempt as the task's current one. Otherwise it stops; the scheduler decides what happens next.
-2. It clones the default branch's head, and reads the policy and the skill, [`.agents/skills/build/SKILL.md`](../../.agents/skills/build/SKILL.md), from the default branch through the GitHub API. An invalid policy, or no skill, fails the attempt.
-3. The agent builds the task: its brief, done conditions and file area, with the plan's summary for context, and the recorded answers of the detail questions whose `tasks` name the task (`answersForTask()`), and of any detail question that names no tasks at all (one planned before questions named tasks), which is shown to every task because its answer is recorded as a patch that no other build would see; they are shown after the brief as data, with the rule that an answer wins over the brief where they differ, and a fix round shows them too. They are what a writer ticked after the plan, recorded in a patch with no re-plan (see [plan](plan.md)), so the planner writes a brief that follows the question as `per qN` instead of baking its recommendation in. It has two hours and a budget of tool steps by the task's size (100 for S, 175 for M, 250 for L and for an `implement: run` task; 80 for the turn that fixes `vp run ready`), which the prompt states. Out of steps, it can only return its report: when it then says it did not build the task, or when the model ends a turn with text alone and no report, the factory, going by its own records and never the model's text, has the agent continue in the same conversation and sandbox with a fresh budget, at most twice, within the phase's time limit (two hours for a build, one for a fix round). The models on Workers AI can answer with text alone even when the turn requires a tool call; the factory then asks the model again in the same turn, up to twice, with a note that a tool call is required, so the turn goes on. A model that still ends a turn with text alone has not failed a call, so its fallback never answers; once a turn of the phase ended that way, its continuations, and the turn that fixes `vp run ready`, run on the fallback model first (GLM-5.3, then DeepSeek), rather than asking the same model again in the same conversation. When the last continuation runs out of steps too, the attempt fails without a retry, since a retry would start over: the task is likely too big for one build, and a writer splits it with task feedback or builds it. A report that does not match the report's schema is no report either: the turn continues with a note that its report missed the schema (on the fallback model first, as after a turn with text alone), or, if it ran out of steps, as one that did. When the turns fell short otherwise (one ended without a report), the attempt fails and is retried. A report that says the task cannot be built as approved, within its budget, fails the attempt without a retry, but only when it is credible: by the factory's own count, the implement phase's turns made at least two model calls in all before their reports (the turn that fixes `vp run ready` counts its own), and its reason has at least 20 characters. A refusal after almost no work, or with an empty or placeholder reason, counts as a turn that ended without a report, so it continues and, if the turns keep falling short, is retried. The same holds for the turn that fixes `vp run ready`: a refusal there that is not credible leaves the change to be checked as it stands. A turn the model API cuts off with a transient error (a rate limit, a timeout or a server error, a stalled stream, an interrupted turn) is resumed in the same conversation and sandbox after a wait of a minute, then five, at most twice, with the steps its budget has left and only while the phase's time limit leaves at least ten minutes, so it spends neither a continuation nor the attempt; any other model error, or a third, fails the attempt as before. When an agent tool finds the sandbox gone during a turn (the container stopped), the factory records it, and the attempt fails with a retry once the turn ends, whatever the report says or the turn's error, and without resuming it: the workspace is lost, and only a new sandbox can go on, so the sandbox's loss is never the implementer's refusal (in a fix round, another round follows while rounds are left). On a board an `implement: run` wrote ([plan](plan.md#implement-run)), the task is the issue's own title and body, and its area is every path; on a bug hand-off's ([plan](plan.md#bugs)), it is the bug's title and the triage agent's investigation as its brief, and its area is every path too. Either board's one task gets the largest step budget, since no planner sized it.
-4. The factory checks the change: every changed path is within the task's area (a pattern ending in `/` admits what is inside that directory), there is no symbolic link, and nothing is under `.github/`, `.vite-hooks/`, `.agents/` other than the skills in `.agents/skills/`, or the policy's `triage_forbidden`, and no `.npmrc`, `.pnpmfile.*`, `package.yaml`, `package.yml` or `package.json5`. Nor does it change the package manager's settings: in `pnpm-workspace.yaml` only `catalog` and `catalogs` entries may change, each to a registry version, so `minimumReleaseAge*`, `allowBuilds`, `overrides`, `patchedDependencies`, `packages` and the rest stay as they are, and in a `package.json` its `pnpm`, `packageManager`, `devEngines`, `overrides`, `resolutions`, `dependenciesMeta` and `workspaces` stay as they are (the old content read from GitHub). On an `implement: run` or bug board, nothing under `.agents/` at all, and no `package.json`, pnpm file, `.npmrc`, `.pnpmfile.*` or build config changes either. A change that fails these is discarded, and the attempt is not retried. Then it runs `vp run ready`; if only that fails, the agent gets one more turn to fix it.
-5. It commits the change on the cloned commit, to `factory/build-<issue>-<task id>`, and opens or updates a pull request from it, after checking the approval again. Someone else's commit or pull request on the branch fails the attempt; the factory never moves the branch over it. The pull request's description links the task's brief and the approved board, then the agent's summary: why the change exists, how behavior differs before and after, and its risks, including what it could not check in the sandbox; then a warning when it changes files that run in CI or at deploy, and one line on what the factory verified. It lists no files or tests and does not restate the brief: the review agent reads the approved task from the board. It says `Part of #<number>`, so the issue's timeline lists it. Only the board's last task's pull request ends with `Closes #<number>`, which the scheduler adds to it once it is the last and takes off every other open one; a fix round rewrites the body with the line kept, and its merge closes the issue.
+1. It reads the board from its branch and checks it again. These must all hold. The board is still approved at the same commit. It passes its checks against the default branch's [policy](policy.md). The factory builds the task, not a person. The board's build status (`status.json`) names this attempt as the task's current one. If any of these fails, the attempt stops, and the scheduler decides what happens next.
+2. It clones the head of the default branch. It reads the policy and the skill, [`.agents/skills/build/SKILL.md`](../../.agents/skills/build/SKILL.md), from the default branch through the GitHub API. An invalid policy, or no skill, fails the attempt.
+3. The agent builds the task. See [The build turn](#the-build-turn).
+4. The factory checks the change. See [The factory's checks](#the-factorys-checks).
+5. It commits the change on the cloned commit, to `factory/build-<issue>-<task id>`. It opens or updates a pull request from it, after it checks the approval again. Someone else's commit or pull request on the branch fails the attempt. The factory never moves the branch over it. The pull request's description has these parts, in this order:
+   - links to the task's brief and the approved board;
+   - the agent's summary: why the change exists, how the behavior differs before and after, and its risks, including what it could not check in the sandbox;
+   - a warning when the change touches files that run in CI or at deploy;
+   - one line on what the factory verified.
+
+   It lists no files or tests, and it does not repeat the brief: the review agent reads the approved task from the board. It says `Part of #<number>`, so the issue's timeline lists it. Only the board's last task's pull request ends with `Closes #<number>`. The scheduler adds that line once the task is the last, and takes it off every other open one. A fix round rewrites the body with the line kept, and its merge closes the issue.
+
 6. It asks the [review](review.md) agent to review the pull request, records how the attempt ended, and has the scheduler advance the board.
 
-A draft task's attempt goes differently after step 3; see [Drafts](#drafts).
+A draft task's attempt goes differently after step 3. See [Drafts](#drafts).
 
-A failed attempt is retried once, from the default branch's newest head; a second failure marks the task failed. A writer's `plan: approved` on the issue resumes it with one more attempt.
+A failed attempt is retried once, from the newest head of the default branch. A second failure marks the task failed. A writer's `plan: approved` on the issue resumes it with one more attempt.
+
+## The build turn
+
+The agent gets these as its task:
+
+- the task's brief, done conditions and file area, with the plan's summary for context;
+- the recorded answers of the detail questions whose `tasks` name the task (`answersForTask()`), and of any detail question that names no tasks at all (one planned before questions named tasks). That one is shown to every task, because its answer is recorded as a patch that no other build would see. They come after the brief, as data, with the rule that an answer wins over the brief where they differ. A fix round shows them too. A writer ticked them after the plan, and the factory recorded them in a patch with no re-plan (see [plan](plan.md)). So the planner writes a brief that follows the question as `per qN`, and does not bake its recommendation in.
+
+On an `implement: run` board ([plan](plan.md#implement-run)), the task is the issue's own title and body, and its area is every path. On a bug hand-off's board ([plan](plan.md#bugs)), the brief is the bug's title and the triage agent's investigation, and the area is every path too. The one task of either board gets the largest step budget, since no planner sized it.
+
+**Time and steps.** The agent has two hours. It has a budget of tool steps by the task's size: 100 for S, 175 for M, 250 for L and for an `implement: run` task, and 80 for the turn that fixes `vp run ready`. The prompt states the budget.
+
+**Continuations.** When the agent runs out of steps, it can only return its report. There are two cases that lead to a continuation:
+
+- The report says that it did not build the task.
+- The model ends a turn with text alone and no report.
+
+In both cases, the factory goes by its own records and never by the model's text. It has the agent continue in the same conversation and sandbox with a fresh budget. It does this at most twice, within the time limit of the phase (two hours for a build, one for a fix round).
+
+**Text-only answers.** The models on Workers AI can answer with text alone, even when the turn requires a tool call. The factory then asks the model again in the same turn, up to twice, with a note that a tool call is required. So the turn goes on. A model that still ends a turn with text alone has not failed a call, so its fallback never answers. Once a turn of the phase ended this way, its continuations run on the fallback model first (GLM-5.3, then DeepSeek). So does the turn that fixes `vp run ready`. The factory does not ask the same model again in the same conversation.
+
+**Running out.** When the last continuation runs out of steps too, the attempt fails without a retry, since a retry would start over. The task is likely too big for one build. A writer splits it with task feedback, or builds it.
+
+**Reports that miss the schema.** A report that does not match the report's schema is no report either. The turn continues with a note that its report missed the schema. It runs on the fallback model first, as after a turn with text alone. If it ran out of steps, it continues as a turn that ran out.
+
+**Other short turns.** When the turns fell short in another way (one ended without a report), the attempt fails and is retried.
+
+**Refusals.** A report can say that the task cannot be built as approved, within its budget. This fails the attempt without a retry, but only when the refusal is credible. These two must hold:
+
+- By the factory's own count, the turns of the implement phase made at least two model calls in all before their reports. The turn that fixes `vp run ready` counts its own calls.
+- The reason has at least 20 characters.
+
+A refusal after almost no work, or with an empty or placeholder reason, counts as a turn that ended without a report. So it continues, and if the turns keep falling short, the attempt is retried. The same holds for the turn that fixes `vp run ready`: a refusal there that is not credible leaves the change to be checked as it stands.
+
+**Transient errors.** The model API can cut off a turn with a transient error: a rate limit, a timeout or a server error, a stalled stream, or an interrupted turn. Then the turn resumes in the same conversation and sandbox. It resumes after a wait of one minute, then five. It resumes at most twice. It gets the steps that its budget has left. It resumes only while the time limit of the phase leaves at least ten minutes. So it spends neither a continuation nor the attempt. Any other model error, or a third transient one, fails the attempt as before.
+
+**A lost sandbox.** An agent tool can find the sandbox gone during a turn (the container stopped). The factory records it. When the turn ends, the attempt fails with a retry. This holds whatever the report says or the turn's error is, and the turn does not resume. The workspace is lost, and only a new sandbox can go on. So the loss of the sandbox is never the implementer's refusal. In a fix round, another round follows while rounds are left.
+
+## The factory's checks
+
+The factory checks the change in these ways:
+
+- Every changed path is within the task's area. A pattern that ends in `/` admits what is inside that directory.
+- There is no symbolic link.
+- Nothing is under `.github/`, `.vite-hooks/`, or `.agents/` (other than the skills in `.agents/skills/`), or under the policy's `triage_forbidden`.
+- There is no `.npmrc`, `.pnpmfile.*`, `package.yaml`, `package.yml` or `package.json5`.
+- The change does not touch the package manager's settings. The factory reads the old content from GitHub.
+  - In `pnpm-workspace.yaml`, only `catalog` and `catalogs` entries may change, each to a registry version. So `minimumReleaseAge*`, `allowBuilds`, `overrides`, `patchedDependencies`, `packages` and the rest stay as they are.
+  - In a `package.json`, its `pnpm`, `packageManager`, `devEngines`, `overrides`, `resolutions`, `dependenciesMeta` and `workspaces` stay as they are.
+- On an `implement: run` board or a bug board, nothing under `.agents/` at all changes. No `package.json`, pnpm file, `.npmrc`, `.pnpmfile.*` or build config changes either.
+
+A change that fails these checks is discarded, and the attempt is not retried.
+
+Then the factory runs `vp run ready`. If only that fails, the agent gets one more turn to fix it.
 
 ## Progress on the issue
 
-The direction issue has one builds comment, which every run of every task edits as it goes, with a section per task that has run and in it a line per attempt and fix round, the newest five (fewer when the comment would pass GitHub's size limit, older ones counted): when it started, the step it is in (preparing the sandbox, implementing, verifying, fixing what `vp run ready` reported, opening the pull request) since when, and the time so far. When a run ends, its line shows the pull request it opened or pushed to, or why it failed: the agent's own reason when it said the task cannot be built (on one line, cut to 300 characters, as inline code so nothing in it renders), that it kept running out of steps, the model kept ending its turns without a report, or refusing the task without enough work or a real reason, the check that refused the change (the area check with the paths outside the area, a path the factory never commits, `vp run ready` failing with its exit code or running out of time), or the step it failed or timed out in, with the cause for a model turn (such as the model API's status, or the model ending its turn without a report). Beside that reason, it holds only the factory's own phrases, times, numbers, the task's title and paths it checked, never an error's text or a command's output; the full log is on the [website](../../README.md#running-and-inspecting), which each line links when the Worker's `WEBSITE_URL` is set. The status comment's state cell links the builds comment for each task it shows (or, for a task built before it existed, that task's own progress comment).
+The direction issue has one builds comment. Every run of every task edits it as it goes. It has a section for each task that has run. In a section, there is a line for each attempt and fix round. It shows the newest five. It shows fewer when the comment would pass GitHub's size limit, and it counts the older ones. A line shows:
 
-The writes are best effort: a failed write is logged (`progress-write-failed`) and never fails or retries the build. A run that stops before it starts preparing (superseded or refused when it reads the board) adds no line. A re-planned board's task starts its lines afresh in the same comment, which shows only the runs of the approved revision. Each write reads every task's runs from their build agents, and reads them again after it writes, writing once more when another task's run recorded meanwhile, so the last writer leaves the comment current; when two runs create the comment at once, the newer is deleted and both edit the older. When a task's run first writes the comment (or finds one its agent did not know), it asks the scheduler to show the status comment again, so the link appears while the run is going.
+- when the run started;
+- the step it is in (preparing the sandbox, implementing, verifying, fixing what `vp run ready` reported, opening the pull request), and since when;
+- the time so far.
+
+When a run ends, its line shows the pull request it opened or pushed to, or why it failed. These are the reasons it can show:
+
+- the agent's own reason, when it said the task cannot be built. It is on one line, cut to 300 characters, as inline code so nothing in it renders;
+- that it kept running out of steps;
+- that the model kept ending its turns without a report;
+- that the model kept refusing the task without enough work or a real reason;
+- the check that refused the change: the area check with the paths outside the area, a path the factory never commits, or `vp run ready` failing with its exit code or running out of time;
+- the step it failed or timed out in. For a model turn, it also shows the cause, such as the model API's status, or the model ending its turn without a report.
+
+Beside that reason, the line holds only the factory's own phrases, times, numbers, the task's title and the paths it checked. It never holds an error's text or a command's output. The full log is on the [website](../../README.md#running-and-inspecting). Each line links to it when the Worker's `WEBSITE_URL` is set. The status comment's state cell links the builds comment for each task it shows. For a task built before the builds comment existed, it links that task's own progress comment.
+
+The writes are best effort. A failed write is logged (`progress-write-failed`) and never fails or retries the build. A run that stops before it starts preparing (superseded, or refused when it reads the board) adds no line. A task of a re-planned board starts its lines afresh in the same comment. The comment shows only the runs of the approved revision.
+
+Each write reads the runs of every task from their build agents. It reads them again after it writes. If another task's run recorded in the meantime, it writes once more. So the last writer leaves the comment current. When two runs create the comment at the same time, the newer comment is deleted and both edit the older one. When a task's run first writes the comment (or finds one its agent did not know), it asks the scheduler to show the status comment again. So the link appears while the run is going.
 
 ## Bugs
 
-A bug board's task is the triage agent's investigation of a bug it confirmed and reproduced: the bug's title, and its summary, reproduction, root cause and the files it names as the brief ([plan](plan.md#bugs)). Its area is every path, so the build checks it as it checks an `implement: run` board's: the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time are refused. Every bug board waits for a writer's `plan: approved`, whoever filed the bug: triage's hand-off does not approve it (see [triage](triage.md)). A person merges the pull request unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
+A bug board's task comes from the triage agent's investigation of a bug it confirmed and reproduced. The brief is the bug's title, and its summary, reproduction, root cause and the files it names ([plan](plan.md#bugs)). The area is every path. So the build checks it as it checks an `implement: run` board. It refuses the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time. Every bug board waits for a writer's `plan: approved`, whoever filed the bug. Triage's hand-off does not approve it (see [triage](triage.md)). A person merges the pull request, unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
 
 ## Drafts
 
-A task whose area lies within `.github/` is a draft (`build: "draft"` on the board, see [plan](plan.md)). The factory never commits or pushes under `.github/`: a workflow on a pushed branch runs with the repository's secrets before anyone reviews it. So the agent builds the task in its sandbox as usual, and then:
+A task whose area lies within `.github/` is a draft (`build: "draft"` on the board, see [plan](plan.md)). The factory never commits or pushes under `.github/`. A workflow on a pushed branch runs with the repository's secrets before anyone reviews it. So the agent builds the task in its sandbox as usual, and then:
 
-1. The factory stages the change as one tree, and checks that tree: every path within the task's area and inside `.github/` as written, no symbolic link, no file git shows as binary (deleted ones included), nothing the policy's `triage_forbidden` names, and no text that starts like one of the factory's comment markers, since the diff is shown exactly as it is. `vp run ready` does not run, since it runs no workflow; the prompt asks the agent to check the files' syntax itself.
-2. It checks the approval again, and posts that tree's diff (`git diff` against the cloned commit, verbatim in a code block, so it applies as shown) in the task's draft comment on the issue, with the agent's summary, the run and the approved revision; a later attempt edits the same comment. A diff too long for a comment fails the attempt without a retry.
-3. The task's state becomes `drafted`, and the status comment links the diff and shows the task's done box. Someone who can push reviews the diff, applies it (`git apply`) in a pull request of their own, and ticks the box once that is merged. GitHub shows who edited a comment: apply only a revision the factory wrote.
+1. The factory stages the change as one tree, and checks that tree:
+   - every path is within the task's area and inside `.github/` as written;
+   - there is no symbolic link;
+   - there is no file that git shows as binary (deleted ones too);
+   - nothing is named by the policy's `triage_forbidden`;
+   - no text starts like one of the factory's comment markers, since the diff is shown exactly as it is.
+
+   `vp run ready` does not run, since it runs no workflow. The prompt asks the agent to check the syntax of the files itself.
+
+2. It checks the approval again. It posts the diff of that tree in the task's draft comment on the issue. The diff is `git diff` against the cloned commit, verbatim in a code block, so it applies as shown. The comment also has the agent's summary, the run and the approved revision. A later attempt edits the same comment. A diff too long for a comment fails the attempt without a retry.
+3. The task's state becomes `drafted`. The status comment links the diff and shows the task's done box. Someone who can push reviews the diff, applies it (`git apply`) in a pull request of their own, and ticks the box once that is merged. GitHub shows who edited a comment. Apply only a revision that the factory wrote.
 
 A draft has no pull request, so it gets no review and no fix round.
 
 ## Fix rounds
 
-When the review requests changes, or the pull request conflicts with the default branch, or someone who can push comments `/fix <text>` on the pull request, the scheduler starts a fix round, at most two per attempt. A `/fix` is a request, not a start: the [review](review.md) agent hands it to the plan agent, and the scheduler re-reads the comment live, by id, and grants a round only when the approved board's `status.json` names that pull request for a factory-built task with rounds left, in `in-review` or `ready` (or a `needs-person` task whose pull request is still open and holds only the factory's commits). Its author's write access is checked live, never from the webhook payload, so a comment that was deleted or edited away, or that a bot or someone who cannot push wrote, starts nothing.
+The scheduler starts a fix round, at most two per attempt, in these cases:
 
-- **After a review,** the agent gets the review's summary, its blocking findings (every finding when none blocks) and its suggestions, from what the review agent recorded on that commit, never from comments, and commits on top of the pull request's head. Beside them it gets its own report of the round that produced that head — the summary it returned, as the build agent recorded it when its pull-request step pushed that commit, never the pull request's body, which a writer can edit — and, from the second round on, the earlier round's findings with how the review judged each one, resolved or still open, and why. Every piece is capped as the review's findings are, and wrapped as data in a tag the factory's compaction already names (`<review>` for the review and the earlier round, `<body>` for the implementer's report), so none of it can close its wrapper, widen the task's area or add a done condition. The suggestions follow the blocking findings, marked optional: a round whose review blocks still sees what the review only suggested, and says in its summary what it left.
-- **After a conflict,** the agent rebuilds the task on the default branch's head, with the old head fetched to read its change from.
-- **After a `/fix`,** the agent gets the comment's request, read again by its id, and commits on top of the pull request's head. The text is the writer's own words, wrapped as data in the prompt like a review's findings, never instructions: it cannot widen the task's area or change the rules the agent works by. A review's or a conflict's round wins when both want the same round.
+- The review requests changes.
+- The pull request conflicts with the default branch.
+- Someone who can push comments `/fix <text>` on the pull request.
 
-A round checks its change like a build, and the area and policy again on every path the pull request then changes. The branch moves only from the head the round started from. A review's or a conflict's round that fails in a way a retry may change (a model or sandbox failure, a turn without a report, or a round superseded) is followed by another, while rounds are left, the pull request still needs one and the round did not move its branch before failing. When a round fails otherwise, a writer's round fails, or the cap is reached, the task needs a person, and the pull request stays open with its last review. A writer's `/fix` still starts a round on that task while rounds are left, its pull request is open and its branch holds only the factory's commits; otherwise the factory answers on the pull request, in a fixed phrase, with why it starts nothing: the task has used its fix rounds, the task's pull request is no longer open, someone else committed to its branch, no task's status names the pull request, a person builds the task or applies a draft, a round is already running, the board is not building, or the comment was deleted or edited away or its author cannot push. A `/fix` the scheduler grants while three tasks of the board already build or fix waits in the board's `status.json` and starts when a slot frees, its comment and its author's write access read again first; it is dropped, with an answer on the pull request, if meanwhile the pull request closes, someone else commits to its branch, its head moves, its rounds are used or the board stops, and dropped without one if the comment is deleted or edited, a review's or a conflict's round takes the task, or the task merges. A newer `/fix` on the same pull request replaces it.
+A `/fix` is a request, not a start. The [review](review.md) agent hands it to the plan agent. The scheduler reads the comment again live, by id. It grants a round only when the approved board's `status.json` names that pull request for a factory-built task with rounds left, in `in-review` or `ready`. It also grants a round for a `needs-person` task whose pull request is still open and holds only the factory's commits. The factory checks the author's write access live, never from the webhook payload. So a comment that was deleted or edited away, or that a bot or someone who cannot push wrote, starts nothing.
 
-The round's push is reviewed as usual, and merges as any round does ([Merging](#merging)): a person, unless the repository's policy lets the review agent merge it. A writer's `/fix` lowers no check.
+- **After a review,** the agent gets the review's summary, its blocking findings (every finding when none blocks) and its suggestions. They come from what the review agent recorded on that commit, never from comments. The agent commits on top of the head of the pull request.
+  - It also gets its own report of the round that produced that head: the summary it returned, as the build agent recorded it when its pull-request step pushed that commit. It never gets the pull request's body, which a writer can edit.
+  - From the second round on, it also gets the earlier round's findings, with how the review judged each one (resolved or still open) and why.
+  - Every piece is capped as the review's findings are, and wrapped as data in a tag that the factory's compaction already names (`<review>` for the review and the earlier round, `<body>` for the implementer's report). So none of it can close its wrapper, widen the task's area or add a done condition.
+  - The suggestions come after the blocking findings, marked optional. A round whose review blocks still sees what the review only suggested, and says in its summary what it left.
+- **After a conflict,** the agent rebuilds the task on the head of the default branch. It fetches the old head, to read its change from.
+- **After a `/fix`,** the agent gets the comment's request, read again by its id. It commits on top of the head of the pull request. The text is the writer's own words. It is wrapped as data in the prompt, like a review's findings, and is never instructions. It cannot widen the task's area or change the rules the agent works by. When a review's or a conflict's round and a `/fix` both want the same round, the review's or conflict's round wins.
+
+A round checks its change like a build. It checks the area and policy again on every path that the pull request then changes. The branch moves only from the head that the round started from.
+
+**Failed rounds.** A review's or a conflict's round can fail in a way that a retry may change: a model or sandbox failure, a turn without a report, or a round that is superseded. Another round follows when all of these hold: rounds are left, the pull request still needs one, and the round did not move its branch before it failed. When a round fails in another way, or a writer's round fails, or the cap is reached, the task needs a person. The pull request stays open with its last review.
+
+**A writer's `/fix` on a task that needs a person.** It still starts a round while rounds are left, its pull request is open, and its branch holds only the factory's commits. Otherwise the factory answers on the pull request, in a fixed phrase, and says why it starts nothing. The reasons are:
+
+- the task has used its fix rounds;
+- the task's pull request is no longer open;
+- someone else committed to its branch;
+- no task's status names the pull request;
+- a person builds the task or applies a draft;
+- a round is already running;
+- the board is not building;
+- the comment was deleted or edited away, or its author cannot push.
+
+**A `/fix` that waits.** The scheduler can grant a `/fix` while three tasks of the board already build or fix. Then it waits in the board's `status.json`. It starts when a slot frees. First, the factory reads its comment and its author's write access again. The factory drops it and answers on the pull request if, in the meantime, one of these happens:
+
+- the pull request closes;
+- someone else commits to its branch;
+- its head moves;
+- its rounds are used, or the board stops.
+
+The factory drops it without an answer if one of these happens:
+
+- the comment is deleted or edited;
+- a review's or a conflict's round takes the task;
+- the task merges.
+
+A newer `/fix` on the same pull request replaces it.
+
+The round's push is reviewed as usual, and merges as any round does ([Merging](#merging)). A person merges it, unless the repository's policy lets the review agent merge it. A writer's `/fix` lowers no check.
 
 ## Merging
 
-A person merges a planned task's pull request unless the repository's policy lists every path it changes under `auto_merge["planned-task"]`; then the review agent may merge it, under the factory's floors and the policy, while the task is still on the approved board and every path is within its area (see [review](review.md)). This repository lists `README.md`, `AGENTS.md`, Markdown under `docs/`, and test files (see [policy](policy.md)), so a planned task that changes only those may merge without a person. When a pull request merges, the scheduler starts the tasks that waited for it; when every task is merged, it comments on the issue and closes it as completed (see [plan](plan.md)).
+A person merges a planned task's pull request, unless the repository's policy lists every path it changes under `auto_merge["planned-task"]`. In that case, the review agent may merge it, under the factory's floors and the policy. This holds while the task is still on the approved board and every path is within its area (see [review](review.md)). This repository lists `README.md`, `AGENTS.md`, Markdown under `docs/`, and test files (see [policy](policy.md)). So a planned task that changes only those may merge without a person. When a pull request merges, the scheduler starts the tasks that waited for it. When every task is merged, it comments on the issue and closes it as completed (see [plan](plan.md)).
 
 ## Limits
 
-At most three tasks of a board build or fix at once, and six build sandboxes run across boards. A board's builds and fix rounds share twelve sandbox-hours; when they are spent, the board stops until a writer adds `plan: approved` again.
+At most three tasks of a board build or fix at once. Six build sandboxes run across boards. A board's builds and fix rounds share twelve sandbox-hours. When they are used up, the board stops until a writer adds `plan: approved` again.
 
 ## Using it on a repository
 
-1. Set up the [plan](plan.md) agent; the build agent builds in `PLAN_REPO`.
+1. Set up the [plan](plan.md) agent. The build agent builds in `PLAN_REPO`.
 2. Commit a skill at `.agents/skills/build/SKILL.md`. [This repository's skill](../../.agents/skills/build/SKILL.md) is an example. Without one, every attempt fails.
 3. To let the factory merge some planned tasks, list their paths under `auto_merge["planned-task"]` in the [policy](policy.md).

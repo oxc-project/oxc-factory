@@ -1338,8 +1338,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   /**
    * Records `update` in the task's build agent and shows it in the issue's builds comment, with
    * every task's runs (`renderBuilds()`): edited by the id the agent keeps, else found by its
-   * marker among the App's comments, else created (`upsertBuildsComment()`). Best effort: a failed write never fails or retries the
-   * build. A step, so a replay never writes again; a retried step finds the comment it created.
+   * marker among the App's comments, else created (`upsertBuildsComment()`). Best effort: a
+   * failed write never fails or retries the build. A step, so a replay never writes again; a
+   * retried step finds the comment it created.
    */
   async #progress(
     step: ThinkWorkflowStep,
