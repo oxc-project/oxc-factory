@@ -6,6 +6,7 @@
     "dev": "vp dev",
     "build": "vp build",
     "test": "vp test",
+    "test:changed": "vp test --changed",
     "deploy": "cf deploy",
     "typegen": "cf workers types"
   },

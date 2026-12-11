@@ -4,6 +4,7 @@
  * whatever report the model gives then. Pure, so it is unit-tested.
  */
 import type { BoardTask } from "../plan/board.ts";
+import type { FixCause } from "../plan/schedule.ts";
 
 /** Steps for a build or fix round's `implement` turn, by the task's size on the board. */
 export const STEP_BUDGETS: Readonly<Record<BoardTask["size"], number>> = { S: 100, M: 175, L: 250 };
@@ -12,12 +13,30 @@ export const STEP_BUDGETS: Readonly<Record<BoardTask["size"], number>> = { S: 10
 export const GATE_STEP_BUDGET = 80;
 
 /**
+ * Steps for a review's or a writer's fix round's `implement` turn: it changes what the findings or
+ * the request name on a change already built, so it needs a fraction of the build's steps. A turn
+ * that runs out continues (`MAX_CONTINUATIONS`), so a round that needs more still gets it.
+ */
+export const FIX_STEP_BUDGETS: Readonly<Record<BoardTask["size"], number>> = {
+  S: 50,
+  M: 80,
+  L: 120,
+};
+
+/**
  * The `implement` turn's budget. An `implement: run` board's or a bug hand-off's one task is the
  * issue or the bug as written, which no planner sized (its board says `M`), and its area is the
- * whole repository, so it gets the largest.
+ * whole repository, so it gets the largest. A review's or a writer's fix round gets
+ * `FIX_STEP_BUDGETS`; a conflict's round rebuilds the task on the new default head, so it gets
+ * the build's.
  */
-export function implementStepBudget(task: Pick<BoardTask, "size">, wide: boolean): number {
-  return STEP_BUDGETS[wide ? "L" : task.size];
+export function implementStepBudget(
+  task: Pick<BoardTask, "size">,
+  wide: boolean,
+  fix: FixCause | null = null,
+): number {
+  const budgets = fix === "review" || fix === "writer" ? FIX_STEP_BUDGETS : STEP_BUDGETS;
+  return budgets[wide ? "L" : task.size];
 }
 
 /**

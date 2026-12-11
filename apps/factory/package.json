@@ -7,6 +7,7 @@
     "build": "cf build",
     "deploy": "cf deploy",
     "test": "vp test && vp test --config vitest.workers.config.ts --no-fsModuleCache",
+    "test:changed": "vp test --changed && vp test --config vitest.workers.config.ts --no-fsModuleCache --changed",
     "typegen": "cf workers types",
     "typecheck": "cf workers types && vp check --no-fmt --no-lint"
   },

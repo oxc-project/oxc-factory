@@ -31,7 +31,7 @@ The agent gets these as its task:
 
 On an `implement: run` board ([plan](plan.md#implement-run)), the task is the issue's own title and body, and its area is every path. On a bug hand-off's board ([plan](plan.md#bugs)), the brief is the bug's title and the triage agent's investigation, and the area is every path too. The one task of either board gets the largest step budget, since no planner sized it.
 
-**Time and steps.** The agent has two hours. It has a budget of tool steps by the task's size: 100 for S, 175 for M, 250 for L and for an `implement: run` task, and 80 for the turn that fixes `vp run ready`. The prompt states the budget.
+**Time and steps.** The agent has two hours. It has a budget of tool steps by the task's size: 100 for S, 175 for M, 250 for L and for an `implement: run` task, and 80 for the turn that fixes `vp run ready`. A fix round for review findings or a writer's `/fix` changes a change already built, so its budget is smaller: 50, 80 and 120. A conflict's round rebuilds the task on the new default branch, so it keeps the build's budget. The prompt states the budget.
 
 **Continuations.** When the agent runs out of steps, it can only return its report. There are two cases that lead to a continuation:
 
@@ -74,7 +74,7 @@ The factory checks the change in these ways:
 
 A change that fails these checks is discarded, and the attempt is not retried.
 
-Then the factory runs `vp run ready`. If only that fails, the agent gets one more turn to fix it.
+Then the factory runs `vp run ready`. If only that fails, the agent gets one more turn to fix it. In a fix round, when the repository's root `package.json` defines a `ready:changed` script, the factory runs that instead, after moving HEAD to the commit the round's change is made on (keeping the files), so the whole change is uncommitted for tools that check only what changed. The repository's own required check, the full `vp run ready` in CI here, still gates the merge. In this repository, `ready:changed` runs the tests with Vitest's `--changed`, and the Workers-runtime group whole unless only Markdown changed. A docs-only round's gate took 9 seconds instead of about 5 minutes.
 
 ## Progress on the issue
 

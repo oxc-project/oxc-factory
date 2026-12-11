@@ -501,15 +501,16 @@ export function resumePrompt(steps: number): string {
 }
 
 /** The gate's failure, for the agent's one chance to fix it. */
-export function gatePrompt(log: string, steps: number): string {
+export function gatePrompt(log: string, steps: number, command = "vp run ready"): string {
+  const gate = `\`${command}\``;
   return [
-    "The factory ran `vp run ready` on your change, and it failed. The tail of its output:",
+    `The factory ran ${gate} on your change, and it failed. The tail of its output:`,
     "",
     "<gate>",
     escapeWrapperTags(log.trim() || "(no output)"),
     "</gate>",
     "",
     ...budgetSection(steps),
-    "Fix the change so that it passes, still only within the task's area, and run `vp run ready` yourself before you finish. This is the last chance: if it fails again, the factory discards the change. Then return the build report again.",
+    `Fix the change so that it passes, still only within the task's area, and run ${gate} yourself before you finish. This is the last chance: if it fails again, the factory discards the change. Then return the build report again.`,
   ].join("\n");
 }
