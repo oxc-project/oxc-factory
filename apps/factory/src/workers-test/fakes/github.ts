@@ -400,6 +400,28 @@ export class FakeGitHub {
     return issue;
   }
 
+  /**
+   * Adds `label` to issue `number` as `actor` did in the timeline: the label on the issue, and a
+   * `labeled` event for it at `at` (now by default). For what a person does while a run is going,
+   * which no seed can say beforehand.
+   */
+  labelIssue(number: number, label: string, options: { actor?: string; at?: string } = {}): void {
+    const issue = this.#issues.get(number);
+    if (issue === undefined) throw new Error(`The fake has no issue #${number}.`);
+    const at = options.at ?? iso(new Date());
+    if (!issue.labels.some((current) => current.name === label)) {
+      issue.labels.push(this.#label(label));
+    }
+    issue.events.push({
+      id: this.#id(),
+      event: "labeled",
+      actor: this.#user(options.actor ?? "maintainer"),
+      createdAt: at,
+      label,
+    });
+    issue.updatedAt = at;
+  }
+
   /** Seeds a pull request, with the issue GitHub gives it. */
   seedPullRequest(options: SeedPullOptions): FakePull {
     const created = at(options.number * 2000);

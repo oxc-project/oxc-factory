@@ -167,6 +167,22 @@ describe("the fake GitHub", () => {
     ]);
   });
 
+  it("adds a label a person set mid-run, with the event that shows who did", () => {
+    fakeGitHub().seedIssue({ number: 7, title: "A direction", createdAt: "2026-01-01T00:00:00Z" });
+    fakeGitHub().labelIssue(7, "plan: run", { actor: "maintainer", at: "2026-01-01T00:01:00Z" });
+
+    const issue = fakeGitHub().issue(7);
+    expect(issue?.labels.map((label) => label.name)).toEqual(["plan: run"]);
+    expect(issue?.events).toEqual([
+      expect.objectContaining({
+        event: "labeled",
+        label: "plan: run",
+        createdAt: "2026-01-01T00:01:00Z",
+        actor: expect.objectContaining({ login: "maintainer", type: "User" }),
+      }),
+    ]);
+  });
+
   it("lists a commit's tree with its directories, which can be walked down", async () => {
     const github = fakeGitHub();
     const commit = await github.seedCommit({
