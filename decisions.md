@@ -225,3 +225,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-11 00:49Z (r7): #137 q6, q7
 - The re-plan after #157 asked whether to undo the two deferrals (q6 tests in auto_merge, q7 small-bug auto-approval), recommending b (undo). User: "Yes" to a for both: the deferrals stand. r7 ticked a as the user.
+
+## 2026-12-11 02:43Z (r7): #159 q1
+- User: "Yes" to a (an optional `changes` list per task, checked against `files`). r7 unticked and re-ticked a as the user.
