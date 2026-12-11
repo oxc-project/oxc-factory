@@ -1,6 +1,6 @@
 # Spec: self-development M3, fewer hands on a board
 
-Status: draft, 2026-12-11. A writer answers §10; then the factory builds it as the directions in §9.
+Status: approved on 2026-12-11 with the recommendations in §10, directions 1 and 2 of §9 filed at once (H). Built as the directions in §9.
 
 M1 (`docs/design/self-development-m1.md`) plans a direction onto a board; M2 (`docs/design/self-development-m2.md`) builds the board, one pull request per task, with a person merging what the policy does not list. M3 finishes #25: it takes the person off the steps that need no judgement, so a board goes from approval to its last merge with a writer's attention only where a merge can change what the factory trusts.
 
@@ -122,32 +122,34 @@ As M2 §6, plus:
 
 ## 9. Order of work
 
-Three directions, filed in this order, with file areas that do not overlap, so they can build at once. Each is a direction issue for `plan: run`.
+Three directions with file areas that do not overlap. Directions 1 and 2 are filed at the same time and build in parallel (§10 H); direction 3 is filed after #155 lands. Each is a direction issue for `plan: run`.
 
-| #   | Direction                                                                                           | Area                                                                                                                                                                                                | Gate                                                                         |
-| --- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| 1   | Conflicts and close-outs: §2 (own cap, advance siblings on merge) and §6 (person pull request link) | `plan/{schedule,status,advance,webhook,workflow,report}.ts` (+tests), `.github/workflows/relay.yml` (a draft), `docs/agents/plan.md`                                                                | none; first, since §0 ranks conflicts second only to merges                  |
-| 2   | The merge widening machinery: §1's `auto_merge_except`, `importsDenied()`; step 1's policy change   | `policy.ts`, `review/report.ts`, `review/workflow.ts` (+tests), `docs/agents/policy.md`, `docs/agents/review.md`; `.agents/policy.json` by a person                                                 | a person merges all of it (the gate itself); step 2 waits on #155 t05's data |
-| 3   | Budgets and the coordinator: §5, then §4                                                            | `build/outcome.ts`, `review/agent.ts`, `plan/agent.ts`, a new `plan/reply.ts`, `plan/prompt.ts`, `.agents/skills/plan/SKILL.md`, `docs/agents/plan.md` (the budget section only, after direction 1) | after #155 lands (its `review/` and `build/` changes)                        |
+| #   | Direction                                                                                           | Area                                                                                                                                                                                                | Gate                                                                                              |
+| --- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| 1   | Conflicts and close-outs: §2 (own cap, advance siblings on merge) and §6 (person pull request link) | `plan/{schedule,status,advance,webhook,workflow,report}.ts` (+tests), `.github/workflows/relay.yml` (a draft), `docs/agents/plan.md`                                                                | filed now, beside 2                                                                               |
+| 2   | The merge widening machinery: §1's `auto_merge_except`, `importsDenied()`; step 1's policy change   | `policy.ts`, `review/report.ts`, `review/workflow.ts` (+tests), `docs/agents/policy.md`, `docs/agents/review.md`; `.agents/policy.json` by a person                                                 | filed now, beside 1; a person merges all of it (the gate itself); step 2 waits on #155 t05's data |
+| 3   | Budgets and the coordinator: §5, then §4                                                            | `build/outcome.ts`, `review/agent.ts`, `plan/agent.ts`, a new `plan/reply.ts`, `plan/prompt.ts`, `.agents/skills/plan/SKILL.md`, `docs/agents/plan.md` (the budget section only, after direction 1) | after #155 lands (its `review/` and `build/` changes)                                             |
 
-Directions 1 and 3 both touch `docs/agents/plan.md` and the plan agent: 3 starts after 1 merges, or its board's area names separate sections. `review/agent.ts` (direction 3) is outside direction 2's area.
+Directions 1 and 2 share no file: 1 stays in `plan/`, the relay and the plan page; 2 in `policy.ts`, the review agent's merge decision and their pages. Directions 1 and 3 both touch `docs/agents/plan.md` and the plan agent, so 3 is filed after 1 merges, as well as after #155. `review/agent.ts` (direction 3) is outside direction 2's area.
 
 Done when: a board's sibling merge starts a conflict round within one advance and spends no review round; a person's pull request with `Builds #<n> tNN` closes the task out on merge; the policy's `auto_merge_except` refuses a listed path that `auto_merge` allows, with a test; a board shows tokens spent and stops at its cap; a writer's comment gets a reply and a tick of its proposal records the answers.
 
 ## 10. Open questions
 
-A. Widening thresholds (§1): 20 reviewed planned tasks, no defect the review approved over, `needs-person` under 10 %, under 1.5 fix rounds per merged task, before each step (recommended); or widen to `apps/factory/src/` minus the deny-list now and watch?
+Answered on 2026-12-11: every recommendation, with H's directions 1 and 2 in parallel.
 
-B. The deny-list (§1): the table as written (recommended), or a shorter one (only the merge gate, `protected.ts`, `markdown.ts` and the token modules) with more of the factory merging on review?
+A. Widening thresholds (§1): 20 reviewed planned tasks, no defect the review approved over, `needs-person` under 10 %, under 1.5 fix rounds per merged task, before each step (recommended); or widen to `apps/factory/src/` minus the deny-list now and watch? **Decided:** 20 reviewed tasks and the other thresholds, before each step.
 
-C. Stacks (§3): no stacks in M3 (recommended), or build §3's stack shape after direction 1?
+B. The deny-list (§1): the table as written (recommended), or a shorter one (only the merge gate, `protected.ts`, `markdown.ts` and the token modules) with more of the factory merging on review? **Decided:** the table as written.
 
-D. Conflict rounds (§2): a separate cap of 3 (recommended), or no cap on conflict rounds while the board's budget lasts?
+C. Stacks (§3): no stacks in M3 (recommended), or build §3's stack shape after direction 1? **Decided:** no stacks in M3.
 
-E. The coordinator (§4): reply with an optional one-tick proposal (recommended), answers only with no proposals, or leave prose to the next `plan: run`?
+D. Conflict rounds (§2): a separate cap of 3 (recommended), or no cap on conflict rounds while the board's budget lasts? **Decided:** a separate cap of 3.
 
-F. Budgets (§5): token and time caps with a writer's `/budget` (recommended), or tokens logged per board with no cap until a board comes near the time cap?
+E. The coordinator (§4): reply with an optional one-tick proposal (recommended), answers only with no proposals, or leave prose to the next `plan: run`? **Decided:** a reply with an optional one-tick proposal.
 
-G. Person close-out (§6): a merged pull request with `Builds #<n> tNN`, merged by a writer (recommended), or keep the tick only?
+F. Budgets (§5): token and time caps with a writer's `/budget` (recommended), or tokens logged per board with no cap until a board comes near the time cap? **Decided:** token and time caps with a writer's `/budget`.
 
-H. Order (§9): conflicts and close-outs first, merge widening second, budgets and the coordinator third (recommended); or the merge widening first, since merges are §0's biggest wait?
+G. Person close-out (§6): a merged pull request with `Builds #<n> tNN`, merged by a writer (recommended), or keep the tick only? **Decided:** a merged pull request with `Builds #<n> tNN`, merged by a writer.
+
+H. Order (§9): conflicts and close-outs first, merge widening second, budgets and the coordinator third (recommended); or the merge widening first, since merges are §0's biggest wait? **Decided:** directions 1 and 2 filed together, 3 after #155 lands (amended from the recommended sequence).
