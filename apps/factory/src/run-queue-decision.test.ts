@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { decide, MAX_START_FAILURES, retryDelay } from "./run-queue-decision.ts";
+import { decide, MAX_START_FAILURES, needsLiveCheck, retryDelay } from "./run-queue-decision.ts";
 
 const idle = { active: null, pending: null };
 const running = { active: "run-a", pending: null };
@@ -13,7 +13,7 @@ describe("decide", () => {
   });
 
   it("starts any trigger when nothing runs or waits", () => {
-    for (const kind of ["event", "writer", "unverified"] as const) {
+    for (const kind of ["event", "writer", "maintainer", "unverified"] as const) {
       expect(decide(idle, "run-c", kind)).toEqual({ action: "start", dropPending: false });
     }
   });
@@ -82,6 +82,35 @@ describe("decide", () => {
     });
   });
 
+  it("checks a maintainer's request live before it may take or replace the pending slot", () => {
+    // The captain's mention: only `maintain` or `admin` may give it, and the agent's own check
+    // asks for that stricter permission; the queue treats it as any other live-checked command.
+    expect(decide(running, "run-c", "maintainer")).toEqual({ action: "check" });
+    expect(decide(running, "run-c", "maintainer", true)).toEqual({
+      action: "queue",
+      replaces: null,
+    });
+    expect(decide(running, "run-c", "maintainer", false)).toEqual({ action: "keep-pending" });
+    expect(decide(waiting, "run-c", "maintainer")).toEqual({ action: "check" });
+    expect(decide(waiting, "run-c", "maintainer", true)).toEqual({
+      action: "queue",
+      replaces: "run-b",
+    });
+    expect(decide(waiting, "run-c", "maintainer", false)).toEqual({ action: "keep-pending" });
+    // Like a writer's command, a newer pending trigger stays, and a stuck one starts first.
+    expect(decide({ ...waiting, pendingNewer: true }, "run-c", "maintainer", true)).toEqual({
+      action: "keep-pending",
+    });
+    expect(decide(stuck, "run-c", "maintainer", true)).toEqual({
+      action: "start",
+      dropPending: true,
+    });
+    expect(decide(stuck, "run-c", "maintainer", false)).toEqual({
+      action: "start-pending",
+      queueAfter: false,
+    });
+  });
+
   it("drops an outsider's command once the stuck pending trigger has started", () => {
     // The outsider's /triage must not take the slot the stuck run leaves, so the author's
     // reply that follows still gets it.
@@ -90,6 +119,15 @@ describe("decide", () => {
       queueAfter: false,
     });
     expect(decide(running, "run-reply", "unverified")).toEqual({ action: "queue", replaces: null });
+  });
+});
+
+describe("needsLiveCheck", () => {
+  it("asks for the live check only for a command's or a maintainer's trigger", () => {
+    expect(needsLiveCheck("writer")).toBe(true);
+    expect(needsLiveCheck("maintainer")).toBe(true);
+    expect(needsLiveCheck("event")).toBe(false);
+    expect(needsLiveCheck("unverified")).toBe(false);
   });
 });
 
