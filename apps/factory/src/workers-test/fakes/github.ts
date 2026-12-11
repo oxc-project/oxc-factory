@@ -151,6 +151,8 @@ export interface FakePull {
   draft: boolean;
   merged: boolean;
   mergedAt: string | null;
+  /** Who merged it, as a login; null while it is not merged, or when no one was seeded. */
+  mergedBy: string | null;
   mergeCommitSha: string | null;
   /** GitHub's `mergeable`; `null` while GitHub computes it. */
   mergeable: boolean | null;
@@ -257,6 +259,8 @@ export interface SeedPullOptions {
   draft?: boolean;
   merged?: boolean;
   mergedAt?: string | null;
+  /** Who merged it: the `merged_by` a `pulls.get` answers. */
+  mergedBy?: string | null;
   /** Its `mergeable`; `null` while GitHub computes it. `true` by default. */
   mergeable?: boolean | null;
   /**
@@ -489,6 +493,7 @@ export class FakeGitHub {
       draft: options.draft ?? false,
       merged: options.merged ?? false,
       mergedAt: options.mergedAt ?? null,
+      mergedBy: options.mergedBy ?? null,
       mergeCommitSha: null,
       mergeable: options.mergeable === undefined ? true : options.mergeable,
       mergeableNullReads: options.mergeableNullReads ?? 0,
@@ -1399,6 +1404,7 @@ export class FakeGitHub {
       draft: pull.draft,
       merged: pull.merged,
       merged_at: pull.mergedAt,
+      merged_by: pull.mergedBy === null ? null : this.#userJson(this.#user(pull.mergedBy)),
       merge_commit_sha: pull.mergeCommitSha,
       mergeable: pull.mergeable,
       auto_merge: pull.autoMerge

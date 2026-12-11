@@ -11,6 +11,7 @@ import {
   nextActions,
   type Action,
   type BoardFacts,
+  type PersonMerge,
   type TaskFacts,
 } from "./schedule.ts";
 import {
@@ -63,6 +64,7 @@ const QUIET: BoardFacts = {
   stop: null,
   resume: null,
   closedOut: [],
+  personMerge: null,
   fixRequest: null,
   standingFixes: [],
   tasks: {},
@@ -78,6 +80,11 @@ function facts(tasks: Record<string, Partial<TaskFacts>>, extra: Partial<BoardFa
 
 function openPr(extra: Partial<NonNullable<TaskFacts["pr"]>> = {}): TaskFacts["pr"] {
   return { number: 7, state: "open", head: HEAD, mergeable: true, othersCommits: false, ...extra };
+}
+
+/** A `person-pr` advance's merged pull request, as `personMergeFact()` reduces it. */
+function personMerge(extra: Partial<PersonMerge> = {}): PersonMerge {
+  return { pr: 9, head: HEAD, merged: true, intoDefault: true, task: "p", writer: true, ...extra };
 }
 
 const kinds = (actions: Action[]) =>
@@ -1010,6 +1017,84 @@ describe("nextActions", () => {
     expect(check(b, shown.status)).toMatchObject({ ok: true });
   });
 
+  it("closes a person's task out from its merged pull request, recording it as its own", () => {
+    const b = board([task("p", [], { build: "person" })]);
+    const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    const next = nextActions(b, status, facts({}, { personMerge: personMerge() }), SHA);
+    expect(next.status.tasks[0]).toMatchObject({
+      state: "merged",
+      pr: 9,
+      head: HEAD,
+      reason: null,
+    });
+    expect(next.status.state).toBe("done");
+    expect(kinds(next.actions)).toEqual(["notify done"]);
+    // `parseStatus()` accepts a merged person's task with the pull request it records.
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("closes nothing out when the merge is not a writer's, into the default branch, naming a task", () => {
+    const b = board([task("p", [], { build: "person" })]);
+    const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    for (const fact of [
+      personMerge({ merged: false }),
+      personMerge({ intoDefault: false }),
+      personMerge({ task: null }),
+      personMerge({ task: "t99" }),
+      personMerge({ writer: false }),
+    ]) {
+      const next = nextActions(b, status, facts({}, { personMerge: fact }), SHA);
+      expect(next.status.tasks[0]!.state).toBe("person-builds");
+      expect(next.changed).toBe(false);
+      expect(next.status.state).toBe("building");
+    }
+  });
+
+  it("closes a person's task out only once every dependency is merged", () => {
+    const b = board([task("t01"), task("p", ["t01"], { build: "person" })]);
+    const status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    const early = nextActions(
+      b,
+      status,
+      facts({ t01: { pr: openPr() } }, { personMerge: personMerge() }),
+      SHA,
+    );
+    expect(early.status.tasks[1]!.state).toBe("person-builds");
+    const late = nextActions(
+      b,
+      status,
+      facts({ t01: { pr: openPr({ state: "merged" }) } }, { personMerge: personMerge() }),
+      SHA,
+    );
+    expect(late.status.tasks[1]).toMatchObject({ state: "merged", pr: 9, head: HEAD });
+  });
+
+  it("closes a drafted task out from the merged pull request a person opened for its diff", () => {
+    const b = board([
+      task("t01", [], { build: "draft", files: [".github/"] }),
+      task("t02", ["t01"]),
+    ]);
+    const status = withTask(b, "t01", { state: "drafted", attempt: 1 });
+    const next = nextActions(
+      b,
+      status,
+      facts({}, { personMerge: personMerge({ task: "t01" }) }),
+      SHA,
+    );
+    expect(next.status.tasks[0]).toMatchObject({ state: "merged", pr: 9, head: HEAD });
+    expect(kinds(next.actions)).toEqual(["build t02#1"]);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    // A draft task that has not posted its diff waits for its build, not for a pull request.
+    const building = withTask(b, "t01", { state: "building", attempt: 1 });
+    const early = nextActions(
+      b,
+      building,
+      facts({}, { personMerge: personMerge({ task: "t01" }) }),
+      SHA,
+    );
+    expect(early.status.tasks[0]!.state).toBe("building");
+  });
+
   it("drafts a draft task's change, and closes it out once a writer ticks the box it showed", () => {
     const draft = { build: "draft" as const, files: [".github/workflows/"] };
     const b = board([task("t01", [], draft), task("t02", ["t01"])]);
@@ -1097,6 +1182,33 @@ describe("parseStatus", () => {
     expect(errors({ ...status, extra: 1 })).not.toEqual([]);
     expect(errors({ ...status, tasks: [status.tasks[1], status.tasks[0]] })).toEqual([
       "status.json lists tasks t02,t01, not t01,t02",
+    ]);
+  });
+
+  it("records a pull request on a merged person's or draft's task only", () => {
+    const base = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    const at = (i: number, patch: object) => ({
+      ...base,
+      tasks: base.tasks.map((t, j) => (j === i ? { ...t, ...patch } : t)),
+    });
+    // t02 is a person's task: its merged state records the pull request a writer merged.
+    expect(errors(at(1, { state: "merged", pr: 9, head: HEAD }))).toEqual([]);
+    expect(errors(at(1, { state: "person-builds", pr: 9, head: HEAD }))).toEqual([
+      "status.json: t02: a person builds it, but it records a pull request",
+    ]);
+    expect(errors(at(1, { state: "merged", pr: 9 }))).not.toEqual([]);
+    // A draft's merged state does the same, and its drafted state records none.
+    const draftBoard = board([task("t01", [], { build: "draft", files: [".github/"] })]);
+    const draft = initialStatus(draftBoard, SHA, BOARD_BUDGET_MS);
+    const draftErrors = (patch: object, state: BuildStatus["state"] = "building") => {
+      const status = { ...draft, state, tasks: draft.tasks.map((t) => ({ ...t, ...patch })) };
+      const result = parseStatus(JSON.stringify(status), draftBoard, SHA, STATUS_CAPS);
+      return result.ok ? [] : result.errors;
+    };
+    // Its only task merged, the board is done.
+    expect(draftErrors({ state: "merged", pr: 9, head: HEAD }, "done")).toEqual([]);
+    expect(draftErrors({ state: "drafted", pr: 9, head: HEAD })).toEqual([
+      "status.json: t01: a draft task, but it records a pull request",
     ]);
   });
 

@@ -9,6 +9,7 @@ import type { ListedEvent } from "./direction.ts";
 import {
   BOARD_BUDGET_MS,
   type Action,
+  type PersonMerge,
   type PullFacts,
   type ReviewVerdict,
   type RunOutcome,
@@ -20,7 +21,7 @@ import {
   type BuildStatus,
   type TaskStatus,
 } from "./status.ts";
-import { PLAN_LABELS, type PlanTrigger } from "./webhook.ts";
+import { PLAN_LABELS, personBuildLine, type PlanTrigger } from "./webhook.ts";
 import type { FixRefusal } from "../fix-command.ts";
 import { isBot } from "../webhook.ts";
 
@@ -146,6 +147,39 @@ export function closedOutFact(
 }
 
 /**
+ * `BoardFacts.personMerge` of a `person-pr` advance's pull request, read live (`pulls.get`): null
+ * for every other advance, and for one with no pull request to read. Every field is a fact about
+ * that pull request, and `nextActions()` closes the task out only when all of them hold. The task's
+ * own state and its dependencies are not here: `nextActions()` alone knows the status
+ * (`unblocked()`), and it decides.
+ */
+export function personMergeFact(
+  trigger: Pick<PlanTrigger, "reason">,
+  pull: ListedPull | null,
+  board: Board,
+  issue: number,
+  defaultBranch: string,
+  writer: boolean,
+): PersonMerge | null {
+  if (trigger.reason !== "person-pr" || pull === null) return null;
+  // A body is untrusted text: it only says which task the pull request is about, and only a task
+  // of this board counts.
+  const named = personBuildLine(pull.body ?? "");
+  const task =
+    named !== null && named.issue === issue && board.tasks.some((t) => t.id === named.task)
+      ? named.task
+      : null;
+  return {
+    pr: pull.number,
+    head: pull.head.sha,
+    merged: pull.merged_at !== null,
+    intoDefault: pull.base?.ref === defaultBranch,
+    task,
+    writer,
+  };
+}
+
+/**
  * `BoardFacts.fixRequest`: a `fix-request` advance's `/fix` comment and the pull request it is on,
  * when its `sender` can push and the live re-read of the comment (`fixCommandProblem()`) found no
  * `problem`. Null for every other advance, and for a request that no longer stands, which starts
@@ -162,12 +196,21 @@ export function fixRequestFact(
   return { comment: trigger.comment, pr: trigger.pr };
 }
 
-/** A pull request as `pulls.get` or `pulls.list` returns it, reduced to what `pullFacts` reads. */
+/**
+ * A pull request as `pulls.get` or `pulls.list` returns it, reduced to what `pullFacts()` and
+ * `personMergeFact()` read. A read that does not carry a field closes nothing out on it.
+ */
 export interface ListedPull {
   number: number;
   state: string;
   merged_at: string | null;
   head: { sha: string; ref: string; repo: { full_name: string } | null };
+  /** Its base, of which only `ref` is read: the default branch a close-out needs. */
+  base?: { ref: string };
+  /** Who merged it; null while it is not merged. */
+  merged_by?: { login: string } | null;
+  /** Its body, in which a person's pull request names its task (`personBuildLine()`). */
+  body?: string | null;
   mergeable?: boolean | null;
 }
 

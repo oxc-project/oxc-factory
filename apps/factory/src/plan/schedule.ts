@@ -76,6 +76,26 @@ export interface PullFacts {
   othersCommits: boolean;
 }
 
+/**
+ * A `person-pr` advance's pull request, re-read live (`personMergeFact()` in `advance.ts`), and
+ * what it says about closing a task out with no tick: merged into the default branch, by someone
+ * who can push, its body still naming a task of this board. `nextActions()` closes the task out
+ * only when every field holds.
+ */
+export interface PersonMerge {
+  pr: number;
+  /** Its head commit, which the status records as the merged task's `head`. */
+  head: string;
+  /** Whether it is merged (`merged_at`). */
+  merged: boolean;
+  /** Whether its base is the default branch. */
+  intoDefault: boolean;
+  /** The task its body names, when that is a task of this board; null when it names none. */
+  task: string | null;
+  /** Whether the person who merged it (`merged_by`) passes `hasWriteAccess`. */
+  writer: boolean;
+}
+
 /** The review agent's recorded verdict on the pull request's head (`PullFacts.head`). */
 export type ReviewVerdict = "none" | "pending" | "approve" | "blocking";
 
@@ -100,6 +120,10 @@ export interface TaskFacts {
  *   and a draft's once it is drafted), counting only
  *   ticks made after the status revision passed in was rendered: the only evidence that a person's
  *   work is merged. A resume never closes one out.
+ * - `personMerge`: a `person-pr` advance's pull request, re-read live (`personMergeFact()` in
+ *   `advance.ts`): a merged pull request whose body still names a task of this board closes that
+ *   task out with no tick, when someone who can push merged it into the default branch and the task
+ *   waits for a person. Null otherwise, and for every other advance.
  * - `fixRequest`: a writer's `/fix` on a build pull request, read live by id: the comment and the
  *   pull request it is on. The review agent routed it; this advance re-read the comment and its
  *   author's write access (`fixCommandProblem()`), so a deleted or edited comment, or one from
@@ -115,6 +139,7 @@ export interface BoardFacts {
   stop: number | "unknown" | null;
   resume: number | null;
   closedOut: readonly string[];
+  personMerge: PersonMerge | null;
   fixRequest: { comment: number; pr: number } | null;
   standingFixes: readonly number[];
   tasks: Readonly<Record<string, TaskFacts>>;
@@ -347,11 +372,12 @@ export function closingPull(status: BuildStatus): ClosingPull | null {
  * `needs-person` task whose pull request is closed or gone; it is recorded, so it applies once. A
  * stop (`plan: stop`) starts nothing new; running attempts finish and open pull requests stay.
  * Of a stop and a resume read together, the later wins and consumes the other; a stop whose order
- * is unknown wins. Then each task's run and pull request are observed, a person's task a writer
- * closed out is merged if its dependencies were merged in the status passed in (the one whose
- * comment showed its box), the board is done when every task is merged, and stops when its
- * sandbox time reaches the budget. Only then, while the board
- * builds, are fix rounds and builds started, in board order, up to `MAX_RUNNING_TASKS` running;
+ * is unknown wins. Then each task's run and pull request are observed, a person's merged pull
+ * request closes its task out (`facts.personMerge`), a person's task a writer closed out is merged
+ * if its dependencies were merged in the status passed in (the one whose comment showed its box),
+ * the board is done when every task is merged, and stops when its sandbox time reaches the budget.
+ * Only then, while the board builds, are fix rounds and builds started, in board order, up to
+ * `MAX_RUNNING_TASKS` running;
  * a task starts once every task it depends on is merged. A writer's `/fix` (`facts.fixRequest`)
  * takes a round on the task whose status names its pull request; one that starts nothing is
  * answered on the pull request, or ignored when a round it asked for runs anyway. A granted one
@@ -518,6 +544,20 @@ export function nextActions(
     }
   }
 
+  // A person's merged pull request closes their task out with no tick: the advance read it live,
+  // and the task records it as its pull request and head. Only a task still waiting for a person
+  // counts, with every dependency merged; a tick still closes a task out on its own, below.
+  const person = facts.personMerge;
+  if (person && person.merged && person.intoDefault && person.writer && person.task !== null) {
+    const task = s.tasks.find((t) => t.id === person.task);
+    if (
+      task !== undefined &&
+      (task.state === "person-builds" || task.state === "drafted") &&
+      unblocked(board, s, task.id)
+    ) {
+      Object.assign(task, { state: "merged", pr: person.pr, head: person.head });
+    }
+  }
   // Only a box the comment showed counts: a person's task whose dependencies were merged in the
   // status passed in, or a task drafted in it. A chain of person tasks closes out one layer per
   // advance, as each box appears.
