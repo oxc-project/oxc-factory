@@ -1,0 +1,65 @@
+name: Eval
+
+# Measures one Workers AI model on the eval's cases: the planner's turn of a plan case, the
+# implement turn of a build case, or the fix turn of a triage case, and the review agent's
+# verdict on the change. It starts only when someone starts it from the Actions tab: a case
+# takes as long as a build (a clone, an install, a model turn and `vp run ready`), so the eval
+# is measured by hand and runs on no push, pull request or schedule. docs/agents/eval.md says
+# what the cases are, how they are scored and how to read the report.
+#
+# It writes nothing but this run's step summary and its report artifact: it never comments,
+# pushes, deploys or calls the factory's Worker. The model's calls go through the AI Gateway
+# with the two existing secrets, which reach this step's environment alone.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Workers AI model to measure, e.g. @cf/zai-org/glm-5.3
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    name: eval
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          node-version: "26"
+          cache: true
+      - name: Run the eval
+        env:
+          # The secrets the deployed Worker already has, passed to this step alone. The eval
+          # reads them from the environment and from nowhere else, and a case's tools run in a
+          # clone with a minimal environment, so they never reach the model.
+          AI_GATEWAY_ACCOUNT_ID: ${{ secrets.AI_GATEWAY_ACCOUNT_ID }}
+          AI_GATEWAY_API_TOKEN: ${{ secrets.AI_GATEWAY_API_TOKEN }}
+          MODEL: ${{ inputs.model }}
+          # The directory the report is written to and the step below uploads.
+          REPORT_DIR: eval-report
+        run: |
+          set -euo pipefail
+          if [ -z "$AI_GATEWAY_ACCOUNT_ID" ] || [ -z "$AI_GATEWAY_API_TOKEN" ]; then
+            echo "::error::Set the AI_GATEWAY_ACCOUNT_ID and AI_GATEWAY_API_TOKEN secrets"; exit 1
+          fi
+          if [ -z "$MODEL" ]; then echo "::error::Name the Workers AI model to measure"; exit 1; fi
+          # A case that fails is in the report, so the scores are written to the summary even when
+          # the run fails: the step's exit code is still the eval's.
+          status=0
+          vpx apps/factory/scripts/eval.ts --model "$MODEL" --out "$REPORT_DIR" || status=$?
+          if [ -f "$REPORT_DIR/report.md" ]; then cat "$REPORT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          exit "$status"
+      - name: Upload the report
+        # The run's own `report.json` and `report.md`, per case and per criterion, kept even when
+        # a case failed the run. Nothing else is uploaded.
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: eval-report
+          path: eval-report
