@@ -252,7 +252,7 @@ function TasksTable({ view }: { view: BoardView }) {
   );
 }
 
-function TaskDetails({ task }: { task: TaskView }) {
+export function TaskDetails({ task }: { task: TaskView }) {
   return (
     <section id={task.id} className="card">
       <h3>
@@ -268,6 +268,19 @@ function TaskDetails({ task }: { task: TaskView }) {
           </li>
         ))}
       </ul>
+      {/* The paths its build creates or edits, when the planner named them. */}
+      {task.changes.length > 0 ? (
+        <>
+          <h4>Changes</h4>
+          <ul>
+            {task.changes.map((file) => (
+              <li key={file} className="mono">
+                {file}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
       <h4>Done when</h4>
       <ul>
         {task.done.map((item) => (

@@ -72,6 +72,11 @@ export interface TaskView {
   title: string;
   dependsOn: string[];
   files: string[];
+  /**
+   * The paths the task's build creates or edits, as the planner named them in its `changes` list;
+   * empty on every board planned before the planner named them, which the page still reads.
+   */
+  changes: string[];
   brief: string;
   done: string[];
   size: string;
@@ -368,6 +373,7 @@ function readBoard(issue: number, tip: string, board: Json): BoardView {
         title: str(task, "title"),
         dependsOn: strings(task, "depends_on"),
         files: strings(task, "files"),
+        changes: task.changes === undefined ? [] : strings(task, "changes"),
         brief: str(task, "brief"),
         done: strings(task, "done"),
         size: str(task, "size"),
