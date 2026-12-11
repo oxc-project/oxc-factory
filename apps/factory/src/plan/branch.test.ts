@@ -190,6 +190,7 @@ describe("statusText", () => {
       attempt: 0,
       failures: 0,
       fix_rounds: 0,
+      conflict_rounds: 0,
       fix_cause: null,
       pr: null,
       head: null,

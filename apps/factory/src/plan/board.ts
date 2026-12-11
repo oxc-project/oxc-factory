@@ -1433,7 +1433,7 @@ export function checkApprovedBoard(
   files: { board: string; approval: string; status: string | null },
   expected: { repo: string; issue: number; approvedSha: string },
   policy: RepoPolicy,
-  caps: { retries: number; fixRounds: number },
+  caps: { retries: number; fixRounds: number; conflictRounds: number },
 ): ApprovedBoardCheck {
   const checked = checkBoard(files.board, expected, policy);
   if (!checked.ok) return checked;

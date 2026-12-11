@@ -13,7 +13,8 @@ import { LIST_FILES_LIMIT } from "../review/report.ts";
  * - `build`: build attempt `attempt` from the default branch's head;
  * - `fix`: fix round `round` of attempt `attempt` on the task's pull request `pr` at `head`, of
  *   `cause` (a review's findings, a conflict, or a writer's `/fix`), with the writer's `comment`
- *   when the scheduler's advance had the request that named it;
+ *   when the scheduler's advance had the request that named it. A round is named by
+ *   `fix_rounds + conflict_rounds`, since each round raises exactly one of the two counters;
  * - `board`: the approved board revision the run builds, as `status.json` names it
  *   (`board_sha`). A re-plan reuses task ids and restarts their attempts, so the revision is
  *   what tells one board's runs, and their recorded results, from another's.
@@ -113,9 +114,9 @@ export function buildRunId(
 }
 
 /**
- * The run id of the task's current run on board revision `board`, as `status.json` names it:
- * fix round `fix_rounds` while the task is `fixing`, else build attempt `attempt`. Without
- * `board`, the id the run had before runs were named by revision (`LegacyBuildTrigger`).
+ * The run id of the task's current run on board revision `board`, as `status.json` names it: fix
+ * round `fix_rounds + conflict_rounds` while the task is `fixing`, else build attempt `attempt`.
+ * Without `board`, the id the run had before runs were named by revision (`LegacyBuildTrigger`).
  */
 export function currentRunId(issue: number, board: string | undefined, task: TaskStatus): string {
   return task.state === "fixing"
@@ -124,7 +125,7 @@ export function currentRunId(issue: number, board: string | undefined, task: Tas
         task: task.id,
         kind: "fix",
         attempt: task.attempt,
-        round: task.fix_rounds,
+        round: task.fix_rounds + task.conflict_rounds,
         board,
       })
     : buildRunId({ issue, task: task.id, kind: "build", attempt: task.attempt, board });
@@ -137,7 +138,10 @@ export function currentRunId(issue: number, board: string | undefined, task: Tas
  * none. Pure, so it is unit-tested.
  */
 export function namesRun(
-  current: Pick<TaskStatus, "state" | "attempt" | "fix_rounds" | "fix_cause" | "pr" | "head">,
+  current: Pick<
+    TaskStatus,
+    "state" | "attempt" | "fix_rounds" | "conflict_rounds" | "fix_cause" | "pr" | "head"
+  >,
   board: string,
   trigger: LegacyBuildTrigger,
 ): boolean {
@@ -146,7 +150,7 @@ export function namesRun(
   if (trigger.kind === "build") return current.state === "building";
   return (
     current.state === "fixing" &&
-    current.fix_rounds === trigger.round &&
+    current.fix_rounds + current.conflict_rounds === trigger.round &&
     current.fix_cause === trigger.cause &&
     current.pr === trigger.pr &&
     current.head === trigger.head
@@ -158,7 +162,7 @@ export function namesRun(
  * the board revision when that is what differs, else the task's state, attempt and fix round.
  */
 export function supersededReason(
-  current: Pick<TaskStatus, "id" | "state" | "attempt" | "fix_rounds">,
+  current: Pick<TaskStatus, "id" | "state" | "attempt" | "fix_rounds" | "conflict_rounds">,
   board: string,
   trigger: LegacyBuildTrigger,
 ): string {
@@ -168,7 +172,8 @@ export function supersededReason(
   if (trigger.board !== board) {
     return `the status tracks board revision ${boardTag(board)}, not ${boardTag(trigger.board)}`;
   }
-  return `the status shows ${current.id} ${current.state}, attempt ${current.attempt}, fix round ${current.fix_rounds}`;
+  const round = current.fix_rounds + current.conflict_rounds;
+  return `the status shows ${current.id} ${current.state}, attempt ${current.attempt}, fix round ${round}`;
 }
 
 /** What `fixPullProblem()` reads of the round's pull request (`pulls.get`). */

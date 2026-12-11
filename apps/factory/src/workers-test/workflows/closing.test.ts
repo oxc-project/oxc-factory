@@ -86,6 +86,7 @@ function taskStatus(id: string, patch: Partial<TaskStatus> = {}): TaskStatus {
     attempt: 1,
     failures: 0,
     fix_rounds: 0,
+    conflict_rounds: 0,
     fix_cause: null,
     pr: OPEN_PR,
     head: OPEN_HEAD,

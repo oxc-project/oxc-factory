@@ -3,6 +3,7 @@ import { buildRunId, buildTrigger } from "../build/trigger.ts";
 import type { Board, BoardTask } from "./board.ts";
 import {
   BOARD_BUDGET_MS,
+  MAX_CONFLICT_ROUNDS,
   MAX_FIX_ROUNDS,
   MAX_RUNNING_TASKS,
   STATUS_CAPS,
@@ -102,6 +103,16 @@ function withTask(b: Board, id: string, patch: Partial<BuildStatus["tasks"][numb
 
 function check(b: Board, status: BuildStatus) {
   return parseStatus(JSON.stringify(status), b, SHA, STATUS_CAPS);
+}
+
+/** The status after the round that was running ended on the head it started from. */
+function ended(status: BuildStatus): BuildStatus {
+  return {
+    ...status,
+    tasks: status.tasks.map(({ fix_comment: _comment, ...task }) =>
+      task.state === "fixing" ? { ...task, state: "in-review" as const, fix_cause: null } : task,
+    ),
+  };
 }
 
 describe("nextActions", () => {
@@ -213,27 +224,70 @@ describe("nextActions", () => {
     expect(check(b, merged.status)).toMatchObject({ ok: true });
   });
 
-  it("starts a fix round on blocking findings or a conflict, up to MAX_FIX_ROUNDS", () => {
+  it("starts a fix round on blocking findings, up to MAX_FIX_ROUNDS", () => {
     const b = board([task("t01")]);
     let status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
     const blocking = facts({ t01: { pr: openPr(), review: "blocking" } });
     let next = nextActions(b, status, blocking, SHA);
     expect(kinds(next.actions)).toEqual(["fix t01#1.1 review"]);
+    expect(next.status.tasks[0]).toMatchObject({ fix_rounds: 1, conflict_rounds: 0 });
     expect(check(b, next.status)).toMatchObject({ ok: true });
-    const fixed = facts({
-      t01: { run: { kind: "succeeded", ms: 1 }, pr: openPr({ head: HEAD2, mergeable: false }) },
-    });
-    next = nextActions(b, next.status, fixed, SHA);
-    expect(kinds(next.actions)).toEqual(["fix t01#1.2 conflict"]);
-    expect(next.status.tasks[0]!.head).toBe(HEAD2);
-    status = {
-      ...next.status,
-      tasks: [{ ...next.status.tasks[0]!, state: "in-review", fix_cause: null }],
-    };
+    // The round ended on the same head, still blocked: the last fix round.
+    status = ended(next.status);
+    next = nextActions(b, status, blocking, SHA);
+    expect(kinds(next.actions)).toEqual(["fix t01#1.2 review"]);
+    expect(next.status.tasks[0]).toMatchObject({ fix_rounds: 2, conflict_rounds: 0 });
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    status = ended(next.status);
     next = nextActions(b, status, blocking, SHA);
     expect(next.status.tasks[0]).toMatchObject({
       state: "needs-person",
       fix_rounds: MAX_FIX_ROUNDS,
+      conflict_rounds: 0,
+      reason: `the review still blocks it after ${MAX_FIX_ROUNDS} fix rounds`,
+    });
+    expect(kinds(next.actions)).toEqual(["notify needs-person"]);
+  });
+
+  it("gives a conflict rounds of its own, so it never spends the fix rounds", () => {
+    const b = board([task("t01")]);
+    // Both fix rounds are used, and the pull request now conflicts.
+    let status = withTask(b, "t01", {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      fix_rounds: MAX_FIX_ROUNDS,
+    });
+    const conflict = facts({ t01: { pr: openPr({ mergeable: false }) } });
+    let next = nextActions(b, status, conflict, SHA);
+    expect(kinds(next.actions)).toEqual([`fix t01#1.${MAX_FIX_ROUNDS + 1} conflict`]);
+    expect(next.status.tasks[0]).toMatchObject({
+      state: "fixing",
+      fix_rounds: MAX_FIX_ROUNDS,
+      conflict_rounds: 1,
+      fix_cause: "conflict",
+    });
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    // Each further conflict round spends only the conflict cap, and raises the round's number.
+    status = ended(next.status);
+    for (let round = 2; round <= MAX_CONFLICT_ROUNDS; round++) {
+      next = nextActions(b, status, conflict, SHA);
+      expect(kinds(next.actions)).toEqual([`fix t01#1.${MAX_FIX_ROUNDS + round} conflict`]);
+      expect(next.status.tasks[0]).toMatchObject({
+        state: "fixing",
+        fix_rounds: MAX_FIX_ROUNDS,
+        conflict_rounds: round,
+      });
+      expect(check(b, next.status)).toMatchObject({ ok: true });
+      status = ended(next.status);
+    }
+    next = nextActions(b, status, conflict, SHA);
+    expect(next.status.tasks[0]).toMatchObject({
+      state: "needs-person",
+      fix_rounds: MAX_FIX_ROUNDS,
+      conflict_rounds: MAX_CONFLICT_ROUNDS,
+      reason: `its pull request conflicts, and its ${MAX_CONFLICT_ROUNDS} conflict rounds are used`,
     });
     expect(kinds(next.actions)).toEqual(["notify needs-person"]);
   });
@@ -329,6 +383,7 @@ describe("nextActions", () => {
       expect(capped.status.tasks[0]).toMatchObject({
         state: "in-review",
         fix_rounds: MAX_FIX_ROUNDS,
+        conflict_rounds: 0,
       });
       expect(capped.changed).toBe(false);
     });
@@ -702,11 +757,54 @@ describe("nextActions", () => {
 
       const conflict = nextActions(
         b,
-        fixing(b, { fix_cause: "conflict" }),
+        fixing(b, { fix_rounds: 0, conflict_rounds: 1, fix_cause: "conflict" }),
         facts({ t01: { run: failed(true), pr: openPr({ mergeable: false }) } }),
         SHA,
       );
       expect(conflict.actions[0]).toMatchObject({ kind: "fix", round: 2, cause: "conflict" });
+      expect(conflict.status.tasks[0]).toMatchObject({ fix_rounds: 0, conflict_rounds: 2 });
+    });
+
+    it("retries a failed conflict round while conflict rounds are left, not fix rounds", () => {
+      const b = board([task("t01")]);
+      const conflict = facts({ t01: { run: failed(true), pr: openPr({ mergeable: false }) } });
+      // Both fix rounds are used, and the conflict round that just failed was the last one.
+      const next = nextActions(
+        b,
+        fixing(b, {
+          fix_rounds: MAX_FIX_ROUNDS,
+          conflict_rounds: MAX_CONFLICT_ROUNDS - 1,
+          fix_cause: "conflict",
+        }),
+        conflict,
+        SHA,
+      );
+      expect(kinds(next.actions)).toEqual([
+        `fix t01#1.${MAX_FIX_ROUNDS + MAX_CONFLICT_ROUNDS} conflict`,
+      ]);
+      expect(next.status.tasks[0]).toMatchObject({
+        state: "fixing",
+        fix_rounds: MAX_FIX_ROUNDS,
+        conflict_rounds: MAX_CONFLICT_ROUNDS,
+        fix_cause: "conflict",
+      });
+      expect(check(b, next.status)).toMatchObject({ ok: true });
+      // The same failure with no conflict round left hands the task to a person, naming the round.
+      const last = nextActions(
+        b,
+        fixing(b, {
+          fix_rounds: MAX_FIX_ROUNDS,
+          conflict_rounds: MAX_CONFLICT_ROUNDS,
+          fix_cause: "conflict",
+        }),
+        conflict,
+        SHA,
+      );
+      expect(last.status.tasks[0]).toMatchObject({
+        state: "needs-person",
+        reason: `fix round ${MAX_FIX_ROUNDS + MAX_CONFLICT_ROUNDS} failed`,
+      });
+      expect(kinds(last.actions)).toEqual(["notify needs-person"]);
     });
 
     it("leaves the task in review when its pull request no longer wants a round", () => {
@@ -833,6 +931,7 @@ describe("nextActions", () => {
       state: "needs-person",
       attempt: 1,
       fix_rounds: 1,
+      conflict_rounds: 1,
       pr: 8,
       head: HEAD,
       reason: "closed",
@@ -840,7 +939,12 @@ describe("nextActions", () => {
     const resume = facts({ t02: { pr: openPr({ number: 8, state: "closed" }) } }, { resume: 5 });
     let next = nextActions(b, status, resume, SHA);
     expect(kinds(next.actions)).toEqual(["build t01#3", "build t02#2"]);
-    expect(next.status.tasks[1]).toMatchObject({ pr: null, fix_rounds: 0, reason: null });
+    expect(next.status.tasks[1]).toMatchObject({
+      pr: null,
+      fix_rounds: 0,
+      conflict_rounds: 0,
+      reason: null,
+    });
     expect(check(b, next.status)).toMatchObject({ ok: true });
     next = nextActions(
       b,
@@ -1009,10 +1113,59 @@ describe("parseStatus", () => {
       errors(at(0, { state: "fixing", attempt: 1, pr: 1, head: HEAD, fix_rounds: 1 })),
     ).not.toEqual([]);
     expect(errors(at(0, { fix_rounds: MAX_FIX_ROUNDS + 1 }))).not.toEqual([]);
+    expect(errors(at(0, { conflict_rounds: MAX_CONFLICT_ROUNDS + 1 }))).not.toEqual([]);
     expect(errors(at(0, { state: "failed", attempt: 1, failures: 1 }))).not.toEqual([]);
     expect(errors(at(0, { state: "building" }))).not.toEqual([]);
     expect(errors({ ...base, state: "done" })).not.toEqual([]);
     expect(errors({ ...base, stopped: "budget" })).not.toEqual([]);
+  });
+
+  it("reads a status written before conflict rounds as 0, and counts them against their cap", () => {
+    const base = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    // A status written before the counter existed has no `conflict_rounds` on any task.
+    const older = {
+      ...base,
+      tasks: base.tasks.map(({ conflict_rounds: _rounds, ...task }) => task),
+    };
+    const parsed = parseStatus(JSON.stringify(older), b, SHA, STATUS_CAPS);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.ok && parsed.status.tasks.map((t) => t.conflict_rounds)).toEqual([0, 0]);
+    const at = (patch: object) => ({
+      ...base,
+      tasks: base.tasks.map((t, j) => (j === 0 ? { ...t, ...patch } : t)),
+    });
+    expect(errors(at({ conflict_rounds: MAX_CONFLICT_ROUNDS + 1 }))).toEqual([
+      `status.json: t01: ${MAX_CONFLICT_ROUNDS + 1} conflict rounds, over ${MAX_CONFLICT_ROUNDS}`,
+    ]);
+    expect(errors(at({ conflict_rounds: MAX_CONFLICT_ROUNDS }))).toEqual([]);
+    // A conflict round raises no fix round, so `fixing` needs one of the two, not `fix_rounds`.
+    expect(
+      errors(
+        at({
+          state: "fixing",
+          attempt: 1,
+          pr: 1,
+          head: HEAD,
+          fix_cause: "conflict",
+          conflict_rounds: 1,
+        }),
+      ),
+    ).toEqual([]);
+    // A person's task and a draft's record no round of either kind.
+    const person = board([task("t01", [], { build: "person" })]);
+    const theirs = initialStatus(person, SHA, BOARD_BUDGET_MS);
+    theirs.tasks[0]!.conflict_rounds = 1;
+    const personCheck = parseStatus(JSON.stringify(theirs), person, SHA, STATUS_CAPS);
+    expect(personCheck.ok ? [] : personCheck.errors).toEqual([
+      "status.json: t01: a person builds it, but it records a factory build",
+    ]);
+    const draftBoard = board([task("t01", [], { build: "draft", files: [".github/"] })]);
+    const draft = initialStatus(draftBoard, SHA, BOARD_BUDGET_MS);
+    draft.tasks[0]!.conflict_rounds = 1;
+    const draftCheck = parseStatus(JSON.stringify(draft), draftBoard, SHA, STATUS_CAPS);
+    expect(draftCheck.ok ? [] : draftCheck.errors).toEqual([
+      "status.json: t01: a draft task, but it records a pull request",
+    ]);
   });
 
   it("accepts a writer's fix cause, and still refuses fixing without one", () => {
@@ -1093,7 +1246,14 @@ describe("carryStatus", () => {
   it("keeps a merged task whose work is unchanged, and restarts every other", () => {
     const old = board([task("t01"), task("t02"), task("t03")]);
     const status = withTask(old, "t01", { state: "merged", attempt: 1, pr: 7, head: HEAD });
-    status.tasks[1] = { ...status.tasks[1]!, state: "merged", attempt: 1, pr: 8, head: HEAD };
+    status.tasks[1] = {
+      ...status.tasks[1]!,
+      state: "merged",
+      attempt: 1,
+      pr: 8,
+      head: HEAD,
+      conflict_rounds: 2,
+    };
     status.sandbox_ms = 99;
     const next = board([task("t01"), task("t02", [], { brief: "Do it better." }), task("t04")]);
     const carried = carryStatus({ board: old, status }, next, HEAD2, BOARD_BUDGET_MS);
@@ -1101,6 +1261,12 @@ describe("carryStatus", () => {
       ["t01", "merged", 7],
       ["t02", "waiting", null],
       ["t04", "waiting", null],
+    ]);
+    // The counters start over with the re-planned board, as `fix_rounds` does.
+    expect(carried.tasks.map((t) => [t.fix_rounds, t.conflict_rounds])).toEqual([
+      [0, 0],
+      [0, 0],
+      [0, 0],
     ]);
     expect(carried).toMatchObject({
       board_sha: HEAD2,
