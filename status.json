@@ -64,13 +64,13 @@
     {
       "attempt": 1,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 1,
+      "fix_cause": "review",
+      "fix_rounds": 2,
       "head": "78c9216708b7c1ee3c9eff57bbc4285408db4b85",
       "id": "t06",
       "pr": 189,
       "reason": null,
-      "state": "in-review"
+      "state": "fixing"
     }
   ],
   "version": 1
