@@ -54,13 +54,20 @@ export interface BuildPrBodyInput {
   paths: readonly string[];
   /** The paths among `paths` that run in CI or at deploy (`isSensitivePath()`). */
   sensitive: readonly string[];
+  /**
+   * Whether the task is the board's last (`closingPull()` in `plan/schedule.ts`): its pull
+   * request then ends with `Closes #<issue>`, so its merge closes the issue.
+   */
+  closes: boolean;
 }
 
 /**
  * The pull request body of a task's build. It names the issue and links the approved board
- * revision, but holds no closing keyword: the issue closes when the whole board is done, by a
- * writer. A pull request body can become the squash commit's message, so the text goes through
- * `neutralize()` without `comment`.
+ * revision, and says `Part of #<issue>`, so the issue's timeline lists it. A task that is the
+ * board's last (`closes`) ends it with `Closes #<issue>`, whose merge closes the issue; the
+ * scheduler adds that line to the board's last pull request, and takes it off every other
+ * (`withClosingLine()`). A pull request body can become the squash commit's message, so the text
+ * goes through `neutralize()` without `comment`.
  */
 export function renderBuildPrBody(input: BuildPrBodyInput): string {
   const { task } = input;
@@ -106,6 +113,28 @@ export function renderBuildPrBody(input: BuildPrBodyInput): string {
   lines.push(
     "",
     `<sub>Run \`${input.runId}\`. \`vp run ready\` passed in the factory sandbox before this PR was opened.</sub>`,
+    "",
+    `Part of #${input.issue}.`,
   );
+  if (input.closes) lines.push("", closingLine(input.issue));
   return lines.join("\n");
+}
+
+/** The closing keyword line of the board's last pull request: the factory's own fixed text. */
+export function closingLine(issue: number): string {
+  return `Closes #${issue}`;
+}
+
+/**
+ * `body` ending with the closing keyword line when `closes`, and without it otherwise: only that
+ * line changes, so a body a fix round wrote is never rewritten. A pull request that is no longer
+ * the board's last loses the line, as when a re-plan adds tasks.
+ */
+export function withClosingLine(body: string, issue: number, closes: boolean): string {
+  const line = closingLine(issue);
+  const trimmed = body.replace(/\s+$/, "");
+  const closing = trimmed === line || trimmed.endsWith(`\n\n${line}`);
+  const rest = closing ? (trimmed === line ? "" : trimmed.slice(0, -(line.length + 2))) : body;
+  if (!closes) return rest;
+  return rest === "" ? line : `${rest}\n\n${line}`;
 }

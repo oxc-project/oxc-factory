@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { BoardTask } from "../plan/board.ts";
-import { buildPrTitle, renderBuildPrBody } from "./report.ts";
+import {
+  buildPrTitle,
+  closingLine,
+  renderBuildPrBody,
+  withClosingLine,
+  type BuildPrBodyInput,
+} from "./report.ts";
 
 const task: BoardTask = {
   id: "t01",
@@ -28,8 +34,9 @@ describe("buildPrTitle", () => {
   });
 });
 
-describe("renderBuildPrBody", () => {
-  const body = renderBuildPrBody({
+/** The body of a build of `task` for issue 5, with `overrides`. */
+function bodyFor(overrides: Partial<BuildPrBodyInput> = {}): string {
+  return renderBuildPrBody({
     runId: "build-5-t01-a1",
     repo: "o/r",
     issue: 5,
@@ -39,7 +46,13 @@ describe("renderBuildPrBody", () => {
     report: { implemented: true, reason: "", summary: "Adds it. Closes #9.", tests: [] },
     paths: ["docs/build.md"],
     sensitive: [],
+    closes: false,
+    ...overrides,
   });
+}
+
+describe("renderBuildPrBody", () => {
+  const body = bodyFor();
 
   it("links the approved board and names the task", () => {
     expect(body).toContain(`https://github.com/o/r/blob/${"b".repeat(40)}/board.json`);
@@ -51,5 +64,49 @@ describe("renderBuildPrBody", () => {
   it("holds no closing keyword or mention from board or agent text", () => {
     expect(body).not.toMatch(/\b(?:fixes|closes) #\d/i);
     expect(body).not.toContain("@alice");
+  });
+
+  it("says Part of the issue, and holds no closing keyword", () => {
+    expect(body).toContain("\n\nPart of #5.");
+    expect(body.trimEnd().endsWith("Part of #5.")).toBe(true);
+    expect(body).not.toContain(closingLine(5));
+  });
+
+  it("ends with the closing keyword when its task is the board's last", () => {
+    const last = bodyFor({ closes: true });
+    expect(last.trimEnd().endsWith("Closes #5")).toBe(true);
+    expect(last).toContain("Part of #5.");
+    // Nothing else moved: the closing line is the whole difference.
+    expect(last.slice(0, -closingLine(5).length).trimEnd()).toBe(body.trimEnd());
+  });
+});
+
+describe("withClosingLine", () => {
+  const body = "A body a fix round wrote.\n\n### Files\n\n- `docs/a.md`";
+
+  it("adds the closing line at the end, and only that", () => {
+    expect(withClosingLine(body, 7, true)).toBe(`${body}\n\nCloses #7`);
+  });
+
+  it("leaves a body that already ends with it as it is", () => {
+    const withLine = `${body}\n\nCloses #7`;
+    expect(withClosingLine(withLine, 7, true)).toBe(withLine);
+  });
+
+  it("takes the line off a pull request that is no longer the last", () => {
+    const withLine = `${body}\n\nCloses #7`;
+    expect(withClosingLine(withLine, 7, false)).toBe(body);
+    expect(withClosingLine(withLine, 7, false)).not.toContain("Closes #7");
+  });
+
+  it("leaves a body without the line unchanged", () => {
+    expect(withClosingLine(body, 7, false)).toBe(body);
+    expect(withClosingLine("", 7, false)).toBe("");
+    expect(withClosingLine("", 7, true)).toBe("Closes #7");
+  });
+
+  it("leaves another issue's closing line alone", () => {
+    const other = `${body}\n\nCloses #8`;
+    expect(withClosingLine(other, 7, false)).toBe(other);
   });
 });

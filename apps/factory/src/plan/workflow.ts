@@ -5,6 +5,7 @@ import { buildBranch } from "../branches.ts";
 import { createBuilder } from "../build/builder.ts";
 import { draftComments } from "../build/draft.ts";
 import { progressComments, websiteUrl } from "../build/progress.ts";
+import { withClosingLine } from "../build/report.ts";
 import { branchState, branchTip } from "../changes.ts";
 import { fixCommandProblem, fixRefusalBody } from "../fix-command.ts";
 import {
@@ -107,10 +108,12 @@ import {
   questionsPrompt,
 } from "./prompt.ts";
 import {
+  closingMarker,
   renderAnswerNotes,
   renderApproved,
   renderBugBuilding,
   renderBugReady,
+  renderClosing,
   renderImplementing,
   renderNotices,
   renderPlanInvalid,
@@ -134,6 +137,7 @@ import {
   STATUS_CAPS,
   nextActions,
   type Action,
+  type ClosingPull,
   type Notice,
   type RunOutcome,
   type TaskFacts,
@@ -198,6 +202,8 @@ type Advanced =
       actions: Action[];
       buildingLabel: boolean;
       stop: number | "unknown" | null;
+      /** The board's last pull request, which should end with `Closes #<issue>` (`advance-closing`). */
+      closing: ClosingPull | null;
     };
 
 /** The blob SHA of each regular file at the root of tree `tree`. */
@@ -2498,6 +2504,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         actions: schedule.actions,
         buildingLabel: schedule.buildingLabel,
         stop,
+        closing: schedule.closing,
       };
     });
 
@@ -2582,6 +2589,41 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         }
       }
     });
+    // The issue's timeline lists each task's pull request, and the board's last one closes it.
+    // Only that line changes, so a body a fix round wrote is never rewritten; a pull request that
+    // is no longer the last loses it again. Best effort: a pull request that cannot be read or
+    // updated never fails the advance, which the next one repeats.
+    await step.do("advance-closing", GITHUB_RETRY, async () => {
+      const connection = await connectApp(this.#creds, this.#repo).catch((error: unknown) => {
+        log("advance-closing-failed", { runId, ...describeError(error) }, "warn");
+        return null;
+      });
+      if (connection === null) return;
+      const { github, botLogin } = connection;
+      // The board's tasks, not the status's pull requests: a re-plan that adds a task drops the
+      // pull request its status named, and that one must lose the line too.
+      for (const task of advanced.board.tasks) {
+        try {
+          const branch = buildBranch(issue, task.id);
+          const { data } = await github.rest.pulls.list({
+            ...this.#repo,
+            state: "open",
+            head: `${this.#repo.owner}:${branch}`,
+            per_page: 100,
+          });
+          const pull = buildPull(data, repo, branch);
+          // Only the App's own open pull request from the task's build branch.
+          if (!pull || pull.user?.login !== botLogin) continue;
+          const closes = advanced.closing?.task === task.id && advanced.closing.pr === pull.number;
+          const body = withClosingLine(pull.body ?? "", issue, closes);
+          if (body === (pull.body ?? "")) continue;
+          await github.rest.pulls.update({ ...this.#repo, pull_number: pull.number, body });
+          log("advance-closing", { runId, pr: pull.number, closes });
+        } catch (error) {
+          log("advance-closing-failed", { runId, task: task.id, ...describeError(error) }, "warn");
+        }
+      }
+    });
     const statusUrl = await step.do("advance-status", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       return upsertMarkedComment(
@@ -2618,6 +2660,49 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           renderNotices(marker, repo, notices, statusUrl),
         );
         log("advance-notices", { runId, issue, url, notices });
+      });
+    }
+    // The issue closes when the board is done, unless its last pull request's merge did. Only on
+    // the move into done, so an issue a person reopens is never closed again, and a re-plan that
+    // carries every task merged (done with no notice) closes nothing.
+    const done = advanced.actions.some(
+      (action) => action.kind === "notify" && action.notice.kind === "done",
+    );
+    if (done) {
+      await step.do("advance-close", GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const { data: current } = await github.rest.issues.get({
+          ...this.#repo,
+          issue_number: issue,
+        });
+        if (current.state !== "open") {
+          log("issue-close-skipped", { runId, issue, state: current.state });
+          return;
+        }
+        const pulls = new Map(advanced.status.tasks.map((task) => [task.id, task.pr]));
+        const url = await upsertMarkedComment(
+          github,
+          this.#repo,
+          issue,
+          botLogin,
+          closingMarker(issue),
+          renderClosing({
+            issue,
+            repo,
+            tasks: advanced.board.tasks.map((task) => ({
+              id: task.id,
+              title: task.title,
+              pr: pulls.get(task.id) ?? null,
+            })),
+          }),
+        );
+        await github.rest.issues.update({
+          ...this.#repo,
+          issue_number: issue,
+          state: "closed",
+          state_reason: "completed",
+        });
+        log("issue-closed", { runId, issue, url });
       });
     }
     await step.do("advance-end", async () => {

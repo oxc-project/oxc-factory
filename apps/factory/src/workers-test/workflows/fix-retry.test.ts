@@ -308,9 +308,10 @@ async function mockOutside(m: RunModifier, result: unknown): Promise<void> {
   }
 }
 
-/** The advance's two best-effort GitHub writes after the dispatch, mocked (`fix-command.test.ts`). */
+/** The advance's best-effort GitHub writes after the dispatch, mocked (`fix-command.test.ts`). */
 async function mockAfterDispatch(m: RunModifier): Promise<void> {
   await m.mockStepResult({ name: "advance-labels" }, "mocked");
+  await m.mockStepResult({ name: "advance-closing" }, "mocked");
   await m.mockStepResult({ name: "advance-status" }, "https://example.test/status");
 }
 

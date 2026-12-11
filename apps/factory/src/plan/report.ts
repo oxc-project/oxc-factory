@@ -942,6 +942,36 @@ export function renderAnswerNotes(marker: string, notes: readonly string[]): str
   ].join("\n");
 }
 
+/** Marks the scheduler's comment about the board it closed, one per issue. */
+export function closingMarker(issue: number): string {
+  return `<!-- oxc-factory:plan closed issue=${issue} -->`;
+}
+
+/**
+ * The comment of the advance that closed the issue (`advance-close`): the board is done, and each
+ * task is listed with its pull request, or as closed out when it has none (a person's, or a
+ * draft's), and its title through `cell()`. The factory's own text around agent text.
+ */
+export function renderClosing(input: {
+  issue: number;
+  repo: string;
+  tasks: readonly { id: string; title: string; pr: number | null }[];
+}): string {
+  const lines = [
+    closingMarker(input.issue),
+    `The board for #${input.issue} is done: every task is merged, so the factory closed this issue as completed.`,
+    "",
+  ];
+  for (const task of input.tasks) {
+    const how =
+      task.pr === null
+        ? "closed out"
+        : `[#${task.pr}](https://github.com/${input.repo}/pull/${task.pr})`;
+    lines.push(`- ${inlineCode(task.id)}: ${how} — ${cell(task.title)}`);
+  }
+  return lines.join("\n");
+}
+
 /** Marks the scheduler's comment about a board it cannot build, one per issue. */
 export function problemMarker(issue: number): string {
   return `<!-- oxc-factory:plan scheduler issue=${issue} -->`;
@@ -986,7 +1016,7 @@ function noticeLine(repo: string, notice: Notice): string {
         ? `- The board stopped: its sandbox time is spent. Adding \`${PLAN_LABELS.approved.name}\` again resumes it with one more budget.`
         : `- The board stopped, as \`${PLAN_LABELS.stop.name}\` asked: nothing new starts. Adding \`${PLAN_LABELS.approved.name}\` again resumes it.`;
     case "done":
-      return "- The board is done: every task is merged. A person closes the issue.";
+      return "- The board is done: every task is merged. The factory closes the issue.";
   }
 }
 

@@ -34,7 +34,7 @@ import { TRANSIENT_BACKOFF_MS, TRANSIENT_RETRIES, isTransient } from "../turn-er
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
 import { rejectedStep, trackSteps } from "../plan/track-steps.ts";
-import { BUILD_STEP_MS, FIX_STEP_MS, STATUS_CAPS } from "../plan/schedule.ts";
+import { BUILD_STEP_MS, FIX_STEP_MS, STATUS_CAPS, closingPull } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
 import {
@@ -140,6 +140,11 @@ type LoadedTask =
       approvedSha: string;
       /** For a `fix` trigger, what the round fixes; set by `#loadFix()` in load-task. */
       fix: FixRequest | null;
+      /**
+       * Whether the task is the board's last (`closingPull()`): its pull request's body then ends
+       * with `Closes #<issue>`, a fix round's rewrite included.
+       */
+      closes: boolean;
     }
   | { kind: "superseded"; reason: string }
   | { kind: "refused"; reason: string };
@@ -368,7 +373,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         ? { status: "superseded", reason: loaded.reason }
         : failed(loaded.reason, false, { kind: "board" });
     }
-    const { task, summary, answers, source, approvedSha, fix } = loaded;
+    const { task, summary, answers, source, approvedSha, fix, closes } = loaded;
     // The board's shortcut, if any: an `implement: run` board, whose prompt says so, or a bug
     // hand-off's, whose task is the bug. Both have every path as their area (`wide`).
     const implement = source === "implement";
@@ -806,6 +811,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           report: finalReport,
           paths,
           sensitive: paths.filter(isSensitivePath),
+          closes,
         }),
         botLogin,
         moveHead: async () => {
@@ -911,6 +917,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
             : "the board has no status yet",
       };
     }
+    const closing = closingPull(status);
     return {
       kind: "ok",
       task,
@@ -919,6 +926,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       source: checked.board.source ?? null,
       approvedSha: read.approvedSha,
       fix: null,
+      closes: closing !== null && closing.task === task.id && closing.pr === current.pr,
     };
   }
 
