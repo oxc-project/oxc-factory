@@ -381,7 +381,7 @@ describe("the questions", () => {
   it("says a detail question's tick is recorded without a re-plan", () => {
     const body = render();
     expect(body).toContain(
-      "the factory records a tick on a detail question's option without planning again, and plans again for an Other answer or task feedback",
+      "A tick on a detail question's option is recorded without planning again; the factory plans again for an Other answer or task feedback",
     );
     // A carried design question's answer still plans again.
     const design = render({ questions: [{ ...board().questions[0]!, kind: "design" }] });
@@ -455,7 +455,7 @@ describe("a questions revision", () => {
     const body = render();
     expect(body).toContain("The factory records each answer");
     expect(body).toContain("once every design question has a writer's answer");
-    expect(body).toContain("ticks by anyone else are undone");
+    expect(body).toContain("Ticks by anyone else are undone");
     expect(body).not.toContain("plans again");
   });
 

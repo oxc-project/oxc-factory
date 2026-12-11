@@ -22,6 +22,8 @@ The task is the issue itself: its title and brief are the issue's title and body
 
 ## Your report
 
+Write in simple English: short sentences and common words, so a reader whose first language is not English follows it.
+
 The summary becomes the pull request's description, under a line linking the task and above the factory's own "Verified" line. The reviewer reads the approved task from the board and the diff for the files, so do not restate the brief or the done conditions, and list no files or tests. Write a few short lines:
 
 - **Why:** the problem the change solves, in a sentence.

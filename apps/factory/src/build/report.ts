@@ -80,7 +80,7 @@ export function renderBuildPrBody(input: BuildPrBodyInput): string {
     ? `[brief](${input.website}/plans/${input.issue}#${encodeURIComponent(task.id)}), `
     : "";
   const lines: string[] = [
-    `Builds task ${inlineCode(task.id)} of #${input.issue} (${brief}approved ${blobLink(input.repo, input.approvedSha, "board.json")}), by the oxc-factory build agent. Review it as a stranger's change.`,
+    `Builds task ${inlineCode(task.id)} of #${input.issue} (${brief}approved ${blobLink(input.repo, input.approvedSha, "board.json")}), by the oxc-factory build agent. Review it like a change from a stranger.`,
     "",
     agentMarkdown(input.report.summary.trim(), input.repo, input.headSha) || "_No summary._",
   ];

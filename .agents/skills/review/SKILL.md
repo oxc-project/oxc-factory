@@ -68,4 +68,6 @@ List what you ran in `checks`, each a few words with its result (`vp test` in `a
 
 ## Summary
 
+Write in simple English: short sentences and common words, so a reader whose first language is not English follows it.
+
 The pull request's description already says what it does, and your findings and checks are shown below the summary. So the summary is your assessment only, in at most three sentences: whether the change is right and meets the task's done conditions (name any it does not meet), the main risk, and what would change your verdict or what a person merging must check by hand. When you do not approve, say why. Do not narrate how you reviewed.

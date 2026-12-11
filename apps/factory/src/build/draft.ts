@@ -100,7 +100,7 @@ export function renderDraft(input: DraftInput): string | null {
     `### Drafted change for ${inlineCode(task.id)}: ${title}`,
     "",
     "> [!IMPORTANT]",
-    "> The factory commits nothing under `.github/`, so someone who can push applies this diff in a pull request of their own (`git apply` at the repository's root) and ticks the task's box in the plan once it is merged. Apply only a revision of this comment the factory wrote (GitHub shows who edited it), and review it as a stranger's change.",
+    "> The factory commits nothing under `.github/`, so someone who can push applies this diff in a pull request of their own (`git apply` at the repository's root) and ticks the task's box in the plan once it is merged. Use only a version of this comment the factory wrote (GitHub shows who edited it). Review it like a change from a stranger.",
     "",
     summary,
     "",

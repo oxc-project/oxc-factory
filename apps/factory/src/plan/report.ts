@@ -359,7 +359,7 @@ function questionsRevisionLines(
   lines.push(planBoxLine(), "");
   lines.push(
     ...collapsed("How to answer", [
-      "Someone who can push ticks a box, or, for Other, quote-replies the line `Question qN:` and writes the answer below the quote (several questions can be answered in one comment); ticks by anyone else are undone. The factory records each answer and starts planning the tasks once every design question has a writer's answer.",
+      "Someone who can push ticks a box. For Other, they quote-reply the line `Question qN:` and write the answer below the quote; one comment can answer several questions. Ticks by anyone else are undone. The factory records each answer, and plans the tasks once every design question has a writer's answer.",
     ]),
   );
   lines.push(...boardLines(repo, board, sha, branch, links));
@@ -389,7 +389,7 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
   if (status.state === "building") {
     lines.push(
       ...collapsed("How to stop or resume", [
-        `To stop starting new work, someone who can push adds \`${PLAN_LABELS.stop.name}\`; running attempts finish and open pull requests stay open. Adding \`${PLAN_LABELS.approved.name}\` again resumes, and gives each failed task one more attempt.`,
+        `To stop new work, someone who can push adds \`${PLAN_LABELS.stop.name}\`. Running attempts finish, and open pull requests stay open. Adding \`${PLAN_LABELS.approved.name}\` again resumes, and gives each failed task one more attempt.`,
       ]),
     );
   } else if (status.state === "stopped") {
@@ -414,7 +414,7 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
     lines.push(
       "#### Close out",
       "",
-      "Once a person's pull request for one of these tasks (or for its drafted diff) is merged, someone who can push ticks its box; other ticks, or ticks on an older version of this comment, are undone.",
+      "When a person's pull request for one of these tasks (or for its drafted diff) is merged, someone who can push ticks its box. Other ticks, and ticks on an older version of this comment, are undone.",
       "",
       ...boxes.map(
         (task) => `- [ ] ${doneLabel(task.id)} My pull request for ${cell(task.id)} is merged`,
@@ -514,7 +514,7 @@ export function renderStatus(input: {
         : "an Other answer or task feedback";
       lines.push(
         ...collapsed("How to answer", [
-          `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box, or, for Other, quote-replies the line \`Question qN:\` and writes the answer below the quote (several questions can be answered in one comment); the factory records a tick on a detail question's option without planning again, and plans again for ${again}. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
+          `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box. For Other, they quote-reply the line \`Question qN:\` and write the answer below the quote; one comment can answer several questions. A tick on a detail question's option is recorded without planning again; the factory plans again for ${again}. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
         ]),
       );
     }
@@ -549,7 +549,7 @@ export function renderStatus(input: {
       ...(board.replan
         ? []
         : [
-            `To change a task, someone who can push quote-replies its line \`Task tNN:\` below (select the line, then Quote reply) and writes what should change below the quote; one comment can give feedback on several tasks. The factory records it and plans again, without a label.`,
+            `To change a task, someone who can push quote-replies its line \`Task tNN:\` below (select the line, then Quote reply) and writes the change below the quote. One comment can cover several tasks. The factory records it and plans again; no label is needed.`,
             "",
           ]),
       ...board.tasks.flatMap((task) => [`${taskLine(cell(task.id))} ${cell(task.title)}`, ""]),
@@ -557,7 +557,7 @@ export function renderStatus(input: {
     lines.push(
       ...collapsed("How to change the plan", [
         ...change,
-        `To change more than a task, comment what should change, then add \`${PLAN_LABELS.run.name}\`. \`${PLAN_LABELS.approved.name}\` approves the latest revision committed before it was added, and is refused if a newer one exists or a plan run is in progress.`,
+        `To change more than a task, comment what should change, then add \`${PLAN_LABELS.run.name}\`. \`${PLAN_LABELS.approved.name}\` approves the newest revision from before the label was added. It is refused if there is a newer revision, or a plan run is going on.`,
       ]),
     );
   }
