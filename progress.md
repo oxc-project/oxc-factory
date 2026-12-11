@@ -373,3 +373,4 @@
 - 04:30Z #162 opened (#121 t08 eval.yml verbatim, 633fa4f) on the user's yes; user merges + ticks close-out.
 - 04:37Z User "ye s": enqueued #162 (#121 t08 eval.yml). After merge: t08 close-out tick (user or r7 on request).
 - 04:42Z User "yes": r7 ticks #121 t08's close-out box after #162 merges.
+- 04:50Z check-in: #161 merged (#137 done). #159 tasks board published. Archived the t05 worker. r7 rotates to r8 (context 566k); handoff.md rewritten.
