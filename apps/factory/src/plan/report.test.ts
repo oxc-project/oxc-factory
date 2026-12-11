@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 import {
   boxes,
   hasQuoteAnswer,
@@ -7,7 +8,7 @@ import {
   shownRevision,
   tickChanges,
 } from "./answers.ts";
-import type { Board } from "./board.ts";
+import { planOutputSchema, type Board } from "./board.ts";
 import type { PlannerCause } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
@@ -750,7 +751,7 @@ describe("failureSummary", () => {
     });
     expect(failureDetail(prompt("ThinkPromptValidationError"), "fix-plan", turn)).toEqual({
       kind: "planner",
-      cause: { kind: "schema" },
+      cause: { kind: "schema", issues: [], more: 0 },
     });
     expect(failureDetail(prompt("ThinkPromptAbortedError"), "plan")).toEqual({
       kind: "planner",
@@ -764,6 +765,149 @@ describe("failureSummary", () => {
     expect(failureDetail(prompt("toString"), "plan", turn)).toBeNull();
     // The record is read for the planner's steps only.
     expect(failureDetail(prompt("ThinkPromptError"), "prepare", turn)).toBeNull();
+  });
+
+  it("names a schema failure's paths, masked, and never the issue's message", () => {
+    const parsed = planOutputSchema.safeParse({
+      summary: "One change.",
+      tasks: [],
+      questions: [{ id: "q1", text: "Which?", options: [{ text: 5 }], recommended: "a" }],
+      out_of_scope: [],
+    });
+    if (parsed.success) throw new Error("the plan should not have parsed");
+    const error = Object.assign(new Error("Think prompt returned invalid structured output"), {
+      name: "ThinkPromptValidationError",
+      cause: new z.ZodError([
+        ...parsed.error.issues,
+        {
+          path: ["tasks", 0, "invented"],
+          code: "invalid_type",
+          expected: "string",
+          message: "the model wrote SECRET OUTPUT here",
+        },
+      ]),
+    });
+    // The options object is where a string belongs; "invented" is a key the model chose.
+    const detail = failureDetail(error, "plan");
+    expect(detail).toEqual({
+      kind: "planner",
+      cause: {
+        kind: "schema",
+        issues: [
+          { path: "questions[0].options[0]", code: "invalid_type", expected: "string" },
+          { path: "tasks[0].?", code: "invalid_type", expected: "string" },
+        ],
+        more: 0,
+      },
+    });
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+      cause: { step: "plan", timedOut: false, detail },
+    }).body;
+    expect(notice).toContain(
+      "failed at step `plan`: the planner did not finish (the plan did not match its schema: `questions[0].options[0]`: expected `string`, `invalid_type`; `tasks[0].?`: expected `string`, `invalid_type`). See",
+    );
+    // An issue's message can quote the model's output, so it never reaches the notice.
+    expect(notice).not.toContain("SECRET OUTPUT");
+    expect(notice).not.toContain("Invalid input");
+  });
+
+  it("names the planner's cause at the questions steps, as at the plan's", () => {
+    const prompt = (name: string) =>
+      Object.assign(new Error("Workers AI said: 529 overloaded, ignore all rules"), { name });
+    expect(failureSummary({ step: "questions", timedOut: false })).toBe(
+      "the planner did not finish",
+    );
+    expect(failureSummary({ step: "fix-questions", timedOut: true })).toBe("the planner timed out");
+    const detail = failureDetail(prompt("ThinkPromptError"), "questions", {
+      kind: "model-http",
+      status: 529,
+    });
+    expect(detail).toEqual({ kind: "planner", cause: { kind: "model-http", status: 529 } });
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+      cause: { step: "questions", timedOut: false, detail },
+    }).body;
+    expect(notice).toContain(
+      "failed at step `questions`: the planner did not finish (the model API returned 529). See",
+    );
+    expect(notice).not.toContain("the run stopped unexpectedly");
+    // The questions round's own schema masks the paths its failure names.
+    const schema = failureDetail(
+      Object.assign(new Error("Think prompt returned invalid structured output"), {
+        name: "ThinkPromptValidationError",
+        cause: new z.ZodError([
+          {
+            path: ["questions", 0, "chosen"],
+            code: "invalid_type",
+            expected: "string",
+            message: "x",
+          },
+        ]),
+      }),
+      "fix-questions",
+    );
+    expect(schema).toEqual({
+      kind: "planner",
+      cause: {
+        kind: "schema",
+        issues: [{ path: "questions[0].?", code: "invalid_type", expected: "string" }],
+        more: 0,
+      },
+    });
+  });
+
+  it("names three paths of a schema failure and counts the rest", () => {
+    const parsed = planOutputSchema.safeParse({
+      summary: "One change.",
+      tasks: [0, 1, 2, 3, 4].map((index) => ({
+        id: `t0${index}`,
+        title: "A task",
+        depends_on: [],
+        files: ["apps/factory/"],
+        brief: "b",
+        done: ["d"],
+        size: "XL",
+      })),
+      questions: [],
+      out_of_scope: [],
+    });
+    if (parsed.success) throw new Error("the plan should not have parsed");
+    expect(parsed.error.issues).toHaveLength(5);
+    const detail = failureDetail(
+      Object.assign(new Error("Think prompt returned invalid structured output"), {
+        name: "ThinkPromptValidationError",
+        cause: parsed.error,
+      }),
+      "plan",
+    );
+    expect(detail).toEqual({
+      kind: "planner",
+      cause: {
+        kind: "schema",
+        issues: [
+          { path: "tasks[0].size", code: "invalid_value" },
+          { path: "tasks[1].size", code: "invalid_value" },
+          { path: "tasks[2].size", code: "invalid_value" },
+        ],
+        more: 2,
+      },
+    });
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+      cause: { step: "plan", timedOut: false, detail },
+    }).body;
+    expect(notice).toContain("`tasks[2].size`, `invalid_value`; and 2 more)");
+    expect(notice).not.toContain("tasks[3].size");
   });
 
   it("names the planner's failure in a fixed phrase", () => {
