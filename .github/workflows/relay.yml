@@ -3,8 +3,9 @@ name: Factory relay
 # Forwards issue and pull request events to the factory's `POST /webhook`, signed with the
 # webhook secret the way a GitHub App delivery is: `plan: run`, `plan: approved`, `plan: stop` and
 # `implement: run` added to an issue, a tick in a plan's status comment, a quote-reply of a
-# plan's question or task and a build branch's pull request closing go to the plan agent, other
-# issue events to triage, `merge: run` added to a pull request or a `/merge` comment on one to
+# plan's question or task, a build branch's pull request closing and a merged pull request's
+# closing (the close-out of the person task its body names) go to the plan agent, other issue
+# events to triage, `merge: run` added to a pull request or a `/merge` comment on one to
 # the rebase queue, a writer's `/fix` comment on a build pull request to review, which hands it to
 # the plan agent, other pull requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
@@ -22,7 +23,11 @@ name: Factory relay
 # can push can open one, and they can reach the secrets anyway. Under `.github/` the factory
 # commits only bump-deps' verified re-pins of `uses:` lines, so this file must not gain one.
 # GitHub runs no `pull_request` workflow for a pull request with merge conflicts, not even for
-# its closing.
+# its closing. A merged pull request has no conflicts, so its closing does run this workflow:
+# the `if` forwards a closed pull request GitHub reports merged, whatever its head branch,
+# because a person's pull request names the person task it closes out in its body and comes from
+# a branch of the person's choosing. A closed pull request that did not merge is forwarded only
+# from a build branch, the one closing every `route()` acts on.
 #
 # The one exception is the rebase queue's `merge: run` label, which comes through
 # `pull_request_target` `labeled`, because the pull requests it is for are the conflicted ones.
@@ -61,7 +66,8 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       ((github.event.action != 'closed' && !github.event.pull_request.draft) ||
       (github.event.action == 'closed' &&
-      startsWith(github.event.pull_request.head.ref, 'factory/build-')))) ||
+      (github.event.pull_request.merged ||
+      startsWith(github.event.pull_request.head.ref, 'factory/build-'))))) ||
       (github.event_name == 'pull_request_target' && github.event.action == 'labeled' &&
       github.event.label.name == 'merge: run' &&
       github.event.pull_request.head.repo.full_name == github.repository) ||
