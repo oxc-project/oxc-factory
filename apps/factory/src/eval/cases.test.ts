@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { type CaseFile, type EvalCase, loadCases } from "./case.ts";
+import { type CaseFile, type EvalCase, isFixCase, loadCases } from "./case.ts";
 
 /**
  * Every case file, read when the test's bundle is built: the cases are data in the repository, and
@@ -64,6 +64,22 @@ describe("the eval's cases", () => {
     expect(fixes.filter((issue) => issue < 72)).not.toHaveLength(0);
     // Directions for the planner, each from the factory's own history.
     expect(of("plan").map((entry) => entry.input.issue)).toEqual(expect.arrayContaining([43, 107]));
+  });
+
+  it("holds the fix-round cases, each with the findings recorded on its head", () => {
+    const fixes = loaded().filter(isFixCase);
+    expect(fixes.length).toBeGreaterThanOrEqual(2);
+    for (const entry of fixes) {
+      expect(entry.agent).toBe("build");
+      expect(entry.caps.fixRounds).toBeGreaterThanOrEqual(1);
+      expect(entry.fix.head).toMatch(/^[0-9a-f]{40}$/);
+      expect(entry.fix.head).not.toBe(entry.commit);
+      expect(entry.fix.review.findings.length).toBeGreaterThan(0);
+      // The round is of the pull request whose change merged, so the case scores that history.
+      if (entry.known.kind === "merge") {
+        expect(entry.fix.pullRequest).toBe(entry.known.pullRequest);
+      }
+    }
   });
 
   it("records the input, the commit it runs against and the known good outcome as data", () => {

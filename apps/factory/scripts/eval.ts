@@ -48,6 +48,7 @@ import { type Board, checkBoard } from "../src/plan/board.ts";
 import { SKILL_PATH as PLAN_SKILL_PATH } from "../src/plan/prompt.ts";
 import { SKILL_PATH as REVIEW_SKILL_PATH } from "../src/review/prompt.ts";
 import {
+  checkoutCommit,
   cloneAt,
   commitChange,
   factoryCommit,
@@ -59,6 +60,7 @@ import {
   readRootNames,
   readSkill,
   repoUrl,
+  reviewTools,
   runReady,
   writeRunReport,
 } from "./local.ts";
@@ -159,8 +161,10 @@ async function planScore(
 /**
  * Runs one build or triage case: its turn on the clone, then `vp run ready` and the review's
  * verdict. A build case's board is read from the clone and checked as the build's load-task
- * checks it, and a triage case's is its bug's board (`caseBugBoard()`); both cases' turns need the clone's dependencies installed, as the sandbox's prepare
- * installs them before a turn.
+ * checks it, and a triage case's is its bug's board (`caseBugBoard()`); a case that records a fix
+ * round checks the clone out at the head the review asked to change, as a fix round's sandbox is
+ * prepared at the pull request's head. Both cases' turns need the clone's dependencies installed,
+ * as the sandbox's prepare installs them before a turn.
  */
 async function changeScore(
   entry: ChangeCase,
@@ -193,6 +197,16 @@ async function changeScore(
     }
     board = checked.board;
   }
+  if (entry.agent === "build" && entry.fix !== undefined) {
+    const checked = await checkoutCommit(dir, entry.fix.head);
+    if (!checked.passed) {
+      return unrunnableScore(
+        entry,
+        model,
+        `the fix round's head is not in the clone: ${checked.log}`,
+      );
+    }
+  }
   const installed = await installDependencies(dir);
   if (!installed.passed) {
     return unrunnableScore(entry, model, `vp install failed in the clone: ${installed.log}`);
@@ -201,6 +215,7 @@ async function changeScore(
     model,
     client,
     tools: localTools(dir),
+    reviewTools: reviewTools(dir),
     skill: await readSkill(dir, BUILD_SKILL_PATH),
     reviewSkill: await readSkill(dir, REVIEW_SKILL_PATH),
     board,

@@ -3,10 +3,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { STEP_BUDGETS } from "../build/budget.ts";
 import type { Board } from "../plan/board.ts";
 import { NO_POLICY } from "../policy.ts";
-import type { BuildCase, EvalCase, PlanCase, TriageCase } from "./case.ts";
+import type { BuildCase, EvalCase, FixCase, PlanCase, TriageCase } from "./case.ts";
 import { CHANGE_BASE_REF, type ChangeDiff, caseBugBoard } from "./change.ts";
 import { clonePath, commandResult } from "./workspace.ts";
 import type { EvalModel, EvalModelRequest, EvalModelStep, EvalTools } from "./harness.ts";
+import { FIX_CRITERIA } from "./score.ts";
 import {
   DEFAULT_OUT,
   USAGE,
@@ -106,6 +107,24 @@ function buildCase(id = "build-121-t06"): BuildCase {
     known: { kind: "merge", pullRequest: 112, mergeCommit: HEAD },
     expected: { kind: "change", verdict: "approve" },
     caps: { steps: 60, fixRounds: 2 },
+  };
+}
+
+/** A build case whose change took a fix round: one blocking finding on the head it starts from. */
+function fixCase(id = "build-121-t06-f1"): FixCase {
+  return {
+    ...buildCase(),
+    id,
+    fix: {
+      pullRequest: 112,
+      head: HEAD,
+      review: {
+        summary: "One rule is stale.",
+        findings: [
+          { path: "AGENTS.md", line: 237, severity: "blocking", body: "The build rule is stale." },
+        ],
+      },
+    },
   };
 }
 
@@ -523,6 +542,91 @@ describe("runChangeCase", () => {
     expect(prompt?.role === "user" ? prompt.text : "").toContain(
       "You have 20 tool steps for this turn",
     );
+  });
+});
+
+describe("runChangeCase on a fix-round case", () => {
+  it("runs the recorded round's fix turn, then scores the re-review's findings", async () => {
+    const { model, requests } = recording([
+      buildReportStep(BUILD_REPORT),
+      reviewStep({
+        ...REVIEW,
+        previous: [{ finding: 1, state: "resolved", reason: "The rule now says it." }],
+      }),
+    ]);
+    const score = await runChangeCase(fixCase(), { ...CHANGE_RUN, client: model });
+    expect(score.criteria.map((criterion) => criterion.criterion)).toEqual(FIX_CRITERIA);
+    expect(score.criteria.map((criterion) => criterion.passed)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    const turn = requests[0]?.messages[0];
+    expect(turn?.role === "user" ? turn.text : "").toContain("This is a fix round.");
+    expect(turn?.role === "user" ? turn.text : "").toContain("The build rule is stale.");
+    // The re-review is asked to judge the finding, as a round's re-review is.
+    const review = requests[1]?.messages[0];
+    expect(review?.role === "user" ? review.text : "").toContain("1. blocking AGENTS.md:237");
+  });
+
+  it("scores a re-review that leaves the finding open as not resolving it", async () => {
+    const score = await runChangeCase(fixCase(), {
+      ...CHANGE_RUN,
+      client: scripted([
+        buildReportStep(BUILD_REPORT),
+        reviewStep({
+          ...REVIEW,
+          verdict: "request-changes",
+          findings: [
+            {
+              path: "AGENTS.md",
+              line: 237,
+              severity: "blocking",
+              body: "The build rule is stale.",
+            },
+          ],
+          previous: [{ finding: 1, state: "still-open", reason: "It still says the old thing." }],
+        }),
+      ]),
+    });
+    expect(score.criteria[2]).toEqual({
+      criterion: "review-verdict",
+      passed: false,
+      reason: "the review's verdict was request-changes, not approve",
+    });
+    expect(score.criteria[3]?.criterion).toBe("findings-resolved");
+    expect(score.criteria[3]?.passed).toBe(false);
+    expect(score.criteria[4]).toEqual({
+      criterion: "no-new-blocking",
+      passed: true,
+      reason: "",
+    });
+    expect(score.passed).toBe(false);
+  });
+
+  it("runs the review's calls through the tools it is given for them", async () => {
+    let commands = 0;
+    const reviewTools: EvalTools = {
+      ...UNUSED_TOOLS,
+      async runCommand() {
+        commands += 1;
+        return "Exit code: 0";
+      },
+    };
+    const score = await runChangeCase(buildCase(), {
+      ...CHANGE_RUN,
+      client: scripted([
+        buildReportStep(BUILD_REPORT),
+        callStep("run_command", { command: "git diff origin/main...HEAD" }),
+        reviewStep(REVIEW),
+      ]),
+      reviewTools,
+    });
+    expect(commands).toBe(1);
+    expect(score.passed).toBe(true);
   });
 });
 

@@ -421,25 +421,82 @@ describe("runChangeTurn", () => {
 });
 
 describe("runReviewCall", () => {
-  it("asks the review agent in one call, with its report tool alone", async () => {
+  it("offers the review a run_command to read the diff, and its report tool", async () => {
     const { model, requests } = scripted([call("c1", "think_final_answer", REVIEW)]);
     const review = await runReviewCall({
       model,
       system: "the review agent's system prompt",
       prompt: "Review pull request #121.",
+      tools: temporaryClone(files()).tools,
     });
     expect(review.finished).toBe(true);
     expect(review.report).toEqual(REVIEW);
     expect(requests[0]!.system).toBe("the review agent's system prompt");
     expect(requests[0]!.messages).toEqual([{ role: "user", text: "Review pull request #121." }]);
+    expect([...REVIEW_TOOLS]).toEqual(["run_command", "think_final_answer"]);
     expect([...requests[0]!.tools]).toEqual(REVIEW_TOOLS);
+  });
+
+  it("runs the review's command in the clone and answers it, then ends on the report", async () => {
+    const clone = temporaryClone(files());
+    const { model, requests } = scripted([
+      call("c1", "run_command", { command: "cat src/flag.ts" }),
+      call("c2", "think_final_answer", REVIEW),
+    ]);
+    const review = await runReviewCall({
+      model,
+      system: "",
+      prompt: "Review it.",
+      tools: clone.tools,
+    });
+    expect(review.finished).toBe(true);
+    const result = requests[1]!.messages.at(-1);
+    expect(result?.role === "tool" ? result.result : "").toBe(
+      "Exit code: 0\nstdout:\nexport const flag = true;\n",
+    );
+  });
+
+  it("offers the review no tool but its report and run_command", async () => {
+    const clone = temporaryClone(files());
+    const { model, requests } = scripted([
+      call("c1", "write_file", { path: "src/flag.ts", content: "false\n" }),
+      call("c2", "think_final_answer", REVIEW),
+    ]);
+    await runReviewCall({ model, system: "", prompt: "Review it.", tools: clone.tools });
+    const result = requests[1]!.messages.at(-1);
+    expect(result?.role === "tool" ? result.result : "").toContain(
+      'there is no tool named "write_file"; the tools are run_command, think_final_answer.',
+    );
+    expect(await clone.bash.readFile("/workspace/src/flag.ts")).toBe("export const flag = true;\n");
   });
 
   it("records no verdict when the call does not return the review", async () => {
     const { model } = scripted([answer("Looks fine to me.")]);
-    const review = await runReviewCall({ model, system: "", prompt: "Review it." });
+    const review = await runReviewCall({
+      model,
+      system: "",
+      prompt: "Review it.",
+      tools: temporaryClone(files()).tools,
+    });
     expect(review.finished).toBe(false);
     expect(review.report).toBeNull();
     expect(review.reason).toContain("did not return think_final_answer");
+  });
+
+  it("records no verdict when the review spends its whole call budget reading", async () => {
+    const { model, requests } = scripted([
+      call("c1", "run_command", { command: "ls" }),
+      call("c2", "run_command", { command: "ls" }),
+    ]);
+    const review = await runReviewCall({
+      model,
+      system: "",
+      prompt: "Review it.",
+      tools: temporaryClone(files()).tools,
+      limit: 2,
+    });
+    expect(review.finished).toBe(false);
+    expect(review.reason).toContain("whole 2-call budget");
+    expect(requests).toHaveLength(2);
   });
 });

@@ -7,21 +7,35 @@
  * (`effectiveVerdict()`), so the eval and the factory cannot drift apart.
  *
  * A build case runs the implement turn of a task on an approved board, under the step budget the
- * task's size gets (`implementStepBudget()`). A triage case runs what the factory now does with a
+ * task's size gets (`implementStepBudget()`); a case that records a fix round runs that round
+ * instead (`CaseFix`), at the head a review asked to change, and its review is a re-review of the
+ * findings the review recorded. A triage case runs what the factory now does with a
  * bug the triage agent confirmed: the implement turn of the one task on the board its hand-off
  * writes (`caseBugBoard()`, `bugBoard()`). The case records only the issue, so the investigation
  * the board's brief carries is the issue's own report.
  */
 import { implementStepBudget } from "../build/budget.ts";
-import { buildPrompt, SYSTEM_PROMPT as BUILD_SYSTEM_PROMPT } from "../build/prompt.ts";
+import {
+  buildPrompt,
+  type FixRequest,
+  SYSTEM_PROMPT as BUILD_SYSTEM_PROMPT,
+} from "../build/prompt.ts";
 import { buildSchema } from "../build/report.ts";
 import type { Board, BoardTask } from "../plan/board.ts";
 import { bugBoard } from "../plan/implement.ts";
 import type { ChangedFile } from "../review/merge.ts";
+import { reReviewed } from "../review/planned.ts";
 import type { PullRequestContext } from "../review/pr.ts";
 import { reviewPrompt, SYSTEM_PROMPT as REVIEW_SYSTEM_PROMPT } from "../review/prompt.ts";
-import { effectiveVerdict, reviewSchema, type Review, type Verdict } from "../review/report.ts";
-import type { ChangeCase } from "./case.ts";
+import {
+  effectiveVerdict,
+  reviewSchema,
+  type PreviousReview,
+  type ReReview,
+  type Review,
+  type Verdict,
+} from "../review/report.ts";
+import type { CaseFix, ChangeCase, FixCase } from "./case.ts";
 import { readToolInput } from "./tools.ts";
 
 /**
@@ -100,9 +114,27 @@ export function changeStepBudget(entry: ChangeCase, board: Board | null): number
 export type ChangePrompt = { ok: true; prompt: string } | { ok: false; error: string };
 
 /**
+ * The fix round the case's turn runs, as the build agent's fix round gets it (`FixRequest`): the
+ * review's findings on the recorded head, wrapped as data by the build prompt. The implementer's
+ * own report and the earlier round are the build agent's own records in its Durable Object, which
+ * a case does not hold, so the prompt shows neither.
+ */
+function caseFixRequest(fix: CaseFix): FixRequest {
+  return {
+    cause: "review",
+    pr: fix.pullRequest,
+    head: fix.head,
+    review: fix.review,
+    report: null,
+    earlier: null,
+  };
+}
+
+/**
  * The case's turn's prompt: the implement step's, with the board's summary and the task (a
- * triage case's from its bug board, `caseBugBoard()`). A case whose board has no task by its id
- * cannot be run, and says so instead.
+ * triage case's from its bug board, `caseBugBoard()`), or, for a case that records a fix round,
+ * that round's prompt, at the head the review asked to change. A case whose board has no task by
+ * its id cannot be run, and says so instead.
  */
 export function changePrompt(input: {
   entry: ChangeCase;
@@ -120,16 +152,19 @@ export function changePrompt(input: {
     return { ok: false, error: `the case's board has no task ${id ?? "(none)"}` };
   }
   const source = shortcutSource(board);
+  const fix = entry.agent === "build" ? entry.fix : undefined;
   return {
     ok: true,
     prompt: buildPrompt({
       repo: entry.input.repo,
-      headSha: entry.commit,
+      // A fix round's workspace is the head the review asked to change; a build's is the case's commit.
+      headSha: fix?.head ?? entry.commit,
       skill,
       issue: entry.input.issue,
       summary: board.summary,
       task,
       ...(source ? { source } : {}),
+      ...(fix === undefined ? {} : { fix: caseFixRequest(fix) }),
       steps,
     }),
   };
@@ -207,9 +242,9 @@ export interface ReviewCallInput {
 }
 
 /**
- * The review agent's call for a change: its system prompt, and its prompt over the diff. The eval
- * asks it in one call, with the review's report tool alone (`REVIEW_TOOLS`), so the review reads
- * the change through the prompt's file list rather than by running the clone's git.
+ * The review agent's call for a change: its system prompt, and its prompt over the diff, which the
+ * review reads in the clone with `run_command` (`REVIEW_TOOLS`). A fix-round case's call is a
+ * re-review: the prompt shows the findings the case records, and asks the review to judge each.
  */
 export function reviewCallInput(input: {
   entry: ChangeCase;
@@ -218,6 +253,7 @@ export function reviewCallInput(input: {
   diff: ChangeDiff;
 }): ReviewCallInput {
   const { entry, skill, diff } = input;
+  const previous = casePreviousReview(entry);
   return {
     system: REVIEW_SYSTEM_PROMPT,
     prompt: reviewPrompt({
@@ -225,7 +261,45 @@ export function reviewCallInput(input: {
       baseSha: diff.baseSha,
       skill,
       pr: changePullRequest(entry, diff),
+      ...(previous === null ? {} : { previous }),
     }),
+  };
+}
+
+/**
+ * The review run id a fix-round case's re-review names: the eval's review is not a factory run, so
+ * the case labels it by the head it reads, as a prompt names the run that posted a verdict.
+ */
+function caseReviewRun(head: string): string {
+  return `review-${head.slice(0, 12)}`;
+}
+
+/**
+ * The verdict a fix-round case records on the head its round starts from, as the re-review's prompt
+ * shows it: the head, the label above, and the findings to judge (`PreviousReview`).
+ */
+export function casePreviousReview(entry: ChangeCase): PreviousReview | null {
+  const fix = entry.agent === "build" ? entry.fix : undefined;
+  if (fix === undefined) return null;
+  return {
+    head: fix.head,
+    runId: caseReviewRun(fix.head),
+    findings: fix.review.findings,
+  };
+}
+
+/**
+ * The re-review a fix-round case's review is judged against (`ReReview`): the findings the case
+ * records, and how the review the model returned judged them. `reReviewed()` and
+ * `judgedFindings()` read it as the factory reads a round's re-review.
+ */
+export function caseReReview(entry: FixCase, review: Review): ReReview {
+  const fix = entry.fix;
+  return {
+    head: fix.head,
+    runId: caseReviewRun(fix.head),
+    findings: fix.review.findings,
+    judgements: review.previous ?? [],
   };
 }
 
@@ -242,6 +316,18 @@ export function readReview(input: unknown): ReviewRead {
   const read = readToolInput(reviewSchema, input);
   if (!read.ok) return read;
   return { ok: true, verdict: effectiveVerdict(read.input), review: read.input };
+}
+
+/**
+ * Reads a fix-round case's re-review: the review the call returned, the verdict the factory acts on
+ * after `reReviewed()` re-reports each finding the review left open, and the review the case's fix
+ * criteria read. A review the schema refuses records nothing, as a first review's does.
+ */
+export function readFixReview(entry: FixCase, input: unknown): ReviewRead {
+  const read = readToolInput(reviewSchema, input);
+  if (!read.ok) return read;
+  const review = reReviewed(read.input, caseReReview(entry, read.input));
+  return { ok: true, verdict: effectiveVerdict(review), review };
 }
 
 /** GitHub's word for a `git diff --name-status` letter, as the review prompt lists it. */

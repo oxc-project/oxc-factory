@@ -8,6 +8,7 @@
  * so this module never touches a filesystem, a model or the network.
  */
 import { z } from "zod";
+import { MAX_FIX_FINDINGS, MAX_FIX_TEXT, type FixFindings } from "../review/planned.ts";
 import type { Verdict } from "../review/report.ts";
 
 /** The agents the eval runs a case through. */
@@ -80,6 +81,21 @@ export type EvalKnown =
   /** A build or triage case: the pull request whose change merged, and its merge commit. */
   | { kind: "merge"; pullRequest: number; mergeCommit: string };
 
+/**
+ * The fix round a build case records: the head a review asked to change, and the findings it
+ * recorded on it (`fixFindings()` in `src/review/planned.ts`, with the suggestions it keeps).
+ * The case's `commit` is where the change starts, so the change the round works on is
+ * `commit..head`, and the round's re-review judges `review.findings` against it.
+ */
+export interface CaseFix {
+  /** The pull request whose round the case records. */
+  pullRequest: number;
+  /** The head the review asked to change: the round's workspace, and the re-review's previous head. */
+  head: string;
+  /** The verdict's findings as `fixFindings()` recorded them. */
+  review: FixFindings;
+}
+
 /** What a good run of a case ends with. */
 export type EvalExpectation =
   /** A plan case: a board that passes `validatePlan()` the first time it is checked. */
@@ -108,6 +124,12 @@ export interface PlanCase extends CaseBase {
 export interface BuildCase extends CaseBase {
   agent: "build";
   expected: { kind: "change"; verdict: Verdict };
+  /**
+   * The fix round the case records, for a change whose history took one: the run starts at the
+   * reviewed head, the turn is the build's fix round (`FixRequest`), and the review is a
+   * re-review of the findings (`FixFindings`). Absent for a case whose turn makes the change.
+   */
+  fix?: CaseFix;
 }
 
 /**
@@ -123,6 +145,14 @@ export interface TriageCase extends CaseBase {
 export type ChangeCase = BuildCase | TriageCase;
 
 export type EvalCase = PlanCase | ChangeCase;
+
+/** A build case that runs a recorded fix round, and is scored on the re-review's findings too. */
+export type FixCase = BuildCase & { fix: CaseFix };
+
+/** Whether the case runs a recorded fix round. */
+export function isFixCase(entry: EvalCase): entry is FixCase {
+  return entry.agent === "build" && entry.fix !== undefined;
+}
 
 const inputSchema = z
   .object({
@@ -158,6 +188,35 @@ const capsSchema = z
   })
   .strict();
 
+/** A recorded finding, as `fixFindings()` keeps it (`RecordedFinding`). */
+const recordedFindingSchema = z
+  .object({
+    path: z.string().trim().min(1),
+    line: z.number().int().nonnegative(),
+    severity: z.enum(["blocking", "suggestion", "question"]),
+    body: z.string().max(MAX_FIX_TEXT),
+    comment: z.number().int().positive().optional(),
+  })
+  .strict();
+
+/** The findings a fix round is shown, as the verdict recorded them (`FixFindings`). */
+const fixFindingsSchema = z
+  .object({
+    summary: z.string().max(MAX_FIX_TEXT),
+    findings: z.array(recordedFindingSchema).min(1).max(MAX_FIX_FINDINGS),
+    suggestions: z.array(recordedFindingSchema).max(MAX_FIX_FINDINGS).optional(),
+  })
+  .strict();
+
+/** The recorded fix round a build case runs (`CaseFix`). */
+const fixSchema = z
+  .object({
+    pullRequest: z.number().int().positive(),
+    head: z.string().regex(COMMIT, "must be a 40-character lowercase commit sha"),
+    review: fixFindingsSchema,
+  })
+  .strict();
+
 const expectedSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("plan") }).strict(),
   z.object({ kind: z.literal("change"), verdict: z.enum(EVAL_VERDICTS) }).strict(),
@@ -172,6 +231,7 @@ const caseSchema = z
     expected: expectedSchema,
     known: knownSchema,
     caps: capsSchema,
+    fix: fixSchema.optional(),
   })
   .strict();
 
@@ -202,8 +262,8 @@ export function knownText(known: EvalKnown): string {
  * Checks one case file's text: its shape, then that the agent and the expectation agree (a plan
  * case expects a plan, a build or triage case a change and its verdict), that a plan case records
  * the approved board while a build or triage case records the change that merged, that a build
- * case names its board and task while the others name none, and that only a build case has fix
- * rounds.
+ * case names its board and task while the others name none, and that a fix round is a build
+ * case's, with at least one fix round in its caps.
  */
 export function parseCase(text: string): CaseCheck {
   let json: unknown;
@@ -251,7 +311,13 @@ export function parseCase(text: string): CaseCheck {
   if (value.agent === "build") {
     return {
       ok: true,
-      case: { ...base, known: value.known, agent: "build", expected: value.expected },
+      case: {
+        ...base,
+        known: value.known,
+        agent: "build",
+        expected: value.expected,
+        ...(value.fix === undefined ? {} : { fix: value.fix }),
+      },
     };
   }
   return {
@@ -278,6 +344,11 @@ function caseErrors(value: ParsedCaseValue): string[] {
   }
   if (!builds && value.caps.fixRounds !== 0) {
     errors.push(`caps: a ${value.agent} case has no fix rounds`);
+  }
+  if (value.fix !== undefined && !builds) {
+    errors.push(`fix: a ${value.agent} case runs no fix round`);
+  } else if (value.fix !== undefined && value.caps.fixRounds === 0) {
+    errors.push("caps: a fix-round case has at least one fix round");
   }
   if (value.agent === "plan" && value.known.kind !== "board") {
     errors.push("known: a plan case records the board a maintainer approved");

@@ -14,7 +14,7 @@
  */
 import type { Board } from "../plan/board.ts";
 import type { RepoPolicy } from "../policy.ts";
-import type { ChangeCase, EvalCase, PlanCase } from "./case.ts";
+import { type ChangeCase, type EvalCase, isFixCase, type PlanCase } from "./case.ts";
 import {
   type ChangeDiff,
   type CommandRun,
@@ -22,6 +22,7 @@ import {
   changeStepBudget,
   changeSystemPrompt,
   readChangeReport,
+  readFixReview,
   readReview,
   reviewCallInput,
 } from "./change.ts";
@@ -163,6 +164,12 @@ export interface ChangeRunOptions {
   client: EvalModel;
   /** The tools the turn's model calls run, on the case's clone. */
   tools: EvalTools;
+  /**
+   * The tools the review's calls run, when they differ from the turn's: the runner makes the
+   * review's `run_command` read-only, by putting the clone back after each one (`reviewTools()`
+   * in `scripts/local.ts`). The turn's when absent.
+   */
+  reviewTools?: EvalTools;
   /** The repository's build skill at the case's commit, as the turn's prompt shows it. */
   skill: string;
   /** The repository's review skill at the case's commit, as the review's prompt shows it. */
@@ -182,12 +189,13 @@ export interface ChangeRunOptions {
 
 /**
  * Runs one build or triage case and scores it: the harness runs the case's turn — a build's
- * implement turn, or a triage case's on its bug board, under the task's step budget — and then,
- * when the turn reported the change built, `vp run ready` runs in the clone and the review agent
- * is asked for its verdict in one more model call over the diff the turn left. `scoreCase()` reads
- * whether the turn finished, whether it built within its steps, `vp run ready`'s result and the
- * review's verdict. A turn that reported the task not built is not verified or reviewed: there is
- * nothing to verify.
+ * implement turn or a recorded fix round, or a triage case's on its bug board, under the task's
+ * step budget — and then, when the turn reported the change built, `vp run ready` runs in the
+ * clone and the review agent is asked for its verdict over the diff the turn left, reading the
+ * clone with `run_command`. `scoreCase()` reads whether the turn finished, whether it built within
+ * its steps, `vp run ready`'s result, the review's verdict and, for a fix-round case, how the
+ * re-review judged each recorded finding. A turn that reported the task not built is not verified
+ * or reviewed: there is nothing to verify.
  */
 export async function runChangeCase(
   entry: ChangeCase,
@@ -229,6 +237,7 @@ export async function runChangeCase(
     built: reported.built,
     steps: turn.steps,
     verdict: null,
+    fix: null,
     ready: false,
   };
   if (!reported.built) return scoreCase(entry, outcome(true, reported.reason, change));
@@ -236,11 +245,13 @@ export async function runChangeCase(
   change.ready = (await options.ready()).passed;
   const review = await runReviewCall({
     model: options.client,
+    tools: options.reviewTools ?? options.tools,
     ...reviewCallInput({ entry, skill: options.reviewSkill, diff }),
   });
   if (review.finished) {
-    const read = readReview(review.report);
+    const read = isFixCase(entry) ? readFixReview(entry, review.report) : readReview(review.report);
     change.verdict = read.ok ? read.verdict : null;
+    change.fix = read.ok && isFixCase(entry) ? read.review : null;
   }
   return scoreCase(entry, outcome(true, "", change));
 }

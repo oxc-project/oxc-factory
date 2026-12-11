@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
-import type { ChangeCase, PlanCase } from "./case.ts";
-import { CASE_CRITERIA, CRITERIA, scoreCase, type ChangeRun, type EvalOutcome } from "./score.ts";
+import type { Review } from "../review/report.ts";
+import type { ChangeCase, FixCase, PlanCase } from "./case.ts";
+import {
+  CASE_CRITERIA,
+  CRITERIA,
+  FIX_CRITERIA,
+  scoreCase,
+  type ChangeRun,
+  type EvalOutcome,
+} from "./score.ts";
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const BOARD = "fedcba9876543210fedcba9876543210fedcba98";
@@ -32,6 +40,25 @@ const buildCase: ChangeCase = {
   known: { kind: "merge", pullRequest: 68, mergeCommit: BOARD },
   expected: { kind: "change", verdict: "approve" },
   caps: { steps: 175, fixRounds: 2 },
+};
+
+/** A build case whose change took a fix round: one blocking finding, and a suggestion beside it. */
+const fixCase: FixCase = {
+  ...buildCase,
+  id: "build-43-t01-f1",
+  fix: {
+    pullRequest: 68,
+    head: BOARD,
+    review: {
+      summary: "One rule is stale.",
+      findings: [
+        { path: "AGENTS.md", line: 237, severity: "blocking", body: "The build rule is stale." },
+      ],
+      suggestions: [
+        { path: "AGENTS.md", line: 139, severity: "suggestion", body: "Name the new test." },
+      ],
+    },
+  },
 };
 
 const triageCase: ChangeCase = {
@@ -108,8 +135,19 @@ const goodChange: ChangeRun = {
   built: true,
   steps: { steps: 40, budget: 175 },
   verdict: "approve",
+  fix: null,
   ready: true,
 };
+
+/** A re-review of the fix-round case: the review the model returned, with its judgements. */
+function reReview(
+  previous: NonNullable<Review["previous"]>,
+  findings: Review["findings"] = [],
+): Review {
+  return { verdict: "approve", summary: "The round resolved it.", findings, checks: [], previous };
+}
+
+const RESOLVED = [{ finding: 1, state: "resolved" as const, reason: "The rule now says it." }];
 
 describe("scoreCase on a plan case", () => {
   it("passes a board that passes validatePlan()", () => {
@@ -270,6 +308,149 @@ describe("scoreCase on a build case", () => {
   });
 });
 
+describe("scoreCase on a fix-round case", () => {
+  it("passes a re-review that resolves every finding and raises no blocking finding", () => {
+    const score = scoreCase(
+      fixCase,
+      changeOutcome("build-43-t01-f1", {
+        ...goodChange,
+        fix: reReview(RESOLVED),
+      }),
+    );
+    expect(score.criteria.map((criterion) => criterion.criterion)).toEqual(FIX_CRITERIA);
+    expect(score.criteria.map((criterion) => criterion.passed)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(score.passed).toBe(true);
+  });
+
+  it("fails findings-resolved when the re-review leaves a finding open", () => {
+    const score = scoreCase(
+      fixCase,
+      changeOutcome("build-43-t01-f1", {
+        ...goodChange,
+        fix: reReview([
+          { finding: 1, state: "still-open", reason: "The rule still says the old thing." },
+        ]),
+      }),
+    );
+    expect(score.criteria[3]).toEqual({
+      criterion: "findings-resolved",
+      passed: false,
+      reason:
+        "the re-review left finding 1 (AGENTS.md:237) open: The rule still says the old thing.",
+    });
+    expect(score.passed).toBe(false);
+  });
+
+  it("fails findings-resolved when the re-review leaves a blocking finding unjudged", () => {
+    const score = scoreCase(
+      fixCase,
+      changeOutcome("build-43-t01-f1", {
+        ...goodChange,
+        fix: reReview([]),
+      }),
+    );
+    expect(score.criteria[3]).toEqual({
+      criterion: "findings-resolved",
+      passed: false,
+      reason: "the re-review left finding 1 (AGENTS.md:237) open: not judged by the re-review",
+    });
+  });
+
+  it("counts a recorded suggestion the re-review did not judge as unresolved", () => {
+    // A review with nothing blocking records its suggestions as the findings to fix.
+    const suggestionOnly: FixCase = {
+      ...fixCase,
+      fix: {
+        ...fixCase.fix,
+        review: {
+          summary: "One suggestion.",
+          findings: [
+            { path: "AGENTS.md", line: 139, severity: "suggestion", body: "Name the new test." },
+          ],
+        },
+      },
+    };
+    const score = scoreCase(
+      suggestionOnly,
+      changeOutcome("build-43-t01-f1", {
+        ...goodChange,
+        fix: reReview([]),
+      }),
+    );
+    expect(score.criteria[3]).toEqual({
+      criterion: "findings-resolved",
+      passed: false,
+      reason: "the re-review judged 0 of the 1 findings",
+    });
+  });
+
+  it("fails findings-resolved when no re-review recorded a review", () => {
+    const score = scoreCase(fixCase, changeOutcome("build-43-t01-f1", goodChange));
+    expect(score.criteria[3]).toEqual({
+      criterion: "findings-resolved",
+      passed: false,
+      reason: "no re-review recorded a review",
+    });
+    expect(score.criteria[4]).toEqual({
+      criterion: "no-new-blocking",
+      passed: false,
+      reason: "no re-review recorded a review",
+    });
+  });
+
+  it("fails no-new-blocking for a blocking finding the round's review did not record", () => {
+    const score = scoreCase(
+      fixCase,
+      changeOutcome("build-43-t01-f1", {
+        ...goodChange,
+        verdict: "request-changes",
+        fix: reReview(RESOLVED, [
+          { path: "src/eval/score.ts", line: 12, severity: "blocking", body: "This loses a case." },
+        ]),
+      }),
+    );
+    expect(score.criteria[4]).toEqual({
+      criterion: "no-new-blocking",
+      passed: false,
+      reason: "the re-review raised a new blocking finding at src/eval/score.ts:12",
+    });
+  });
+
+  it("counts a recorded finding reported again as open as judged, not as a new blocking one", () => {
+    const score = scoreCase(
+      fixCase,
+      changeOutcome("build-43-t01-f1", {
+        ...goodChange,
+        verdict: "request-changes",
+        fix: reReview(RESOLVED, [
+          { path: "AGENTS.md", line: 237, severity: "blocking", body: "The build rule is stale." },
+        ]),
+      }),
+    );
+    expect(score.criteria[4]).toEqual({ criterion: "no-new-blocking", passed: true, reason: "" });
+  });
+
+  it("fails the fix criteria, not the verdict, when the run did not finish", () => {
+    const score = scoreCase(fixCase, changeOutcome("build-43-t01-f1", null, false));
+    expect(score.criteria.map((criterion) => criterion.passed)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(score.criteria[3]?.reason).toBe("the run did not finish");
+  });
+});
+
 describe("scoreCase on a triage case", () => {
   it("scores a fix on the criteria a build's change is scored on", () => {
     expect(CASE_CRITERIA.triage).toEqual(CASE_CRITERIA.build);
@@ -309,6 +490,21 @@ describe("scoreCase's pairing", () => {
       "plan-valid",
       "built-in-budget",
       "review-verdict",
+      "findings-resolved",
+      "no-new-blocking",
+      "ready",
+    ]);
+  });
+
+  it("scores a fix-round case on its findings, and every other change case without them", () => {
+    expect(CASE_CRITERIA.build).not.toContain("findings-resolved");
+    expect(CASE_CRITERIA.triage).not.toContain("no-new-blocking");
+    expect(FIX_CRITERIA).toEqual([
+      "finished",
+      "built-in-budget",
+      "review-verdict",
+      "findings-resolved",
+      "no-new-blocking",
       "ready",
     ]);
   });

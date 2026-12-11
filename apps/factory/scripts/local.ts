@@ -99,6 +99,30 @@ export function localTools(root: string, options: LocalToolOptions = {}): EvalTo
   };
 }
 
+/**
+ * The tools a review's calls run: `run_command` in the clone, read-only. A review reads the change
+ * and the code around it, and the factory discards whatever it writes, so the clone is put back as
+ * its commit left it after each command: no review's write can change what the next command or a
+ * score reads.
+ */
+export function reviewTools(root: string): EvalTools {
+  const tools = localTools(root);
+  return {
+    ...tools,
+    async runCommand(command, timeoutSeconds) {
+      const result = await tools.runCommand(command, timeoutSeconds);
+      await restoreClone(root);
+      return result;
+    },
+  };
+}
+
+/** Puts the clone's working tree back as its commit left it, keeping the files git ignores. */
+async function restoreClone(root: string): Promise<void> {
+  await execFileAsync("git", ["checkout", "--quiet", "--", "."], { cwd: root });
+  await execFileAsync("git", ["clean", "--quiet", "-fd"], { cwd: root });
+}
+
 /** The URL a case's repository is cloned from: its public repository, over https. */
 export function repoUrl(repo: string): string {
   return `https://github.com/${repo}.git`;
@@ -121,6 +145,40 @@ export async function cloneAt(url: string, commit: string, dir: string): Promise
     maxBuffer: MAX_BUFFER,
   });
   await execFileAsync("git", ["checkout", "--quiet", "--detach", commit], { cwd: dir });
+}
+
+/**
+ * Checks the clone out at `sha`, the head a fix-round case records. The clone holds it when it is
+ * on the default branch or on a branch that still exists; a head the factory pushed and then
+ * replaced is fetched by its sha, which the repository serves while it keeps the commit. Answers
+ * whether the clone is at the head, with git's output when it is not.
+ */
+export async function checkoutCommit(root: string, sha: string): Promise<CommandRun> {
+  const git = (args: readonly string[]) =>
+    execFileAsync("git", [...args], { cwd: root, maxBuffer: MAX_BUFFER });
+  try {
+    await git(["cat-file", "-e", `${sha}^{commit}`]);
+  } catch {
+    try {
+      await git(["fetch", "--quiet", "origin", sha]);
+    } catch (error) {
+      return {
+        passed: false,
+        log: `the clone has no commit ${sha}, and fetching it failed: ${why(error)}`,
+      };
+    }
+  }
+  try {
+    await git(["checkout", "--quiet", "--detach", sha]);
+    return { passed: true, log: `checked out ${sha}` };
+  } catch (error) {
+    return { passed: false, log: `git checkout ${sha} failed: ${why(error)}` };
+  }
+}
+
+/** A failure's message, for a log line. */
+function why(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** The case files in `dir`, sorted by name, as `loadCases()` takes them. */

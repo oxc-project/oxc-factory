@@ -57,6 +57,23 @@ function triageCase(): Record<string, unknown> {
   };
 }
 
+/** The fix round a build case records: one blocking finding, and a suggestion beside it. */
+function fixRound(): Record<string, unknown> {
+  return {
+    pullRequest: 178,
+    head: BOARD,
+    review: {
+      summary: "One rule is stale.",
+      findings: [
+        { path: "AGENTS.md", line: 237, severity: "blocking", body: "The build rule is stale." },
+      ],
+      suggestions: [
+        { path: "AGENTS.md", line: 139, severity: "suggestion", body: "Name the new test." },
+      ],
+    },
+  };
+}
+
 function errorsOf(value: unknown): string[] {
   const parsed = parseCase(JSON.stringify(value));
   if (parsed.ok) throw new Error("expected errors");
@@ -139,6 +156,32 @@ describe("parseCase", () => {
         known: { kind: "merge", pullRequest: 68, mergeCommit: "abc" },
       }),
     ).toEqual([expect.stringMatching(/^known\.mergeCommit: /)]);
+  });
+
+  it("parses a build case that records a fix round, with its findings and suggestions", () => {
+    const value = { ...buildCase(), fix: fixRound() };
+    expect(parseCase(JSON.stringify(value))).toEqual({ ok: true, case: value });
+  });
+
+  it("refuses a fix round on a case that runs none", () => {
+    expect(errorsOf({ ...triageCase(), fix: fixRound() })).toEqual([
+      "fix: a triage case runs no fix round",
+    ]);
+    expect(errorsOf({ ...planCase(), fix: fixRound() })).toEqual([
+      "fix: a plan case runs no fix round",
+    ]);
+  });
+
+  it("refuses a fix round with no findings, a bad head, or no fix round in its caps", () => {
+    expect(
+      errorsOf({ ...buildCase(), fix: { ...fixRound(), review: { summary: "", findings: [] } } }),
+    ).toEqual([expect.stringMatching(/^fix\.review\.findings: /)]);
+    expect(errorsOf({ ...buildCase(), fix: { ...fixRound(), head: "abc" } })).toEqual([
+      expect.stringMatching(/^fix\.head: /),
+    ]);
+    expect(
+      errorsOf({ ...buildCase(), fix: fixRound(), caps: { steps: 175, fixRounds: 0 } }),
+    ).toEqual(["caps: a fix-round case has at least one fix round"]);
   });
 
   it("refuses fix rounds on an agent that has none", () => {
