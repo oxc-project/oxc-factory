@@ -2684,10 +2684,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const notices = advanced.actions
       .filter((action): action is { kind: "notify"; notice: Notice } => action.kind === "notify")
       .map((action) => action.notice);
-    if (notices.length > 0) {
+    // A done board asks no one: advance-close below says so and closes the issue.
+    const asks = openAsks(advanced.status);
+    const shown = asks.length > 0 ? asks : notices.filter((notice) => notice.kind !== "done");
+    if (notices.length > 0 && shown.length > 0) {
       // A new comment notifies; it lists every ask still open, so the earlier one can go.
-      const asks = openAsks(advanced.status);
-      const shown = asks.length > 0 ? asks : notices;
       const url = await step.do("advance-notices", GITHUB_RETRY, async () => {
         const { github, botLogin } = await connectApp(this.#creds, this.#repo);
         const marker = runMarker(`${runId}-advance`);
@@ -2704,8 +2705,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       });
       // A result recorded before the step returned its URL keeps nothing, so it minimizes none.
       if (typeof url === "string") await this.#minimizeAsks(step, runId, issue, ["notices"], url);
-    } else if (openAsks(advanced.status).length === 0) {
-      // Nothing is asked any more (the last ready pull request merged, say): no notice stays up.
+    } else if (shown.length === 0) {
+      // Nothing is asked any more (the last ready pull request merged, the board is done): no
+      // notice stays up.
       await this.#minimizeAsks(step, runId, issue, ["notices"], null);
     }
     // The issue closes when the board is done, unless its last pull request's merge did. Only on

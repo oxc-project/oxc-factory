@@ -100,7 +100,7 @@ export async function minimizeSupersededAsks(
 /**
  * Everything a writer must act on in the build as `status` stands, as notices: each pull request
  * ready to merge, each task that needs a person, failed, is drafted or is a person's to build,
- * and a stopped or done board. The notices comment lists these, not only what this advance
+ * and a stopped board. A done board asks no one: the advance closes the issue itself. The notices comment lists these, not only what this advance
  * changed, so minimizing the earlier one hides no ask that is still open. Pure, so it is
  * unit-tested.
  */
@@ -130,6 +130,5 @@ export function openAsks(status: BuildStatus): Notice[] {
   if (status.state === "stopped" && status.stopped !== null) {
     asks.push({ kind: "stopped", reason: status.stopped });
   }
-  if (status.state === "done") asks.push({ kind: "done" });
   return asks;
 }

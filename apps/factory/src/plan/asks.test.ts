@@ -91,12 +91,10 @@ describe("openAsks", () => {
     ]);
   });
 
-  it("says when the board stopped or is done", () => {
+  it("says when the board stopped, and asks nothing of a done one", () => {
     expect(openAsks(status([], { state: "stopped", stopped: "budget" }))).toEqual([
       { kind: "stopped", reason: "budget" },
     ]);
-    expect(openAsks(status([task("t01", { state: "merged" })], { state: "done" }))).toEqual([
-      { kind: "done" },
-    ]);
+    expect(openAsks(status([task("t01", { state: "merged" })], { state: "done" }))).toEqual([]);
   });
 });
