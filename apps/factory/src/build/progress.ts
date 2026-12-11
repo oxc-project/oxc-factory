@@ -1,8 +1,9 @@
 /**
- * A task's build progress comment on its direction issue: one comment per task, which every run
- * of the task (each attempt and fix round) edits as it goes, with a line per run. Pure, so it is
- * unit-tested; the build agent keeps the runs (`BuildAgent.updateProgress()`), and the build
- * Workflow renders them and writes the comment in a best-effort step.
+ * The builds comment on a direction issue: one comment per issue, with a section per task and a
+ * line per run (each attempt and fix round), which every run of every task edits as it goes.
+ * Pure, so it is unit-tested; each task's build agent keeps its runs
+ * (`BuildAgent.updateProgress()`), and the build Workflow renders every task's and writes the
+ * comment in a best-effort step.
  *
  * The comment holds only the factory's fixed phrases, times, numbers, the task's title as the
  * approved board has it (through `neutralize()`), paths the factory checked (through
