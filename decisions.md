@@ -240,3 +240,4 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-11 15:07Z (r8): @captain agent
 - User asked for a general maintainer assistant ("@captain please investigate and create an issue / fix it / find relevant issues / is it solved"), with prompt-injection care. r8 proposed: writer-only trigger re-read live; read-only sandbox turn; typed actions run by the Workflow in tiers (read / safe write / approving write behind a writer tick / never). Replaces M3 direction 3's prose coordinator. User: "start now." Spec drafter session_018ogydbk5YKT2ZhvwCr3Jjh on wip/captain-agent.
+- 15:10Z User: "only @oxc-captain can trigger, later we may change or /command to @oxc-captain xxxx with skills." Relayed to the spec worker: mention-only trigger; future /commands → @oxc-captain <verb> routed to skills (out of scope now).
