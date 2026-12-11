@@ -11,5 +11,14 @@ export default defineConfig(({ mode }) => ({
     include: ["src/**/*.test.ts"],
     // The Workers-runtime group: those tests need workerd, so they run in `vitest.workers.config.ts`.
     exclude: ["src/workers-test/**"],
+    // With `--changed` (`test:changed`, a fix round's gate), a change to a file no test imports
+    // reruns the whole group.
+    forceRerunTriggers: [
+      "**/package.json",
+      "**/{vitest,vite}.config.*",
+      "**/pnpm-lock.yaml",
+      "**/pnpm-workspace.yaml",
+      "**/tsconfig*.json",
+    ],
   },
 }));

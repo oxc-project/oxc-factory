@@ -74,6 +74,12 @@ const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
  * Dockerfile to build. git and Vite+ are installed by `prepare()`.
  */
 const SANDBOX_IMAGE = "cloudflare/debian-trixie";
+/**
+ * The root `package.json` script a fix round's verify runs instead of `ready` when the repository
+ * defines it (`SandboxAgent.verify()`).
+ */
+export const READY_CHANGED = "ready:changed";
+
 /** Sized for `vp run ready`: 1 vCPU, 6 GiB memory. */
 const SANDBOX_INSTANCE = "standard-2";
 /** Default per-command limit for agent commands, in seconds. */
@@ -1484,14 +1490,58 @@ export abstract class SandboxAgent extends Think<Env> {
     if (records.size > 0) await this.ctx.storage.delete([...records.keys()]);
   }
 
-  /** The factory's own check, independent of what the agent reported. */
-  async verify(): Promise<{ ok: boolean; log: string; exitCode: number }> {
-    const result = await this.#exec(["vp", "run", "ready"], { timeoutSeconds: 1800 });
+  /**
+   * The factory's own check, independent of what the agent reported: `vp run ready`. With
+   * `changedSince`, the commit the workspace's change is made on (a fix round's), the repository's
+   * own `ready:changed` script instead when its root `package.json` defines one: HEAD is first
+   * moved to that commit, keeping the working tree and index (where git refuses the move, as in a
+   * merge in progress, the whole `ready` runs), so the whole change is uncommitted,
+   * which is what `--changed` tools read, whatever the agent committed. It is the same kind of
+   * command from the same workspace as `ready`, and the full `ready` stays the repository's
+   * required check before a merge. The factory lists and commits changes against the commit,
+   * never HEAD, so the move changes nothing it reads.
+   */
+  async verify(
+    options: { changedSince?: string } = {},
+  ): Promise<{ ok: boolean; log: string; exitCode: number; command: string }> {
+    const since = options.changedSince;
+    const changed =
+      since !== undefined && FULL_SHA.test(since) && (await this.#definesScript(READY_CHANGED));
+    // Git refuses the move mid-merge or with unmerged paths: the whole `ready` runs then.
+    let moved = false;
+    if (changed) {
+      const reset = await this.#exec(["git", "reset", "--soft", "--quiet", since]);
+      moved = reset.exitCode === 0;
+      if (!moved) {
+        const reason = reset.stderr.trim().split("\n")[0] ?? "";
+        const runId = await this.#currentRunId();
+        log("verify-reset-refused", { runId, exitCode: reset.exitCode, reason }, "warn");
+      }
+    }
+    const command = moved ? READY_CHANGED : "ready";
+    const result = await this.#exec(["vp", "run", command], { timeoutSeconds: 1800 });
     return {
       ok: result.exitCode === 0,
       log: truncateTail(result.stdout + result.stderr, 8000),
       exitCode: result.exitCode,
+      command: `vp run ${command}`,
     };
+  }
+
+  /** Whether the workspace's root `package.json` defines script `name`; false when unreadable. */
+  async #definesScript(name: string): Promise<boolean> {
+    const read = await this.#exec(["cat", "package.json"], { quietStdout: true });
+    if (read.exitCode !== 0) return false;
+    try {
+      const scripts = (JSON.parse(read.stdout) as { scripts?: unknown }).scripts;
+      return (
+        typeof scripts === "object" &&
+        scripts !== null &&
+        typeof (scripts as Record<string, unknown>)[name] === "string"
+      );
+    } catch {
+      return false;
+    }
   }
 
   /**

@@ -41,3 +41,5 @@ Use no headings, no walk-through of each file, and no closing keywords. The issu
 ## Verification
 
 `vp run ready` must pass from the repository root on the final state. It runs typegen, `vp check` (format, lint, types), the tests of every app, and both builds. Run `vp check --fix` first to fix formatting.
+
+In a fix round, `vp run ready:changed` is the gate instead. It runs the same steps, but only the tests your uncommitted change can affect, and leaves out the Workers-runtime tests when only Markdown changed. So do not commit: `--changed` reads uncommitted changes. CI still runs the whole `vp run ready` before a merge.

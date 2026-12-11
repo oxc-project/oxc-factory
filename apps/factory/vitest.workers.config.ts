@@ -13,5 +13,10 @@ export default defineConfig({
     include: ["src/workers-test/**/*.test.ts"],
     // The first request into a freshly booted workerd takes several seconds to compile the Worker.
     testTimeout: 30_000,
+    // These tests load the Worker through its entry, which `--changed` does not follow, so it
+    // would leave out the tests that run a change. With `--changed` (`test:changed`, a fix round's
+    // gate), any change but Markdown runs the whole group instead. No Workers test may read a
+    // Markdown file, or a docs-only round would skip it.
+    forceRerunTriggers: ["**/!(*.md)"],
   },
 });

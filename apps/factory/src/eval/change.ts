@@ -35,7 +35,7 @@ import {
   type Review,
   type Verdict,
 } from "../review/report.ts";
-import type { CaseFix, ChangeCase, FixCase } from "./case.ts";
+import { isFixCase, type CaseFix, type ChangeCase, type FixCase } from "./case.ts";
 import { readToolInput } from "./tools.ts";
 
 /**
@@ -108,7 +108,9 @@ export function changeStepBudget(entry: ChangeCase, board: Board | null): number
   if (board === null) return entry.caps.steps;
   const task = boardTask(board, caseTask(entry));
   if (task === null) return entry.caps.steps;
-  return implementStepBudget(task, shortcutSource(board) !== undefined);
+  // A case that records a fix round runs a review's round, under its budget.
+  const fix = isFixCase(entry) ? "review" : null;
+  return implementStepBudget(task, shortcutSource(board) !== undefined, fix);
 }
 
 export type ChangePrompt = { ok: true; prompt: string } | { ok: false; error: string };

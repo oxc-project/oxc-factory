@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { STEP_BUDGETS } from "../build/budget.ts";
+import { FIX_STEP_BUDGETS, STEP_BUDGETS } from "../build/budget.ts";
 import type { Board } from "../plan/board.ts";
 import type { Review } from "../review/report.ts";
 import type { BuildCase, ChangeCase, FixCase, TriageCase } from "./case.ts";
@@ -137,6 +137,10 @@ describe("changeSystemPrompt", () => {
 describe("changeStepBudget", () => {
   it("runs a build under the implement budget of the task's size", () => {
     expect(changeStepBudget(buildCase(), BOARD)).toBe(STEP_BUDGETS.M);
+  });
+
+  it("runs a fix round under a review round's budget, as the build agent does", () => {
+    expect(changeStepBudget(fixCase(), BOARD)).toBe(FIX_STEP_BUDGETS.M);
   });
 
   it("gives an implement: run board's task the largest budget", () => {
