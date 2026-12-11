@@ -5,66 +5,60 @@
   "direction": {
     "title": "Merge docs and tests planned tasks without a person, and build confirmed bugs as one-task boards",
     "sha256": "da3c570a52efc5810d74b80fd0f7e6dc1f168e1328d857538d9b2de2ca70489f",
-    "updated_at": "2026-12-11T00:49:35Z"
+    "updated_at": "2026-12-11T01:57:38Z"
   },
   "base_sha": "a1a743fc3680a4dda5b8d0fc445b115a0c7a2010",
-  "plan_run": "tasks-137-answer-137-actions-48684915293-tasks",
-  "planned_at": "2026-12-11T00:55:06.839Z",
-  "phase": "questions",
+  "plan_run": "plan-137-actions-48694331686",
+  "planned_at": "2026-12-11T02:05:01.626Z",
+  "summary": "Phase 4 is built except for two Workers-runtime tests and the design doc's status line; the two answers close everything else, so this board finishes the direction with two small tasks.\n\nVerified at this commit: `.agents/policy.json` lists docs only under auto_merge[\"planned-task\"] (README.md, AGENTS.md, docs/**/*.md), with the no-test-files rationale (tests run at deploy before the secrets step) in docs/agents/policy.md and the merge rule tests in review/report.test.ts. The #76 suggestion (implement, plan or none with a reason, only on accept) is built with rendering tests in triage/report.test.ts. The #78 hand-off is built: bugHandOff() never approves, triage's fix path is gone (`triage-fix` only still parsing), and workflows/triage.test.ts and workflows/plan.test.ts cover the one-task bug board waiting for a writer's `plan: approved`. The #107 mid-run checks are wired (check-plan-label and check-plan-label-before-hand-off in triage/workflow.ts over handOffToPlan()) and the fix-round retry is in nextActions() (plan/schedule.ts: run.retry within MAX_FIX_ROUNDS) - both with unit tests only (triage/report.test.ts, plan/schedule.test.ts).\n\nThe answers settle what was deferred: q6 = a, docs only stands, no task touches the policy or its doc sentences; q7 = a, every bug board keeps waiting for a writer's `plan: approved`. AGENTS.md, docs/agents/triage.md and plan.md already record both. No question is open; the direction's design-question rounds are spent.\n\nt01 (M) adds the Workers-runtime tests the constraints name, in apps/factory/src/workers-test/: a triage run that gains a `plan:` label after load-issue writes no comment or label and removes `triage: in progress`; a fix round that failed with `retry` takes another round within the cap before the task goes to a person. t02 (S) rewrites the design doc's status line, which still reads \"phases 1, 2 and 4 are not yet\", to record phase 4 built with both deferrals. The areas are disjoint and neither task needs the other.",
+  "questions": [],
+  "out_of_scope": [
+    "Widening auto_merge[\"planned-task\"] to test files: q6's answer keeps it docs only, and the policy file is outside what a build may change.",
+    "A bug board that starts building on the hand-off alone: q7's answer keeps every bug board waiting for a writer's `plan: approved`.",
+    "Phase 2 of the design doc (#121's eval), and making the small-bug classification configurable per repository.",
+    "Removing the inert `triage-fix` key from `.agents/policy.json`: docs/agents/policy.md records that nothing reads it, and that file is a person's."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Workers-runtime tests: the #107 mid-run hand-off and the fix-round retry",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/workers-test/"
+      ],
+      "brief": "The direction's constraints name two behaviors for the Workers-runtime tests; both are built and unit-tested at this commit, and neither has a Workers-runtime test. This task adds the two tests, changing only tests and fakes under `apps/factory/src/workers-test/`.\n\n1. **#107, triage stands down mid-run.** A triage run on an issue that gained a `plan:` or `implement:` label after it started must post no comment, set no state label, and remove its own `triage: in progress`. Wired in `apps/factory/src/triage/workflow.ts`: `#handedToPlan()` runs as the `check-plan-label` step after the investigation and as `check-plan-label-before-hand-off` before the hand-off, over `handOffToPlan()` in `triage/issue.ts`, which lists the issue's labels live, reads its timeline events at or after load-issue's `since`, and removes `triage: in progress` when a plan label has the issue. Only `planHandOff` is unit-tested (`triage/report.test.ts`).\n\n2. **The fix-round retry.** A review's or a conflict's fix round that failed with `retry` (a lost sandbox, say) takes another round on the same head while rounds are left, before the task goes to a person. The logic is `nextActions()` in `apps/factory/src/plan/schedule.ts` (`run.retry`, not a writer's round, `fix_rounds < MAX_FIX_ROUNDS`, branch unmoved: the task is observed again like one in review), unit-tested in `plan/schedule.test.ts`; no Workers-runtime test drives the advance doing it.\n\nRead `docs/workers-tests.md` first, then the harness: `workflows/triage.test.ts` (seeding an issue and driving `TRIAGE_WORKFLOW`), `workflows/build.test.ts` (a run that fails with `retry`: the fake sandbox's `stops: true`), `workflows/fix-command.test.ts` and `workflows/compaction.test.ts` (a seeded `fixing` status, an `advance` trigger through `PLAN_WORKFLOW`, a driven fix round), and `fakes/github.ts` (issues, labels, timeline events, `issues.listEvents`), `fakes/runs.ts`, `fakes/model.ts`.\n\nWrite: a triage test where a `plan: run` label lands on the issue after `load-issue` completes (await that step, then add the label and its `labeled` event to the fake, or land it from the model fake's investigate call): the run ends `skipped` with no comment, no state label, and `triage: in progress` gone. A scheduler test where a task in `fixing` (a review's cause, an open pull request, rounds left) has its round fail with a retry as in `build.test.ts`, and the advance that follows dispatches another round on the same head without the task going to `needs-person`. The fakes may be extended for these; they are in the area. The to-person paths are unit-tested already — pin them here only if cheap. Tests drive the real Workflows through the fakes as the existing ones do, mocking only the outside-GitHub writes the existing ones mock. If a new test fails on a production bug, the report says so; nothing outside `apps/factory/src/workers-test/` changes.",
+      "done": [
+        "A Workers-runtime test shows a triage run on an issue that gained a `plan:` label after load-issue ending skipped: no comment posted, no state label set, and `triage: in progress` removed.",
+        "A Workers-runtime test shows a fix round that failed with `retry` taking another round on the same head within MAX_FIX_ROUNDS, the task not going to `needs-person`.",
+        "The Workers-runtime group passes with the new tests: cd apps/factory && vp test --config vitest.workers.config.ts --no-fsModuleCache.",
+        "vp run ready passes.",
+        "The change touches only apps/factory/src/workers-test/ (tests and fakes); no production file changes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Record phase 4 as built in the design doc's status line",
+      "depends_on": [],
+      "files": [
+        "docs/design/factory-improvement-plan.md"
+      ],
+      "brief": "`docs/design/factory-improvement-plan.md` still says its phase 4 is not built. Its line 3 reads: \"Status: agreed with the maintainer on 2026-12-08, after the first end-to-end live test on #43. Phase 0 is built, and so is phase 3, the questions-first flow (plan-questions-first.md); phases 1, 2 and 4 are not yet. §5 records the maintainer's answers, and §3 and §4 apply them.\"\n\nPhase 4 is now built except for t01's tests: the docs-only `auto_merge[\"planned-task\"]` line is in `.agents/policy.json`, and the #76 suggestion, the #78 bug hand-off (with triage's fix path removed) and the #107 mid-run checks are built and tested. Rewrite the status line to record that, carrying the two deferrals the answers settled:\n\n- E1 landed docs only — `README.md`, `AGENTS.md` and `docs/**/*.md` under `auto_merge[\"planned-task\"]`, no test files, because the deploy runs the tests in the same checkout before the step that holds its secrets (the rationale is in `docs/agents/policy.md`).\n- Every bug board waits for a writer's `plan: approved`, whoever filed the bug; the triage hand-off never approves (recorded in `docs/agents/plan.md`, `docs/agents/triage.md` and `AGENTS.md`).\n\nFix the rest of the sentence only where the repository shows otherwise: phase 1's Workers-runtime tests exist (`apps/factory/src/workers-test/`, run by `vp run ready`, documented in `docs/workers-tests.md`), so the line does not call phase 1 unbuilt; phase 2 (#121's eval) is the one still to build. Change the status line only: §3, §4 and §5 stay as the recorded history of what was asked and answered.",
+      "done": [
+        "Line 3 of docs/design/factory-improvement-plan.md no longer says phase 4 is not yet; it records phase 4 as built with both deferrals: docs-only auto_merge[\"planned-task\"], and every bug board waiting for a writer's `plan: approved`.",
+        "The line calls unbuilt only what is unbuilt: phase 2 (#121's eval); phase 1's Workers-runtime tests exist at apps/factory/src/workers-test/ and are not called unbuilt.",
+        "Sections 3, 4 and 5 of the doc are unchanged.",
+        "vp run ready passes."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
   "questions_round": 2,
-  "summary": "Phase 4 is built except for the two Workers-runtime tests and the design doc's status line, and the two deferred answers close the rest, so no new design question is needed.\n\nVerified in the repository: `.agents/policy.json` lists docs only under auto_merge[\"planned-task\"] (README.md, AGENTS.md, docs/**/*.md), with the merge rule's review tests (review/report.test.ts covers the glob, **/*.test.ts included) and the no-test-files rationale in docs/agents/policy.md, review.md, build.md and AGENTS.md. The #76 suggestion (implement/plan/none with a reason, only for accept) has its schema and rendering tests in triage/report.test.ts. The #78 hand-off (confirmed, reproduced bug → a one-task `bug` board, area `**`, `plan: ready`, never approved by the hand-off) has its Workers-runtime tests in workflows/triage.test.ts, including the writer's-bug case; the triage fix path is gone everywhere, `triage-fix` still parsing. The #107 mid-run checks (load-issue, after the investigation, before the hand-off) and the fix-round retry in nextActions() have unit tests only (triage/report.test.ts, plan/schedule.test.ts).\n\nThe answers settle what was deferred: q6 = a — docs only stands, no task touches the policy line or its doc sentences; q7 = a — every bug board keeps waiting for a writer's `plan: approved`. AGENTS.md, docs/agents/triage.md and plan.md already record both.\n\nTwo tasks remain, independent with disjoint areas: the Workers-runtime tests the direction's constraints name — a triage run that gains a `plan:` label after it started writes no comment or label and removes `triage: in progress` (#107), and the plan advance re-dispatching a fix round that failed with `retry` within MAX_FIX_ROUNDS before the task goes to a person — in apps/factory/src/workers-test/ (M), and docs/design/factory-improvement-plan.md's status line, which still reads \"phases 1, 2 and 4 are not yet\" (S).",
-  "questions": [
-    {
-      "id": "q6",
-      "text": "q1's answer lists docs and tests — README.md, AGENTS.md, docs/**/*.md and **/*.test.ts — as this repository's auto_merge[\"planned-task\"]. The line that landed after that answer, a person's change (the floor bars every build from .agents/policy.json), lists docs only, and docs/agents/policy.md, review.md, build.md and AGENTS.md record why: a test the factory wrote would run at deploy, in the same checkout, before the step that holds the deploy secrets, with no person having read it. The merge rule and its review tests (review/report.test.ts) already cover the glob; only the policy line and the doc sentences differ from the answer. Which stands?",
-      "options": {
-        "a": "Docs only stands: the landed policy line is the later decision; no task touches the policy or its doc sentences, and the tests item closes as answered-then-deferred.",
-        "b": "Add **/*.test.ts, as q1 answered: a factory task rewrites the docs/agents policy, review and build pages to describe it, recording the accepted deploy-secrets risk; a person's task adds it to .agents/policy.json and rewrites AGENTS.md's sentence; the maintainer merges it.",
-        "c": "Keep docs only and measure first: the at-most-2-manual-actions goal decides whether tests-only merges are worth the risk; a later direction widens the list."
-      },
-      "recommended": "b",
-      "kind": "design"
-    },
-    {
-      "id": "q7",
-      "text": "q2's answer says a small bug builds on its own when its author can push; other bugs, and every bug filed by someone who cannot push, wait for a writer's plan: approved. The landed hand-off never approves: bugHandOff() always sends approved: false, and AGENTS.md, the agent docs and the triage skill record the deferral — the board's brief is the investigation, which text from people who cannot push can steer (comments, pages the agent read) — with \"Do not make the hand-off approve without solving that\". The plan run already supports an approving trigger, tested (approve-bug adds plan: approved and the reconcile builds). A tick to implement accepts the steering risk that rule names. Which stands?",
-      "options": {
-        "a": "The deferral stands: every bug board waits for a writer's plan: approved, whoever filed it; AGENTS.md's rule stays; no task.",
-        "b": "Implement the answer: the triage run approves a small bug's board when the issue's author can push, checked live with hasWriteAccess; AGENTS.md's rule, the agent docs and the triage skill are rewritten to the new condition, with unit and Workers-runtime tests.",
-        "c": "Implement it with the guard: approve only when the author can push and no one who cannot push has commented on the issue, checked live, so non-pushers' text never steers a board that builds alone; the rest as (b), and it approves less often."
-      },
-      "recommended": "b",
-      "kind": "design"
-    }
-  ],
-  "outline": [
-    "t01 (factory, M, apps/factory/src/workers-test/): Workers-runtime tests — a triage run that gains a `plan:` label after load-issue writes nothing and removes `triage: in progress` (#107); the advance retries a failed fix round within the cap before a person; `vp run ready` passes.",
-    "t02 (factory, S, docs/design/factory-improvement-plan.md): the status line records phase 4 as built, with the q6 and q7 deferrals (docs-only auto_merge; every bug board waits for a writer's `plan: approved`), in place of \"phases 1, 2 and 4 are not yet\"."
-  ],
-  "out_of_scope": [],
-  "tasks": [],
-  "answers": [
-    {
-      "question": "q6",
-      "asked_at": "2026-12-11T00:31:13.387Z",
-      "kind": "option",
-      "option": "a",
-      "text": null,
-      "by": "Dunqing",
-      "at": "2026-12-11T00:49:15Z",
-      "comment": null
-    },
-    {
-      "question": "q7",
-      "asked_at": "2026-12-11T00:31:13.387Z",
-      "kind": "option",
-      "option": "a",
-      "text": null,
-      "by": "Dunqing",
-      "at": "2026-12-11T00:49:15Z",
-      "comment": null
-    }
-  ],
+  "answers": [],
   "replan": false,
   "answers_read_through": 7605386798
 }
