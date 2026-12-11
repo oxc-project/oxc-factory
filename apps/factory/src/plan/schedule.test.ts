@@ -6,6 +6,7 @@ import {
   MAX_FIX_ROUNDS,
   MAX_RUNNING_TASKS,
   STATUS_CAPS,
+  closingPull,
   nextActions,
   type Action,
   type BoardFacts,
@@ -1152,5 +1153,71 @@ describe("replanRefusal", () => {
     expect(replanRefusal(null)).toEqual([]);
     expect(replanRefusal(status)).toEqual(["t01", "t02"]);
     expect(replanRefusal({ ...status, state: "stopped", stopped: "person" })).toEqual(["t02"]);
+  });
+});
+
+describe("closingPull", () => {
+  /** A board of `t01` (merged, pull request 1) and `t02` in `patch`. */
+  function lastLeft(patch: Partial<BuildStatus["tasks"][number]>): BuildStatus {
+    const b = board([task("t01"), task("t02")]);
+    const status = withTask(b, "t01", { state: "merged", attempt: 1, pr: 1, head: HEAD });
+    Object.assign(status.tasks[1]!, {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      ...patch,
+    });
+    return status;
+  }
+
+  it("names the only task left while it has a pull request", () => {
+    expect(closingPull(lastLeft({}))).toEqual({ task: "t02", pr: 7 });
+    expect(closingPull(lastLeft({ state: "ready" }))).toEqual({ task: "t02", pr: 7 });
+    expect(closingPull(lastLeft({ state: "fixing", fix_rounds: 1, fix_cause: "review" }))).toEqual({
+      task: "t02",
+      pr: 7,
+    });
+  });
+
+  it("names none while the last task has no pull request", () => {
+    // A person's task, and a draft's, wait for a tick, not for a merge.
+    expect(
+      closingPull(lastLeft({ state: "needs-person", pr: null, reason: "its build failed" })),
+    ).toBeNull();
+    const b = board([task("t01"), task("t02", [], { build: "person" })]);
+    const status = withTask(b, "t01", { state: "merged", attempt: 1, pr: 1, head: HEAD });
+    expect(closingPull(status)).toBeNull();
+  });
+
+  it("names none with two tasks left, or once the board is done", () => {
+    const status = lastLeft({});
+    const two = {
+      ...status,
+      tasks: [{ ...status.tasks[0]!, state: "in-review" as const }, status.tasks[1]!],
+    };
+    expect(closingPull(two)).toBeNull();
+    const done = {
+      ...status,
+      tasks: [status.tasks[0]!, { ...status.tasks[1]!, state: "merged" as const }],
+    };
+    expect(closingPull(done)).toBeNull();
+  });
+
+  it("names none for a re-plan that adds a task", () => {
+    // The task whose pull request closed the issue's board merged; the added one waits.
+    const status = lastLeft({ state: "waiting", pr: null, head: null });
+    expect(closingPull(status)).toBeNull();
+  });
+
+  it("is what nextActions reports", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    const next = nextActions(b, status, facts({ t01: { pr: openPr() } }), SHA);
+    expect(next.closing).toEqual({ task: "t01", pr: 7 });
+    expect(nextActions(b, null, QUIET, SHA).closing).toBeNull();
+    const merged = nextActions(b, status, facts({ t01: { pr: openPr({ state: "merged" }) } }), SHA);
+    expect(merged.status.state).toBe("done");
+    expect(merged.closing).toBeNull();
   });
 });

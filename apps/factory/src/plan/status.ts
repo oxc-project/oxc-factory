@@ -42,7 +42,7 @@ export const ACTIVE_STATES: readonly TaskState[] = ["building", "in-review", "fi
 /** The states a `build: "draft"` task can be in: it never has a pull request. */
 const DRAFT_STATES: readonly TaskState[] = ["waiting", "building", "drafted", "failed", "merged"];
 /** The states in which a task has a pull request. */
-const PR_STATES: readonly TaskState[] = ["in-review", "fixing", "ready"];
+export const PR_STATES: readonly TaskState[] = ["in-review", "fixing", "ready"];
 /** The states in which a writer's `/fix` can wait for a slot (`TaskStatus.fix_request`). */
 export const FIX_REQUEST_STATES: readonly TaskState[] = ["in-review", "ready", "needs-person"];
 

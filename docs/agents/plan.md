@@ -30,7 +30,7 @@ The plan agent schedules the build. Each time something the board waits for may 
 - `plan: stop`, added by someone who can push, starts nothing new; running attempts finish and open pull requests stay open. Adding `plan: approved` again resumes, with one more attempt for failed tasks and one more budget of twelve sandbox-hours if it was spent.
 - `plan: run` on a board with work in flight is refused until it is stopped and nothing still runs. A new revision keeps merged tasks whose work did not change, and builds nothing until it is approved.
 
-When every task is merged, the factory comments, removes `plan: building`, and leaves the issue for a person to close.
+When every task is merged, the factory comments, removes `plan: building`, and closes the issue as completed, with a comment listing each task and its pull request, or that a person closed it out. It runs only on the move into done, so an issue a person reopens stays open, and a re-plan that carries every task merged closes nothing. Every task's pull request says `Part of #<number>`, so the issue's timeline lists it, and the board's last one ends with `Closes #<number>`, so its merge closes the issue; the step is the fallback for a last task with no pull request, or a merge that did not close it.
 
 ## implement: run
 

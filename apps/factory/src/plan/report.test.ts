@@ -14,6 +14,8 @@ import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
 import { doneBoxes, doneLabel, shownStatus } from "./webhook.ts";
 import {
+  closingMarker,
+  renderClosing,
   failureDetail,
   failureNotice,
   failureSummary,
@@ -1013,5 +1015,45 @@ describe("replanRefusalReason", () => {
       "the approved board is stopped, but t02, t03 still run; add `plan: run` again once they end",
     );
     expect(replanRefusalReason({ kind: "unreadable" }, false)).toContain("`status.json`");
+  });
+});
+
+describe("renderClosing", () => {
+  const body = renderClosing({
+    issue: 42,
+    repo: REPO,
+    tasks: [
+      { id: "t01", title: "Add the page", pr: 9 },
+      { id: "t02", title: "Set it | up\nwith a <script>", pr: null },
+    ],
+  });
+
+  it("marks the comment, and says the factory closed the issue", () => {
+    expect(body.startsWith(closingMarker(42))).toBe(true);
+    expect(body).toContain("every task is merged");
+    expect(body).toContain("closed this issue as completed");
+  });
+
+  it("lists each task with its pull request, or that it was closed out", () => {
+    const lines = body.split("\n").filter((line) => line.startsWith("- "));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe(`- \`t01\`: [#9](https://github.com/${REPO}/pull/9) — Add the page`);
+    expect(lines[1]).toContain("`t02`: closed out — ");
+  });
+
+  it("shows a title on one line, neutralized and escaped", () => {
+    expect(body).toContain("Set it \\| up with a &lt;script>");
+    expect(body).not.toContain("\nwith a");
+  });
+
+  it("defuses a closing keyword or a mention in a title", () => {
+    const hostile = renderClosing({
+      issue: 42,
+      repo: REPO,
+      tasks: [{ id: "t01", title: "Closes #3 for @alice", pr: 9 }],
+    });
+    expect(hostile).not.toContain("Closes #3");
+    expect(hostile).not.toContain("@alice");
+    expect(hostile).toContain(ZWSP);
   });
 });

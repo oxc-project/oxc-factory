@@ -13,7 +13,7 @@
  * `writeStatus()` on `factory/plan-7`), and the pull request, its head, the writer's comment and
  * the writer's permission are the fake GitHub's.
  *
- * The advance's two GitHub writes after the dispatch are mocked, as the build test mocks its
+ * The advance's GitHub writes after the dispatch are mocked, as the build test mocks its
  * progress writes: their calls overlap the round's own first step, and this runtime refuses I/O an
  * object created in another request's context. Every other step runs against the fakes, and the
  * round's own `load-task` is what shows the request it takes from the comment.
@@ -300,12 +300,13 @@ function factoryComments(number: number): string[] {
 }
 
 /**
- * The plan advance's two best-effort GitHub writes after the dispatch, mocked: the round's own
- * first step reads GitHub while they would call it, and this runtime refuses I/O created in
- * another request's context (`docs/workers-tests.md`).
+ * The plan advance's best-effort GitHub writes after the dispatch, mocked: the round's own first
+ * step reads GitHub while they would call it, and this runtime refuses I/O created in another
+ * request's context (`docs/workers-tests.md`).
  */
 async function mockAfterDispatch(m: RunModifier): Promise<void> {
   await m.mockStepResult({ name: "advance-labels" }, "mocked");
+  await m.mockStepResult({ name: "advance-closing" }, "mocked");
   await m.mockStepResult({ name: "advance-status" }, "https://example.test/status");
 }
 

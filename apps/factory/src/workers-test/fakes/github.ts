@@ -83,6 +83,8 @@ export interface FakeIssue {
   titleRenamedAt: string | null;
   /** Set when the issue is a pull request's. */
   pullRequest: boolean;
+  /** GitHub's `state_reason` the last close set, or null. */
+  stateReason: string | null;
 }
 
 /** One file of a pull request, as `pulls.listFiles` returns it. */
@@ -430,6 +432,7 @@ export class FakeGitHub {
       createdAt: created,
       updatedAt: options.updatedAt ?? created,
       closedAt: options.closedAt ?? null,
+      stateReason: options.state === "closed" ? "completed" : null,
       lastEditedAt: options.lastEditedAt ?? null,
       titleRenamedAt: options.titleRenamedAt ?? null,
       pullRequest: false,
@@ -536,6 +539,7 @@ export class FakeGitHub {
       lastEditedAt: null,
       titleRenamedAt: null,
       pullRequest: true,
+      stateReason: null,
     });
     return pull;
   }
@@ -707,6 +711,25 @@ export class FakeGitHub {
       http.get(`${API}/repos/:owner/:repo/issues/:issue_number`, ({ params }) => {
         const issue = this.#issues.get(Number(params.issue_number));
         return issue === undefined ? notFound("issue") : HttpResponse.json(this.#issueJson(issue));
+      }),
+      http.patch(`${API}/repos/:owner/:repo/issues/:issue_number`, async ({ params, request }) => {
+        const issue = this.#issues.get(Number(params.issue_number));
+        if (issue === undefined) return notFound("issue");
+        const body = (await request.json()) as {
+          state?: "open" | "closed";
+          state_reason?: string;
+          title?: string;
+          body?: string;
+        };
+        if (body.state !== undefined) {
+          issue.state = body.state;
+          issue.stateReason = body.state === "closed" ? (body.state_reason ?? null) : null;
+          issue.closedAt = body.state === "closed" ? iso(new Date()) : null;
+        }
+        if (body.title !== undefined) issue.title = body.title;
+        if (body.body !== undefined) issue.body = body.body;
+        issue.updatedAt = iso(new Date());
+        return HttpResponse.json(this.#issueJson(issue));
       }),
       http.get(`${API}/repos/:owner/:repo/issues/:issue_number/comments`, ({ params }) => {
         const issue = this.#issues.get(Number(params.issue_number));
@@ -1294,7 +1317,7 @@ export class FakeGitHub {
       title: issue.title,
       body: issue.body,
       state: issue.state,
-      state_reason: issue.state === "closed" ? "completed" : null,
+      state_reason: issue.state === "closed" ? (issue.stateReason ?? "completed") : null,
       labels: issue.labels.map((label) => ({ ...label })),
       user: this.#userJson(issue.user),
       assignees: issue.assignees.map((user) => this.#userJson(user)),

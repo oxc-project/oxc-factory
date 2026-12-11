@@ -9,6 +9,7 @@
 import type { FixRefusal } from "../fix-command.ts";
 import type { Board } from "./board.ts";
 import {
+  PR_STATES,
   RUNNING_STATES,
   initialStatus,
   type FixRequestStatus,
@@ -154,6 +155,8 @@ export interface Schedule {
   buildingLabel: boolean;
   /** Whether `status` differs from the status passed in, so it needs a new revision. */
   changed: boolean;
+  /** The pull request that should close the issue, when the board has one left (`closingPull()`). */
+  closing: ClosingPull | null;
 }
 
 const NO_FACTS: TaskFacts = { run: { kind: "none" }, pr: null, review: "none" };
@@ -290,6 +293,25 @@ function waitingFix(
   return writerFix(board, s, request, wantsFix, factsOf);
 }
 
+/** The board's last task, and its pull request: the one whose merge closes the issue. */
+export interface ClosingPull {
+  task: string;
+  pr: number;
+}
+
+/**
+ * The task whose pull request should close the issue, and that pull request: the board's only
+ * task not `merged`, while it has one (`in-review`, `fixing` or `ready`). A board with two tasks
+ * left, or whose last task has no pull request (a person's, or a draft's), has none: the advance
+ * closes the issue itself once the board is done (`advance-close`).
+ */
+export function closingPull(status: BuildStatus): ClosingPull | null {
+  const left = status.tasks.filter((task) => task.state !== "merged");
+  const last = left.length === 1 ? left[0]! : null;
+  if (!last || last.pr === null || !PR_STATES.includes(last.state)) return null;
+  return { task: last.id, pr: last.pr };
+}
+
 /**
  * The scheduler's next step for an approved board. `status` is the board's `status.json`, already
  * checked by `parseStatus()`, or `null` before the first advance, which starts from
@@ -312,7 +334,8 @@ function waitingFix(
  * decides it again (`waitingFix()`) until a slot frees: it is dropped, and answered, when the pull
  * request is no longer open, its head moved, its rounds are used or the board stops, and dropped
  * unanswered when its comment no longer stands, a review's or a conflict's round takes the task,
- * or the task merged. A newer request on the same pull request replaces it.
+ * or the task merged. A newer request on the same pull request replaces it. The schedule names
+ * the board's last pull request (`closingPull()`), whose merge closes the issue.
  */
 export function nextActions(
   board: Board,
@@ -591,6 +614,7 @@ export function nextActions(
     actions,
     buildingLabel: s.state === "building",
     changed: JSON.stringify(s) !== JSON.stringify(status),
+    closing: closingPull(s),
   };
 }
 
