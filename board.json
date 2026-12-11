@@ -5,14 +5,14 @@
   "direction": {
     "title": "Merge docs and tests planned tasks without a person, and build confirmed bugs as one-task boards",
     "sha256": "da3c570a52efc5810d74b80fd0f7e6dc1f168e1328d857538d9b2de2ca70489f",
-    "updated_at": "2026-12-11T00:15:26Z"
+    "updated_at": "2026-12-11T00:49:35Z"
   },
   "base_sha": "a1a743fc3680a4dda5b8d0fc445b115a0c7a2010",
-  "plan_run": "plan-137-actions-48679942763",
-  "planned_at": "2026-12-11T00:31:13.387Z",
+  "plan_run": "tasks-137-answer-137-actions-48684915293-tasks",
+  "planned_at": "2026-12-11T00:55:06.839Z",
   "phase": "questions",
-  "questions_round": 1,
-  "summary": "Most of this direction has landed and merged since the last plan: the #76 suggestion (an accepted feature's comment ends with `implement: run` or `plan: run` and a reason; triage's label chooser refuses `plan:`/`implement:` labels too), the #78 hand-off (a confirmed, reproduced bug goes to the plan agent as a `bug` trigger and becomes a one-task board; the fix path is gone everywhere, `triage-fix` still parsing), the #107 checks (every triage write re-reads the labels live; a mid-run `plan:`/`implement:` label stops the run), the fix-round retry in `nextActions()`, and the planned-task merge rule with its review tests — each with the unit tests I read in the repository.\n\nTwo answers were deferred as the board landed, and the repository now records both deferrals, so this round asks which stands:\n\n- q1 answered docs and tests (`**/*.test.ts` too) under `auto_merge[\"planned-task\"]`; the policy line that landed after the answer lists docs only, and `docs/agents/policy.md` and `AGENTS.md` record why: tests run at deploy, in the same checkout, before the step that holds its secrets. → q6.\n- q2 answered that a small bug whose author can push builds on its own; the landed hand-off never approves (`bugHandOff()` always sends `approved: false`), and `AGENTS.md` forbids approving without solving that the board's brief is the investigation, steered by text from people who cannot push. The plan run already supports an approving trigger, tested. → q7.\n\nRemaining either way: the Workers-runtime tests the direction names — a triage run that gains a `plan:` label after it started (#107), and the advance re-dispatching a failed fix round — are missing (unit tests cover the logic only), and the design doc's status line still says phase 4 is not built. The hand-off work never waits for the policy line (the t05 feedback); the policy line stays a person's task.",
+  "questions_round": 2,
+  "summary": "Phase 4 is built except for the two Workers-runtime tests and the design doc's status line, and the two deferred answers close the rest, so no new design question is needed.\n\nVerified in the repository: `.agents/policy.json` lists docs only under auto_merge[\"planned-task\"] (README.md, AGENTS.md, docs/**/*.md), with the merge rule's review tests (review/report.test.ts covers the glob, **/*.test.ts included) and the no-test-files rationale in docs/agents/policy.md, review.md, build.md and AGENTS.md. The #76 suggestion (implement/plan/none with a reason, only for accept) has its schema and rendering tests in triage/report.test.ts. The #78 hand-off (confirmed, reproduced bug → a one-task `bug` board, area `**`, `plan: ready`, never approved by the hand-off) has its Workers-runtime tests in workflows/triage.test.ts, including the writer's-bug case; the triage fix path is gone everywhere, `triage-fix` still parsing. The #107 mid-run checks (load-issue, after the investigation, before the hand-off) and the fix-round retry in nextActions() have unit tests only (triage/report.test.ts, plan/schedule.test.ts).\n\nThe answers settle what was deferred: q6 = a — docs only stands, no task touches the policy line or its doc sentences; q7 = a — every bug board keeps waiting for a writer's `plan: approved`. AGENTS.md, docs/agents/triage.md and plan.md already record both.\n\nTwo tasks remain, independent with disjoint areas: the Workers-runtime tests the direction's constraints name — a triage run that gains a `plan:` label after it started writes no comment or label and removes `triage: in progress` (#107), and the plan advance re-dispatching a fix round that failed with `retry` within MAX_FIX_ROUNDS before the task goes to a person — in apps/factory/src/workers-test/ (M), and docs/design/factory-improvement-plan.md's status line, which still reads \"phases 1, 2 and 4 are not yet\" (S).",
   "questions": [
     {
       "id": "q6",
@@ -38,11 +38,8 @@
     }
   ],
   "outline": [
-    "t01 (factory, M, per q7): triage approves a small bug's board when its author can push — the small-bug field in the investigation schema, bugHandOff()'s approved flag, the live hasWriteAccess check; AGENTS.md's rule, the agent docs and the triage skill rewritten; unit and Workers-runtime tests.",
-    "t02 (factory, M): the missing Workers-runtime tests — a triage run that gains a plan: label mid-run writes no comment or label and removes triage: in progress (#107), and the advance re-dispatches a failed fix round within the cap, then goes to a person; after t01 (same test file).",
-    "t03 (factory, S, per q6): docs/agents/policy.md, review.md and build.md describe **/*.test.ts under auto_merge[\"planned-task\"] with the rationale, replacing the sentences that say this repository lists no test file.",
-    "t04 (person, S, per q6): add **/*.test.ts to .agents/policy.json's auto_merge[\"planned-task\"] and rewrite AGENTS.md's sentence; the maintainer merges it; ordered after the hand-off work, which never waits for it (the t05 feedback).",
-    "t05 (factory, S): docs/design/factory-improvement-plan.md's status line records phase 4 as built, and what q6 and q7 deferred, in place of \"phases 1, 2 and 4 are not yet\"."
+    "t01 (factory, M, apps/factory/src/workers-test/): Workers-runtime tests — a triage run that gains a `plan:` label after load-issue writes nothing and removes `triage: in progress` (#107); the advance retries a failed fix round within the cap before a person; `vp run ready` passes.",
+    "t02 (factory, S, docs/design/factory-improvement-plan.md): the status line records phase 4 as built, with the q6 and q7 deferrals (docs-only auto_merge; every bug board waits for a writer's `plan: approved`), in place of \"phases 1, 2 and 4 are not yet\"."
   ],
   "out_of_scope": [],
   "tasks": [],
