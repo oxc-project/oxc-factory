@@ -1,6 +1,6 @@
 # Repository models
 
-A repository can choose the Workers AI models its runs run on, agent by agent. Commit `.agents/models.json`:
+A repository can choose the Workers AI models its runs use, agent by agent. Commit `.agents/models.json`:
 
 ```json
 {
@@ -15,20 +15,20 @@ A repository can choose the Workers AI models its runs run on, agent by agent. C
 }
 ```
 
-- Each key is an agent's name: `build`, `bump-deps`, `plan`, `rebase`, `review` or `triage`. These are the agent classes' `snapshotName`s, since bump-deps' class has no `agentName`. Any other key is refused.
-- `primary` is the model a call tries first, and `fallback` the model it goes to when `primary` fails before it produces any output. Both are Workers AI model ids, `@cf/…`. Both are required, and other fields are refused.
-- An agent the file does not name keeps the factory's choice, as does a repository without the file.
+- Each key is an agent's name: `build`, `bump-deps`, `plan`, `rebase`, `review` or `triage`. These are the `snapshotName`s of the agent classes, because the bump-deps class has no `agentName`. The factory refuses any other key.
+- `primary` is the model a call tries first. `fallback` is the model the call goes to when `primary` fails before it produces any output. Both are Workers AI model ids, `@cf/…`. Both are required, and the factory refuses other fields.
+- An agent that the file does not name keeps the factory's choice. So does a repository without the file.
 - The file is at most 4 KB.
 
-The factory chooses each run's models per agent, from these in turn (the factory's side is the `FACTORY_MODELS` Worker binding, in README's Configuration section):
+The factory chooses each run's models per agent. It tries these in order (the factory's side is the `FACTORY_MODELS` Worker binding, in the README's Configuration section):
 
 1. the repository's `.agents/models.json`, when it names the agent and the factory allows its pair;
 2. the factory's `FACTORY_MODELS` entry for the agent;
-3. `FACTORY_MODELS`'s `default` pair;
-4. the code default: `BUILD_MODELS` for the build agent, `DEFAULT_MODELS` for every other (`src/model.ts`).
+3. the `default` pair of `FACTORY_MODELS`;
+4. the code default: `BUILD_MODELS` for the build agent, and `DEFAULT_MODELS` for every other agent (`src/model.ts`).
 
-The **allowlist** is `FACTORY_MODELS`'s `allow` list: the model ids a repository may pick. Without an `allow` list, every model `FACTORY_MODELS` names is allowed. It gates the repository's file only, never the factory's own entries. A pair the allowlist does not name is refused exactly as an invalid file is: the run uses the factory's choice, and the refusal is logged as `models-invalid` with the models that were not allowed. When `FACTORY_MODELS` is absent or invalid, the code defaults apply, the allowlist is the models they name (so a repository can still choose between those), and the configuration itself is logged as `models-invalid`.
+The **allowlist** is the `allow` list of `FACTORY_MODELS`: the model ids a repository may pick. Without an `allow` list, every model that `FACTORY_MODELS` names is allowed. The allowlist checks the repository's file only, never the factory's own entries. If a pair is not on the allowlist, the factory refuses it in the same way as an invalid file: the run uses the factory's choice, and the factory logs `models-invalid` with the models that were not allowed. When `FACTORY_MODELS` is absent or invalid, the code defaults apply. The allowlist is then the models that the code defaults name (so a repository can still choose between those), and the factory logs the configuration itself as `models-invalid`.
 
-An invalid file — not JSON, over 4 KB, an agent name no class declares, a missing or extra field, an empty model id — never fails the run: the run uses the factory's choice and logs `models-invalid` with the path and the reason, so a mistake never passes silently. A file that cannot be read at all is logged as `models-read-failed`, and the run goes on as without it. The prepare step logs `models-read` (the path, the commit, and whether a file was found and parsed), and each run logs `models-chosen` once with the agent, its primary and fallback, and where they came from: `repository`, `factory-agent`, `factory-default` or `code`.
+An invalid file never fails the run. A file is invalid when it is not JSON, is over 4 KB, has an agent name that no class declares, has a missing or extra field, or has an empty model id. The run then uses the factory's choice and logs `models-invalid` with the path and the reason, so a mistake never passes silently. If the factory cannot read the file at all, it logs `models-read-failed`, and the run goes on as if there were no file. The prepare step logs `models-read` (the path, the commit, and whether it found and parsed a file). Each run logs `models-chosen` once, with the agent, its primary and fallback, and where they came from: `repository`, `factory-agent`, `factory-default` or `code`.
 
-The factory reads the file through the GitHub API at the default branch's head, never from the sandbox or a pull request, so a pull request cannot choose the model that reviews it; changing it takes a commit to the default branch. The allowlist is what bounds what a repository may pick, so keep it narrow for a default branch that is not trusted.
+The factory reads the file through the GitHub API at the default branch's head. It never reads it from the sandbox or a pull request, so a pull request cannot choose the model that reviews it. To change the file, you need a commit to the default branch. The allowlist limits what a repository may pick, so keep it narrow if the default branch is not trusted.

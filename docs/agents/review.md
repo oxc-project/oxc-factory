@@ -1,37 +1,107 @@
 # review
 
-Reviews a repository's pull requests, and merges the ones it approves when it may. When a pull request is opened, reopened, marked ready for review, or pushed to, or when the [rebase queue](rebase.md) hands over a pull request it rebased:
+Review reads a repository's pull requests. It merges the ones it approves, when it may. It starts in these cases:
 
-1. It re-reads the pull request. It stops if the pull request is closed, a draft, labeled `review: skip`, bump-deps' own, or not into the default branch.
-2. It checks out exactly the commit it read, reads a build pull request's approved task from its plan board (the brief, done conditions and area, the spec the review checks against, shown to the agent as data; a board it cannot read reviews without it), and reads the skill, [`.agents/skills/review/SKILL.md`](../../.agents/skills/review/SKILL.md), from the base commit through the GitHub API, so a pull request cannot change what its reviewer is told, even from code that runs in the sandbox. Without one, the run fails.
-3. The agent reviews the change. It returns a verdict (approve, request changes, or comment), a summary that is its assessment (whether the change is right and meets the task, the main risk, and what would change the verdict or what a person merging must check; never a description of the change), findings that each ask for a change, and the checks it ran, which the review shows on one `Verified:` line. An approval with a blocking finding counts as a request for changes.
-4. It decides whether to merge, from the files that commit changes against the base commit, then posts a GitHub review on that commit, with the decision in it, with findings as inline comments where the diff shows their lines. On the factory's own pull requests, GitHub allows only a comment.
-5. If the factory may merge, it waits up to 30 minutes for the required checks, then squash-merges exactly the reviewed commit. A failing optional check does not stop it. If the base branch requires no status checks, read live from its branch protection and rulesets, it waits instead for every check run and commit status on the reviewed commit to pass, because GitHub would otherwise let it merge with checks pending or failing. A failed check is waited out in case it is re-run, and a commit with no checks yet gets a few minutes for its first one. A push, a close, a retarget to another base branch, a draft or `review: skip` stops it, up to the merge itself, and a push starts a new review. If it said it would merge and could not, it says why on the pull request: a retarget, merge conflicts, a branch that must be brought up to date, a required check or branch rule still unmet after 30 minutes, a check that had not passed when the base branch requires none, checks it cannot read, or GitHub refusing the merge. A retarget before the review is posted makes the review say it will not merge. How it merges follows the repository's own configuration, read live on every run: without a merge queue it merges directly, as above. If the base branch requires one (a `merge_queue` rule, read live from its rulesets, or a direct merge refused by that rule, which also covers a queue set in classic branch protection, which the API does not list), it adds exactly the reviewed commit to the queue instead, after the same checks, and waits up to 60 minutes for GitHub to merge it. Each minute it checks again for a push, a close, a retarget, a draft or `review: skip`, and, for the factory's own pull requests, the policy and plan board, and on any of them, or when the 60 minutes run out, it takes the pull request out of the queue. It reports the merge, and tells the plan's scheduler, only once GitHub has merged it, and says why on the pull request when the queue removes it unmerged. GitHub attributes a queue's merge to whoever enqueued it, here the App, whose events the relay skips, so the run is what tells the scheduler. On a base branch that requires no status checks, auto-merge needs the App's read access to Checks and Commit statuses: without it, the factory never merges and says so.
+- A pull request is opened, reopened, marked ready for review, or pushed to.
+- The [rebase queue](rebase.md) hands over a pull request it rebased.
 
-A fix round's head is re-reviewed against the verdict recorded on the head the round started from. The review agent records a verdict on each reviewed commit of a build pull request (`recordVerdict()`, by commit); a fix round commits its change on top of the head the scheduler recorded, so the reviewed commit's parent is that head, and the re-review reads the verdict recorded there from the review agent's own Durable Object, never from the comment text on GitHub. It shows the agent that verdict's findings as data in the prompt's `<review>` block, a tag the compaction registry already names, numbered and capped, and asks it to state for each whether the round resolved it or left it still open, with a reason. A finding left open is reported again as a finding of its own, so a still-open blocking finding keeps the review from approving, and the review's comment lists each judgement beside the findings. It fails closed: a finding the re-review leaves unjudged counts as still open when it blocks, with the reason `not judged by the re-review`, and only an unjudged suggestion is dropped, so an approval never stands with nobody having confirmed the fix. When two judgements name the same finding, `still-open` wins. The re-review raises a new blocking finding only on what the round changed, or for a serious problem — security, data loss, a broken rule in `AGENTS.md` — wherever it is. Its judgements are recorded with its verdict, so the next fix round can read how the last review judged its findings. A head whose parent has no recorded verdict, or one recorded without findings, is reviewed as a first review.
+The steps:
 
-The earlier inline comments are answered too, so a person reading the pull request can tell which were fixed. The review agent records the review comment each finding was posted as (`RecordedFinding.comment`) with the verdict, and after the verdict is recorded a best-effort step replies to each judged previous comment that has one: `Resolved in <head>: <reason>` and then the thread resolved, for a finding the round fixed, and `Still open: <reason>` for one it left open, judged or unjudged and blocking, leaving that thread as it is — a thread already resolved is never resolved again, and a still-open one is never reopened. The reason goes through `agentMarkdown()`, as a comment's Markdown, and each reply carries a hidden marker naming the run and the comment, so a retried step finds its own reply and posts none twice; only that marker is read back from a thread, never a comment's text. A deleted comment or thread, a GraphQL refusal or a rate limit skips that comment and is logged (`answer-previous-skipped`), and the step never fails the run or changes the verdict, the merge decision or the hand-back. A re-added still-open finding is posted again as a new inline comment, whose id is what the next round answers.
+1. It reads the pull request again. It stops if the pull request is closed, a draft, labeled `review: skip`, bump-deps' own, or not into the default branch.
+2. It checks out exactly the commit it read.
+   - For a build pull request, it reads the approved task from the plan board: the brief, the done conditions and the area. This is the spec the review checks against. The agent sees it as data. If the factory cannot read the board, it reviews without it.
+   - It reads the skill, [`.agents/skills/review/SKILL.md`](../../.agents/skills/review/SKILL.md), from the base commit through the GitHub API. A pull request cannot change what its reviewer is told, even with code that runs in the sandbox. If there is no skill, the run fails.
+3. The agent reviews the change. It returns:
+   - a verdict: approve, request changes, or comment;
+   - a summary, which is its assessment. It says whether the change is right and meets the task, what the main risk is, and what would change the verdict or what a person who merges must check. It is never a description of the change;
+   - findings, and each one asks for a change;
+   - the checks it ran, which the review shows on one `Verified:` line.
+
+   An approval with a blocking finding counts as a request for changes.
+
+4. The factory decides whether to merge, from the files that the commit changes against the base commit. Then it posts a GitHub review on that commit, with the decision in it. Findings are inline comments where the diff shows their lines. On the factory's own pull requests, GitHub allows only a comment.
+5. If the factory may merge, it waits up to 30 minutes for the required checks. Then it squash-merges exactly the reviewed commit. A failing optional check does not stop it.
+   - If the base branch requires no status checks, it waits instead for every check run and commit status on the reviewed commit to pass. It reads this live from the branch protection and rulesets. Without this wait, GitHub would let it merge with checks pending or failing.
+   - It waits out a failed check, in case the check is run again. A commit with no checks yet gets a few minutes for its first check.
+   - These stop it, up to the merge itself: a push, a close, a retarget to another base branch, a draft, or `review: skip`. A push starts a new review.
+   - If it said it would merge and could not, it says why on the pull request. The reasons are: a retarget, merge conflicts, a branch that must be brought up to date, a required check or branch rule still unmet after 30 minutes, a check that had not passed when the base branch requires none, checks it cannot read, or GitHub refusing the merge. A retarget before the review is posted makes the review say it will not merge.
+   - How it merges follows the repository's own configuration. It reads that live on every run. Without a merge queue, it merges directly, as above.
+   - A base branch can require a merge queue. The factory sees this from a `merge_queue` rule, read live from the branch's rulesets. It also sees it when a direct merge is refused by that rule, which covers a queue set in classic branch protection (the API does not list that one). Then the factory adds exactly the reviewed commit to the queue, after the same checks. It waits up to 60 minutes for GitHub to merge it.
+   - Each minute, it checks again for a push, a close, a retarget, a draft or `review: skip`. For the factory's own pull requests, it also checks the policy and the plan board. If any of these happens, or when the 60 minutes run out, it takes the pull request out of the queue.
+   - It reports the merge, and tells the plan's scheduler, only once GitHub has merged the pull request. If the queue removes it without a merge, it says why on the pull request.
+   - GitHub credits a queue's merge to whoever put the pull request in the queue. Here that is the App, and the relay skips the App's events. So the run is what tells the scheduler.
+   - On a base branch that requires no status checks, auto-merge needs the App's read access to Checks and Commit statuses. Without it, the factory never merges and says so.
+
+## Re-review of a fix round
+
+A fix round's head is re-reviewed against the verdict recorded on the head the round started from.
+
+- The review agent records a verdict on each reviewed commit of a build pull request (`recordVerdict()`, by commit).
+- A fix round commits its change on top of the head the scheduler recorded. So the parent of the reviewed commit is that head. The re-review reads the verdict recorded there from the review agent's own Durable Object. It never reads the comment text on GitHub.
+- It shows the agent that verdict's findings as data in the prompt's `<review>` block, which is a tag the compaction registry already names. The findings are numbered and capped. It asks the agent to say for each finding whether the round resolved it or left it still open, with a reason.
+- A finding left open is reported again as a finding of its own. So a still-open blocking finding keeps the review from approving. The review's comment lists each judgement beside the findings.
+- It fails closed. If the re-review leaves a blocking finding unjudged, that finding counts as still open, with the reason `not judged by the re-review`. Only an unjudged suggestion is dropped. So an approval never stands when nobody confirmed the fix.
+- When two judgements name the same finding, `still-open` wins.
+- The re-review raises a new blocking finding only on what the round changed. It also raises one for a serious problem, wherever it is: security, data loss, a broken rule in `AGENTS.md`.
+- Its judgements are recorded with its verdict, so the next fix round can read how the last review judged its findings.
+- A head whose parent has no recorded verdict, or one recorded without findings, is reviewed as a first review.
+
+The factory also answers the earlier inline comments, so a person who reads the pull request can tell which ones were fixed.
+
+- The review agent records the review comment that each finding was posted as (`RecordedFinding.comment`) with the verdict.
+- After it records the verdict, a best-effort step replies to each judged previous comment that has one:
+  - For a finding the round fixed: `Resolved in <head>: <reason>`, and then it resolves the thread.
+  - For a finding the round left open, judged or unjudged and blocking: `Still open: <reason>`. It leaves the thread as it is.
+- It never resolves a thread that is already resolved, and it never reopens a still-open one.
+- The reason goes through `agentMarkdown()`, as a comment's Markdown.
+- Each reply carries a hidden marker that names the run and the comment. So a retried step finds its own reply and posts none twice. Only that marker is read back from a thread, never a comment's text.
+- A deleted comment or thread, a GraphQL refusal or a rate limit skips that comment and is logged (`answer-previous-skipped`). The step never fails the run. It never changes the verdict, the merge decision or the hand-back.
+- A still-open finding that is added again is posted again as a new inline comment. The next round answers that comment's id.
+
+## When the factory merges
 
 The factory, not the agent, decides whether to merge. It merges only when all of these hold:
 
-- the review approves;
-- the author can push to the repository (checked live), and the branch is in this repository or in the author's own fork; or it is a planned task the build agent built from an approved plan board (a bug board from triage's hand-off included), from `factory/build-<number>-<task id>`, with only the factory's own commits. No other pull request the factory opened is merged by the factory: not one from `factory/feature-<number>`, which triage's removed `triage: implement` opened, nor one from `factory/triage-<number>`, which triage's removed fix path opened;
-- it is not a draft, is not labeled `review: skip`, and has not been moved to another base branch since the review read the pull request (`mergeDecision()` refuses each of these);
-- GitHub listed every file it changes (the compare API lists at most 300, and a comparison GitHub cannot make counts as unlisted), so the rules below see them all;
-- it changes nothing under `.github/`, `.agents/` or `.vite-hooks/` (so a planned task that edits a skill in `.agents/skills/`, which the factory may build, is always merged by a person);
-- for a planned task, it changes no file that runs in CI or at deploy time: `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, or any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*`, `wrangler.*`, `postcss.config.*`, `.postcssrc`, `.postcssrc.*` or `tailwind.config.*` file, and nothing the repository's [policy](policy.md) at the base commit forbids (`triage_forbidden`); that policy lists every path it changes under `auto_merge["planned-task"]`, none of them a symbolic link and none under `auto_merge_except["planned-task"]`, which a person merges whatever the allow list says (an invalid policy merges no planned task, and neither does a missing or empty list, or a file list GitHub may not have given whole); and its task is still on the issue's approved plan board, built by the factory, every path it changes is within the task's `files`, and the board's build status names this pull request as the task's open one, so a pull request built before a re-plan never merges under the new plan. The board is read live from its branch; it and the policy are read again just before the merge. This repository lists `README.md`, `AGENTS.md`, Markdown under `docs/`, and the test files under `apps/factory/src/` and directly in `apps/website/src/` under `auto_merge["planned-task"]`, so a planned task that changes only those may merge; one that also changes any other path waits for a person. Its `auto_merge_except` lists nothing yet, so the deny-list denies nothing here.
+- The review approves.
+- The author can push to the repository (checked live), and the branch is in this repository or in the author's own fork. Or the pull request is a planned task that the build agent built from an approved plan board (a bug board from triage's hand-off too). It comes from `factory/build-<number>-<task id>`, with only the factory's own commits. The factory merges no other pull request that it opened. This excludes a pull request from `factory/feature-<number>`, which triage's removed `triage: implement` opened. It also excludes one from `factory/triage-<number>`, which triage's removed fix path opened.
+- It is not a draft, is not labeled `review: skip`, and has not been moved to another base branch since the review read the pull request (`mergeDecision()` refuses each of these).
+- GitHub listed every file the pull request changes. The compare API lists at most 300 files. A comparison that GitHub cannot make counts as unlisted. The rules below need to see all the files.
+- It changes nothing under `.github/`, `.agents/` or `.vite-hooks/`. So a planned task that edits a skill in `.agents/skills/` is always merged by a person, even though the factory may build it.
+- For a planned task, all of these also hold:
+  - It changes no file that runs in CI or at deploy time. These are `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, and any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*`, `wrangler.*`, `postcss.config.*`, `.postcssrc`, `.postcssrc.*` or `tailwind.config.*` file.
+  - It changes nothing that the repository's [policy](policy.md) at the base commit forbids (`triage_forbidden`).
+  - The policy lists every path it changes under `auto_merge["planned-task"]`, none of them is a symbolic link, and none is under `auto_merge_except["planned-task"]`, which a person merges whatever the allow list says. An invalid policy merges no planned task. Neither does a missing or empty list, or a file list that GitHub may not have given whole.
+  - Its task is still on the issue's approved plan board, and the factory built it.
+  - Every path it changes is within the task's `files`.
+  - The board's build status names this pull request as the task's open one. So a pull request built before a re-plan never merges under the new plan.
+  - The factory reads the board live from its branch. It reads the board and the policy again just before the merge.
+  - This repository lists these under `auto_merge["planned-task"]`: `README.md`, `AGENTS.md`, Markdown under `docs/`, and the test files under `apps/factory/src/` and directly in `apps/website/src/`. So a planned task that changes only those may merge. A task that also changes any other path waits for a person. Its `auto_merge_except` lists nothing yet, so the deny list denies nothing here.
 
-On a planned task's pull request, the review agent records its verdict on the reviewed commit for the plan's scheduler, and asks the scheduler to advance the board when the review is posted and when it merges the pull request.
+On a planned task's pull request, the review agent records its verdict on the reviewed commit for the plan's scheduler. It asks the scheduler to advance the board when the review is posted, and again when it merges the pull request.
 
-A `/fix <text>` comment on a build pull request starts no review: the run reads the pull request and the comment live, by id, checks the commenter can push, and hands the request to the issue's plan agent as a `fix-request` advance, whose scheduler decides whether a fix round starts. It answers on the pull request, in a fixed phrase, a request it refuses: the comment was deleted or edited away, it is not on this pull request, it has no person as its author, or its author cannot push. A request the scheduler refuses (its rounds are used, its pull request is closed or holds someone else's commit, no task's status names it, a person builds the task, a round is already running, or the board is not building), or one that waited for a free slot and was dropped (its head moved meanwhile, among the rest), is answered there too, by the plan run. A pull request that is not the factory's build pull request is left alone, since a person may write `/fix` anywhere. The writer's text reaches the build agent only as data in the round's prompt, like a review's findings.
+## The `/fix` comment
+
+A `/fix <text>` comment on a build pull request starts no review. The run reads the pull request and the comment live, by id. It checks that the commenter can push. Then it hands the request to the issue's plan agent as a `fix-request` advance. The scheduler decides whether a fix round starts.
+
+- The review run answers on the pull request, in a fixed phrase, when it refuses a request. It refuses when the comment was deleted or edited away, is not on this pull request, has no person as its author, or its author cannot push.
+- The plan run answers there too in two cases. The first is a request the scheduler refuses: its rounds are used, its pull request is closed or holds someone else's commit, no task's status names it, a person builds the task, a round is already running, or the board is not building. The second is a request that waited for a free slot and was dropped (for example, its head moved in the meantime).
+- A pull request that is not the factory's build pull request is left alone, since a person may write `/fix` anywhere.
+- The writer's text reaches the build agent only as data in the round's prompt, like a review's findings.
+
+## Other pull requests
 
 Everything else gets the review and waits for a maintainer. The factory reviews outside contributors' pull requests but never merges them.
 
-A `/review` comment from a maintainer reruns it. Runs queue per pull request, as triage's do, and at most two pull requests are reviewed at once.
+A `/review` comment from a maintainer runs the review again. Runs queue per pull request, as triage's do. At most two pull requests are reviewed at once.
 
 ## Using it on a repository
 
 1. Commit a skill at `.agents/skills/review/SKILL.md`. [This repository's skill](../../.agents/skills/review/SKILL.md) is an example.
 2. Set `REVIEW_REPO` in `apps/factory/cloudflare.config.ts`.
-3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. It forwards `pull_request` events for pull requests whose head is in the repository itself, and their `/review`, `/fix` and `/merge` comments through `issue_comment`; it never checks out their code. Runs for forks get no secrets, so the relay skips them, and a fork's pull request is reviewed only when a writer comments `/review` on it. GitHub runs no `pull_request` workflow for a pull request with merge conflicts, so a push to one starts no review until they are resolved.
+3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. It forwards these events and never checks out their code:
+   - `pull_request` events for pull requests whose head is in the repository itself;
+   - their `/review`, `/fix` and `/merge` comments, through `issue_comment`.
+
+   Runs for forks get no secrets, so the relay skips them. A fork's pull request is reviewed only when a writer comments `/review` on it. GitHub runs no `pull_request` workflow for a pull request with merge conflicts, so a push to one starts no review until the conflicts are resolved.
+
 4. Make the default branch require the checks that must pass before anything merges. Without required checks, the review agent waits for every check on the reviewed commit instead.

@@ -1,19 +1,19 @@
 # eval
 
-The eval scores a named Workers AI model on a fixed set of cases recorded from the factory's own history, so a change to a prompt, a skill, a model or a step budget can be measured before it ships instead of on a live board. It is a measurement, never a gate: nothing merges because of it, and `vp run ready` only checks that every case still loads.
+The eval scores a named Workers AI model on a fixed set of cases recorded from the factory's own history. You can measure a change to a prompt, a skill, a model or a step budget with it before it ships, instead of on a live board. It is a measurement, never a gate: nothing merges because of it, and `vp run ready` only checks that every case still loads.
 
 ## The cases
 
-Each case is one JSON file in [`apps/factory/src/eval/cases/`](../../apps/factory/src/eval/cases/), and records everything a run needs as data — nothing is fetched when the cases load:
+Each case is one JSON file in [`apps/factory/src/eval/cases/`](../../apps/factory/src/eval/cases/). It records everything a run needs as data. Nothing is fetched when the cases load:
 
 - `id`, and the `agent` whose turn the case runs: `plan`, `build` or `triage`.
-- `commit`: the commit of `oxc-project/oxc-factory` the run starts from. A plan case runs from the base the plan was made on; a build or triage case from the base of the pull request its change landed in, so the task's dependencies are merged and the tree is the one the run saw.
-- `input`: the issue the run starts from, as it was when the case was recorded — its `repo`, `issue`, `title` and `body` — and, for a build case, the `board` revision of the issue's approved board and the `task` it builds.
-- `known`: the known good outcome the factory's history ended with. A plan case records the `board` revision a maintainer approved; a build or triage case records the `pullRequest` whose change merged and its `mergeCommit`.
-- `expected`: what a good run ends with — a board that passes `validatePlan()` the first time for a plan case, or the review's verdict for a change. Every change case records `approve`: the cases are the builds and fixes a review approved on the first turn.
-- `caps`: the `steps` the run is held to and, for a build, the `fixRounds` the factory allows. A build case's turn runs under the budget the task's size gets on its board (100 for S, 175 for M, 250 for L, which `caps.steps` repeats for a board that does not load); a plan case under the agent's own 80-step cap, and a triage case under a bug board's budget (250).
+- `commit`: the commit of `oxc-project/oxc-factory` that the run starts from. A plan case runs from the base that the plan was made on. A build or triage case runs from the base of the pull request that its change landed in, so the task's dependencies are merged and the tree is the one the run saw.
+- `input`: the issue that the run starts from, as it was when the case was recorded: its `repo`, `issue`, `title` and `body`. For a build case it also has the `board` revision of the issue's approved board and the `task` it builds.
+- `known`: the known good outcome that the factory's history ended with. A plan case records the `board` revision that a maintainer approved. A build or triage case records the `pullRequest` whose change merged and its `mergeCommit`.
+- `expected`: what a good run ends with. For a plan case, it is a board that passes `validatePlan()` the first time. For a change, it is the review's verdict. Every change case records `approve`: the cases are the builds and fixes that a review approved on the first turn.
+- `caps`: the `steps` that the run is held to and, for a build, the `fixRounds` that the factory allows. A build case's turn runs under the budget that the task's size gets on its board (100 for S, 175 for M, 250 for L, which `caps.steps` repeats for a board that does not load). A plan case runs under the agent's own 80-step cap, and a triage case under a bug board's budget (250).
 
-`loadCases()` in [`case.ts`](../../apps/factory/src/eval/case.ts) validates every file before a run starts — the shape, the agent against its expectation and its known outcome, a build case's board and task — so a case that cannot be scored costs no model call. [`cases.test.ts`](../../apps/factory/src/eval/cases.test.ts) runs the loader over every case in `vp run ready`, and checks the mix the set is for.
+`loadCases()` in [`case.ts`](../../apps/factory/src/eval/case.ts) validates every file before a run starts. It checks the shape, the agent against its expectation and its known outcome, and a build case's board and task. So a case that cannot be scored costs no model call. [`cases.test.ts`](../../apps/factory/src/eval/cases.test.ts) runs the loader over every case in `vp run ready`, and checks the mix that the set is for.
 
 The set, as recorded:
 
@@ -35,21 +35,21 @@ The set, as recorded:
 | `triage-18`     | triage | relative links in review posts, #18    | `2e86bf5b095` | #22 at `22ab2ecd4aa`  |
 | `triage-14`     | triage | relative links in triage posts, #14    | `db08733765c` | #17 at `d8733102d19`  |
 
-A plan case's input is the direction issue; a build case's is the direction too, with the board and task it builds; a triage case's is the bug report. The factory no longer has triage fix a bug: it hands a confirmed bug to the plan agent, which writes a one-task board the build agent builds, so a triage case runs that: the implement turn of the task on the board the hand-off would write (`caseBugBoard()`), with the bug report as the investigation the board's brief carries.
+A plan case's input is the direction issue. A build case's input is the direction too, with the board and task it builds. A triage case's input is the bug report. The factory no longer has triage fix a bug. It hands a confirmed bug to the plan agent, which writes a one-task board that the build agent builds. So a triage case runs that: the implement turn of the task on the board that the hand-off would write (`caseBugBoard()`), with the bug report as the investigation that the board's brief carries.
 
-A build case's board is checked as the build's load-task checks it (`checkBoard()`), which re-derives every task's `build` and `merge` from the policy at the case's commit. A rule that changed after a board was approved therefore makes that board fail the check, even though the task it names still applies: #43's board predates #94, which lets the factory build under `.agents/skills/`, and drafts, so its t07 (the rebase skill, now buildable) and t09 (the relay workflow, now a draft) no longer match the policy, and the `build-43-*` cases end unfinished with the board's error. A recorded board older than a policy rule cannot be replayed until the runner checks it under the rules of its own time (`apps/factory/scripts/eval.ts`); the other build cases' boards still match.
+The build's load-task checks a build case's board (`checkBoard()`), and the eval checks it the same way. That check re-derives every task's `build` and `merge` from the policy at the case's commit. So a rule that changed after a board was approved makes that board fail the check, even though the task it names still applies. #43's board is older than #94, which lets the factory build under `.agents/skills/`, and drafts. So its t07 (the rebase skill, now buildable) and t09 (the relay workflow, now a draft) no longer match the policy, and the `build-43-*` cases end unfinished with the board's error. You cannot replay a recorded board that is older than a policy rule until the runner checks it under the rules of its own time (`apps/factory/scripts/eval.ts`). The boards of the other build cases still match.
 
 ## The criteria
 
-Every case is scored on the criteria its agent's turn is judged by in production ([`score.ts`](../../apps/factory/src/eval/score.ts)):
+Every case is scored on the criteria that judge its agent's turn in production ([`score.ts`](../../apps/factory/src/eval/score.ts)):
 
-- `finished` — the run reached an end the factory accepts: the agent's report in its report tool, or a refusal the factory honors. A run that did not finish fails every other criterion with that reason.
-- `plan-valid` — a plan case: the board the planner returned passed `validatePlan()` the first time it was checked, against the policy and the root names at the case's commit.
-- `built-in-budget` — a build or triage case: the turn reported the change built, and did not use its whole step budget (`ranOutOfSteps()`). A run that recorded no step count fails it: the scorer fails closed rather than trust a record it does not have.
-- `review-verdict` — a build or triage case: the review agent's verdict on the change's diff is the one the case expects.
-- `ready` — a build or triage case: `vp run ready` passed on the change, the command CI runs.
+- `finished`: the run reached an end that the factory accepts. That is the agent's report in its report tool, or a refusal that the factory honors. A run that did not finish fails every other criterion with that reason.
+- `plan-valid`: for a plan case, the board that the planner returned passed `validatePlan()` the first time it was checked, against the policy and the root names at the case's commit.
+- `built-in-budget`: for a build or triage case, the turn reported the change built, and did not use its whole step budget (`ranOutOfSteps()`). A run that recorded no step count fails it: the scorer fails closed rather than trust a record it does not have.
+- `review-verdict`: for a build or triage case, the review agent's verdict on the change's diff is the one that the case expects.
+- `ready`: for a build or triage case, `vp run ready` passed on the change. This is the command that CI runs.
 
-The scorers read the factory's own checks — `validatePlan()`, `ranOutOfSteps()`, the review's verdict schema — so the eval and the factory cannot drift apart.
+The scorers read the factory's own checks: `validatePlan()`, `ranOutOfSteps()` and the review's verdict schema. So the eval and the factory cannot drift apart.
 
 ## Running it
 
@@ -61,24 +61,35 @@ vpx apps/factory/scripts/eval.ts --model @cf/zai-org/glm-5.3 --case plan-43 --li
 vpx apps/factory/scripts/eval.ts --model @cf/deepseek-ai/deepseek-v4.1-flash-1017 --out eval-report
 ```
 
-`--model` names the Workers AI model every case's turn asks, `--case` runs one case (every loaded case without it), `--limit` overrides the case's step budget, and `--out` names the directory the report is written to (`eval-report` by default). It needs `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` in the environment, and reads them from nowhere else; model calls go through the AI Gateway ([`gateway.ts`](../../apps/factory/src/eval/gateway.ts)). It needs `git`, `bash` and `vp`, and no container, no deployed Worker and no other credential.
+- `--model` names the Workers AI model that every case's turn asks.
+- `--case` runs one case. Without it, every loaded case runs.
+- `--limit` overrides the case's step budget.
+- `--out` names the directory that the report is written to (`eval-report` by default).
 
-For each case it clones the case's commit into a temporary directory, which is the model's workspace: `run_command`, `write_file` and `fetch_url` run there, with the factory's fetch allowlist, its truncation and a minimal environment, so no credential the eval holds reaches the turn ([`local.ts`](../../apps/factory/scripts/local.ts)). A build or triage case installs the clone's dependencies first, as a sandbox's prepare does. The turn runs with the agent's own system prompt and prompt ([`harness.ts`](../../apps/factory/src/eval/harness.ts), [`change.ts`](../../apps/factory/src/eval/change.ts)): a plan case is the planner's `plan` turn; a build case the implement turn of one task on the approved board, read from the clone at the board revision the case names and checked as the build's load-task checks it; a triage case the implement turn of its bug board's task, under the budget the build agent gives a bug board (that of an L task), with the build skill. A change is committed in the clone, `vp run ready` runs there, and the review agent is asked for its verdict on the diff in one more model call, with its own prompt and report tool.
+The runner needs `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` in the environment, and reads them from nowhere else. Model calls go through the AI Gateway ([`gateway.ts`](../../apps/factory/src/eval/gateway.ts)). It needs `git`, `bash` and `vp`. It needs no container, no deployed Worker and no other credential.
 
-The minimal environment keeps the credentials out of the turn's environment, not out of reach: the clone's install and `vp run ready` run as the same user on the runner that holds the AI Gateway secrets, so the tests at a case's commit run beside them. Test files may merge without a person ([policy](policy.md)), so whoever adds a case at a newer commit reads the tests there first; for the same reason the workflow restores no dependency cache, which jobs running those tests can write.
+For each case, the runner clones the case's commit into a temporary directory, which is the model's workspace. `run_command`, `write_file` and `fetch_url` run there, with the factory's fetch allowlist, its truncation and a minimal environment, so no credential that the eval holds reaches the turn ([`local.ts`](../../apps/factory/scripts/local.ts)). A build or triage case first installs the clone's dependencies, as a sandbox's prepare does. The turn runs with the agent's own system prompt and prompt ([`harness.ts`](../../apps/factory/src/eval/harness.ts), [`change.ts`](../../apps/factory/src/eval/change.ts)):
+
+- A plan case is the planner's `plan` turn.
+- A build case is the implement turn of one task on the approved board. The runner reads the board from the clone at the board revision that the case names, and checks it as the build's load-task checks it.
+- A triage case is the implement turn of its bug board's task. It runs under the budget that the build agent gives a bug board (that of an L task), with the build skill.
+
+The runner commits a change in the clone and runs `vp run ready` there. Then it asks the review agent for its verdict on the diff in one more model call, with the review agent's own prompt and report tool.
+
+The minimal environment keeps the credentials out of the turn's environment, but not out of reach. The clone's install and `vp run ready` run as the same user, on the runner that holds the AI Gateway secrets. So the tests at a case's commit run beside the secrets. Test files may merge without a person ([policy](policy.md)), so whoever adds a case at a newer commit must first read the tests there. For the same reason, the workflow restores no dependency cache, which jobs that run those tests can write.
 
 ## The report
 
-The run writes `report.json` and `report.md` into `--out`, naming the factory's own commit — the prompts, checks, scorers and harness a run measured. Per model, the Markdown report has a table of the cases: each case, its agent, its known good outcome, each criterion's pass or fail, and the case's result; then the per-criterion totals and every failure with the scorer's reason. The JSON is the same fields, for a later run to compare against ([`report.ts`](../../apps/factory/src/eval/report.ts), which also compares two runs by model and case: each criterion's count and the cases that changed). A comparison counts only the cases both runs have: a case one run alone scored moves no count, and a model only one run has has nothing to compare against, so the comparison names the run that has it instead of deltas.
+The run writes `report.json` and `report.md` into `--out`. They name the factory's own commit, which holds the prompts, checks, scorers and harness that the run measured. Per model, the Markdown report has a table of the cases: each case, its agent, its known good outcome, each criterion's pass or fail, and the case's result. Then it lists the per-criterion totals and every failure with the scorer's reason. The JSON has the same fields, so a later run can compare against it ([`report.ts`](../../apps/factory/src/eval/report.ts), which also compares two runs by model and case: each criterion's count and the cases that changed). A comparison counts only the cases both runs have. A case that only one run scored moves no count. A model that only one run has has nothing to compare against, so the comparison names the run that has it instead of showing changes.
 
-A run is not a baseline to be beaten case by case: the cases differ in difficulty, and a change that fixes one may move another. Compare runs of the same factory commit, then of a change, and read the totals with the cases that changed.
+Do not treat a run as a baseline to beat case by case. The cases differ in difficulty, and a change that fixes one case may move another. Compare runs of the same factory commit first, then runs of a change, and read the totals together with the cases that changed.
 
 ## The manual workflow
 
-[`.github/workflows/eval.yml`](../../.github/workflows/eval.yml) runs the eval from the Actions tab, and only when someone starts it: it triggers on `workflow_dispatch` alone, with one `model` input naming the Workers AI model, and runs on no push, pull request or schedule. Its permissions are `contents: read`; it checks out the default branch with `persist-credentials: false`, sets Vite+ up with the pinned action, and runs one step that passes the existing `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` secrets to `vpx apps/factory/scripts/eval.ts --model <input>`, writes the report's Markdown to the run's step summary, and uploads the report directory as the run's artifact. It writes nothing else to GitHub or Cloudflare, and deploys nothing.
+[`.github/workflows/eval.yml`](../../.github/workflows/eval.yml) runs the eval from the Actions tab, and only when someone starts it. It triggers on `workflow_dispatch` alone, with one `model` input that names the Workers AI model. It runs on no push, pull request or schedule. Its permissions are `contents: read`. It checks out the default branch with `persist-credentials: false`, sets Vite+ up with the pinned action, and runs one step. That step passes the existing `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` secrets to `vpx apps/factory/scripts/eval.ts --model <input>`, writes the report's Markdown to the run's step summary, and uploads the report directory as the run's artifact. It writes nothing else to GitHub or Cloudflare, and deploys nothing.
 
-Start it with the model to measure, wait for the run (a case takes as long as a build: a clone, an install, a model turn and `vp run ready`), then read the summary or download the artifact. Run the same cases again on the commit with the change to compare.
+Start it with the model to measure. Wait for the run (a case takes as long as a build: a clone, an install, a model turn and `vp run ready`), then read the summary or download the artifact. Run the same cases again on the commit with the change, to compare.
 
 ## What it cannot measure
 
-The eval runs in Node, not in a sandbox and not on the deployed Worker, so it does not exercise the Workflows, the Durable Objects, the sandbox container, the prepare and snapshot path, the queue or anything GitHub does. A model's behavior there — a turn the platform cuts off, a sandbox lost mid-turn — needs the Workers-runtime tests or a live run. It also does not run fix rounds: a case's change is the turn's first change and the review's first verdict, so a case whose history took a fix round is not in the set.
+The eval runs in Node. It does not run in a sandbox or on the deployed Worker. So it does not exercise the Workflows, the Durable Objects, the sandbox container, the prepare and snapshot path, the queue or anything GitHub does. To see a model's behavior there, such as a turn that the platform cuts off or a sandbox lost mid-turn, use the Workers-runtime tests or a live run. The eval also does not run fix rounds. A case's change is the turn's first change and the review's first verdict, so a case whose history took a fix round is not in the set.
