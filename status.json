@@ -2,12 +2,13 @@
   "board_sha": "f020249f74788b89997baf2bcccb448730443603",
   "budget_ms": 43200000,
   "handled_resume": 39045613667,
-  "sandbox_ms": 5470381,
+  "sandbox_ms": 6911871,
   "state": "building",
   "stopped": null,
   "tasks": [
     {
       "attempt": 1,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -19,6 +20,7 @@
     },
     {
       "attempt": 1,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -30,6 +32,7 @@
     },
     {
       "attempt": 1,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -41,17 +44,19 @@
     },
     {
       "attempt": 1,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
-      "head": null,
+      "head": "e0c2904960afd29a3cacf5fb573cf39d9e8b49a0",
       "id": "t04",
-      "pr": null,
+      "pr": 199,
       "reason": null,
-      "state": "building"
+      "state": "in-review"
     },
     {
       "attempt": 0,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
