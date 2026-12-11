@@ -652,6 +652,15 @@ describe("renderStatus with a build status", () => {
     expect(body).toContain(`- [ ] ${doneLabel("t02")}`);
   });
 
+  it("says a merged pull request with the task's line closes the task out with no tick", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, { state: "merged", attempt: 1, pr: 9, head: TIP });
+    const body = render(status);
+    expect(body).toContain("#### Close out");
+    expect(body).toContain("a body line of `Builds #42 t<NN>` closes that task out with no tick");
+    expect(body).toContain("Otherwise someone who can push ticks its box.");
+  });
+
   it("says how to resume a stopped board", () => {
     const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
     Object.assign(status, { state: "stopped", stopped: "budget", sandbox_ms: BOARD_BUDGET_MS });
@@ -685,6 +694,19 @@ describe("renderProblem and renderNotices", () => {
     expect(body.startsWith(problemMarker(42))).toBe(true);
     expect(body).toContain("Building is on hold");
     expect(body).toContain("```");
+  });
+
+  it("says a merged pull request with the task's line closes a person's task with no tick", () => {
+    const body = renderNotices(
+      runMarker("advance-42-x-advance"),
+      REPO,
+      [{ kind: "person-builds", tasks: ["t01", "t02"] }],
+      "https://example.com/status",
+    );
+    expect(body).toContain(
+      "A merged pull request whose body holds a `Builds #<n> t<NN>` line, merged by someone who can push, closes the task with no tick",
+    );
+    expect(body).toContain("otherwise tick its box in the plan");
   });
 
   it("names tasks and pull requests, and neutralizes reasons", () => {

@@ -39,6 +39,7 @@ import {
   carriedStatus,
   fixRequestFact,
   mayRemoveStop,
+  personMergeFact,
   previousBoard,
   pullFacts,
   replanCheck,
@@ -214,7 +215,10 @@ type Advanced =
  * The advance reasons that record a merge: only there does a merge this advance reads make a
  * sibling's pull request conflict, and only there may GitHub still be computing its `mergeable`.
  */
-const MERGE_READ_REASONS: ReadonlySet<AdvanceReason> = new Set<AdvanceReason>(["pr-closed"]);
+const MERGE_READ_REASONS: ReadonlySet<AdvanceReason> = new Set<AdvanceReason>([
+  "pr-closed",
+  "person-pr",
+]);
 
 /** How many times an advance after a merge re-reads a pull request whose `mergeable` is null. */
 const MERGEABLE_ATTEMPTS = 3;
@@ -2577,10 +2581,24 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         };
       }
 
+      // A person's merged pull request that named a task (`personBuildLine()`): read live here,
+      // with its merger's write access, never trusted from the trigger.
+      const personPull =
+        trigger.reason === "person-pr" && trigger.pr !== undefined
+          ? (await github.rest.pulls.get({ ...this.#repo, pull_number: trigger.pr })).data
+          : null;
+      const personMerge = personMergeFact(
+        trigger,
+        personPull,
+        board,
+        issue,
+        defaultBranch,
+        personPull?.merged_by != null && (await canPush(personPull.merged_by.login)),
+      );
       const schedule = nextActions(
         board,
         status,
-        { stop, resume, closedOut, fixRequest, standingFixes, tasks },
+        { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks },
         read.approvedSha,
       );
       let tip = read.tip;
@@ -2603,7 +2621,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tip,
         carried,
         state: schedule.status.state,
-        facts: { stop, resume, closedOut, fixRequest, standingFixes, tasks },
+        facts: { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks },
         actions: schedule.actions,
       });
       for (const [index, task] of schedule.status.tasks.entries()) {

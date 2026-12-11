@@ -417,7 +417,7 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
     lines.push(
       "#### Close out",
       "",
-      "When a person's pull request for one of these tasks (or for its drafted diff) is merged, someone who can push ticks its box. Other ticks, and ticks on an older version of this comment, are undone.",
+      `When a person's pull request for one of these tasks (or for its drafted diff) is merged by someone who can push, a body line of \`Builds #${board.issue} t<NN>\` closes that task out with no tick. Otherwise someone who can push ticks its box. Other ticks, and ticks on an older version of this comment, are undone.`,
       "",
       ...boxes.map(
         (task) => `- [ ] ${doneLabel(task.id)} My pull request for ${cell(task.id)} is merged`,
@@ -1123,7 +1123,7 @@ export function renderProblem(input: {
 function noticeLine(repo: string, notice: Notice): string {
   switch (notice.kind) {
     case "person-builds":
-      return `- A person builds ${notice.tasks.map((id) => inlineCode(id)).join(", ")}: the factory never pushes their files. Once your pull request for one is merged, tick its box in the plan.`;
+      return `- A person builds ${notice.tasks.map((id) => inlineCode(id)).join(", ")}: the factory never pushes their files. A merged pull request whose body holds a \`Builds #<n> t<NN>\` line, merged by someone who can push, closes the task with no tick; otherwise tick its box in the plan.`;
     case "drafted":
       return `- ${inlineCode(notice.task)} is drafted: the factory never pushes under \`.github/\`, so someone who can push applies the diff linked in the plan, and ticks its box once their pull request is merged.`;
     case "needs-person":

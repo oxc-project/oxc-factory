@@ -156,9 +156,9 @@ export type StatusCheck = { ok: true; status: BuildStatus } | { ok: false; error
 
 /**
  * Why `task`'s status cannot be right for its board task: a person's task only waits for one or
- * is closed out, a draft task never has a pull request and is the only one `drafted`, a task with
- * a pull request names it and its head, a task that never had one
- * names neither, and the counts fit the caps.
+ * is closed out, a draft task is the only one `drafted`, and each records a pull request only once
+ * merged (the one a writer merged, `personMergeFact()`); a task with a pull request names it and
+ * its head, a task that never had one names neither, and the counts fit the caps.
  */
 function taskErrors(
   status: TaskStatus,
@@ -171,13 +171,12 @@ function taskErrors(
     if (status.state !== "person-builds" && status.state !== "merged") {
       errors.push(`${at}: a person builds it, but it is ${status.state}`);
     }
-    if (
-      status.attempt !== 0 ||
-      status.fix_rounds !== 0 ||
-      status.conflict_rounds !== 0 ||
-      status.pr !== null
-    ) {
+    if (status.attempt !== 0 || status.fix_rounds !== 0 || status.conflict_rounds !== 0) {
       errors.push(`${at}: a person builds it, but it records a factory build`);
+    }
+    // A merged person's task records the pull request a writer merged; before that, it has none.
+    if (status.pr !== null && status.state !== "merged") {
+      errors.push(`${at}: a person builds it, but it records a pull request`);
     }
   } else if (status.state === "person-builds") {
     errors.push(`${at}: the factory builds it, but it is person-builds`);
@@ -186,7 +185,12 @@ function taskErrors(
     if (!DRAFT_STATES.includes(status.state)) {
       errors.push(`${at}: a draft task, but it is ${status.state}`);
     }
-    if (status.fix_rounds !== 0 || status.conflict_rounds !== 0 || status.pr !== null) {
+    // As for a person's task, a merged draft task records the pull request a writer merged.
+    if (
+      status.fix_rounds !== 0 ||
+      status.conflict_rounds !== 0 ||
+      (status.pr !== null && status.state !== "merged")
+    ) {
       errors.push(`${at}: a draft task, but it records a pull request`);
     }
   } else if (status.state === "drafted") {
