@@ -1,6 +1,6 @@
 # Spec: the captain, an assistant a writer can ask
 
-Status: draft, for M3 direction 3. It replaces M3's §4 (a prose coordinator on the direction issue, `docs/design/self-development-m3.md`), which §9 here folds in; M3's §5 (budgets) stays its own concern (§9).
+Status: draft, for M3 direction 3. Decided on 2026-12-11: the only trigger is a mention of `@oxc-captain` (no `/captain` command); today's commands may later become `@oxc-captain <verb>` requests routed to skills (§9a). It replaces M3's §4 (a prose coordinator on the direction issue, `docs/design/self-development-m3.md`), which §9 here folds in; M3's §5 (budgets) stays its own concern (§9).
 
 Every agent the factory has today has its goal set by its trigger: bump-deps upgrades, triage investigates a new issue, review reviews a pull request, plan plans a direction, build builds a task, rebase rebases a labeled pull request. Nothing takes a writer's request in their own words. The user's examples: "this pull request already merged and it caused a regression: investigate and create an issue", "please fix it", "find relevant issues", "is it already solved?". The captain is that agent: a writer mentions the App on an issue or pull request, and it answers there, doing what a maintainer's GitHub account would do for them, within a fixed list of actions.
 
@@ -34,10 +34,10 @@ Alternatives: a `reply` turn of each existing agent (M3 §4's shape, on plan onl
 
 ## 2. Trigger
 
-- **What counts.** `issue_comment.created` on an issue or pull request (and `pull_request_review_comment.created`, so a reply under a review thread works) whose body starts with `@oxc-captain` or `/captain` (`isCaptainCommand()`: the first word, case-insensitive, as `fixRequestText()` reads `/fix`), by a person (`isBot()` false). A mention later in a comment is a conversation between people and starts nothing.
+- **What counts.** `issue_comment.created` on an issue or pull request (and `pull_request_review_comment.created`, so a reply under a review thread works) whose body starts with `@oxc-captain` (`CAPTAIN_COMMAND`; `isCaptainCommand()`: the first word, case-insensitive, as `fixRequestText()` reads `/fix`), by a person (`isBot()` false). A mention later in a comment is a conversation between people and starts nothing.
 - **Who.** The sender passes `hasWriteAccess` live, in the queue before the trigger is kept and again in the run's `load-request`, which reads the comment by id (`captainCommandProblem()`, modeled on `fixCommandProblem()` and `mergeCommandProblem()`): still on that issue, still starting with the command, its author the sender, the author a writer. The payload's body is never read. Anyone else gets nothing (recommended, §10 A): a reply would let an outsider make the App comment on demand.
-- **Relay.** `relay.yml`'s `issue_comment` clause gains `contains(github.event.comment.body, '@oxc-captain') || contains(github.event.comment.body, '/captain')`, and `edited` on a comment by the App is already forwarded for plan's ticks only on `plan:` issues, so the tick clause widens to an edit of a comment whose body holds the captain's reply marker. `src/relay.test.ts` collects `CAPTAIN_COMMAND` by itself (`*_COMMAND`); the reply-tick event shape is added to its list.
-- **Routing.** `POST /webhook` routes a captain command before triage's, review's and plan's routes, which skip it (`isCaptainCommand()`), so a `/captain` comment on a `plan:` issue is never read as an answer, and on a pull request is never a review.
+- **Relay.** `relay.yml`'s `issue_comment` clause gains `contains(github.event.comment.body, '@oxc-captain')`, and `edited` on a comment by the App is already forwarded for plan's ticks only on `plan:` issues, so the tick clause widens to an edit of a comment whose body holds the captain's reply marker. `src/relay.test.ts` collects `CAPTAIN_COMMAND` by itself (`*_COMMAND`); the reply-tick event shape is added to its list.
+- **Routing.** `POST /webhook` routes a captain command before triage's, review's and plan's routes, which skip it (`isCaptainCommand()`), so a captain request on a `plan:` issue is never read as an answer, and on a pull request is never a review.
 
 ## 3. Actions
 
@@ -98,7 +98,7 @@ Residual risk: a turn steered by data into a plausible proposal (a misleading is
 - Workflow steps: load-request → check-cap → reset-conversation → prepare → read-skill → read-thread → answer (`step.prompt`) → (answer-continue) → check-actions → do-actions (each Safe write its own step, so a retry finds its own write by marker) → reply → record-proposals → cleanup. A tick run: load-tick → hand-on → re-render.
 - Docs: `docs/agents/captain.md`, a line in `docs/agents/README.md`, the README's agent list and Configuration (the new bindings), and AGENTS.md's code map and a `### captain` rules section.
 - Website: an entry in `apps/website/src/agents.ts`.
-- Tests: unit tests for `isCaptainCommand()`, `captainCommandProblem()`, the action checks and the reply's rendering; `relay.test.ts`; a Workers-runtime test that drives a signed `/captain` comment through a run that opens an issue and starts triage, and a tick that starts an implement run (`src/workers-test/workflows/`).
+- Tests: unit tests for `isCaptainCommand()`, `captainCommandProblem()`, the action checks and the reply's rendering; `relay.test.ts`; a Workers-runtime test that drives a signed `@oxc-captain` comment through a run that opens an issue and starts triage, and a tick that starts an implement run (`src/workers-test/workflows/`).
 
 ## 8. Security
 
@@ -109,7 +109,17 @@ As M2 §6 and M3 §7, plus: the captain holds no credential in its sandbox or to
 - **§4 folds in.** On a direction issue the captain is M3 §4's coordinator: its answer reads the board and status, and `plan_answer` is §4's one-tick proposal, applied as an answer run. §4's own trigger (any writer comment on a `plan:` issue that mentions no one) is dropped: the captain answers only when asked, so writers talking to each other on a board cost nothing.
 - **§5 stays separate.** Board budgets count build, review and planner work on a board; captain turns are not board work and are capped by §5 here (per writer, per repository, per day). A captain turn's tokens are logged with `turn-end` like any agent's. §5 becomes its own direction (§11, direction 5), still after #155.
 
+## 9a. Later: commands as skills
+
+Decided direction, out of scope here: today's commands (`/review`, `/fix`, `/merge`, `/triage`) may become `@oxc-captain <verb> …`, each routed to a skill the repository owns. This spec shapes the request path so that move adds entries rather than a second path:
+
+- **Routing.** `load-request` reduces a request to a `CaptainRoute`: a skill path and the actions that skill may propose (`captain/route.ts`, pure). Today there is one route, the default: `.agents/skills/captain/SKILL.md` with §3's list. A later route is a verb (the request's second word, from a fixed list in code, never chosen by the model) mapped to `.agents/skills/captain/<verb>/SKILL.md` and a narrower action list. The skill says how; the route's list says what the Workflow will do, so a skill cannot widen it.
+- **What a migrated command keeps.** The live write-access check in the queue and again in the run; the comment re-read by id, never the payload; and that command's own rules, unchanged and in the same code: `/merge`'s `mergeCommandProblem()` and review's `personInstructsMerge()` and merge gate, `/fix`'s `fixCommandProblem()` and the scheduler's rounds, `/review`'s run on the reviewed head, `/triage`'s rerun check. The captain only replaces how the request is recognized; the receiving agent still decides.
+- **Not here.** Which commands move, whether the slash forms stay as aliases, and the relay and `relay.test.ts` changes that would follow.
+
 ## 10. Open questions
+
+Decided on 2026-12-11: the trigger is a mention of `@oxc-captain` only, no `/captain` command; commands may later move to `@oxc-captain <verb>` with skills (§9a).
 
 A. Who may ask: writers only, others get nothing (recommended); or anyone, writers' requests run and others get a fixed reply ("only someone who can push can ask the captain")?
 
