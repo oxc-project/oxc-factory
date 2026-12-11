@@ -377,3 +377,4 @@
 
 ## r8 (session_018ogydakvcVUsNs4ifJgZwF, from 2026-12-11 04:48Z)
 - 04:48Z r8 took over. #162 (#121 t08 eval.yml) merged 04:46Z; ticking t08's close-out on #121 (user "yes" 04:42Z). Archived the t08 apply worker. Hourly check-in trig_01CmZYBcr8KSa6D2tFxvRnQp (:48). Next: once #121 reads done, add plan: approved on #155; #159 after #155 builds.
+- 05:02Z t08 close-out ticked 04:55Z; #121 done (t08 merged, plan: building off). plan: approved on #155 waits for the user's approval (permission check).
