@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
-import type { Board, PlanOutput, QuestionsOutput } from "./board.ts";
+import type { Board, BoardAnswer, BoardQuestion, PlanOutput, QuestionsOutput } from "./board.ts";
 import {
   MAX_COMMENT_CHARS,
   MAX_STATUS_BYTES,
@@ -160,6 +160,76 @@ describe("checkPlan", () => {
 });
 
 describe("checkQuestions", () => {
+  describe("questions the previous board settled", () => {
+    const q1 = { id: "q1", text: "Which agent owns it?", options: ["build", "review"] };
+    const asked = (extra: { id: string; text: string; options: string[] }[] = []) => ({
+      summary: "A plan, once one decision is made.",
+      questions: [q1, ...extra].map((question) => ({ ...question, recommended: "a" })),
+      outline: ["Add the agent"],
+    });
+    const previous = (
+      kind: "option" | "recommended",
+    ): { questions: BoardQuestion[]; answers: BoardAnswer[] } => ({
+      questions: [
+        {
+          id: "q1",
+          text: q1.text,
+          options: { a: "build", b: "review" },
+          recommended: "a",
+          kind: "design",
+        },
+      ],
+      answers: [
+        {
+          question: "q1",
+          asked_at: "2026-12-11T09:33:22.044Z",
+          kind,
+          option: "a",
+          text: null,
+          by: kind === "option" ? "writer" : null,
+          at: kind === "option" ? "2026-12-11T09:44:19Z" : null,
+          comment: null,
+        },
+      ],
+    });
+
+    it("asks nothing when every question has a writer's answer in the same words, past the cap too", () => {
+      // #176: the planner asked the answered q1 again; the run plans the tasks.
+      expect(checkQuestions(asked(), 1, previous("option"))).toEqual({ ok: true, revision: null });
+      expect(checkQuestions(asked(), 2, previous("option"))).toEqual({ ok: true, revision: null });
+    });
+
+    it("asks again a question no writer answered, or one asked in other words", () => {
+      expect(checkQuestions(asked(), 1, previous("recommended"))).toMatchObject({
+        ok: true,
+        revision: { questions_round: 2 },
+      });
+      const reworded = {
+        ...asked(),
+        questions: [{ ...q1, text: "Who owns it?", recommended: "a" }],
+      };
+      expect(checkQuestions(reworded, 1, previous("option"))).toMatchObject({
+        ok: true,
+        revision: { questions_round: 2 },
+      });
+    });
+
+    it("asks again a question the previous board asked as a detail question", () => {
+      const detail = previous("option");
+      detail.questions[0] = { ...detail.questions[0]!, kind: "detail", tasks: ["t01"] };
+      expect(checkQuestions(asked(), 1, detail)).toMatchObject({ ok: true, revision: {} });
+    });
+
+    it("publishes a round with a new question beside a settled one, under the round cap", () => {
+      const q2 = { id: "q2", text: "Which model?", options: ["primary", "fallback"] };
+      expect(checkQuestions(asked([q2]), 1, previous("option"))).toMatchObject({
+        ok: true,
+        revision: { questions: [{ id: "q1" }, { id: "q2" }], questions_round: 2 },
+      });
+      expect(checkQuestions(asked([q2]), 2, previous("option")).ok).toBe(false);
+    });
+  });
+
   /**
    * A questions round at the planner's caps: a 2,000-character summary, 12 outline lines of 300
    * characters and 3 questions of a 1,000-character text and four 300-character options, which is

@@ -1,3 +1,4 @@
+import type { Disposition } from "../run-queue.ts";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { planAgent } from "../agents.ts";
@@ -56,6 +57,7 @@ import {
   planOutputSchema,
   questionsOutputSchema,
   carriedQuestionsRound,
+  plannedFor,
   questionsRoundOf,
   type ApprovalRecord,
   type Board,
@@ -110,6 +112,7 @@ import {
 import {
   closingMarker,
   renderAnswerNotes,
+  renderTasksNotStarted,
   renderBugBuilding,
   renderBugReady,
   renderClosing,
@@ -896,6 +899,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   ): Promise<{ ok: true; revision: QuestionsRevision | null } | { ok: false; result: PlanResult }> {
     const repo = this.env.PLAN_REPO;
     const previousRound = questionsRoundOf(input.previousBoard, input.direction.pin.sha256);
+    // A design question a writer already answered in the same words, for this title and body, is
+    // settled, not asked again: a round of only those plans the tasks (`checkQuestions()`).
+    const previous = plannedFor(input.previousBoard, input.direction.pin.sha256)
+      ? previousAnswers(input.previousBoard)
+      : null;
     const output = await step.prompt("questions", {
       prompt: questionsPrompt({
         repo,
@@ -908,8 +916,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "30 minutes",
     });
     const first = await step.do("validate-questions", async () => {
-      const checked = checkQuestions(output, previousRound);
-      log("questions", { runId, ...output, valid: checked.ok });
+      const checked = checkQuestions(output, previousRound, previous);
+      const settled = checked.ok && checked.revision === null && output.questions.length > 0;
+      log("questions", { runId, ...output, valid: checked.ok, settled });
       if (!checked.ok) {
         log("questions-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
       }
@@ -922,8 +931,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "20 minutes",
     });
     const second = await step.do("validate-fixed-questions", async () => {
-      const checked = checkQuestions(fixed, previousRound);
-      log("questions", { runId, ...fixed, valid: checked.ok, attempt: 2 });
+      const checked = checkQuestions(fixed, previousRound, previous);
+      const settled = checked.ok && checked.revision === null && fixed.questions.length > 0;
+      log("questions", { runId, ...fixed, valid: checked.ok, attempt: 2, settled });
       if (!checked.ok) {
         log("questions-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
       }
@@ -2161,7 +2171,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (questions) {
       // Every design question has a writer's answer: the tasks run plans them, in a run of its
       // own, which refuses unless this revision is still the branch's tip.
-      const started = allAnswered(loaded.board.answers)
+      const requested: string | { id: string; disposition: Disposition } | null = allAnswered(
+        loaded.board.answers,
+      )
         ? await step.do("start-tasks", async () => {
             const next: PlanTrigger = {
               issue: trigger.issue,
@@ -2171,19 +2183,50 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             };
             const result = await (await planAgent(this.env, trigger.issue)).enqueue(next);
             log("tasks-requested", { runId, trigger: next, ...result });
-            return result.id;
+            return result;
           })
         : null;
+      // A step saved before it returned the disposition holds the run id alone.
+      const started: { id: string; disposition?: Disposition } | null =
+        typeof requested === "string" ? { id: requested } : requested;
+      if (started?.disposition === "dropped") {
+        // The queue keeps the tasks trigger out while another run waits, and nothing else plans a
+        // fully answered questions revision: say so, so a writer can.
+        // Best effort: the answers are recorded whether or not the note is posted.
+        await step.do("tasks-not-started", GITHUB_RETRY, async () => {
+          try {
+            const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+            const marker = runMarker(`${runId}-tasks-not-started`);
+            const url = await upsertMarkedComment(
+              github,
+              this.#repo,
+              trigger.issue,
+              botLogin,
+              marker,
+              renderTasksNotStarted(marker),
+            );
+            log("tasks-not-started", { runId, url }, "warn");
+          } catch (error) {
+            log("tasks-not-started-failed", { runId, ...describeError(error) }, "warn");
+          }
+        });
+      }
       await step.do("record-end", async () => {
         log("run-end", {
           runId,
           status: "answers-recorded",
           sha: recorded,
           questions: questions,
-          tasks: started,
+          tasks: started?.id ?? null,
+          tasksDisposition: started?.disposition,
         });
       });
-      return { status: "answers-recorded", sha: recorded, tasks: started, comment: notesComment };
+      return {
+        status: "answers-recorded",
+        sha: recorded,
+        tasks: started?.id ?? null,
+        comment: notesComment,
+      };
     }
     if (patch) {
       // Nothing is planned again: the revision stands as the board, ready to approve.

@@ -272,6 +272,29 @@ function sameWords(a: BoardQuestion, b: BoardQuestion): boolean {
 }
 
 /**
+ * Whether the previous board settled `question`: it asked it as a design question in the same
+ * words (id, text and options, as `carryAnswers()` carries an answer) and a writer answered it
+ * (`option`, `accepted` or `other`). A detail question's answer is a patch for its tasks, never a
+ * design decision. The caller passes only a board planned for the same direction (`plannedFor()`). A questions round that asks only such questions asks nothing new
+ * (`validateQuestions()`), so the run goes on to plan the tasks.
+ */
+export function answeredInSameWords(
+  previous: { questions: readonly BoardQuestion[]; answers: readonly BoardAnswer[] } | null,
+  question: BoardQuestion,
+): boolean {
+  if (!previous) return false;
+  const before = previous.questions.find((old) => old.id === question.id);
+  const answer = previous.answers.find((old) => old.question === question.id);
+  return (
+    before !== undefined &&
+    before.kind === "design" &&
+    answer !== undefined &&
+    (answer.kind === "option" || answer.kind === "accepted" || answer.kind === "other") &&
+    sameWords(before, question)
+  );
+}
+
+/**
  * The answers of a new plan's questions. A question the previous board asked in the same words
  * (id, text and options) keeps when it was asked, so a quote-reply of its line still counts, and a
  * person's answer (`option` or `other`), whatever the new recommendation: only a question whose

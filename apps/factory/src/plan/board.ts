@@ -855,11 +855,14 @@ export type QuestionsCheck =
  *   `questions_round`, `questionsRoundOf()`; null for a board that asked none), refused past
  *   `MAX_QUESTION_ROUNDS`: the planner then recommends and plans.
  * A round with no design question is not refused: it asks nothing, and the run goes on to the
- * tasks, so its summary, outline and round decide nothing there.
+ * tasks, so its summary, outline and round decide nothing there. Nor is a round whose every
+ * question the previous board already settled (`settled`, `answeredInSameWords()`): a writer
+ * answered each in the same words, so it asks nothing new and the run plans the tasks.
  */
 export function validateQuestions(
   input: unknown,
   previousRound: number | null = null,
+  settled: (question: BoardQuestion) => boolean = () => false,
 ): QuestionsCheck {
   const parsed = strictQuestionsRound.safeParse(input);
   if (!parsed.success) {
@@ -870,6 +873,15 @@ export function validateQuestions(
   }
   const { summary, questions, outline } = parsed.data;
   if (questions.length === 0) return { ok: true, revision: null };
+  const asked: BoardQuestion[] = questions.map((question) => ({
+    id: question.id,
+    text: question.text,
+    options: Object.fromEntries(
+      question.options.map((option, index) => [OPTION_LETTERS[index]!, option]),
+    ),
+    recommended: question.recommended,
+    kind: "design",
+  }));
   const errors: string[] = [];
   const ids = new Set<string>();
   for (const question of questions) {
@@ -879,6 +891,7 @@ export function validateQuestions(
       errors.push(`${question.id}: recommends ${question.recommended}, which is not an option`);
     }
   }
+  if (errors.length === 0 && asked.every(settled)) return { ok: true, revision: null };
   if (outline.length === 0) {
     errors.push("the outline is empty; name the tasks you expect to plan, one line each");
   }
@@ -893,15 +906,7 @@ export function validateQuestions(
     ok: true,
     revision: {
       summary,
-      questions: questions.map((question) => ({
-        id: question.id,
-        text: question.text,
-        options: Object.fromEntries(
-          question.options.map((option, index) => [OPTION_LETTERS[index]!, option]),
-        ),
-        recommended: question.recommended,
-        kind: "design",
-      })),
+      questions: asked,
       outline,
       questions_round: round === 1 ? 1 : 2,
     },
@@ -928,16 +933,34 @@ export function questionsRoundOf(
     return null;
   }
   if (typeof board !== "object" || board === null || Array.isArray(board)) return null;
-  if (directionSha !== null) {
-    const direction: unknown = (board as { direction?: unknown }).direction;
-    const sha =
-      typeof direction === "object" && direction !== null
-        ? (direction as { sha256?: unknown }).sha256
-        : undefined;
-    if (sha !== directionSha) return null;
-  }
+  if (directionSha !== null && boardDirection(board) !== directionSha) return null;
   const round: unknown = (board as { questions_round?: unknown }).questions_round;
   return typeof round === "number" && Number.isInteger(round) && round > 0 ? round : null;
+}
+
+/** The `direction.sha256` of a parsed board, or undefined. */
+function boardDirection(board: object): unknown {
+  const direction: unknown = (board as { direction?: unknown }).direction;
+  return typeof direction === "object" && direction !== null
+    ? (direction as { sha256?: unknown }).sha256
+    : undefined;
+}
+
+/**
+ * Whether the previous board's text was planned for direction `directionSha` (its
+ * `direction.sha256`), so its answers decide the same title and body. Text that is not a board
+ * object was planned for none.
+ */
+export function plannedFor(text: string | null, directionSha: string): boolean {
+  if (text === null) return false;
+  let board: unknown;
+  try {
+    board = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (typeof board !== "object" || board === null || Array.isArray(board)) return false;
+  return boardDirection(board) === directionSha;
 }
 
 /**

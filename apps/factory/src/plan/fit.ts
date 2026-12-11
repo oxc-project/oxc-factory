@@ -17,12 +17,14 @@ import {
   type Board,
   type BoardAnswer,
   type BoardFeedback,
+  type BoardQuestion,
   type PlanCheck,
   type QuestionsCheck,
   type QuestionsRevision,
   type ValidPlan,
 } from "./board.ts";
 import type { RepoPolicy } from "../policy.ts";
+import { answeredInSameWords } from "./answers.ts";
 import { MAX_WEBSITE_URL_CHARS } from "../build/progress.ts";
 import { renderStatus, type StatusLinks } from "./report.ts";
 import type { BuildStatus } from "./status.ts";
@@ -375,13 +377,18 @@ export function checkPlan(
 /**
  * `validateQuestions()`, then `questionsSizeErrors()`: every check a questions round must pass
  * before the factory publishes its revision. A round that asks no design question passes as it
- * is: the run goes on to the tasks, whose comment `checkPlan()` bounds.
+ * is: the run goes on to the tasks, whose comment `checkPlan()` bounds. So does a round that asks
+ * only questions the previous board's writers already answered in the same words (`previous`,
+ * `previousAnswers()`): it asks nothing new.
  */
 export function checkQuestions(
   input: unknown,
   previousRound: number | null = null,
+  previous: { questions: readonly BoardQuestion[]; answers: readonly BoardAnswer[] } | null = null,
 ): QuestionsCheck {
-  const checked = validateQuestions(input, previousRound);
+  const checked = validateQuestions(input, previousRound, (question) =>
+    answeredInSameWords(previous, question),
+  );
   if (!checked.ok || checked.revision === null) return checked;
   const errors = questionsSizeErrors(checked.revision);
   return errors.length > 0 ? { ok: false, errors } : checked;

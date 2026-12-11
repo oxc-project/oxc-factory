@@ -1052,6 +1052,17 @@ export function renderAnswerNotes(marker: string, notes: readonly string[]): str
   ].join("\n");
 }
 
+/**
+ * The answer run's note when the queue dropped the tasks run it asked for (another run was
+ * waiting): every design question has an answer, and a writer's `plan: run` plans the tasks.
+ */
+export function renderTasksNotStarted(marker: string): string {
+  return [
+    marker,
+    `Every design question has an answer, but the factory could not start planning the tasks: another run was waiting. If that run does not plan them, add \`${PLAN_LABELS.run.name}\`.`,
+  ].join("\n");
+}
+
 /** Marks the scheduler's comment about the board it closed, one per issue. */
 export function closingMarker(issue: number): string {
   return `<!-- oxc-factory:plan closed issue=${issue} -->`;
