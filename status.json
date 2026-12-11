@@ -20,13 +20,13 @@
     {
       "attempt": 1,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 0,
+      "fix_cause": "review",
+      "fix_rounds": 1,
       "head": "85dda111635f3949ef4cff004945581b09cdd554",
       "id": "t02",
       "pr": 160,
       "reason": null,
-      "state": "in-review"
+      "state": "fixing"
     }
   ],
   "version": 1
