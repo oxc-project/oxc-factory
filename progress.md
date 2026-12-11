@@ -429,3 +429,4 @@
 - 17:30Z #198 merged; ticked #176 t02 close-out (user-approved call). Bug 21 added (auto close-out for verbatim-applied drafts).
 - 18:50Z check-in: #194 #189 #197 merged. Auto-merge on #200 (#176 t03) and #199 (#176 t04), both approved, 0 open threads. #192 blocked by 9 unresolved review threads (bug 22; asking the user to resolve). #190 (#177 t02) needs-person. #196 no review after 1h45m (bug 23). Fix-round stack ready: fix-round-reliability 71fcc2d, fix-round-speed e37cc7c (awaiting user's submit OK in the worker).
 - 19:48Z check-in: #199 #200 merged (#176 t03/t04); #176 t05 building. Unchanged, waiting on the user: #192 threads, #196 no review (2h45m), #190 needs-person, fix-round stack submit.
+- 20:48Z #201 (#176 t05, last task) approved: auto-merge on. Waiting on the user: #192 threads, #196 /review, #190 worker, fix-round stack submit.
