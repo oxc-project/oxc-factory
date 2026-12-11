@@ -209,21 +209,21 @@ export function afterImplementTurn(input: {
  * The `self-review` turn's plan, or null when the phase's time limit leaves no room for the turn
  * and the `vp run ready` after it (`MIN_SELF_REVIEW_MS`): the turn runs within
  * `SELF_REVIEW_TURN_MS` and within what the phase, started at `startedAt` with `limitMs` in all,
- * leaves (the check `resumePlan()` makes), and its resumes within `deadline`. A phase start the
- * run cannot read (`null`) plans nothing, as it resumes nothing.
+ * leaves (the check `resumePlan()` makes). A phase start the run cannot read (`null`) plans
+ * nothing.
  */
 export function selfReviewPlan(input: {
   /** The phase's start, as its `step-budget` step recorded it. */
   startedAt: number | null;
   limitMs: number;
   now: number;
-}): { timeoutMs: number; deadline: number } | null {
+}): { timeoutMs: number } | null {
   const { startedAt, limitMs, now } = input;
   if (startedAt === null) return null;
   const left = startedAt + limitMs - now;
   if (left < MIN_SELF_REVIEW_MS) return null;
   const timeoutMs = Math.min(SELF_REVIEW_TURN_MS, left);
-  return { timeoutMs, deadline: now + timeoutMs };
+  return { timeoutMs };
 }
 
 /**

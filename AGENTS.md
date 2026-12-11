@@ -94,19 +94,21 @@ A writer's `merge: run` or `/merge` queues a pull request per repository; one en
 
 Bound as `BUILD_AGENT` and `BUILD_WORKFLOW`, with its own container `factory-build-sandbox`. Without `BUILD_AGENT` (`hasBuildAgent()`), `createBuilder()` returns null and nothing is built.
 
-- `workflow.ts`: `BuildWorkflow`. Steps: load-task → reset-conversation → prepare-start → prepare → read-policy → read-skill → step-budget → implement → (implement-turn-N → implement-budget-N → implement-continue-N) → verify → (gate-step-budget → fix-gate → fix-gate-turn → verify-again) → pull-request, or draft → request-review → record → cleanup → hand-back.
+- `workflow.ts`: `BuildWorkflow`. Steps: load-task → reset-conversation → prepare-start → prepare → read-policy → read-skill → step-budget → implement → (implement-turn-N → implement-budget-N → implement-continue-N) → verify → (gate-step-budget → fix-gate → fix-gate-turn → verify-again) → (self-review-plan → read-review-skill → self-review-kept → self-review-conversation → self-review-step-budget → self-review → self-review-verify → self-review-outcome) → pull-request, or draft → request-review → record → cleanup → hand-back.
   - A best-effort `progress-<stage>` step precedes each stage after load-task; `progress-end` follows record.
   - Each turn step has `-invalid`, `-sandbox`, `-ended`, and `-transient` / `-backoff` / `-resume-N` helpers (`#turn()`). A throw records a failure (failure-cause first for a prompt step).
   - A fix round adds reset-workspace and check-merge-base (a conflict's round).
+  - The self-review steps run only for a task that is not a draft: self-review-plan gives the turn its own time (`selfReviewPlan()`), read-review-skill reads `.agents/skills/review/SKILL.md` at `headSha` through the API, self-review-kept reads the verified change before the turn so a fix that fails verification is never committed, and the rest are the turn itself (`#turn()`), its verify and `selfReviewOutcome()`. A draft, a phase whose limit leaves no room, and a review skill the API cannot read skip them, logged.
   - prepare-start marks when sandbox time starts, so a failed prepare counts against the budget. read-skill reads `.agents/skills/build/SKILL.md` at `headSha` through the API; a missing or invalid skill fails without a retry. pull-request opens `factory/build-<n>-<task id>`; draft is `#draft()`; hand-back runs even when cleanup fails.
 - `agent.ts`: `BuildAgent`, per task (`owner/repo#N/tNN`); `outcome()`, `recordResult()`, `beforeStep()`, `turnSteps()`, `beforeTurn()` (sets Think's `maxSteps` from the budget).
-- `budget.ts`: `implementStepBudget()`, `GATE_STEP_BUDGET`, `setStepBudget()`, `ranOutOfSteps()`, `afterImplementTurn()`, `continueOnFallback()`, `MAX_CONTINUATIONS`, `BUILD_STEP_MS`, `FIX_STEP_MS`.
+- `budget.ts`: `implementStepBudget()`, `GATE_STEP_BUDGET`, `SELF_REVIEW_STEP_BUDGET`, `SELF_REVIEW_TURN_MS`, `MIN_SELF_REVIEW_MS`, `selfReviewPlan()`, `setStepBudget()`, `ranOutOfSteps()`, `afterImplementTurn()`, `continueOnFallback()`, `MAX_CONTINUATIONS`, `BUILD_STEP_MS`, `FIX_STEP_MS`.
 - `area.ts`: `areaViolations()`, `implementForbidden()`.
 - `trigger.ts`: `BuildTrigger`; `buildRunId()`, `currentRunId()` name a run by issue, task, board revision, attempt and fix round, so a repeated dispatch starts nothing new and a re-plan's runs never reuse the replaced board's; `namesRun()`; `LegacyBuildTrigger` (stored before runs were named by revision: keeps its old id, names no run); `fixPullProblem()`, `fixTipProblem()`, `incompleteFileList()`.
 - `outcome.ts`: `BuildResult`, `runOutcome()`, `legacyOutcome()`.
 - `draft.ts`: `renderDraft()` (`MAX_DRAFT_CHARS`), `draftMarker()`, `draftComments()`, `isTextContent()`.
 - `progress.ts`: the issue's builds comment: `applyProgress()`, `updateProgress()`, `readProgress()`, `renderBuilds()` (`buildsTaskMarker()`, `MAX_PROGRESS_CHARS`), `buildsComment()`, `buildsVersion()`, `failurePhrase()`, `progressComments()`, `websiteUrl()`.
 - `builder.ts`: `createBuilder()`; its `review()` reads the recorded verdict (`pending` until one is posted on that head).
+- `self-review.ts`: `selfReviewOutcome()` (`SelfReviewOutcome`): what the pull request commits and shows after the self-review turn, and whether it keeps the change the factory verified before it.
 - `report.ts` (output schema, `renderBuildPrBody()`, `closingLine()`, `withClosingLine()`), `prompt.ts`.
 
 #### `src/plan/` ([docs](docs/agents/plan.md), [rules](#plan); [M1 spec](docs/design/self-development-m1.md), [M2 spec](docs/design/self-development-m2.md) §3, §7a)

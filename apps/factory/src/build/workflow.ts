@@ -638,18 +638,15 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     const selfReview =
       task.build === "draft"
         ? null
-        : await step.do(
-            "self-review-plan",
-            async (): Promise<{ timeoutMs: number; deadline: number } | null> => {
-              const planned = selfReviewPlan({
-                startedAt: typeof implementAt === "number" ? implementAt : null,
-                limitMs,
-                now: Date.now(),
-              });
-              log("self-review-plan", { runId, planned }, planned ? "info" : "warn");
-              return planned;
-            },
-          );
+        : await step.do("self-review-plan", async (): Promise<{ timeoutMs: number } | null> => {
+            const planned = selfReviewPlan({
+              startedAt: typeof implementAt === "number" ? implementAt : null,
+              limitMs,
+              now: Date.now(),
+            });
+            log("self-review-plan", { runId, planned }, planned ? "info" : "warn");
+            return planned;
+          });
     // The report the pull request shows, and, when the self-review's fix fails verification, the
     // change the factory verified before it (`self-review-kept`).
     let shown = report;

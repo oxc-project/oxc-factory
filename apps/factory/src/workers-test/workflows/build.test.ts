@@ -377,10 +377,7 @@ describe("the build agent's run", () => {
       expect(await run.step("verify")).toEqual({ ok: true });
       // The self-review: its own time and steps, the review skill from the default branch's head,
       // and the verified change kept against a fix that fails verification.
-      expect(await run.step("self-review-plan")).toEqual({
-        timeoutMs: SELF_REVIEW_TURN_MS,
-        deadline: expect.any(Number),
-      });
+      expect(await run.step("self-review-plan")).toEqual({ timeoutMs: SELF_REVIEW_TURN_MS });
       expect(await run.step("read-review-skill")).toEqual({
         ok: true,
         content: expect.stringContaining("Review the diff."),

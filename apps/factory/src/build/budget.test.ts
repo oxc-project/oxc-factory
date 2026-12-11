@@ -313,7 +313,6 @@ describe("selfReviewPlan", () => {
   it("gives the turn its own limit while the phase's leaves room for it and the verify after it", () => {
     expect(selfReviewPlan({ startedAt: start, limitMs: 2 * hour, now })).toEqual({
       timeoutMs: SELF_REVIEW_TURN_MS,
-      deadline: now + SELF_REVIEW_TURN_MS,
     });
   });
 
@@ -321,7 +320,6 @@ describe("selfReviewPlan", () => {
     const left = MIN_SELF_REVIEW_MS + 5 * 60 * 1000;
     expect(selfReviewPlan({ startedAt: start, limitMs: now - start + left, now })).toEqual({
       timeoutMs: left,
-      deadline: now + left,
     });
   });
 
