@@ -1,6 +1,6 @@
 # Design: improving how the factory develops software
 
-Status: agreed with the maintainer on 2026-12-08, after the first end-to-end live test on #43. Nothing here is built yet. §5 records the maintainer's answers, and §3 and §4 apply them.
+Status: agreed with the maintainer on 2026-12-08, after the first end-to-end live test on #43. Phase 0 is built, and so is phase 3, the questions-first flow ([plan-questions-first.md](plan-questions-first.md)); phases 1, 2 and 4 are not yet. §5 records the maintainer's answers, and §3 and §4 apply them.
 
 ## 1. What the #43 test showed
 

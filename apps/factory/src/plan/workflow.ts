@@ -139,6 +139,7 @@ import {
 } from "./schedule.ts";
 import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
 import { rejectedStep, trackSteps } from "./track-steps.ts";
+import { areaCounts, treePaths } from "./count.ts";
 import { checkPlan, checkQuestions } from "./fit.ts";
 import {
   BUG_HAND_OFF,
@@ -292,6 +293,22 @@ async function rootNames(
   return data.tree.flatMap((entry) =>
     entry.path ? [entry.type === "tree" ? `${entry.path}/` : entry.path] : [],
   );
+}
+
+/**
+ * The files each task's area matches at `commit`, from the trees API read recursively: the size
+ * proxy `validatePlan()` checks (`areaCounts()`), so a task whose area is a package rather than a
+ * directory is refused before it is built. A truncated listing throws, so the step retries and
+ * then fails: a count from part of the tree is no count.
+ */
+async function countFilesAt(
+  github: Awaited<ReturnType<typeof connectApp>>["github"],
+  ref: RepoRef,
+  commit: string,
+  tasks: unknown,
+): Promise<Record<string, number>> {
+  const { data } = await github.rest.git.getTree({ ...ref, tree_sha: commit, recursive: "1" });
+  return areaCounts(treePaths(data), tasks);
 }
 
 /** A board's `replan`, or null when its text is not a board's. */
@@ -754,8 +771,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       output: planOutputSchema,
       timeout: "60 minutes",
     });
+    // The plan's size proxy: the files each task's area matches at the commit the planner read,
+    // through the API, never the sandbox. The fix round counts its own plan again.
+    const counts = await step.do("count-files", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const counted = await countFilesAt(github, this.#repo, headSha, output.tasks);
+      log("plan-counts", { runId, attempt: 1, counts: counted });
+      return counted;
+    });
     const first = await step.do("validate-plan", async () => {
-      const checked = checkPlan(output, policy.policy, root);
+      const checked = checkPlan(output, policy.policy, root, counts);
       log("plan", { runId, ...output, valid: checked.ok });
       if (!checked.ok) log("plan-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
       return checked;
@@ -769,8 +794,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         output: planOutputSchema,
         timeout: "20 minutes",
       });
+      const fixedCounts = await step.do("count-fixed-files", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        const counted = await countFilesAt(github, this.#repo, headSha, fixed.tasks);
+        log("plan-counts", { runId, attempt: 2, counts: counted });
+        return counted;
+      });
       const second = await step.do("validate-fixed-plan", async () => {
-        const checked = checkPlan(fixed, policy.policy, root);
+        const checked = checkPlan(fixed, policy.policy, root, fixedCounts);
         log("plan", { runId, ...fixed, valid: checked.ok, attempt: 2 });
         if (!checked.ok) log("plan-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
         return checked;

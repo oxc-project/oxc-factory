@@ -13,6 +13,15 @@ import { parseStatus, type BuildStatus } from "./status.ts";
 export const MAX_TASKS = 12;
 /** Most file patterns in one task's area. */
 export const MAX_TASK_PATTERNS = 20;
+/**
+ * Most files one task's area may match at the commit the planner read: the task's size proxy. An
+ * ordinary task names one agent's directory or a few files (this repository's planning areas run
+ * to about 30 files, `apps/factory/src/plan/` among them); a task that names a package's whole
+ * `src/` (over 160 files here) is not one build's work, which is what #43's t05, the wiring task,
+ * was, and it failed twice. `validatePlan()` refuses a count over it when the plan run passes the
+ * counts; a board checked without them (`checkBoard()`) passes as it did before.
+ */
+export const MAX_TASK_FILES = 40;
 /** Most questions in a plan. */
 export const MAX_QUESTIONS = 5;
 /** Most design questions a questions revision asks in one round. */
@@ -658,6 +667,9 @@ export function longestBriefs(input: unknown): string[] {
  * - every pattern is valid by `.agents/policy.json`'s rules;
  * - with `root` (the names at the repository's root at the commit the planner read), no
  *   pattern starts with a near miss of one of them (`rootError()`);
+ * - with `counts` (each task's area files at the commit the planner read, `areaCounts()`), no
+ *   task's area matches more than `MAX_TASK_FILES` files: a size proxy, and a planning check like
+ *   `rootError()`, so a board checked without counts (`checkBoard()`) passes as before;
  * - a question's recommendation is one of its options;
  * - two tasks where neither depends on the other, even indirectly, have no patterns that may
  *   overlap (`mayOverlap`), so tasks that may run at once never share a file.
@@ -666,6 +678,7 @@ export function validatePlan(
   input: unknown,
   policy: RepoPolicy,
   root?: readonly string[],
+  counts?: Readonly<Record<string, number>>,
 ): PlanCheck {
   const bytes = new TextEncoder().encode(JSON.stringify(input) ?? "").length;
   if (bytes > MAX_PLAN_BYTES) {
@@ -706,6 +719,12 @@ export function validatePlan(
       if (error ?? slip) {
         errors.push(`${task.id}: the pattern ${JSON.stringify(file)} ${error ?? slip}`);
       }
+    }
+    const count = counts?.[task.id];
+    if (count !== undefined && count > MAX_TASK_FILES) {
+      errors.push(
+        `${task.id}: its area matches ${thousands(count)} files at the commit the plan read, over the ${MAX_TASK_FILES}-file cap; split the task, or narrow its area`,
+      );
     }
   }
   const questionIds = new Set<string>();
