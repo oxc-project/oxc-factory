@@ -383,3 +383,4 @@
 - 05:55Z User "yes": enabled auto-merge (squash) on #163 (6b7bdb6) and #164 (20726cb).
 - 06:44Z User "yes": worker session_018ogydcidzyJxu5zLawZqCK drafts deploy.yml test-job split + policy auto_merge for **/*.test.ts and eval code (policy/auto-merge-tests-eval); user approves its PR.
 - 06:46Z #163, #164 merged. Enqueued #165 (#159 t01, 679c676, in area). #166 (#155 t02) fixing after changes requested.
+- 07:04Z #167 opened (tests auto-merge: deploy.yml ready/deploy split, cache off, policy apps/factory/src/**/*.test.ts + apps/website/src/*.test.ts; eval code left out) at 201373e on the user's approval. Merge is the user's (.github/.agents). Branch to delete after merge: policy/auto-merge-tests-eval.
