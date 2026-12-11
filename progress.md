@@ -362,3 +362,4 @@
 - 00:12Z User "Yes": enqueued #158 (#123 t06, incl. .agents/skills/plan/SKILL.md).
 - 00:16Z #157 merged (#137 t05 by hand). Added plan: run on #137 so a re-plan drops or re-scopes t05 (carryStatus keeps merged tasks); review the new board, then approve.
 - 00:17Z #158 merged: #123 board done. #157 worker done (archive later). Next: file the planner-experience issue on the user's yes.
+- 00:20Z Filed #159 (planner experience) with plan: run on the user's "Yes". Approve its board after #155's build is under way. Branch to delete: wip/planner-experience-direction.
