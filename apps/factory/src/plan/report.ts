@@ -2,9 +2,17 @@
  * What the plan agent posts on the direction issue. Rendered from the board every time, never
  * parsed back. Agent text reaches GitHub only through `src/markdown.ts`.
  */
+import { z } from "zod";
 import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
-import { BOARD_FILE, clip, type Board, type BoardAnswer } from "./board.ts";
+import {
+  BOARD_FILE,
+  clip,
+  planOutputSchema,
+  questionsOutputSchema,
+  type Board,
+  type BoardAnswer,
+} from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
 import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
 import type { Notice } from "./schedule.ts";
@@ -458,15 +466,53 @@ export type FailureDetail =
  */
 export type PlannerCause =
   | TurnFailure
-  | { kind: "schema" }
+  | {
+      kind: "schema";
+      /** The failing paths the notice names, at most `MAX_SCHEMA_PATHS`, each masked. */
+      issues: readonly SchemaIssue[];
+      /** How many issues the notice does not name. */
+      more: number;
+    }
   | { kind: "aborted" }
   | { kind: "skipped" };
 
-/** The `ThinkPrompt*Error` classes the planner's step can throw, by name, that say why. */
-const PROMPT_ERRORS: Record<string, PlannerCause> = {
-  ThinkPromptValidationError: { kind: "schema" },
-  ThinkPromptAbortedError: { kind: "aborted" },
-  ThinkPromptSkippedError: { kind: "skipped" },
+/** Most failing paths a schema failure's notice names, so its sentence stays readable. */
+const MAX_SCHEMA_PATHS = 3;
+
+/**
+ * One failing path of the planner's output, as the notice names it (`maskedPath()`): its path,
+ * its Zod code, and the type Zod expected when the issue names one. Only those three fields are
+ * read from a Zod issue, never its `message`, which can quote the model's output.
+ */
+export interface SchemaIssue {
+  /** The path, each segment masked: an index, a declared key, or `?` for a key the model chose. */
+  path: string;
+  /** The issue's Zod code (`invalid_type`, `too_big`, ...), a literal of Zod's. */
+  code: string;
+  /** The type Zod expected, when the issue carries a string one. */
+  expected?: string;
+}
+
+/**
+ * The steps whose prompt is the planner's own turn, so that a failure in one is the planner's:
+ * the plan and its fix round, and the questions round and its fix round. Their errors carry the
+ * planner's own text, never the factory's.
+ */
+export const PLANNER_STEPS: ReadonlySet<string> = new Set([
+  "plan",
+  "fix-plan",
+  "questions",
+  "fix-questions",
+]);
+
+/**
+ * The `ThinkPrompt*Error` classes the planner's step can throw, by name, that say why: the
+ * validation error's Zod cause is read (`schemaCause()`), the others' class is the whole story.
+ */
+const PROMPT_ERRORS: Record<string, (error: object, step: string) => PlannerCause> = {
+  ThinkPromptValidationError: schemaCause,
+  ThinkPromptAbortedError: () => ({ kind: "aborted" }),
+  ThinkPromptSkippedError: () => ({ kind: "skipped" }),
 };
 
 /** Where and why a run failed, in the factory's own words (`failureSummary()`). */
@@ -483,8 +529,8 @@ const SANDBOX_STEPS = new Set(["prepare"]);
 
 /**
  * What a failure in step `step` carries, or null:
- * - in the planner's own steps (`plan`, `fix-plan`), why its turn failed (`plannerDetail()`),
- *   from the error's class and `turn`, the agent's record for the run;
+ * - in the planner's own steps (`PLANNER_STEPS`), why its turn failed (`plannerDetail()`), from
+ *   the error's class, its Zod cause and `turn`, the agent's record for the run;
  * - in any other step, an Octokit `RequestError`'s (`name` `HttpError`, with the
  *   `request` it made) numeric `status`, an integer from 100 to 599;
  * - in a step that runs sandbox commands, a command's exit code, an integer from 0 to 255, from
@@ -499,7 +545,7 @@ export function failureDetail(
   turn: unknown = null,
 ): FailureDetail | null {
   if (typeof error !== "object" || error === null) return null;
-  if (step === "plan" || step === "fix-plan") return plannerDetail(error, turn);
+  if (step !== null && PLANNER_STEPS.has(step)) return plannerDetail(error, step, turn);
   const { name, request, status, message } = error as {
     name?: unknown;
     request?: unknown;
@@ -530,14 +576,126 @@ export function failureDetail(
  * (the turn ended in an error), `turn`, the classification the agent recorded for the run
  * (`SandboxAgent.turnFailure()`), checked again here. "other" is no detail.
  */
-function plannerDetail(error: object, turn: unknown): FailureDetail | null {
+function plannerDetail(error: object, step: string, turn: unknown): FailureDetail | null {
   const { name } = error as { name?: unknown };
   if (typeof name !== "string") return null;
   const own = Object.hasOwn(PROMPT_ERRORS, name) ? PROMPT_ERRORS[name] : undefined;
-  if (own) return { kind: "planner", cause: own };
+  if (own) return { kind: "planner", cause: own(error, step) };
   if (name !== "ThinkPromptError") return null;
   const cause = parseTurnFailure(turn);
   return cause === null || cause.kind === "other" ? null : { kind: "planner", cause };
+}
+
+/**
+ * Why a planner turn's output failed its schema, from the Zod error
+ * `ThinkPromptValidationError` carries as its `cause`: up to `MAX_SCHEMA_PATHS` failing paths,
+ * each with its code and the type Zod expected, and how many more issues there are. An error
+ * with no readable issues keeps the phrase alone.
+ */
+function schemaCause(error: object, step: string): PlannerCause {
+  const { cause } = error as { cause?: unknown };
+  const { named, more } = readSchemaIssues(cause, stepSchema(step));
+  return { kind: "schema", issues: named, more };
+}
+
+/** The output schema of the step whose output failed, whose keys mask the paths named. */
+function stepSchema(step: string): z.ZodType | null {
+  if (step === "plan" || step === "fix-plan") return planOutputSchema;
+  if (step === "questions" || step === "fix-questions") return questionsOutputSchema;
+  return null;
+}
+
+/** The failing paths a Zod error names, at most `MAX_SCHEMA_PATHS`, and how many more there are. */
+function readSchemaIssues(
+  cause: unknown,
+  schema: z.ZodType | null,
+): { named: SchemaIssue[]; more: number } {
+  const issues =
+    typeof cause === "object" && cause !== null
+      ? (cause as { issues?: unknown }).issues
+      : undefined;
+  if (!Array.isArray(issues)) return { named: [], more: 0 };
+  const named: SchemaIssue[] = [];
+  let total = 0;
+  for (const issue of issues) {
+    const read = readSchemaIssue(issue, schema);
+    if (read === null) continue;
+    total++;
+    if (named.length < MAX_SCHEMA_PATHS) named.push(read);
+  }
+  return { named, more: total - named.length };
+}
+
+/** One Zod issue as the notice names it, or null when it is not issue-shaped. */
+function readSchemaIssue(issue: unknown, schema: z.ZodType | null): SchemaIssue | null {
+  if (typeof issue !== "object" || issue === null) return null;
+  const { path, code, expected } = issue as { path?: unknown; code?: unknown; expected?: unknown };
+  if (typeof code !== "string") return null;
+  const read: SchemaIssue = { path: maskedPath(Array.isArray(path) ? path : [], schema), code };
+  if (typeof expected === "string") read.expected = expected;
+  return read;
+}
+
+/**
+ * A Zod issue's path as the notice names it: an array index as its number, a key the output
+ * schema declares at that point by its name, and any other segment, a key the model chose, as
+ * `?`. Walking the schema is what keeps a key the model invented out of the comment.
+ */
+function maskedPath(segments: readonly unknown[], schema: unknown): string {
+  const parts: string[] = [];
+  let current = walkable(schema);
+  for (const segment of segments) {
+    if (typeof segment === "number") {
+      parts.push(`[${segment}]`);
+      current = current instanceof z.ZodArray ? walkable(current.element) : null;
+      continue;
+    }
+    const named =
+      typeof segment === "string" ? declaredKey(current, segment) : { key: "?", next: null };
+    parts.push(parts.length === 0 ? named.key : `.${named.key}`);
+    current = named.next;
+  }
+  // The whole output failed, not a part of it.
+  return parts.length === 0 ? "(the whole output)" : parts.join("");
+}
+
+/** The name a key segment shows and the schema it descends into: `?` and nothing if undeclared. */
+function declaredKey(
+  schema: z.ZodObject | z.ZodArray | null,
+  segment: string,
+): { key: string; next: z.ZodObject | z.ZodArray | null } {
+  if (!(schema instanceof z.ZodObject) || !Object.hasOwn(schema.shape, segment)) {
+    return { key: "?", next: null };
+  }
+  return { key: segment, next: walkable(schema.shape[segment]) };
+}
+
+/**
+ * The schema a path can walk at this point, Zod's wrappers unwrapped (`z.preprocess`, which
+ * wraps `planOptions`, is a pipe): an object with declared keys, or an array. Null where the
+ * path cannot descend any further.
+ */
+function walkable(schema: unknown): z.ZodObject | z.ZodArray | null {
+  let current: unknown = schema;
+  for (let depth = 0; depth < 16; depth++) {
+    if (current instanceof z.ZodObject || current instanceof z.ZodArray) return current;
+    current = wrapped(current);
+    if (current === null) return null;
+  }
+  return null;
+}
+
+/**
+ * The schema a wrapper holds: `ZodOptional`, `ZodNullable`, `ZodDefault`, `ZodPrefault`,
+ * `ZodNonOptional`, `ZodReadonly` and `ZodCatch` keep theirs in `def.innerType`, and a pipe
+ * (`z.preprocess`) its `out`.
+ */
+function wrapped(schema: unknown): unknown {
+  if (typeof schema !== "object" || schema === null) return null;
+  const { def } = schema as { def?: unknown };
+  if (typeof def !== "object" || def === null) return null;
+  const { innerType, out } = def as { innerType?: unknown; out?: unknown };
+  return innerType ?? out ?? null;
 }
 
 /** The planner's failure as the notice shows it, a fixed phrase per kind, or "". */
@@ -557,8 +715,12 @@ function plannerText(cause: PlannerCause): string {
       return "the turn was interrupted and could not resume";
     case "stalled":
       return "the model's stream stalled";
-    case "schema":
-      return "the plan did not match its schema";
+    case "schema": {
+      const named = cause.issues.map(schemaIssueText).join("; ");
+      if (named === "") return "the plan did not match its schema";
+      const more = cause.more > 0 ? `; and ${cause.more} more` : "";
+      return `the plan did not match its schema: ${named}${more}`;
+    }
     case "aborted":
       return "the turn was aborted";
     case "skipped":
@@ -566,6 +728,12 @@ function plannerText(cause: PlannerCause): string {
     default:
       return "";
   }
+}
+
+/** One failing path as the notice names it: the path and Zod's code as code, the expected type. */
+function schemaIssueText(issue: SchemaIssue): string {
+  const expected = issue.expected === undefined ? "" : `: expected ${inlineCode(issue.expected)}`;
+  return `${inlineCode(issue.path)}${expected}, ${inlineCode(issue.code)}`;
 }
 
 /** A failure's detail as the notice shows it, or "". */
@@ -588,7 +756,7 @@ function detailText(detail: FailureDetail | null | undefined): string {
 export function failureSummary(cause: FailureCause): string {
   const { step, timedOut } = cause;
   const late = timedOut ? " (it timed out)" : "";
-  if (step === "plan" || step === "fix-plan") {
+  if (step !== null && PLANNER_STEPS.has(step)) {
     return timedOut ? "the planner timed out" : "the planner did not finish";
   }
   if (step === "prepare") return `the sandbox could not be prepared${late}`;

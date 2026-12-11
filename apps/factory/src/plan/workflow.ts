@@ -120,6 +120,7 @@ import {
   renderStatus,
   failureDetail,
   failureNotice,
+  PLANNER_STEPS,
   type FailureCause,
   problemMarker,
   replanRefusalReason,
@@ -340,9 +341,6 @@ async function findStatus(
   );
 }
 
-/** The plan run's prompt steps, whose errors carry the planner's own text, never the factory's. */
-const PLANNER_STEPS = new Set(["plan", "fix-plan", "questions", "fix-questions"]);
-
 /**
  * Whether an error is a timeout, to choose among the factory's own failure phrases: by its name
  * (`ThinkPromptTimeoutError` for a prompt step), or, for any other step, its message, since a
@@ -447,10 +445,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           );
           if (late) return null;
           // The planner's turn runs in the agent, which recorded why it failed under the
-          // submission the prompt's error names: the error itself carries only its text.
+          // submission the prompt's error names: the error itself carries only its text. Every
+          // planner step's turn is the agent's, the questions rounds' included.
           const { submissionId } = (error ?? {}) as { submissionId?: unknown };
           const turn =
-            (failedStep === "plan" || failedStep === "fix-plan") && typeof submissionId === "string"
+            failedStep !== null && PLANNER_STEPS.has(failedStep) && typeof submissionId === "string"
               ? await this.agent.turnFailure(submissionId).catch(() => null)
               : null;
           return failureDetail(
