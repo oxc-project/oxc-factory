@@ -1422,6 +1422,15 @@ export class FakeGitHub {
     const parent = commit.parents[0];
     return HttpResponse.json({
       ...this.#commitJson(commit),
+      // The shape `repos.getCommit` gives, which reads the commit's own fields under `commit`
+      // (as `loadPullRequest()` reads the head's message): `#commitJson()` is the git one.
+      commit: {
+        message: commit.message,
+        tree: { sha: commit.tree },
+        author: commit.author,
+        committer: commit.committer,
+        verification: { verified: false },
+      },
       stats: { additions: 0, deletions: 0, total: 0 },
       files: withFiles && parent !== undefined ? this.#diffFiles(parent, sha) : [],
     });

@@ -13,11 +13,13 @@ import {
   renderNotMergedComment,
   renderReviewBody,
   reviewEvent,
+  reviewSchema,
   type Eligibility,
   type Finding,
   LIST_FILES_LIMIT,
   type MergeDecision,
   type MergeInput,
+  type ReReview,
   type Review,
 } from "./report.ts";
 
@@ -783,5 +785,94 @@ describe("the prompt", () => {
     expect(rendered.match(/<\/body>/g)).toHaveLength(1);
     expect(renderFiles(pr).match(/<files>/g)).toHaveLength(1);
     expect(escapeWrapperTags("<skill>")).toBe("<​skill>");
+  });
+});
+
+describe("reviewSchema's previous judgements", () => {
+  const base = { verdict: "approve", summary: "Fixed.", findings: [], checks: [] };
+
+  it("reads a re-review's judgement of each previous finding", () => {
+    const read = reviewSchema.parse({
+      ...base,
+      previous: [
+        { finding: 1, state: "resolved", reason: "It is under docs/ now." },
+        { finding: 2, state: "still-open", reason: "Still missing." },
+      ],
+    });
+    expect(read.previous).toEqual([
+      { finding: 1, state: "resolved", reason: "It is under docs/ now." },
+      { finding: 2, state: "still-open", reason: "Still missing." },
+    ]);
+  });
+
+  it("stays optional, so a first review and every earlier caller read as before", () => {
+    expect(reviewSchema.parse(base).previous).toBeUndefined();
+    expect(reviewSchema.parse({ ...base, previous: [] }).previous).toEqual([]);
+  });
+
+  it("refuses a state that is neither resolved nor still-open", () => {
+    expect(() =>
+      reviewSchema.parse({ ...base, previous: [{ finding: 1, state: "open", reason: "x" }] }),
+    ).toThrow();
+  });
+});
+
+describe("renderReviewBody on a re-review", () => {
+  const reReview: ReReview = {
+    head: "b".repeat(40),
+    runId: "review-15-build-bbbbbbbbbbbb",
+    findings: [
+      { path: "docs/a.md", line: 3, severity: "blocking", body: "The note is not under docs/." },
+      { path: "docs/a.md", line: 0, severity: "suggestion", body: "Say why it exists." },
+      { path: "docs/b.md", line: 0, severity: "minor", body: "An old severity." },
+    ],
+    judgements: [
+      { finding: 1, state: "still-open", reason: "Still missing." },
+      { finding: 2, state: "resolved", reason: "It says why now." },
+    ],
+  };
+  const body = renderReviewBody({
+    runId: "review-15-build-cccccccccccc",
+    repo: "oxc-project/oxc-factory",
+    headSha: SHA,
+    verdict: "request-changes",
+    review: review({
+      verdict: "request-changes",
+      findings: [
+        { path: "docs/a.md", line: 3, severity: "blocking", body: "Still not under docs/." },
+      ],
+    }),
+    general: [{ path: "docs/a.md", line: 3, severity: "blocking", body: "Still not under docs/." }],
+    decision: { merge: false, reason: "the review did not approve" },
+    previous: reReview,
+  });
+
+  it("lists each previous finding with how the re-review judged it", () => {
+    expect(body).toContain(`#### Previous findings at ${"b".repeat(7)}`);
+    expect(body).toContain(
+      `- 1. **Blocking** [\`docs/a.md:3\`](https://github.com/oxc-project/oxc-factory/blob/${SHA}/docs/a.md#L3): **still open** — Still missing.`,
+    );
+    expect(body).toContain(
+      `- 2. **Suggestion** [\`docs/a.md\`](https://github.com/oxc-project/oxc-factory/blob/${SHA}/docs/a.md): **resolved** — It says why now.`,
+    );
+  });
+
+  it("says a finding the re-review did not judge, and reads an unknown severity as blocking", () => {
+    expect(body).toContain(": **not judged**");
+    expect(body).toContain("3. **Blocking**");
+  });
+
+  it("shows nothing for a first review", () => {
+    expect(
+      renderReviewBody({
+        runId: "review-15-build-cccccccccccc",
+        repo: "oxc-project/oxc-factory",
+        headSha: SHA,
+        verdict: "approve",
+        review: review(),
+        general: [],
+        decision: { merge: true },
+      }),
+    ).not.toContain("Previous findings");
   });
 });

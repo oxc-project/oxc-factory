@@ -12,7 +12,7 @@ import {
 import { MERGE_COMMAND, MERGE_LABEL } from "../rebase/webhook.ts";
 import { retargetedReason } from "./merge.ts";
 
-/** What the agent returns after reviewing. Every field is required; see the sentinels. */
+/** What the agent returns after reviewing. Every field is required but `previous`. */
 export const reviewSchema = z.object({
   verdict: z
     .enum(["approve", "request-changes", "comment"])
@@ -37,6 +37,25 @@ export const reviewSchema = z.object({
       }),
     )
     .describe("Your findings, most important first. Empty if there are none"),
+  previous: z
+    .array(
+      z.object({
+        finding: z
+          .number()
+          .int()
+          .describe("The number the prompt gave the previous finding this one judges"),
+        state: z
+          .enum(["resolved", "still-open"])
+          .describe(
+            "resolved: this round fixed it. still-open: it must still change before the pull request merges",
+          ),
+        reason: z.string().describe("Markdown: why, in a sentence or two"),
+      }),
+    )
+    .describe(
+      "Only on a re-review, and only for the numbered findings its prompt showed: your judgement of each. Leave it out when the prompt shows no previous findings",
+    )
+    .optional(),
   checks: z
     .array(z.string())
     .describe("The commands you ran to check the change, such as tests. Empty if none"),
@@ -45,6 +64,49 @@ export const reviewSchema = z.object({
 export type Review = z.infer<typeof reviewSchema>;
 export type Finding = Review["findings"][number];
 export type Verdict = Review["verdict"];
+
+/**
+ * How a re-review judged one finding of the verdict recorded on the head its round started from:
+ * the number the prompt gave that finding, whether the round resolved it or left it open, and why.
+ */
+export type Judgement = NonNullable<Review["previous"]>[number];
+
+/**
+ * A finding as a recorded verdict keeps it (`fixFindings()`): the same shape, with the text
+ * capped, and the severity as recorded, which a record written before the schema named one may
+ * spell otherwise (`findingSeverity()`).
+ */
+export interface RecordedFinding {
+  path: string;
+  line: number;
+  severity: string;
+  body: string;
+}
+
+/**
+ * The verdict recorded on the head a fix round started from, as the re-review reads it
+ * (`ReviewAgent.verdict()`): the head itself, the run that posted the verdict, and the findings
+ * that verdict recorded, capped.
+ */
+export interface PreviousReview {
+  head: string;
+  runId: string;
+  findings: readonly RecordedFinding[];
+}
+
+/** A re-review: the verdict it read, and how it judged its findings. */
+export interface ReReview extends PreviousReview {
+  judgements: readonly Judgement[];
+}
+
+/**
+ * The severity a recorded finding has, as a finding of a review: one the schema names as it is,
+ * and anything else as `blocking`, so a severity the factory cannot read never lets an approval
+ * through.
+ */
+export function findingSeverity(severity: string): Finding["severity"] {
+  return severity === "suggestion" || severity === "question" ? severity : "blocking";
+}
 
 /** The verdict the factory acts on: an approval with a blocking finding is not one. */
 export function effectiveVerdict(review: Review): Verdict {
@@ -471,6 +533,11 @@ export interface ReviewBodyInput {
   /** Findings that are not inline comments. */
   general: readonly Finding[];
   decision: MergeDecision;
+  /**
+   * The re-review: the verdict recorded on the head its round started from, and how it judged its
+   * findings, which the comment lists. Null or absent for a first review.
+   */
+  previous?: ReReview | null;
 }
 
 export function renderReviewBody(input: ReviewBodyInput): string {
@@ -499,6 +566,22 @@ export function renderReviewBody(input: ReviewBodyInput): string {
         `- ${SEVERITY[finding.severity]} ${blobLink(input.repo, input.headSha, finding.path, finding.line, { comment: true })}: ${agentText(finding.body.trim())}`,
       );
     }
+  }
+  if (input.previous && input.previous.findings.length > 0) {
+    const judged = new Map(input.previous.judgements.map((one) => [one.finding, one] as const));
+    lines.push("", `#### Previous findings at ${input.previous.head.slice(0, 7)}`, "");
+    input.previous.findings.forEach((finding, index) => {
+      const judgement = judged.get(index + 1);
+      const state = !judgement
+        ? "**not judged**"
+        : judgement.state === "resolved"
+          ? "**resolved**"
+          : "**still open**";
+      const why = judgement ? ` — ${agentText(judgement.reason.trim())}` : "";
+      lines.push(
+        `- ${index + 1}. ${SEVERITY[findingSeverity(finding.severity)]} ${blobLink(input.repo, input.headSha, finding.path, finding.line, { comment: true })}: ${state}${why}`,
+      );
+    });
   }
   if (review.checks.length > 0) {
     lines.push("", "#### Checks I ran", "");

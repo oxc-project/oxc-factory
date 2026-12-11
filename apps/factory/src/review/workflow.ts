@@ -63,7 +63,7 @@ import {
   loadPullRequest,
   type PullRequestContext,
 } from "./pr.ts";
-import { fixFindings, readPlannedTask } from "./planned.ts";
+import { fixFindings, readPlannedTask, reReviewed } from "./planned.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
   diffLines,
@@ -83,6 +83,8 @@ import {
   type Eligibility,
   type MergeDecision,
   type PlannedTask,
+  type PreviousReview,
+  type ReReview,
   type Review,
   type Verdict,
 } from "./report.ts";
@@ -342,13 +344,53 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       return content;
     });
 
-    const review = await step.prompt("review", {
-      prompt: reviewPrompt({ repo, baseSha: prepared.baseSha, skill, pr }),
+    // The verdict recorded on the head the round started from, from the review agent's own
+    // Durable Object, never from comment text: a review's or writer's fix round commits its change
+    // on top of the head the scheduler recorded (`fix.head`), so it is the reviewed commit's
+    // parent. Never the newest recorded verdict, so a push between the round and its review does
+    // not mix two reviews. A verdict with no findings gives the re-review nothing to judge.
+    const previous = await step.do(
+      "read-previous-verdict",
+      GITHUB_RETRY,
+      async (): Promise<PreviousReview | null> => {
+        if (!this.#planned(pr)) return null;
+        const { github } = await connectApp(this.#creds, this.#repo);
+        const { data } = await github.rest.repos.getCommit({ ...this.#repo, ref: pr.headSha });
+        const head = data.parents[0]?.sha;
+        if (!head) return null;
+        const recorded = await this.agent.verdict(head);
+        const findings = recorded?.fix?.findings ?? [];
+        if (!recorded || findings.length === 0) {
+          log("re-review-none", { runId, head, verdict: recorded?.verdict ?? null });
+          return null;
+        }
+        log("re-review", { runId, head, reviewRun: recorded.runId, findings: findings.length });
+        return { head, runId: recorded.runId, findings };
+      },
+    );
+
+    const reported = await step.prompt("review", {
+      prompt: reviewPrompt({ repo, baseSha: prepared.baseSha, skill, pr, previous }),
       output: reviewSchema,
       timeout: "60 minutes",
     });
+    // What the re-review judged, and the review the factory acts on: each previous finding it
+    // leaves open is a finding of its own again (`reReviewed()`). Both are pure, so a replay
+    // reads the same prompt output and decides the same.
+    const judgements = reported.previous ?? [];
+    const reReview: ReReview | null = previous ? { ...previous, judgements } : null;
+    const review = reReview ? reReviewed(reported, reReview) : reported;
     await step.do("record-review", async () => {
-      log("review", { runId, ...review });
+      log("review", { runId, ...reported });
+      if (reReview) {
+        log("re-review-judged", {
+          runId,
+          head: reReview.head,
+          resolved: judgements.filter((one) => one.state === "resolved").length,
+          stillOpen: judgements.filter((one) => one.state === "still-open").length,
+          findings: review.findings.length,
+        });
+      }
     });
 
     // Its own step, so a comparison GitHub cannot make (a huge diff that errors or times out)
@@ -409,7 +451,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
 
     const posted = await step.do("post-review", GITHUB_RETRY, async (): Promise<Posted> => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      return this.#post(github, botLogin, pr, review, decided, runId);
+      return this.#post(github, botLogin, pr, review, decided, runId, reReview);
     });
     if (posted.status === "superseded") {
       return { done: { status: "superseded", reason: posted.reason } };
@@ -423,8 +465,23 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           runId,
           // From the review run's own output, never from comment text on GitHub.
           fix: fixFindings(review),
+          // How it judged the verdict on the head its round started from, for the next round.
+          ...(reReview
+            ? {
+                previous: {
+                  head: reReview.head,
+                  runId: reReview.runId,
+                  judgements: [...reReview.judgements],
+                },
+              }
+            : {}),
         });
-        log("verdict-recorded", { runId, headSha: pr.headSha, verdict: posted.verdict });
+        log("verdict-recorded", {
+          runId,
+          headSha: pr.headSha,
+          verdict: posted.verdict,
+          previous: reReview?.head ?? null,
+        });
       });
     }
     return { pr, posted };
@@ -710,6 +767,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     review: Review,
     decided: Extract<Decided, { status: "decided" }>,
     runId: string,
+    /** The verdict the re-review read and how it judged it; null for a first review. */
+    previous: ReReview | null = null,
   ): Promise<Posted> {
     const ref = this.#repo;
     const { verdict, decision } = decided;
@@ -754,6 +813,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         review,
         general,
         decision,
+        previous,
       });
       const { data } = await github.rest.pulls.createReview({
         ...ref,
