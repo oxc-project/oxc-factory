@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 177,
+  "direction": {
+    "title": "A policy deny-list for planned-task auto-merge, before widening it to factory code",
+    "sha256": "acde2704c1d7dca01c89565b3383d6b6637d4ade96231c25c8b3352304478421",
+    "updated_at": "2026-12-11T09:37:12Z"
+  },
+  "base_sha": "c34bdbfa06e1b3d6d1aa499cb08a2bfe3eaf67ac",
+  "plan_run": "plan-177-actions-48755797142",
+  "planned_at": "2026-12-11T09:50:49.321Z",
+  "summary": "**Goal.** A policy deny-list that only narrows planned-task auto-merge (`auto_merge_except[\"planned-task\"]`) plus an import check refusing new imports of denied modules, so auto-merge can widen to the website (drafted here), later to the factory's code on #155 t05's numbers. Three tasks in one chain; a person merges every pull request.\n\n**t01 (M)** — the key in `policy.ts` (`auto_merge`'s syntax and caps, defaulting empty in `NO_POLICY` too; invalid ones stay `policy-invalid`), an `autoMergeExcept` matcher beside `autoMergeAllows` in `protected.ts`, and `policyRefusal()` in `review/report.ts` refusing a path the deny-list matches even when the allow list admits it — in merge-decision and the merge step (no `workflow.ts` change), `final`, naming it via `inlineCode()`. Tests: policy, protected and report `*.test.ts` (no key: as before); docs: policy.md, review.md, AGENTS.md.\n\n**t02 (L, after t01)** — `importsDenied()`, a new pure module under `apps/factory/src/review/`: an `import`/`export … from` the diff adds in an admitted file, resolving to a denied module, refuses the merge; so do a dynamic `import()`, an unparseable statement, an unreadable file. It runs only when the deny-list is non-empty. Wired into `mergeDecision` (a new `MergeInput` field) and `review/workflow.ts` at both decision points; where it reads files is q1 below (detail), recommending the contents API.\n\n**t03 (S, person, after both)** — the first widening drafted on the issue: the new `.agents/policy.json` — §1's table as full paths plus `index.ts`, `tools.ts`, `run-queue-decision.ts`, `fix-command.ts`, `model.ts`; `apps/website/src/**` allowed, `apps/website/src/server/**` denied — with the checklist an apply must carry (real-policy pins in `report.test.ts`; prose in AGENTS.md and both doc pages). Applying stays §1's separate person change.\n\nThe gate lives in `review/report.ts`/`workflow.ts`, which #155/#169 also list; tasks keep to those files.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Where the import check (t02) reads the changed files at the reviewed head: the compared files' patches — the compare API's at merge-decision and `pulls.listFiles`' in the merge step — or each changed file's content at the head through the contents API? The direction recommends the contents API: a compare patch can be cut short, and a file over the contents API's size refuses, failing closed.",
+      "options": {
+        "a": "Each admitted changed file's content at the reviewed head through the contents API (`fileAt`), its added lines found from the file's head and base contents; a file over the API's size or unreadable refuses the merge.",
+        "b": "The compared files' patches — the compare API's at merge-decision and `pulls.listFiles`' in the merge step, carried on the changed files — reading only the `+` lines; a patch GitHub cut short refuses the merge."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t02"
+      ]
+    }
+  ],
+  "out_of_scope": [
+    "Listing `apps/factory/src/**` under `auto_merge[\"planned-task\"]`: §1's step 2, gated on #155 t05's numbers (at least 20 reviewed tasks, no approved-over defect, under 10 % needs-person, under 1.5 fix rounds).",
+    "Applying the drafted policy: a writer's change on the default branch, when §1's thresholds allow; this board drafts it on the issue.",
+    "The scheduler, conflict rounds and person close-outs (the other M3 direction, in `plan/`).",
+    "The review prompt, the re-review and finding threads (#155, #169).",
+    "A deny-list for `bump-deps` or `triage-fix`: the key holds `planned-task` only.",
+    "pnpm's settings, the package-manager floor and `checkBuildManifestChange()`: unchanged."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "The `auto_merge_except[\"planned-task\"]` policy key and its refusal in the merge gate",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/policy.ts",
+        "apps/factory/src/policy.test.ts",
+        "apps/factory/src/protected.ts",
+        "apps/factory/src/protected.test.ts",
+        "apps/factory/src/review/report.ts",
+        "apps/factory/src/review/report.test.ts",
+        "docs/agents/policy.md",
+        "docs/agents/review.md",
+        "AGENTS.md"
+      ],
+      "changes": [
+        "apps/factory/src/policy.ts",
+        "apps/factory/src/policy.test.ts",
+        "apps/factory/src/protected.ts",
+        "apps/factory/src/protected.test.ts",
+        "apps/factory/src/review/report.ts",
+        "apps/factory/src/review/report.test.ts",
+        "docs/agents/policy.md",
+        "docs/agents/review.md",
+        "AGENTS.md"
+      ],
+      "brief": "Read first: `apps/factory/src/policy.ts` (the zod schema, `patternError`, `patterns`, `NO_POLICY`, `withinPattern`), `apps/factory/src/protected.ts` (`autoMergeAllows`, `triageForbidden`, `touchesPattern`), `apps/factory/src/review/report.ts` (`mergeDecision`, `policyRefusal`, `matchRefusal`, `autoMergeRefusal`, `listPaths`), and their tests. Both places the policy is read already pass the parsed policy object (`#decide` through `mergeDecision`, `#policyAtMerge` in `review/workflow.ts`), so this task changes no file in `review/` but `report.ts` and its test.\n\n1. **The key** (`policy.ts`): a new optional `auto_merge_except` — one object holding only `planned-task` (strict), its list a `patterns` list with `auto_merge`'s syntax and caps (`patternError`, at most 100 entries of at most 200 characters), defaulting to `{ \"planned-task\": [] }`; `NO_POLICY` gains it. Anything else there — `bump-deps`, `triage-fix`, an unknown kind, an invalid pattern — makes the whole file `policy-invalid`, which merges no planned task, as today. It only narrows: no code path may treat it as an allow list or a floor lift.\n\n2. **The matcher** (`protected.ts`): `autoMergeExcept(policy)` beside `autoMergeAllows`, a `(change: PathChange) => boolean` that matches like the bars, not the allow list: `touchesPattern`, so a changed path matches, a parent directory of a possible match matches, and a link that can stand in for one matches — the deny-list is a bar and fails toward refusal. Only `planned-task` has a list.\n\n3. **The refusal** (`review/report.ts`): `policyRefusal()` reads the deny-list beside the allow list, before `autoMergeRefusal` (a denied path refuses whatever the allow list says). Reuse `matchRefusal()` as the `triageForbidden` check does, so links and unknown modes deny too. `final: true`; the reason names the denied path(s) through `listPaths()` (already `inlineCode`), e.g. `… which the repository's policy lists under auto_merge_except[\"planned-task\"], so a person must merge this pull request`. This lands in `mergeDecision` and so in the merge step and the merge queue's re-check, which call `policyRefusal` with the newest policy.\n\nTests: `policy.test.ts` — the key parses, defaults, keeps the caps, and any other kind or invalid pattern is invalid; `protected.test.ts` — the matcher's direct, inside-a-directory, parent and link cases, keeping this repository's bump-deps bar pinned as it is; `report.test.ts` — a path `auto_merge[\"planned-task\"]` allows and the deny-list names does not merge, `final`, in the planned-task branch of `mergeDecision`, and a policy without the key behaves exactly as before (the real-`.agents/policy.json` tests keep passing: the file has no key yet).\n\nDocs: `docs/agents/policy.md` documents the key (only narrows, `planned-task` only, same syntax and caps, invalid means `policy-invalid`); `docs/agents/review.md`'s merge-rule list and `AGENTS.md`'s review section gain the deny-list clause; the code map's `policy.ts` and `protected.ts` lines move with them.\n\n`review/report.ts` is also in #169's area (finding comment ids): keep this diff to the deny-list.",
+      "done": [
+        "`auto_merge_except` with only a `\"planned-task\"` list parses in `policy.ts` with `auto_merge`'s pattern syntax and caps; a policy without the key parses to the same behavior as before, and one with any other kind or an invalid pattern there is `policy-invalid`. `policy.test.ts` shows all three.",
+        "`policyRefusal()` refuses a changed path the deny-list matches even when `auto_merge` lists it — `final: true`, the reason naming the denied path through `inlineCode()` — in `mergeDecision` and so in the merge step, which calls it with the same parsed policy; `report.test.ts` covers it.",
+        "A changed path inside a denied directory, at a parent of a denied path, or a link standing in for one also refuses; `protected.test.ts` covers the matcher beside `autoMergeAllows` and still pins this repository's bump-deps bar.",
+        "`docs/agents/policy.md` documents the key, `docs/agents/review.md` and `AGENTS.md`'s review rules the narrowed merge rule; `vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "`importsDenied()`: new imports of denied modules never auto-merge",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/review/imports.ts",
+        "apps/factory/src/review/imports.test.ts",
+        "apps/factory/src/review/report.ts",
+        "apps/factory/src/review/report.test.ts",
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/review/merge.ts",
+        "docs/agents/policy.md",
+        "docs/agents/review.md",
+        "AGENTS.md"
+      ],
+      "changes": [
+        "apps/factory/src/review/imports.ts",
+        "apps/factory/src/review/imports.test.ts",
+        "apps/factory/src/review/report.ts",
+        "apps/factory/src/review/report.test.ts",
+        "apps/factory/src/review/workflow.ts"
+      ],
+      "brief": "Read first: `review/report.ts` after t01 (`MergeInput`, `mergeDecision`, `policyRefusal`, t01's deny-list refusal), `review/workflow.ts` (`#decide` — merge-decision, fed by the compare step; `#policyAtMerge` — the merge step and the merge queue's per-minute re-check, both pinned to the reviewed head `pr.headSha`), `review/merge.ts` (`ChangedFile`, `toChangedFile`, `comparedFiles`), `github.ts` (`fileAt`), `protected.ts` (`autoMergeAllows`, t01's `autoMergeExcept`), `policy.ts` (`withinPattern`).\n\n**The module** — a new pure `apps/factory/src/review/imports.ts`, `importsDenied()` and its helpers, no I/O: it takes the parsed policy, the changed files and the added-line evidence, and returns a `MergeDecision` refusal or null.\n\n- It runs only for a planned task whose `auto_merge_except[\"planned-task\"]` is non-empty; with no key or an empty list the gate behaves exactly as before — no files read, no refusals.\n- It looks only at changed files the allow list admits (`autoMergeAllows`) whose diff adds lines (added, modified, renamed; not a pure removal).\n- An `import … from \"spec\"` or `export … from \"spec\"` statement the diff adds: resolve `spec` relative to the importing file's directory with TypeScript's rules (`./x` → `x.ts`, `x.tsx`, `x/index.ts`, …); if any candidate path matches the deny-list, refuse — `final: true`, like the allow-list refusal — the reason saying which file imports which denied module, through `listPaths()`/`inlineCode()`. Bare specifiers name packages and match nothing.\n- Fail closed: a dynamic `import()` among the added lines, a statement it cannot parse (parse whole statements, multi-line imports included — not single lines), a relative specifier it cannot resolve, or a file it cannot read refuses the merge. `importsDenied()` is a check on top of the deny-list, never a replacement for the person who merges the gate.\n\n**Where it reads files, per q1** — follow the recorded answer; both options spelled: (a) each admitted changed file's content at the reviewed head through the contents API (`fileAt`), the added lines found from the file's head and base contents, a file over the API's size or unreadable refusing; or (b) the compared files' patches — the compare API's at merge-decision and `pulls.listFiles`' in the merge step — carrying `patch` on `ChangedFile` in `review/merge.ts`, reading only `+` lines, a patch GitHub cut short refusing.\n\n**The wiring** (`review/workflow.ts`, `review/report.ts`): gather the evidence in `#decide` and in `#policyAtMerge` at the reviewed head, pass it through a new `MergeInput` field; `mergeDecision` refuses on the evidence's refusal and — failing closed — when the evidence is missing for a planned task whose deny-list is non-empty (an API failure, an unreadable file, anything not gathered). The refusal is the factory's decision, never the agent's; it reaches the review body and the not-merged comment as the reason.\n\nTests: `imports.test.ts` beside the module — parsing, resolution, a denied import, a dynamic import, an unparseable statement, an unresolvable specifier, an unreadable file; `report.test.ts` — a planned task that adds an import of a denied module from an allowed file does not merge, one with a dynamic import or an unreadable file does not, and a policy without the key merges as before.\n\nDocs: the import check beside the key in `docs/agents/policy.md`; the merge rule in `docs/agents/review.md`; `AGENTS.md`'s review section.\n\n`review/workflow.ts` is also #155 t05's and #169's area, and `review/report.ts` #169's: keep the diff to what the check needs, and expect a conflict round if they land first.",
+      "done": [
+        "`importsDenied()` in a new pure module under `apps/factory/src/review/` refuses a planned task whose diff adds, in a file the allow list admits, an `import`/`export … from` of a deny-listed module, resolved relative to the file; the reason names file and module; `imports.test.ts` covers it.",
+        "A dynamic `import()`, a statement it cannot parse, a specifier it cannot resolve and a file it cannot read each refuse the merge, per q1's answer on where the files are read; tests show each.",
+        "The check runs in `mergeDecision` (a new `MergeInput` field) and in `#policyAtMerge` — the merge step and the queue's re-check — with the evidence gathered at the reviewed head, and only while the deny-list is non-empty: a policy without the key merges as before (`report.test.ts`).",
+        "Missing evidence for a planned task whose deny-list is non-empty refuses the merge: the gate fails closed. `docs/agents/policy.md`, `docs/agents/review.md` and `AGENTS.md` describe the import check; `vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Draft the first widening: this repository's deny-list and the website in `.agents/policy.json`",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        ".agents/policy.json",
+        "apps/factory/src/review/report.test.ts",
+        "docs/agents/policy.md",
+        "docs/agents/review.md",
+        "AGENTS.md"
+      ],
+      "changes": [
+        ".agents/policy.json",
+        "apps/factory/src/review/report.test.ts",
+        "docs/agents/policy.md",
+        "docs/agents/review.md",
+        "AGENTS.md"
+      ],
+      "brief": "A person builds this task: `.agents/` is behind the floor, so the factory never writes it; the deliverable is a draft on this issue for a writer to apply. Read first: `docs/design/self-development-m3.md` §1 (the table, the thresholds), the current `.agents/policy.json`, `docs/agents/policy.md`, and the two tests in `apps/factory/src/review/report.test.ts` that parse the real policy.\n\nDraft the complete new `.agents/policy.json` and post it on this issue. It adds `apps/website/src/**` to `auto_merge[\"planned-task\"]` (the existing `apps/website/src/*.test.ts` is subsumed; keep or drop it in the apply), denies `apps/website/src/server/**`, and lists under `auto_merge_except[\"planned-task\"]` §1's table spelled as full repository paths plus the direction's five files:\n\n```json\n{\n  \"bump_deps_forbidden\": [\"apps/factory/src/\"],\n  \"triage_forbidden\": [],\n  \"auto_merge\": {\n    \"triage-fix\": [\"README.md\", \"docs/**/*.md\"],\n    \"bump-deps\": [],\n    \"planned-task\": [\n      \"README.md\",\n      \"AGENTS.md\",\n      \"docs/**/*.md\",\n      \"apps/factory/src/**/*.test.ts\",\n      \"apps/website/src/*.test.ts\",\n      \"apps/website/src/**\"\n    ]\n  },\n  \"auto_merge_except\": {\n    \"planned-task\": [\n      \"apps/factory/src/index.ts\",\n      \"apps/factory/src/tools.ts\",\n      \"apps/factory/src/model.ts\",\n      \"apps/factory/src/policy.ts\",\n      \"apps/factory/src/protected.ts\",\n      \"apps/factory/src/manifests.ts\",\n      \"apps/factory/src/changes.ts\",\n      \"apps/factory/src/markdown.ts\",\n      \"apps/factory/src/github.ts\",\n      \"apps/factory/src/steps.ts\",\n      \"apps/factory/src/webhook.ts\",\n      \"apps/factory/src/run-queue.ts\",\n      \"apps/factory/src/run-queue-decision.ts\",\n      \"apps/factory/src/fix-command.ts\",\n      \"apps/factory/src/environment.ts\",\n      \"apps/factory/src/sandbox-agent.ts\",\n      \"apps/factory/src/sandbox-start.ts\",\n      \"apps/factory/src/sandbox-generation.ts\",\n      \"apps/factory/src/build/area.ts\",\n      \"apps/factory/src/rebase/queue.ts\",\n      \"apps/factory/src/plan/board.ts\",\n      \"apps/factory/src/plan/branch.ts\",\n      \"apps/factory/src/plan/direction.ts\",\n      \"apps/factory/src/plan/answers.ts\",\n      \"apps/factory/src/review/report.ts\",\n      \"apps/factory/src/review/merge.ts\",\n      \"apps/factory/src/review/pr.ts\",\n      \"apps/factory/src/review/planned.ts\",\n      \"apps/factory/src/review/workflow.ts\",\n      \"apps/factory/src/eval/**\",\n      \"apps/factory/scripts/**\",\n      \"apps/factory/cloudflare.config.ts\",\n      \"apps/website/cloudflare.config.ts\",\n      \"**/vite.config.*\",\n      \"**/vitest.*.config.*\",\n      \"**/package.json\",\n      \"pnpm-workspace.yaml\",\n      \"apps/website/src/server/**\"\n    ]\n  },\n  \"tests_and_build_configs_run_at_deploy\": true\n}\n```\n\n(38 patterns, under the 100-pattern cap; the config and manifest entries are belt-and-braces beside `isSensitivePath`, ready for §1's step 2.)\n\nThe draft must also carry the checklist of what applying changes in the same commit, so `vp run ready` stays green when it lands: the real-policy pins in `apps/factory/src/review/report.test.ts` — the widened list flips `apps/website/src/routes/index.tsx` and a route `.test.ts` to merging, the deny-list adds its own final refusal for `apps/factory/src/**` paths, and the tests must pass the import check's evidence field once the file has a non-empty deny-list — and the repository-list prose in `AGENTS.md`'s review section, `docs/agents/policy.md` and `docs/agents/review.md` (the website's protection is the read-only token and Access, §1). Applying is a writer's change on the default branch, taken when §1's thresholds hold (#155 t05's numbers: at least 20 reviewed planned tasks, no defect the review approved over, under 10 % `needs-person`, under 1.5 fix rounds per merged task); widening to `apps/factory/src/**` is a later, separate policy change and stays out.",
+      "done": [
+        "The direction issue holds the draft: the new `.agents/policy.json`, deny-listing §1's table as full paths plus the five files the direction names, and adding `apps/website/src/**` to `auto_merge[\"planned-task\"]` with `apps/website/src/server/**` denied.",
+        "`parsePolicy()` accepts the drafted JSON: a test run against the drafted text parses it as a valid policy.",
+        "The draft lists what an apply must change with it: the real-policy pins in `apps/factory/src/review/report.test.ts` and the prose in `AGENTS.md`, `docs/agents/policy.md`, `docs/agents/review.md`, so `vp run ready` stays green when it lands."
+      ],
+      "size": "S",
+      "build": "person",
+      "merge": "person"
+    }
+  ],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-11T09:50:49.321Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
