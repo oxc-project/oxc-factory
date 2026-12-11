@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { BoardTask } from "../plan/board.ts";
+import { MAX_FIX_TEXT } from "../review/planned.ts";
 import {
   buildPrTitle,
   closingLine,
+  recordedReport,
   renderBuildPrBody,
   withClosingLine,
   type BuildPrBodyInput,
@@ -125,5 +127,22 @@ describe("withClosingLine", () => {
   it("leaves another issue's closing line alone", () => {
     const other = `${body}\n\nCloses #8`;
     expect(withClosingLine(other, 7, false)).toBe(other);
+  });
+});
+
+describe("recordedReport", () => {
+  it("keeps the summary alone, capped like a review's findings", () => {
+    const long = "x".repeat(MAX_FIX_TEXT + 10);
+    const record = recordedReport({
+      implemented: true,
+      reason: "the reason is not kept",
+      summary: `  Adds it. ${long}  `,
+      tests: ["docs/a.md"],
+    });
+    expect(Array.from(record.summary)).toHaveLength(MAX_FIX_TEXT + 1);
+    expect(record.summary.startsWith("Adds it. x")).toBe(true);
+    expect(record.summary.endsWith("…")).toBe(true);
+    // Only what a fix round's prompt shows: the summary. The report's `tests` is unused.
+    expect(Object.keys(record)).toEqual(["summary"]);
   });
 });

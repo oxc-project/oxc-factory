@@ -97,6 +97,7 @@ import {
   continuePrompt,
   gatePrompt,
   resumePrompt,
+  reviewFix,
   type FixRequest,
   type TaskAnswer,
 } from "./prompt.ts";
@@ -869,6 +870,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         return { status: "superseded", reason: `pull request #${fix.pr} is no longer open` };
       }
       log("build-pr", { runId, number: outcome.number, url: outcome.html_url, commit: commit.sha });
+      // The implementer's own report for the head this step produced, so a later fix round's prompt
+      // shows what it built and why: the pull request's body is a writer's to edit, this record is
+      // the factory's. In this step, after the branch moved, so it names the head the review of this
+      // pull request reads.
+      await this.agent.recordReport(commit.sha, finalReport);
       return { status: "pr-opened", pr: outcome.number, url: outcome.html_url };
     });
   }
@@ -949,11 +955,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
    * What fix round `trigger` fixes, read live in load-task: the task's pull request must still
    * be open from its build branch at the head the scheduler read; for a review's round, the
    * review agent must have recorded a `request-changes` verdict on that head, whose findings
-   * (from the review run's own output, never comment text) the prompt shows; and for a writer's
-   * round, the writer's `/fix` comment must still be on that pull request, still ask for a fix,
-   * and still be written by someone who can push, read live by its id again. A pull request that
-   * moved, closed or no longer asks for changes, or a comment deleted or edited away, supersedes
-   * the round.
+   * (from the review run's own output, never comment text) the prompt shows, with the
+   * implementer's own report for that head and, from the second round on, the earlier round's
+   * findings and how the review judged them (`reviewFix()`); and for a writer's round, the
+   * writer's `/fix` comment must still be on that pull request, still ask for a fix, and still be
+   * written by someone who can push, read live by its id again. A pull request that moved, closed
+   * or no longer asks for changes, or a comment deleted or edited away, supersedes the round.
    */
   async #loadFix(
     github: Octokit,
@@ -1003,19 +1010,30 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     if (this.env.REVIEW_REPO.toLowerCase() !== this.env.PLAN_REPO.toLowerCase()) {
       return { kind: "refused", reason: "the review agent does not review this repository" };
     }
-    const recorded = await (await reviewAgent(this.env, pr)).verdict(head);
+    const review = await reviewAgent(this.env, pr);
+    const recorded = await review.verdict(head);
     if (recorded?.verdict !== "request-changes") {
       return { kind: "superseded", reason: `the review of ${head} does not ask for changes` };
     }
-    if (!recorded.fix) {
+    // The verdict recorded on the head the review's round started from, by the head its own record
+    // names: the earlier round's findings, and how that review judged them, for the second round on.
+    const earlier =
+      recorded.previous === undefined ? null : await review.verdict(recorded.previous.head);
+    // The implementer's own report for the reviewed head, from this agent's record, never the pull
+    // request's body, which a writer can edit.
+    const fix = reviewFix({ pr, head, recorded, report: await this.agent.report(head), earlier });
+    if (!fix) {
       return { kind: "refused", reason: `the review of ${head} recorded no findings to fix` };
     }
     log("fix-findings", {
       runId,
       reviewRun: recorded.runId,
-      findings: recorded.fix.findings.length,
+      findings: fix.review.findings.length,
+      suggestions: fix.review.suggestions?.length ?? 0,
+      report: fix.report !== null,
+      earlier: fix.earlier?.head ?? null,
     });
-    return { ...loaded, fix: { cause, pr, head, review: recorded.fix } };
+    return { ...loaded, fix: { cause, ...fix } };
   }
 
   /**

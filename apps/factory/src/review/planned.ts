@@ -177,7 +177,14 @@ export interface RecordedVerdict {
 /** A review's findings as a fix round's prompt shows them: the reviewer's own text, capped. */
 export interface FixFindings {
   summary: string;
+  /** The blocking findings, or every finding when none blocks. */
   findings: RecordedFinding[];
+  /**
+   * The review's suggestions beside the blocking findings, which a round whose review blocks still
+   * sees: the fix prompt lists them after the blocking ones, as optional. Absent when the review
+   * has none, and on a verdict recorded before a fix round's prompt showed them.
+   */
+  suggestions?: RecordedFinding[];
 }
 
 /** Findings a fix round is shown at most, and the code points kept of each text. */
@@ -192,8 +199,9 @@ function cap(text: string, max: number): string {
 
 /**
  * What a fix round of a build pull request is asked to address, from the review the agent
- * returned: its summary and its blocking findings, or every finding when none blocks (a
- * `request-changes` whose reasons are only suggestions), each capped so the record stays small.
+ * returned: its summary, its blocking findings — or every finding when none blocks (a
+ * `request-changes` whose reasons are only suggestions) — and, beside them, the suggestions that
+ * a round whose review blocks would otherwise never see, each capped so the record stays small.
  * `comments` gives the id of the review comment each finding was posted as, by its index in
  * `review.findings` (`null` where the review kept it in its body), which the record keeps so the
  * next re-review can answer that comment (`answer.ts`). The text is the reviewer's, which read
@@ -206,18 +214,35 @@ export function fixFindings(
   const indexed = review.findings.map((finding, index) => ({ finding, index }));
   const blocking = indexed.filter(({ finding }) => finding.severity === "blocking");
   const chosen = (blocking.length > 0 ? blocking : indexed).slice(0, MAX_FIX_FINDINGS);
+  // When nothing blocks, `chosen` already holds the suggestions, and listing them twice would say
+  // they matter more than the review did.
+  const suggestions =
+    blocking.length === 0
+      ? []
+      : indexed
+          .filter(({ finding }) => finding.severity === "suggestion")
+          .slice(0, MAX_FIX_FINDINGS);
   return {
     summary: cap(review.summary, MAX_FIX_TEXT),
-    findings: chosen.map(({ finding, index }) => {
-      const comment = comments[index];
-      return {
-        path: cap(finding.path, 500),
-        line: finding.line,
-        severity: finding.severity,
-        body: cap(finding.body, MAX_FIX_TEXT),
-        ...(comment === undefined || comment === null ? {} : { comment }),
-      };
-    }),
+    findings: chosen.map(({ finding, index }) => recordFinding(finding, comments[index])),
+    ...(suggestions.length > 0
+      ? {
+          suggestions: suggestions.map(({ finding, index }) =>
+            recordFinding(finding, comments[index]),
+          ),
+        }
+      : {}),
+  };
+}
+
+/** A review's finding as the record keeps it: the reviewer's own text, capped. */
+function recordFinding(finding: Finding, comment: number | null | undefined): RecordedFinding {
+  return {
+    path: cap(finding.path, 500),
+    line: finding.line,
+    severity: finding.severity,
+    body: cap(finding.body, MAX_FIX_TEXT),
+    ...(comment === undefined || comment === null ? {} : { comment }),
   };
 }
 
