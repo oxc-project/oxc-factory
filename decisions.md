@@ -237,3 +237,6 @@ Note: docs/design/factory-improvement-plan.md on design/factory-improvement-plan
 
 ## 2026-12-11 13:05Z (r8): stacked session PRs
 - User "ok": workers that open dependent PRs create them as a native stack with `gh stack` (stacked-prs skill) so `gh stack merge` queues them together; no base-branch stacking with manual rebase/retarget (#179/#180 cost a rebase and a retarget).
+
+## 2026-12-11 15:07Z (r8): @captain agent
+- User asked for a general maintainer assistant ("@captain please investigate and create an issue / fix it / find relevant issues / is it solved"), with prompt-injection care. r8 proposed: writer-only trigger re-read live; read-only sandbox turn; typed actions run by the Workflow in tiers (read / safe write / approving write behind a writer tick / never). Replaces M3 direction 3's prose coordinator. User: "start now." Spec drafter session_018ogydbk5YKT2ZhvwCr3Jjh on wip/captain-agent.
