@@ -7,11 +7,12 @@
 import { z } from "zod";
 import { normalizePath, patternError, touchesPattern, type RepoPolicy } from "../policy.ts";
 import { DRAFT_PREFIX, PLANNED_SKILLS_PREFIX, TRIAGE_FORBIDDEN_PREFIXES } from "../protected.ts";
+import { changesOutsideArea } from "./count.ts";
 import { parseStatus, type BuildStatus } from "./status.ts";
 
 /** Most tasks in a plan. */
 export const MAX_TASKS = 12;
-/** Most file patterns in one task's area. */
+/** Most file patterns in one task's area, and most paths in its `changes` list. */
 export const MAX_TASK_PATTERNS = 20;
 /**
  * Most files one task's area may match at the commit the planner read: the task's size proxy. An
@@ -111,6 +112,12 @@ export const planOutputSchema = z.object({
           .describe(
             "The task's file area: 1 to 20 path patterns, relative to the repository root. A directory ends in `/`; `*` and `?` match within a segment, and `**` (a whole segment) any number of segments",
           ),
+        changes: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "The files this task's build will create or edit: at most 20 paths, relative to the repository root. A path that names a file at the commit, by its full path or by the relative form a brief uses (`build/builder.ts` for `apps/factory/src/build/builder.ts`), must lie in the task's area; one that names no file is a file the task creates, and is fine. Leave it out when unsure",
+          ),
         brief: z
           .string()
           .describe(
@@ -199,6 +206,13 @@ export interface BoardTask {
   title: string;
   depends_on: string[];
   files: string[];
+  /**
+   * The files the task's build creates or edits, as the planner named them: at most
+   * `MAX_TASK_PATTERNS` paths, each of a file that exists at the commit the plan read or one the
+   * build creates. The plan run checks that every one that exists lies in `files`
+   * (`validatePlan()`); absent on every board planned before it was asked for.
+   */
+  changes?: string[];
   brief: string;
   done: string[];
   size: "S" | "M" | "L";
@@ -367,6 +381,8 @@ const strictPlan = z.object({
         title: strictText(100),
         depends_on: z.array(z.string()).max(MAX_TASKS),
         files: z.array(z.string().min(1).max(200)).min(1).max(MAX_TASK_PATTERNS),
+        // Optional, so a board planned before a task named its changes still validates.
+        changes: z.array(z.string().min(1).max(200)).max(MAX_TASK_PATTERNS).optional(),
         brief: z.string().trim().min(1),
         done: z.array(strictText(300)).min(1).max(8),
         size: z.enum(["S", "M", "L"]),
@@ -670,6 +686,11 @@ export function longestBriefs(input: unknown): string[] {
  * - with `counts` (each task's area files at the commit the planner read, `areaCounts()`), no
  *   task's area matches more than `MAX_TASK_FILES` files: a size proxy, and a planning check like
  *   `rootError()`, so a board checked without counts (`checkBoard()`) passes as before;
+ * - with `paths` (every file at the commit the planner read, `treePaths()`), no task's `changes`
+ *   names a file there outside its area (`changesOutsideArea()`): the build would have to edit a
+ *   file it is held not to touch, which #124's first board did. A change that names no file is a
+ *   file the task creates, and a task that names none is not checked; without the tree
+ *   (`checkBoard()`) nothing is resolved, so a board passes as before;
  * - a question's recommendation is one of its options;
  * - two tasks where neither depends on the other, even indirectly, have no patterns that may
  *   overlap (`mayOverlap`), so tasks that may run at once never share a file.
@@ -679,6 +700,7 @@ export function validatePlan(
   policy: RepoPolicy,
   root?: readonly string[],
   counts?: Readonly<Record<string, number>>,
+  paths?: readonly string[],
 ): PlanCheck {
   const bytes = new TextEncoder().encode(JSON.stringify(input) ?? "").length;
   if (bytes > MAX_PLAN_BYTES) {
@@ -724,6 +746,18 @@ export function validatePlan(
     if (count !== undefined && count > MAX_TASK_FILES) {
       errors.push(
         `${task.id}: its area matches ${thousands(count)} files at the commit the plan read, over the ${MAX_TASK_FILES}-file cap; split the task, or narrow its area`,
+      );
+    }
+    // A file the build edits must lie in the area the build is held to. A change that names no
+    // file at the commit is one the task creates, and no error.
+    for (const { change, file } of changesOutsideArea(
+      paths ?? [],
+      task.changes ?? [],
+      task.files,
+    )) {
+      const written = file === change ? "" : ` (written ${JSON.stringify(change)})`;
+      errors.push(
+        `${task.id}: its changes name ${file}${written}, which matches none of its area patterns (${task.files.map((pattern) => JSON.stringify(pattern)).join(", ")}); add the file to its area, or drop it from its changes`,
       );
     }
   }
@@ -1222,7 +1256,9 @@ export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: strin
  * It does not check the patterns against the repository's root (`rootError()`): that check helps
  * the planner name existing paths, at the commit it read, and decides nothing about safety (the
  * build is held to the area whether or not it exists), while the default branch may since have
- * moved, so re-checking it here would put an approved board on hold for a rename.
+ * moved, so re-checking it here would put an approved board on hold for a rename. Nor does it
+ * resolve a task's `changes` against that tree (`changesOutsideArea()`), for the same reason: the
+ * plan run makes that check, and the build is held to the area either way.
  * A tasks revision keeps the `questions_round` it carries, 1 or `MAX_QUESTION_ROUNDS` when it has
  * one: an answer run writes the checked board as its new revision, so the round the design
  * questions were asked in must survive it and reach the re-plan's previous board.

@@ -4,7 +4,8 @@
  * `headSha`, and `validatePlan()` refuses a task over `MAX_TASK_FILES` when it is given the
  * counts. Like `rootError()`, this is a planning check and not a safety one: a board that passes
  * without counts (every board `checkBoard()` reads) still builds, held to its area whether or not
- * that area exists. Pure, so it is unit-tested.
+ * that area exists. The same tree resolves each task's `changes`, for `validatePlan()`'s check
+ * that a file the build edits lies in its area (#124). Pure, so it is unit-tested.
  */
 import { withinPattern } from "../policy.ts";
 
@@ -54,4 +55,50 @@ export function areaCounts(paths: readonly string[], tasks: unknown): Record<str
     counts[id] = countAreaFiles(paths, area);
   }
   return counts;
+}
+
+/**
+ * The files at the commit that a task's `changes` entry names: the path as written, when the tree
+ * holds it, or a tree path that ends at it — `build/builder.ts` names
+ * `apps/factory/src/build/builder.ts`, the relative form a brief uses. In the tree's order. Empty
+ * when the tree holds no such file: a file the task creates, which is no error.
+ */
+export function resolveChangePaths(paths: readonly string[], change: string): string[] {
+  const written = change.replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+  if (written === "") return [];
+  return paths.filter((path) => path === written || path.endsWith(`/${written}`));
+}
+
+/**
+ * The `changes` entries that name a file at the commit outside the task's `area`, each with that
+ * file, in the order the task lists them: what `validatePlan()` refuses, since a build may only
+ * edit files its area matches (#124's first board held a task whose widened types were read
+ * outside its area). An entry that matches one of the area's patterns as written passes, as does
+ * one that names no file at the commit (a file the task creates); an entry that names several
+ * files outside the area is named by the first. Nothing here reads a task's brief.
+ */
+export function changesOutsideArea(
+  paths: readonly string[],
+  changes: readonly string[],
+  area: readonly string[],
+): { change: string; file: string }[] {
+  const outside: { change: string; file: string }[] = [];
+  for (const change of changes) {
+    if (area.some((pattern) => withinPattern(change, pattern))) continue;
+    const file = resolveChangePaths(paths, change).find(
+      (path) => !area.some((pattern) => withinPattern(path, pattern)),
+    );
+    if (file !== undefined) outside.push({ change, file });
+  }
+  return outside;
+}
+
+/**
+ * What the plan run reads of the tree at the commit the planner read, in its counting steps: each
+ * task's area count (`areaCounts()`), and every file's path (`treePaths()`), which
+ * `validatePlan()` resolves a task's `changes` against.
+ */
+export interface TreeRead {
+  counts: Record<string, number>;
+  paths: string[];
 }

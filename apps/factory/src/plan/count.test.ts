@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { areaCounts, countAreaFiles, treePaths } from "./count.ts";
+import {
+  areaCounts,
+  changesOutsideArea,
+  countAreaFiles,
+  resolveChangePaths,
+  treePaths,
+} from "./count.ts";
 import AGENTS from "../../../../AGENTS.md?raw";
 import WORKFLOW from "./workflow.ts?raw";
 
@@ -84,6 +90,59 @@ describe("areaCounts", () => {
   });
 });
 
+describe("resolveChangePaths", () => {
+  it("names the file a change is written as, or a tree path that ends at it", () => {
+    expect(resolveChangePaths(PATHS, "apps/factory/src/plan/board.ts")).toEqual([
+      "apps/factory/src/plan/board.ts",
+    ]);
+    // The relative form a brief uses: a tree path ends at it.
+    expect(resolveChangePaths(PATHS, "plan/board.ts")).toEqual(["apps/factory/src/plan/board.ts"]);
+    expect(resolveChangePaths(PATHS, "board.ts")).toEqual(["apps/factory/src/plan/board.ts"]);
+    expect(resolveChangePaths(PATHS, "./AGENTS.md")).toEqual(["AGENTS.md"]);
+    expect(resolveChangePaths(PATHS, "/AGENTS.md")).toEqual(["AGENTS.md"]);
+  });
+
+  it("names no file for one the tree does not hold: a file the task creates", () => {
+    expect(resolveChangePaths(PATHS, "plan/new.ts")).toEqual([]);
+    expect(resolveChangePaths(PATHS, "docs/README.md")).toEqual([]);
+    expect(resolveChangePaths(PATHS, "")).toEqual([]);
+  });
+});
+
+describe("changesOutsideArea", () => {
+  const AREA = ["apps/factory/src/plan/"];
+
+  it("leaves out a change its area matches as written, or resolves into it", () => {
+    expect(
+      changesOutsideArea(PATHS, ["apps/factory/src/plan/board.ts", "plan/count.ts"], AREA),
+    ).toEqual([]);
+  });
+
+  it("leaves out a change that names no file at the commit", () => {
+    expect(changesOutsideArea(PATHS, ["apps/factory/src/plan/new.ts"], AREA)).toEqual([]);
+  });
+
+  it("names a change that resolves to a file outside the area, with the file", () => {
+    expect(changesOutsideArea(PATHS, ["AGENTS.md"], AREA)).toEqual([
+      { change: "AGENTS.md", file: "AGENTS.md" },
+    ]);
+    // A bare name that several tree paths end at: the first outside the area is the one named.
+    const paths = ["apps/factory/src/plan/count.ts", "apps/website/src/count.ts"];
+    expect(changesOutsideArea(paths, ["count.ts"], AREA)).toEqual([
+      { change: "count.ts", file: "apps/website/src/count.ts" },
+    ]);
+  });
+
+  it("keeps the task's order, one entry per change the task lists", () => {
+    expect(
+      changesOutsideArea(PATHS, ["AGENTS.md", "plan/board.ts", "docs/x.md", "AGENTS.md"], AREA),
+    ).toEqual([
+      { change: "AGENTS.md", file: "AGENTS.md" },
+      { change: "AGENTS.md", file: "AGENTS.md" },
+    ]);
+  });
+});
+
 describe("the plan run's counting steps", () => {
   /** Where `text` first appears in `workflow.ts`. */
   function at(text: string): number {
@@ -95,16 +154,21 @@ describe("the plan run's counting steps", () => {
   it("counts the plan's areas in its own step, between the prompt and the check", () => {
     expect(at('step.do("count-files"')).toBeGreaterThan(at('step.prompt("plan"'));
     expect(at('step.do("count-files"')).toBeLessThan(at('step.do("validate-plan"'));
-    // At the commit the planner read, and the counts reach the check that refuses a task.
+    // At the commit the planner read: the step returns every file's path beside the counts, and
+    // both reach the check that refuses a task.
     expect(WORKFLOW).toContain("countFilesAt(github, this.#repo, headSha, output.tasks)");
-    expect(WORKFLOW).toContain("checkPlan(output, policy.policy, root, counts)");
+    expect(WORKFLOW).toContain(
+      "checkPlan(output, policy.policy, root, counted.counts, counted.paths)",
+    );
   });
 
   it("counts the fix round's plan again", () => {
     expect(at('step.do("count-fixed-files"')).toBeGreaterThan(at('step.prompt("fix-plan"'));
     expect(at('step.do("count-fixed-files"')).toBeLessThan(at('step.do("validate-fixed-plan"'));
     expect(WORKFLOW).toContain("countFilesAt(github, this.#repo, headSha, fixed.tasks)");
-    expect(WORKFLOW).toContain("checkPlan(fixed, policy.policy, root, fixedCounts)");
+    expect(WORKFLOW).toContain(
+      "checkPlan(fixed, policy.policy, root, fixedTree.counts, fixedTree.paths)",
+    );
   });
 
   it("is listed among the plan run's steps in AGENTS.md", () => {
