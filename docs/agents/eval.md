@@ -45,7 +45,7 @@ Every case is scored on the criteria its agent's turn is judged by in production
 
 - `finished` — the run reached an end the factory accepts: the agent's report in its report tool, or a refusal the factory honors. A run that did not finish fails every other criterion with that reason.
 - `plan-valid` — a plan case: the board the planner returned passed `validatePlan()` the first time it was checked, against the policy and the root names at the case's commit.
-- `built-in-budget` — a build or triage case: the turn reported the change built, and did not use its whole step budget (`ranOutOfSteps()`).
+- `built-in-budget` — a build or triage case: the turn reported the change built, and did not use its whole step budget (`ranOutOfSteps()`). A run that recorded no step count fails it: the scorer fails closed rather than trust a record it does not have.
 - `review-verdict` — a build or triage case: the review agent's verdict on the change's diff is the one the case expects.
 - `ready` — a build or triage case: `vp run ready` passed on the change, the command CI runs.
 
@@ -69,7 +69,7 @@ The minimal environment keeps the credentials out of the turn's environment, not
 
 ## The report
 
-The run writes `report.json` and `report.md` into `--out`, naming the factory's own commit — the prompts, checks, scorers and harness a run measured. Per model, the Markdown report has a table of the cases: each case, its agent, its known good outcome, each criterion's pass or fail, and the case's result; then the per-criterion totals and every failure with the scorer's reason. The JSON is the same fields, for a later run to compare against ([`report.ts`](../../apps/factory/src/eval/report.ts), which also compares two runs by model and case: each criterion's count and the cases that changed).
+The run writes `report.json` and `report.md` into `--out`, naming the factory's own commit — the prompts, checks, scorers and harness a run measured. Per model, the Markdown report has a table of the cases: each case, its agent, its known good outcome, each criterion's pass or fail, and the case's result; then the per-criterion totals and every failure with the scorer's reason. The JSON is the same fields, for a later run to compare against ([`report.ts`](../../apps/factory/src/eval/report.ts), which also compares two runs by model and case: each criterion's count and the cases that changed). A comparison counts only the cases both runs have: a case one run alone scored moves no count, and a model only one run has has nothing to compare against, so the comparison names the run that has it instead of deltas.
 
 A run is not a baseline to be beaten case by case: the cases differ in difficulty, and a change that fixes one may move another. Compare runs of the same factory commit, then of a change, and read the totals with the cases that changed.
 

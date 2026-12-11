@@ -94,6 +94,30 @@ describe("buildReport", () => {
     expect(report).toContain("- plan-2: plan-valid — plan-valid failed");
   });
 
+  it("renders a reason with a newline and a bar as one list line", () => {
+    const score = scored("build-1", GLM, "build", ["ready"]);
+    score.criteria = score.criteria.map((result) =>
+      result.criterion === "ready"
+        ? { ...result, reason: "vp install failed in the clone: boom\n  at line 2 | pipe" }
+        : result,
+    );
+    const text = renderReport(buildReport([score]));
+    const failures = text.split("\n").filter((line) => line.startsWith("- build-1:"));
+    expect(failures).toEqual([
+      "- build-1: ready — vp install failed in the clone: boom at line 2 | pipe",
+    ]);
+  });
+
+  it("keeps a bar in a case's known outcome inside its table cell", () => {
+    const score = { ...scored("build-1", GLM, "build"), known: "#68 | 0123456789ab" };
+    const text = renderReport(buildReport([score]));
+    const header = text.split("\n").find((line) => line.startsWith("| case |"));
+    const row = text.split("\n").find((line) => line.startsWith("| build-1 |"));
+    expect(row).toContain("#68 \\| 0123456789ab");
+    const columns = (line: string) => line.split(/(?<!\\)\|/);
+    expect(columns(row ?? "")).toHaveLength(columns(header ?? "").length);
+  });
+
   it("renders a run with no scores", () => {
     expect(renderReport(buildReport([]))).toContain("No scores.");
   });
@@ -140,13 +164,42 @@ describe("compareReports", () => {
     const diff = compareReports(before, buildReport([scored("build-1", DEEPSEEK, "build")]));
     const deepseek = diff.models.find((model) => model.model === DEEPSEEK);
     expect(deepseek?.before).toBeNull();
-    expect(deepseek?.criteria.find((criterion) => criterion.criterion === "finished")).toEqual({
-      criterion: "finished",
-      before: 0,
-      after: 1,
-      delta: 1,
-    });
+    expect(deepseek?.after?.model).toBe(DEEPSEEK);
+    expect(deepseek?.criteria).toEqual([]);
     expect(deepseek?.changed).toEqual([]);
+    const text = renderDiff(diff);
+    expect(text).toContain(`## ${DEEPSEEK}`);
+    expect(text).toContain("Only in the later run.");
+    expect(text).not.toContain("Moved:");
+    expect(text).not.toContain("No criterion moved.");
+
+    const earlierOnly = compareReports(buildReport([scored("build-1", DEEPSEEK, "build")]), before);
+    expect(earlierOnly.models.find((model) => model.model === DEEPSEEK)?.criteria).toEqual([]);
+    expect(renderDiff(earlierOnly)).toContain("Only in the earlier run.");
+  });
+
+  it("counts only the cases both runs have, so a case one run adds moves no count", () => {
+    const withExtra = buildReport([
+      scored("plan-1", GLM, "plan"),
+      scored("plan-2", GLM, "plan", ["plan-valid"]),
+      scored("plan-3", GLM, "plan"),
+    ]);
+    expect(withExtra.models[0]?.totals[1]).toEqual({
+      criterion: "plan-valid",
+      scored: 3,
+      passed: 2,
+    });
+    for (const diff of [compareReports(before, withExtra), compareReports(withExtra, before)]) {
+      const [glm] = diff.models;
+      expect(glm?.criteria.map((criterion) => [criterion.before, criterion.after])).toEqual([
+        [2, 2],
+        [1, 1],
+        [0, 0],
+        [0, 0],
+        [0, 0],
+      ]);
+      expect(glm?.changed).toEqual([]);
+    }
   });
 
   it("says so when nothing moved", () => {
