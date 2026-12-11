@@ -152,7 +152,13 @@ export interface FakePull {
   merged: boolean;
   mergedAt: string | null;
   mergeCommitSha: string | null;
-  mergeable: boolean;
+  /** GitHub's `mergeable`; `null` while GitHub computes it. */
+  mergeable: boolean | null;
+  /**
+   * The `pulls.get` reads left that answer `mergeable: null` first, as GitHub does while it
+   * computes it after a merge, before `mergeable` is answered.
+   */
+  mergeableNullReads: number;
   nodeId: string;
   head: { sha: string; ref: string; label: string };
   base: { sha: string; ref: string };
@@ -251,6 +257,13 @@ export interface SeedPullOptions {
   draft?: boolean;
   merged?: boolean;
   mergedAt?: string | null;
+  /** Its `mergeable`; `null` while GitHub computes it. `true` by default. */
+  mergeable?: boolean | null;
+  /**
+   * How many `pulls.get` reads answer `mergeable: null` first, as GitHub does while it computes
+   * it after a merge, before `mergeable` is answered. None by default.
+   */
+  mergeableNullReads?: number;
   head: string;
   headSha: string;
   base?: string;
@@ -477,7 +490,8 @@ export class FakeGitHub {
       merged: options.merged ?? false,
       mergedAt: options.mergedAt ?? null,
       mergeCommitSha: null,
-      mergeable: true,
+      mergeable: options.mergeable === undefined ? true : options.mergeable,
+      mergeableNullReads: options.mergeableNullReads ?? 0,
       nodeId: nodeId(`pull-${options.number}`),
       head: {
         sha: options.headSha,
@@ -861,7 +875,7 @@ export class FakeGitHub {
         const pull = this.#pulls.get(Number(params.pull_number));
         return pull === undefined
           ? notFound("pull request")
-          : HttpResponse.json(this.#pullJson(pull));
+          : HttpResponse.json(this.#readPull(pull));
       }),
       http.get(`${API}/repos/:owner/:repo/pulls/:pull_number/files`, ({ params }) => {
         const pull = this.#pulls.get(Number(params.pull_number));
@@ -1359,6 +1373,19 @@ export class FakeGitHub {
       // on the pull request it names from one elsewhere.
       issue_url: `${API}/repos/${this.#owner}/${this.#repo}/issues/${issue}`,
     };
+  }
+
+  /**
+   * A `pulls.get` of `pull`: while it has `mergeableNullReads` left, GitHub is still computing
+   * `mergeable`, so the read answers `null` for it, as production meets a pull request right
+   * after a sibling's merge.
+   */
+  #readPull(pull: FakePull) {
+    if (pull.mergeableNullReads > 0) {
+      pull.mergeableNullReads -= 1;
+      return { ...this.#pullJson(pull), mergeable: null };
+    }
+    return this.#pullJson(pull);
   }
 
   #pullJson(pull: FakePull) {

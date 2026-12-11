@@ -278,4 +278,29 @@ describe("the fake GitHub", () => {
     expect(pull.head.repo?.full_name).toBe(REPO);
     expect(pull.base.repo.default_branch).toBe("main");
   });
+
+  it("answers a null mergeable while it computes it, then the computed one", async () => {
+    fakeGitHub().seedPullRequest({
+      number: 9,
+      title: "A change",
+      head: "feature",
+      headSha: head,
+      mergeable: false,
+      mergeableNullReads: 2,
+    });
+    const mergeable = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const reads: (boolean | null)[] = [];
+      for (let read = 0; read < 3; read++) {
+        const { data } = await github.rest.pulls.get({ ...ref, pull_number: 9 });
+        reads.push(data.mergeable ?? null);
+      }
+      return reads;
+    });
+
+    // GitHub computes a pull request's mergeable right after a merge: the first reads answer null,
+    // then the computed one.
+    expect(mergeable).toEqual([null, null, false]);
+  });
 });

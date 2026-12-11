@@ -160,6 +160,7 @@ import {
   IMPLEMENT_LABEL,
   PLAN_LABELS,
   triggerLabel,
+  type AdvanceReason,
   type BugTrigger,
   type LabelTrigger,
   type PlanTrigger,
@@ -208,6 +209,45 @@ type Advanced =
       /** The board's last pull request, which should end with `Closes #<issue>` (`advance-closing`). */
       closing: ClosingPull | null;
     };
+
+/**
+ * The advance reasons that record a merge: only there does a merge this advance reads make a
+ * sibling's pull request conflict, and only there may GitHub still be computing its `mergeable`.
+ */
+const MERGE_READ_REASONS: ReadonlySet<AdvanceReason> = new Set<AdvanceReason>(["pr-closed"]);
+
+/** How many times an advance after a merge re-reads a pull request whose `mergeable` is null. */
+const MERGEABLE_ATTEMPTS = 3;
+/** How long it waits between those reads. */
+const MERGEABLE_WAIT_MS = 2_000;
+
+/**
+ * The advance's read of `pull`, re-read while GitHub computes its `mergeable` (`null`) on a pull
+ * request that is still open, on an advance that records a merge (`MERGE_READ_REASONS`): a merge
+ * makes a sibling's pull request conflict, and GitHub answers `null` for a moment after it, so a
+ * single read would find no conflict and no advance would follow to find it. A few reads with a
+ * short wait between them, then the pull request as the last read left it, `null` included: the
+ * next advance reads it again. Every other advance reads once, as it did.
+ */
+async function mergeablePull(
+  github: Octokit,
+  ref: RepoRef,
+  pull: ListedPull,
+  reason: AdvanceReason | undefined,
+  runId: string,
+): Promise<ListedPull> {
+  if (reason === undefined || !MERGE_READ_REASONS.has(reason)) return pull;
+  for (
+    let attempt = 1;
+    (pull.mergeable ?? null) === null && pull.state === "open" && attempt <= MERGEABLE_ATTEMPTS;
+    attempt++
+  ) {
+    log("advance-mergeable-unknown", { runId, pr: pull.number, attempt });
+    await new Promise((resolve) => setTimeout(resolve, MERGEABLE_WAIT_MS));
+    pull = (await github.rest.pulls.get({ ...ref, pull_number: pull.number })).data;
+  }
+  return pull;
+}
 
 /** The blob SHA of each regular file at the root of tree `tree`. */
 async function rootFiles(
@@ -2490,7 +2530,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         const taskBranch = buildBranch(issue, task.id);
         let pull: ListedPull | null = null;
         if (task.pr !== null) {
-          pull = (await github.rest.pulls.get({ ...this.#repo, pull_number: task.pr })).data;
+          pull = await mergeablePull(
+            github,
+            this.#repo,
+            (await github.rest.pulls.get({ ...this.#repo, pull_number: task.pr })).data,
+            trigger.reason,
+            runId,
+          );
         } else if (task.state === "building" && run.kind === "succeeded") {
           const { data } = await github.rest.pulls.list({
             ...this.#repo,
@@ -2501,7 +2547,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           const found = buildPull(data, repo, taskBranch);
           // The list does not carry `mergeable`.
           pull = found
-            ? (await github.rest.pulls.get({ ...this.#repo, pull_number: found.number })).data
+            ? await mergeablePull(
+                github,
+                this.#repo,
+                (await github.rest.pulls.get({ ...this.#repo, pull_number: found.number })).data,
+                trigger.reason,
+                runId,
+              )
             : null;
         }
         if (pull === null) {
