@@ -66,11 +66,11 @@
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 2,
-      "head": "78c9216708b7c1ee3c9eff57bbc4285408db4b85",
+      "head": "cae67a238369c3ad5d310ca32a99b60ba1fb099c",
       "id": "t06",
       "pr": 189,
-      "reason": "fix round 2 failed",
-      "state": "needs-person"
+      "reason": null,
+      "state": "merged"
     }
   ],
   "version": 1
