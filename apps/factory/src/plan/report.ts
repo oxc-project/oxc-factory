@@ -1077,10 +1077,16 @@ export function renderClosing(input: {
   issue: number;
   repo: string;
   tasks: readonly { id: string; title: string; pr: number | null }[];
+  /** The board's last pull request, when its merge closed the issue before the factory could. */
+  closedBy?: number | null;
 }): string {
+  const closed =
+    input.closedBy == null
+      ? "so the factory closed this issue as completed."
+      : `and the merge of [#${input.closedBy}](https://github.com/${input.repo}/pull/${input.closedBy}) closed this issue as completed.`;
   const lines = [
     closingMarker(input.issue),
-    `The board for #${input.issue} is done: every task is merged, so the factory closed this issue as completed.`,
+    `The board for #${input.issue} is done: every task is merged, ${closed}`,
     "",
   ];
   for (const task of input.tasks) {

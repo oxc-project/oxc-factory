@@ -289,3 +289,51 @@ export async function readEditTimes(
   }
   return { body: found.lastEditedAt, title: renamed?.createdAt ?? null };
 }
+
+/**
+ * The pull request whose merge closed the issue, as GitHub's GraphQL API records the newest close
+ * (`ClosedEvent.closer`), or `null` when a person, a commit, another repository's pull request or
+ * anything else closed it. The REST
+ * API does not say: its `closed` event names the merger and no pull request.
+ */
+export async function readClosingPull(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+): Promise<number | null> {
+  const data = await github.graphql<{
+    repository: {
+      issue: {
+        timelineItems: {
+          nodes: ({
+            closer?: {
+              __typename?: string;
+              number?: number;
+              merged?: boolean;
+              repository?: { nameWithOwner?: string };
+            } | null;
+          } | null)[];
+        };
+      } | null;
+    } | null;
+  }>(
+    `query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) {
+          timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {
+            nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { number merged repository { nameWithOwner } } } } }
+          }
+        }
+      }
+    }`,
+    { owner: ref.owner, name: ref.repo, number: issue },
+  );
+  const found = data.repository?.issue;
+  if (!found) throw new Error(`GraphQL found no issue #${issue}`);
+  const closer = found.timelineItems.nodes.at(-1)?.closer;
+  if (closer?.__typename !== "PullRequest" || closer.merged !== true) return null;
+  // A pull request in another repository can close the issue too (`Closes owner/repo#N`).
+  const name = closer.repository?.nameWithOwner?.toLowerCase();
+  if (name !== `${ref.owner}/${ref.repo}`.toLowerCase()) return null;
+  return typeof closer.number === "number" ? closer.number : null;
+}

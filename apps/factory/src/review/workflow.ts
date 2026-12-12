@@ -86,10 +86,12 @@ import {
   diffLines,
   effectiveVerdict,
   fixMarker,
+  incompleteMarker,
   mergeDecision,
   mergeMarker,
   placeFindings,
   policyRefusal,
+  renderIncomplete,
   renderNotMergedComment,
   renderReviewBody,
   reviewEvent,
@@ -148,6 +150,11 @@ export type ReviewResult =
    * answered on the pull request in a fixed phrase.
    */
   | { status: "fix"; outcome: "routed" | "answered"; reason: string }
+  /**
+   * The sandbox stopped in the review turn and in its retry in a fresh sandbox
+   * (`REVIEW_SANDBOX_RETRIES`): no review was posted, only a fixed note (`renderIncomplete()`).
+   */
+  | { status: "incomplete"; reason: string; comment: string }
   | {
       status: "reviewed";
       verdict: Verdict;
@@ -176,12 +183,21 @@ type Posted =
       comments: readonly (number | null)[];
     };
 
+/** What `#reviewTurn()` returns for a turn whose sandbox an agent tool found gone. */
+const SANDBOX_LOST = "sandbox-lost" as const;
+
+/**
+ * How many times a review whose sandbox stopped runs again in a fresh one before the run posts
+ * the incomplete note instead.
+ */
+export const REVIEW_SANDBOX_RETRIES = 1;
+
 /** A run's end, as the rebase queue's report of the entry it was handed needs it. */
 type QueueEnded = { status: QueueEndKind; reason?: string; final?: true };
 
 /** A run that ended before the merge, or the review it posted. */
 type Reviewed =
-  | { done: Extract<ReviewResult, { status: "skipped" | "superseded" | "fix" }> }
+  | { done: Extract<ReviewResult, { status: "skipped" | "superseded" | "fix" | "incomplete" }> }
   | { pr: PullRequestContext; posted: Extract<Posted, { status: "posted" }> };
 
 /** A run that ended without a review: skipped, superseded, or a `/fix` request routed or answered. */
@@ -261,7 +277,11 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       // The queue's entry ends however its review run did, so the next entry starts. A `/fix`
       // request is never the queue's: `order.queued` is a `rebase` trigger's.
       if (order.queued && reviewed.done.status !== "fix") {
-        await this.#handBackQueue(step, trigger.pr, null, runId, reviewed.done, order);
+        const end: QueueEnded =
+          reviewed.done.status === "incomplete"
+            ? { status: "failed", reason: reviewed.done.reason }
+            : reviewed.done;
+        await this.#handBackQueue(step, trigger.pr, null, runId, end, order);
       }
       await step.reportComplete(reviewed.done);
       return reviewed.done;
@@ -315,6 +335,33 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     return result;
   }
 
+  /**
+   * One review turn, `step.prompt` step `name`: its report, or `SANDBOX_LOST` when an agent tool
+   * found the sandbox gone during the turn (`sandboxLost()`, read in `<name>-sandbox` as the build
+   * reads it), whatever the model reported or the turn threw. Any other failure is thrown.
+   */
+  async #reviewTurn(
+    step: ThinkWorkflowStep,
+    runId: string,
+    name: string,
+    prompt: string,
+  ): Promise<Review | typeof SANDBOX_LOST> {
+    const lost = () =>
+      step.do(`${name}-sandbox`, async () => {
+        const gone = await this.agent.sandboxLost();
+        if (gone) log("turn-sandbox-lost", { runId, step: name }, "error");
+        return gone;
+      });
+    let report: Review;
+    try {
+      report = await step.prompt(name, { prompt, output: reviewSchema, timeout: "60 minutes" });
+    } catch (error) {
+      if (await lost()) return SANDBOX_LOST;
+      throw error;
+    }
+    return (await lost()) ? SANDBOX_LOST : report;
+  }
+
   async #review(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<Reviewed> {
     const repo = this.env.REVIEW_REPO;
 
@@ -344,22 +391,24 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     // Each run reviews afresh. A step, so a replay never clears a prompt already submitted.
     await step.do("reset-conversation", () => this.agent.resetConversation());
 
-    const prepared = await step.do("prepare", PREPARE_STEP, async () => {
-      try {
-        const prepared = await prepareSandbox(this.agent, this.#creds, repo, runId, {
-          history: true,
-          pullRequest: { number: pr.number, sha: pr.headSha },
-        });
-        return { moved: false as const, ...prepared };
-      } catch (error) {
-        // Someone pushed since load-pr; the push's own run reviews the new head.
-        if (error instanceof Error && /is now at/.test(error.message)) {
-          log("run-end", { runId, status: "superseded", reason: error.message });
-          return { moved: true as const, reason: error.message };
+    const prepare = (name: string) =>
+      step.do(name, PREPARE_STEP, async () => {
+        try {
+          const prepared = await prepareSandbox(this.agent, this.#creds, repo, runId, {
+            history: true,
+            pullRequest: { number: pr.number, sha: pr.headSha },
+          });
+          return { moved: false as const, ...prepared };
+        } catch (error) {
+          // Someone pushed since load-pr; the push's own run reviews the new head.
+          if (error instanceof Error && /is now at/.test(error.message)) {
+            log("run-end", { runId, status: "superseded", reason: error.message });
+            return { moved: true as const, reason: error.message };
+          }
+          throw error;
         }
-        throw error;
-      }
-    });
+      });
+    const prepared = await prepare("prepare");
     if (prepared.moved) return { done: { status: "superseded", reason: prepared.reason } };
 
     // From the base commit, through the API: the pull request must not be able to rewrite its
@@ -417,11 +466,44 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         return null;
       });
 
-    const reported = await step.prompt("review", {
-      prompt: reviewPrompt({ repo, baseSha: prepared.baseSha, skill, pr, previous, task }),
-      output: reviewSchema,
-      timeout: "60 minutes",
-    });
+    // A review whose sandbox stopped mid-turn read a workspace that was gone, so its report is
+    // never posted: the turn runs again, from a fresh conversation, in a fresh sandbox at the same
+    // head, up to `REVIEW_SANDBOX_RETRIES` times; then the run posts a fixed note instead.
+    const prompt = reviewPrompt({ repo, baseSha: prepared.baseSha, skill, pr, previous, task });
+    let reported: Review | undefined;
+    for (let retry = 0; reported === undefined; retry++) {
+      const name = retry === 0 ? "review" : `review-retry-${retry}`;
+      const turn = await this.#reviewTurn(step, runId, name, prompt);
+      if (turn !== SANDBOX_LOST) {
+        reported = turn;
+        break;
+      }
+      if (retry >= REVIEW_SANDBOX_RETRIES) {
+        const comment = await step.do("post-incomplete", GITHUB_RETRY, async () => {
+          const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+          const url = await upsertMarkedComment(
+            github,
+            this.#repo,
+            pr.number,
+            botLogin,
+            incompleteMarker(runId),
+            renderIncomplete(runId, pr.headSha, trigger.kind === "rebase"),
+          );
+          log("review-incomplete", { runId, pr: pr.number, headSha: pr.headSha, url }, "error");
+          log("run-end", { runId, status: "incomplete", reason: "the review's sandbox stopped" });
+          return url;
+        });
+        return {
+          done: { status: "incomplete", reason: "the review's sandbox stopped", comment },
+        };
+      }
+      await step.do(`reset-conversation-${retry + 1}`, () => this.agent.resetConversation());
+      // At the same head. The run keeps the first clone's base commit for the skill, the prompt,
+      // the comparison and the merge decision, all read through the API: a newer default branch
+      // in this clone changes none of them.
+      const again = await prepare(`prepare-${retry + 1}`);
+      if (again.moved) return { done: { status: "superseded", reason: again.reason } };
+    }
     // What the re-review judged, and the review the factory acts on: each previous finding it
     // leaves open is a finding of its own again (`reReviewed()`). Both are pure, so a replay
     // reads the same prompt output and decides the same.

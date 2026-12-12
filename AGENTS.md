@@ -68,7 +68,7 @@ Shared, in `src/`:
 
 #### `src/review/` ([docs](docs/agents/review.md), [rules](#review))
 
-- `workflow.ts`: `ReviewWorkflow`. Steps: load-pr → reset-conversation → prepare → read-skill → read-previous-verdict → read-task → review → record-review → compare → merge-decision → post-review → (record-verdict) → (answer-previous) → cleanup → (hand-back-review) → merge-check-N / merge-wait-N → merge, or enqueue → queue-check-N / queue-wait-N → queue-timeout or leave-queue; or report-not-merged → (hand-back-merge) → finish.
+- `workflow.ts`: `ReviewWorkflow`. Steps: load-pr → reset-conversation → prepare → read-skill → read-previous-verdict → read-task → review → review-sandbox (when an agent tool found the sandbox gone, `REVIEW_SANDBOX_RETRIES` times: reset-conversation-N → prepare-N → review-retry-N → review-retry-N-sandbox; still gone: post-incomplete, no review, no verdict) → record-review → compare → merge-decision → post-review → (record-verdict) → (answer-previous) → cleanup → (hand-back-review) → merge-check-N / merge-wait-N → merge, or enqueue → queue-check-N / queue-wait-N → queue-timeout or leave-queue; or report-not-merged → (hand-back-merge) → finish.
 - `webhook.ts`: `route()`, `handOverId()`. `agent.ts`: `ReviewAgent`, per pull request; `recordVerdict()`, `verdict()`.
 - `pr.ts`: `Eligibility`, `eligibility()`, `personInstructsMerge()`, `loadCheckGate()`, `loadMergeQueue()`. `merge.ts`: `stopReason()`, `mergeReadiness()`.
 - `planned.ts`: `readReviewTask()`, `reviewTaskOf()` (the task the prompt shows in `<task>`; it decides nothing), `readPlannedTask()`, `scheduleVerdict()`, `fixFindings()`, `judgedFindings()`, `reReviewed()` (a previous finding left `still-open` becomes a finding again), `RecordedVerdict` (`previous`, `RecordedFinding.comment`).
@@ -133,7 +133,7 @@ Bound as `BUILD_AGENT` and `BUILD_WORKFLOW`, with its own container `factory-bui
 - `count.ts`: `treePaths()`, `countAreaFiles()` (`withinPattern()`), `areaCounts()`, `resolveChangePaths()`, `changesOutsideArea()`.
 - `status.ts`: `parseStatus()`, `initialStatus()`, `carryStatus()`, `replanRefusal()`. `schedule.ts`: `nextActions()`, `closingPull()` (the pull request that should close the issue: the only task not merged, while it has one) and the caps (`MAX_RUNNING_TASKS`, `MAX_RETRIES`, `MAX_FIX_ROUNDS`, `BOARD_BUDGET_MS`).
 - `asks.ts`: comments that ask a writer to act: `askKind()`, `openAsks()`, `minimizeSupersededAsks()` (GraphQL `minimizeComment`, at most `MAX_MINIMIZED` per run, best effort).
-- `direction.ts`: `lastLabeled()`, `labelProblem()`, `checkLabeler()`, the direction's hash.
+- `direction.ts`: `lastLabeled()`, `labelProblem()`, `checkLabeler()`, the direction's hash, `readClosingPull()` (the advance goes on for an issue closed only by its board's `closingPull()` merge).
 - `report.ts` (status and run comments, the closing comment `renderClosing()` with `closingMarker()`, `failureSummary()`, `failureDetail()`), `prompt.ts`.
 
 #### Tests and config
@@ -281,7 +281,7 @@ For every agent:
 - **Build pull requests.**
   - The run records the verdict it posted (`effectiveVerdict()`) by the reviewed commit, with the findings a fix round addresses (`fixFindings()`, from the run's own output, never the comment text) and the comment each was posted as.
   - A re-review fails closed: a previous finding it did not judge is still open when it blocks (`judgedFindings()`, `NOT_JUDGED_REASON`).
-  - It hands the board back with an `advance` after cleanup, and again after it merges: the relay skips the App's own events, so `routeBuildClosed()` never sees a factory merge.
+  - It hands the board back with an `advance` after cleanup, and again after it merges (not after an incomplete review, which records no verdict and changes nothing the scheduler reads): the relay skips the App's own events, so `routeBuildClosed()` never sees a factory merge.
   - A writer's `/fix <text>` comment is no review. The run reads the pull request and comment live, by id, checks the commenter can push, and hands the request to the plan agent as a `fix-request` advance (`fixCommandProblem()`); the scheduler decides whether a round starts. A request that no longer stands is answered on the pull request in a fixed phrase. The text reaches the round as data in `<request>`, never instructions, and cannot widen the task's area.
   - The scheduler reads a commit with no recorded verdict as `pending`, so an approval of an older commit never readies a newer head.
 
