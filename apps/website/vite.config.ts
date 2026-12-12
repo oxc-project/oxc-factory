@@ -19,5 +19,14 @@ export default defineConfig(({ mode }) => ({
   },
   test: {
     include: ["src/**/*.test.ts"],
+    // With `--changed` (`test:changed`, a fix round's gate), a change to a file no test imports
+    // reruns the whole group.
+    forceRerunTriggers: [
+      "**/package.json",
+      "**/{vitest,vite}.config.*",
+      "**/pnpm-lock.yaml",
+      "**/pnpm-workspace.yaml",
+      "**/tsconfig*.json",
+    ],
   },
 }));

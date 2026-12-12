@@ -157,10 +157,18 @@ type LoadedTask =
   | { kind: "refused"; reason: string };
 
 type Verified =
-  | { ok: true }
+  /** `command`: the gate that passed; absent from a result recorded before it was kept, or a draft's. */
+  | { ok: true; command?: string }
   | { ok: false; ended: Ended }
   /** Only the gate failed: the agent gets one chance to fix it. */
-  | { ok: false; gate: true; log: string; exitCode?: number };
+  | {
+      ok: false;
+      gate: true;
+      log: string;
+      exitCode?: number;
+      /** The gate that failed; absent from a result recorded before it was kept. */
+      command?: string;
+    };
 
 const failed = (reason: string, retry: boolean, why: FailureWhy): Ended => ({
   status: "failed",
@@ -471,7 +479,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     const skill = skillRead.content;
 
     await this.#progress(step, "progress-implementing", progress, { stage: "implementing" });
-    const steps = implementStepBudget(task, wide);
+    const steps = implementStepBudget(task, wide, fix?.cause ?? null);
     // The phase's start, for its continuations' share of the limit.
     const implementAt = await step.do("step-budget", async () => {
       await this.agent.setStepBudget(steps);
@@ -568,7 +576,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // Do not take the agent's word for it.
     let verified: Verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
       log("build-report", { runId, ...built });
-      return this.#verify(built, false, task, wide, policy, base, runId);
+      return this.#verify(built, false, task, wide, policy, base, runId, fix !== undefined);
     });
     if (!verified.ok && "gate" in verified) {
       const failedGate = verified;
@@ -583,7 +591,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         step,
         runId,
         "fix-gate",
-        gatePrompt(failedGate.log, GATE_STEP_BUDGET),
+        gatePrompt(failedGate.log, GATE_STEP_BUDGET, failedGate.command),
         GATE_TURN_MS,
         typeof gateAt === "number" ? gateAt + GATE_TURN_MS : null,
       );
@@ -608,12 +616,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       });
       const checked = report;
       verified = await step.do("verify-again", { timeout: "40 minutes" }, async () =>
-        this.#verify(checked, gateRanOut, task, wide, policy, base, runId),
+        this.#verify(checked, gateRanOut, task, wide, policy, base, runId, fix !== undefined),
       );
     }
     if (!verified.ok) {
       return "gate" in verified
-        ? failed("`vp run ready` failed on it twice", true, {
+        ? failed(`\`${verified.command ?? "vp run ready"}\` failed on it twice`, true, {
             kind: "gate",
             exitCode: verified.exitCode ?? null,
           })
@@ -826,6 +834,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           report: finalReport,
           sensitive: paths.filter(isSensitivePath),
           closes,
+          ...(verified.ok && verified.command ? { gate: verified.command } : {}),
           website: websiteUrl(this.env.WEBSITE_URL),
         }),
         botLogin,
@@ -1139,6 +1148,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     policy: RepoPolicy,
     headSha: string,
     runId: string,
+    /**
+     * A fix round: the gate may be the repository's `ready:changed` for the round's change since
+     * `headSha` (`SandboxAgent.verify()`). CI's full `vp run ready` still gates the merge.
+     */
+    fixRound: boolean,
   ): Promise<Verified> {
     // Out of steps, Think lets the model only report, so a forced report's `implemented: false`
     // says nothing about the task: the fix-gate turn's change is checked as it stands.
@@ -1196,15 +1210,21 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // A draft's change is only under `.github/`, which `vp run ready` does not run, and nothing of
     // it is committed: a person checks it when they apply it.
     if (task.build === "draft") return { ok: true };
-    const result = await this.agent.verify();
+    const result = await this.agent.verify(fixRound ? { changedSince: headSha } : {});
     log(
       "verify",
-      { runId, ok: result.ok, log: result.ok ? undefined : result.log },
+      { runId, ok: result.ok, command: result.command, log: result.ok ? undefined : result.log },
       result.ok ? "info" : "warn",
     );
     return result.ok
-      ? { ok: true }
-      : { ok: false, gate: true, log: result.log, exitCode: result.exitCode };
+      ? { ok: true, command: result.command }
+      : {
+          ok: false,
+          gate: true,
+          log: result.log,
+          exitCode: result.exitCode,
+          command: result.command,
+        };
   }
 
   /**

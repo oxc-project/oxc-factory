@@ -549,4 +549,49 @@ describe("a fix round whose run failed with a retry", () => {
     expect(await builds.get()).toHaveLength(0);
     expect(factoryComments()).toHaveLength(1);
   }, 120_000);
+
+  it("gates a review's round with the repository's ready:changed, on the round's whole change", async () => {
+    const head = await seedRepository();
+    const { approvedSha } = await seedApprovedBoard((sha) => statusText(sha));
+    seedBuildPull();
+    await seedVerdict();
+    const fix = { cause: "review", pr: PR, head: HEAD, review: FINDINGS };
+    fakeSandbox()
+      .scriptPrepare({
+        headSha: head,
+        revisions: { [`refs/remotes/origin/pull/${PR}`]: HEAD, [HEAD]: HEAD },
+      })
+      .also([
+        {
+          command: /^git diff --cached --raw /,
+          answer: {
+            stdout: `:000000 100644 ${"0".repeat(40)} ${"a".repeat(40)} A\0apps/website/src/page.ts\0`,
+          },
+        },
+        {
+          command: "cat package.json",
+          answer: { stdout: JSON.stringify({ scripts: { "ready:changed": "vp run check" } }) },
+        },
+      ]);
+    fakeModel().answer({ toolCalls: [{ name: "think_final_answer", args: REPORT }] });
+    const run = await start<BuildTrigger>(
+      "BUILD_WORKFLOW",
+      { binding: "BUILD_AGENT", name: `${REPO}#${ISSUE}/${TASK.id}` },
+      buildRunId(reviewRound(approvedSha, 1)),
+      reviewRound(approvedSha, 1),
+      async (m) => {
+        await mockOutside(m, loaded(approvedSha, fix));
+      },
+    );
+    expect(await run.step("verify")).toEqual({ ok: true, command: "vp run ready:changed" });
+
+    // HEAD moved to the commit the round's change is made on (the fake's prepare reads HEAD as
+    // the clone's), so the change is all uncommitted; then the repository's own incremental gate
+    // ran instead of the whole `ready`.
+    const lines = fakeSandbox().commands.map((command) => command.line);
+    const reset = lines.indexOf(`git reset --soft --quiet ${head}`);
+    expect(reset).toBeGreaterThan(-1);
+    expect(lines.indexOf("vp run ready:changed")).toBeGreaterThan(reset);
+    expect(lines).not.toContain("vp run ready");
+  }, 120_000);
 });

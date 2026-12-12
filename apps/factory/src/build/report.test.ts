@@ -63,6 +63,12 @@ describe("renderBuildPrBody", () => {
     expect(body).toContain("Verified: `vp run ready` passed");
   });
 
+  it("names the gate a fix round ran", () => {
+    expect(bodyFor({ gate: "vp run ready:changed" })).toContain(
+      "Verified: `vp run ready:changed` passed",
+    );
+  });
+
   it("lists no files, tests or the task's brief", () => {
     expect(body).not.toContain("`docs/`");
     expect(body).not.toContain(task.brief);

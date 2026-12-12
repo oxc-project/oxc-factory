@@ -9,6 +9,7 @@ import {
   continueOnFallback,
   credibleRefusal,
   workSteps,
+  FIX_STEP_BUDGETS,
   implementStepBudget,
   ranOutOfSteps,
   resumePlan,
@@ -20,6 +21,15 @@ describe("implementStepBudget", () => {
     expect(STEP_BUDGETS.M).toBeLessThan(STEP_BUDGETS.L);
     expect(implementStepBudget({ size: "S" }, false)).toBe(STEP_BUDGETS.S);
     expect(implementStepBudget({ size: "M" }, true)).toBe(STEP_BUDGETS.L);
+  });
+
+  it("gives a review's or a writer's fix round less, and a conflict's round the build's", () => {
+    for (const size of ["S", "M", "L"] as const) {
+      expect(FIX_STEP_BUDGETS[size]).toBeLessThan(STEP_BUDGETS[size]);
+    }
+    expect(implementStepBudget({ size: "M" }, false, "review")).toBe(FIX_STEP_BUDGETS.M);
+    expect(implementStepBudget({ size: "S" }, true, "writer")).toBe(FIX_STEP_BUDGETS.L);
+    expect(implementStepBudget({ size: "M" }, false, "conflict")).toBe(STEP_BUDGETS.M);
   });
 });
 
