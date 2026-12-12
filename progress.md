@@ -432,3 +432,4 @@
 - 20:48Z #201 (#176 t05, last task) approved: auto-merge on. Waiting on the user: #192 threads, #196 /review, #190 worker, fix-round stack submit.
 - 21:48Z #201 merged (#176 done: conflict-round cap, sibling recheck, merged-PR route, person close-out). Open: #192 (blocked, threads?), #196 (no review), #190 (needs-person); all wait on the user. Check-in moved to every 4 hours (:48 at 0,4,8,...) while everything waits on the user; set back to hourly when work moves.
 - 00:02Z Fix-round stack submitted as drafts: stack #204, #202 (fix-round-reliability 71fcc2d) and #203 (fix-round-speed e37cc7c). Drafts get no factory review: needs a ready flip (user).
+- 00:45Z User "yes": #202/#203 marked ready; /review on #196; resolved #192's 9 threads; worker session_018ogydZWL1ExZaNkj2SGx8b fixes #190 (importsDenied line counter misses a denied import below an escaped string).
