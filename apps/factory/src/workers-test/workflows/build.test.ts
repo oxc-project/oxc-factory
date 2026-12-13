@@ -374,7 +374,7 @@ describe("the build agent's run", () => {
     try {
       await run.step("prepare");
       expect(await run.step("implement-turn-1")).toMatchObject({ kind: "done" });
-      expect(await run.step("verify")).toEqual({ ok: true });
+      expect(await run.step("verify")).toEqual({ ok: true, command: "vp run ready" });
       // The self-review: its own time and steps, the review skill from the default branch's head,
       // and the verified change kept against a fix that fails verification.
       expect(await run.step("self-review-plan")).toEqual({ timeoutMs: SELF_REVIEW_TURN_MS });
@@ -388,7 +388,7 @@ describe("the build agent's run", () => {
       // A fresh conversation in the same sandbox, and one turn in it.
       expect(await run.step("self-review-conversation")).toBeUndefined();
       expect(await run.step("self-review-sandbox")).toBe(false);
-      expect(await run.step("self-review-verify")).toEqual({ ok: true });
+      expect(await run.step("self-review-verify")).toEqual({ ok: true, command: "vp run ready" });
       expect(await run.step("self-review-outcome")).toEqual({
         keepVerified: false,
         report: { ...REPORT, summary: "Adds the note, and what the review asked for." },
@@ -460,7 +460,7 @@ describe("the build agent's run", () => {
     });
     try {
       await run.step("prepare");
-      expect(await run.step("verify")).toEqual({ ok: true });
+      expect(await run.step("verify")).toEqual({ ok: true, command: "vp run ready" });
       expect(await run.step("self-review-sandbox")).toBe(false);
       expect(await run.step("self-review-verify")).toMatchObject({ ok: false, gate: true });
       // The pull request commits the change the factory verified before the self-review, with the
