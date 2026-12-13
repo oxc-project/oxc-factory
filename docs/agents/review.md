@@ -19,6 +19,8 @@ The steps:
 
    An approval with a blocking finding counts as a request for changes.
 
+   If the sandbox stops during the review, the agent's report is not used: it read a workspace that was gone. The factory starts a fresh sandbox at the same commit and runs the review again from a fresh conversation, once. If that sandbox stops too, it posts no review, only a fixed note that the review is incomplete and that a writer can comment `/review` to run it again. No verdict is recorded, so a build pull request's task stays in review until a writer's `/review` reviews it.
+
 4. The factory decides whether to merge, from the files that the commit changes against the base commit. Then it posts a GitHub review on that commit, with the decision in it. Findings are inline comments where the diff shows their lines. On the factory's own pull requests, GitHub allows only a comment.
 5. If the factory may merge, it waits up to 30 minutes for the required checks. Then it squash-merges exactly the reviewed commit. A failing optional check does not stop it.
    - If the base branch requires no status checks, it waits instead for every check run and commit status on the reviewed commit to pass. It reads this live from the branch protection and rulesets. Without this wait, GitHub would let it merge with checks pending or failing.

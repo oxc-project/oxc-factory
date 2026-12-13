@@ -37,11 +37,13 @@ Use the narrowest directories that hold the change, with a trailing `/`, or sing
 - a workflow or another file under `.github/`: the factory drafts the change as a diff on the issue, and a person applies it. Keep the files of such a task only under `.github/`. A person builds a task that mixes them with other paths.
 - the policy and the environment, `.agents/policy.json` and `.agents/environment.json`: a person builds the task.
 
-Most features touch the wiring files and `README.md`/`AGENTS.md`. Every dependency change touches `pnpm-lock.yaml`. Put these files in one task, or make the tasks that touch them depend on each other. If not, the plan is refused because the areas overlap. Avoid patterns that start with a wildcard: they overlap every other area.
+Only one task edits `AGENTS.md` and `docs/agents/*.md`, and it depends on every other task that changes behavior or the code map: the board's last task, or a docs task of its own. It builds after the others merged, so its clone holds their code; its brief names the code map entries and agent pages to bring up to date. Leave these files out of every other task's area. Two open pull requests that both edit `AGENTS.md`'s code map conflict, and each conflict costs a fix round.
+
+Most features touch the wiring files and `README.md`. Every dependency change touches `pnpm-lock.yaml`. Put these files in one task, or make the tasks that touch them depend on each other. If not, the plan is refused because the areas overlap. Avoid patterns that start with a wildcard: they overlap every other area.
 
 ## Done conditions
 
-Make each one possible to check. Every code task includes "`vp run ready` passes". Name the unit tests that a task adds next to its pure logic (`*.test.ts`, from `vite-plus/test`). When behavior or the code map changes, name the README or AGENTS.md sections that the task updates.
+Make each one possible to check. Every code task includes "`vp run ready` passes". Name the unit tests that a task adds next to its pure logic (`*.test.ts`, from `vite-plus/test`). When behavior or the code map changes, name the README or AGENTS.md sections that the task updates, in the task whose area holds them.
 
 ## Rules to plan around
 

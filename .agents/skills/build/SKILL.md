@@ -14,7 +14,7 @@ oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, w
 - Follow the shape of the code that exists. For example, a new agent gets its own `apps/factory/src/<agent>/` folder (workflow, agent, prompt, report, and webhook if events start it). Its exports go in `src/index.ts`. Its Durable Object accessor goes in `src/agents.ts`. Its bindings go in `cloudflare.config.ts`.
 - Keep the rules in `AGENTS.md`. New code runs in Workflow steps. Agents get no credentials, and they write nothing to GitHub themselves. Untrusted text stays data. Never make a check weaker if that check decides what merges.
 - Test new pure logic with a `*.test.ts` file next to it. The test imports from `vite-plus/test`. A test cannot import a `workflow.ts`, because that file imports `cloudflare:workflows`. So put the logic that a Workflow needs in a separate module, and test that module.
-- When behavior or the code map changes, and the area includes these files, update `README.md`, the code map in `AGENTS.md`, and the agent's page under `docs/agents/`.
+- When behavior or the code map changes, and the area includes these files, update `README.md`, the code map in `AGENTS.md`, and the agent's page under `docs/agents/`. When the area leaves out `AGENTS.md` or `docs/agents/`, do not edit them: the board's docs task updates them once this task merged.
 
 ## Building an issue as it stands (`implement: run`)
 

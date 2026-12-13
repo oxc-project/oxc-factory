@@ -51,6 +51,8 @@ const ANSWERED_HEAD = "3".repeat(40);
 const RETRIED_HEAD = "4".repeat(40);
 const DELETED_HEAD = "5".repeat(40);
 const COMMENTED_HEAD = "6".repeat(40);
+const LOST_HEAD = "7".repeat(40);
+const LOST_TWICE_HEAD = "8".repeat(40);
 
 /** The review that recorded its verdict on `ROUND_HEAD`. */
 const ROUND_REVIEW_RUN = `review-${PR}-build-111111111111`;
@@ -654,5 +656,81 @@ describe("a re-review of a fix round's head", () => {
         comment: comment?.id,
       },
     ]);
+  }, 120_000);
+
+  /** A review turn that runs the gate, which takes the sandbox down, then reports anyway. */
+  const lostTurn = [
+    { toolCalls: [{ name: "run_command", args: { command: "vp run ready" } }], times: 1 },
+    {
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "comment",
+            summary: "The sandbox stopped, so this review is partial.",
+            findings: [],
+            checks: [],
+          },
+        },
+      ],
+      times: 1,
+    },
+  ];
+
+  it("reviews again in a fresh sandbox when the review's sandbox stopped", async () => {
+    const head = await seedRepository(LOST_HEAD, [], LOST_HEAD);
+    await seedApprovedBoard(LOST_HEAD);
+    fakeSandbox()
+      .scriptPrepare({
+        headSha: head,
+        revisions: { [`refs/remotes/origin/pull/${PR}`]: LOST_HEAD },
+      })
+      .also([{ command: "vp run ready", answer: { stops: true }, times: 1 }]);
+    fakeModel().answer(...lostTurn, {
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: { verdict: "approve", summary: "Fine as it is.", findings: [], checks: [] },
+        },
+      ],
+    });
+
+    const run = await start(trigger(LOST_HEAD), mockOutside);
+    expect(await run.step("review-sandbox")).toBe(true);
+    expect(await run.step("review-retry-1-sandbox")).toBe(false);
+    await run.waitForStatus("complete");
+
+    // One review, the retry's: the partial report was never posted.
+    expect(fakeSandbox().starts).toHaveLength(2);
+    expect(postedReviews()).toHaveLength(1);
+    expect(postedReviews()[0]).toContain("Fine as it is.");
+    expect(postedReviews()[0]).not.toContain("partial");
+  }, 120_000);
+
+  it("posts a fixed note, and no review, when the retry's sandbox stopped too", async () => {
+    const head = await seedRepository(LOST_TWICE_HEAD, [], LOST_TWICE_HEAD);
+    await seedApprovedBoard(LOST_TWICE_HEAD);
+    fakeSandbox()
+      .scriptPrepare({
+        headSha: head,
+        revisions: { [`refs/remotes/origin/pull/${PR}`]: LOST_TWICE_HEAD },
+      })
+      .also([{ command: "vp run ready", answer: { stops: true }, times: 2 }]);
+    fakeModel().answer(...lostTurn, ...lostTurn);
+
+    const run = await start(trigger(LOST_TWICE_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    expect(postedReviews()).toEqual([]);
+    const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("is incomplete");
+    expect(notes[0]).toContain("`/review`");
+    expect(notes[0]).not.toContain("partial");
+    // No verdict is recorded, so the scheduler reads the head as still pending.
+    const recorded = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.verdict(LOST_TWICE_HEAD),
+    );
+    expect(recorded).toBeNull();
   }, 120_000);
 });

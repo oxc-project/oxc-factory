@@ -97,6 +97,7 @@ import {
   directionHash,
   loadDirection,
   readDirection,
+  readClosingPull,
   readEditTimes,
   readLabeled,
   type Direction,
@@ -138,6 +139,7 @@ import {
 import { committedBefore } from "./planning.ts";
 import {
   STATUS_CAPS,
+  closingPull,
   nextActions,
   type Action,
   type ClosingPull,
@@ -209,6 +211,11 @@ type Advanced =
       stop: number | "unknown" | null;
       /** The board's last pull request, which should end with `Closes #<issue>` (`advance-closing`). */
       closing: ClosingPull | null;
+      /**
+       * That pull request, when its merge already closed the issue (`readClosingPull()`); absent
+       * from a result recorded before this field existed.
+       */
+      closedBy?: number | null;
     };
 
 /**
@@ -2437,7 +2444,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         log("advance", { runId, issue, skipped: reason });
         return { kind: "skip" as const, reason };
       };
+      // A closed issue is never put on hold: it is skipped, unless its board's last pull request
+      // closed it, which only a board that passes the checks can show.
+      let closed = false;
       const problem = (reason: string, details: string[] = []) => {
+        if (closed) return skip("the issue is not open");
         log("advance-problem", { runId, issue, reason, details }, "warn");
         return { kind: "problem" as const, reason, details };
       };
@@ -2445,8 +2456,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         ...this.#repo,
         issue_number: issue,
       });
-      if (issueData.pull_request || issueData.state !== "open")
-        return skip("the issue is not open");
+      if (issueData.pull_request) return skip("the issue is not open");
+      closed = issueData.state !== "open";
       const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
       if (read.kind === "missing" || read.kind === "unapproved") return skip("no approved board");
       if (read.kind === "problem") {
@@ -2470,6 +2481,19 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       const { board, approval } = checked;
       let status = checked.status;
+      // The board's last pull request closes the issue when it merges (`Closes #N`), before the
+      // review's hand-back reaches this advance: that close is the board finishing, so the advance
+      // goes on to record the merge, and never reopens the issue. Any other close, or a close
+      // GitHub does not name, skips it.
+      // A read error is thrown to the step's retries: this is the advance that records the merge.
+      let closedBy: number | null = null;
+      if (closed) {
+        const closing = status === null ? null : closingPull(status);
+        if (closing === null) return skip("the issue is not open");
+        closedBy = await readClosingPull(github, this.#repo, issue);
+        if (closedBy !== closing.pr) return skip("the issue is not open");
+        log("advance-closed-by-board", { runId, issue, pr: closedBy });
+      }
       let carried = false;
       if (status === null) {
         const previous = await previousStatus(
@@ -2655,6 +2679,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         buildingLabel: schedule.buildingLabel,
         stop,
         closing: schedule.closing,
+        closedBy,
       };
     });
 
@@ -2836,7 +2861,18 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           ...this.#repo,
           issue_number: issue,
         });
-        if (current.state !== "open") {
+        // The board's last pull request closed it: the comment still lists the tasks, once
+        // GitHub still names that merge as the close. Any other close, or a reopen since, is a
+        // person's, and the factory leaves the issue as it is.
+        const recorded = advanced.closedBy ?? null;
+        const closedBy =
+          current.state === "open" || recorded === null
+            ? null
+            : await readClosingPull(github, this.#repo, issue);
+        if (
+          (current.state === "open" && recorded !== null) ||
+          (current.state !== "open" && (closedBy === null || closedBy !== recorded))
+        ) {
           log("issue-close-skipped", { runId, issue, state: current.state });
           return;
         }
@@ -2855,8 +2891,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               title: task.title,
               pr: pulls.get(task.id) ?? null,
             })),
+            closedBy: current.state === "open" ? null : closedBy,
           }),
         );
+        if (current.state !== "open") {
+          log("issue-closed-by-board", { runId, issue, pr: closedBy, url });
+          return;
+        }
         await github.rest.issues.update({
           ...this.#repo,
           issue_number: issue,

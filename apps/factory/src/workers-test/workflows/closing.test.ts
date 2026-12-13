@@ -37,6 +37,8 @@ const FIRST = "88888888-8888-4888-8888-888888888888";
 const DONE = "99999999-9999-4999-8999-999999999999";
 const AGAIN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const REVISED = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const MERGED = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const CLOSED = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 
 /** A plan `checkPlan()` accepts, with each task's `files` and no questions. */
 function planText(tasks: readonly (readonly string[])[]): string {
@@ -356,5 +358,72 @@ describe("the board's pull requests and the issue", () => {
     expect(
       factoryComments(ISSUE).filter((body) => body.includes(closingMarker(ISSUE))),
     ).toHaveLength(1);
+  }, 90_000);
+
+  it("records the merge of the pull request that closed the issue, and leaves it closed", async () => {
+    const github = fakeGitHub();
+    await seedRepository();
+    await seedApprovedBoard([["apps/website/src/page.ts"], ["apps/website/src/route.ts"]], () => [
+      taskStatus("t01", { state: "merged", pr: STALE_PR, head: STALE_HEAD }),
+      taskStatus("t02", { state: "ready" }),
+    ]);
+    seedBuildPull(STALE_PR, "t01", STALE_HEAD, { merged: true });
+    seedBuildPull(OPEN_PR, "t02", OPEN_HEAD, {
+      merged: true,
+      body: `Builds task \`t02\` of the plan for #${ISSUE}.\n\nCloses #${ISSUE}`,
+    });
+    // GitHub closed the issue as the last pull request's merge, before the review handed back.
+    github.seedIssue({
+      number: ISSUE,
+      title: "Add a page",
+      body: "Plan this.",
+      user: MAINTAINER,
+      labels: ["plan: building"],
+      state: "closed",
+      closedBy: OPEN_PR,
+    });
+
+    const run = await openRun(advanceTrigger(MERGED));
+    expect(await run.step("advance")).toMatchObject({
+      kind: "ok",
+      status: { state: "done", tasks: [{ state: "merged" }, { state: "merged", pr: OPEN_PR }] },
+    });
+    await run.waitForStatus("complete");
+
+    // The status records the merge; the issue stays closed, the factory does not edit it, and its
+    // closing comment names the pull request whose merge closed it.
+    const status = JSON.parse(github.fileOn(planBranch(ISSUE), STATUS_FILE) ?? "{}") as BuildStatus;
+    expect(status.state).toBe("done");
+    expect(github.issue(ISSUE)!.state).toBe("closed");
+    expect(github.issue(ISSUE)!.labels.map((label) => label.name)).not.toContain("plan: building");
+    expect(github.requests).not.toContainEqual({
+      method: "PATCH",
+      url: `${API}/repos/${REPO}/issues/${ISSUE}`,
+    });
+    const closing = factoryComments(ISSUE).filter((body) => body.includes(closingMarker(ISSUE)));
+    expect(closing).toHaveLength(1);
+    expect(closing[0]).toContain(`the merge of [#${OPEN_PR}]`);
+    expect(closing[0]).not.toContain("the factory closed");
+  }, 90_000);
+
+  it("skips an issue a person closed", async () => {
+    const github = fakeGitHub();
+    await seedRepository();
+    const { tip } = await seedApprovedBoard(
+      [["apps/website/src/page.ts"], ["apps/website/src/route.ts"]],
+      () => [
+        taskStatus("t01", { state: "merged", pr: STALE_PR, head: STALE_HEAD }),
+        taskStatus("t02", { state: "ready" }),
+      ],
+    );
+    seedBuildPull(STALE_PR, "t01", STALE_HEAD, { merged: true });
+    seedBuildPull(OPEN_PR, "t02", OPEN_HEAD, { merged: true });
+    const issue = github.issue(ISSUE)!;
+    issue.state = "closed";
+
+    const run = await openRun(advanceTrigger(CLOSED));
+    expect(await run.step("advance")).toMatchObject({ kind: "skip" });
+    await run.waitForStatus("complete");
+    expect(github.branchTip(planBranch(ISSUE))).toBe(tip);
   }, 90_000);
 });
