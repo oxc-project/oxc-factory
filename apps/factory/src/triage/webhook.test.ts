@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { CAPTAIN_COMMAND } from "../captain/webhook.ts";
 import type { WebhookPayload } from "../webhook.ts";
 import { route, triageRunId, triggerAuthority } from "./webhook.ts";
 
@@ -113,6 +114,13 @@ describe("route", () => {
     expect(route("issue_comment", otherUser, REPO, DELIVERY)).toHaveProperty("ignore");
     const notWaiting = commentPayload("here is a repro", "alice", ["triage: confirmed"]);
     expect(route("issue_comment", notWaiting, REPO, DELIVERY)).toHaveProperty("ignore");
+  });
+
+  it("leaves a captain mention to the captain, even on an issue that needs info", () => {
+    const mention = commentPayload(`${CAPTAIN_COMMAND} is #7 solved?`, "alice", [
+      "triage: needs info",
+    ]);
+    expect(route("issue_comment", mention, REPO, DELIVERY)).toHaveProperty("ignore");
   });
 
   it("ignores comments on closed issues and edited comments", () => {

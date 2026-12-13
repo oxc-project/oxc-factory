@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { CAPTAIN_COMMAND } from "../captain/webhook.ts";
 import { decide } from "../run-queue-decision.ts";
 import { planBoxLine } from "./answers.ts";
 import type { WebhookPayload } from "../webhook.ts";
@@ -321,6 +322,15 @@ describe("routeAnswer", () => {
     expect(route("issue_comment", reply, REPO, DELIVERY)).toEqual({
       trigger: { issue: 42, kind: "answer", deliveryId: DELIVERY, sender: "bob", comment: 7 },
     });
+  });
+
+  it("leaves a captain mention to the captain, even one that quotes a question", () => {
+    const mention = comment("created", `${CAPTAIN_COMMAND} is #42 solved?`, { author: "bob" });
+    expect("ignore" in route("issue_comment", mention, REPO, DELIVERY)).toBe(true);
+    const quoting = comment("created", `${CAPTAIN_COMMAND}\n\n> Question q1: Which?\n\nb`, {
+      author: "bob",
+    });
+    expect("ignore" in route("issue_comment", quoting, REPO, DELIVERY)).toBe(true);
   });
 
   it("ignores everything else", () => {

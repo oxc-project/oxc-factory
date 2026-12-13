@@ -4,6 +4,7 @@
  * hands the trigger to the issue's plan agent.
  */
 import { parseBuildBranch } from "../branches.ts";
+import { CAPTAIN_COMMAND, isCaptainCommand } from "../captain/webhook.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { isBot, labelNames, type WebhookPayload } from "../webhook.ts";
 import { hasQuoteAnswer, shownRevision, tickChanges, type Tick } from "./answers.ts";
@@ -365,6 +366,10 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
   if (issue.pull_request !== undefined) return { ignore: "pull request" };
   if (!labelNames(issue.labels ?? []).some(isPlanLabel)) return { ignore: "no plan label" };
   if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
+  // The mention is the captain's alone: a request on a `plan:` issue is never an answer.
+  if (isCaptainCommand(comment.body)) {
+    return { ignore: `comment starts with ${CAPTAIN_COMMAND}` };
+  }
   if (issue.state !== "open") return { ignore: "issue is closed" };
   const sender = payload.sender?.login;
   const base = { issue: issue.number, kind: "answer" as const, deliveryId, sender };

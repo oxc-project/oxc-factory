@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vite-plus/test";
+import type { Octokit } from "../github.ts";
+import {
+  captainCommandProblem,
+  captainCommentProblem,
+  captainRefusalReason,
+  type CaptainRefusal,
+  type CaptainRequest,
+  type ListedComment,
+} from "./command.ts";
+import { CAPTAIN_COMMAND } from "./webhook.ts";
+
+const REF = { owner: "oxc-project", repo: "oxc-factory" };
+const ON_ISSUE = "https://api.github.com/repos/oxc-project/oxc-factory/issues/7";
+const ON_PULL = "https://api.github.com/repos/oxc-project/oxc-factory/pulls/15";
+
+function comment(overrides: Partial<ListedComment> = {}): ListedComment {
+  return {
+    body: `${CAPTAIN_COMMAND} is #7 solved?`,
+    issue_url: ON_ISSUE,
+    user: { login: "alice", type: "User" },
+    ...overrides,
+  };
+}
+
+function request(overrides: Partial<CaptainRequest> = {}): CaptainRequest {
+  return { issue: 7, kind: "issue", comment: 900, ...overrides };
+}
+
+/**
+ * A GitHub whose comment read answers `found`, whose review-comment read answers `found` too, and
+ * whose permission check answers `role`. It records what it was asked, so a test can show the
+ * comment was read by its id and nothing else.
+ */
+function github(
+  found: ListedComment | "deleted" | "error",
+  role = "maintain",
+): { github: Octokit; reads: { kind: string; comment: number }[]; checked: string[] } {
+  const reads: { kind: string; comment: number }[] = [];
+  const checked: string[] = [];
+  const read = (kind: string, comment_id: number) => {
+    reads.push({ kind, comment: comment_id });
+    if (found === "deleted") throw Object.assign(new Error("Not Found"), { status: 404 });
+    if (found === "error") throw Object.assign(new Error("Server Error"), { status: 500 });
+    return { data: found };
+  };
+  const fake = {
+    rest: {
+      issues: {
+        getComment: async ({ comment_id }: { comment_id: number }) => read("issue", comment_id),
+      },
+      pulls: {
+        getReviewComment: async ({ comment_id }: { comment_id: number }) =>
+          read("review", comment_id),
+      },
+      repos: {
+        getCollaboratorPermissionLevel: async ({ username }: { username: string }) => {
+          checked.push(username);
+          return { data: { role_name: role } };
+        },
+      },
+    },
+  };
+  return { github: fake as unknown as Octokit, reads, checked };
+}
+
+describe("captainCommentProblem", () => {
+  it("accepts a person's mention on the issue it names", () => {
+    expect(captainCommentProblem(comment(), request())).toBeNull();
+    expect(
+      captainCommentProblem(comment({ body: ` ${CAPTAIN_COMMAND.toUpperCase()} hi` }), request()),
+    ).toBeNull();
+  });
+
+  it("accepts a person's mention in the pull request's review thread", () => {
+    const review = comment({ issue_url: undefined, pull_request_url: ON_PULL });
+    expect(captainCommentProblem(review, request({ kind: "review", issue: 15 }))).toBeNull();
+  });
+
+  it("refuses a comment deleted, elsewhere, edited away, or by a bot", () => {
+    expect(captainCommentProblem(null, request())).toBe("deleted");
+    expect(captainCommentProblem(comment({ issue_url: `${ON_ISSUE}5` }), request())).toBe("other");
+    expect(captainCommentProblem(comment({ issue_url: undefined }), request())).toBe("other");
+    const review = comment({ issue_url: undefined, pull_request_url: ON_PULL });
+    expect(captainCommentProblem(review, request({ kind: "review", issue: 7 }))).toBe("other");
+    expect(
+      captainCommentProblem(comment({ body: `please ${CAPTAIN_COMMAND} look` }), request()),
+    ).toBe("edited");
+    expect(captainCommentProblem(comment({ body: null }), request())).toBe("edited");
+    expect(captainCommentProblem(comment({ user: null }), request())).toBe("author");
+    expect(
+      captainCommentProblem(comment({ user: { login: "x[bot]", type: "Bot" } }), request()),
+    ).toBe("author");
+  });
+});
+
+describe("captainCommandProblem", () => {
+  it("accepts a maintainer's mention, reading the comment by its id", async () => {
+    const { github: fake, reads, checked } = github(comment());
+    expect(await captainCommandProblem(fake, REF, request())).toBeNull();
+    expect(reads).toEqual([{ kind: "issue", comment: 900 }]);
+    expect(checked).toEqual(["alice"]);
+  });
+
+  it("reads a review thread's comment with the review-comment API", async () => {
+    const { github: fake, reads } = github(
+      comment({ issue_url: undefined, pull_request_url: ON_PULL }),
+    );
+    expect(
+      await captainCommandProblem(fake, REF, request({ kind: "review", issue: 15 })),
+    ).toBeNull();
+    expect(reads).toEqual([{ kind: "review", comment: 900 }]);
+  });
+
+  it("refuses a comment that is gone, edited away, elsewhere, or by a bot", async () => {
+    expect(await captainCommandProblem(github("deleted").github, REF, request())).toBe("deleted");
+    expect(
+      await captainCommandProblem(github(comment({ body: "hello" })).github, REF, request()),
+    ).toBe("edited");
+    expect(await captainCommandProblem(github(comment()).github, REF, request({ issue: 8 }))).toBe(
+      "other",
+    );
+    const bot = comment({ user: { login: "x[bot]", type: "Bot" } });
+    expect(await captainCommandProblem(github(bot).github, REF, request())).toBe("author");
+  });
+
+  it("refuses an author who is not a maintainer", async () => {
+    for (const role of ["write", "read", "triage", "none"]) {
+      const { github: fake, checked } = github(comment(), role);
+      expect(await captainCommandProblem(fake, REF, request())).toBe("no-maintain");
+      expect(checked).toEqual(["alice"]);
+    }
+    expect(
+      await captainCommandProblem(github(comment(), "admin").github, REF, request()),
+    ).toBeNull();
+  });
+
+  it("throws when the comment cannot be read, so a failed check never counts as yes", async () => {
+    await expect(captainCommandProblem(github("error").github, REF, request())).rejects.toThrow(
+      "Server Error",
+    );
+  });
+});
+
+describe("captainRefusalReason", () => {
+  it("gives each refusal one fixed phrase, which carries no one's words", () => {
+    const refusals: CaptainRefusal[] = ["deleted", "other", "edited", "author", "no-maintain"];
+    const reasons = refusals.map(captainRefusalReason);
+    expect(new Set(reasons).size).toBe(refusals.length);
+    for (const reason of reasons) expect(reason).not.toContain("is #7 solved?");
+    expect(captainRefusalReason("no-maintain")).toContain("maintainer");
+  });
+});

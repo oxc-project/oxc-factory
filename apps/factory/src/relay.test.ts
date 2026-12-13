@@ -11,6 +11,8 @@ import { parse } from "yaml";
 import { describe, expect, it } from "vite-plus/test";
 import { evaluate, passes } from "./actions-expression.ts";
 import { BUMP_DEPS_BRANCH, buildBranch } from "./branches.ts";
+import * as captainWebhook from "./captain/webhook.ts";
+import { CAPTAIN_COMMAND, route as routeCaptain } from "./captain/webhook.ts";
 import * as planWebhook from "./plan/webhook.ts";
 import { PLAN_LABELS, routeBuildClosed, route as routePlan } from "./plan/webhook.ts";
 import * as rebaseWebhook from "./rebase/webhook.ts";
@@ -38,6 +40,7 @@ const IF = JOB.if;
 
 const REPO = "oxc-project/oxc-factory";
 const ROUTE_MODULES: readonly Record<string, unknown>[] = [
+  captainWebhook,
   planWebhook,
   rebaseWebhook,
   reviewWebhook,
@@ -49,14 +52,17 @@ const DELIVERY = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
 /** Which agents' routes `src/index.ts` tries for an event, and their answers. */
 function routes(event: string, payload: WebhookPayload): Record<string, boolean> {
   const acts = (routed: object) => "trigger" in routed;
+  const captain = { captain: acts(routeCaptain(event, payload, REPO, DELIVERY)) };
   if (isPullRequestEvent(event, payload)) {
     return {
+      ...captain,
       rebase: acts(routeRebase(event, payload, REPO, DELIVERY)),
       "plan (build closed)": acts(routeBuildClosed(event, payload, REPO, DELIVERY)),
       review: acts(routeReview(event, payload, REPO, DELIVERY)),
     };
   }
   return {
+    ...captain,
     plan: acts(routePlan(event, payload, REPO, DELIVERY)),
     triage: acts(routeTriage(event, payload, REPO, DELIVERY)),
   };
@@ -288,11 +294,41 @@ function* commentHappenings(): Generator<Happening> {
   }
 }
 
+/**
+ * A reply under a review thread: `pull_request_review_comment` `created`, which the captain
+ * acts on when the first word is its mention and a person wrote it. The relay forwards every
+ * review comment that holds the mention.
+ */
+function* reviewCommentHappenings(): Generator<Happening> {
+  for (const body of [
+    `${CAPTAIN_COMMAND} is #2 solved?`,
+    CAPTAIN_COMMAND,
+    `please ${CAPTAIN_COMMAND} look`,
+  ]) {
+    for (const author of [PERSON, AUTHOR, BOT]) {
+      for (const sender of [PERSON, BOT]) {
+        yield {
+          name: `pull_request_review_comment.created by ${sender.login}, written by ${author.login}: ${JSON.stringify(body.slice(0, 30))}`,
+          events: ["pull_request_review_comment"],
+          payload: {
+            action: "created",
+            sender,
+            repository: { full_name: REPO },
+            pull_request: { number: 2, state: "open", user: AUTHOR, labels: [] },
+            comment: { id: 9, body, user: author },
+          },
+        };
+      }
+    }
+  }
+}
+
 const HAPPENINGS = [
   ...issueHappenings(),
   ...pullHappenings(),
   ...personBuildHappenings(),
   ...commentHappenings(),
+  ...reviewCommentHappenings(),
 ];
 
 /**
@@ -343,7 +379,7 @@ describe("relay.yml", () => {
     expect([...used].sort()).toEqual(EXCEPTIONS.map((e) => e.why).sort());
     // Every route acted on something, so the check above is not vacuous.
     expect([...acted].sort()).toEqual(
-      ["plan", "plan (build closed)", "rebase", "review", "triage"].sort(),
+      ["captain", "plan", "plan (build closed)", "rebase", "review", "triage"].sort(),
     );
   });
 
@@ -360,7 +396,9 @@ describe("relay.yml", () => {
         "triage: needs info",
       ]),
     );
-    expect(COMMANDS).toEqual(expect.arrayContaining(["/review", "/triage", "/fix"]));
+    expect(COMMANDS).toEqual(
+      expect.arrayContaining(["/review", "/triage", "/fix", CAPTAIN_COMMAND]),
+    );
   });
 
   it("forwards a person's merged pull request that names its task from any branch", () => {

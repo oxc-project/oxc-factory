@@ -2,8 +2,9 @@
  * Which webhook deliveries start a triage run. Pure, so it is unit-tested; `src/index.ts`
  * verifies the signature and hands the trigger to the issue's agent.
  */
-import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
+import { CAPTAIN_COMMAND, isCaptainCommand } from "../captain/webhook.ts";
 import type { Authority } from "../run-queue-decision.ts";
+import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
 import { SKIP_LABEL, STATE_LABELS, planLabel } from "./labels.ts";
 
 /** What started a triage run. `command` and `reply` are checked again by the workflow. */
@@ -85,6 +86,11 @@ export function route(
     if (issue.state !== "open") return { ignore: "issue is closed" };
     const commenter = payload.comment?.user?.login;
     if (!commenter) return { ignore: "comment has no author" };
+    // The mention is the captain's alone: the author's mention on a `triage: needs info` issue is
+    // not this route's reply.
+    if (isCaptainCommand(payload.comment?.body)) {
+      return { ignore: `comment starts with ${CAPTAIN_COMMAND}` };
+    }
     if (payload.comment?.body?.trim().toLowerCase() === TRIAGE_COMMAND) {
       return { trigger: { issue: issue.number, kind: "command", deliveryId, commenter } };
     }
