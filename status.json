@@ -8,6 +8,7 @@
   "tasks": [
     {
       "attempt": 1,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -19,17 +20,19 @@
     },
     {
       "attempt": 1,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 2,
-      "head": "1c25720cf386aee21379a220945736df32f3d714",
+      "head": "026ebcd6ed51cfcdbd4498efcbaa2e568f558b21",
       "id": "t02",
       "pr": 190,
-      "reason": "the review still blocks it after 2 fix rounds",
-      "state": "needs-person"
+      "reason": null,
+      "state": "merged"
     },
     {
       "attempt": 0,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
