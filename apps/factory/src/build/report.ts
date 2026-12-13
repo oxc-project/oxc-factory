@@ -86,6 +86,8 @@ export interface BuildPrBodyInput {
   closes: boolean;
   /** The website's base URL (`websiteUrl()`), for a link to the task's brief on the board page. */
   website?: string | null;
+  /** The gate verify ran (`SandboxAgent.verify()`); `vp run ready` when absent. */
+  gate?: string;
 }
 
 /**
@@ -117,7 +119,7 @@ export function renderBuildPrBody(input: BuildPrBodyInput): string {
   }
   lines.push(
     "",
-    "Verified: `vp run ready` passed in the factory sandbox.",
+    `Verified: \`${input.gate ?? "vp run ready"}\` passed in the factory sandbox.`,
     "",
     `<sub>Run \`${input.runId}\`</sub>`,
     "",
