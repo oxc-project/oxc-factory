@@ -9,13 +9,26 @@
  * - `event`: the event is its own authority (an issue opened, a push, a manual run, the
  *   factory's own hand-over);
  * - `writer`: a command only someone who can push may give; `login` gave it;
+ * - `maintainer`: a request only someone with `maintain` or `admin` may give (the captain's
+ *   mention); `login` gave it. The queue checks it live like a `writer` command; the agent's
+ *   own check asks for the stricter permission (`hasMaintainAccess()`);
  * - `unverified`: it rests on state only the run checks, such as the author's reply to a
  *   `needs info` question.
  */
 export type Authority =
   | { kind: "event" }
   | { kind: "writer"; login: string }
+  | { kind: "maintainer"; login: string }
   | { kind: "unverified" };
+
+/**
+ * Whether the queue must check live that `authority`'s login may give the trigger before it
+ * trusts it: the two command kinds. The agent's own check says which permission it asks for,
+ * so `writer` and `maintainer` differ only there.
+ */
+export function needsLiveCheck(authority: Authority["kind"]): boolean {
+  return authority === "writer" || authority === "maintainer";
+}
 
 export interface QueueState {
   /** The running run's id. */
@@ -32,7 +45,7 @@ export interface QueueState {
 export type QueueDecision =
   /** The trigger is the active or the pending run already. */
   | { action: "duplicate" }
-  /** The pending slot is at stake: check live that the trigger's author can push, then decide again. */
+  /** The pending slot is at stake: check live that the trigger's author may give it, then decide again. */
   | { action: "check" }
   /** Start the trigger; once it has started, drop the pending one if `dropPending`. */
   | { action: "start"; dropPending: boolean }
@@ -50,12 +63,12 @@ export type QueueDecision =
  * Decides what a new trigger does to the queue: one active run and at most one pending.
  *
  * The newest trigger waits its turn, replacing the pending one, but only when it is trusted:
- * an `event`, or a `writer` command whose author `canPush` (checked live). An `unverified`
- * trigger takes the pending slot only while it is empty, so it never displaces a maintainer's.
- * A `writer` command whose author cannot push is dropped even from an empty slot: its run
- * would be rejected, and while it waited it would keep out an `unverified` trigger that
- * deserves a run. Every run loads the issue or pull request as it is then, so the run that
- * stays pending still sees what the dropped trigger was about.
+ * an `event`, or a `writer` command or a `maintainer` request whose author `canPush` (checked
+ * live). An `unverified` trigger takes the pending slot only while it is empty, so it never
+ * displaces a maintainer's. A command whose author cannot push is dropped even from an empty
+ * slot: its run would be rejected, and while it waited it would keep out an `unverified`
+ * trigger that deserves a run. Every run loads the issue or pull request as it is then, so the
+ * run that stays pending still sees what the dropped trigger was about.
  *
  * With nothing active or pending, any trigger starts: its run checks it, and it holds no slot
  * another trigger needs. A pending trigger with nothing active is one whose start failed; it
@@ -63,7 +76,8 @@ export type QueueDecision =
  * takes the slot it left: a command whose author cannot push is dropped as above, and an older
  * trusted trigger would only rerun what the newer pending one already covers.
  *
- * @param canPush The live check's answer for a `writer` trigger, once `check` asked for it.
+ * @param canPush The live check's answer for a `writer` or `maintainer` trigger, once `check`
+ * asked for it.
  */
 export function decide(
   state: QueueState,
@@ -74,8 +88,8 @@ export function decide(
   if (id === state.active || id === state.pending) return { action: "duplicate" };
   if (state.pending === null && state.active === null)
     return { action: "start", dropPending: false };
-  if (authority === "writer" && canPush === undefined) return { action: "check" };
-  const trusted = authority === "event" || (authority === "writer" && canPush === true);
+  if (needsLiveCheck(authority) && canPush === undefined) return { action: "check" };
+  const trusted = authority === "event" || (needsLiveCheck(authority) && canPush === true);
   if (state.pending === null) {
     return trusted || authority === "unverified"
       ? { action: "queue", replaces: null }

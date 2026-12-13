@@ -1,7 +1,7 @@
 import type { WorkflowStatus } from "agents/workflows";
 import { appCredentials, createScopedToken, hasWriteAccess, Octokit, parseRepo } from "./github.ts";
 import { describeError, log } from "./log.ts";
-import { type Authority, decide, retryDelay } from "./run-queue-decision.ts";
+import { type Authority, decide, needsLiveCheck, retryDelay } from "./run-queue-decision.ts";
 import { SandboxAgent } from "./sandbox-agent.ts";
 
 /** The single queued trigger, run after the active one. */
@@ -45,7 +45,7 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   protected abstract readonly workflow: string;
   /** Prefixes the queue's log events: `<agent>-started`, `<agent>-queued`, ... */
   protected abstract readonly agentName: string;
-  /** The repository the runs work on, `owner/repo`, for the live write-access check. */
+  /** The repository the runs work on, `owner/repo`, for the live permission check. */
   protected abstract repository(): string;
   /** The Workflow instance id for a trigger; the same trigger always gets the same id. */
   protected abstract runId(trigger: T): string;
@@ -56,7 +56,7 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
 
   /**
    * Starts a run for `trigger`, queues it behind the active one, or drops it. Throws when the
-   * live write-access check fails, so the delivery fails visibly instead of being dropped.
+   * live permission check fails, so the delivery fails visibly instead of being dropped.
    */
   async enqueue(trigger: T): Promise<{ disposition: Disposition; id: string }> {
     const id = this.runId(trigger);
@@ -70,9 +70,9 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     // A command would take or displace the pending slot. The check calls GitHub, so it runs
     // outside blockConcurrencyWhile, and the queue is read again after it.
     let canPush = false;
-    if (authority.kind === "writer") {
+    if (authority.kind === "writer" || authority.kind === "maintainer") {
       try {
-        canPush = await this.#canPush(authority.login, id);
+        canPush = await this.canPush(authority.login, id);
       } catch (error) {
         // A pending run stuck after a failed start would have started before this command's
         // check; it still starts while GitHub's permission API fails.
@@ -105,7 +105,7 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     // A command that starts on an idle queue was never checked, so it keeps its order too: an
     // older command whose check ends later must not replace it.
     const rank =
-      authority === "event" || (authority === "writer" && canPush !== false) ? order : undefined;
+      authority === "event" || (needsLiveCheck(authority) && canPush !== false) ? order : undefined;
     switch (decision.action) {
       case "duplicate":
         return "duplicate";
@@ -351,11 +351,14 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   }
 
   /**
-   * Whether `login` can push, checked live. Throws when the check fails, so a GitHub outage
-   * fails the delivery (which the relay shows) instead of silently dropping a maintainer's
-   * command.
+   * Whether `login` may give the trigger's command, checked live: the writer check
+   * (`hasWriteAccess()`) every agent but the captain uses. A subclass may override it to ask
+   * for more, as the captain does with `hasMaintainAccess()` (`maintain` or `admin`); an
+   * override creates and revokes its own token, as this one does. Throws when the check fails,
+   * so a GitHub outage fails the delivery (which the relay shows) instead of silently dropping
+   * a maintainer's command.
    */
-  async #canPush(login: string, id: string): Promise<boolean> {
+  protected async canPush(login: string, id: string): Promise<boolean> {
     try {
       const ref = parseRepo(this.repository());
       // Only the Durable Object holds this token, for this one call; never the sandbox. It can
