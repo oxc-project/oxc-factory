@@ -4,6 +4,9 @@ import {
   MIN_CONTINUATION_MS,
   MIN_REASON_CHARS,
   MIN_REFUSAL_WORK,
+  MIN_SELF_REVIEW_MS,
+  SELF_REVIEW_STEP_BUDGET,
+  SELF_REVIEW_TURN_MS,
   STEP_BUDGETS,
   afterImplementTurn,
   continueOnFallback,
@@ -12,6 +15,7 @@ import {
   implementStepBudget,
   ranOutOfSteps,
   resumePlan,
+  selfReviewPlan,
 } from "./budget.ts";
 
 describe("implementStepBudget", () => {
@@ -298,6 +302,41 @@ describe("resumePlan", () => {
     expect(resumePlan({ ...base, turn, deadline: MIN + MIN_CONTINUATION_MS })).not.toBeNull();
     expect(resumePlan({ ...base, turn, deadline: null })).toBeNull();
     expect(resumePlan({ ...base, turn: null, deadline: 60 * MIN })).toBeNull();
+  });
+});
+
+describe("selfReviewPlan", () => {
+  const start = 1_000_000;
+  const hour = 60 * 60 * 1000;
+  const now = start + 30 * 60 * 1000;
+
+  it("gives the turn its own limit while the phase's leaves room for it and the verify after it", () => {
+    expect(selfReviewPlan({ startedAt: start, limitMs: 2 * hour, now })).toEqual({
+      timeoutMs: SELF_REVIEW_TURN_MS,
+    });
+  });
+
+  it("gives the turn only what the phase's limit has left", () => {
+    const left = MIN_SELF_REVIEW_MS + 5 * 60 * 1000;
+    expect(selfReviewPlan({ startedAt: start, limitMs: now - start + left, now })).toEqual({
+      timeoutMs: left,
+    });
+  });
+
+  it("plans nothing when the phase's limit leaves less than the turn and its verify need", () => {
+    const left = MIN_SELF_REVIEW_MS - 1;
+    expect(selfReviewPlan({ startedAt: start, limitMs: now - start + left, now })).toBeNull();
+    // A phase already past its limit.
+    expect(selfReviewPlan({ startedAt: start, limitMs: hour, now: start + 2 * hour })).toBeNull();
+  });
+
+  it("plans nothing without the phase's start, as it resumes nothing", () => {
+    expect(selfReviewPlan({ startedAt: null, limitMs: 2 * hour, now })).toBeNull();
+  });
+
+  it("keeps a step budget of its own, smaller than the smallest build's", () => {
+    expect(SELF_REVIEW_STEP_BUDGET).toBeGreaterThan(0);
+    expect(SELF_REVIEW_STEP_BUDGET).toBeLessThan(STEP_BUDGETS.S);
   });
 });
 

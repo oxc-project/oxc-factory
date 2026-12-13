@@ -8,7 +8,8 @@ For each attempt:
 2. It clones the head of the default branch. It reads the policy and the skill, [`.agents/skills/build/SKILL.md`](../../.agents/skills/build/SKILL.md), from the default branch through the GitHub API. An invalid policy, or no skill, fails the attempt.
 3. The agent builds the task. See [The build turn](#the-build-turn).
 4. The factory checks the change. See [The factory's checks](#the-factorys-checks).
-5. It commits the change on the cloned commit, to `factory/build-<issue>-<task id>`. It opens or updates a pull request from it, after it checks the approval again. Someone else's commit or pull request on the branch fails the attempt. The factory never moves the branch over it. The pull request's description has these parts, in this order:
+5. The agent reviews its own change and fixes what a reviewer would block on. See [The self-review turn](#the-self-review-turn).
+6. It commits the change on the cloned commit, to `factory/build-<issue>-<task id>`. It opens or updates a pull request from it, after it checks the approval again. Someone else's commit or pull request on the branch fails the attempt. The factory never moves the branch over it. The pull request's description has these parts, in this order:
    - links to the task's brief and the approved board;
    - the agent's summary: why the change exists, how the behavior differs before and after, and its risks, including what it could not check in the sandbox;
    - a warning when the change touches files that run in CI or at deploy;
@@ -16,7 +17,7 @@ For each attempt:
 
    It lists no files or tests, and it does not repeat the brief: the review agent reads the approved task from the board. It says `Part of #<number>`, so the issue's timeline lists it. Only the board's last task's pull request ends with `Closes #<number>`. The scheduler adds that line once the task is the last, and takes it off every other open one. A fix round rewrites the body with the line kept, and its merge closes the issue.
 
-6. It asks the [review](review.md) agent to review the pull request, records how the attempt ended, and has the scheduler advance the board.
+7. It asks the [review](review.md) agent to review the pull request, records how the attempt ended, and has the scheduler advance the board.
 
 A draft task's attempt goes differently after step 3. See [Drafts](#drafts).
 
@@ -31,7 +32,7 @@ The agent gets these as its task:
 
 On an `implement: run` board ([plan](plan.md#implement-run)), the task is the issue's own title and body, and its area is every path. On a bug hand-off's board ([plan](plan.md#bugs)), the brief is the bug's title and the triage agent's investigation, and the area is every path too. The one task of either board gets the largest step budget, since no planner sized it.
 
-**Time and steps.** The agent has two hours. It has a budget of tool steps by the task's size: 100 for S, 175 for M, 250 for L and for an `implement: run` task, and 80 for the turn that fixes `vp run ready`. The prompt states the budget.
+**Time and steps.** The agent has two hours. It has a budget of tool steps by the task's size: 100 for S, 175 for M, 250 for L and for an `implement: run` task, 80 for the turn that fixes `vp run ready`, and 60 for the self-review turn. The prompt states the budget.
 
 **Continuations.** When the agent runs out of steps, it can only return its report. There are two cases that lead to a continuation:
 
@@ -76,12 +77,28 @@ A change that fails these checks is discarded, and the attempt is not retried.
 
 Then the factory runs `vp run ready`. If only that fails, the agent gets one more turn to fix it.
 
+When those checks pass, the agent reviews its own change once before the pull request. See [The self-review turn](#the-self-review-turn).
+
+## The self-review turn
+
+The agent built the task, and the factory's checks passed. Before the pull request opens, the agent reads its own change as the [review](review.md) agent would, and fixes what a reviewer would block on. So a finding that a reviewer would make costs no review run and no fix round.
+
+The turn is a fresh conversation in the same sandbox. It runs on the build agent's models (`BUILD_MODELS`). It is never the implementer's conversation, and it starts no second sandbox. It reads the repository's review skill, [`.agents/skills/review/SKILL.md`](../../.agents/skills/review/SKILL.md), from the default branch through the GitHub API, at the commit the build cloned. The skill is data, as the build skill is.
+
+It fixes only what blocks a merge, and only within the task's area. It has its own budget: 60 tool steps, and 45 minutes. It runs only when the time limit of the phase leaves at least 30 minutes for it and for the `vp run ready` after it. A phase with less skips it, and the run logs that. A draft task skips it too.
+
+What the turn leaves goes through the same checks again: the area, the floor and the policy, the package manager's settings, and `vp run ready`. A fix that fails them is not committed. The factory kept the change it verified before the turn, and it opens the pull request with that change. The run logs `self-review` with `kept: true`. The pull request then shows the summary the change was verified with. A fix that passes goes as it is, with the turn's summary. If the review skill cannot be read, the turn is skipped, and the run logs that.
+
+The turn records no verdict. Only the review agent's verdict on the head of the pull request readies a task. So a self-review's approval counts for nothing at merge, and the review agent reviews the pull request as it does any other.
+
+Its cost is the turn's steps, its sandbox time, the `vp run ready` after it, and the verified change read into the run's own state before the turn, so the run can keep it. The builds comment shows the step as reviewing its own change.
+
 ## Progress on the issue
 
 The direction issue has one builds comment. Every run of every task edits it as it goes. It has a section for each task that has run. In a section, there is a line for each attempt and fix round. It shows the newest five. It shows fewer when the comment would pass GitHub's size limit, and it counts the older ones. A line shows:
 
 - when the run started;
-- the step it is in (preparing the sandbox, implementing, verifying, fixing what `vp run ready` reported, opening the pull request), and since when;
+- the step it is in (preparing the sandbox, implementing, verifying, fixing what `vp run ready` reported, reviewing its own change, opening the pull request), and since when;
 - the time so far.
 
 When a run ends, its line shows the pull request it opened or pushed to, or why it failed. These are the reasons it can show:
@@ -119,7 +136,7 @@ A task whose area lies within `.github/` is a draft (`build: "draft"` on the boa
 2. It checks the approval again. It posts the diff of that tree in the task's draft comment on the issue. The diff is `git diff` against the cloned commit, verbatim in a code block, so it applies as shown. The comment also has the agent's summary, the run and the approved revision. A later attempt edits the same comment. A diff too long for a comment fails the attempt without a retry.
 3. The task's state becomes `drafted`. The status comment links the diff and shows the task's done box. Someone who can push reviews the diff, applies it (`git apply`) in a pull request of their own, and ticks the box once that is merged. GitHub shows who edited a comment. Apply only a revision that the factory wrote.
 
-A draft has no pull request, so it gets no review and no fix round.
+A draft has no pull request, so it gets no review and no fix round. It skips the self-review too.
 
 ## Fix rounds
 

@@ -10,6 +10,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { BoardTask } from "../../plan/board.ts";
+import { SELF_REVIEW_TURN_MS } from "../../build/budget.ts";
 import type { BuildTrigger } from "../../build/trigger.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
@@ -43,6 +44,58 @@ const TASK: BoardTask = {
 
 /** A valid report, as the implementer's report tool takes it. */
 const REPORT = { implemented: true, reason: "", summary: "Adds the note.", tests: [] };
+
+/** The one change the implementer's turn leaves in the sandbox, as the fake sandbox answers. */
+const BLOB = "a".repeat(40);
+const CHANGED = "docs/note.md";
+const CONTENT_BASE64 = "QSBub3RlLgo=";
+
+/** The command the self-review turn runs to fix the finding it made: the fake sandbox answers it. */
+const FIX = "printf 'More.\\n' >> docs/note.md";
+
+/** The text that tells the self-review prompt from the implementer's, for the fake model's `when`. */
+const SELF_REVIEW = "review your own change as the repository's review agent would";
+
+/**
+ * The self-review step's surroundings: load-task, the progress writes, the pull request and the
+ * review request are mocked, as the rest of the run is not what these tests are about.
+ */
+async function mockSelfReview(m: RunModifier, loaded: unknown): Promise<void> {
+  await mockOutside(m, loaded);
+  for (const name of ["progress-verifying", "progress-self-reviewing", "progress-opening-pr"]) {
+    await m.mockStepResult({ name }, "mocked");
+  }
+  await m.mockStepResult(
+    { name: "pull-request" },
+    { status: "pr-opened", pr: PR, url: `https://github.test/pull/${PR}` },
+  );
+  await m.mockStepResult({ name: "request-review" }, "mocked");
+}
+
+/** The change the implementer's turn leaves, and the factory reads back as one file. */
+function scriptChange(): void {
+  fakeSandbox().also([
+    {
+      command: /^git diff --cached --raw /,
+      answer: { stdout: `:000000 100644 ${"0".repeat(40)} ${BLOB} A\0${CHANGED}\0` },
+    },
+    { command: /^bash -c .*git cat-file blob/, answer: { stdout: `${CONTENT_BASE64}\n` } },
+  ]);
+}
+
+/** The trigger of a first build attempt of t05. */
+const TRIGGER: BuildTrigger = {
+  issue: ISSUE,
+  task: TASK.id,
+  kind: "build",
+  attempt: 1,
+  board: BOARD,
+};
+
+/** The run's log entries of one event, as the tests read them. */
+function logged(entries: { event?: unknown }[], event: string): Record<string, unknown>[] {
+  return entries.filter((entry) => entry.event === event) as Record<string, unknown>[];
+}
 
 function loaded(fix: unknown = null, answers: unknown[] = []) {
   return {
@@ -91,6 +144,8 @@ describe("the build agent's run", () => {
       files: {
         "AGENTS.md": "# Agents\n",
         ".agents/skills/build/SKILL.md": "---\nname: build\ndescription: build\n---\nBuild.\n",
+        ".agents/skills/review/SKILL.md":
+          "---\nname: review\ndescription: review\n---\nReview the diff.\n",
       },
     });
     github.seedBranch("main", head);
@@ -278,6 +333,151 @@ describe("the build agent's run", () => {
       // The rest of the round (verify, the push) is not what this test is about.
       await run.terminate();
     } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
+  it("runs one self-review turn after verify, fixes a blocking finding and verifies again before the pull request", async () => {
+    fakeSandbox().scriptPrepare({ headSha: head });
+    scriptChange();
+    fakeModel().answer(
+      // The self-review's conversation: the turn fixes what it found, then reports again.
+      {
+        toolCalls: [{ name: "run_command", args: { command: FIX } }],
+        times: 1,
+        when: SELF_REVIEW,
+      },
+      {
+        toolCalls: [
+          {
+            name: "think_final_answer",
+            args: { ...REPORT, summary: "Adds the note, and what the review asked for." },
+          },
+        ],
+        when: SELF_REVIEW,
+      },
+      // The implementer's turn.
+      {
+        toolCalls: [{ name: "think_final_answer", args: REPORT }],
+        when: "Build it as the skill says",
+      },
+    );
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-a3",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockSelfReview(m, loaded());
+      },
+    });
+    try {
+      await run.step("prepare");
+      expect(await run.step("implement-turn-1")).toMatchObject({ kind: "done" });
+      expect(await run.step("verify")).toEqual({ ok: true });
+      // The self-review: its own time and steps, the review skill from the default branch's head,
+      // and the verified change kept against a fix that fails verification.
+      expect(await run.step("self-review-plan")).toEqual({ timeoutMs: SELF_REVIEW_TURN_MS });
+      expect(await run.step("read-review-skill")).toEqual({
+        ok: true,
+        content: expect.stringContaining("Review the diff."),
+      });
+      expect(await run.step("self-review-kept")).toEqual([
+        { path: CHANGED, contentBase64: CONTENT_BASE64, mode: "100644" },
+      ]);
+      // A fresh conversation in the same sandbox, and one turn in it.
+      expect(await run.step("self-review-conversation")).toBeUndefined();
+      expect(await run.step("self-review-sandbox")).toBe(false);
+      expect(await run.step("self-review-verify")).toEqual({ ok: true });
+      expect(await run.step("self-review-outcome")).toEqual({
+        keepVerified: false,
+        report: { ...REPORT, summary: "Adds the note, and what the review asked for." },
+      });
+      expect(await run.step("pull-request")).toMatchObject({ status: "pr-opened" });
+      await run.waitForStatus("complete");
+      // Verified twice: the change before the self-review, and what the self-review fixed.
+      expect(fakeSandbox().ran("vp run ready")).toHaveLength(2);
+      const lines = fakeSandbox().commands.map((entry) => entry.line);
+      const ready = lines.flatMap((line, index) => (line === "vp run ready" ? [index] : []));
+      expect(ready).toHaveLength(2);
+      // The fix runs between the two verifies, so the second checks it.
+      const fixed = lines.findIndex((line) => line.includes(FIX));
+      expect(fixed).toBeGreaterThan(ready[0]!);
+      expect(fixed).toBeLessThan(ready[1]!);
+      // Its conversation is its own: the implementer's prompt, then the self-review's twice.
+      const asked = fakeModel().requests.map((request) => request.lastUserText);
+      expect(asked).toHaveLength(3);
+      expect(asked[0]).toContain("Build it as the skill says");
+      expect(asked[1]).toContain(SELF_REVIEW);
+      expect(asked[1]).toContain(".agents/skills/review/SKILL.md");
+      expect(asked[1]).toContain(`git diff ${head}`);
+      expect(asked[2]).toContain(SELF_REVIEW);
+    } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
+  it("keeps the verified change when the self-review's fix fails verification, and logs it", async () => {
+    const warnings: Record<string, unknown>[] = [];
+    vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+      warnings.push(entry as Record<string, unknown>);
+    });
+    fakeSandbox().scriptPrepare({ headSha: head });
+    scriptChange();
+    // The change passes verify; what the self-review leaves does not.
+    fakeSandbox().also([
+      { command: "vp run ready", answer: { exitCode: 0 }, times: 1 },
+      { command: "vp run ready", answer: { exitCode: 1, stderr: "docs/note.md is wrong\n" } },
+    ]);
+    fakeModel().answer(
+      {
+        toolCalls: [{ name: "run_command", args: { command: FIX } }],
+        times: 1,
+        when: SELF_REVIEW,
+      },
+      {
+        toolCalls: [
+          {
+            name: "think_final_answer",
+            args: { ...REPORT, summary: "Adds the note, and what the review asked for." },
+          },
+        ],
+        when: SELF_REVIEW,
+      },
+      {
+        toolCalls: [{ name: "think_final_answer", args: REPORT }],
+        when: "Build it as the skill says",
+      },
+    );
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-a4",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockSelfReview(m, loaded());
+      },
+    });
+    try {
+      await run.step("prepare");
+      expect(await run.step("verify")).toEqual({ ok: true });
+      expect(await run.step("self-review-sandbox")).toBe(false);
+      expect(await run.step("self-review-verify")).toMatchObject({ ok: false, gate: true });
+      // The pull request commits the change the factory verified before the self-review, with the
+      // report it was verified with, never the fix that failed.
+      expect(await run.step("self-review-outcome")).toEqual({
+        keepVerified: true,
+        report: REPORT,
+      });
+      expect(await run.step("pull-request")).toMatchObject({ status: "pr-opened" });
+      await run.waitForStatus("complete");
+      expect(fakeSandbox().ran("vp run ready")).toHaveLength(2);
+      // The factory's own log says the verified change is the one kept.
+      expect(logged(warnings, "self-review")).toContainEqual(
+        expect.objectContaining({ runId: "build-124-t05-a4", ok: false, kept: true }),
+      );
+    } finally {
+      vi.restoreAllMocks();
       await run.dispose();
     }
   }, 60_000);
