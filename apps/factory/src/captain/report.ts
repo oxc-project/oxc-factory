@@ -136,6 +136,12 @@ export interface ReplyInput {
   headSha: string;
   /** The comment the request came from: the reply links it. */
   comment: number;
+  /**
+   * Where that comment lives: an issue or pull request comment (`#issuecomment-<id>`), or a pull
+   * request review comment (`#discussion_r<id>`), which GitHub anchors another way. Default
+   * `comment`.
+   */
+  anchor?: "comment" | "review-comment";
   /** The issue or pull request the comment is on. */
   subject: { kind: "issue" | "pull_request"; number: number };
   /** The request's text, re-read live: the reply quotes its first line and links it. */
@@ -152,7 +158,11 @@ export interface ReplyInput {
  */
 export function renderAnswer(input: ReplyInput): string {
   const path = input.subject.kind === "pull_request" ? "pull" : "issues";
-  const link = `https://github.com/${input.repo}/${path}/${input.subject.number}#issuecomment-${input.comment}`;
+  const fragment =
+    input.anchor === "review-comment"
+      ? `discussion_r${input.comment}`
+      : `issuecomment-${input.comment}`;
+  const link = `https://github.com/${input.repo}/${path}/${input.subject.number}#${fragment}`;
   const quote = inlineCode(firstLine(input.request) || "(empty)", { comment: true });
   return [
     replyMarker(input.runId),

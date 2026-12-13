@@ -5,9 +5,11 @@
  * Every function takes the authenticated Octokit and the repositories the turn may read — this
  * repository first, then the allowlist's — and returns text for the model: each piece of what it
  * read is escaped, so it cannot close a wrapper tag (`escapeWrapperTags()`), and the text is
- * truncated, so one long issue cannot fill the context. None of them holds or returns a
- * credential: the token lives in the Octokit the Durable Object made, nothing here reads
- * `github.auth`, and no output carries it.
+ * truncated, so one long issue cannot fill the context. A search names one readable repository,
+ * and a `repo:`, `user:`, `org:` or `ent:` qualifier in the model's query is stripped, because
+ * GitHub unions several of them: one inside a query would read past the allowlist. None of them
+ * holds or returns a credential: the token lives in the Octokit the Durable Object made, nothing
+ * here reads `github.auth`, and no output carries it.
  */
 import { z } from "zod";
 import { type Octokit, type RepoRef, parseRepo } from "../github.ts";
@@ -79,11 +81,66 @@ function fullName(ref: RepoRef): string {
   return `${ref.owner}/${ref.repo}`;
 }
 
+/**
+ * The search qualifiers that name repositories rather than words: `repo:`, `user:`, `org:` and
+ * `ent:`, with a quoted value when the value holds a space. GitHub unions several of them, so one
+ * inside the model's query would make a search read repositories the turn may not read.
+ *
+ * Any character that is not a letter or digit may stand before one, because GitHub reads a
+ * qualifier after a quote (`"repo:o/r`) as a qualifier too: only one glued to a word (`repos:`,
+ * `repository:`) is a word.
+ */
+const SCOPE_QUALIFIER = /(^|[^\w])-?(?:repo|user|org|ent):(?:"[^"]*"|[^\s"]*)/gi;
+
+/**
+ * `query` without its repository qualifiers, and the qualifiers it named, so the output can say
+ * what it ignored. A qualifier and its negation (`-repo:`) both go: neither may widen the search.
+ */
+export function stripScopeQualifiers(query: string): { query: string; removed: string[] } {
+  const removed: string[] = [];
+  const stripped = query.replaceAll(SCOPE_QUALIFIER, (match: string, lead: string) => {
+    removed.push(match.slice(lead.length).trim());
+    return lead;
+  });
+  return { query: stripped.replaceAll(/\s+/g, " ").trim(), removed };
+}
+
+/**
+ * The `q` a search sends: the caller's words without repository qualifiers, then the one
+ * repository the search reads. Refuses a query that names nothing else, so a search is never an
+ * empty `q` that reads whatever GitHub picks.
+ */
+function searchQuery(
+  query: string,
+  ref: RepoRef,
+  filters: readonly string[] = [],
+): { q: string; removed: string[] } {
+  const words = stripScopeQualifiers(query);
+  if (words.query === "") {
+    throw new Error(
+      `The captain's search reads only ${fullName(ref)}: name what to search for, without repo:, user:, org: or ent:`,
+    );
+  }
+  return {
+    q: [oneLine(words.query), `repo:${fullName(ref)}`, ...filters].join(" "),
+    removed: words.removed,
+  };
+}
+
+/** A line that says which repository qualifiers a search ignored, or nothing when it ignored none. */
+function ignoredNote(removed: readonly string[]): string[] {
+  if (removed.length === 0) return [];
+  const names = removed.map((qualifier) => oneLine(qualifier)).join(", ");
+  return [`Ignored ${names}: a search reads only one repository the turn may read.`, ""];
+}
+
 export const searchIssuesSchema = z
   .object({
     query: z
       .string()
-      .describe("Words to search issues and pull requests for, in GitHub's search syntax"),
+      .describe(
+        "Words to search issues and pull requests for, in GitHub's search syntax. repo:, user:, org: and ent: are ignored: a search reads one repository",
+      ),
     repo: z
       .string()
       .optional()
@@ -111,11 +168,7 @@ export async function searchIssues(
 ): Promise<string> {
   const ref = readable(repositories, input.repo);
   const state = input.state ?? "all";
-  const q = [
-    oneLine(input.query),
-    `repo:${fullName(ref)}`,
-    ...(state === "all" ? [] : [`is:${state}`]),
-  ].join(" ");
+  const { q, removed } = searchQuery(input.query, ref, state === "all" ? [] : [`is:${state}`]);
   const { data } = await github.rest.search.issuesAndPullRequests({
     q,
     per_page: input.limit ?? DEFAULT_SEARCH_RESULTS,
@@ -124,6 +177,7 @@ export async function searchIssues(
   });
   const lines = [
     `Search: ${q}`,
+    ...ignoredNote(removed),
     `${data.total_count} results${data.total_count > data.items.length ? `, the ${data.items.length} newest shown` : ""}:`,
     "",
   ];
@@ -141,7 +195,9 @@ export const searchCodeSchema = z
   .object({
     query: z
       .string()
-      .describe("Words or symbols to search the code for, in GitHub's code search syntax"),
+      .describe(
+        "Words or symbols to search the code for, in GitHub's code search syntax. repo:, user:, org: and ent: are ignored: a search reads one repository",
+      ),
     repo: z
       .string()
       .optional()
@@ -167,13 +223,14 @@ export async function searchCode(
   input: SearchCodeInput,
 ): Promise<string> {
   const ref = readable(repositories, input.repo);
-  const q = `${oneLine(input.query)} repo:${fullName(ref)}`;
+  const { q, removed } = searchQuery(input.query, ref);
   const { data } = await github.rest.search.code({
     q,
     per_page: input.limit ?? DEFAULT_SEARCH_RESULTS,
   });
   const lines = [
     `Search: ${q}`,
+    ...ignoredNote(removed),
     `${data.total_count} results${data.total_count > data.items.length ? `, the ${data.items.length} first shown` : ""}:`,
     "",
   ];
@@ -197,7 +254,9 @@ export const readIssueSchema = z
       .min(0)
       .max(MAX_COMMENTS)
       .optional()
-      .describe(`Most comments to show, oldest first, default ${MAX_COMMENTS}. 0 shows none`),
+      .describe(
+        `Most comments to show, the newest ones first, in order, default ${MAX_COMMENTS}. 0 shows none`,
+      ),
   })
   .describe(
     "Read one issue: its title, state, body and comments. A pull request's number reads it as an issue; read_pull_request adds its files and review comments",
@@ -214,18 +273,20 @@ export async function readIssue(
   const ref = readable(repositories, input.repo);
   const { data } = await github.rest.issues.get({ ...ref, issue_number: input.number });
   const count = input.comments ?? MAX_COMMENTS;
-  const comments =
+  // GitHub pages comments oldest first, so the newest ones — where an answer usually is — are on
+  // the last pages: read them all, then keep the newest `count`, as triage does.
+  const all =
     count === 0
       ? []
-      : (
-          await github.rest.issues.listComments({
-            ...ref,
-            issue_number: input.number,
-            per_page: count,
-          })
-        ).data;
+      : await github.paginate(github.rest.issues.listComments, {
+          ...ref,
+          issue_number: input.number,
+          per_page: 100,
+        });
+  const comments = all.slice(-count);
+  const omitted = all.length - comments.length;
   const kind = data.pull_request ? "pull_request" : "issue";
-  const text = renderThread({
+  const thread = renderThread({
     kind,
     number: data.number,
     title: data.title,
@@ -234,12 +295,15 @@ export async function readIssue(
     body: data.body ?? "",
     comments: comments.map(commentOf),
   });
-  return out(
+  const notes = [
+    omitted > 0
+      ? `(${omitted} older comments not shown: these are the newest ${comments.length} of ${all.length}.)`
+      : "",
     kind === "pull_request"
-      ? `${text}\n\n(This is a pull request: read_pull_request shows its files and review comments.)`
-      : text,
-    MAX_FETCH_CHARS,
-  );
+      ? "(This is a pull request: read_pull_request shows its files and review comments.)"
+      : "",
+  ].filter((note) => note !== "");
+  return out([thread, ...notes].join("\n\n"), MAX_FETCH_CHARS);
 }
 
 export const readPullRequestSchema = z

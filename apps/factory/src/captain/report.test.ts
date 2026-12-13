@@ -139,6 +139,17 @@ describe("renderAnswer", () => {
     });
     expect(reply).toContain(`https://github.com/${REPO}/pull/12#issuecomment-901`);
   });
+
+  it("links a pull request's review comment by its discussion anchor", () => {
+    const reply = renderAnswer({
+      ...input,
+      comment: 902,
+      subject: { kind: "pull_request", number: 12 },
+      anchor: "review-comment",
+    });
+    expect(reply).toContain(`https://github.com/${REPO}/pull/12#discussion_r902`);
+    expect(reply).not.toContain("issuecomment-902");
+  });
 });
 
 describe("renderNotTaken", () => {

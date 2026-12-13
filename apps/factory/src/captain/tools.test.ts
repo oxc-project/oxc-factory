@@ -12,6 +12,7 @@ import {
   readPullRequest,
   searchCode,
   searchIssues,
+  stripScopeQualifiers,
 } from "./tools.ts";
 
 const REPO = "oxc-project/oxc-factory";
@@ -116,6 +117,11 @@ function fakeGithub(overrides: Partial<Answers> = {}) {
   };
   const octokit = {
     auth: { token: TOKEN },
+    // `github.paginate()` reads every page by calling the route; the fake answers in one page.
+    paginate: async (
+      route: (params: Record<string, unknown>) => Promise<{ data: unknown[] }>,
+      params: Record<string, unknown>,
+    ) => (await route(params)).data,
     rest: {
       search: {
         issuesAndPullRequests: async (params: Record<string, unknown>) => {
@@ -223,6 +229,23 @@ describe("read_issue", () => {
     expect(text).toContain("read_pull_request shows its files and review comments");
   });
 
+  it("shows the newest comments of a long thread, and says how many it left out", async () => {
+    const many = Array.from({ length: 120 }, (_, index) => ({
+      user: { login: "u" },
+      created_at: "2026-01-02T03:04:05Z",
+      body: `c${String(index).padStart(3, "0")}`,
+    }));
+    const { github } = fakeGithub({ comments: many });
+    const text = await readIssue(github, [REPO], { number: 7 });
+    expect(text).toContain("c119");
+    expect(text).not.toContain("c069");
+    expect(text).toContain("70 older comments not shown: these are the newest 50 of 120");
+    const five = await readIssue(github, [REPO], { number: 7, comments: 5 });
+    expect(five).toContain("c115");
+    expect(five).not.toContain("c114");
+    expect(five).toContain("115 older comments not shown: these are the newest 5 of 120");
+  });
+
   it("truncates a long issue from its end", async () => {
     const { github } = fakeGithub({
       issue: {
@@ -266,6 +289,26 @@ describe("read_pull_request", () => {
   });
 });
 
+describe("stripScopeQualifiers", () => {
+  it("removes repository qualifiers, their negations and their quoted values", () => {
+    expect(stripScopeQualifiers('a REPO:b -user:c org:"d e" ent:f in:title')).toEqual({
+      query: "a in:title",
+      removed: ["REPO:b", "-user:c", 'org:"d e"', "ent:f"],
+    });
+  });
+
+  it("keeps a word that only looks like a qualifier", () => {
+    expect(stripScopeQualifiers("repos:x and repository:y").query).toBe("repos:x and repository:y");
+  });
+
+  it("removes a qualifier behind a quote or a bracket, not only after a space", () => {
+    const { query, removed } = stripScopeQualifiers('the parser "repo:a/b (org:c');
+    expect(removed).toEqual(["repo:a/b", "org:c"]);
+    expect(query).not.toContain("repo:");
+    expect(query).not.toContain("org:");
+  });
+});
+
 describe("search_issues", () => {
   it("searches the repository, closed results included, and names each result's kind", async () => {
     const { github, asked } = fakeGithub();
@@ -277,6 +320,31 @@ describe("search_issues", () => {
     expect(text).toContain("2 results");
     expect(text).toContain("#12 (pull request, open): A pull request");
     expect(text).toContain("#3 (issue, closed): Old bug");
+  });
+
+  it("strips repository qualifiers, so a search reads only the allowed repository", async () => {
+    const { github, asked } = fakeGithub();
+    const text = await searchIssues(github, [REPO], {
+      query: 'crash repo:microsoft/typescript user:evil org:other ent:acme repo:"a/b c"',
+    });
+    expect(asked[0]).toMatchObject({ q: "crash repo:oxc-project/oxc-factory" });
+    expect(text).toContain(
+      'Ignored repo:microsoft/typescript, user:evil, org:other, ent:acme, repo:"a/b c"',
+    );
+  });
+
+  it("strips a qualifier behind a quote, so a search still names one repository", async () => {
+    const { github, asked } = fakeGithub();
+    await searchIssues(github, [REPO], { query: 'the parser "repo:microsoft/typescript' });
+    expect(asked[0]).toMatchObject({ q: 'the parser " repo:oxc-project/oxc-factory' });
+  });
+
+  it("refuses a query that names only a repository, and searches nothing", async () => {
+    const { github, asked } = fakeGithub();
+    await expect(
+      searchIssues(github, [REPO], { query: "repo:microsoft/typescript" }),
+    ).rejects.toThrow("reads only oxc-project/oxc-factory");
+    expect(asked).toEqual([]);
   });
 
   it("narrows to the state the caller names", async () => {
@@ -295,6 +363,15 @@ describe("search_code", () => {
     const text = await searchCode(github, [REPO], { query: "prepareSandbox" });
     expect(asked[0]).toMatchObject({ q: "prepareSandbox repo:oxc-project/oxc-factory" });
     expect(text).toContain(`src/a.ts (${SHA.slice(0, 7)})`);
+  });
+
+  it("strips repository qualifiers, so code search reads only the allowed repository", async () => {
+    const { github, asked } = fakeGithub();
+    const text = await searchCode(github, [REPO, OTHER], {
+      query: "prepareSandbox repo:microsoft/typescript",
+    });
+    expect(asked[0]).toMatchObject({ q: "prepareSandbox repo:oxc-project/oxc-factory" });
+    expect(text).toContain("Ignored repo:microsoft/typescript");
   });
 });
 
