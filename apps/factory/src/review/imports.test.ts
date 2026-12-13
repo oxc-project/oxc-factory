@@ -206,6 +206,36 @@ describe("importsDenied", () => {
     ).toBeNull();
   });
 
+  it("counts the source's lines past a string's escapes", () => {
+    const added = 'import y from "./report.ts";\n';
+    for (const above of [
+      // A `\n` escape names a line break but spans none.
+      'const reason = "first\\nsecond";\n',
+      "const reason = 'first\\nsecond';\n",
+      // A line continuation spans a line break but names none, with `\n` or `\r\n`.
+      'const reason = "first \\\nsecond";\n',
+      'const reason = "first \\\r\nsecond";\n',
+      // So does one in a template literal.
+      "const reason = `first \\\nsecond`;\n",
+      // An escape the reader cannot decode still spans only its own characters.
+      'const reason = "first \\1 second";\n',
+    ]) {
+      // The base already holds the string: the diff adds only the import line below it.
+      expect(
+        importsDenied(DENIED, evidence(file(IMPORTER, `${above}${added}`, above))),
+        above,
+      ).toMatchObject({ merge: false, final: true });
+      // The import already at the base, the diff adds a line below it that imports nothing.
+      expect(
+        importsDenied(
+          DENIED,
+          evidence(file(IMPORTER, `${above}${added}export const b = 2;\n`, `${above}${added}`)),
+        ),
+        above,
+      ).toBeNull();
+    }
+  });
+
   it("refuses a dynamic import, an unparseable statement and an unresolvable specifier", () => {
     for (const text of [
       'const m = await import("./report.ts");',

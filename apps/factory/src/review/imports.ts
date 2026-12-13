@@ -609,6 +609,15 @@ function regexEnd(text: string, start: number): number | null {
   return null;
 }
 
+/** How many line breaks of the source the `length` characters of `text` from `start` span. */
+function sourceBreaks(text: string, start: number, length: number): number {
+  let breaks = 0;
+  for (let i = start; i < Math.min(text.length, start + length); i++) {
+    if (text[i] === "\n") breaks++;
+  }
+  return breaks;
+}
+
 /**
  * `text` as tokens, comments, template literals and regular expression literals skipped, so an
  * `import` in a comment, a template or a regex is no statement, and a quote inside a regex does not
@@ -661,10 +670,13 @@ function tokenize(text: string): Token[] {
           if (escape === null) {
             // The string's value is unknown, so the check refuses rather than guesses.
             broken = true;
+            line += sourceBreaks(text, i, 2);
             i += 2;
             continue;
           }
-          line += escape.value.split("\n").length - 1;
+          // Lines are the source's: a line continuation spans a line break and names nothing,
+          // and a `\n` escape names a line break and spans none.
+          line += sourceBreaks(text, i, escape.length);
           value += escape.value;
           i += escape.length;
           continue;
@@ -688,8 +700,11 @@ function tokenize(text: string): Token[] {
       const start = line;
       i++;
       while (i < text.length && text[i] !== "`") {
-        if (text[i] === "\\") i++;
-        else if (text[i] === "\n") line++;
+        if (text[i] === "\\") {
+          // An escape skips the character after the backslash, a line continuation's break too.
+          line += sourceBreaks(text, i, 2);
+          i++;
+        } else if (text[i] === "\n") line++;
         i++;
       }
       i++;
