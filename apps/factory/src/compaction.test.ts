@@ -1,5 +1,6 @@
 import type { SessionMessage } from "agents/sessions";
 import { describe, expect, it } from "vite-plus/test";
+import { answerPrompt } from "./captain/prompt.ts";
 import {
   KEEP_RECENT_MESSAGES,
   WRAPPED_TAGS,
@@ -329,5 +330,49 @@ describe("createCompaction", () => {
     expect(await blank(history)).toBeNull();
     const nothing = createCompaction({ summarize: async () => "A summary." });
     expect(await nothing([said("u1", "user", "hello"), said("a1", "assistant", "hi")])).toBeNull();
+  });
+});
+
+describe("the captain's prompt", () => {
+  it("is data a summary never repeats, whatever the turn read", () => {
+    const prompt = said(
+      "m",
+      "user",
+      answerPrompt({
+        repo: "oxc-project/oxc-factory",
+        headSha: "c".repeat(40),
+        request: {
+          comment: 900,
+          author: "alice",
+          text: "is #12 solved?",
+          subject: { kind: "issue", number: 7 },
+        },
+        thread: {
+          kind: "issue",
+          number: 7,
+          title: "A crash",
+          author: "bob",
+          state: "open",
+          body: "It crashes.",
+          comments: [],
+        },
+        linked: [],
+        record: [],
+        skill: "Answer it.",
+        steps: 60,
+      }),
+    );
+    // Every tag the answer prompt wraps is registered, so a summary names each one instead of
+    // repeating the request, the thread, the linked items, the record or the skill.
+    expect(wrappedTags(prompt)).toEqual([
+      "request",
+      "issue",
+      "body",
+      "comments",
+      "linked",
+      "record",
+      "skill",
+    ]);
+    expect(isProtectedMessage(prompt)).toBe(true);
   });
 });
