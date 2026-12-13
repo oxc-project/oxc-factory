@@ -8,6 +8,7 @@
   "tasks": [
     {
       "attempt": 1,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -19,6 +20,7 @@
     },
     {
       "attempt": 1,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -26,10 +28,11 @@
       "id": "t02",
       "pr": 196,
       "reason": null,
-      "state": "in-review"
+      "state": "ready"
     },
     {
       "attempt": 0,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -41,6 +44,7 @@
     },
     {
       "attempt": 0,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -52,6 +56,7 @@
     },
     {
       "attempt": 0,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -63,6 +68,7 @@
     },
     {
       "attempt": 0,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -74,6 +80,7 @@
     },
     {
       "attempt": 1,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -85,6 +92,7 @@
     },
     {
       "attempt": 0,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -96,6 +104,7 @@
     },
     {
       "attempt": 0,
+      "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
