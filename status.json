@@ -96,11 +96,11 @@
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
-      "head": null,
+      "head": "f5c714f4fe6de3037c7130c7005b916e967452f6",
       "id": "t08",
-      "pr": null,
+      "pr": 206,
       "reason": null,
-      "state": "person-builds"
+      "state": "merged"
     },
     {
       "attempt": 0,
