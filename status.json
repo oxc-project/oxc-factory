@@ -28,10 +28,10 @@
       "id": "t02",
       "pr": 213,
       "reason": null,
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -40,7 +40,7 @@
       "id": "t03",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     }
   ],
   "version": 1
