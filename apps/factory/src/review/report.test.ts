@@ -457,7 +457,7 @@ describe("mergeDecision", () => {
       "README.md",
       "AGENTS.md",
       "docs/design/m1.md",
-      "apps/website/src/routes/index.tsx",
+      "apps/website/src/components/runs-table.tsx",
     ]) {
       expect([path, fix(path)]).toEqual([path, { merge: true }]);
     }
@@ -468,6 +468,7 @@ describe("mergeDecision", () => {
       "docs/x.test.ts",
       "src/foo.spec.js",
       "apps/website/src/server/cloudflare.ts",
+      "apps/website/src/routes/index.tsx",
       "apps/website/vitest.config.mts",
       "vitest.workspace.json",
       "docs/a.md/b.test.ts",
@@ -680,8 +681,6 @@ describe("mergeDecision", () => {
       "apps/factory/src/review/report.test.ts",
       "apps/factory/src/workers-test/workflows/plan.test.ts",
       "apps/website/src/run-text.test.ts",
-      "apps/website/src/routes/index.tsx",
-      "apps/website/src/routes/x.test.ts",
       "apps/website/src/components/runs-table.tsx",
     ]) {
       expect([path, decide(path)]).toEqual([path, { merge: true }]);
@@ -689,7 +688,8 @@ describe("mergeDecision", () => {
     // Tests run in a deploy job without secrets. What runs with them stays a person's: the
     // Worker's code, the test fakes it does not bundle but that are no test, the eval (which runs
     // with the AI Gateway secrets, its tests included), the build configs, and the website's
-    // server code, which holds its read-only Cloudflare token.
+    // server code, which holds its read-only Cloudflare token, and its routes, which serve the
+    // public pages.
     for (const path of [
       "apps/factory/src/index.ts",
       "apps/factory/src/workers-test/fakes/github.ts",
@@ -699,6 +699,8 @@ describe("mergeDecision", () => {
       "apps/factory/scripts/eval.ts",
       "apps/factory/src/review/report.test.tsx",
       "apps/website/src/server/runs.ts",
+      "apps/website/src/routes/index.tsx",
+      "apps/website/src/routes/x.test.ts",
       "docs/x.test.ts",
       "docs/a.md/b.test.ts",
       "apps/factory/vite.config.ts",
@@ -718,10 +720,10 @@ describe("mergeDecision", () => {
         reason: expect.stringContaining('auto_merge_except["planned-task"]'),
       });
     }
-    // An allowed file may not add an import of a denied module: a route of the website's server
-    // code, or a test of the merge gate.
+    // An allowed file may not add an import of a denied module: a component of the website's
+    // server code, or a test of the merge gate.
     for (const [path, head] of [
-      ["apps/website/src/routes/index.tsx", 'import { x } from "../server/runs.ts";\n'],
+      ["apps/website/src/components/runs-table.tsx", 'import { x } from "../server/runs.ts";\n'],
       ["apps/factory/src/review/report.test.ts", 'import { x } from "./report.ts";\n'],
     ] as const) {
       expect([path, decide(path, { head, base: "" })]).toEqual([

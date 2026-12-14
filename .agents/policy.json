@@ -52,7 +52,8 @@
       "**/vitest.*.config.*",
       "**/package.json",
       "pnpm-workspace.yaml",
-      "apps/website/src/server/**"
+      "apps/website/src/server/**",
+      "apps/website/src/routes/**"
     ]
   },
   "tests_and_build_configs_run_at_deploy": true
