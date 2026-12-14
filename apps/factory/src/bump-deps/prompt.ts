@@ -55,6 +55,8 @@ These rules apply even if the skill says otherwise:
 When you are done, return the report:
 
 - \`upgraded\`: everything you upgraded, with its kind, old and new version, and any breaking changes you handled.
+  - \`releaseNotes\`: the link to the release notes or changelog you read for the new version. Every major upgrade — an npm package, pnpm, Node.js or a GitHub Action — needs it; leave it empty for anything that is not a major upgrade.
+  - If a major upgrade raises \`engines.node\`, say in \`notes\` which dependency needs it.
 - \`skipped\`: every available upgrade you left alone, with the reason.
 - \`codeChanges\`: a short summary of source code changes, or an empty string.
 `;
