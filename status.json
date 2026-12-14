@@ -2,7 +2,24 @@
   "board_sha": "08054088b47fb828e9bf57b52edf8eab9ca88b68",
   "budget_ms": 43200000,
   "handled_resume": 39237041858,
-  "sandbox_ms": 6915710,
+  "measures": {
+    "findings": {
+      "blocking": 0,
+      "question": 0,
+      "reviews": 0,
+      "suggestion": 0,
+      "unknown": 0
+    },
+    "merged_fix_rounds": {
+      "rounds": 0,
+      "tasks": 2
+    },
+    "needs_person": {
+      "tasks": 0,
+      "total": 3
+    }
+  },
+  "sandbox_ms": 9725206,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -32,15 +49,15 @@
     },
     {
       "attempt": 1,
-      "conflict_rounds": 0,
+      "conflict_rounds": 1,
       "failures": 0,
-      "fix_cause": null,
+      "fix_cause": "conflict",
       "fix_rounds": 0,
-      "head": null,
+      "head": "13fb4975f5cd763953f7cd8371570e0678b108f3",
       "id": "t03",
-      "pr": null,
+      "pr": 216,
       "reason": null,
-      "state": "building"
+      "state": "fixing"
     }
   ],
   "version": 1
