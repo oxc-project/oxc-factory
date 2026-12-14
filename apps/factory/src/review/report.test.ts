@@ -450,8 +450,15 @@ describe("mergeDecision", () => {
 
   it("auto-merges no planned task to what runs at deploy under this repository's policy", () => {
     const policy = parsePolicy(policyText);
-    const fix = (path: string) => mergeDecision(input({ ...ANY_TASK, paths: [path], policy }));
-    for (const path of ["README.md", "AGENTS.md", "docs/design/m1.md"]) {
+    // The policy has a deny-list, so the import check reads each file: here, one with no imports.
+    const fix = (path: string) =>
+      mergeDecision(input({ ...ANY_TASK, paths: [path], policy, imports: imported([{ path }]) }));
+    for (const path of [
+      "README.md",
+      "AGENTS.md",
+      "docs/design/m1.md",
+      "apps/website/src/routes/index.tsx",
+    ]) {
       expect([path, fix(path)]).toEqual([path, { merge: true }]);
     }
     for (const path of [
@@ -460,7 +467,7 @@ describe("mergeDecision", () => {
       "tsconfig.json",
       "docs/x.test.ts",
       "src/foo.spec.js",
-      "apps/website/src/routes/index.tsx",
+      "apps/website/src/server/cloudflare.ts",
       "apps/website/vitest.config.mts",
       "vitest.workspace.json",
       "docs/a.md/b.test.ts",
@@ -655,42 +662,85 @@ describe("mergeDecision", () => {
     expect(decide(["src/a.ts"], { verdict: "comment" })).toMatchObject({ merge: false });
   });
 
-  it("auto-merges only docs and test planned tasks under this repository's policy", () => {
+  it("auto-merges only docs, tests and the website under this repository's policy", () => {
     const policy = parsePolicy(policyText);
+    const decide = (path: string, file: { head?: string; base?: string } = {}) =>
+      mergeDecision(
+        planned({
+          paths: [path],
+          policy,
+          plannedTask: { ok: true, files: ["**"] },
+          imports: imported([{ path, ...file }]),
+        }),
+      );
     for (const path of [
       "README.md",
       "AGENTS.md",
       "docs/design/m1.md",
       "apps/factory/src/review/report.test.ts",
       "apps/factory/src/workers-test/workflows/plan.test.ts",
-      "apps/factory/src/eval/case.test.ts",
       "apps/website/src/run-text.test.ts",
+      "apps/website/src/routes/index.tsx",
+      "apps/website/src/routes/x.test.ts",
+      "apps/website/src/components/runs-table.tsx",
     ]) {
-      expect(
-        mergeDecision(planned({ paths: [path], policy, plannedTask: { ok: true, files: ["**"] } })),
-      ).toEqual({ merge: true });
+      expect([path, decide(path)]).toEqual([path, { merge: true }]);
     }
     // Tests run in a deploy job without secrets. What runs with them stays a person's: the
     // Worker's code, the test fakes it does not bundle but that are no test, the eval (which runs
-    // with the AI Gateway secrets), the build configs, and a website route, which a `.test.ts`
-    // under `routes/` would be.
+    // with the AI Gateway secrets, its tests included), the build configs, and the website's
+    // server code, which holds its read-only Cloudflare token.
     for (const path of [
       "apps/factory/src/index.ts",
       "apps/factory/src/workers-test/fakes/github.ts",
       "apps/factory/src/eval/case.ts",
+      "apps/factory/src/eval/case.test.ts",
       "apps/factory/src/eval/cases/build-107-t01.json",
       "apps/factory/scripts/eval.ts",
       "apps/factory/src/review/report.test.tsx",
-      "apps/website/src/routes/x.test.ts",
       "apps/website/src/server/runs.ts",
       "docs/x.test.ts",
       "docs/a.md/b.test.ts",
       "apps/factory/vite.config.ts",
     ]) {
-      expect(
-        mergeDecision(planned({ paths: [path], policy, plannedTask: { ok: true, files: ["**"] } })),
-      ).toMatchObject({ merge: false, final: true });
+      expect([path, decide(path)]).toEqual([
+        path,
+        expect.objectContaining({ merge: false, final: true }),
+      ]);
     }
+    // The deny-list refuses first, naming itself, even where the allow list would admit the path.
+    for (const path of [
+      "apps/factory/src/index.ts",
+      "apps/factory/src/eval/case.test.ts",
+      "apps/website/src/server/runs.ts",
+    ]) {
+      expect(decide(path)).toMatchObject({
+        reason: expect.stringContaining('auto_merge_except["planned-task"]'),
+      });
+    }
+    // An allowed file may not add an import of a denied module: a route of the website's server
+    // code, or a test of the merge gate.
+    for (const [path, head] of [
+      ["apps/website/src/routes/index.tsx", 'import { x } from "../server/runs.ts";\n'],
+      ["apps/factory/src/review/report.test.ts", 'import { x } from "./report.ts";\n'],
+    ] as const) {
+      expect([path, decide(path, { head, base: "" })]).toEqual([
+        path,
+        expect.objectContaining({
+          merge: false,
+          final: true,
+          reason: expect.stringContaining("adds an import of"),
+        }),
+      ]);
+    }
+    // An import the base commit already has is not added, so it does not refuse.
+    const existing = 'import { x } from "./report.ts";\n';
+    expect(
+      decide("apps/factory/src/review/report.test.ts", {
+        head: `${existing}it("a", () => {});\n`,
+        base: existing,
+      }),
+    ).toEqual({ merge: true });
   });
 
   it("never merges a draft or a skipped pull request", () => {
