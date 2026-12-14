@@ -117,6 +117,30 @@ export interface QuestionView {
   } | null;
 }
 
+/**
+ * The board's measures, as the factory writes them in `status.json` (`BoardMeasures` in
+ * `apps/factory/src/plan/status.ts`): each pair is a numerator and the count it is a share of, so
+ * the page divides them, and a board with nothing to divide shows why it has no number yet. Null
+ * when the status does not carry them, as every status written before the board kept them does.
+ */
+export interface MeasuresView {
+  /** The fix rounds its merged tasks spent (`fix_rounds`, never a conflict's), and those tasks. */
+  mergedFixRounds: { rounds: number; tasks: number };
+  /** The tasks a person must act on (`needs-person`), and how many tasks the board has. */
+  needsPerson: { tasks: number; total: number };
+  /**
+   * The findings the counted reviews posted, by severity, how many reviews carry counts
+   * (`reviews`), and how many were recorded before the factory kept them (`unknown`).
+   */
+  findings: {
+    blocking: number;
+    suggestion: number;
+    question: number;
+    reviews: number;
+    unknown: number;
+  };
+}
+
 export interface BoardView {
   repo: string;
   issue: number;
@@ -151,6 +175,8 @@ export interface BoardView {
     stopped: string | null;
     sandboxMs: number;
     budgetMs: number;
+    /** The board's measures; null on a status written before the board kept them. */
+    measures: MeasuresView | null;
   } | null;
   /** Problems with `status.json` or `approval.json`; the board itself read fine. */
   warnings: string[];
@@ -176,12 +202,49 @@ function nullableStr(record: Json, key: string): string | null {
   return record[key] === null ? null : str(record, key);
 }
 
-function int(record: Json, key: string): number {
+function int(record: Json, key: string, at = key): number {
   const value = record[key];
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw new ShapeError(`${key} is not a non-negative integer`);
+    throw new ShapeError(`${at} is not a non-negative integer`);
   }
   return value;
+}
+
+/** The object at `key` of `record`, refused when it is not one; `at` names it in the error. */
+function block(record: Json, key: string, at = key): Json {
+  const value = record[key];
+  if (!isRecord(value)) throw new ShapeError(`${at} is not an object`);
+  return value;
+}
+
+/**
+ * The measures `status.json` carries, in the shape `parseStatus()` accepts; null when it carries
+ * none, as every status written before the board kept them does. That is not malformed: an old
+ * status renders with no measures, and no warning.
+ */
+function readMeasures(record: Json): MeasuresView | null {
+  if (record.measures === undefined) return null;
+  const measures = block(record, "measures");
+  const mergedFixRounds = block(measures, "merged_fix_rounds", "measures.merged_fix_rounds");
+  const needsPerson = block(measures, "needs_person", "measures.needs_person");
+  const findings = block(measures, "findings", "measures.findings");
+  return {
+    mergedFixRounds: {
+      rounds: int(mergedFixRounds, "rounds", "measures.merged_fix_rounds.rounds"),
+      tasks: int(mergedFixRounds, "tasks", "measures.merged_fix_rounds.tasks"),
+    },
+    needsPerson: {
+      tasks: int(needsPerson, "tasks", "measures.needs_person.tasks"),
+      total: int(needsPerson, "total", "measures.needs_person.total"),
+    },
+    findings: {
+      blocking: int(findings, "blocking", "measures.findings.blocking"),
+      suggestion: int(findings, "suggestion", "measures.findings.suggestion"),
+      question: int(findings, "question", "measures.findings.question"),
+      reviews: int(findings, "reviews", "measures.findings.reviews"),
+      unknown: int(findings, "unknown", "measures.findings.unknown"),
+    },
+  };
 }
 
 function nullableInt(record: Json, key: string): number | null {
@@ -320,6 +383,68 @@ export function boardState(
   return view.replan ? "re-plan" : "planned";
 }
 
+/** A line of the page's facts panel: a term and what it says. */
+export interface MeasureFact {
+  label: string;
+  value: string;
+}
+
+/**
+ * The board's measures as the page shows them: the fix rounds its merged tasks spent per merged
+ * task, the share of its tasks a person must act on, and the findings its counted reviews posted
+ * per review, with the reviews they cover. A measure with nothing to divide says so, so the page
+ * never divides by zero and a reader sees why there is no number yet.
+ */
+export function measureFacts(measures: MeasuresView): MeasureFact[] {
+  const { mergedFixRounds, needsPerson, findings } = measures;
+  const counted = findings.blocking + findings.suggestion + findings.question;
+  const rounds =
+    mergedFixRounds.tasks === 0
+      ? "no merged task yet"
+      : `${share(mergedFixRounds.rounds, mergedFixRounds.tasks)} (${count(
+          mergedFixRounds.rounds,
+          "round",
+        )} in ${count(mergedFixRounds.tasks, "merged task")})`;
+  const person =
+    needsPerson.total === 0
+      ? "no task yet"
+      : `${needsPerson.tasks} of ${needsPerson.total} (${percent(
+          needsPerson.tasks,
+          needsPerson.total,
+        )}%)`;
+  const severities = `${findings.blocking} blocking, ${findings.suggestion} suggestion, ${findings.question} question`;
+  // A review recorded before the factory kept its counts is unknown, never zero findings.
+  const withoutCounts =
+    findings.unknown === 0 ? "" : `; ${count(findings.unknown, "review")} without counts`;
+  const reviews =
+    findings.reviews === 0
+      ? `no review counted yet${withoutCounts}`
+      : `${share(counted, findings.reviews)} (${count(counted, "finding")} in ${count(
+          findings.reviews,
+          "review",
+        )}: ${severities})${withoutCounts}`;
+  return [
+    { label: "Fix rounds per merged task", value: rounds },
+    { label: "Tasks a person must act on", value: person },
+    { label: "Findings per review", value: reviews },
+  ];
+}
+
+/** `n` of a word, singular or plural. */
+function count(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+/** A numerator over its denominator, to one decimal. */
+function share(part: number, whole: number): string {
+  return (part / whole).toFixed(1);
+}
+
+/** A share of a whole, in whole percent. */
+function percent(part: number, whole: number): number {
+  return Math.round((part / whole) * 100);
+}
+
 function readBoard(issue: number, tip: string, board: Json): BoardView {
   try {
     const repo = str(board, "repo");
@@ -429,6 +554,7 @@ function readStatus(issue: number, view: BoardView, status: Json): void {
     stopped: nullableStr(status, "stopped"),
     sandboxMs: int(status, "sandbox_ms"),
     budgetMs: int(status, "budget_ms"),
+    measures: readMeasures(status),
   };
   const byId = new Map(view.tasks.map((task) => [task.id, task] as const));
   for (const entry of records(status, "tasks")) {

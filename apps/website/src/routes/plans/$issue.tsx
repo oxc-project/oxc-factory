@@ -1,8 +1,8 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useAutoRefresh } from "../../components/auto-refresh.ts";
 import { formatDateTime, formatDuration } from "../../format.ts";
-import { boardState } from "../../plan-board.ts";
-import type { BoardView, QuestionView, TaskView } from "../../plan-board.ts";
+import { boardState, measureFacts } from "../../plan-board.ts";
+import type { BoardView, MeasuresView, QuestionView, TaskView } from "../../plan-board.ts";
 import { getBoard } from "../../server/plans.ts";
 
 export const Route = createFileRoute("/plans/$issue")({
@@ -119,6 +119,7 @@ function BoardPage() {
             </dd>
           </div>
         ) : null}
+        {view.build?.measures ? <Measures measures={view.build.measures} /> : null}
       </dl>
 
       {view.replan ? (
@@ -177,6 +178,23 @@ function BoardPage() {
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The board's measures, in the facts panel: what the factory counted, never a decision. A status
+ * written before the board kept them shows none, and no warning.
+ */
+export function Measures({ measures }: { measures: MeasuresView }) {
+  return (
+    <>
+      {measureFacts(measures).map((fact) => (
+        <div key={fact.label}>
+          <dt>{fact.label}</dt>
+          <dd>{fact.value}</dd>
+        </div>
+      ))}
+    </>
   );
 }
 
