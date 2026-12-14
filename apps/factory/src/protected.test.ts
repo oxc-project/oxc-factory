@@ -480,11 +480,13 @@ describe("repository policy", () => {
     expect(byPath(autoMergeExcept(globbed))("apps/web/src/a.ts")).toBe(true);
     // Empty by default: it denies nothing, and it only narrows the allow list.
     expect(byPath(autoMergeExcept(NO_POLICY))("apps/factory/src/review/report.ts")).toBe(false);
-    // This repository's list denies the merge gate and the website's server code, not its routes.
+    // This repository's list denies the merge gate and the website's server code and routes (its
+    // pages are public), not its components.
     const own = byPath(autoMergeExcept(ownPolicy()));
     expect(own("apps/factory/src/review/report.ts")).toBe(true);
     expect(own("apps/website/src/server/runs.ts")).toBe(true);
-    expect(own("apps/website/src/routes/index.tsx")).toBe(false);
+    expect(own("apps/website/src/routes/index.tsx")).toBe(true);
+    expect(own("apps/website/src/components/runs-table.tsx")).toBe(false);
     const allows = byPath(autoMergeAllows(policy, "planned-task"));
     expect(allows("apps/factory/src/review/report.ts")).toBe(true);
     expect(allows("apps/factory/src/other.ts")).toBe(true);
