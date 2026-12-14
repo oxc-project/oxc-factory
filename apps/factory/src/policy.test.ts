@@ -27,7 +27,7 @@ describe("parsePolicy", () => {
         bump_deps_forbidden: ["src/"],
         triage_forbidden: [],
         auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [] },
-        auto_merge_except: { "planned-task": [] },
+        auto_merge_except: { "bump-deps": [], "planned-task": [] },
         tests_and_build_configs_run_at_deploy: true,
       },
     });
@@ -96,29 +96,37 @@ describe("parsePolicy", () => {
     });
   });
 
-  it("reads auto_merge_except only for planned tasks, with auto_merge's syntax and caps", () => {
+  it("reads auto_merge_except per kind, each list empty when left out", () => {
     // Missing, or an object without the kind: it lists nothing, so it only ever narrows.
+    expect(NO_POLICY.auto_merge_except["bump-deps"]).toEqual([]);
     expect(parsePolicy("{}")).toMatchObject({
       ok: true,
-      policy: { auto_merge_except: { "planned-task": [] } },
+      policy: { auto_merge_except: { "bump-deps": [], "planned-task": [] } },
     });
     expect(parsePolicy('{"auto_merge_except": {}}')).toMatchObject({
       ok: true,
-      policy: { auto_merge_except: { "planned-task": [] } },
+      policy: { auto_merge_except: { "bump-deps": [], "planned-task": [] } },
     });
     expect(
       parsePolicy('{"auto_merge_except": {"planned-task": ["apps/factory/src/review/"]}}'),
     ).toMatchObject({
       ok: true,
-      policy: { auto_merge_except: { "planned-task": ["apps/factory/src/review/"] } },
+      policy: {
+        auto_merge_except: { "bump-deps": [], "planned-task": ["apps/factory/src/review/"] },
+      },
+    });
+    // bump-deps' list narrows what a bump-deps pull request merges, beside the planned task's.
+    expect(parsePolicy('{"auto_merge_except": {"bump-deps": ["pnpm-lock.yaml"]}}')).toMatchObject({
+      ok: true,
+      policy: { auto_merge_except: { "bump-deps": ["pnpm-lock.yaml"], "planned-task": [] } },
     });
     for (const value of [
-      // Only a planned task has a list: any other kind, or one the schema does not know, is invalid.
-      { auto_merge_except: { "bump-deps": ["pnpm-lock.yaml"] } },
+      // `triage-fix` has no deny list, and a kind the schema does not know is invalid.
       { auto_merge_except: { "triage-fix": ["docs/"] } },
       { auto_merge_except: { maintainer: ["**"] } },
       { auto_merge_except: ["docs/"] },
       { auto_merge_except: { "planned-task": "docs/" } },
+      { auto_merge_except: { "bump-deps": "docs/" } },
       { auto_merge_except: null },
       // The same pattern syntax and caps as auto_merge's lists.
       { auto_merge_except: { "planned-task": ["/docs"] } },
@@ -126,14 +134,19 @@ describe("parsePolicy", () => {
       { auto_merge_except: { "planned-task": [""] } },
       { auto_merge_except: { "planned-task": ["a".repeat(201)] } },
       { auto_merge_except: { "planned-task": Array.from({ length: 101 }, () => "a") } },
+      { auto_merge_except: { "bump-deps": ["/pnpm-lock.yaml"] } },
+      { auto_merge_except: { "bump-deps": ["pnpm-lock.yaml/../x"] } },
+      { auto_merge_except: { "bump-deps": Array.from({ length: 101 }, () => "a") } },
     ]) {
       expect([value, parsePolicy(JSON.stringify(value)).ok]).toEqual([value, false]);
     }
     // The error names the key, so a policy author sees which one is wrong.
-    expect(parsePolicy('{"auto_merge_except": {"bump-deps": []}}')).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("auto_merge_except"),
-    });
+    for (const kind of ["triage-fix", "maintainer"]) {
+      expect(parsePolicy(`{"auto_merge_except": {"${kind}": []}}`)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("auto_merge_except"),
+      });
+    }
   });
 
   it("refuses an auto_merge it does not understand, and the old triage_human_merge", () => {
