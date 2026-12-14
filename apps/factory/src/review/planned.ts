@@ -172,6 +172,30 @@ export interface RecordedVerdict {
     runId: string;
     judgements: Judgement[];
   };
+  /**
+   * The findings this review posted, by severity (`findingCounts()`), from the review run's own
+   * output. Missing on every verdict recorded before the factory kept them, so a reader takes a
+   * missing record as unknown, never as zero findings.
+   */
+  counts?: FindingCounts;
+}
+
+/** A review's findings by severity, as the scheduler's measures count them. */
+export interface FindingCounts {
+  blocking: number;
+  suggestion: number;
+  question: number;
+}
+
+/**
+ * How many findings a review reports, by severity, from the review's own output: every finding it
+ * posted, including a still-open previous finding a re-review reports again as its own
+ * (`reReviewed()`), which counts like any other. Pure, so it is unit-tested.
+ */
+export function findingCounts(review: Pick<Review, "findings">): FindingCounts {
+  const counts: FindingCounts = { blocking: 0, suggestion: 0, question: 0 };
+  for (const finding of review.findings) counts[finding.severity] += 1;
+  return counts;
 }
 
 /** A review's findings as a fix round's prompt shows them: the reviewer's own text, capped. */

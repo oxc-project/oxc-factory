@@ -82,6 +82,7 @@ import {
   type PullRequestContext,
 } from "./pr.ts";
 import {
+  findingCounts,
   fixFindings,
   judgedFindings,
   readPlannedTask,
@@ -605,6 +606,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
           // From the review run's own output, never from comment text on GitHub, with the
           // review comment each finding was posted as, so the next round can answer it.
           fix: fixFindings(review, posted.comments),
+          // Also from the run's own output: what the scheduler counts by severity.
+          counts: findingCounts(review),
           // How it judged the verdict on the head its round started from, for the next round.
           ...(reReview
             ? {
@@ -934,6 +937,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   ): Promise<Posted> {
     const ref = this.#repo;
     const { verdict, decision } = decided;
+    const counts = findingCounts(review);
     const marker = reviewMarker(runId);
     const existing = (
       await github.paginate(github.rest.pulls.listReviews, {
@@ -956,7 +960,13 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         placed.placed,
         review.findings.length,
       );
-      log("review-posted", { runId, url: existing.html_url, retried: true, decision });
+      log("review-posted", {
+        runId,
+        url: existing.html_url,
+        retried: true,
+        decision,
+        ...counts,
+      });
       return { status: "posted", url: existing.html_url, verdict, decision, comments };
     }
 
@@ -1013,7 +1023,14 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       created.inline === 0 ? [] : placed.placed,
       review.findings.length,
     );
-    log("review-posted", { runId, url: created.url, event, inline: created.inline, decision });
+    log("review-posted", {
+      runId,
+      url: created.url,
+      event,
+      inline: created.inline,
+      decision,
+      ...counts,
+    });
     return { status: "posted", url: created.url, verdict, decision, comments };
   }
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   MAX_FIX_FINDINGS,
   MAX_FIX_TEXT,
+  findingCounts,
   fixFindings,
   judgedFindings,
   plannedTaskOf,
@@ -230,6 +231,32 @@ describe("fixFindings", () => {
   });
 });
 
+describe("findingCounts", () => {
+  const finding = (severity: "blocking" | "suggestion" | "question") => ({
+    path: "docs/a.md",
+    line: 3,
+    severity,
+    body: "Fix it.",
+  });
+
+  it("counts the findings of each severity", () => {
+    expect(
+      findingCounts({
+        findings: [
+          finding("blocking"),
+          finding("suggestion"),
+          finding("question"),
+          finding("blocking"),
+        ],
+      }),
+    ).toEqual({ blocking: 2, suggestion: 1, question: 1 });
+  });
+
+  it("counts a review with no findings as zero of each", () => {
+    expect(findingCounts({ findings: [] })).toEqual({ blocking: 0, suggestion: 0, question: 0 });
+  });
+});
+
 describe("reReviewed", () => {
   /** A finding as the verdict on the head the round started from recorded it. */
   const recorded = (overrides: Partial<RecordedFinding> = {}): RecordedFinding => ({
@@ -388,6 +415,7 @@ describe("reReviewed", () => {
       verdict: "request-changes",
       runId: "review-15-build-cccccccccccc",
       fix: { summary: "No.", findings: [recorded()] },
+      counts: { blocking: 1, suggestion: 0, question: 0 },
       previous: {
         head: "b".repeat(40),
         runId: "review-15-build-bbbbbbbbbbbb",
@@ -397,7 +425,15 @@ describe("reReviewed", () => {
     // As the Durable Object stores it and the next fix round reads it.
     const stored = JSON.parse(JSON.stringify(verdict)) as RecordedVerdict;
     expect(stored.previous).toEqual(verdict.previous);
+    expect(stored.counts).toEqual({ blocking: 1, suggestion: 0, question: 0 });
     expect(scheduleVerdict(stored)).toBe("blocking");
     expect(scheduleVerdict({ verdict: "approve", runId: "r" })).toBe("approve");
+  });
+
+  it("keeps the counts optional, so a verdict without them reads as unknown", () => {
+    const verdict: RecordedVerdict = { verdict: "approve", runId: "review-15-build-dddddddddddd" };
+    const stored = JSON.parse(JSON.stringify(verdict)) as RecordedVerdict;
+    expect(stored.counts).toBeUndefined();
+    expect("counts" in stored).toBe(false);
   });
 });
