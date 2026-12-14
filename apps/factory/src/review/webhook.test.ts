@@ -86,11 +86,21 @@ describe("route", () => {
     ).toHaveProperty("ignore");
   });
 
-  it("respects review: skip, and leaves bump-deps' pull request alone", () => {
+  it("respects review: skip", () => {
     const skipped = prPayload("opened", { labels: [{ name: "Review: Skip" }] });
     expect(route("pull_request", skipped, REPO, DELIVERY)).toHaveProperty("ignore");
+  });
+
+  it("routes bump-deps' pull request, which its workflow hands over", () => {
     const bump = prPayload("synchronize", { head: { ref: "factory/bump-deps" } });
-    expect(route("pull_request", bump, REPO, DELIVERY)).toHaveProperty("ignore");
+    expect(route("pull_request", bump, REPO, DELIVERY)).toEqual({
+      trigger: { pr: 15, kind: "synchronize", deliveryId: DELIVERY },
+    });
+    // A comment's payload names no head ref: the run reads the pull request live, so a
+    // maintainer's /review on it starts a review like any other.
+    expect(route("issue_comment", commentPayload("/review"), REPO, DELIVERY)).toEqual({
+      trigger: { pr: 15, kind: "command", deliveryId: DELIVERY, commenter: "bob" },
+    });
   });
 
   it("ignores bots, the factory included", () => {
@@ -243,6 +253,7 @@ describe("reviewRunId", () => {
       DELIVERY,
       "actions-47026461958",
       handOverId("build", sha),
+      handOverId("bump-deps", sha),
       rebaseHandOverId(sha, "actions-48031726752"),
     ]) {
       expect(reviewRunId({ pr: 123456, deliveryId })).toMatch(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/);
@@ -254,6 +265,8 @@ describe("handOverId", () => {
   it("names a hand-over by its kind and head commit", () => {
     const sha = "0123456789abcdef0123456789abcdef01234567";
     expect(handOverId("build", sha)).toBe("build-0123456789ab");
+    // bump-deps hands its own pull request over the same way.
+    expect(handOverId("bump-deps", sha)).toBe("bump-deps-0123456789ab");
   });
 
   it("takes the rebase queue's hand-over id as the rebase trigger's delivery id", () => {

@@ -69,9 +69,6 @@ export async function loadPullRequest(
   const labels = labelNames(pr.labels);
   if (hasLabel(labels, SKIP_LABEL)) return { skip: `the pull request is labeled ${SKIP_LABEL}` };
   const sameRepo = pr.head.repo?.full_name.toLowerCase() === pr.base.repo.full_name.toLowerCase();
-  if (sameRepo && pr.head.ref === BUMP_DEPS_BRANCH) {
-    return { skip: "it is bump-deps' pull request, which the factory does not review" };
-  }
   if (pr.base.ref !== pr.base.repo.default_branch) {
     return { skip: `it targets ${pr.base.ref}, not ${pr.base.repo.default_branch}` };
   }
@@ -150,6 +147,10 @@ export function headControlledByAuthor(pr: {
  *   (`factory/build-<n>-<task id>`) in this repository, with every commit authored by the App.
  *   Whether its task is still on the approved board is read with the policy when the review
  *   decides, and again before the merge (`readPlannedTask()`).
+ * - the factory's own bump-deps pull request: opened by the App from `factory/bump-deps` in this
+ *   repository, with every commit authored by the App. A commit someone else pushed leaves it
+ *   eligible for a review, but not for the factory to merge (`mergeDecision()` refuses one
+ *   anyway, until its own file checks land).
  *
  * Before all of these: a head the factory itself rebased holds the conflict resolutions its
  * agent chose, code the pull request's author never wrote, so it is refused however eligible
@@ -190,18 +191,22 @@ async function eligibility(
         reason: "it implements a feature request, which its code owner merges",
       };
     }
+    if (pr.sameRepo && pr.headRef === BUMP_DEPS_BRANCH) {
+      if (!(await onlyAppCommits(github, ref, pr.number, pr.botLogin))) {
+        return {
+          eligible: false,
+          reason: "someone else pushed commits to this bump-deps pull request",
+        };
+      }
+      return { eligible: true, as: "bump-deps" };
+    }
     const build = pr.sameRepo ? parseBuildBranch(pr.headRef) : null;
     // Triage's old fix branches (`factory/triage-<n>`) are among these: the factory no longer
     // opens them, so one left from before is not the factory's to merge.
     if (!build) {
       return { eligible: false, reason: "the factory opened it, but not as a planned task" };
     }
-    const commits = await github.paginate(github.rest.pulls.listCommits, {
-      ...ref,
-      pull_number: pr.number,
-      per_page: 100,
-    });
-    if (commits.some((commit) => commit.author?.login !== pr.botLogin)) {
+    if (!(await onlyAppCommits(github, ref, pr.number, pr.botLogin))) {
       return { eligible: false, reason: "someone else pushed commits to this planned task" };
     }
     return { eligible: true, as: "planned-task", ...build };
@@ -214,6 +219,25 @@ async function eligibility(
     eligible: false,
     reason: `its author cannot push to the repository, so a maintainer merges it`,
   };
+}
+
+/**
+ * Whether every commit GitHub lists on pull request `number` was authored by the App: a commit
+ * anyone else pushed is code the factory's agent never wrote, so it is not the factory's to merge.
+ * Paginated, as a long-lived pull request can have more commits than one page.
+ */
+async function onlyAppCommits(
+  github: Octokit,
+  ref: RepoRef,
+  number: number,
+  botLogin: string,
+): Promise<boolean> {
+  const commits = await github.paginate(github.rest.pulls.listCommits, {
+    ...ref,
+    pull_number: number,
+    per_page: 100,
+  });
+  return commits.every((commit) => commit.author?.login === botLogin);
 }
 
 /**

@@ -2,7 +2,6 @@
  * Which webhook deliveries start a review run. Pure, so it is unit-tested; `src/index.ts`
  * verifies the signature and hands the trigger to the pull request's agent.
  */
-import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import { CAPTAIN_COMMAND, isCaptainCommand } from "../captain/webhook.ts";
 import { FIX_COMMAND, fixRequestText } from "../fix-command.ts";
 import type { Authority } from "../run-queue-decision.ts";
@@ -19,8 +18,9 @@ export { FIX_COMMAND };
  * What started a review run. `command` is checked again by the workflow; `fix-command` is a
  * writer's `/fix` comment on a build pull request, which the workflow reads live and hands to the
  * issue's plan agent (`src/fix-command.ts`); `build` is the build workflow handing over a planned
- * task's pull request, and
- * `rebase` the rebase queue handing over the pull request it just rebased (`src/rebase/`), whose
+ * task's pull request, and `bump-deps` the bump-deps workflow handing over its own (which no review
+ * merges yet: `mergeDecision()` in `report.ts` refuses one until its own file checks land);
+ * `rebase` is the rebase queue handing over the pull request it just rebased (`src/rebase/`), whose
  * head the review refuses to merge until a person takes it over (`eligibility()` in `pr.ts`).
  */
 export type TriggerKind =
@@ -31,6 +31,7 @@ export type TriggerKind =
   | "command"
   | "fix-command"
   | "build"
+  | "bump-deps"
   | "rebase";
 
 /** A request to review one pull request; also the ReviewWorkflow's params. */
@@ -39,8 +40,9 @@ export interface Trigger {
   kind: TriggerKind;
   /**
    * GitHub's `X-GitHub-Delivery`, or the hand-over id of the workflow handing it over:
-   * `build-<sha>` (`handOverId()`), or `rebase-<sha>-<entry delivery>`, the rebase queue's
-   * (`handOverId()` in `src/rebase/webhook.ts`). Part of the run id, so redeliveries dedupe.
+   * `build-<sha>` or `bump-deps-<sha>` (`handOverId()`), or `rebase-<sha>-<entry delivery>`, the
+   * rebase queue's (`handOverId()` in `src/rebase/webhook.ts`). Part of the run id, so
+   * redeliveries dedupe.
    */
   deliveryId: string;
   /** Who commented, for `command` and `fix-command`. */
@@ -72,12 +74,12 @@ export function reviewRunId(trigger: Pick<Trigger, "pr" | "deliveryId">): string
 }
 
 /**
- * The delivery id of a hand-over from the build workflow: `kind` and the head
+ * The delivery id of a hand-over from the build or bump-deps workflow: `kind` and the head
  * commit, so a retried hand-over finds its run instead of starting another, and a new head gets
  * a new one. The rebase queue's hand-over id has the same shape, from its own `handOverId()`
  * in `src/rebase/webhook.ts`.
  */
-export function handOverId(kind: "build", headSha: string): string {
+export function handOverId(kind: "build" | "bump-deps", headSha: string): string {
   return `${kind}-${headSha.slice(0, 12)}`;
 }
 
@@ -118,10 +120,11 @@ export function isPullRequestEvent(event: string, payload: WebhookPayload): bool
  *   `fix-command`: the workflow reads the pull request and the comment live, and hands the
  *   request to the issue's plan agent, whose scheduler decides whether a fix round starts.
  *
- * Bots (the factory included: build and the rebase queue hand their pull requests over
- * directly), drafts, closed pull requests, `review: skip`, bump-deps' pull request and other
- * repositories never do. `review: skip` keeps the factory off a pull request's reviews; a `/fix`
- * asks for a fix round, not a review, so it is routed anyway.
+ * Bots (the factory included: build, bump-deps and the rebase queue hand their pull requests over
+ * directly), drafts, closed pull requests, `review: skip` and other repositories never do.
+ * `review: skip` keeps the factory off a pull request's reviews; a `/fix` asks for a fix round,
+ * not a review, so it is routed anyway. bump-deps' pull request is reviewed like any other: its
+ * workflow hands it over, and a maintainer's `/review` on it starts a run too.
  */
 export function route(
   event: string,
@@ -143,8 +146,6 @@ export function route(
     if (pr.draft) return { ignore: "pull request is a draft" };
     if (hasLabel(labelNames(pr.labels ?? []), SKIP_LABEL))
       return { ignore: `labeled ${SKIP_LABEL}` };
-    if (pr.head?.ref === BUMP_DEPS_BRANCH)
-      return { ignore: "bump-deps' pull request, which the factory does not review" };
     return { trigger: { pr: pr.number, kind, deliveryId } };
   }
 
