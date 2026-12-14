@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { CAPTAIN_COMMAND } from "../captain/webhook.ts";
 import { handOverId as rebaseHandOverId } from "../rebase/webhook.ts";
 import { decide } from "../run-queue-decision.ts";
 import type { WebhookPayload } from "../webhook.ts";
@@ -165,6 +166,25 @@ describe("route", () => {
     const onIssue = commentPayload("/fix rename it");
     delete onIssue.issue!.pull_request;
     expect(route("issue_comment", onIssue, REPO, DELIVERY)).toHaveProperty("ignore");
+  });
+
+  it("leaves a captain mention to the captain, on a pull request and under a review thread", () => {
+    // The ignore names the mention, so the test shows the route's own guard, not another check.
+    expect(
+      route("issue_comment", commentPayload(`${CAPTAIN_COMMAND} is #7 solved?`), REPO, DELIVERY),
+    ).toEqual({ ignore: `comment starts with ${CAPTAIN_COMMAND}` });
+    const thread: WebhookPayload = {
+      action: "created",
+      sender: { login: "bob", type: "User" },
+      repository: { full_name: REPO },
+      pull_request: { number: 15, state: "open", labels: [] },
+      comment: {
+        id: COMMENT_ID,
+        body: `${CAPTAIN_COMMAND} is #7 solved?`,
+        user: { login: "bob", type: "User" },
+      },
+    };
+    expect(route("pull_request_review_comment", thread, REPO, DELIVERY)).toHaveProperty("ignore");
   });
 
   it("leaves comments on issues to triage", () => {

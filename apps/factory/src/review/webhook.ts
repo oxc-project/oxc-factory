@@ -3,6 +3,7 @@
  * verifies the signature and hands the trigger to the pull request's agent.
  */
 import { BUMP_DEPS_BRANCH } from "../branches.ts";
+import { CAPTAIN_COMMAND, isCaptainCommand } from "../captain/webhook.ts";
 import { FIX_COMMAND, fixRequestText } from "../fix-command.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
@@ -151,6 +152,10 @@ export function route(
     const issue = payload.issue;
     if (!issue || issue.pull_request === undefined) return { ignore: "not a pull request" };
     if (payload.action !== "created") return { ignore: `issue_comment.${payload.action}` };
+    // The mention is the captain's alone: a request on a pull request is never a review.
+    if (isCaptainCommand(payload.comment?.body)) {
+      return { ignore: `comment starts with ${CAPTAIN_COMMAND}` };
+    }
     if (issue.state !== "open") return { ignore: "pull request is closed" };
     const commenter = payload.comment?.user?.login;
     if (!commenter) return { ignore: "comment has no author" };
