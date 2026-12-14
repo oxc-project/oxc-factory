@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
+import type { RecordedVerdict } from "../review/planned.ts";
 import { createBuilder } from "./builder.ts";
 import type { BuildTrigger } from "./trigger.ts";
 
@@ -14,33 +15,46 @@ vi.spyOn(console, "log").mockImplementation(() => {});
 
 const BOARD = "b".repeat(40);
 const HEAD = "a".repeat(40);
+const REPO = "oxc-project/oxc-factory";
 
 /**
  * A Worker's env with a `BUILD_AGENT` namespace that records the agent names it is asked for and
- * the triggers the agents it hands out are enqueued with.
+ * the triggers the agents it hands out are enqueued with, and a `REVIEW_AGENT` namespace whose
+ * agent records the heads it is asked about and hands back `recorded`, the verdict a review posted
+ * on them (null while no review of the head recorded one).
  */
-function fakeEnv() {
+function fakeEnv(recorded: RecordedVerdict | null = null) {
   const names: string[] = [];
   const triggers: BuildTrigger[] = [];
-  const stub = {
+  const heads: string[] = [];
+  const buildStub = {
     __unsafe_ensureInitialized: async () => {},
     enqueue: async (trigger: BuildTrigger) => {
       triggers.push(trigger);
       return { status: "queued" };
     },
   };
-  const namespace = {
+  const reviewStub = {
+    __unsafe_ensureInitialized: async () => {},
+    verdict: async (head: string) => {
+      heads.push(head);
+      return recorded;
+    },
+  };
+  const namespace = (stub: object) => ({
     idFromName: (name: string) => {
       names.push(name);
       return name;
     },
     get: () => stub,
-  };
+  });
   const env = {
-    BUILD_AGENT: namespace,
-    PLAN_REPO: "oxc-project/oxc-factory",
+    BUILD_AGENT: namespace(buildStub),
+    REVIEW_AGENT: namespace(reviewStub),
+    PLAN_REPO: REPO,
+    REVIEW_REPO: REPO,
   } as unknown as Env;
-  return { env, names, triggers };
+  return { env, names, triggers, heads };
 }
 
 describe("Builder.dispatch", () => {
@@ -73,7 +87,7 @@ describe("Builder.dispatch", () => {
         board: BOARD,
       },
     ]);
-    expect(names).toEqual(["oxc-project/oxc-factory#42/t02"]);
+    expect(names).toEqual([`${REPO}#42/t02`]);
   });
 
   it("enqueues a review's round without a comment, and a build attempt as one", async () => {
@@ -102,5 +116,46 @@ describe("Builder.dispatch", () => {
 
   it("has no builder while the Worker binds no build agent", () => {
     expect(createBuilder({} as unknown as Env)).toBeNull();
+  });
+});
+
+describe("Builder.review", () => {
+  const counts = { blocking: 2, suggestion: 1, question: 0 };
+
+  it("hands the verdict and the findings the review posted, from the pull request's agent", async () => {
+    const { env, names, heads } = fakeEnv({
+      verdict: "request-changes",
+      runId: "review-7-1",
+      counts,
+    });
+    const builder = createBuilder(env)!;
+    expect(await builder.review(42, "t02", 7, HEAD)).toEqual({
+      verdict: "blocking",
+      counts: { blocking: 2, suggestion: 1, question: 0 },
+    });
+    expect(names).toEqual([`${REPO}#7`]);
+    expect(heads).toEqual([HEAD]);
+  });
+
+  it("hands a verdict recorded before the factory kept counts as no counts, never as zero", async () => {
+    const { env } = fakeEnv({ verdict: "approve", runId: "review-7-1" });
+    const builder = createBuilder(env)!;
+    expect(await builder.review(42, "t02", 7, HEAD)).toEqual({
+      verdict: "approve",
+      counts: null,
+    });
+  });
+
+  it("hands a comment verdict as none, with its counts", async () => {
+    const { env } = fakeEnv({ verdict: "comment", runId: "review-7-1", counts });
+    const builder = createBuilder(env)!;
+    expect(await builder.review(42, "t02", 7, HEAD)).toEqual({ verdict: "none", counts });
+  });
+
+  it("hands pending, and no counts, while no review of the head recorded a verdict", async () => {
+    const { env, heads } = fakeEnv(null);
+    const builder = createBuilder(env)!;
+    expect(await builder.review(42, "t02", 7, HEAD)).toEqual({ verdict: "pending", counts: null });
+    expect(heads).toEqual([HEAD]);
   });
 });

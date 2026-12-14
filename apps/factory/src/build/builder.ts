@@ -27,13 +27,15 @@ export function createBuilder(env: Env): Builder | null {
       );
     },
     /**
-     * The verdict the review agent recorded on the pull request's head (`scheduleVerdict()`):
-     * `pending` until a review of that commit posts one, so a push since the review is never
-     * ready on the old commit's approval.
+     * What the review agent recorded on the pull request's head: the verdict (`scheduleVerdict()`,
+     * `pending` until a review of that commit posts one, so a push since the review is never ready
+     * on the old commit's approval), and the findings that review posted, for the board's measures
+     * (`null` on a verdict recorded before the factory kept them).
      */
     async review(_issue, _task, pr, head) {
       const agent = await reviewAgent(env, pr);
-      return scheduleVerdict(await agent.verdict(head));
+      const recorded = await agent.verdict(head);
+      return { verdict: scheduleVerdict(recorded), counts: recorded?.counts ?? null };
     },
     async dispatch(issue, action) {
       const trigger = buildTrigger(issue, action);

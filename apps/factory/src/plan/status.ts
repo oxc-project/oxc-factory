@@ -1,11 +1,12 @@
 /**
  * `status.json`, the build status of an approved board (`docs/design/self-development-m2.md` §3):
  * its shape, `parseStatus()`, which checks a committed one against its board, `initialStatus()`
- * for a newly approved board, and `carryStatus()` across a re-plan. It sits beside `board.json`
- * and `approval.json` on `factory/plan-<n>`, and only the scheduler writes it. Pure, so it is
- * unit-tested.
+ * for a newly approved board, `carryStatus()` across a re-plan, and the board's measures
+ * (`measureBoard()`). It sits beside `board.json` and `approval.json` on `factory/plan-<n>`,
+ * and only the scheduler writes it. Pure, so it is unit-tested.
  */
 import { z } from "zod";
+import type { FindingCounts } from "../review/planned.ts";
 import type { Board, BoardTask } from "./board.ts";
 
 export const STATUS_FILE = "status.json";
@@ -75,6 +76,13 @@ export interface TaskStatus {
   /** Why it is `failed` or `needs-person`, as the factory wrote it (never agent text). */
   reason: string | null;
   /**
+   * The head of the last review the board's measures counted for it (`measureBoard()`): a later
+   * advance that reads the same head again counts nothing, and a new head counts as a new review.
+   * Absent before a review of its pull request is counted, and on a status written before the
+   * board kept measures.
+   */
+  review_counted?: string;
+  /**
    * A writer's `/fix` the scheduler granted but could not start, every slot being taken
    * (`MAX_RUNNING_TASKS`): the comment, the pull request it is on (the task's) and the head it
    * asked about. A later advance reads the comment again and starts the round when a slot frees,
@@ -88,6 +96,24 @@ export interface FixRequestStatus {
   comment: number;
   pr: number;
   head: string;
+}
+
+/**
+ * The board's measures (`docs/design/self-development-m2.md` §3): what the advance logs and the
+ * board page shows. Fix rounds are the ones a review asked for (`fix_rounds`), never a conflict's,
+ * so the measure stays on the review loop. Each pair is a numerator and the count it is a share
+ * of, so a reader divides them and a board with no merged task divides nothing.
+ */
+export interface BoardMeasures {
+  /** The fix rounds the board's merged tasks spent, and how many merged tasks they cover. */
+  merged_fix_rounds: { rounds: number; tasks: number };
+  /** The board's tasks a person must act on (`needs-person`), and how many tasks it has. */
+  needs_person: { tasks: number; total: number };
+  /**
+   * The findings the counted reviews posted, by severity, how many of them carry counts
+   * (`reviews`), and how many were recorded before the factory kept them (`unknown`).
+   */
+  findings: FindingCounts & { reviews: number; unknown: number };
 }
 
 export type BoardState = "building" | "stopped" | "done";
@@ -109,10 +135,36 @@ export interface BuildStatus {
    */
   handled_resume: number | null;
   tasks: TaskStatus[];
+  /**
+   * The board's measures, written on every advance (`measureBoard()`). Absent on a status written
+   * before the board kept them, which reads as no measures yet.
+   */
+  measures?: BoardMeasures;
 }
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const count = z.number().int().nonnegative();
+
+/**
+ * `BuildStatus.measures`: optional, since a status written before the board kept them has none.
+ * `parseStatus()` checks its shape only: the numbers are what the scheduler last counted, the
+ * findings are a running sum no task shows, and nothing merges or waits on them.
+ */
+const measuresSchema = z
+  .object({
+    merged_fix_rounds: z.object({ rounds: count, tasks: count }).strict(),
+    needs_person: z.object({ tasks: count, total: count }).strict(),
+    findings: z
+      .object({
+        blocking: count,
+        suggestion: count,
+        question: count,
+        reviews: count,
+        unknown: count,
+      })
+      .strict(),
+  })
+  .strict();
 
 const statusSchema = z
   .object({
@@ -123,6 +175,7 @@ const statusSchema = z
     sandbox_ms: count,
     budget_ms: count,
     handled_resume: z.number().int().positive().nullable(),
+    measures: measuresSchema.optional(),
     tasks: z.array(
       z
         .object({
@@ -138,6 +191,7 @@ const statusSchema = z
           pr: z.number().int().positive().nullable(),
           head: sha.nullable(),
           reason: z.string().max(500).nullable(),
+          review_counted: sha.optional(),
           fix_request: z
             .object({
               comment: z.number().int().positive(),
@@ -287,6 +341,66 @@ export function parseStatus(
   return { ok: true, status };
 }
 
+/** One review an advance read on a task's pull request, as the board's measures count it. */
+export interface CountedReview {
+  /** The head the review reviewed. */
+  head: string;
+  /**
+   * The findings it posted, by severity; null for a review recorded before the factory kept them,
+   * which counts as unknown, never as zero findings.
+   */
+  counts: FindingCounts | null;
+}
+
+/** The measures of a board no review has counted yet, with no task merged or waiting for a person. */
+function emptyMeasures(): BoardMeasures {
+  return {
+    merged_fix_rounds: { rounds: 0, tasks: 0 },
+    needs_person: { tasks: 0, total: 0 },
+    findings: { blocking: 0, suggestion: 0, question: 0, reviews: 0, unknown: 0 },
+  };
+}
+
+/**
+ * The board's measures (`BoardMeasures`) of `status`, with `reviews` (the reviews this advance
+ * read, by task id) counted in: the fix rounds its merged tasks spent, the tasks a person must act
+ * on, and the findings the reviews posted, by severity. A review counts once: the task keeps the
+ * head it counted (`TaskStatus.review_counted`), so an advance that reads the same head again adds
+ * nothing, and a new head counts as a new review. A review with no counts was recorded before the
+ * factory kept them, so it counts as unknown, never as zero findings. Sets `status.measures` and
+ * each counted task's head, and returns the measures.
+ */
+export function measureBoard(
+  status: BuildStatus,
+  reviews: Readonly<Record<string, CountedReview>>,
+): BoardMeasures {
+  const measures = status.measures ? structuredClone(status.measures) : emptyMeasures();
+  for (const task of status.tasks) {
+    const review = reviews[task.id];
+    if (!review || task.review_counted === review.head) continue;
+    if (review.counts) {
+      measures.findings.blocking += review.counts.blocking;
+      measures.findings.suggestion += review.counts.suggestion;
+      measures.findings.question += review.counts.question;
+      measures.findings.reviews += 1;
+    } else {
+      measures.findings.unknown += 1;
+    }
+    task.review_counted = review.head;
+  }
+  const merged = status.tasks.filter((task) => task.state === "merged");
+  measures.merged_fix_rounds = {
+    rounds: merged.reduce((sum, task) => sum + task.fix_rounds, 0),
+    tasks: merged.length,
+  };
+  measures.needs_person = {
+    tasks: status.tasks.filter((task) => task.state === "needs-person").length,
+    total: status.tasks.length,
+  };
+  status.measures = measures;
+  return measures;
+}
+
 function freshTask(task: BoardTask): TaskStatus {
   return {
     id: task.id,
@@ -307,7 +421,7 @@ function freshTask(task: BoardTask): TaskStatus {
  * `budgetMs` of sandbox time (`BOARD_BUDGET_MS` in `schedule.ts`).
  */
 export function initialStatus(board: Board, boardSha: string, budgetMs: number): BuildStatus {
-  return {
+  const status: BuildStatus = {
     version: 1,
     board_sha: boardSha,
     state: "building",
@@ -317,6 +431,9 @@ export function initialStatus(board: Board, boardSha: string, budgetMs: number):
     handled_resume: null,
     tasks: board.tasks.map(freshTask),
   };
+  // Nothing started, no review counted: the measures of a board that has done nothing yet.
+  measureBoard(status, {});
+  return status;
 }
 
 /** Whether a re-plan left a task as it was, so its merge still counts. */
@@ -358,6 +475,9 @@ export function carryStatus(
     }
     return freshTask(task);
   });
+  // The measures start over with the re-planned tasks: a carried merge keeps no rounds, and no
+  // review of the replaced board's pull requests is counted for the new one.
+  measureBoard(next, {});
   if (next.tasks.every((task) => task.state === "merged")) next.state = "done";
   return next;
 }

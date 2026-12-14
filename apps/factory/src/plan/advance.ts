@@ -11,7 +11,7 @@ import {
   type Action,
   type PersonMerge,
   type PullFacts,
-  type ReviewVerdict,
+  type ReviewedPull,
   type RunOutcome,
 } from "./schedule.ts";
 import {
@@ -51,8 +51,12 @@ export interface Builder {
    * (`legacyOutcome()`).
    */
   outcome(issue: number, board: string, task: TaskStatus, approvedAt: string): Promise<RunOutcome>;
-  /** The review agent's recorded verdict on the task's pull request at `head`. */
-  review(issue: number, task: string, pr: number, head: string): Promise<ReviewVerdict>;
+  /**
+   * The review agent's recorded verdict on the task's pull request at `head`, with the findings
+   * that review posted (`ReviewedPull`): the scheduler decides with the verdict and counts the
+   * findings in the board's measures.
+   */
+  review(issue: number, task: string, pr: number, head: string): Promise<ReviewedPull>;
   /** Starts the run of `action`; a repeat of one that arrived starts nothing new. */
   dispatch(issue: number, action: BuildAction): Promise<void>;
 }
