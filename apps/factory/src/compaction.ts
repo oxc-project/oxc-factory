@@ -27,8 +27,12 @@ import { REPORT_TOOL } from "./build/prompt.ts";
  * review, a writer's `/fix` request, the skill and a gate's output (`<plan>`, `<task>`,
  * `<review>`, `<request>`, `<skill>`, `<gate>`); the triage agent wraps the issue, its
  * comments, the other open issues and an approval (`<issue>`, `<body>`, `<comment>`,
- * `<open-issues>`, `<approval>`). Every agent extends `SandboxAgent`, so every one of them
- * compacts with this list: a prompt that starts wrapping data in a new tag adds it here.
+ * `<open-issues>`, `<approval>`); the captain wraps the request it answers, the issue or pull
+ * request it sits on, the issues and pull requests that links, the factory's record of earlier
+ * requests and the skill (`<request>`, `<issue>`, `<pull_request>`, `<body>`, `<comments>`,
+ * `<comment>`, `<files>`, `<linked>`, `<record>`, `<skill>`). Every agent extends
+ * `SandboxAgent`, so every one of them compacts with this list: a prompt that starts wrapping
+ * data in a new tag adds it here.
  */
 export const WRAPPED_TAGS = [
   "approval",
@@ -39,10 +43,12 @@ export const WRAPPED_TAGS = [
   "files",
   "gate",
   "issue",
+  "linked",
   "open-issues",
   "plan",
   "previous-plan",
   "pull_request",
+  "record",
   "request",
   "review",
   "skill",
