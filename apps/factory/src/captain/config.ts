@@ -100,10 +100,22 @@ export async function readCaptainConfig(
 }
 
 /**
+ * The App's own client: `new App({ appId, privateKey }).octokit`, which `getRepoInstallation`
+ * takes, since it needs a JWT rather than an installation token. A test's fake fits it too.
+ */
+export interface AppClient {
+  rest: {
+    apps: {
+      getRepoInstallation(ref: RepoRef): Promise<{ data: { id: number } }>;
+    };
+  };
+}
+
+/**
  * Whether the App is installed on `fullName`, read live: false when GitHub answers 404. Needs the
  * App's own client (`app.octokit`), since `getRepoInstallation` takes a JWT.
  */
-export async function appInstalled(app: Octokit, fullName: string): Promise<boolean> {
+export async function appInstalled(app: AppClient, fullName: string): Promise<boolean> {
   try {
     await app.rest.apps.getRepoInstallation(parseRepo(fullName));
     return true;

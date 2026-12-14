@@ -46,7 +46,15 @@ export const MAX_MODELS_BYTES = 4 * 1024;
  * The names `FACTORY_MODELS` and a repository's `.agents/models.json` key their entries by: each
  * agent class's `snapshotName`, since `BumpAgent` has no `agentName`.
  */
-export const AGENT_NAMES = ["build", "bump-deps", "plan", "rebase", "review", "triage"] as const;
+export const AGENT_NAMES = [
+  "build",
+  "bump-deps",
+  "captain",
+  "plan",
+  "rebase",
+  "review",
+  "triage",
+] as const;
 
 /**
  * A Workers AI model id, as `agents/models/ai-sdk` takes it. Its ids are a union of literals, so a

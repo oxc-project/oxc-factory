@@ -14,11 +14,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const WORKFLOWS = ["bump-deps", "triage", "review", "rebase", "plan", "build"] as const;
+const WORKFLOWS = ["bump-deps", "triage", "captain", "review", "rebase", "plan", "build"] as const;
 /** The prefixes of each workflow's run ids: a plan run's id starts with its trigger's kind. */
 const RUN_ID_PREFIXES: Record<(typeof WORKFLOWS)[number], string[]> = {
   "bump-deps": ["bump-"],
   triage: ["triage-"],
+  captain: ["captain-"],
   review: ["review-"],
   rebase: ["rebase-"],
   plan: ["plan-", "approve-", "implement-", "answer-", "advance-"],

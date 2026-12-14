@@ -1,0 +1,331 @@
+/**
+ * The captain Workflow in workerd: a maintainer's `@oxc-captain` mention, from the signed webhook
+ * delivery to the one reply it gets (`docs/design/captain-agent.md` §1, §5).
+ *
+ * The fakes answer GitHub and the model, and the run reads GitHub with its own per-turn read-only
+ * token, which the test shows never reaches the sandbox, a tool's output or a step's result, and is
+ * revoked when the turn ends. Nothing here scripts a step: what runs is what production runs, so a
+ * run that holds its turn holds it in the model call.
+ */
+import { env } from "cloudflare:workers";
+import { getAgentByName } from "agents";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import type { CaptainAgent } from "../../captain/agent.ts";
+import { captainRunId } from "../../captain/webhook.ts";
+import { triageRunId } from "../../triage/webhook.ts";
+import { fakeSandbox } from "../fakes/container.ts";
+import { fakeGitHub } from "../fakes/github.ts";
+import { fakeModel } from "../fakes/model.ts";
+import { reset, setupFakes, teardownFakes, trackRun, type RunHandle } from "../fakes/runs.ts";
+import { terminateRun, waitForRunStatus } from "../queues/support.ts";
+import { post } from "../webhook/delivery.ts";
+
+const REPO = "oxc-project/oxc-factory";
+/** The issue the maintainer asks on. */
+const ISSUE = 191;
+/** The issue the request asks about, which the read tools then read. */
+const SOLVED = 7;
+const REQUEST = "@oxc-captain is #7 already solved?";
+const ANSWER = `Yes: #${SOLVED} was solved by pull request #12 (commit abc1234).`;
+const FINDINGS = [`#12 solved it at abc1234`];
+const SKILL = "---\nname: answer\ndescription: answer a maintainer's request\n---\nAnswer it.\n";
+
+/** A captain run's id, as the webhook derives it from the delivery. */
+function runIdOf(deliveryId: string): string {
+  return captainRunId({ issue: ISSUE, deliveryId });
+}
+
+/** An `issue_comment` `created` delivery: a person's comment on issue `number`. */
+function commentDelivery(options: {
+  deliveryId: string;
+  comment: number;
+  user?: string;
+  body?: string;
+  number?: number;
+}) {
+  const user = options.user ?? "maintainer";
+  const author = { login: user, type: "User" as const };
+  return {
+    event: "issue_comment",
+    deliveryId: options.deliveryId,
+    payload: {
+      action: "created",
+      sender: author,
+      repository: { full_name: REPO },
+      issue: { number: options.number ?? ISSUE, state: "open", labels: [] },
+      comment: { id: options.comment, body: options.body ?? REQUEST, user: author },
+    },
+  };
+}
+
+/** The report the fake model returns for the answer turn. */
+const REPORT = { answer: ANSWER, findings: FINDINGS };
+
+/** The installation tokens the captain asked for to read GitHub, rather than to connect the App. */
+function readTokens() {
+  return fakeGitHub().tokenRequests.filter((request) => request.permissions?.issues === "read");
+}
+
+/** The comments the App posted on the issue, oldest first. */
+function posted(): string[] {
+  const bot = "oxc-factory[bot]";
+  return (fakeGitHub().issue(ISSUE)?.comments ?? [])
+    .filter((comment) => comment.user.login === bot)
+    .map((comment) => comment.body);
+}
+
+/** The request's comment, seeded as the maintainer wrote it, and its id. */
+function seedRequest(user = "maintainer"): number {
+  return fakeGitHub().seedComment(ISSUE, { body: REQUEST, user }).id;
+}
+
+/** Waits until `check` holds, or fails after `timeoutMs`. */
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("The condition the test waited for never held.");
+}
+
+describe("the captain Workflow", () => {
+  /** The runs each test started, stopped after it: none may keep running into the next test. */
+  const started: RunHandle[] = [];
+
+  beforeAll(setupFakes);
+  afterAll(teardownFakes);
+  beforeEach(async () => {
+    reset();
+    const github = fakeGitHub()
+      .seedRepository({ owner: "oxc-project", repo: "oxc-factory" })
+      .seedPermission("maintainer", "admin")
+      .seedPermission("writer", "write")
+      .seedPermission("outsider", "read");
+    const head = await github.seedCommit({
+      message: "Seed the repository",
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/skills/captain/answer/SKILL.md": SKILL,
+        ".agents/captain.json": '{"repositories": ["oxc-project/oxc"]}',
+      },
+    });
+    github.seedBranch("main", head);
+    // The allowlist's other repository: installed, and public, so the turn may read it.
+    github.seedInstalledRepository("oxc-project/oxc");
+    github.seedIssue({
+      number: SOLVED,
+      title: "The logs script crashes with --dry-run",
+      body: "Run it with --dry-run and it crashes.",
+      state: "closed",
+    });
+    github.seedIssue({
+      number: ISSUE,
+      title: "Is the logs crash solved?",
+      body: "The crash we saw last week.",
+      user: "reporter",
+      events: [
+        {
+          event: "cross-referenced",
+          source: { number: SOLVED, title: "The logs script crashes with --dry-run" },
+        },
+      ],
+    });
+    fakeModel()
+      .answer({
+        when: REQUEST,
+        times: 1,
+        toolCalls: [{ name: "read_issue", args: { number: SOLVED } }],
+      })
+      .answer({ when: REQUEST, toolCalls: [{ name: "think_final_answer", args: REPORT }] });
+  });
+  afterEach(async () => {
+    fakeModel().release();
+    for (const run of started.splice(0)) {
+      await run.terminate().catch(() => {});
+      await run.dispose().catch(() => {});
+    }
+  });
+
+  it("answers a maintainer's mention with one read-only reply", async () => {
+    const comment = seedRequest();
+    const delivery = commentDelivery({ deliveryId: "d1", comment });
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d1"));
+    started.push(run);
+
+    const response = await post(delivery);
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ disposition: "started", id: runIdOf("d1") });
+
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d1"), "complete");
+    expect(await run.output()).toMatchObject({ status: "answered", comment });
+
+    // One reply, the answer, quoting the request it answers.
+    const comments = posted();
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toContain(ANSWER);
+    expect(comments[0]).toContain("is #7 already solved?");
+    expect(comments[0]).toContain(`oxc-factory:captain run=${runIdOf("d1")}`);
+
+    // The turn read the issue it was asked about with its read tools, on a read-only token.
+    expect(fakeGitHub().requests).toContainEqual({
+      method: "GET",
+      url: "https://api.github.com/repos/oxc-project/oxc-factory/issues/7",
+    });
+    const tokens = readTokens();
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0]?.repositories).toEqual(["oxc-factory", "oxc"]);
+    expect(tokens[0]?.permissions).toMatchObject({
+      issues: "read",
+      pull_requests: "read",
+      contents: "read",
+      checks: "read",
+      actions: "read",
+    });
+    // The read token is revoked when the turn ends, so GitHub no longer lists it. (The App's own
+    // client mints a token for each connect, which the factory does not revoke.)
+    const read = tokens[0]?.token ?? "";
+    expect(read).toContain("ghs_");
+    expect(fakeGitHub().tokens).not.toContain(read);
+    expect(fakeGitHub().requests).toContainEqual({
+      method: "DELETE",
+      url: "https://api.github.com/installation/token",
+    });
+
+    // The prompt gave the turn the request as the one instruction, and the rest as data.
+    const asked = fakeModel().requests[0]?.lastUserText ?? "";
+    expect(asked).toContain(`<request comment="${comment}" author="maintainer">`);
+    expect(asked).toContain("is #7 already solved?");
+    expect(asked).toContain("<body>");
+    expect(asked).toContain("<linked>");
+    expect(asked).toContain("<record>");
+    expect(asked).toContain("<skill>");
+
+    // The thread's record now holds what this request found, for the next one on the thread.
+    const record = await (await captainAgent(ISSUE)).record();
+    expect(record).toHaveLength(1);
+    expect(record[0]).toMatchObject({ comment, author: "maintainer", findings: FINDINGS });
+  });
+
+  it("never lets the read token reach the sandbox, a tool result or a step result", async () => {
+    const comment = seedRequest();
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d2"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "d2", comment }));
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d2"), "complete");
+
+    // The turn did read GitHub, so a token existed for it.
+    expect(readTokens().length).toBeGreaterThan(0);
+    const secrets = (value: unknown) => JSON.stringify(value).includes("ghs_");
+    // Not in what the turn was asked, in its tool results (the messages the model then saw) or in
+    // the report the run stored as its answer step's result.
+    expect(secrets(await run.step("answer:submit"))).toBe(false);
+    expect(secrets(fakeModel().requests)).toBe(false);
+    // Nor in the sandbox, which the turn never even started.
+    expect(
+      fakeSandbox()
+        .commands.map((command) => command.line)
+        .join("\n"),
+    ).not.toContain("ghs_");
+    expect(fakeSandbox().starts).toHaveLength(0);
+    // And revoked when the turn ended, so nothing the run leaves behind can read GitHub again.
+    expect(fakeGitHub().tokens).not.toContain(readTokens()[0]?.token);
+  });
+
+  it("starts nothing for a writer without maintain, an outsider, and an issue body", async () => {
+    for (const [deliveryId, user] of [
+      ["d3", "writer"],
+      ["d4", "outsider"],
+    ] as const) {
+      const comment = seedRequest(user);
+      const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf(deliveryId));
+      started.push(run);
+      const response = await post(commentDelivery({ deliveryId, comment, user }));
+      expect(response.status).toBe(202);
+      // The queue had nothing active, so it started the run; the run re-reads the comment and
+      // refuses it, which is what the requester sees: no reply at all.
+      await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf(deliveryId), "complete");
+      expect(await run.output()).toEqual({
+        status: "refused",
+        reason: "its author is not a maintainer of the repository",
+      });
+      expect(posted()).toEqual([]);
+      expect(readTokens()).toEqual([]);
+    }
+
+    // An issue's body is not a comment, so the captain's route ignores it and no captain run
+    // starts. (Triage takes the issue, as it takes any new issue; the test stops its run.)
+    const response = await post({
+      event: "issues",
+      deliveryId: "d5",
+      payload: {
+        action: "opened",
+        sender: { login: "maintainer", type: "User" },
+        repository: { full_name: REPO },
+        issue: { number: ISSUE, state: "open", labels: [] },
+      },
+    });
+    expect(response.status).toBe(202);
+    await terminateRun("TRIAGE_WORKFLOW", triageRunId({ issue: ISSUE, deliveryId: "d5" }));
+    expect(await runStatusOf(runIdOf("d5"))).toBeNull();
+    expect(readTokens()).toEqual([]);
+  });
+
+  it("notes the request a newer one replaced, from the reply step, not the webhook", async () => {
+    // The first run holds its turn in the model call, so the queue has one active run.
+    fakeModel().hold();
+    const first = seedRequest();
+    const runA = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d6"));
+    started.push(runA);
+    await post(commentDelivery({ deliveryId: "d6", comment: first }));
+    await waitFor(async () => (await runStatusOf(runIdOf("d6"))) === "running");
+    await waitFor(async () => fakeModel().requests.length > 0);
+
+    // One request waits, then a third replaces it in the one pending slot.
+    const second = fakeGitHub().seedComment(ISSUE, {
+      body: "@oxc-captain and #12?",
+      user: "maintainer",
+    }).id;
+    const queued = await post(commentDelivery({ deliveryId: "d7", comment: second }));
+    expect(await queued.json()).toEqual({ disposition: "queued", id: runIdOf("d7") });
+    const third = fakeGitHub().seedComment(ISSUE, {
+      body: "@oxc-captain and #13?",
+      user: "maintainer",
+    }).id;
+    const replacing = await post(commentDelivery({ deliveryId: "d8", comment: third }));
+    expect(await replacing.json()).toEqual({ disposition: "queued", id: runIdOf("d8") });
+
+    // The webhook posted nothing: the queue recorded the request it could not take.
+    expect(posted()).toEqual([]);
+
+    // The active run's reply step posts its answer and the one fixed note for the replaced request.
+    fakeModel().release();
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d6"), "complete");
+    const notes = posted().filter((body) => body.includes("could not take this request"));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain(`oxc-factory:captain run=${runIdOf("d7")}`);
+    expect(notes[0]).toContain("Mention the captain again once that run ends.");
+
+    // The request that replaced the waiting one starts once the active run reports: stop it here,
+    // so no run outlives the test (`docs/workers-tests.md`).
+    await waitFor(async () => (await runStatusOf(runIdOf("d8"))) !== null);
+    await terminateRun("CAPTAIN_WORKFLOW", runIdOf("d8"));
+  });
+});
+
+/** The captain agent of `issue`, as the webhook's route reaches it. */
+async function captainAgent(issue: number): Promise<DurableObjectStub<CaptainAgent>> {
+  const namespace = env.CAPTAIN_AGENT as DurableObjectNamespace<CaptainAgent>;
+  return await getAgentByName(namespace, `${REPO}#${issue}`);
+}
+
+/** The Workflows API's status of a captain run, or null when there is no such run. */
+async function runStatusOf(id: string): Promise<string | null> {
+  try {
+    const { status } = await (await env.CAPTAIN_WORKFLOW.get(id)).status();
+    return status;
+  } catch {
+    return null;
+  }
+}

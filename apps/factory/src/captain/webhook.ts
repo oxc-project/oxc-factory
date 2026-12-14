@@ -28,6 +28,12 @@ export interface Trigger {
   comment: number;
   /** GitHub's `X-GitHub-Delivery`. Part of the run id, so redeliveries dedupe. */
   deliveryId: string;
+  /**
+   * The login GitHub says sent the delivery. The queue checks it live for `maintain` or `admin`
+   * before a request takes or displaces the pending slot; the run re-reads the comment by id and
+   * checks its author, so this login never decides on its own.
+   */
+  sender: string;
 }
 
 export type Route = { trigger: Trigger } | { ignore: string };
@@ -81,7 +87,9 @@ export function route(
   const target = kind === "issue" ? payload.issue : payload.pull_request;
   if (!target) return { ignore: `${event} names no issue or pull request` };
   if (comment.id === undefined) return { ignore: "comment has no id" };
+  const sender = payload.sender?.login;
+  if (sender === undefined) return { ignore: `${event} names no sender` };
   return {
-    trigger: { issue: target.number, kind, comment: comment.id, deliveryId },
+    trigger: { issue: target.number, kind, comment: comment.id, deliveryId, sender },
   };
 }

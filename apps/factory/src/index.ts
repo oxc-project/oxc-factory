@@ -1,4 +1,12 @@
-import { bumpAgent, planAgent, rebaseQueueAgent, reviewAgent, triageAgent } from "./agents.ts";
+import {
+  bumpAgent,
+  captainAgent,
+  planAgent,
+  rebaseQueueAgent,
+  reviewAgent,
+  triageAgent,
+} from "./agents.ts";
+import { route as routeCaptain } from "./captain/webhook.ts";
 import { log } from "./log.ts";
 import { routeBuildClosed, route as routePlan, type PlanTrigger } from "./plan/webhook.ts";
 import {
@@ -18,6 +26,8 @@ export { BuildAgent } from "./build/agent.ts";
 export { BuildWorkflow } from "./build/workflow.ts";
 export { BumpAgent } from "./bump-deps/agent.ts";
 export { BumpDepsWorkflow } from "./bump-deps/workflow.ts";
+export { CaptainAgent } from "./captain/agent.ts";
+export { CaptainWorkflow } from "./captain/workflow.ts";
 export { PlanAgent } from "./plan/agent.ts";
 export { PlanWorkflow } from "./plan/workflow.ts";
 export { RebaseAgent } from "./rebase/agent.ts";
@@ -112,6 +122,23 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     payload = JSON.parse(new TextDecoder().decode(body)) as WebhookPayload;
   } catch {
     return new Response("Invalid JSON", { status: 400 });
+  }
+
+  // The captain's mention is the captain's alone, so its route comes first: a request on a
+  // `plan:` issue is never read as an answer, and one on a pull request is never a review. The
+  // handler only enqueues: the run re-reads the comment, checks its author live and replies.
+  const captain = routeCaptain(event, payload, env.CAPTAIN_REPO, deliveryId);
+  if ("trigger" in captain) {
+    const trigger = captain.trigger;
+    const result = await (await captainAgent(env, trigger.issue)).enqueue(trigger);
+    log("webhook-routed", {
+      event,
+      action: payload.action,
+      agent: "captain",
+      trigger,
+      ...result,
+    });
+    return Response.json(result, { status: 202 });
   }
 
   // A pull request event goes to the rebase queue when it adds the merge label to a pull

@@ -58,7 +58,7 @@ describe("route", () => {
     expect(
       route("issue_comment", commentPayload(`${CAPTAIN_COMMAND} is #7 solved?`), REPO, DELIVERY),
     ).toEqual({
-      trigger: { issue: 7, kind: "issue", comment: 900, deliveryId: DELIVERY },
+      trigger: { issue: 7, kind: "issue", comment: 900, deliveryId: DELIVERY, sender: "alice" },
     });
   });
 
@@ -71,8 +71,14 @@ describe("route", () => {
         DELIVERY,
       ),
     ).toEqual({
-      trigger: { issue: 15, kind: "issue", comment: 900, deliveryId: DELIVERY },
+      trigger: { issue: 15, kind: "issue", comment: 900, deliveryId: DELIVERY, sender: "alice" },
     });
+  });
+
+  it("ignores a delivery that names no sender, since the queue checks one live", () => {
+    const payload = commentPayload(`${CAPTAIN_COMMAND} is #7 solved?`);
+    delete payload.sender;
+    expect(route("issue_comment", payload, REPO, DELIVERY)).toHaveProperty("ignore");
   });
 
   it("routes a person's mention under a review thread, read as a review comment", () => {
@@ -84,7 +90,7 @@ describe("route", () => {
         DELIVERY,
       ),
     ).toEqual({
-      trigger: { issue: 15, kind: "review", comment: 901, deliveryId: DELIVERY },
+      trigger: { issue: 15, kind: "review", comment: 901, deliveryId: DELIVERY, sender: "alice" },
     });
   });
 

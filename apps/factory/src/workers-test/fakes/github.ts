@@ -63,6 +63,19 @@ export interface FakeEvent {
   createdAt: string;
   /** The label a `labeled` or `unlabeled` event added or removed. */
   label?: string;
+  /** What a `cross-referenced` event points at: the issue or pull request the thread links. */
+  source?: CrossReference;
+}
+
+/** The issue or pull request a `cross-referenced` timeline event names. */
+export interface CrossReference {
+  number: number;
+  title: string;
+  state?: "open" | "closed";
+  /** Whether it is a pull request rather than an issue. */
+  pullRequest?: boolean;
+  /** The repository it lives in, `owner/repo`; this one by default. */
+  repo?: string;
 }
 
 /** An issue, or the issue side of a pull request. */
@@ -138,6 +151,8 @@ export interface SeedThread {
   /** The id of the inline review comment the thread starts with, as the verdict records it. */
   comment: number;
   body: string;
+  /** Who wrote the thread's first comment: the App by default, or a person's login. */
+  user?: string;
   /** Whether a person resolved it already. */
   resolved?: boolean;
   /** The bodies of the replies it already holds, oldest first, as a retried answer left them. */
@@ -244,7 +259,13 @@ export interface SeedIssueOptions {
    * The issue's timeline events, oldest first, e.g. `{ event: "labeled", label: "plan: run",
    * actor: "maintainer" }` for `lastLabeled()`. Seeded labels make no event of their own.
    */
-  events?: readonly { event: string; actor?: string; label?: string; createdAt?: string }[];
+  events?: readonly {
+    event: string;
+    actor?: string;
+    label?: string;
+    createdAt?: string;
+    source?: CrossReference;
+  }[];
   createdAt?: string;
   updatedAt?: string;
   closedAt?: string | null;
@@ -287,6 +308,19 @@ export interface SeedPullOptions {
   events?: SeedIssueOptions["events"];
 }
 
+/** A collaborator's role on the repository, as GitHub's `role_name` names it. */
+export type FakePermission = "admin" | "maintain" | "write" | "read" | "none";
+
+/** An installation token the factory asked for, and what it asked the token to cover. */
+export interface FakeTokenRequest {
+  installation: number;
+  /** The token GitHub answered with. */
+  token: string;
+  /** The repositories it named, `owner/repo`; undefined when it named none. */
+  repositories?: string[];
+  permissions?: Record<string, string>;
+}
+
 /** A GitHub API error: Octokit raises it from the status the fake answers. */
 function notFound(what: string): Response {
   return HttpResponse.json({ message: `Not Found: ${what}` }, { status: 404 });
@@ -325,15 +359,23 @@ export class FakeGitHub {
   #issues = new Map<number, FakeIssue>();
   #pulls = new Map<number, FakePull>();
   #labels = new Map<string, FakeLabel>();
-  #permissions = new Map<string, "admin" | "write" | "read" | "none">();
+  #permissions = new Map<string, FakePermission>();
   #installations = new Map<number, { id: number; slug: string; appId: string }>();
   #tokens: string[] = [];
+  #tokenRequests: FakeTokenRequest[] = [];
+  /** Other repositories the App is installed on, and whether they are private. */
+  #installed = new Map<string, { private: boolean }>();
   #appSlug = "oxc-factory";
   #requests: { method: string; url: string }[] = [];
 
   /** Every request the factory made through the fake, oldest first, for assertions. */
   get requests(): readonly { method: string; url: string }[] {
     return this.#requests;
+  }
+
+  /** Every installation token the factory asked for, oldest first, with what it named. */
+  get tokenRequests(): readonly FakeTokenRequest[] {
+    return this.#tokenRequests;
   }
 
   /** The installation tokens the factory minted and has not revoked. */
@@ -363,6 +405,8 @@ export class FakeGitHub {
     this.#permissions.clear();
     this.#installations.clear();
     this.#tokens = [];
+    this.#tokenRequests = [];
+    this.#installed.clear();
     this.#requests = [];
   }
 
@@ -378,6 +422,16 @@ export class FakeGitHub {
     this.#defaultBranch = options.defaultBranch ?? this.#defaultBranch;
     this.#appSlug = options.appSlug ?? this.#appSlug;
     this.#installations.set(1, { id: 1, slug: this.#appSlug, appId: "test-factory-app-id" });
+    return this;
+  }
+
+  /**
+   * Seeds another repository the App is installed on, public unless `options.private` is set:
+   * what the captain's allowlist may name, since a listed repository must be installed on and
+   * public to be read.
+   */
+  seedInstalledRepository(fullName: string, options: { private?: boolean } = {}): this {
+    this.#installed.set(fullName.toLowerCase(), { private: options.private ?? false });
     return this;
   }
 
@@ -526,7 +580,7 @@ export class FakeGitHub {
             path: "",
             line: null,
             body: thread.body,
-            user: this.#user(`${this.#appSlug}[bot]`),
+            user: this.#user(thread.user ?? `${this.#appSlug}[bot]`),
             createdAt: created,
             inReplyToId: null,
           },
@@ -614,8 +668,8 @@ export class FakeGitHub {
     return this.#refs.get(`refs/heads/${branch}`) ?? null;
   }
 
-  /** Gives `login` a permission on the repository: `admin`, `write`, `read` or `none`. */
-  seedPermission(login: string, permission: "admin" | "write" | "read" | "none"): this {
+  /** Gives `login` a permission on the repository, as GitHub's `role_name` names it. */
+  seedPermission(login: string, permission: FakePermission): this {
     this.#permissions.set(login, permission);
     return this;
   }
@@ -680,16 +734,27 @@ export class FakeGitHub {
       http.get(`${API}/repos/:owner/:repo/installation`, ({ params }) =>
         this.#installation(String(params.owner), String(params.repo)),
       ),
-      http.post(`${API}/app/installations/:id/access_tokens`, ({ params }) =>
-        this.#accessToken(Number(params.id)),
+      http.post(`${API}/app/installations/:id/access_tokens`, async ({ params, request }) =>
+        this.#accessToken(
+          Number(params.id),
+          (await request.json().catch(() => ({}))) as {
+            repositories?: string[];
+            permissions?: Record<string, string>;
+          },
+        ),
       ),
       http.delete(`${API}/installation/token`, () => {
         this.#tokens = [];
         return new HttpResponse(null, { status: 204 });
       }),
-      http.get(`${API}/repos/:owner/:repo`, ({ params }) =>
-        this.#owned(params) ? HttpResponse.json(this.#repoJson()) : notFound("repository"),
-      ),
+      http.get(`${API}/repos/:owner/:repo`, ({ params }) => {
+        if (this.#owned(params)) return HttpResponse.json(this.#repoJson());
+        const fullName = `${String(params.owner)}/${String(params.repo)}`;
+        const installed = this.#installed.get(fullName.toLowerCase());
+        return installed === undefined
+          ? notFound("repository")
+          : HttpResponse.json(this.#installedRepoJson(fullName, installed.private));
+      }),
       http.get(`${API}/repos/:owner/:repo/branches/:branch`, ({ params }) => {
         const sha = this.#refs.get(`refs/heads/${String(params.branch)}`);
         return sha === undefined
@@ -701,9 +766,14 @@ export class FakeGitHub {
       ),
       http.get(`${API}/repos/:owner/:repo/rules/branches/:branch`, () => HttpResponse.json([])),
       http.get(`${API}/repos/:owner/:repo/collaborators/:username/permission`, ({ params }) => {
-        const permission = this.#permissions.get(String(params.username));
-        if (permission === undefined) return notFound("collaborator");
-        return HttpResponse.json({ permission, user: this.#user(String(params.username)) });
+        const role = this.#permissions.get(String(params.username));
+        if (role === undefined) return notFound("collaborator");
+        return HttpResponse.json({
+          // `permission` folds maintain into write; only `role_name` tells a maintainer apart.
+          permission: role === "maintain" ? "write" : role,
+          role_name: role,
+          user: this.#user(String(params.username)),
+        });
       }),
       http.get(`${API}/repos/:owner/:repo/contents/:path*`, ({ params, request }) =>
         this.#contents(params, new URL(request.url).searchParams.get("ref")),
@@ -728,6 +798,19 @@ export class FakeGitHub {
       ),
       http.get(`${API}/repos/:owner/:repo/issues`, ({ request }) =>
         HttpResponse.json(this.#listIssues(new URL(request.url).searchParams)),
+      ),
+      http.get(`${API}/search/issues`, ({ request }) =>
+        HttpResponse.json(this.#searchIssues(new URL(request.url).searchParams.get("q") ?? "")),
+      ),
+      http.get(`${API}/search/code`, ({ request }) =>
+        HttpResponse.json(this.#searchCode(new URL(request.url).searchParams.get("q") ?? "")),
+      ),
+      http.get(
+        `${API}/repos/:owner/:repo/actions/jobs/:job_id/logs`,
+        ({ params }) =>
+          new HttpResponse(`log of job ${String(params.job_id)}\n${"x".repeat(10)}\n`, {
+            headers: { "content-type": "text/plain" },
+          }),
       ),
       http.get(`${API}/repos/:owner/:repo/issues/comments/:comment_id`, ({ params }) => {
         const found = this.#findComment(Number(params.comment_id));
@@ -786,6 +869,9 @@ export class FakeGitHub {
                         color: this.#labels.get(event.label)?.color ?? "ededed",
                       },
                     }),
+                ...(event.source === undefined
+                  ? {}
+                  : { source: this.#crossReferenceJson(event.source) }),
               })),
             );
       }),
@@ -987,6 +1073,32 @@ export class FakeGitHub {
             });
           }
           return HttpResponse.json(this.#reviewJson(review), { status: 201 });
+        },
+      ),
+      http.get(`${API}/repos/:owner/:repo/pulls/:pull_number/comments`, ({ params }) => {
+        const pull = this.#pulls.get(Number(params.pull_number));
+        return pull === undefined
+          ? notFound("pull request")
+          : HttpResponse.json(
+              pull.threads
+                .flatMap((thread) => thread.comments)
+                .map((comment) => this.#reviewCommentJson(comment, pull.number)),
+            );
+      }),
+      http.get(`${API}/repos/:owner/:repo/pulls/comments/:comment_id`, ({ params }) => {
+        const found = this.#reviewComment(Number(params.comment_id));
+        return found === null
+          ? notFound("review comment")
+          : HttpResponse.json(this.#reviewCommentJson(found.comment, found.pull.number));
+      }),
+      http.patch(
+        `${API}/repos/:owner/:repo/pulls/comments/:comment_id`,
+        async ({ params, request }) => {
+          const found = this.#reviewComment(Number(params.comment_id));
+          if (found === null) return notFound("review comment");
+          const body = (await request.json()) as { body?: string };
+          if (body.body !== undefined) found.comment.body = body.body;
+          return HttpResponse.json(this.#reviewCommentJson(found.comment, found.pull.number));
         },
       ),
       http.get(
@@ -1230,6 +1342,7 @@ export class FakeGitHub {
       actor: this.#user(event.actor ?? "maintainer"),
       createdAt: event.createdAt ?? created,
       ...(event.label === undefined ? {} : { label: event.label }),
+      ...(event.source === undefined ? {} : { source: event.source }),
     }));
   }
 
@@ -1287,6 +1400,36 @@ export class FakeGitHub {
       default_branch: this.#defaultBranch,
       html_url: `https://github.com/${this.#owner}/${this.#repo}`,
       permissions: { admin: true, push: true, pull: true },
+    };
+  }
+
+  #installedRepoJson(fullName: string, privateRepo: boolean) {
+    const [owner, repo] = fullName.split("/");
+    return {
+      id: 2,
+      node_id: nodeId(`repository-${fullName}`),
+      name: repo,
+      full_name: fullName,
+      owner: this.#userJson(this.#user(String(owner))),
+      private: privateRepo,
+      default_branch: this.#defaultBranch,
+      html_url: `https://github.com/${fullName}`,
+      permissions: { admin: false, push: false, pull: true },
+    };
+  }
+
+  /** A `cross-referenced` event's source, as `issues.listEvents` returns it. */
+  #crossReferenceJson(source: CrossReference) {
+    return {
+      type: "issue",
+      issue: {
+        number: source.number,
+        title: source.title,
+        state: source.state ?? "open",
+        html_url: `https://github.com/${source.repo ?? `${this.#owner}/${this.#repo}`}/issues/${source.number}`,
+        repository: { full_name: source.repo ?? `${this.#owner}/${this.#repo}` },
+        ...(source.pullRequest === true ? { pull_request: {} } : {}),
+      },
     };
   }
 
@@ -1475,9 +1618,13 @@ export class FakeGitHub {
     };
   }
 
-  #reviewCommentJson(comment: FakeReviewComment) {
+  #reviewCommentJson(comment: FakeReviewComment, pull?: number) {
     return {
       id: comment.id,
+      html_url: `https://github.com/${this.#owner}/${this.#repo}/pull/${pull ?? 0}#discussion_r${comment.id}`,
+      ...(pull === undefined
+        ? {}
+        : { pull_request_url: `${API}/repos/${this.#owner}/${this.#repo}/pulls/${pull}` }),
       node_id: nodeId(`review-comment-${comment.id}`),
       body: comment.body,
       path: comment.path,
@@ -1487,6 +1634,82 @@ export class FakeGitHub {
       updated_at: comment.createdAt,
       in_reply_to_id: comment.inReplyToId ?? undefined,
     };
+  }
+
+  /** The pull request that holds review comment `id`, its thread, and the comment itself. */
+  #reviewComment(
+    id: number,
+  ): { pull: FakePull; thread: FakeThread; comment: FakeReviewComment } | null {
+    for (const pull of this.#pulls.values()) {
+      const found = this.#findReviewComment(pull, id);
+      if (found !== null) return { pull, ...found };
+    }
+    return null;
+  }
+
+  /** The words of a search query, without its repository qualifier. */
+  #searchWords(q: string): { words: string[]; repo: string | null } {
+    let repo: string | null = null;
+    const words: string[] = [];
+    for (const word of q.split(/\s+/).filter((one) => one !== "")) {
+      if (word.toLowerCase().startsWith("repo:")) {
+        repo = word.slice("repo:".length).replaceAll('"', "");
+        continue;
+      }
+      words.push(word.toLowerCase());
+    }
+    return { words, repo };
+  }
+
+  /** Whether the fake may answer a search in `repo`: this repository, or one installed. */
+  #searchable(repo: string | null): boolean {
+    if (repo === null) return true;
+    const full = `${this.#owner}/${this.#repo}`.toLowerCase();
+    return repo.toLowerCase() === full || this.#installed.has(repo.toLowerCase());
+  }
+
+  /** Issues and pull requests whose title or body holds every word of `q`. */
+  #searchIssues(q: string) {
+    const { words, repo } = this.#searchWords(q);
+    const items = this.#searchable(repo)
+      ? [...this.#issues.values()]
+          .filter((issue) => {
+            const text = `${issue.title} ${issue.body}`.toLowerCase();
+            return words.every((word) => text.includes(word));
+          })
+          .map((issue) => ({
+            number: issue.number,
+            title: issue.title,
+            state: issue.state,
+            html_url: `https://github.com/${this.#owner}/${this.#repo}/issues/${issue.number}`,
+            updated_at: issue.updatedAt,
+            ...(issue.pullRequest ? { pull_request: {} } : {}),
+          }))
+      : [];
+    return { total_count: items.length, incomplete_results: false, items };
+  }
+
+  /** The repository's paths whose text holds every word of `q`, as code search names them. */
+  #searchCode(q: string) {
+    const { words, repo } = this.#searchWords(q);
+    const fullName = `${this.#owner}/${this.#repo}`;
+    const paths = new Set<string>();
+    if (this.#searchable(repo)) {
+      for (const entries of this.#trees.values()) {
+        for (const entry of entries) {
+          const text =
+            `${entry.path} ${entry.type === "blob" ? (this.fileAt(entry.path, this.#refs.get(`refs/heads/${this.#defaultBranch}`) ?? "") ?? "") : ""}`.toLowerCase();
+          if (words.every((word) => text.includes(word))) paths.add(entry.path);
+        }
+      }
+    }
+    const items = [...paths].map((path) => ({
+      name: path.split("/").at(-1) ?? path,
+      path,
+      html_url: `https://github.com/${fullName}/blob/${this.#defaultBranch}/${path}`,
+      repository: { full_name: fullName },
+    }));
+    return { total_count: items.length, incomplete_results: false, items };
   }
 
   /** The thread of the pull request that holds review comment `id`, and the comment itself. */
@@ -1807,7 +2030,10 @@ export class FakeGitHub {
   }
 
   #installation(owner: string, repo: string) {
-    if (owner !== this.#owner || repo !== this.#repo) return notFound("installation");
+    const fullName = `${owner}/${repo}`;
+    if (!this.#owned({ owner, repo }) && !this.#installed.has(fullName.toLowerCase())) {
+      return notFound("installation");
+    }
     return HttpResponse.json({
       id: 1,
       app_slug: this.#appSlug,
@@ -1818,10 +2044,19 @@ export class FakeGitHub {
     });
   }
 
-  #accessToken(id: number) {
+  #accessToken(
+    id: number,
+    body: { repositories?: string[]; permissions?: Record<string, string> },
+  ) {
     if (id !== 1) return notFound("installation");
     const token = `ghs_${this.#tokens.length + 1}_${Math.random().toString(36).slice(2)}`;
     this.#tokens = [...this.#tokens, token];
+    this.#tokenRequests.push({
+      installation: id,
+      token,
+      ...(body.repositories === undefined ? {} : { repositories: body.repositories }),
+      ...(body.permissions === undefined ? {} : { permissions: body.permissions }),
+    });
     return HttpResponse.json(
       {
         token,

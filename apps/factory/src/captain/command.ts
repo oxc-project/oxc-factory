@@ -96,10 +96,43 @@ export async function captainCommandProblem(
   ref: RepoRef,
   request: CaptainRequest,
 ): Promise<CaptainRefusal | null> {
+  const read = await readCaptainRequest(github, ref, request);
+  return "problem" in read ? read.problem : null;
+}
+
+/** The request as the run reads it: the comment live and its author, or why it does not stand. */
+export type CaptainRequestRead =
+  | { problem: CaptainRefusal }
+  | { comment: ListedComment; author: string };
+
+/**
+ * The request as GitHub has it now: the comment read by id, and its author's login, when the
+ * request stands; otherwise why it does not. The run takes the request's text and its author from
+ * here, never from the webhook payload, and reads the comment once for both the check and the use.
+ */
+export async function readCaptainRequest(
+  github: Octokit,
+  ref: RepoRef,
+  request: CaptainRequest,
+): Promise<CaptainRequestRead> {
   const comment = await readComment(github, ref, request);
   const problem = captainCommentProblem(comment, request);
-  if (problem) return problem;
+  if (problem) return { problem };
   // `captainCommentProblem()` refused a comment without a person as its author; this only narrows.
-  if (!comment?.user) return "author";
-  return (await hasMaintainAccess(github, ref, comment.user.login)) ? null : "no-maintain";
+  const author = comment?.user?.login;
+  if (comment === null || author === undefined) return { problem: "author" };
+  if (!(await hasMaintainAccess(github, ref, author))) return { problem: "no-maintain" };
+  return { comment, author };
+}
+
+/** The mention that starts a request, for `captainRequestText()` to cut off. */
+const LEADING_COMMAND = new RegExp(`^\\s*${CAPTAIN_COMMAND}`, "i");
+
+/**
+ * The comment's text after the mention: what the maintainer asks. It is the only text the turn
+ * treats as an instruction, and it comes from the comment the run re-read live, never from the
+ * payload.
+ */
+export function captainRequestText(body: string | null | undefined): string {
+  return (body ?? "").replace(LEADING_COMMAND, "").trim();
 }

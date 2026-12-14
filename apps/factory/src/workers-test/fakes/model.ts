@@ -222,6 +222,8 @@ export function chatCompletion(turn: AssistantTurn, model = "fake-model"): Recor
 export class FakeModel {
   #answers: { answer: ModelAnswer; used: number }[] = [];
   #requests: ModelRequest[] = [];
+  /** While set, every answer waits on it: a test that needs a run to stay in its turn. */
+  #gate: { promise: Promise<void>; resolve: () => void } | null = null;
 
   /** Every call the production code made, oldest first. */
   get requests(): readonly ModelRequest[] {
@@ -245,10 +247,28 @@ export class FakeModel {
     return this;
   }
 
+  /**
+   * Holds every answer from now on, until `release()`: a run whose turn calls the model then stays
+   * in that turn, which is how a test watches a queue with one run active and another waiting.
+   */
+  hold(): this {
+    this.#gate ??= Promise.withResolvers<void>();
+    return this;
+  }
+
+  /** Releases the answers `hold()` held. */
+  release(): this {
+    const gate = this.#gate;
+    this.#gate = null;
+    gate?.resolve();
+    return this;
+  }
+
   /** Forgets the scripted answers and the calls. */
   reset(): void {
     this.#answers = [];
     this.#requests = [];
+    this.#gate = null;
   }
 
   /** The handlers that answer the model calls from these answers. */
@@ -265,6 +285,8 @@ export class FakeModel {
     const model = modelOf(url);
     const call: ModelRequest = { url, model, body, lastUserText: lastUserText(body) };
     this.#requests.push(call);
+    // A held answer waits here, before anything else, so the run stays in its turn.
+    if (this.#gate !== null) await this.#gate.promise;
     const found = this.#due(call);
     if (found === null) {
       return HttpResponse.json(
