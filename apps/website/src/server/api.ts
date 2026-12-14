@@ -1,5 +1,5 @@
 /**
- * The read-only API agent sessions call with an Access service token: an agent's runs, and a
+ * The read-only API, behind Cloudflare Access (pages are public): an agent's runs, and a
  * run's steps and log, the same data the pages show. Server-only.
  *
  * `?format=text` answers in plain text like `apps/factory/scripts/logs.ts` (`&verbose=1` keeps
