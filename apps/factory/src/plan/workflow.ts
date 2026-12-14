@@ -2598,10 +2598,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               })
             ).foreign
           : [];
+        // The review agent's verdict on the head, with the findings it posted: the scheduler
+        // decides with the verdict and counts the findings in the board's measures.
+        const reviewed = open
+          ? await builder.review(issue, task.id, pull.number, pull.head.sha)
+          : null;
         tasks[task.id] = {
           run,
           pr: pullFacts(pull, foreign),
-          review: open ? await builder.review(issue, task.id, pull.number, pull.head.sha) : "none",
+          review: reviewed?.verdict ?? "none",
+          // A pending verdict recorded nothing: its counts are absent, so nothing is counted.
+          ...(reviewed && reviewed.verdict !== "pending" ? { counts: reviewed.counts } : {}),
         };
       }
 
@@ -2645,6 +2652,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tip,
         carried,
         state: schedule.status.state,
+        measures: schedule.status.measures,
         facts: { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks },
         actions: schedule.actions,
       });

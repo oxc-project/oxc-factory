@@ -7,11 +7,14 @@
  * `advance` run) gathers the facts and does the actions in steps.
  */
 import type { FixRefusal } from "../fix-command.ts";
+import type { FindingCounts } from "../review/planned.ts";
 import type { Board } from "./board.ts";
 import {
   PR_STATES,
   RUNNING_STATES,
   initialStatus,
+  measureBoard,
+  type CountedReview,
   type FixRequestStatus,
   type BuildStatus,
   type StopReason,
@@ -99,10 +102,28 @@ export interface PersonMerge {
 /** The review agent's recorded verdict on the pull request's head (`PullFacts.head`). */
 export type ReviewVerdict = "none" | "pending" | "approve" | "blocking";
 
+/**
+ * What the review agent recorded on a pull request's head, as `Builder.review()` hands it to the
+ * scheduler: the verdict it decides with (`ReviewVerdict`), and the findings the review posted, by
+ * severity, for the board's measures. `counts` is null on a verdict recorded before the factory
+ * kept them, which counts as unknown, never as zero findings; the verdict is `pending` while no
+ * review of the head recorded one.
+ */
+export interface ReviewedPull {
+  verdict: ReviewVerdict;
+  counts: FindingCounts | null;
+}
+
 export interface TaskFacts {
   run: RunOutcome;
   pr: PullFacts | null;
   review: ReviewVerdict;
+  /**
+   * The findings the review of `pr.head` posted, when `Builder.review()` read a recorded verdict:
+   * null for one recorded before the factory kept them, and absent when no review of the head
+   * recorded one (the verdict is `pending`), so nothing is counted yet.
+   */
+  counts?: FindingCounts | null;
 }
 
 /**
@@ -360,6 +381,24 @@ export function closingPull(status: BuildStatus): ClosingPull | null {
   const last = left.length === 1 ? left[0]! : null;
   if (!last || last.pr === null || !PR_STATES.includes(last.state)) return null;
   return { task: last.id, pr: last.pr };
+}
+
+/**
+ * The reviews this advance read on the board's tasks, by task id (`measureBoard()`): the head each
+ * one reviewed, and the findings it posted. A pull request that is not open, and a head no review
+ * of it recorded (`pending`, which leaves `counts` out), are left out: nothing is counted yet.
+ */
+function reviewsOf(
+  status: BuildStatus,
+  factsOf: (id: string) => TaskFacts,
+): Record<string, CountedReview> {
+  const reviews: Record<string, CountedReview> = {};
+  for (const task of status.tasks) {
+    const { pr, review, counts } = factsOf(task.id);
+    if (!pr || pr.state !== "open" || review === "pending" || counts === undefined) continue;
+    reviews[task.id] = { head: pr.head, counts };
+  }
+  return reviews;
 }
 
 /**
@@ -680,6 +719,9 @@ export function nextActions(
     if (request) task.fix_request = request;
     else delete task.fix_request;
   }
+
+  // The board's measures, with each review this advance read counted once, by its head.
+  s.measures = measureBoard(s, reviewsOf(s, factsOf));
 
   actions.push(...notices.map((notice): Action => ({ kind: "notify", notice })));
   return {

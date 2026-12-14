@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { buildRunId, buildTrigger } from "../build/trigger.ts";
+import type { FindingCounts } from "../review/planned.ts";
 import type { Board, BoardTask } from "./board.ts";
 import {
   BOARD_BUDGET_MS,
@@ -17,6 +18,7 @@ import {
 import {
   carryStatus,
   initialStatus,
+  measureBoard,
   parseStatus,
   replanRefusal,
   type BuildStatus,
@@ -105,6 +107,8 @@ function withTask(b: Board, id: string, patch: Partial<BuildStatus["tasks"][numb
   const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
   const t = status.tasks.find((x) => x.id === id)!;
   Object.assign(t, patch);
+  // As the scheduler writes it: the measures over the tasks as they now are.
+  measureBoard(status, {});
   return status;
 }
 
@@ -1160,6 +1164,85 @@ describe("nextActions", () => {
     const next = nextActions(b, status, { ...QUIET, resume: 5 }, SHA);
     expect(next.changed).toBe(false);
     expect(next.actions).toEqual([]);
+  });
+});
+
+describe("the board's measures", () => {
+  const b = board([task("t01")]);
+  const inReview = () => withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+  const reviewed = (head: string, counts?: FindingCounts | null) =>
+    facts({
+      t01: { pr: openPr({ head }), review: "approve", ...(counts === undefined ? {} : { counts }) },
+    });
+
+  it("counts a review once, by the head it reviewed, and a new head as a new review", () => {
+    const first = { blocking: 2, suggestion: 1, question: 0 };
+    const next = nextActions(b, inReview(), reviewed(HEAD, first), SHA);
+    expect(next.status.measures!.findings).toEqual({ ...first, reviews: 1, unknown: 0 });
+    expect(next.status.tasks[0]!.review_counted).toBe(HEAD);
+    // The same head, read again by a later advance, adds nothing.
+    const again = nextActions(b, next.status, reviewed(HEAD, first), SHA);
+    expect(again.status.measures!.findings).toEqual({ ...first, reviews: 1, unknown: 0 });
+    expect(check(b, again.status)).toMatchObject({ ok: true });
+    // A new head is a new review.
+    const moved = nextActions(
+      b,
+      again.status,
+      reviewed(HEAD2, { blocking: 0, suggestion: 1, question: 0 }),
+      SHA,
+    );
+    expect(moved.status.measures!.findings).toEqual({
+      blocking: 2,
+      suggestion: 2,
+      question: 0,
+      reviews: 2,
+      unknown: 0,
+    });
+    expect(moved.status.tasks[0]!.review_counted).toBe(HEAD2);
+    expect(check(b, moved.status)).toMatchObject({ ok: true });
+  });
+
+  it("counts a review recorded before the factory kept counts as unknown, never as zero", () => {
+    const next = nextActions(b, inReview(), reviewed(HEAD, null), SHA);
+    expect(next.status.measures!.findings).toEqual({
+      blocking: 0,
+      suggestion: 0,
+      question: 0,
+      reviews: 0,
+      unknown: 1,
+    });
+    // Counted once, like a review with counts.
+    const again = nextActions(b, next.status, reviewed(HEAD, null), SHA);
+    expect(again.status.measures!.findings.unknown).toBe(1);
+  });
+
+  it("counts nothing while no review of the head recorded a verdict", () => {
+    const pending = facts({ t01: { pr: openPr(), review: "pending" } });
+    const next = nextActions(b, inReview(), pending, SHA);
+    expect(next.status.measures!.findings).toEqual({
+      blocking: 0,
+      suggestion: 0,
+      question: 0,
+      reviews: 0,
+      unknown: 0,
+    });
+    expect(next.status.tasks[0]!.review_counted).toBeUndefined();
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("counts the fix rounds a merged task spent, never a conflict's", () => {
+    const status = withTask(b, "t01", {
+      state: "merged",
+      attempt: 1,
+      fix_rounds: 2,
+      conflict_rounds: 3,
+      pr: 7,
+      head: HEAD,
+    });
+    expect(status.measures!.merged_fix_rounds).toEqual({ rounds: 2, tasks: 1 });
+    const next = nextActions(b, status, facts({ t01: { pr: openPr({ state: "merged" }) } }), SHA);
+    expect(next.status.measures!.merged_fix_rounds).toEqual({ rounds: 2, tasks: 1 });
+    expect(check(b, next.status)).toMatchObject({ ok: true });
   });
 });
 
