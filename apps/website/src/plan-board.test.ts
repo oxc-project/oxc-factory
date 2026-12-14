@@ -1,8 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vite-plus/test";
-import { PLAN_REPO, boardState, boardView, findRef, parseIssue, taskRuns } from "./plan-board.ts";
-import { TaskDetails } from "./routes/plans/$issue.tsx";
+import {
+  PLAN_REPO,
+  boardState,
+  boardView,
+  findRef,
+  measureFacts,
+  parseIssue,
+  taskRuns,
+} from "./plan-board.ts";
+import { Measures, TaskDetails } from "./routes/plans/$issue.tsx";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -132,7 +140,7 @@ function board(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function status(tasks: Record<string, unknown>[]) {
+function status(tasks: Record<string, unknown>[], fields: Record<string, unknown> = {}) {
   return {
     version: 1,
     board_sha: B,
@@ -142,6 +150,17 @@ function status(tasks: Record<string, unknown>[]) {
     budget_ms: 43_200_000,
     handled_resume: 1,
     tasks,
+    ...fields,
+  };
+}
+
+/** The board's measures as the factory writes them (`BoardMeasures` in its `plan/status.ts`). */
+function measures(overrides: Record<string, unknown> = {}) {
+  return {
+    merged_fix_rounds: { rounds: 3, tasks: 2 },
+    needs_person: { tasks: 1, total: 4 },
+    findings: { blocking: 2, suggestion: 5, question: 2, reviews: 6, unknown: 0 },
+    ...overrides,
   };
 }
 
@@ -245,6 +264,68 @@ describe("boardView", () => {
     expect(view.warnings).toEqual([
       "approval.json: not JSON",
       "status.json: task t09 is not on the board",
+    ]);
+  });
+
+  test("a status with measures reads them into the build", () => {
+    const view = boardView(43, {
+      tip: C,
+      board: JSON.stringify(board()),
+      status: JSON.stringify(
+        status(
+          [
+            entry("t01", { state: "merged", attempt: 1, pr: 50, head: A }),
+            entry("t02", {
+              state: "needs-person",
+              attempt: 1,
+              reason: "the review still blocks it",
+            }),
+          ],
+          { measures: measures() },
+        ),
+      ),
+      approval: null,
+    });
+    expect(view.build?.measures).toEqual({
+      mergedFixRounds: { rounds: 3, tasks: 2 },
+      needsPerson: { tasks: 1, total: 4 },
+      findings: { blocking: 2, suggestion: 5, question: 2, reviews: 6, unknown: 0 },
+    });
+    expect(view.warnings).toEqual([]);
+  });
+
+  test("a status written before the board kept measures reads with none, and no warning", () => {
+    // Every status committed before the measures existed: not malformed, so the page keeps the
+    // build and shows no numbers.
+    const view = boardView(43, {
+      tip: C,
+      board: JSON.stringify(board()),
+      status: JSON.stringify(
+        status([entry("t01", { state: "merged", pr: 50, head: A }), entry("t02")]),
+      ),
+      approval: null,
+    });
+    expect(view.build?.measures).toBeNull();
+    expect(view.build?.sandboxMs).toBe(60_000);
+    expect(view.warnings).toEqual([]);
+  });
+
+  test("measures of the wrong shape drop the status with a warning", () => {
+    const files = { tip: C, board: JSON.stringify(board()), approval: null };
+    const drop = (bad: Record<string, unknown>) => {
+      const view = boardView(43, { ...files, status: JSON.stringify(status([entry("t01")], bad)) });
+      expect(view.build).toBeNull();
+      expect(view.tasks.every((task) => task.status === null)).toBe(true);
+      return view.warnings;
+    };
+    expect(drop({ measures: measures({ needs_person: { tasks: 0 } }) })).toEqual([
+      "status.json: measures.needs_person.total is not a non-negative integer",
+    ]);
+    expect(drop({ measures: measures({ findings: null }) })).toEqual([
+      "status.json: measures.findings is not an object",
+    ]);
+    expect(drop({ measures: measures({ merged_fix_rounds: { rounds: -1, tasks: 1 } }) })).toEqual([
+      "status.json: measures.merged_fix_rounds.rounds is not a non-negative integer",
     ]);
   });
 });
@@ -476,7 +557,14 @@ describe("boardView with the questions-first fields", () => {
       boardState({
         ...planned,
         approval: { approvedSha: B, by: "maintainer", at: "x" },
-        build: { boardSha: B, state: "building", stopped: null, sandboxMs: 0, budgetMs: 1 },
+        build: {
+          boardSha: B,
+          state: "building",
+          stopped: null,
+          sandboxMs: 0,
+          budgetMs: 1,
+          measures: null,
+        },
       }),
     ).toBe("building");
     // A questions revision is never approved, so it never shows an approval's state.
@@ -487,6 +575,89 @@ describe("boardView with the questions-first fields", () => {
         approval: { approvedSha: B, by: "maintainer", at: "x" },
       }),
     ).toBe("questions");
+  });
+});
+
+describe("measureFacts", () => {
+  test("the page's numbers come from the measures", () => {
+    expect(
+      measureFacts({
+        mergedFixRounds: { rounds: 3, tasks: 2 },
+        needsPerson: { tasks: 1, total: 4 },
+        findings: { blocking: 2, suggestion: 5, question: 2, reviews: 6, unknown: 0 },
+      }),
+    ).toEqual([
+      { label: "Fix rounds per merged task", value: "1.5 (3 rounds in 2 merged tasks)" },
+      { label: "Tasks a person must act on", value: "1 of 4 (25%)" },
+      {
+        label: "Findings per review",
+        value: "1.5 (9 findings in 6 reviews: 2 blocking, 5 suggestion, 2 question)",
+      },
+    ]);
+  });
+
+  test("a single round and a single task read in the singular", () => {
+    const [rounds, , findings] = measureFacts({
+      mergedFixRounds: { rounds: 1, tasks: 1 },
+      needsPerson: { tasks: 0, total: 2 },
+      findings: { blocking: 1, suggestion: 0, question: 0, reviews: 1, unknown: 0 },
+    });
+    expect(rounds).toEqual({
+      label: "Fix rounds per merged task",
+      value: "1.0 (1 round in 1 merged task)",
+    });
+    expect(findings).toEqual({
+      label: "Findings per review",
+      value: "1.0 (1 finding in 1 review: 1 blocking, 0 suggestion, 0 question)",
+    });
+  });
+
+  test("a board with nothing to divide says so, instead of dividing by zero", () => {
+    expect(
+      measureFacts({
+        mergedFixRounds: { rounds: 0, tasks: 0 },
+        needsPerson: { tasks: 0, total: 0 },
+        findings: { blocking: 0, suggestion: 0, question: 0, reviews: 0, unknown: 0 },
+      }),
+    ).toEqual([
+      { label: "Fix rounds per merged task", value: "no merged task yet" },
+      { label: "Tasks a person must act on", value: "no task yet" },
+      { label: "Findings per review", value: "no review counted yet" },
+    ]);
+  });
+
+  test("a review recorded before the factory kept counts is unknown, never zero findings", () => {
+    const facts = measureFacts({
+      mergedFixRounds: { rounds: 2, tasks: 1 },
+      needsPerson: { tasks: 2, total: 2 },
+      findings: { blocking: 0, suggestion: 0, question: 0, reviews: 0, unknown: 1 },
+    });
+    expect(facts[1]).toEqual({ label: "Tasks a person must act on", value: "2 of 2 (100%)" });
+    expect(facts[2]).toEqual({
+      label: "Findings per review",
+      value: "no review counted yet; 1 review without counts",
+    });
+  });
+});
+
+describe("Measures", () => {
+  test("the page shows the board's numbers in the facts panel", () => {
+    const html = renderToStaticMarkup(
+      createElement(Measures, {
+        measures: {
+          mergedFixRounds: { rounds: 3, tasks: 2 },
+          needsPerson: { tasks: 1, total: 4 },
+          findings: { blocking: 2, suggestion: 5, question: 2, reviews: 6, unknown: 1 },
+        },
+      }),
+    );
+    expect(html).toContain(
+      "<dt>Fix rounds per merged task</dt><dd>1.5 (3 rounds in 2 merged tasks)</dd>",
+    );
+    expect(html).toContain("<dt>Tasks a person must act on</dt><dd>1 of 4 (25%)</dd>");
+    expect(html).toContain(
+      "<dt>Findings per review</dt><dd>1.5 (9 findings in 6 reviews: 2 blocking, 5 suggestion, 2 question); 1 review without counts</dd>",
+    );
   });
 });
 
