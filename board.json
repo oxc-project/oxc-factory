@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 211,
+  "direction": {
+    "title": "Measure the review loop: findings per review, fix rounds, needs-person share (#155 t05)",
+    "sha256": "84a914f264edbc4c07c1e1a5b9fa155543921b3ea79c1834074230a849f04a57",
+    "updated_at": "2026-12-14T00:30:08Z"
+  },
+  "base_sha": "d8b6f29029698b6aa6f15bf44e358e7fe5212909",
+  "plan_run": "plan-211-actions-49185417695",
+  "planned_at": "2026-12-14T00:38:54.642Z",
+  "summary": "#155's t05 could not build: putting finding counts into `status.json` needs `Builder.review()` and `RecordedVerdict`, which were outside its area. This plan redoes that task with those files added. The review agent counts its findings by severity, records the counts with its verdict and logs them on `review-posted`. The builder hands them to the scheduler, which keeps per-board measures in `status.json` — fix rounds per merged task, the `needs-person` share, findings per review — and logs them in the advance. The board page shows the numbers. What merges never changes.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "The per-board measure 'fix rounds per merged task': a task's `status.json` entry keeps `fix_rounds` (rounds a review asked for) and `conflict_rounds` (rebase conflicts) as separate counters. Which does the measure count over the board's merged tasks?",
+      "options": {
+        "a": "Only `fix_rounds`, the rounds a review asked for: the measure stays on the review loop, and it matches the fix rounds the board page already shows per task.",
+        "b": "Both counters: every round a merged task spent, review's and conflict's alike, as `roundOf()` counts a task's rounds."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t02",
+        "t03"
+      ]
+    }
+  ],
+  "out_of_scope": [
+    "Changing what merges, or who merges it: `scheduleVerdict()`'s verdict, `mergeDecision()`, `plannedTaskRefusal()`, `policyRefusal()`, the area and policy checks, and the check and merge-queue gates stay as they are.",
+    "#155's other tasks, which are merged.",
+    "Raising `MAX_FIX_ROUNDS` or any step budget.",
+    "Files outside the area the direction names; `apps/factory/src/workers-test/` in particular stays untouched, which is why the new `status.json` fields must be optional.",
+    "Making the counts ready a task, or gating anything on them: they are measures only.",
+    "A history of past verdicts beyond the bounded measures; the review agent's Durable Object records stay as they are."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "The review records finding counts with its verdict",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/review/planned.ts",
+        "apps/factory/src/review/planned.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/review/planned.ts",
+        "apps/factory/src/review/planned.test.ts",
+        "apps/factory/src/review/workflow.ts"
+      ],
+      "brief": "`review-posted` in `#post` (`src/review/workflow.ts`) logs `runId`, `url`, `event`, `inline` and `decision` at the site that creates the review, and `runId`, `url`, `retried`, `decision` at the site that found its own marker again — no finding counts. `RecordedVerdict` in `src/review/planned.ts` (`verdict`, `runId`, `fix?`, `previous?`) keeps none either, so t02 will have nothing to hand to the scheduler.\n\nRead first: `src/review/planned.ts` (`RecordedVerdict`, `fixFindings()`, `scheduleVerdict()`) and the review run's flow in `src/review/workflow.ts` (`#post`, and the `record-verdict` step that calls `agent.recordVerdict(pr.headSha, {...})`). The `Review` shape lives in `src/review/report.ts`, outside this area and read only: `findings`, each with a `severity` of `blocking`, `suggestion` or `question`.\n\n1. In `planned.ts`, export a `FindingCounts` type (the three severity counts) and a pure helper that counts a review's own findings by severity (take `Pick<Review, \"findings\">` as its input). Add an optional `counts` field to `RecordedVerdict`, documented like `fix`: missing on every verdict recorded before this change, so a reader takes it as unknown, never as zero findings.\n2. In the `record-verdict` step, record `counts` beside `fix`, from the run's own report (`review.findings`) — the same rule the step's comment states for `fix`: never from comment text. A re-review re-reports still-open previous findings as its own, so they count like any finding the review posted.\n3. Log the counts on `review-posted` at both call sites.\n\n`scheduleVerdict()`, `fixFindings()` and the merge decision do not change. Tests in `src/review/planned.test.ts` cover the helper (each severity, none) and the optional recorded field; the log line sits inside a Workflow that no unit test here drives, so the helper that feeds it is what the tests cover. `vp run ready` passes.",
+      "done": [
+        "`RecordedVerdict` in `apps/factory/src/review/planned.ts` gains an optional `counts` field — findings by severity: blocking, suggestion, question — and a pure helper computes it from the review's own findings.",
+        "The review run's `record-verdict` step records the counts with the verdict, from the run's own report, never from comment text.",
+        "Both `review-posted` log sites in `#post` (`src/review/workflow.ts`) log the counts by severity.",
+        "`src/review/planned.test.ts` covers the helper (each severity, none) and the optional recorded counts.",
+        "`vp run ready` passes; `scheduleVerdict()`, `fixFindings()` and what merges do not change."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "The scheduler carries the counts into status.json and its logs",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/plan/",
+        "apps/factory/src/build/builder.ts",
+        "apps/factory/src/build/builder.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/builder.ts",
+        "apps/factory/src/build/builder.test.ts",
+        "apps/factory/src/plan/advance.ts",
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/plan/workflow.ts"
+      ],
+      "brief": "The scheduler learns about a review only through `Builder.review()` in `src/plan/advance.ts`, which `createBuilder()` in `src/build/builder.ts` implements as `scheduleVerdict(await agent.verdict(head))`: a bare `ReviewVerdict`. `status.json` (`src/plan/status.ts`) keeps per-task `fix_rounds` and `conflict_rounds`, but no per-board measures, and the advance's `advance` log (`src/plan/workflow.ts`) logs facts and actions only.\n\nRead first: `src/build/builder.ts`; t01's `FindingCounts` and `RecordedVerdict.counts` in `src/review/planned.ts` (merged before this task); the `Builder` interface in `src/plan/advance.ts`; `TaskFacts`, `NO_FACTS`, `nextActions()` and `observePull()` in `src/plan/schedule.ts`; `statusSchema`, `parseStatus()`, `taskErrors()`, `initialStatus()` and `carryStatus()` in `src/plan/status.ts`; and in `src/plan/workflow.ts` the facts loop that calls `builder.review()` (around line 2604), then `nextActions()`, `writeStatus()` and the `advance` log.\n\n1. Hand-over: `Builder.review()` returns `{ verdict: ReviewVerdict; counts: FindingCounts | null }` — a type beside `ReviewVerdict` in `src/plan/schedule.ts`, importing `FindingCounts` from `../review/planned.ts`. `createBuilder()` builds it: `scheduleVerdict()` for the verdict, whose mapping never changes, and `recorded?.counts ?? null`. Keep `TaskFacts.review` the verdict it is and add an optional counts field, so the existing facts in `schedule.test.ts` keep compiling.\n2. Measures: an optional per-board `measures` object in `BuildStatus`, written by the scheduler on each advance and checked by `parseStatus()` (the zod schema is `.strict()`, so the writer, the parser and the website's reader move together). It holds: fix rounds per merged task (per q1), the share of the board's tasks whose state is `needs-person`, and the accumulated findings per review — the severity sums over the reviews it has counted, with how many reviews carry counts and how many are unknown (a verdict recorded before t01: unknown, never zero). Keep the accumulation bounded and double-count-free: per task, the status keeps the last review it counted, by its head, so an advance that re-reads the same head adds nothing and a new head counts as a new review.\n3. `initialStatus()` starts the measures empty; `carryStatus()` starts them over with the re-planned tasks.\n4. The advance logs the measures: a `measures` field on the `advance` log, or a log of its own beside it.\n\nCritical: every new field is optional, as `conflict_rounds` is (`count.default(0)`). The Workers-runtime tests are outside this area and build whole `BuildStatus` values by hand (`statusText()` in `src/workers-test/workflows/fix-retry.test.ts`) and hand-write `status.json` texts that `parseStatus()` reads; a required field would stop the build outside the area. A status written before this change must still parse.\n\nTests: `src/build/builder.test.ts` covers the hand-over — its fake env mocks `agents`; give it a `REVIEW_AGENT` namespace whose stub's `verdict(head)` returns a recorded verdict — with counts, without counts (null), and none recorded (pending). A new `src/plan/status.test.ts` covers the measures and the fold; `src/plan/schedule.test.ts` covers the scheduler's fold. `vp run ready` passes with `apps/factory/src/workers-test/` untouched. The counts ready no task and change nothing that merges.",
+      "done": [
+        "`Builder.review()` (`src/plan/advance.ts`, implemented in `src/build/builder.ts`) returns the verdict with its counts; `scheduleVerdict()`'s verdict mapping is unchanged.",
+        "`src/build/builder.test.ts` covers the hand-over: counts recorded; a verdict recorded before t01, without counts (null, unknown, never zero); no verdict (pending).",
+        "`status.json` gains an optional per-board measures object — fix rounds per merged task (per q1), the share of tasks that ended `needs-person`, findings per review with how many reviews they cover.",
+        "Every new status field is optional, so a status written before the change still parses and `apps/factory/src/workers-test/` stays untouched; the same review is never counted twice across advances.",
+        "The advance's logs (`src/plan/workflow.ts`) show the per-board measures.",
+        "Unit tests in `src/plan/` cover the measures and the fold: a new `status.test.ts` beside `status.ts`, and the scheduler's fold in `schedule.test.ts`.",
+        "`vp run ready` passes; the counts ready no task and change nothing that merges."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The board page shows the measures; AGENTS.md describes them",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/website/src/",
+        "AGENTS.md"
+      ],
+      "changes": [
+        "apps/website/src/plan-board.ts",
+        "apps/website/src/plan-board.test.ts",
+        "apps/website/src/routes/plans/$issue.tsx",
+        "AGENTS.md"
+      ],
+      "brief": "The board page shows per-task state, not per-board measures. `readStatus()` in `apps/website/src/plan-board.ts` reads `status.json` into `BoardView.build` (`boardSha`, `state`, `stopped`, `sandboxMs`, `budgetMs`); `routes/plans/$issue.tsx` renders the board, with the `<dl className=\"facts\">` panel holding the build's sandbox time. Neither knows the measures t02 adds to `status.json`.\n\nRead first: `apps/website/src/plan-board.ts` (`readStatus()`, `boardView()`, the `int()`/`str()` shape helpers), `apps/website/src/plan-board.test.ts`, `routes/plans/$issue.tsx` (the facts panel and the tasks table), and the measures shape t02 wrote in `apps/factory/src/plan/status.ts` — this task builds after t01 and t02 merged, so read them in its clone.\n\n1. Read the optional `measures` into the view, in the same shape `parseStatus()` accepts. A status written before the change has no measures: that is not malformed, so it renders with no warning — the page keeps dropping a `status.json` only when it fails the shape it checks, as today.\n2. Show the per-board numbers on the page: fix rounds per merged task (per q1), the share of tasks that ended `needs-person`, and findings per review with how many reviews they cover. The page still reads the same three files at one tip (`server/plans.ts` unchanged), decides nothing, and adds no write, no route and no fetch.\n3. `AGENTS.md`: the `### plan` section (the scheduler, `status.json`, the advance's logs) and the `### Website` section (the board page) describe the measures; the `### review` section's line on the recorded verdict can name the counts t01 added. No `docs/agents/*.md` file is in this task's area.\n\nTests: `apps/website/src/plan-board.test.ts` covers the reader and the view — measures present, measures absent on an old status, and the page's numbers derived from them. `vp run ready` passes.",
+      "done": [
+        "`apps/website/src/plan-board.ts` reads the measures into the board view, in the shape `parseStatus()` accepts; a status written before the change, without measures, still renders with no warning.",
+        "The board page (`apps/website/src/routes/plans/$issue.tsx`) shows fix rounds per merged task, the `needs-person` share and findings per review; it decides nothing and adds no write.",
+        "`apps/website/src/plan-board.test.ts` covers the reader and the view, with measures and without them.",
+        "`AGENTS.md`'s `### plan` and `### Website` sections describe the measures.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-14T00:38:54.642Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
