@@ -31,7 +31,10 @@ import type { CaptainReadTool } from "./tools.ts";
 import { createTurnReads, READ_TOOL_NAMES, type TurnClient } from "./turn.ts";
 import { captainRunId, type Trigger } from "./webhook.ts";
 
-/** The reads a turn's token asks for: everything the captain's tools read, and nothing more. */
+/**
+ * The reads a turn's token asks for: everything the captain's tools read, and nothing more. Each
+ * token asks only for those its installation holds, and a tool whose permission is missing says so.
+ */
 const READ_PERMISSIONS: ReadPermissions = {
   issues: "read",
   pull_requests: "read",
@@ -217,12 +220,21 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
     const clients = tokens.map((token) => ({
       github: new Octokit({ auth: token.token }),
       repositories: token.repositories,
+      permissions: token.permissions,
     }));
     this.#tokens = tokens;
     this.#clients = clients;
     log("captain-read-tokens", {
       repositories: clients.flatMap((client) => client.repositories),
       tokens: tokens.length,
+      // What the App does not grant, so a read that answers "not granted" is explained in the log.
+      notGranted: [
+        ...new Set(
+          tokens.flatMap((token) =>
+            Object.keys(READ_PERMISSIONS).filter((name) => !(name in token.permissions)),
+          ),
+        ),
+      ],
     });
     return clients;
   }

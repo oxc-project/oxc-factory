@@ -364,6 +364,7 @@ export class FakeGitHub {
   #orgMembers = new Map<string, "public" | "private">();
   /** Whether the App holds the organization's Members permission, so it sees private members. */
   #appMembers = false;
+  #appActions = false;
   #installations = new Map<number, { id: number; slug: string; appId: string }>();
   #tokens: string[] = [];
   #tokenRequests: FakeTokenRequest[] = [];
@@ -409,6 +410,7 @@ export class FakeGitHub {
     this.#permissions.clear();
     this.#orgMembers.clear();
     this.#appMembers = false;
+    this.#appActions = false;
     this.#installations.clear();
     this.#tokens = [];
     this.#tokenRequests = [];
@@ -692,6 +694,12 @@ export class FakeGitHub {
   /** Grants the App the organization's Members permission (read), so it sees private members. */
   seedAppMembersPermission(): this {
     this.#appMembers = true;
+    return this;
+  }
+
+  /** Grants the App the Actions permission (read), which the README's setup leaves out. */
+  seedAppActionsPermission(): this {
+    this.#appActions = true;
     return this;
   }
 
@@ -2080,15 +2088,24 @@ export class FakeGitHub {
       app_id: 1,
       target_type: "Organization",
       account: { login: this.#owner },
-      permissions: {
-        contents: "write",
-        issues: "write",
-        pull_requests: "write",
-        metadata: "read",
-        ...(this.#appMembers ? { members: "read" } : {}),
-      },
+      permissions: this.#appPermissions(),
       html_url: `https://github.com/organizations/${owner}/settings/installations/1`,
     });
+  }
+
+  /** The App's permissions on its installation: the README's setup, and what a test granted. */
+  #appPermissions(): Record<string, string> {
+    return {
+      contents: "write",
+      issues: "write",
+      pull_requests: "write",
+      workflows: "write",
+      checks: "read",
+      statuses: "read",
+      metadata: "read",
+      ...(this.#appMembers ? { members: "read" } : {}),
+      ...(this.#appActions ? { actions: "read" } : {}),
+    };
   }
 
   #accessToken(
@@ -2096,6 +2113,15 @@ export class FakeGitHub {
     body: { repositories?: string[]; permissions?: Record<string, string> },
   ) {
     if (id !== 1) return notFound("installation");
+    // As GitHub does: a token that asks for a permission the installation lacks is refused whole.
+    const held = this.#appPermissions();
+    const lacking = Object.keys(body.permissions ?? {}).filter((name) => held[name] === undefined);
+    if (lacking.length > 0) {
+      return HttpResponse.json(
+        { message: "The permissions requested are not granted to this installation." },
+        { status: 422 },
+      );
+    }
     const token = `ghs_${this.#tokens.length + 1}_${Math.random().toString(36).slice(2)}`;
     this.#tokens = [...this.#tokens, token];
     this.#tokenRequests.push({
