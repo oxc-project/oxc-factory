@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 1,
-      "tasks": 6
+      "tasks": 7
     },
     "needs_person": {
       "tasks": 0,
@@ -82,10 +82,10 @@
       "pr": 214,
       "reason": null,
       "review_counted": "4d03d8fd99e79d2fdd53f952ae949306e10e879d",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -94,7 +94,7 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 1,
