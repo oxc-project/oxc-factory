@@ -7,8 +7,8 @@
     "build": "vp build",
     "test": "vp test",
     "test:changed": "vp test --changed",
-    "deploy": "cf deploy",
-    "typegen": "cf workers types"
+    "deploy": "void deploy --platform void --project oxc-factory",
+    "typegen": "void prepare"
   },
   "dependencies": {
     "@tanstack/react-router": "catalog:",
@@ -17,13 +17,12 @@
     "react-dom": "catalog:"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
-    "cf": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "void": "catalog:"
   }
 }

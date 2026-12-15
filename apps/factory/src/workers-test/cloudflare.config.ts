@@ -126,7 +126,7 @@ export default defineConfig({
       CAPTAIN_REPO: bindings.text("oxc-project/oxc-factory"),
       REBASE_REPO: bindings.text("oxc-project/oxc-factory"),
       PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
-      WEBSITE_URL: bindings.text("https://oxc-factory.bchen-individual-account.workers.dev"),
+      WEBSITE_URL: bindings.text("https://oxc-factory.void.app"),
       /**
        * The models each agent runs on, as JSON: `agents` keys each agent class's `snapshotName`
        * to its primary and fallback, `default` is the pair for an agent it names none for, and

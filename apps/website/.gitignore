@@ -9,3 +9,7 @@ dist/
 !.env.example
 *.log
 .DS_Store
+# Void: generated files stay out; the deploy target (the Void Cloud project) is committed.
+.void/*
+!.void/project.json
+.void-wrangler.jsonc

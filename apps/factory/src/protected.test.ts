@@ -161,7 +161,7 @@ describe("protected paths", () => {
     expect(isBumpDepsForbiddenPath("docs/patches.md")).toBe(false);
   });
 
-  it("bars bump-deps from every Vite, Cloudflare and Wrangler config, at any depth", () => {
+  it("bars bump-deps from every Vite, Cloudflare, Wrangler and Void config, at any depth", () => {
     expect(isBumpDepsForbiddenPath("vite.config.ts")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/factory/vite.config.ts")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/website/vite.config.ts")).toBe(true);
@@ -176,6 +176,11 @@ describe("protected paths", () => {
     expect(isBumpDepsForbiddenPath("wrangler.json")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/factory/wrangler.jsonc")).toBe(true);
     expect(isBumpDepsForbiddenPath("apps/website/Wrangler.toml")).toBe(true);
+    expect(isBumpDepsForbiddenPath("void.config.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/website/void.config.ts")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/website/void.config.mjs")).toBe(true);
+    expect(isBumpDepsForbiddenPath("apps/website/void.lock.json")).toBe(true);
+    expect(isBumpDepsForbiddenPath("docs/void.config.md")).toBe(false);
     expect(isBumpDepsForbiddenPath("docs/wrangler.md")).toBe(false);
     expect(isBumpDepsForbiddenPath("docs/my-vite.config.ts")).toBe(false);
     expect(isBumpDepsForbiddenPath("vite.config.ts.md")).toBe(false);

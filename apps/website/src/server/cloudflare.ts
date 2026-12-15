@@ -1,8 +1,9 @@
 /**
  * Minimal Cloudflare API client for the website's server functions. Server-only: it reads
- * the token from the Worker environment, so never import it from client code.
+ * the token from the Worker environment (`void/env`, declared in `env.ts`), so never import it
+ * from client code.
  */
-import { env } from "cloudflare:workers";
+import { env } from "void/env";
 
 const API = "https://api.cloudflare.com/client/v4";
 

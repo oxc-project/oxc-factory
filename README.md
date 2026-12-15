@@ -2,7 +2,7 @@
 
 An autonomous software factory for open source projects: AI agents that do a project's routine maintenance without a human in the loop. They upgrade dependencies, triage issues and hand confirmed bugs on to be fixed, and review pull requests. They also plan and build larger changes that a maintainer approves. The factory merges their work when its rules allow. It runs on Cloudflare.
 
-**This repository's factory:** [oxc-factory.bchen-individual-account.workers.dev](https://oxc-factory.bchen-individual-account.workers.dev) shows every agent's runs, steps and logs. Its pages are public; its `/api` is behind Cloudflare Access. The agents' own Worker, `factory.bchen-individual-account.workers.dev`, has no pages. It answers only the GitHub events and manual runs sent to it, and it answers `Not found` to anything else.
+**This repository's factory:** [oxc-factory.void.app](https://oxc-factory.void.app) shows every agent's runs, steps and logs. It is public, `/api` included. The agents' own Worker, `factory.bchen-individual-account.workers.dev`, has no pages. It answers only the GitHub events and manual runs sent to it, and it answers `Not found` to anything else.
 
 **It dogfoods itself.** The factory maintains this repository. If a job here has no agent, we build one.
 
@@ -30,7 +30,7 @@ The models are on Workers AI, and the factory calls them through AI Gateway. The
 
 ## Running and inspecting
 
-- **Watch runs on the website.** [This repository's](https://oxc-factory.bchen-individual-account.workers.dev) lists each agent's runs with their status, steps and errors. It also shows the full log of each run: every sandbox command, the agent's report, and what the factory posted. Active runs refresh live. Each plan board has a page at `/plans/<issue>`. It shows the board's tasks with their state, pull requests and build runs, its questions and answers, and the approval and sandbox budget. The page reads all of this from the board branch.
+- **Watch runs on the website.** [This repository's](https://oxc-factory.void.app) lists each agent's runs with their status, steps and errors. It also shows the full log of each run: every sandbox command, the agent's report, and what the factory posted. Active runs refresh live. Each plan board has a page at `/plans/<issue>`. It shows the board's tasks with their state, pull requests and build runs, its questions and answers, and the approval and sandbox budget. The page reads all of this from the board branch.
 - **Start a run now:**
   - bump-deps: run the [Run an agent workflow](.github/workflows/run.yml) from the Actions tab without an issue number, or create the instance yourself:
 
@@ -54,7 +54,7 @@ The models are on Workers AI, and the factory calls them through AI Gateway. The
   vpx apps/factory/scripts/logs.ts [run-id] [-v]
   ```
 
-- **Read runs over HTTP**, for agent sessions and scripts without a `cf` login. The website serves the same runs and logs, read-only, under `/api`, behind Access (step 7 of [Deploy](#deploy)):
+- **Read runs over HTTP**, for agent sessions and scripts without a `cf` login. The website serves the same runs and logs, read-only, under `/api`. It is public, like the pages; `$AUTH` is needed only if you put Access in front of a deployment of your own (step 7 of [Deploy](#deploy)):
 
   ```bash
   # An agent's recent runs
@@ -67,7 +67,7 @@ The models are on Workers AI, and the factory calls them through AI Gateway. The
 
 ## Deploy
 
-The [Deploy workflow](.github/workflows/deploy.yml) runs on every push to `main` that touches the apps or the dependencies, and on demand from the Actions tab. It runs `vp run ready` in a job with no secrets. Then a second job, which holds the secrets, builds again from its own checkout and deploys both Workers with their secrets, so code and secrets always change together. No test runs where the secrets are. It needs no Docker.
+The [Deploy workflow](.github/workflows/deploy.yml) runs on every push to `main` that touches the apps or the dependencies, and on demand from the Actions tab. It runs `vp run ready` in a job with no secrets. Then a second job, which holds the secrets, builds again from its own checkout and deploys the factory Worker with its secrets, so code and secrets always change together. The website deploys from its own workflow (step 7). No test runs where the secrets are. It needs no Docker.
 
 To set up a factory of your own, follow these steps:
 
@@ -86,7 +86,7 @@ To set up a factory of your own, follow these steps:
 5. **Repository settings.** Enable **Allow auto-merge**, and require the `ci` status check on `main`.
    - **Labels.** You cannot add a label that does not exist from an issue's or pull request's sidebar, and the factory creates only some labels. The first plan run creates every `plan:` label. The first triage run creates its `triage:` state labels and `implement: run`. Create the rest by hand: `plan: run` (for the first plan), `merge: run` ([rebase](docs/agents/rebase.md)), and the `triage: skip`, `review: skip` and `rebase: skip` labels that keep an agent off an issue or pull request.
 6. **First deploy.** Run the Deploy workflow from the Actions tab.
-7. **Access for the API.** Keep the website's pages public, but always put a self-hosted Access application in front of its `/api/` path, which otherwise lets anyone make the website call the Cloudflare API. Its policies can allow people who sign in. For agent sessions, create a second Access service token and add a **Service Auth** policy for it to that application, with `read_service_tokens_from_header` set to `Factory-Access-Token` (an API setting: [service tokens in one header](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)). A session then sends `Factory-Access-Token: {"cf-access-client-id": "<id>", "cf-access-client-secret": "<secret>"}`. The token reads runs and logs only. Keep it out of the repository.
+7. **The website.** It deploys to a Void Cloud project from the [Deploy website workflow](.github/workflows/void-deploy.yml), with a short-lived GitHub OIDC token instead of a stored one. Once: `void connect https://api.void.cloud`, a first `void deploy --platform void --project <slug>` from `apps/website` (it creates the project; commit `apps/website/.void/project.json`), `void secret put CLOUDFLARE_READ_TOKEN --project <slug>`, and `void github connect <slug> --repo <owner/repo> --branch main --executor github_actions --workflow .github/workflows/void-deploy.yml`, which lets only that workflow deploy. Change `VOID_PROJECT` in the workflow and the factory's `WEBSITE_URL` to your project. The site is public, `/api` included: its pages already show the same runs and logs, and every request spends the read token's Cloudflare API rate limit. Void Cloud has no per-path Access; put the project behind Zero Trust once your platform offers it if you want it private.
 
 ## Configuration
 
@@ -96,7 +96,7 @@ Set the Actions secrets on the repository or the organization. A repository secr
 
 ### Cloudflare accounts
 
-- **The Workers account** runs both Workers. No setting names it. The deploy goes to the account that `CLOUDFLARE_API_TOKEN` reaches, and the website reads from the one account that `CLOUDFLARE_READ_TOKEN` reaches. Both tokens must belong to it.
+- **The Workers account** runs the factory Worker. No setting names it. The deploy goes to the account that `CLOUDFLARE_API_TOKEN` reaches, and the website reads from the one account that `CLOUDFLARE_READ_TOKEN` reaches. Both tokens must belong to it.
 - **The AI Gateway account** serves the model calls and nothing else, through `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN`. It can be the Workers account, or a separate account, such as an organization-wide gateway.
 
 ### Secrets and variables
@@ -108,8 +108,8 @@ The AI Gateway, which serves the model calls:
 
 Cloudflare, the account the Workers run in:
 
-- `CLOUDFLARE_API_TOKEN` (secret): an API token with **Workers Scripts: Edit**, **Containers: Edit** and **Account Settings: Read**. The Deploy workflow deploys both Workers with it. It is not a Worker secret.
-- `CLOUDFLARE_READ_TOKEN` (secret): an API token for this account and no other, with **Workers Scripts: Read** (which covers the Workflows API) and **Workers Observability: Read**. The website Worker (`src/server/cloudflare.ts`) reads runs and logs with it, and finds its account through it.
+- `CLOUDFLARE_API_TOKEN` (secret): an API token with **Workers Scripts: Edit**, **Containers: Edit** and **Account Settings: Read**. The Deploy workflow deploys the factory Worker with it. It is not a Worker secret.
+- `CLOUDFLARE_READ_TOKEN`: an API token for this account and no other, with **Workers Scripts: Read** (which covers the Workflows API) and **Workers Observability: Read**. The website (`src/server/cloudflare.ts`) reads runs and logs with it, and finds its account through it. It is a secret on the website's Void Cloud project (`void secret put`), not an Actions secret.
 
 Cloudflare Access, only if the Workers account puts Access in front of `workers.dev`:
 
@@ -146,7 +146,7 @@ The factory:
 | `SNAPSHOT_REGISTRY`                                                                                         | The Durable Object that keeps each agent class's sandbox snapshots: tools, and one per repository environment.                                                                                                                                                                                                                                                                                                                                                       |
 | `BUMP_WORKFLOW`, `TRIAGE_WORKFLOW`, `REVIEW_WORKFLOW`, `PLAN_WORKFLOW`, `BUILD_WORKFLOW`, `REBASE_WORKFLOW` | The `bump-deps`, `triage`, `review`, `plan`, `build` and `rebase` Workflows. Without `BUILD_AGENT`, an approved board builds nothing.                                                                                                                                                                                                                                                                                                                                |
 
-The website Worker has only `CLOUDFLARE_READ_TOKEN`.
+The website has only `CLOUDFLARE_READ_TOKEN`, a secret on its Void Cloud project.
 
 ### Your shell
 
@@ -187,7 +187,7 @@ The website has no bindings to the agents. Its server functions call the Cloudfl
 The repository:
 
 - `apps/factory`: the agents, deployed as the `factory` Worker.
-- `apps/website`: the website, a TanStack Start app deployed as the `oxc-factory` Worker. Its pages work for any agent in the list in `apps/website/src/agents.ts`, so a new agent needs only an entry there.
+- `apps/website`: the website, a TanStack Start app deployed to the Void Cloud project `oxc-factory`. Its pages work for any agent in the list in `apps/website/src/agents.ts`, so a new agent needs only an entry there.
 - `.agents/skills/`: the skills the agents follow on this repository.
 - [`docs/agents/`](docs/agents/): how each agent works, the repository environment, policy and models files, and the [eval](docs/agents/eval.md).
 - [`AGENTS.md`](AGENTS.md): the code map, and the rules for changing the code.
@@ -206,7 +206,7 @@ Commands:
   vpx apps/factory/scripts/eval.ts --model @cf/zai-org/glm-5.3
   ```
 
-- Run the website locally. It needs `CLOUDFLARE_READ_TOKEN` in `apps/website/.dev.vars`.
+- Run the website locally. It needs `CLOUDFLARE_READ_TOKEN` in `apps/website/.env` (Void reads no other dotenv file, and refuses to start beside a `.dev.vars`).
 
   ```bash
   vp run dev
