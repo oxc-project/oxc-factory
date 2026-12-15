@@ -82,14 +82,22 @@ const autoMerge = z
 
 /**
  * Paths that `auto_merge` may not merge even when it lists them: a person merges a pull request
- * that changes one. Only a planned task has a list, since it is the one kind the review agent
- * merges on its own judgement; a bump-deps pull request merges without a review to narrow.
+ * that changes one. A planned task lists the paths its review leaves to a person, and bump-deps the
+ * paths its run may not change; a triage fix merges without a review to narrow.
  */
 const autoMergeExcept = z
   .object({
+    "bump-deps": patterns.default([]),
     "planned-task": patterns.default([]),
   })
   .strict();
+
+/**
+ * `auto_merge_except` once parsed: each kind's deny list, `[]` when the file leaves it out.
+ * bump-deps' list is optional in the type, so a policy built by hand (a test's fixture) need not
+ * name it; `parsePolicy` and `NO_POLICY` always fill it in, and a missing list denies nothing.
+ */
+export type AutoMergeExcept = { "planned-task": string[]; "bump-deps"?: string[] };
 
 const policySchema = z
   .object({
@@ -107,7 +115,7 @@ const policySchema = z
      * Paths each kind may not change even when `auto_merge` lists them (`touchesPattern`, as the
      * bars match). It only narrows: an empty list, or no field, denies nothing.
      */
-    auto_merge_except: autoMergeExcept.default({ "planned-task": [] }),
+    auto_merge_except: autoMergeExcept.default({ "bump-deps": [], "planned-task": [] }),
     /**
      * The repository runs its tests and build configs where its deploy credentials are (CI that
      * deploys after the tests, a deploy that builds with the configs). bump-deps then may not
@@ -117,15 +125,20 @@ const policySchema = z
   })
   .strict();
 
-/** A repository's validated policy. Plain JSON, so a Workflow step can return it. */
-export type RepoPolicy = z.infer<typeof policySchema>;
+/**
+ * A repository's validated policy. Plain JSON, so a Workflow step can return it. Every field is the
+ * schema's but `auto_merge_except`, whose type `AutoMergeExcept` explains.
+ */
+export type RepoPolicy = Omit<z.infer<typeof policySchema>, "auto_merge_except"> & {
+  auto_merge_except: AutoMergeExcept;
+};
 
 /** The policy of a repository with no policy file: the floor alone. */
 export const NO_POLICY: RepoPolicy = {
   bump_deps_forbidden: [],
   triage_forbidden: [],
   auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": [] },
-  auto_merge_except: { "planned-task": [] },
+  auto_merge_except: { "bump-deps": [], "planned-task": [] },
   tests_and_build_configs_run_at_deploy: false,
 };
 
