@@ -29,23 +29,45 @@ function request(overrides: Partial<CaptainRequest> = {}): CaptainRequest {
   return { issue: 7, kind: "issue", comment: 900, ...overrides };
 }
 
+/** The author's place in the repository's organization, as `github()`'s membership checks see it. */
+interface Org {
+  /** Whether the author is a member, and whether the membership is public. */
+  member?: "public" | "private" | "none";
+  /** Whether the token holds the organization's Members permission, so it sees private members. */
+  members?: boolean;
+  /** The private membership check fails with a server error. */
+  error?: boolean;
+}
+
 /**
- * A GitHub whose comment read answers `found`, whose review-comment read answers `found` too, and
- * whose permission check answers `role`. It records what it was asked, so a test can show the
- * comment was read by its id and nothing else.
+ * A GitHub whose comment read answers `found`, whose review-comment read answers `found` too,
+ * whose permission check answers `role`, and whose membership checks answer `org`. It records
+ * what it was asked, so a test can show the comment was read by its id and nothing else.
  */
 function github(
   found: ListedComment | "deleted" | "error",
   role = "maintain",
-): { github: Octokit; reads: { kind: string; comment: number }[]; checked: string[] } {
+  org: Org = {},
+): {
+  github: Octokit;
+  reads: { kind: string; comment: number }[];
+  checked: string[];
+  orgs: string[];
+} {
   const reads: { kind: string; comment: number }[] = [];
   const checked: string[] = [];
+  const orgs: string[] = [];
   const read = (kind: string, comment_id: number) => {
     reads.push({ kind, comment: comment_id });
     if (found === "deleted") throw Object.assign(new Error("Not Found"), { status: 404 });
     if (found === "error") throw Object.assign(new Error("Server Error"), { status: 500 });
     return { data: found };
   };
+  const status = (code: number, what: string) => {
+    if (code === 204) return { status: 204 };
+    throw Object.assign(new Error(what), { status: code });
+  };
+  const member = org.member ?? "none";
   const fake = {
     rest: {
       issues: {
@@ -61,9 +83,34 @@ function github(
           return { data: { role_name: role } };
         },
       },
+      orgs: {
+        checkMembershipForUser: async ({
+          org: name,
+          username,
+        }: {
+          org: string;
+          username: string;
+        }) => {
+          orgs.push(`members ${name} ${username}`);
+          if (org.error) return status(500, "Server Error");
+          // Without the Members permission GitHub refuses the private check outright.
+          if (!org.members) return status(403, "Resource not accessible by integration");
+          return status(member === "none" ? 404 : 204, "Not Found");
+        },
+        checkPublicMembershipForUser: async ({
+          org: name,
+          username,
+        }: {
+          org: string;
+          username: string;
+        }) => {
+          orgs.push(`public ${name} ${username}`);
+          return status(member === "public" ? 204 : 404, "Not Found");
+        },
+      },
     },
   };
-  return { github: fake as unknown as Octokit, reads, checked };
+  return { github: fake as unknown as Octokit, reads, checked, orgs };
 }
 
 describe("captainCommentProblem", () => {
@@ -126,15 +173,47 @@ describe("captainCommandProblem", () => {
     expect(await captainCommandProblem(github(bot).github, REF, request())).toBe("author");
   });
 
-  it("refuses an author who is not a maintainer", async () => {
+  it("refuses an author who is neither a maintainer nor a member of the organization", async () => {
     for (const role of ["write", "read", "triage", "none"]) {
-      const { github: fake, checked } = github(comment(), role);
-      expect(await captainCommandProblem(fake, REF, request())).toBe("no-maintain");
-      expect(checked).toEqual(["alice"]);
+      for (const members of [true, false]) {
+        const { github: fake, checked } = github(comment(), role, { member: "none", members });
+        expect(await captainCommandProblem(fake, REF, request())).toBe("no-maintain");
+        expect(checked).toEqual(["alice"]);
+      }
     }
     expect(
       await captainCommandProblem(github(comment(), "admin").github, REF, request()),
     ).toBeNull();
+  });
+
+  it("accepts a maintainer without asking whether they are a member", async () => {
+    const { github: fake, orgs } = github(comment(), "maintain");
+    expect(await captainCommandProblem(fake, REF, request())).toBeNull();
+    expect(orgs).toEqual([]);
+  });
+
+  it("accepts a member of the repository's organization, whatever their role", async () => {
+    for (const role of ["write", "read", "none"]) {
+      const { github: fake, orgs } = github(comment(), role, { member: "private", members: true });
+      expect(await captainCommandProblem(fake, REF, request())).toBeNull();
+      expect(orgs).toEqual(["members oxc-project alice"]);
+    }
+  });
+
+  it("counts a public membership when the token cannot see private members", async () => {
+    const pub = github(comment(), "write", { member: "public", members: false });
+    expect(await captainCommandProblem(pub.github, REF, request())).toBeNull();
+    expect(pub.orgs).toEqual(["members oxc-project alice", "public oxc-project alice"]);
+
+    // A private member is refused until the App holds the Members permission.
+    const hidden = github(comment(), "write", { member: "private", members: false });
+    expect(await captainCommandProblem(hidden.github, REF, request())).toBe("no-maintain");
+  });
+
+  it("throws when the membership cannot be read, so a failed check never counts as yes", async () => {
+    await expect(
+      captainCommandProblem(github(comment(), "write", { error: true }).github, REF, request()),
+    ).rejects.toThrow("Server Error");
   });
 
   it("throws when the comment cannot be read, so a failed check never counts as yes", async () => {
@@ -151,6 +230,7 @@ describe("captainRefusalReason", () => {
     expect(new Set(reasons).size).toBe(refusals.length);
     for (const reason of reasons) expect(reason).not.toContain("is #7 solved?");
     expect(captainRefusalReason("no-maintain")).toContain("maintainer");
+    expect(captainRefusalReason("no-maintain")).toContain("member of its organization");
   });
 });
 

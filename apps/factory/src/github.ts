@@ -69,7 +69,9 @@ export function createReadToken(creds: AppCredentials, ref: RepoRef): Promise<Re
 
 /**
  * Read-only permissions a scoped token may ask for. `issues`, `pull_requests`, `contents`,
- * `checks` and `actions` are what the captain's read tools need.
+ * `checks` and `actions` are what the captain's read tools need. `members` is the organization's
+ * Members permission, which the captain's access check asks for so that a private member counts;
+ * `createScopedToken()` leaves it out when the installation does not hold it.
  */
 export type ReadPermissions = {
   contents?: "read";
@@ -78,6 +80,7 @@ export type ReadPermissions = {
   pull_requests?: "read";
   checks?: "read";
   actions?: "read";
+  members?: "read";
 };
 
 /** Revokes an installation token right away, instead of waiting for its 1-hour expiry. */
@@ -88,6 +91,10 @@ async function revokeInstallationToken(token: string): Promise<void> {
 /**
  * A short-lived installation token for `ref` alone, with only `permissions`, all read-only.
  * Revoke it as soon as its one use is done.
+ *
+ * `members` is asked for only when the installation holds it: GitHub refuses a token that asks
+ * for a permission its installation lacks, and an App installed without the organization's
+ * Members permission still makes every other token it made before.
  */
 export async function createScopedToken(
   creds: AppCredentials,
@@ -96,10 +103,12 @@ export async function createScopedToken(
 ): Promise<ReadToken> {
   const app = new App({ appId: creds.appId, privateKey: creds.privateKey });
   const { data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref);
+  const held = installation.permissions as Record<string, string | undefined> | undefined;
+  const { members, ...rest } = permissions;
   const { data } = await app.octokit.rest.apps.createInstallationAccessToken({
     installation_id: installation.id,
     repositories: [ref.repo],
-    permissions,
+    permissions: members !== undefined && held?.members !== undefined ? { ...rest, members } : rest,
   });
   return {
     token: data.token,
@@ -300,6 +309,37 @@ export async function hasMaintainAccess(
     // `permission` folds maintain into write, so only `role_name` tells a maintainer from a
     // writer.
     return data.role_name === "admin" || data.role_name === "maintain";
+  } catch (error) {
+    if (httpStatus(error) === 404) return false;
+    throw error;
+  }
+}
+
+/**
+ * Whether `login` is a member of organization `org`, read live. A token that holds the
+ * organization's Members permission sees private members; without it GitHub answers 403 or 404
+ * for a private member, so the public membership is read next, which needs no permission. A user
+ * account (no such organization), an outside collaborator or a non-member is false. Any other
+ * read error is thrown, so a failed check never counts as yes.
+ */
+export async function isOrgMember(github: Octokit, org: string, login: string): Promise<boolean> {
+  try {
+    // 204 is a member. A requester GitHub does not count as a member gets 302 to the public
+    // check instead; whether fetch followed it or not, the public check below decides.
+    const answered: number = (
+      await github.rest.orgs.checkMembershipForUser({ org, username: login })
+    ).status;
+    if (answered === 204) return true;
+  } catch (error) {
+    const status = httpStatus(error);
+    if (status !== 404 && status !== 403) throw error;
+  }
+  try {
+    const { status } = await github.rest.orgs.checkPublicMembershipForUser({
+      org,
+      username: login,
+    });
+    return status === 204;
   } catch (error) {
     if (httpStatus(error) === 404) return false;
     throw error;

@@ -9,9 +9,9 @@
  * - `event`: the event is its own authority (an issue opened, a push, a manual run, the
  *   factory's own hand-over);
  * - `writer`: a command only someone who can push may give; `login` gave it;
- * - `maintainer`: a request only someone with `maintain` or `admin` may give (the captain's
- *   mention); `login` gave it. The queue checks it live like a `writer` command; the agent's
- *   own check asks for the stricter permission (`hasMaintainAccess()`);
+ * - `maintainer`: a request only someone with `maintain` or `admin`, or a member of the
+ *   repository's organization, may give (the captain's mention); `login` gave it. The queue
+ *   checks it live like a `writer` command; the agent's own check is `mayAskCaptain()`;
  * - `unverified`: it rests on state only the run checks, such as the author's reply to a
  *   `needs info` question.
  */

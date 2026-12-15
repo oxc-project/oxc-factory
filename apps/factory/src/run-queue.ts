@@ -353,7 +353,8 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   /**
    * Whether `login` may give the trigger's command, checked live: the writer check
    * (`hasWriteAccess()`) every agent but the captain uses. A subclass may override it to ask
-   * for more, as the captain does with `hasMaintainAccess()` (`maintain` or `admin`); an
+   * for something else, as the captain does with `mayAskCaptain()` (`maintain`, `admin` or an
+   * organization member); an
    * override creates and revokes its own token, as this one does. Throws when the check fails,
    * so a GitHub outage fails the delivery (which the relay shows) instead of silently dropping
    * a maintainer's command.
