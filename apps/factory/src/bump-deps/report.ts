@@ -12,6 +12,14 @@ export const reportSchema = z.object({
         name: z.string().describe("Package, tool, or action name"),
         from: z.string().describe("Previous version or range"),
         to: z.string().describe("New version or range"),
+        // Empty unless the upgrade is major: the prompt asks for the link to the notes the agent
+        // read, and a report that cites none reads as empty rather than failing.
+        releaseNotes: z
+          .string()
+          .default("")
+          .describe(
+            "Link to the release notes or changelog read for the new version: required for a major upgrade (npm package, pnpm, Node.js, action), empty otherwise",
+          ),
         notes: z.string().describe("Breaking changes handled, or empty"),
       }),
     )
@@ -56,10 +64,13 @@ export function renderPrBody(report: Report, runId: string): string {
   if (report.upgraded.length === 0) {
     lines.push("_None._");
   } else {
-    lines.push("| Kind | Name | From | To | Notes |", "| --- | --- | --- | --- | --- |");
+    lines.push(
+      "| Kind | Name | From | To | Release notes | Notes |",
+      "| --- | --- | --- | --- | --- | --- |",
+    );
     for (const dep of report.upgraded) {
       lines.push(
-        `| ${proseCell(dep.kind)} | ${inlineCode(cell(dep.name))} | ${proseCell(dep.from)} | ${proseCell(dep.to)} | ${proseCell(dep.notes)} |`,
+        `| ${proseCell(dep.kind)} | ${inlineCode(cell(dep.name))} | ${proseCell(dep.from)} | ${proseCell(dep.to)} | ${proseCell(dep.releaseNotes)} | ${proseCell(dep.notes)} |`,
       );
     }
   }
