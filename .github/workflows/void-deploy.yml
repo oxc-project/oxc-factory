@@ -1,0 +1,73 @@
+name: Deploy website
+
+# Deploys the website (`apps/website`) to its Void Cloud project, `oxc-factory`
+# (https://oxc-factory.void.app). No long-lived token: the deploy job mints a GitHub OIDC token
+# (`id-token: write`) and `void deploy` exchanges it for a short-lived deploy token scoped to that
+# project. Void Cloud accepts it only from this workflow file on `main` (`void github connect
+# oxc-factory --executor github_actions --workflow .github/workflows/void-deploy.yml`). The
+# project's one secret, `CLOUDFLARE_READ_TOKEN`, lives on Void Cloud (`void secret put`), not here.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/website/**
+      - vite.config.ts
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/void-deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: void-deploy
+  cancel-in-progress: false
+
+env:
+  VOID_API_URL: https://api.void.cloud
+  VOID_PROJECT: oxc-factory
+
+jobs:
+  # Every check and test, in a job that can mint no deploy token: a website file can merge without
+  # a person (`.agents/policy.json`, `auto_merge["planned-task"]`).
+  ready:
+    name: ready
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
+        with:
+          node-version: "26"
+          cache: true
+      - run: vp run ready
+
+  deploy:
+    name: deploy
+    needs: ready
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No dependency cache: a job that runs tests can write the cache this would restore, and so
+      # reach the deploy through it.
+      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
+        with:
+          node-version: "26"
+          cache: false
+      # `void deploy` builds from this job's own checkout (Void cannot deploy a prebuilt Worker
+      # app); no test runs here.
+      - name: Deploy
+        working-directory: apps/website
+        run: |
+          set -euo pipefail
+          vpx void connect "$VOID_API_URL" --no-login
+          vpx void deploy --platform void --project "$VOID_PROJECT"

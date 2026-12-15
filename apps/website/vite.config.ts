@@ -1,6 +1,6 @@
-import { cloudflare } from "@cloudflare/vite-plugin";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
+import { voidPlugin } from "void";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig(({ mode }) => ({
@@ -9,7 +9,8 @@ export default defineConfig(({ mode }) => ({
     mode === "test"
       ? []
       : [
-          cloudflare({ viteEnvironment: { name: "ssr" } }),
+          // Void's Cloudflare adapter; must come before tanstackStart().
+          voidPlugin(),
           // Must come before react().
           tanstackStart(),
           react(),
@@ -23,7 +24,7 @@ export default defineConfig(({ mode }) => ({
     // reruns the whole group.
     forceRerunTriggers: [
       "**/package.json",
-      "**/{vitest,vite}.config.*",
+      "**/{vitest,vite,void}.config.*",
       "**/pnpm-lock.yaml",
       "**/pnpm-workspace.yaml",
       "**/tsconfig*.json",

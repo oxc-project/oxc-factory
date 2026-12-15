@@ -34,16 +34,18 @@ export const PROTECTED_PATH_PREFIXES = [".github/"] as const;
 export const TRIAGE_FORBIDDEN_PREFIXES = [".github/", ".agents/", ".vite-hooks/"] as const;
 
 /**
- * Every Vite, Vitest, Cloudflare, Wrangler, PostCSS and Tailwind config, at any depth: they decide
+ * Every Vite, Vitest, Cloudflare, Wrangler, Void, PostCSS and Tailwind config, at any depth: they decide
  * what is built, tested, bundled and deployed. Every extension the tools look up counts, since
  * `vite.config.js` would take precedence over `vite.config.ts`, Vitest prefers `vitest.config.*` to
  * the Vite config (a `globalSetup` there runs before the deploy builds), and `cf` also reads
- * `wrangler.json`, `wrangler.jsonc` and `wrangler.toml`. Vite loads the nearest PostCSS config
+ * `wrangler.json`, `wrangler.jsonc` and `wrangler.toml`. Void's plugin and `void deploy` run
+ * `void.config.*` and read `void.lock.json`, the resource IDs and Durable Object migrations the
+ * deploy applies. Vite loads the nearest PostCSS config
  * (`postcss.config.*`, `.postcssrc`, `.postcssrc.*`) when it builds CSS, and runs it and the plugins
  * it names, such as Tailwind, which loads `tailwind.config.*`.
  */
 const BUILD_CONFIG =
-  /(?:^|\/)(?:(?:vite|vitest|cloudflare|postcss|tailwind)\.config\.[cm]?[jt]s|vitest\.workspace\.(?:[cm]?[jt]s|json)|wrangler\.(?:json|jsonc|toml)|\.postcssrc(?:\.(?:json|ya?ml|[cm]?[jt]s))?)$/;
+  /(?:^|\/)(?:(?:vite|vitest|cloudflare|void|postcss|tailwind)\.config\.[cm]?[jt]s|vitest\.workspace\.(?:[cm]?[jt]s|json)|void\.lock\.json|wrangler\.(?:json|jsonc|toml)|\.postcssrc(?:\.(?:json|ya?ml|[cm]?[jt]s))?)$/;
 
 /**
  * The build configs `BUILD_CONFIG` matches, as names for the agent's prompt. `protected.test.ts`
@@ -55,6 +57,8 @@ export const BUILD_CONFIG_NAMES = [
   "vitest.workspace.*",
   "cloudflare.config.*",
   "wrangler.*",
+  "void.config.*",
+  "void.lock.json",
   "postcss.config.*",
   ".postcssrc",
   ".postcssrc.*",

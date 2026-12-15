@@ -166,7 +166,7 @@ export default defineConfig({
        * comments to its board and run pages; empty for none. A plain `https` URL of at most 200
        * characters, or no link is shown.
        */
-      WEBSITE_URL: bindings.text("https://oxc-factory.bchen-individual-account.workers.dev"),
+      WEBSITE_URL: bindings.text("https://oxc-factory.void.app"),
       /**
        * The models each agent runs on, as JSON: `agents` keys each agent class's `snapshotName`
        * to its primary and fallback, `default` is the pair for an agent it names none for, and
