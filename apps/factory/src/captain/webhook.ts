@@ -29,7 +29,7 @@ export interface Trigger {
   /** GitHub's `X-GitHub-Delivery`. Part of the run id, so redeliveries dedupe. */
   deliveryId: string;
   /**
-   * The login GitHub says sent the delivery. The queue checks it live for `maintain` or `admin`
+   * The login GitHub says sent the delivery. The queue checks it live (`mayAskCaptain()`)
    * before a request takes or displaces the pending slot; the run re-reads the comment by id and
    * checks its author, so this login never decides on its own.
    */

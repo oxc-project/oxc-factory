@@ -1,7 +1,7 @@
 /**
  * The captain's own limits (`docs/design/captain-agent.md` §5): how long one answer turn may work,
  * how many tool steps it has, and how much of the thread the factory reads and keeps. No per-person
- * or per-day caps: only a maintainer can ask.
+ * or per-day caps: only a maintainer or a member of the repository's organization can ask.
  */
 
 /** Tool steps one answer turn has, counted as the build's per-turn budget is. */

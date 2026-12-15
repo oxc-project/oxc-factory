@@ -16,7 +16,6 @@ import {
   appCredentials,
   createInstallationReadTokens,
   createScopedToken,
-  hasMaintainAccess,
   parseRepo,
   type InstallationReadToken,
   type ReadPermissions,
@@ -24,6 +23,7 @@ import {
 import { describeError, log } from "../log.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { type Disposition, QueuedSandboxAgent } from "../run-queue.ts";
+import { mayAskCaptain } from "./command.ts";
 import { CAPTAIN_STEP_BUDGET, MAX_NOT_TAKEN } from "./limits.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { appendRecord, parseRecord, type CaptainRecordEntry } from "./record.ts";
@@ -62,7 +62,8 @@ function strings(value: unknown): string[] {
 
 /**
  * The captain agent. Its runs queue as every queued agent's do, with the captain's own live check:
- * `maintain` or `admin`, never the push access the other commands take.
+ * `maintain` or `admin`, or a member of the repository's organization (`mayAskCaptain()`), never
+ * the push access the other commands take.
  */
 export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
   protected readonly snapshotName = "captain";
@@ -97,14 +98,19 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
 
   /**
    * The queue's live check, as `run-queue.ts` makes it for the other commands, with the captain's
-   * own permission: `maintain` or `admin`, read live, on a token the queue makes and revokes here.
+   * own rule (`mayAskCaptain()`), read live, on a token the queue makes and revokes here. The token
+   * asks for the organization's Members permission, which it gets only if the App holds it, so a
+   * private member counts once it does.
    */
   protected override async canPush(login: string, id: string): Promise<boolean> {
     try {
       const ref = parseRepo(this.repository());
-      const token = await createScopedToken(appCredentials(this.env), ref, { metadata: "read" });
+      const token = await createScopedToken(appCredentials(this.env), ref, {
+        metadata: "read",
+        members: "read",
+      });
       try {
-        return await hasMaintainAccess(new Octokit({ auth: token.token }), ref, login);
+        return await mayAskCaptain(new Octokit({ auth: token.token }), ref, login);
       } finally {
         await token.revoke().catch((error: unknown) => {
           log(
@@ -127,7 +133,7 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
   /**
    * A request the queue replaced while it waited is recorded, so the next reply step posts its one
    * fixed note (`renderNotTaken()`). Only a request that was waiting is noted: it is one the
-   * queue had taken, and a request it turned away may be someone without `maintain`, who gets no
+   * queue had taken, and a request it turned away may be someone the captain does not answer, who gets no
    * reply at all. Nothing is posted here: the webhook only enqueues.
    */
   override async enqueue(trigger: Trigger): Promise<{ disposition: Disposition; id: string }> {

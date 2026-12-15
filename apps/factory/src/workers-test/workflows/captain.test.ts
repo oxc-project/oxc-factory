@@ -23,6 +23,8 @@ import { post } from "../webhook/delivery.ts";
 const REPO = "oxc-project/oxc-factory";
 /** The issue the maintainer asks on. */
 const ISSUE = 191;
+/** The issues the organization-member tests ask on, each its own queue. */
+const MEMBER_ISSUE = 291;
 /** The issue the request asks about, which the read tools then read. */
 const SOLVED = 7;
 const REQUEST = "@oxc-captain is #7 already solved?";
@@ -233,6 +235,82 @@ describe("the captain Workflow", () => {
     expect(fakeGitHub().tokens).not.toContain(readTokens()[0]?.token);
   });
 
+  it("answers a member of the organization, and sees a private member with Members", async () => {
+    // Its own issue, so its queue never meets another test's runs.
+    const issue = MEMBER_ISSUE;
+    const id = (deliveryId: string) => captainRunId({ issue, deliveryId });
+    fakeGitHub().seedIssue({ number: issue, title: "Is the logs crash solved?", body: "Is it?" });
+    // A private member with only read on the repository, which the App sees with Members.
+    fakeGitHub()
+      .seedPermission("member", "read")
+      .seedOrgMember("member", "private")
+      .seedAppMembersPermission();
+    // The first request holds its turn in the model call, so the second meets the queue's check.
+    fakeModel().hold();
+    const first = fakeGitHub().seedComment(issue, { body: REQUEST, user: "member" }).id;
+    const run = await trackRun("CAPTAIN_WORKFLOW", id("m1"));
+    started.push(run);
+    const response = await post(
+      commentDelivery({ deliveryId: "m1", comment: first, user: "member", number: issue }),
+    );
+    expect(response.status).toBe(202);
+    await waitFor(async () => (await runStatusOf(id("m1"))) === "running");
+    await waitFor(async () => fakeModel().requests.length > 0);
+
+    // The queue keeps the member's next request, checked on a token that asked for Members, since
+    // the App holds it, and for nothing that writes.
+    const second = fakeGitHub().seedComment(issue, { body: REQUEST, user: "member" }).id;
+    const queued = await post(
+      commentDelivery({ deliveryId: "m2", comment: second, user: "member", number: issue }),
+    );
+    expect(await queued.json()).toEqual({ disposition: "queued", id: id("m2") });
+    expect(fakeGitHub().tokenRequests).toContainEqual(
+      expect.objectContaining({ permissions: { metadata: "read", members: "read" } }),
+    );
+
+    // The run checked the member again by the comment's id, and answered.
+    fakeModel().release();
+    await waitForRunStatus("CAPTAIN_WORKFLOW", id("m1"), "complete");
+    expect(await run.output()).toMatchObject({ status: "answered", comment: first });
+    expect(
+      fakeGitHub()
+        .issue(issue)
+        ?.comments.filter((one) => one.user.login === "oxc-factory[bot]"),
+    ).toHaveLength(1);
+
+    // The kept request starts once the active run reports: stop it, so no run outlives the test.
+    await waitFor(async () => (await runStatusOf(id("m2"))) !== null);
+    await terminateRun("CAPTAIN_WORKFLOW", id("m2"));
+  });
+
+  it("refuses a private member the App cannot see, and asks for no Members it lacks", async () => {
+    const issue = MEMBER_ISSUE + 1;
+    const id = (deliveryId: string) => captainRunId({ issue, deliveryId });
+    fakeGitHub().seedIssue({ number: issue, title: "Is the logs crash solved?", body: "Is it?" });
+    fakeGitHub().seedPermission("member", "write").seedOrgMember("member", "private");
+    fakeModel().hold();
+    const first = fakeGitHub().seedComment(issue, { body: REQUEST, user: "maintainer" }).id;
+    const runA = await trackRun("CAPTAIN_WORKFLOW", id("m3"));
+    started.push(runA);
+    await post(commentDelivery({ deliveryId: "m3", comment: first, number: issue }));
+    await waitFor(async () => (await runStatusOf(id("m3"))) === "running");
+    await waitFor(async () => fakeModel().requests.length > 0);
+
+    // The queue turns the member away: the App lacks Members, so the token never asked for it,
+    // and GitHub refuses the private check.
+    const comment = fakeGitHub().seedComment(issue, { body: REQUEST, user: "member" }).id;
+    const dropped = await post(
+      commentDelivery({ deliveryId: "m4", comment, user: "member", number: issue }),
+    );
+    expect(await dropped.json()).toMatchObject({ disposition: "dropped" });
+    expect(fakeGitHub().tokenRequests.length).toBeGreaterThan(0);
+    for (const request of fakeGitHub().tokenRequests) {
+      expect(request.permissions?.members).toBeUndefined();
+    }
+    fakeModel().release();
+    await waitForRunStatus("CAPTAIN_WORKFLOW", id("m3"), "complete");
+  });
+
   it("starts nothing for a writer without maintain, an outsider, and an issue body", async () => {
     for (const [deliveryId, user] of [
       ["d3", "writer"],
@@ -248,7 +326,8 @@ describe("the captain Workflow", () => {
       await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf(deliveryId), "complete");
       expect(await run.output()).toEqual({
         status: "refused",
-        reason: "its author is not a maintainer of the repository",
+        reason:
+          "its author is neither a maintainer of the repository nor a member of its organization",
       });
       expect(posted()).toEqual([]);
       expect(readTokens()).toEqual([]);

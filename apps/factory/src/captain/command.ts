@@ -1,17 +1,24 @@
 /**
  * The captain's request as the factory reads it back: the comment a trigger names, live. The run
  * (load-request) refuses unless it is still on that issue or pull request, still starts with the
- * mention, was written by a person, and that person is a maintainer, read live. The webhook
+ * mention, was written by a person, and that person may ask (`mayAskCaptain()`), read live. The webhook
  * payload's text is never read: the comment's id is, and GitHub says what the comment is now.
  */
-import { hasMaintainAccess, httpStatus, type Octokit, type RepoRef } from "../github.ts";
+import {
+  hasMaintainAccess,
+  httpStatus,
+  isOrgMember,
+  type Octokit,
+  type RepoRef,
+} from "../github.ts";
 import { isBot, type User } from "../webhook.ts";
 import { CAPTAIN_COMMAND, isCaptainCommand, type CaptainCommentKind } from "./webhook.ts";
 
 /**
  * Why the factory does not answer a request: one fixed phrase each, so a log line or a run's
  * reason never carries the requester's words. `no-maintain` is the captain's own rule: only a
- * `maintain` or `admin` may ask, stricter than the push access other commands take.
+ * `maintain` or `admin`, or a member of the organization that owns the repository, may ask
+ * (`mayAskCaptain()`). The name stays as records and logs already hold it.
  */
 export type CaptainRefusal = "deleted" | "other" | "edited" | "author" | "no-maintain";
 
@@ -20,7 +27,8 @@ const REASONS: Readonly<Record<CaptainRefusal, string>> = {
   other: `the ${CAPTAIN_COMMAND} comment is not on this issue or pull request`,
   edited: `the ${CAPTAIN_COMMAND} comment was edited and no longer starts with ${CAPTAIN_COMMAND}`,
   author: `the ${CAPTAIN_COMMAND} comment has no person as its author`,
-  "no-maintain": "its author is not a maintainer of the repository",
+  "no-maintain":
+    "its author is neither a maintainer of the repository nor a member of its organization",
 };
 
 /** Why `refusal` refused a request, as one fixed phrase. */
@@ -48,7 +56,7 @@ export interface CaptainRequest {
 /**
  * Why `comment`, as GitHub has it now, does not stand for a request on `request`'s issue or pull
  * request, or null if it does: it is on that issue or pull request, still starts with the
- * mention, and was written by a person. Whether the person is a maintainer is checked separately
+ * mention, and was written by a person. Whether the person may ask is checked separately
  * (`captainCommandProblem()`).
  */
 export function captainCommentProblem(
@@ -88,7 +96,7 @@ async function readComment(
 
 /**
  * Why the request does not stand, read live by the comment's id, or null if it does:
- * `captainCommentProblem()`, and its author passes `hasMaintainAccess()`. A deleted comment (404)
+ * `captainCommentProblem()`, and its author passes `mayAskCaptain()`. A deleted comment (404)
  * is a refusal; any other read error is thrown, so a failed check never counts as yes.
  */
 export async function captainCommandProblem(
@@ -121,8 +129,24 @@ export async function readCaptainRequest(
   // `captainCommentProblem()` refused a comment without a person as its author; this only narrows.
   const author = comment?.user?.login;
   if (comment === null || author === undefined) return { problem: "author" };
-  if (!(await hasMaintainAccess(github, ref, author))) return { problem: "no-maintain" };
+  if (!(await mayAskCaptain(github, ref, author))) return { problem: "no-maintain" };
   return { comment, author };
+}
+
+/**
+ * Whether `login` may ask the captain, read live: the repository's `maintain` or `admin`
+ * (`hasMaintainAccess()`), or a member of the organization that owns it (`isOrgMember()`). Write
+ * access alone is not enough, and an outside collaborator is not a member. A private member counts
+ * only when `github`'s token holds the organization's Members permission; otherwise only a public
+ * membership does. Bots never get here: the route and `captainCommentProblem()` refuse them.
+ */
+export async function mayAskCaptain(
+  github: Octokit,
+  ref: RepoRef,
+  login: string,
+): Promise<boolean> {
+  if (await hasMaintainAccess(github, ref, login)) return true;
+  return await isOrgMember(github, ref.owner, login);
 }
 
 /** The mention that starts a request, for `captainRequestText()` to cut off. */

@@ -360,6 +360,10 @@ export class FakeGitHub {
   #pulls = new Map<number, FakePull>();
   #labels = new Map<string, FakeLabel>();
   #permissions = new Map<string, FakePermission>();
+  /** Members of the repository's owning organization, and whether each membership is public. */
+  #orgMembers = new Map<string, "public" | "private">();
+  /** Whether the App holds the organization's Members permission, so it sees private members. */
+  #appMembers = false;
   #installations = new Map<number, { id: number; slug: string; appId: string }>();
   #tokens: string[] = [];
   #tokenRequests: FakeTokenRequest[] = [];
@@ -403,6 +407,8 @@ export class FakeGitHub {
     this.#pulls.clear();
     this.#labels.clear();
     this.#permissions.clear();
+    this.#orgMembers.clear();
+    this.#appMembers = false;
     this.#installations.clear();
     this.#tokens = [];
     this.#tokenRequests = [];
@@ -675,6 +681,21 @@ export class FakeGitHub {
   }
 
   /**
+   * Makes `login` a member of the organization that owns the repository, its membership public or
+   * private. Without `seedAppMembersPermission()` the App sees only a public one, as on GitHub.
+   */
+  seedOrgMember(login: string, visibility: "public" | "private" = "private"): this {
+    this.#orgMembers.set(login, visibility);
+    return this;
+  }
+
+  /** Grants the App the organization's Members permission (read), so it sees private members. */
+  seedAppMembersPermission(): this {
+    this.#appMembers = true;
+    return this;
+  }
+
+  /**
    * Adds a comment to issue or pull request `number` as a person (the factory's own comments are
    * the API's to write), and returns it: a writer's `/fix` request, which the factory reads live
    * by id, and whose author it checks live too.
@@ -774,6 +795,25 @@ export class FakeGitHub {
           role_name: role,
           user: this.#user(String(params.username)),
         });
+      }),
+      http.get(`${API}/orgs/:org/members/:username`, ({ params }) => {
+        if (String(params.org) !== this.#owner) return notFound("organization");
+        // An App without the Members permission is refused the check, private member or not.
+        if (!this.#appMembers) {
+          return HttpResponse.json(
+            { message: "Resource not accessible by integration" },
+            { status: 403 },
+          );
+        }
+        return this.#orgMembers.has(String(params.username))
+          ? new HttpResponse(null, { status: 204 })
+          : notFound("member");
+      }),
+      http.get(`${API}/orgs/:org/public_members/:username`, ({ params }) => {
+        if (String(params.org) !== this.#owner) return notFound("organization");
+        return this.#orgMembers.get(String(params.username)) === "public"
+          ? new HttpResponse(null, { status: 204 })
+          : notFound("public member");
       }),
       http.get(`${API}/repos/:owner/:repo/contents/:path*`, ({ params, request }) =>
         this.#contents(params, new URL(request.url).searchParams.get("ref")),
@@ -2040,6 +2080,13 @@ export class FakeGitHub {
       app_id: 1,
       target_type: "Organization",
       account: { login: this.#owner },
+      permissions: {
+        contents: "write",
+        issues: "write",
+        pull_requests: "write",
+        metadata: "read",
+        ...(this.#appMembers ? { members: "read" } : {}),
+      },
       html_url: `https://github.com/organizations/${owner}/settings/installations/1`,
     });
   }

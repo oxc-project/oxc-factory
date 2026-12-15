@@ -74,6 +74,7 @@ To set up a factory of your own, follow these steps:
 1. **GitHub App.** Install a GitHub App on the target repository with these permissions, and generate a private key for it:
    - **Contents**, **Pull requests**, **Issues** and **Workflows**: read and write;
    - **Checks**, **Commit statuses** and **Metadata**: read.
+   - Optional: the organization's **Members**: read. The captain answers members of the organization that owns the repository, and without this permission it sees only public memberships.
 2. **Cloudflare tokens.** Create the three API tokens listed under [Secrets and variables](#secrets-and-variables), with the permissions given there: the deploy token and the read token on the Workers account, and the gateway token on the AI Gateway account, if there is not one yet. Containers need the Workers Paid plan.
 3. **Secrets and variables.** Add everything listed under [Secrets and variables](#secrets-and-variables) to the repository or the organization. Leave out the Access pair if the Workers account does not put Access in front of `workers.dev`.
 4. **Issue and pull request events.** The [Factory relay workflow](.github/workflows/relay.yml) forwards them from Actions to `POST /webhook`, signed with `FACTORY_WEBHOOK_SECRET`, so you need no App webhook. Set the `FACTORY_URL` variable to the factory Worker's URL, `https://factory.<subdomain>.workers.dev`.
