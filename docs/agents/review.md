@@ -3,13 +3,15 @@
 Review reads a repository's pull requests. It merges the ones it approves, when it may. It starts in these cases:
 
 - A pull request is opened, reopened, marked ready for review, or pushed to.
+- [bump-deps](bump-deps.md) hands over its own pull request, once its run committed and opened or updated it.
 - The [rebase queue](rebase.md) hands over a pull request it rebased.
 
 The steps:
 
-1. It reads the pull request again. It stops if the pull request is closed, a draft, labeled `review: skip`, bump-deps' own, or not into the default branch.
+1. It reads the pull request again. It stops if the pull request is closed, a draft, labeled `review: skip`, or not into the default branch.
 2. It checks out exactly the commit it read.
    - For a build pull request, it reads the approved task from the plan board: the brief, the done conditions and the area. This is the spec the review checks against. The agent sees it as data. If the factory cannot read the board, it reviews without it.
+   - For a bump-deps pull request, it reads no task. The pull request's body is the report bump-deps wrote: the upgrades it applied, the ones it skipped, the release notes it read and the source it fixed. The prompt wraps it as data, and says what to check in it.
    - It reads the skill, [`.agents/skills/review/SKILL.md`](../../.agents/skills/review/SKILL.md), from the base commit through the GitHub API. A pull request cannot change what its reviewer is told, even with code that runs in the sandbox. If there is no skill, the run fails.
 3. The agent reviews the change. It returns:
    - a verdict: approve, request changes, or comment;
@@ -18,6 +20,8 @@ The steps:
    - the checks it ran, which the review shows on one `Verified:` line.
 
    An approval with a blocking finding counts as a request for changes.
+
+   On bump-deps' pull request, the prompt also says what to check (`BUMP_DEPS_SECTION` in `src/review/prompt.ts`): every version change in the diff is named in the report; a raised `engines.node` names the dependency that needs it; each major upgrade cites a link to its own release notes for the new version; the lockfile follows from the upgrades the report names; and each source fix is the smallest change its upgrade needs, and weakens no check. What a release contains is not the review's to vet: pnpm's release age and `allowBuilds` carry that. What it cannot see is a blocking finding, so a person merges the pull request.
 
    If the sandbox stops during the review, the agent's report is not used: it read a workspace that was gone. The factory starts a fresh sandbox at the same commit and runs the review again from a fresh conversation, once. If that sandbox stops too, it posts no review, only a fixed note that the review is incomplete and that a writer can comment `/review` to run it again. No verdict is recorded, so a build pull request's task stays in review until a writer's `/review` reviews it.
 
@@ -65,10 +69,10 @@ The factory also answers the earlier inline comments, so a person who reads the 
 The factory, not the agent, decides whether to merge. It merges only when all of these hold:
 
 - The review approves.
-- The author can push to the repository (checked live), and the branch is in this repository or in the author's own fork. Or the pull request is a planned task that the build agent built from an approved plan board (a bug board from triage's hand-off too). It comes from `factory/build-<number>-<task id>`, with only the factory's own commits. The factory merges no other pull request that it opened. This excludes a pull request from `factory/feature-<number>`, which triage's removed `triage: implement` opened. It also excludes one from `factory/triage-<number>`, which triage's removed fix path opened.
+- The author can push to the repository (checked live), and the branch is in this repository or in the author's own fork. Or the pull request is a planned task that the build agent built from an approved plan board (a bug board from triage's hand-off too). It comes from `factory/build-<number>-<task id>`, with only the factory's own commits. Or it is bump-deps' own pull request, from `factory/bump-deps` in this repository, with only the factory's own commits: a commit someone else pushed leaves it to a person. The factory merges no other pull request that it opened. This excludes a pull request from `factory/feature-<number>`, which triage's removed `triage: implement` opened. It also excludes one from `factory/triage-<number>`, which triage's removed fix path opened.
 - It is not a draft, is not labeled `review: skip`, and has not been moved to another base branch since the review read the pull request (`mergeDecision()` refuses each of these).
 - GitHub listed every file the pull request changes. The compare API lists at most 300 files. A comparison that GitHub cannot make counts as unlisted. The rules below need to see all the files.
-- It changes nothing under `.github/`, `.agents/` or `.vite-hooks/`. So a planned task that edits a skill in `.agents/skills/` is always merged by a person, even though the factory may build it.
+- It changes nothing under `.github/`, `.agents/` or `.vite-hooks/`. So a planned task that edits a skill in `.agents/skills/` is always merged by a person, even though the factory may build it. A bump-deps pull request is the one exception: a workflow file under `.github/workflows/` may change, and in it only the pins of its existing actions may change.
 - For a planned task, all of these also hold:
   - It changes no file that runs in CI or at deploy time. These are `package.json`, `pnpm-*`, `.pnpmfile.*`, `.npmrc`, and any `vite.config.*`, `vitest.config.*`, `vitest.workspace.*`, `cloudflare.config.*`, `wrangler.*`, `void.config.*`, `void.lock.json`, `postcss.config.*`, `.postcssrc`, `.postcssrc.*` or `tailwind.config.*` file.
   - It changes nothing that the repository's [policy](policy.md) at the base commit forbids (`triage_forbidden`).
@@ -79,6 +83,18 @@ The factory, not the agent, decides whether to merge. It merges only when all of
   - The board's build status names this pull request as the task's open one. So a pull request built before a re-plan never merges under the new plan.
   - The factory reads the board live from its branch. It reads the board and the policy again just before the merge.
   - This repository lists these under `auto_merge["planned-task"]`: `README.md`, `AGENTS.md`, Markdown under `docs/`, the test files under `apps/factory/src/`, and everything under `apps/website/src/`. Its `auto_merge_except["planned-task"]` lists the website's server code (`apps/website/src/server/`, which holds its read-only Cloudflare token) and routes (`apps/website/src/routes/`, its public pages and the `/api` routes), the eval (`apps/factory/src/eval/`, `apps/factory/scripts/`), the build configs and manifests, and the factory modules that decide what merges, what is committed, what reaches GitHub and what holds a token (`docs/design/self-development-m3.md` §1). So a planned task that changes only allowed paths, none denied, and adds no import of a denied module may merge. A task that also changes any other path waits for a person. The factory's own code beyond its tests is a later step, gated on #155's numbers.
+
+- For a bump-deps pull request, all of these also hold:
+  - It changes nothing that the [policy](policy.md) at the base commit forbids: a path that `triage_forbidden` lists, a path that `auto_merge_except["bump-deps"]` lists, or a path that `auto_merge["bump-deps"]` does not list (`policyRefusal()`, which reads the kind's own lists). An invalid or unread policy merges no bump-deps pull request. Neither does a symbolic link, or a file list that GitHub may not have given whole.
+  - Every changed file passes the check for its kind (`bumpRefusal()` in `src/review/bump.ts`): a `package.json` moves only its dependency fields, `engines`, `packageManager` and the versions in `devEngines`, and never `pnpm.overrides`; a `pnpm-workspace.yaml` moves only `catalog` and `catalogs` entries, never `overrides`; a `pnpm-lock.yaml` keeps the lockfile floor; a workflow file re-pins existing actions and changes nothing else; and a source fix is inside `auto_merge["planned-task"]` and outside `auto_merge_except["planned-task"]`.
+  - No file that `auto_merge["planned-task"]` admits adds an import of a module that `auto_merge_except["planned-task"]` names (`importsDenied()`). It is the check a planned task gets, and it runs for both kinds while that list is not empty.
+  - The factory reads each checked file at the reviewed head and at the base commit through the contents API, in merge-decision and again in the merge step and the queue's re-check. A file it cannot read refuses the merge.
+  - This repository lists these under `auto_merge["bump-deps"]`: `package.json`, `apps/*/package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.github/workflows/`, `README.md`, `AGENTS.md`, `docs/**/*.md`, `apps/factory/src/**/*.test.ts` and everything under `apps/website/src/`. Its `auto_merge_except["bump-deps"]` lists nothing. So a bump that changes only these paths, each file passing its kind's check, may merge. A source fix in the website's `src/server/` or `src/routes/` waits for a person, because `auto_merge_except["planned-task"]` denies those.
+- What a person no longer checks on a bump-deps pull request:
+  - what a new release contains: pnpm's release age keeps out a package published in the last 24 hours, and the `allowBuilds` list in `pnpm-workspace.yaml`, which only a person changes, says which packages may run an install script, so a new release runs no install code that a person did not already allow;
+  - re-pinned actions in the workflows that hold deploy secrets: bump-deps checked that the tag names the commit before it committed, and a tag moved upstream afterwards still passes the pin check, while the SHA is what runs;
+  - source fixes inside the planned-task lists: the review agent reads each fix against its upgrade and its release notes, and the factory refuses one outside those lists.
+- A person still merges a bump-deps pull request when it changes an `overrides` entry (in `pnpm-workspace.yaml` or a `package.json`'s `pnpm.overrides`), changes a path outside the lists, fails a check that must pass, or carries a major upgrade with no release-notes link (the review agent reports that as a blocking finding).
 
 On a planned task's pull request, the review agent records its verdict on the reviewed commit for the plan's scheduler. It asks the scheduler to advance the board when the review is posted, and again when it merges the pull request.
 
@@ -107,4 +123,4 @@ A `/review` comment from a maintainer runs the review again. Runs queue per pull
 
    Runs for forks get no secrets, so the relay skips them. A fork's pull request is reviewed only when a writer comments `/review` on it. GitHub runs no `pull_request` workflow for a pull request with merge conflicts, so a push to one starts no review until the conflicts are resolved.
 
-4. Make the default branch require the checks that must pass before anything merges. Without required checks, the review agent waits for every check on the reviewed commit instead.
+4. Make the default branch require the checks that must pass before anything merges. Without required checks, the review agent waits for every check on the reviewed commit instead. Nothing here needs GitHub's **Allow auto-merge**: the factory merges the reviewed commit itself, or adds it to the base branch's merge queue.
