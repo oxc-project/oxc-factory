@@ -3,7 +3,10 @@
  * apart by them, so the agents that push and the one that reviews share these names.
  */
 
-/** bump-deps' branch. Its pull request merges on its own once the required checks pass. */
+/**
+ * bump-deps' branch. The run hands its pull request to review, which reviews and merges it like a
+ * planned task's, under the factory's rules.
+ */
 export const BUMP_DEPS_BRANCH = "factory/bump-deps";
 
 /**
