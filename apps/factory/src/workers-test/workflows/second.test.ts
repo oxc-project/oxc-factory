@@ -8,7 +8,8 @@
  * read-skill, the agent's turn (`step.prompt`), verify and cleanup — and the run's GitHub write,
  * the pull request it opens, through the fake GitHub. The fakes answer the outside world: GitHub
  * (`fakes/github.ts`), the model (`fakes/model.ts`) and the sandbox container
- * (`fakes/container.ts`), so no step needs `mockStepResult()`.
+ * (`fakes/container.ts`). Only `request-review` is mocked: run for real, it would start a review
+ * run of the pull request that outlives this test.
  */
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -29,6 +30,8 @@ const BLOB = "a".repeat(40);
 const CHANGED = "docs/note.md";
 const CONTENT = "A note.\n";
 const CONTENT_BASE64 = "QSBub3RlLgo=";
+/** The policy the default branch holds: it lists the one file the agent changed for bump-deps. */
+const POLICY = JSON.stringify({ auto_merge: { "bump-deps": ["docs/**"] } });
 
 /** The report `step.prompt` gets back from the fake model's scripted turn. */
 const REPORT = {
@@ -49,6 +52,7 @@ describe("a second agent's Workflow: bump-deps", () => {
       message: "Seed the repository",
       files: {
         "AGENTS.md": "# Agents\n",
+        ".agents/policy.json": POLICY,
         ".agents/skills/bump-deps/SKILL.md":
           "---\nname: bump-deps\ndescription: bump\n---\nBump.\n",
       },
@@ -69,13 +73,20 @@ describe("a second agent's Workflow: bump-deps", () => {
 
   it("runs prepare, the agent's turn, verify and the pull request, and writes to GitHub", async () => {
     // The introspection opens before the Agent starts the run, as production's cron does.
-    const run = await trackRun("BUMP_WORKFLOW", ID);
+    const run = await trackRun("BUMP_WORKFLOW", ID, async (m) => {
+      await m.mockStepResult({ name: "request-review" }, "mocked");
+    });
     const agent = await bumpAgent(env);
     expect(await agent.startRun(DATE, ID)).toBe(ID);
 
     expect(await run.step("reset-conversation")).toBeUndefined();
     expect(await run.step("prepare")).toEqual({ headSha: head, baseSha: head });
-    expect(await run.step("read-policy")).toEqual(NO_POLICY);
+    // The policy lists the changed path under auto_merge["bump-deps"], which an earlier version
+    // turned GitHub auto-merge on for.
+    expect(await run.step("read-policy")).toEqual({
+      ...NO_POLICY,
+      auto_merge: { ...NO_POLICY.auto_merge, "bump-deps": ["docs/**"] },
+    });
     // The skill is read in the sandbox, where the fake answers `cat` with nothing.
     expect(await run.step("read-skill")).toBe("");
     // The agent's turn: a real `step.prompt`, answered by the fake model.
@@ -86,7 +97,8 @@ describe("a second agent's Workflow: bump-deps", () => {
 
     const pull = (await run.step("pull-request")) as { status: string; html_url: string };
     expect(pull.status).toBe("pr-opened");
-    await run.step("auto-merge");
+    // Review decides the merge; the run hands the pull request over and turns no auto-merge on.
+    expect(await run.step("request-review")).toBe("mocked");
     await run.step("cleanup");
 
     await run.waitForStatus("complete");
@@ -105,6 +117,9 @@ describe("a second agent's Workflow: bump-deps", () => {
       head: { ref: BUMP_DEPS_BRANCH },
       base: { ref: "main" },
     });
+    // GitHub auto-merge stays off even though the policy lists every changed path: review
+    // decides the merge, and the run never turns auto-merge on.
+    expect(fakeGitHub().pullRequest(number)?.autoMerge).toBe(false);
     expect(fakeGitHub().requests).toContainEqual({
       method: "POST",
       url: `${API}/repos/${REPO}/pulls`,

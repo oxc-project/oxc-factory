@@ -2,6 +2,7 @@ import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import type { BumpAgent } from "./agent.ts";
+import { reviewAgent } from "../agents.ts";
 import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import {
   alreadyOnBranch,
@@ -40,6 +41,7 @@ import {
   isSamePath,
   type ActionPin,
 } from "../protected.ts";
+import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
 import {
   CLEANUP_STEP,
   GITHUB_RETRY,
@@ -80,8 +82,9 @@ function assertPathsAllowed(files: FileChange[], policy: RepoPolicy, runId: stri
 
 /**
  * Turns off auto-merge on the App's open pull requests from `BUMP_DEPS_BRANCH`, which an earlier
- * run may have turned on, so that a change the policy does not let merge without a person never
- * merges once the branch moves.
+ * run may have turned on. The run calls it before it moves the branch, whatever the paths are:
+ * review decides the merge now, so a pull request an earlier run put GitHub auto-merge on must
+ * never merge once this run's head lands on it.
  */
 async function disableAutoMerge(
   github: Octokit,
@@ -121,6 +124,39 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
   /** `#github()` with the App's login, for telling its pull requests from people's. */
   async #app(): Promise<{ github: Octokit; botLogin: string }> {
     return connectApp(appCredentials(this.env), this.#repo);
+  }
+
+  /** Whether this run hands its pull request to review: only when review reviews this repository. */
+  get #reviewRepo(): boolean {
+    return this.env.TARGET_REPO.toLowerCase() === this.env.REVIEW_REPO.toLowerCase();
+  }
+
+  /**
+   * Hands the pull request to the review agent with a `bump-deps` trigger named after the head
+   * this run pushed, so a retried step finds its run instead of starting another. Review reviews
+   * the head like any other change and merges it under the factory's rules. Best effort: a push
+   * or a person's `/review` reviews it too.
+   */
+  async #requestReview(
+    pr: number,
+    headSha: string,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<void> {
+    if (!this.#reviewRepo) return;
+    await step
+      .do("request-review", GITHUB_RETRY, async () => {
+        const trigger: ReviewTrigger = {
+          pr,
+          kind: "bump-deps",
+          deliveryId: handOverId("bump-deps", headSha),
+        };
+        const result = await (await reviewAgent(this.env, pr)).enqueue(trigger);
+        log("review-requested", { runId, trigger, ...result });
+      })
+      .catch(() => {
+        // The step's own error is recorded with the run; the run still reports its pull request.
+      });
   }
 
   /**
@@ -309,15 +345,15 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           log("run-end", { runId, status: "human-pr", url, commits: foreign }, "error");
           return { status: "human-pr" as const, url };
         }
-        // Paths the policy's `auto_merge["bump-deps"]` does not list: a person merges then.
+        // Paths the policy's `auto_merge["bump-deps"]` does not list. They no longer change the
+        // run, since review decides the merge; the run's end still names them.
         const manual = policyViolations(
           files,
           (change) => !autoMergeAllows(policy, "bump-deps")(change),
         );
-        if (manual.length > 0) {
-          // Before the branch moves, so auto-merge an earlier run turned on never merges this.
-          await disableAutoMerge(github, ref, botLogin, runId);
-        }
+        // Before the branch moves, whatever the paths are, so auto-merge an earlier run turned on
+        // never merges this head unreviewed.
+        await disableAutoMerge(github, ref, botLogin, runId);
         const branch = { repositoryId: repository.node_id, branch: BUMP_DEPS_BRANCH };
         // Moves the branch only from the tip read above, so a push since then fails the step and
         // its retry finds that push; and only if no one else has a pull request open from it.
@@ -348,9 +384,10 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           log("run-end", { runId, status: "human-pr", url, restore }, "error");
           return { status: "human-pr" as const, url };
         }
-        const { number, node_id, html_url } = outcome;
+        const { number, html_url } = outcome;
         log("pull-request", { runId, number, url: html_url, commit: commit.sha });
-        return { status: "pr-opened" as const, node_id, html_url, manual };
+        // `sha` is the head this run pushed; the review hand-over is named after it.
+        return { status: "pr-opened" as const, number, html_url, manual, sha: commit.sha };
       });
       if (pr?.status === "human-pr") return pr;
       if (!pr) {
@@ -389,30 +426,23 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         return { status: "no-changes" };
       }
 
-      await step.do("auto-merge", GITHUB_RETRY, async () => {
-        if (pr.manual.length > 0) {
-          log("run-end", {
-            runId,
-            status: "pr-opened",
-            url: pr.html_url,
-            autoMerge: false,
-            reason:
-              'the repository\'s .agents/policy.json does not list these paths under auto_merge["bump-deps"], so a person merges this pull request',
-            paths: pr.manual,
-          });
-          return;
-        }
-        const github = await this.#github();
-        // GitHub merges once the required checks pass.
-        await github.graphql(
-          `mutation($id: ID!) {
-            enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH }) {
-              pullRequest { number }
-            }
-          }`,
-          { id: pr.node_id },
-        );
-        log("run-end", { runId, status: "pr-opened", url: pr.html_url, autoMerge: true });
+      // Review decides the merge under the factory's rules; this run only hands the pull request
+      // over.
+      await this.#requestReview(pr.number, pr.sha, runId, step);
+      await step.do("finish", async () => {
+        log("run-end", {
+          runId,
+          status: "pr-opened",
+          url: pr.html_url,
+          reviewRepo: this.#reviewRepo,
+          ...(pr.manual.length > 0
+            ? {
+                reason:
+                  'the repository\'s .agents/policy.json does not list these paths under auto_merge["bump-deps"]; review decides the merge',
+                paths: pr.manual,
+              }
+            : {}),
+        });
       });
 
       return { status: "pr-opened", url: pr.html_url };
