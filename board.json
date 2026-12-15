@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 225,
+  "direction": {
+    "title": "Run the factory on oxc in place of its triage bot",
+    "sha256": "2b2ce265551e57235accfc8cf88e45bf9357753fb03e486eca4baf5e84db2fb6",
+    "updated_at": "2026-12-15T16:46:51Z"
+  },
+  "base_sha": "2b2ccf703774a3cd69f1abaa0d3c0100500de4db",
+  "plan_run": "plan-225-actions-49593714903",
+  "planned_at": "2026-12-15T16:50:55.276Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Have the factory take over triage on oxc from oxc-captain's bot, so oxc can delete `triage.yml`. First the factory stops naming any project's settings in code: instance size, toolchain, check commands, build time, warmed cache, PR title and body rules, label prefixes, re-run rules, opt-ins, agent switches and shadow mode all move to each repository's own config, read from its default branch, with today's values as defaults and the deployment's caps enforced. Then oxc's skill, config, relay and labels land as a maintainer's PRs, the factory shadows the bot for a week, and the cutover removes the bot.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "How should one factory serve both oxc-factory and oxc? Today every repository binding names exactly one repository, so oxc needs either per-repository routing or a second deployment.",
+      "options": {
+        "a": "One deployment, per-repository routing: the bindings list repositories, every agent serves each, and each repository's config turns agents on or off, limits review and sets shadow mode. One website, one App, one set of secrets.",
+        "b": "A second deployment of the same Worker for oxc, with its own bindings and secrets: agent switches and caps stay per deployment, as the direction words it, and the website learns to show both Workers.",
+        "c": "Decide later: this plan only moves settings into per-repository config and adds the measurement; serving oxc at all waits for a later direction."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "Today every bug board waits for a writer's `plan: approved`, and the triage hand-off never approves its own board (a rule AGENTS.md defers, because people who cannot push can steer the brief). May a repository opt in to skipping that approval?",
+      "options": {
+        "a": "Yes: where the repository opts in, the hand-off approves its own one-task board for an unassigned, reproduced, confidently diagnosed bug. The area, gate, self-review and review checks still run, and a person still merges.",
+        "b": "Yes, but only when the issue's author can push, the deferred answer; a bug from an outside reporter still waits for a writer.",
+        "c": "No: every bug board keeps waiting for a writer's approval; make the writer's tick cheaper instead."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q3",
+      "text": "Where should a repository's warmed build cache live, so a sandbox starts ready to compile? oxc needs Cargo's registry and `target/`, rebuilt from the default branch only, restored at every sandbox start, never written by a pull request.",
+      "options": {
+        "a": "In the per-agent environment snapshot, as today: the setup warms the cache and the cache key files key it. No new storage, but each agent class keeps its own copy and the snapshot must hold it.",
+        "b": "In an R2 bucket the factory owns: a default-branch build uploads it once per key, every sandbox start restores it, size-capped; snapshots go back to tools only.",
+        "c": "No warmed cache: a bigger instance and cold compiles only."
+      },
+      "recommended": "b",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "Measure first: draft a .github/ workflow here that builds oxlint and oxc_linter's tests as oxc's warm-cache job does; a person applies it and records the toolchain and target/ sizes, which set oxc's instance size and cache trim.",
+    "Repository config: one schema and reader for every setting that moves out of the code (size, tools, checks, cache, PR rules, labels, re-runs, opt-ins), read from the default branch, plus the deployment's caps and run limits as new bindings.",
+    "Sandbox size and build time from the config: a named or custom instance within the deployment's cap, and the environment build's limit within the prepare step; today's values stay the defaults.",
+    "Warmed build cache per repository (per q3): built from the default branch only, restored at every sandbox start, keyed by the files the config names, size-capped; a pull request never writes it.",
+    "Check commands per repository: verify runs the repository's full check and its fix-round check with their own timeouts, in place of vp run ready and ready:changed; the Verified line names what ran.",
+    "Triage to the repository's rules: priority and area labels from its label prefixes, comment-driven re-runs with a failure cap, and no fix hand-off while a bug has assignees.",
+    "Fast path (per q2): where the repository opts in, an unassigned, reproduced, confidently diagnosed bug builds with no plan: approved; the gates, self-review and review still run and a person still merges.",
+    "PR titles and bodies per repository: a title pattern or the task's own title, plus required body lines (oxc: type(scope): subject, Closes #n, AI disclosure), through the neutralizers that keep agent text safe.",
+    "Agent scope and shadow mode (per q1): switches leave bump-deps, rebase or the captain off, review can be limited to the factory's own pull requests, and triage can record on the website while writing nothing to GitHub.",
+    "Formatter bots: tolerate the repository's listed bots, such as autofix.ci, on build branches so fix rounds continue; a person's commit still refuses the round.",
+    "Serve more than one repository (per q1): the bindings list repositories, routes and agents key every run by repository, and the website's board and run pages read each repository.",
+    "Docs and onboarding last: README's configuration, the AGENTS.md code map and rules, the docs/agents pages, and an oxc onboarding pack (triage skill, environment.json, policy.json, relay diff, labels) for a person to apply in oxc."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-15T16:50:55.276Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-15T16:50:55.276Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-15T16:50:55.276Z",
+      "kind": "recommended",
+      "option": "b",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
