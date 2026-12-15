@@ -9,6 +9,7 @@
  */
 import { BumpAgent as ProductionBumpAgent } from "../bump-deps/agent.ts";
 import { BuildAgent as ProductionBuildAgent } from "../build/agent.ts";
+import { CaptainAgent as ProductionCaptainAgent } from "../captain/agent.ts";
 import { PlanAgent as ProductionPlanAgent } from "../plan/agent.ts";
 import { RebaseAgent as ProductionRebaseAgent } from "../rebase/agent.ts";
 import { ReviewAgent as ProductionReviewAgent } from "../review/agent.ts";
@@ -21,6 +22,7 @@ export { default } from "../index.ts";
 export {
   BuildWorkflow,
   BumpDepsWorkflow,
+  CaptainWorkflow,
   PlanWorkflow,
   RebaseQueueAgent,
   RebaseWorkflow,
@@ -49,6 +51,12 @@ class ReviewAgent extends ProductionReviewAgent {
   }
 }
 
+class CaptainAgent extends ProductionCaptainAgent {
+  protected override get container(): Container | undefined {
+    return fakeSandbox();
+  }
+}
+
 class PlanAgent extends ProductionPlanAgent {
   protected override get container(): Container | undefined {
     return fakeSandbox();
@@ -67,4 +75,4 @@ class RebaseAgent extends ProductionRebaseAgent {
   }
 }
 
-export { BumpAgent, BuildAgent, PlanAgent, RebaseAgent, ReviewAgent, TriageAgent };
+export { BumpAgent, BuildAgent, CaptainAgent, PlanAgent, RebaseAgent, ReviewAgent, TriageAgent };

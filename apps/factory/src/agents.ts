@@ -5,6 +5,7 @@
 import { getAgentByName } from "agents";
 import type { BuildAgent } from "./build/agent.ts";
 import type { BumpAgent } from "./bump-deps/agent.ts";
+import type { CaptainAgent } from "./captain/agent.ts";
 import type { PlanAgent } from "./plan/agent.ts";
 import type { RebaseAgent } from "./rebase/agent.ts";
 import type { RebaseQueueAgent } from "./rebase/queue.ts";
@@ -21,6 +22,12 @@ export function bumpAgent(env: Env) {
 export function triageAgent(env: Env, issue: number) {
   const namespace = env.TRIAGE_AGENT as DurableObjectNamespace<TriageAgent>;
   return getAgentByName<Env, TriageAgent>(namespace, `${env.TRIAGE_REPO}#${issue}`);
+}
+
+/** One captain agent (conversation, record, and run queue) per issue or pull request. */
+export function captainAgent(env: Env, issue: number) {
+  const namespace = env.CAPTAIN_AGENT as DurableObjectNamespace<CaptainAgent>;
+  return getAgentByName<Env, CaptainAgent>(namespace, `${env.CAPTAIN_REPO}#${issue}`);
 }
 
 /** One review agent (conversation, sandbox, and run queue) per pull request. */

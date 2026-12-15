@@ -4,6 +4,8 @@ import {
   captainCommandProblem,
   captainCommentProblem,
   captainRefusalReason,
+  captainRequestText,
+  readCaptainRequest,
   type CaptainRefusal,
   type CaptainRequest,
   type ListedComment,
@@ -149,5 +151,35 @@ describe("captainRefusalReason", () => {
     expect(new Set(reasons).size).toBe(refusals.length);
     for (const reason of reasons) expect(reason).not.toContain("is #7 solved?");
     expect(captainRefusalReason("no-maintain")).toContain("maintainer");
+  });
+});
+
+describe("readCaptainRequest", () => {
+  it("returns the comment it read and its author, when the request stands", async () => {
+    const { github: fake, reads } = github(comment());
+    const read = await readCaptainRequest(fake, REF, request());
+    expect(reads).toEqual([{ kind: "issue", comment: 900 }]);
+    expect(read).toEqual({ comment: comment(), author: "alice" });
+  });
+
+  it("returns why a request does not stand, and reads the comment once", async () => {
+    const { github: fake, reads } = github(comment(), "write");
+    expect(await readCaptainRequest(fake, REF, request())).toEqual({ problem: "no-maintain" });
+    expect(reads).toEqual([{ kind: "issue", comment: 900 }]);
+  });
+});
+
+describe("captainRequestText", () => {
+  it("is the comment's text after the mention", () => {
+    expect(captainRequestText(`${CAPTAIN_COMMAND} is #7 solved?`)).toBe("is #7 solved?");
+    expect(captainRequestText(`  @Oxc-Captain\n\nlook at #12`)).toBe("look at #12");
+    expect(captainRequestText(`${CAPTAIN_COMMAND}`)).toBe("");
+    expect(captainRequestText(null)).toBe("");
+  });
+
+  it("keeps a mention that is not the first word, since it is the request's own text", () => {
+    expect(captainRequestText("why does @oxc-captain answer?")).toBe(
+      "why does @oxc-captain answer?",
+    );
   });
 });

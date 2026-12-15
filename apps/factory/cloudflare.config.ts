@@ -20,6 +20,14 @@ const reviewSandbox = defineContainer({
   name: "factory-review-sandbox",
   schedulingPolicy: "durable-object",
 });
+/**
+ * One container per issue or pull request the captain answers on. A captain turn starts with GitHub
+ * reads only and asks for a sandbox when it needs code, so most turns never start one.
+ */
+const captainSandbox = defineContainer({
+  name: "factory-captain-sandbox",
+  schedulingPolicy: "durable-object",
+});
 const planSandbox = defineContainer({
   name: "factory-plan-sandbox",
   schedulingPolicy: "durable-object",
@@ -55,6 +63,7 @@ export default defineConfig({
       BumpAgent: exports.durableObject({ storage: "sqlite", container: bumpSandbox }),
       TriageAgent: exports.durableObject({ storage: "sqlite", container: triageSandbox }),
       ReviewAgent: exports.durableObject({ storage: "sqlite", container: reviewSandbox }),
+      CaptainAgent: exports.durableObject({ storage: "sqlite", container: captainSandbox }),
       PlanAgent: exports.durableObject({ storage: "sqlite", container: planSandbox }),
       BuildAgent: exports.durableObject({ storage: "sqlite", container: buildSandbox }),
       RebaseAgent: exports.durableObject({ storage: "sqlite", container: rebaseSandbox }),
@@ -75,6 +84,12 @@ export default defineConfig({
       }),
       ReviewWorkflow: exports.workflow({
         name: "review",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
+      // One run per maintainer's request; most runs answer from GitHub reads alone.
+      CaptainWorkflow: exports.workflow({
+        name: "captain",
         concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
@@ -106,6 +121,7 @@ export default defineConfig({
       BUMP_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BumpAgent" }),
       TRIAGE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "TriageAgent" }),
       REVIEW_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ReviewAgent" }),
+      CAPTAIN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "CaptainAgent" }),
       PLAN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "PlanAgent" }),
       BUILD_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BuildAgent" }),
       REBASE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "RebaseAgent" }),
@@ -128,6 +144,11 @@ export default defineConfig({
         name: "review",
         worker: WORKER,
         exportName: "ReviewWorkflow",
+      }),
+      CAPTAIN_WORKFLOW: bindings.workflow({
+        name: "captain",
+        worker: WORKER,
+        exportName: "CaptainWorkflow",
       }),
       PLAN_WORKFLOW: bindings.workflow({
         name: "plan",
@@ -156,6 +177,12 @@ export default defineConfig({
        */
       REBASE_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
+       * The repository whose issues and pull requests the captain answers on, and whose
+       * `.agents/captain.json` lists the other public repositories it may read; webhooks from
+       * other repositories are ignored.
+       */
+      CAPTAIN_REPO: bindings.text("oxc-project/oxc-factory"),
+      /**
        * The repository whose direction issues the plan agent plans (labels `plan: run`,
        * `plan: approved`) and whose approved boards the build agent builds; webhooks from other
        * repositories are ignored.
@@ -172,7 +199,8 @@ export default defineConfig({
        * to its primary and fallback, `default` is the pair for an agent it names none for, and
        * `allow` is the models a repository's `.agents/models.json` may pick from. The ids are
        * the ones `src/model.ts` names (`GLM_5_3`, `DEEPSEEK_V4_1_FLASH`); the build agent
-       * implements and fixes a task, every other agent plans, triages, reviews or rebases. Absent,
+       * implements and fixes a task, every other agent plans, triages, reviews, answers or
+       * rebases. Absent,
        * empty or invalid, the code defaults apply and `models-invalid` is logged.
        */
       FACTORY_MODELS: bindings.text(
@@ -209,5 +237,13 @@ export default defineConfig({
       FACTORY_RUN_TOKEN: bindings.secret(),
     },
   },
-  containers: [bumpSandbox, triageSandbox, reviewSandbox, planSandbox, buildSandbox, rebaseSandbox],
+  containers: [
+    bumpSandbox,
+    triageSandbox,
+    reviewSandbox,
+    captainSandbox,
+    planSandbox,
+    buildSandbox,
+    rebaseSandbox,
+  ],
 });

@@ -28,6 +28,7 @@ export default defineConfig({
       BumpAgent: exports.durableObject({ storage: "sqlite" }),
       TriageAgent: exports.durableObject({ storage: "sqlite" }),
       ReviewAgent: exports.durableObject({ storage: "sqlite" }),
+      CaptainAgent: exports.durableObject({ storage: "sqlite" }),
       PlanAgent: exports.durableObject({ storage: "sqlite" }),
       BuildAgent: exports.durableObject({ storage: "sqlite" }),
       RebaseAgent: exports.durableObject({ storage: "sqlite" }),
@@ -46,6 +47,11 @@ export default defineConfig({
       }),
       ReviewWorkflow: exports.workflow({
         name: "review",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
+      CaptainWorkflow: exports.workflow({
+        name: "captain",
         concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
@@ -70,6 +76,7 @@ export default defineConfig({
       BUMP_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BumpAgent" }),
       TRIAGE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "TriageAgent" }),
       REVIEW_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ReviewAgent" }),
+      CAPTAIN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "CaptainAgent" }),
       PLAN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "PlanAgent" }),
       BUILD_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BuildAgent" }),
       REBASE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "RebaseAgent" }),
@@ -93,6 +100,11 @@ export default defineConfig({
         worker: WORKER,
         exportName: "ReviewWorkflow",
       }),
+      CAPTAIN_WORKFLOW: bindings.workflow({
+        name: "captain",
+        worker: WORKER,
+        exportName: "CaptainWorkflow",
+      }),
       PLAN_WORKFLOW: bindings.workflow({
         name: "plan",
         worker: WORKER,
@@ -111,6 +123,7 @@ export default defineConfig({
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
       TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
+      CAPTAIN_REPO: bindings.text("oxc-project/oxc-factory"),
       REBASE_REPO: bindings.text("oxc-project/oxc-factory"),
       PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
       WEBSITE_URL: bindings.text("https://oxc-factory.bchen-individual-account.workers.dev"),
