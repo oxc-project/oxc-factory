@@ -3,7 +3,18 @@
   "triage_forbidden": [],
   "auto_merge": {
     "triage-fix": ["README.md", "docs/**/*.md"],
-    "bump-deps": [],
+    "bump-deps": [
+      "package.json",
+      "apps/*/package.json",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+      ".github/workflows/",
+      "README.md",
+      "AGENTS.md",
+      "docs/**/*.md",
+      "apps/factory/src/**/*.test.ts",
+      "apps/website/src/**"
+    ],
     "planned-task": [
       "README.md",
       "AGENTS.md",

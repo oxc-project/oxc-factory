@@ -473,9 +473,29 @@ describe("repository policy", () => {
     }
   });
 
-  it("auto-merges no bump-deps change on this repository", () => {
+  it("auto-merges only #218's bump-deps paths on this repository", () => {
     const bump = byPath(autoMergeAllows(ownPolicy(), "bump-deps"));
-    for (const path of ["package.json", "pnpm-lock.yaml", "README.md"]) {
+    for (const path of [
+      "package.json",
+      "apps/factory/package.json",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+      ".github/workflows/ci.yml",
+      "README.md",
+      "docs/agents/bump-deps.md",
+      "apps/factory/src/protected.test.ts",
+      "apps/website/src/index.ts",
+    ]) {
+      expect([path, bump(path)]).toEqual([path, true]);
+    }
+    for (const path of [
+      "tsconfig.json",
+      "apps/factory/tsconfig.json",
+      "apps/factory/src/protected.ts",
+      "apps/factory/cloudflare.config.ts",
+      ".agents/policy.json",
+      ".github/CODEOWNERS",
+    ]) {
       expect([path, bump(path)]).toEqual([path, false]);
     }
   });
