@@ -436,3 +436,4 @@
 - 2026-12-15 01:50Z r8 back after a session outage (12-12 01:00 → 12-15 01:48; worker restarts, ~90 notifications). Merged meanwhile (user-driven): #192 #190 #196 #202 #203 #206 #207 #209 #210 #212 #213 #215 #216 #217 #219–#222. Done boards: #155, #177, #176. Open: #191 (captain step 1) with #214 (t05) approved 12-14 04:10, clean, 2 open threads, not merged; #218 (bump-deps like planned tasks) building; #208 triage: failed. Seven-day usage reset 12-15 01:00Z: tear/Hegel trial is now startable.
 - 02:48Z check-in: #223 (#218 t07) open; #214 still waits on the user.
 - 03:48Z: #224 (#218 t04) open; #223, #214 wait on the user. Check-in back to every 4 hours while everything waits on the user.
+- 04:48Z: #224 (#218 t04) approved; #224, #223, #214 all approved + clean, waiting on the user's merge go-ahead.
