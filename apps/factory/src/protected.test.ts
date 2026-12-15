@@ -14,6 +14,7 @@ import {
   isPlannedForbiddenPath,
   isTriageForbiddenPath,
   plannedForbidden,
+  policyTriageForbidden,
   triageForbidden,
   type PathChange,
 } from "./protected.ts";
@@ -406,6 +407,28 @@ describe("repository policy", () => {
     expect(triage(".github/workflows/ci.yml")).toBe(true);
   });
 
+  it("reads a repository's triage_forbidden alone, without the floor", () => {
+    const policy: RepoPolicy = {
+      ...NO_POLICY,
+      triage_forbidden: ["deploy/", ".github/workflows/release.yml"],
+    };
+    const named = byPath(policyTriageForbidden(policy));
+    expect(named("deploy/run.sh")).toBe(true);
+    expect(named(".github/workflows/release.yml")).toBe(true);
+    // A parent of a possible match counts, as the bars match.
+    expect(named(".github/workflows")).toBe(true);
+    // The floor is not this bar's: bump-deps' own check reads `.github/` for a workflow file, and
+    // `bumpRefusal()` reads the floor itself.
+    expect(named(".github/workflows/ci.yml")).toBe(false);
+    expect(named(".github/CODEOWNERS")).toBe(false);
+    expect(named(".agents/policy.json")).toBe(false);
+    expect(named(".vite-hooks/pre-commit")).toBe(false);
+    expect(named("apps/factory/src/index.ts")).toBe(false);
+    // A policy that names nothing bars nothing, whatever the floor says.
+    expect(byPath(policyTriageForbidden(NO_POLICY))(".github/workflows/ci.yml")).toBe(false);
+    expect(byPath(policyTriageForbidden(NO_POLICY))(".agents/policy.json")).toBe(false);
+  });
+
   it("bars root files from a wildcard pattern only when they are symbolic links", () => {
     const policy: RepoPolicy = { ...NO_POLICY, triage_forbidden: ["*/src/", "*/tests/**"] };
     for (const path of ["package.json", "pnpm-lock.yaml", "README.md"]) {
@@ -458,7 +481,7 @@ describe("repository policy", () => {
       auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": ["apps/"] },
       auto_merge_except: { "planned-task": ["apps/factory/src/review/"] },
     };
-    const denies = byPath(autoMergeExcept(policy));
+    const denies = byPath(autoMergeExcept(policy, "planned-task"));
     // The path itself, the directory it names, and anything inside it.
     expect(denies("apps/factory/src/review/report.ts")).toBe(true);
     expect(denies("apps/factory/src/review/")).toBe(true);
@@ -475,14 +498,16 @@ describe("repository policy", () => {
       ...NO_POLICY,
       auto_merge_except: { "planned-task": ["apps/*/src/"] },
     };
-    expect(byPath(autoMergeExcept(globbed), true)("apps/web")).toBe(true);
-    expect(byPath(autoMergeExcept(globbed))("apps/web")).toBe(false);
-    expect(byPath(autoMergeExcept(globbed))("apps/web/src/a.ts")).toBe(true);
+    expect(byPath(autoMergeExcept(globbed, "planned-task"), true)("apps/web")).toBe(true);
+    expect(byPath(autoMergeExcept(globbed, "planned-task"))("apps/web")).toBe(false);
+    expect(byPath(autoMergeExcept(globbed, "planned-task"))("apps/web/src/a.ts")).toBe(true);
     // Empty by default: it denies nothing, and it only narrows the allow list.
-    expect(byPath(autoMergeExcept(NO_POLICY))("apps/factory/src/review/report.ts")).toBe(false);
+    expect(
+      byPath(autoMergeExcept(NO_POLICY, "planned-task"))("apps/factory/src/review/report.ts"),
+    ).toBe(false);
     // This repository's list denies the merge gate and the website's server code and routes (its
     // pages are public), not its components.
-    const own = byPath(autoMergeExcept(ownPolicy()));
+    const own = byPath(autoMergeExcept(ownPolicy(), "planned-task"));
     expect(own("apps/factory/src/review/report.ts")).toBe(true);
     expect(own("apps/website/src/server/runs.ts")).toBe(true);
     expect(own("apps/website/src/routes/index.tsx")).toBe(true);
@@ -490,5 +515,39 @@ describe("repository policy", () => {
     const allows = byPath(autoMergeAllows(policy, "planned-task"));
     expect(allows("apps/factory/src/review/report.ts")).toBe(true);
     expect(allows("apps/factory/src/other.ts")).toBe(true);
+  });
+
+  it("denies each kind's paths under its own auto_merge_except list", () => {
+    const policy: RepoPolicy = {
+      ...NO_POLICY,
+      auto_merge: { "triage-fix": [], "bump-deps": ["**"], "planned-task": ["**"] },
+      auto_merge_except: {
+        "planned-task": ["apps/factory/src/review/"],
+        "bump-deps": ["pnpm-lock.yaml", ".github/workflows/"],
+      },
+    };
+    const planned = byPath(autoMergeExcept(policy, "planned-task"));
+    const bump = byPath(autoMergeExcept(policy, "bump-deps"));
+    // Each list narrows its own kind only.
+    expect(bump("pnpm-lock.yaml")).toBe(true);
+    expect(bump(".github/workflows/ci.yml")).toBe(true);
+    expect(bump("apps/factory/src/review/report.ts")).toBe(false);
+    expect(planned("apps/factory/src/review/report.ts")).toBe(true);
+    expect(planned("pnpm-lock.yaml")).toBe(false);
+    expect(planned(".github/workflows/ci.yml")).toBe(false);
+    // A symbolic link at a parent of a possible match is denied where a file there is not.
+    const globbed: RepoPolicy = {
+      ...NO_POLICY,
+      auto_merge_except: { "planned-task": [], "bump-deps": ["apps/*/src/"] },
+    };
+    expect(byPath(autoMergeExcept(globbed, "bump-deps"), true)("apps/web")).toBe(true);
+    expect(byPath(autoMergeExcept(globbed, "bump-deps"))("apps/web")).toBe(false);
+    expect(byPath(autoMergeExcept(globbed, "bump-deps"))("apps/web/src/a.ts")).toBe(true);
+    // A policy that leaves bump-deps' list out denies nothing there; planned-task's is its own.
+    expect(byPath(autoMergeExcept(NO_POLICY, "bump-deps"))("pnpm-lock.yaml")).toBe(false);
+    expect(byPath(autoMergeExcept(NO_POLICY))("apps/factory/src/review/report.ts")).toBe(false);
+    // This repository's policy names no bump-deps path yet, and its planned-task list stands.
+    expect(byPath(autoMergeExcept(ownPolicy(), "bump-deps"))("pnpm-lock.yaml")).toBe(false);
+    expect(byPath(autoMergeExcept(ownPolicy()))("apps/factory/src/review/report.ts")).toBe(true);
   });
 });

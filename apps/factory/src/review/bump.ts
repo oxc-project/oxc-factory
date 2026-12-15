@@ -129,7 +129,7 @@ export function bumpRefusal(
   const denied: string[] = [];
   const outside: string[] = [];
   const allows = autoMergeAllows(policy, "planned-task");
-  const denies = autoMergeExcept(policy);
+  const denies = autoMergeExcept(policy, "planned-task");
   for (const path of evidence.paths) {
     const kind = bumpKindOf(path);
     if (kind === "source") {

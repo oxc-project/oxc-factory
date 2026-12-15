@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from "vite-plus/test";
 import policyText from "../../../../.agents/policy.json?raw";
-import { NO_POLICY, parsePolicy } from "../policy.ts";
+import { NO_POLICY, parsePolicy, type RepoPolicy } from "../policy.ts";
+import type { BumpEvidence } from "./bump.ts";
 import type { ImportEvidence } from "./imports.ts";
 import { changedPaths, retargetedReason } from "./merge.ts";
 import { headControlledByAuthor, type PullRequestContext } from "./pr.ts";
@@ -102,6 +103,109 @@ function imported(
   };
 }
 
+/**
+ * A bump-deps pull request's evidence: every changed path, and the text of each checked file on
+ * both sides, as base64 the way the contents API sends it (`BumpFile`).
+ */
+function bumpEvidence(
+  paths: readonly string[],
+  files: readonly { path: string; head?: string | null; base?: string | null }[],
+): BumpEvidence {
+  const encoded = (text: string | null | undefined) => {
+    if (text === undefined || text === null) return null;
+    let binary = "";
+    for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  };
+  return {
+    paths,
+    files: files.map((file) => ({
+      path: file.path,
+      head: encoded(file.head),
+      base: encoded(file.base),
+    })),
+  };
+}
+
+/** A policy that lets a bump-deps pull request change any path, source within a planned task's. */
+const BUMP_ALL = {
+  ...NO_POLICY,
+  auto_merge: { "triage-fix": [], "bump-deps": ["**"], "planned-task": ["apps/factory/src/**"] },
+};
+
+/**
+ * A bump-deps pull request: the paths it changes, the content of each checked file on both sides,
+ * and the policy that lets it merge.
+ */
+function bump(
+  paths: readonly string[],
+  files: readonly { path: string; head?: string | null; base?: string | null }[] = [],
+  overrides: Partial<MergeInput> = {},
+): MergeInput {
+  return input({
+    eligibility: BUMP,
+    paths,
+    policy: { ok: true, policy: BUMP_ALL },
+    bump: bumpEvidence(paths, files),
+    ...overrides,
+  });
+}
+
+/** package.json before and after a dependency bump. */
+const BUMP_PACKAGE = '{\n  "name": "root",\n  "dependencies": { "zod": "^4.0.0" }\n}\n';
+const BUMP_PACKAGE_NEW = BUMP_PACKAGE.replace("^4.0.0", "^4.6.7");
+
+/** pnpm-workspace.yaml before and after the same bump of its catalog. */
+const BUMP_WORKSPACE = "catalog:\n  zod: ^4.0.0\n";
+const BUMP_WORKSPACE_NEW = "catalog:\n  zod: ^4.6.7\n";
+
+/** pnpm-lock.yaml before and after the same bump. */
+const BUMP_LOCKFILE = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      is-odd:
+        specifier: 3.0.1
+        version: 3.0.1
+
+packages:
+
+  is-odd@3.0.1:
+    resolution: {integrity: sha512-odd==}
+
+snapshots:
+
+  is-odd@3.0.1: {}
+`;
+const BUMP_LOCKFILE_NEW = BUMP_LOCKFILE.replaceAll("3.0.1", "3.0.2").replace(
+  "sha512-odd==",
+  "sha512-odd2==",
+);
+
+/** A workflow file before and after a re-pinned action. */
+const BUMP_WORKFLOW = `name: CI
+
+on: push
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@1111111111111111111111111111111111111111 # v4.1.0
+      - run: vp run ready
+`;
+const BUMP_WORKFLOW_NEW = BUMP_WORKFLOW.replace(
+  "actions/checkout@1111111111111111111111111111111111111111 # v4.1.0",
+  "actions/checkout@2222222222222222222222222222222222222222 # v4.2.0",
+);
+
+/** What the bump checks say when a file's content is not what a bump may write. */
+function bumpContentRefusal(problems: string): string {
+  return `a bump-deps pull request may only move dependencies between registry versions, re-pin actions and fix source in a planned task's files, and this one does not: ${problems}. A person must merge it`;
+}
+
 function input(overrides: Partial<MergeInput> = {}): MergeInput {
   return {
     verdict: "approve",
@@ -117,6 +221,7 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
     retargetedTo: null,
     plannedTask: null,
     imports: null,
+    bump: null,
     ...overrides,
   };
 }
@@ -136,29 +241,245 @@ describe("mergeDecision", () => {
     expect(mergeDecision(input())).toEqual({ merge: true });
   });
 
-  it("never merges bump-deps' pull request, fail closed, until its own file checks land", () => {
-    const bump = input({
-      eligibility: BUMP,
-      paths: ["package.json", "pnpm-lock.yaml"],
-      policy: {
-        ok: true,
-        policy: {
-          ...NO_POLICY,
-          auto_merge: { "triage-fix": [], "bump-deps": ["**"], "planned-task": [] },
-        },
-      },
-    });
-    expect(mergeDecision(bump)).toEqual({
-      merge: false,
-      reason: "the factory does not merge bump-deps' pull request yet",
-    });
-    // Not final: once the checks land, another review may merge it.
-    expect(mergeDecision(bump)).not.toHaveProperty("final");
+  it("merges a bump-deps pull request that bumps each of the five kinds", () => {
+    const cases: { path: string; head?: string; base?: string }[] = [
+      { path: "package.json", head: BUMP_PACKAGE_NEW, base: BUMP_PACKAGE },
+      { path: "pnpm-workspace.yaml", head: BUMP_WORKSPACE_NEW, base: BUMP_WORKSPACE },
+      { path: "pnpm-lock.yaml", head: BUMP_LOCKFILE_NEW, base: BUMP_LOCKFILE },
+      { path: ".github/workflows/ci.yml", head: BUMP_WORKFLOW_NEW, base: BUMP_WORKFLOW },
+      // A source fix is read by its path alone, within the planned-task lists.
+      { path: "apps/factory/src/index.ts" },
+    ];
+    for (const one of cases) {
+      const files = one.head === undefined ? [] : [one];
+      expect([one.path, mergeDecision(bump([one.path], files))]).toEqual([
+        one.path,
+        { merge: true },
+      ]);
+    }
+    // Every kind at once, as one bump-deps pull request changes them.
+    expect(
+      mergeDecision(
+        bump(
+          cases.map((one) => one.path),
+          cases.filter((one) => one.head !== undefined),
+        ),
+      ),
+    ).toEqual({ merge: true });
     // The verdict is decided first, as for any pull request.
-    expect(mergeDecision({ ...bump, verdict: "comment" })).toEqual({
+    expect(mergeDecision(bump(["package.json"], [], { verdict: "comment" }))).toEqual({
       merge: false,
       reason: "the review did not approve",
     });
+  });
+
+  it("refuses a bump-deps pull request when any of the five kinds' checks fails", () => {
+    const noSource = {
+      ...BUMP_ALL,
+      auto_merge: { "triage-fix": [], "bump-deps": ["**"], "planned-task": [] },
+    };
+    const cases: {
+      path: string;
+      head?: string | null;
+      base?: string | null;
+      reason: string;
+      policy?: RepoPolicy;
+      final?: true;
+    }[] = [
+      {
+        path: "package.json",
+        head: BUMP_PACKAGE_NEW.replace('"^4.6.7"', '"link:../zod"'),
+        base: BUMP_PACKAGE,
+        reason: bumpContentRefusal(
+          'package.json: dependencies.zod is "link:../zod", not a registry version',
+        ),
+      },
+      {
+        path: "pnpm-workspace.yaml",
+        head: `${BUMP_WORKSPACE_NEW}minimumReleaseAge: 60\n`,
+        base: `${BUMP_WORKSPACE}minimumReleaseAge: 1440\n`,
+        reason: bumpContentRefusal("pnpm-workspace.yaml: changes `minimumReleaseAge`"),
+      },
+      {
+        path: "pnpm-lock.yaml",
+        head: BUMP_LOCKFILE_NEW.replace("version: 3.0.2", "version: 'link:../odd'"),
+        base: BUMP_LOCKFILE,
+        reason: bumpContentRefusal(
+          'pnpm-lock.yaml: adds "version: \'link:../odd\'", which is not a registry version; pnpm-lock.yaml: . dependencies.is-odd resolves "link:../odd", and which package is unclear',
+        ),
+      },
+      {
+        path: ".github/workflows/ci.yml",
+        head: BUMP_WORKFLOW_NEW.replace("vp run ready", "vp run ready && rm -rf src"),
+        base: BUMP_WORKFLOW,
+        reason: bumpContentRefusal(
+          ".github/workflows/ci.yml: line 10 changes more than a pinned action version",
+        ),
+      },
+      {
+        path: "apps/factory/src/index.ts",
+        policy: noSource,
+        reason:
+          'this bump-deps pull request changes `apps/factory/src/index.ts`, which the repository\'s policy does not list under auto_merge["planned-task"], so a person must merge this pull request',
+        final: true,
+      },
+    ];
+    for (const one of cases) {
+      const files = one.head === undefined ? [] : [one];
+      const expected = { merge: false, reason: one.reason, ...(one.final ? { final: true } : {}) };
+      expect([
+        one.path,
+        mergeDecision(
+          bump([one.path], files, one.policy ? { policy: { ok: true, policy: one.policy } } : {}),
+        ),
+      ]).toEqual([one.path, expected]);
+    }
+  });
+
+  it("lifts the .github/ floor only for a workflow file that only re-pins an action", () => {
+    const workflow = ".github/workflows/ci.yml";
+    expect(
+      mergeDecision(
+        bump([workflow], [{ path: workflow, head: BUMP_WORKFLOW_NEW, base: BUMP_WORKFLOW }]),
+      ),
+    ).toEqual({ merge: true });
+    // Anything else under .github/, .agents/ or .vite-hooks/ refuses, whatever the policy lists.
+    for (const path of [
+      ".github/dependabot.yml",
+      ".github/workflows/ci.yaml",
+      ".github/workflows/nested/ci.yml",
+      ".github/CODEOWNERS",
+      ".agents/skills/build/SKILL.md",
+      ".vite-hooks/pre-commit",
+    ]) {
+      expect([path, mergeDecision(bump([path]))]).toEqual([
+        path,
+        {
+          merge: false,
+          reason: bumpContentRefusal(
+            `\`${path}\` is under \`.github/\`, \`.agents/\` or \`.vite-hooks/\`, where a bump may only re-pin an action in a workflow file`,
+          ),
+        },
+      ]);
+    }
+    // A workflow file it does not re-pin, or adds, refuses as well.
+    expect(
+      mergeDecision(bump([workflow], [{ path: workflow, head: BUMP_WORKFLOW_NEW, base: null }])),
+    ).toEqual({
+      merge: false,
+      reason: bumpContentRefusal(".github/workflows/ci.yml: is a new file"),
+    });
+  });
+
+  it("holds a bump-deps pull request to the policy's lists for its kind", () => {
+    const files = [{ path: "package.json", head: BUMP_PACKAGE_NEW, base: BUMP_PACKAGE }];
+    const lockfileOnly = {
+      ...NO_POLICY,
+      auto_merge: { "triage-fix": [], "bump-deps": ["pnpm-lock.yaml"], "planned-task": [] },
+    };
+    expect(
+      mergeDecision(bump(["package.json"], files, { policy: { ok: true, policy: lockfileOnly } })),
+    ).toEqual({
+      merge: false,
+      reason:
+        "the repository's policy does not list one of the paths it changes under `auto_merge.bump-deps`, so a person merges it",
+      final: true,
+    });
+    const denied = {
+      ...BUMP_ALL,
+      auto_merge_except: { "planned-task": [], "bump-deps": ["package.json"] },
+    };
+    expect(
+      mergeDecision(bump(["package.json"], files, { policy: { ok: true, policy: denied } })),
+    ).toEqual({
+      merge: false,
+      reason:
+        'this bump-deps pull request changes `package.json`, which the repository\'s policy lists under auto_merge_except["bump-deps"], so a person must merge this pull request',
+      final: true,
+    });
+    // No list at all: a person merges every bump-deps pull request.
+    expect(
+      mergeDecision(bump(["package.json"], files, { policy: { ok: true, policy: NO_POLICY } })),
+    ).toMatchObject({
+      merge: false,
+      reason: expect.stringContaining("lists no path under `auto_merge.bump-deps`"),
+    });
+    // Lifting the floor for a workflow file never lifts the repository's own triage_forbidden.
+    const workflow = [
+      { path: ".github/workflows/ci.yml", head: BUMP_WORKFLOW_NEW, base: BUMP_WORKFLOW },
+    ];
+    const named: RepoPolicy = { ...BUMP_ALL, triage_forbidden: [".github/workflows/"] };
+    expect(
+      mergeDecision(
+        bump([".github/workflows/ci.yml"], workflow, { policy: { ok: true, policy: named } }),
+      ),
+    ).toEqual({
+      merge: false,
+      reason:
+        "this bump-deps pull request changes `.github/workflows/ci.yml`, which the repository's policy forbids a bump-deps pull request",
+      final: true,
+    });
+  });
+
+  it("refuses a bump-deps pull request whose files it could not read, for another review", () => {
+    const files = [{ path: "package.json", head: BUMP_PACKAGE_NEW, base: BUMP_PACKAGE }];
+    const unread = mergeDecision(bump(["package.json"], files, { bump: null }));
+    expect(unread).toEqual({
+      merge: false,
+      reason:
+        "the factory could not read the files this bump-deps pull request changes, so it cannot check them",
+    });
+    // Not final: another review may read them.
+    expect(unread).not.toHaveProperty("final");
+    // A checked file the evidence leaves out is not read either.
+    const missing = mergeDecision(bump(["package.json", "pnpm-lock.yaml"], files));
+    expect(missing).toMatchObject({
+      merge: false,
+      reason: expect.stringContaining("did not read `pnpm-lock.yaml`"),
+    });
+    expect(missing).not.toHaveProperty("final");
+  });
+
+  it("runs the import check on a bump-deps pull request's source fixes, as q1 answers", () => {
+    const policy: RepoPolicy = {
+      ...BUMP_ALL,
+      auto_merge_except: { "planned-task": ["apps/factory/src/review/"], "bump-deps": [] },
+    };
+    const paths = ["apps/factory/src/a.ts"];
+    const added = imported([
+      { path: "apps/factory/src/a.ts", head: 'import { x } from "./review/report.ts";\n' },
+    ]);
+    expect(
+      mergeDecision(bump(paths, [], { policy: { ok: true, policy }, imports: added })),
+    ).toEqual({
+      merge: false,
+      reason:
+        'this planned task adds an import of `apps/factory/src/review/report.ts` in `apps/factory/src/a.ts`, which the repository\'s policy lists under auto_merge_except["planned-task"], so a person must merge this pull request',
+      final: true,
+    });
+    // An import the base commit already has is not added, so it does not refuse.
+    const existing = 'import { x } from "./review/report.ts";\n';
+    expect(
+      mergeDecision(
+        bump(paths, [], {
+          policy: { ok: true, policy },
+          imports: imported([
+            {
+              path: "apps/factory/src/a.ts",
+              head: `${existing}export const a = 1;\n`,
+              base: existing,
+            },
+          ]),
+        }),
+      ),
+    ).toEqual({ merge: true });
+    // It fails closed: without evidence, no source fix merges while the deny list stands.
+    const unread = mergeDecision(bump(paths, [], { policy: { ok: true, policy }, imports: null }));
+    expect(unread).toMatchObject({
+      merge: false,
+      reason: expect.stringContaining("could not read the files this planned task changes"),
+    });
+    expect(unread).not.toHaveProperty("final");
   });
 
   it("never merges when GitHub may not have listed every changed path", () => {
