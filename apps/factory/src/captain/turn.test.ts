@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { READ_TOOL_NAMES, readsFor } from "./turn.ts";
+import { heldPermissions } from "../github.ts";
+import { missingPermission, READ_TOOL_NAMES, READ_TOOL_PERMISSIONS, readsFor } from "./turn.ts";
 
 /** A client for `repositories`, as `createInstallationReadTokens()` gives one. */
 function client(repositories: string[]) {
@@ -45,5 +46,58 @@ describe("READ_TOOL_NAMES", () => {
       "read_check_runs",
       "read_job_log",
     ]);
+  });
+});
+
+describe("heldPermissions", () => {
+  const asked = {
+    issues: "read",
+    pull_requests: "read",
+    contents: "read",
+    checks: "read",
+    actions: "read",
+  } as const;
+
+  it("keeps what the installation grants at read or above, and drops the rest", () => {
+    const held = { issues: "write", pull_requests: "write", contents: "read", checks: "read" };
+    expect(heldPermissions(asked, held)).toEqual({
+      issues: "read",
+      pull_requests: "read",
+      contents: "read",
+      checks: "read",
+    });
+  });
+
+  it("drops a permission the installation lists at no level", () => {
+    expect(heldPermissions({ actions: "read" }, { actions: "none" })).toEqual({});
+  });
+
+  it("asks for everything when GitHub gave no list", () => {
+    expect(heldPermissions(asked, undefined)).toEqual(asked);
+  });
+});
+
+describe("missingPermission", () => {
+  const repositories = ["oxc-project/oxc-factory"];
+
+  it("lets a tool run when its token holds what it needs", () => {
+    expect(
+      missingPermission("read_job_log", { repositories, permissions: { actions: "read" } }),
+    ).toBeNull();
+    expect(
+      missingPermission("read_issue", { repositories, permissions: { issues: "read" } }),
+    ).toBeNull();
+  });
+
+  it("names the tool, the repositories and the permission the App is not granted", () => {
+    expect(
+      missingPermission("read_job_log", { repositories, permissions: { issues: "read" } }),
+    ).toBe(
+      "read_job_log cannot run on oxc-project/oxc-factory: the factory's GitHub App is not granted the actions permission there.",
+    );
+  });
+
+  it("maps every read tool to a permission", () => {
+    expect(Object.keys(READ_TOOL_PERMISSIONS)).toEqual([...READ_TOOL_NAMES]);
   });
 });

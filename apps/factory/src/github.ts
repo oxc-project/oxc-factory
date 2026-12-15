@@ -123,6 +123,27 @@ export async function createScopedToken(
 export interface InstallationReadToken extends ReadToken {
   /** The full names (`owner/repo`) of the repositories this token may read. */
   repositories: string[];
+  /** The permissions the token was given: those asked for that the installation holds. */
+  permissions: ReadPermissions;
+}
+
+/**
+ * The permissions of `asked` that `held`, an installation's permissions as GitHub lists them,
+ * grants at read level or above. GitHub refuses a whole token that asks for one permission its
+ * installation lacks, so a token asks only for these. Without a list, all of `asked`.
+ */
+export function heldPermissions(
+  asked: ReadPermissions,
+  held: Readonly<Record<string, string | undefined>> | undefined,
+): ReadPermissions {
+  if (held === undefined) return { ...asked };
+  const kept: Record<string, "read"> = {};
+  for (const [name, level] of Object.entries(asked)) {
+    if (level === undefined) continue;
+    const grant = held[name];
+    if (grant === "read" || grant === "write" || grant === "admin") kept[name] = level;
+  }
+  return kept as ReadPermissions;
 }
 
 /**
@@ -131,7 +152,9 @@ export interface InstallationReadToken extends ReadToken {
  * the allowlist's with one token per installation, not one per repository.
  *
  * A repository the App is not installed on is left out of the tokens, so the caller sees it by
- * comparing `repositories` with what it asked for. Revoke every token when the turn ends, and
+ * comparing `repositories` with what it asked for. Each token asks only for the `permissions` its
+ * installation holds (`heldPermissions()`), and says which it got, so a read that needs one the
+ * App lacks can say so instead of every read failing. Revoke every token when the turn ends, and
  * never let a token's text reach a step's result: create, use and revoke it inside the Durable
  * Object or the step.
  */
@@ -141,9 +164,12 @@ export async function createInstallationReadTokens(
   permissions: ReadPermissions,
 ): Promise<InstallationReadToken[]> {
   const app = new App({ appId: creds.appId, privateKey: creds.privateKey });
-  const installations = new Map<number, { appSlug: string; owner: string; repos: string[] }>();
+  const installations = new Map<
+    number,
+    { appSlug: string; owner: string; repos: string[]; permissions: ReadPermissions }
+  >();
   for (const ref of refs) {
-    let installation: { id: number; app_slug: string };
+    let installation: { id: number; app_slug: string; permissions?: object };
     try {
       ({ data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref));
     } catch (error) {
@@ -160,6 +186,10 @@ export async function createInstallationReadTokens(
         appSlug: installation.app_slug,
         owner: ref.owner,
         repos: [ref.repo],
+        permissions: heldPermissions(
+          permissions,
+          installation.permissions as Record<string, string | undefined> | undefined,
+        ),
       });
     }
   }
@@ -169,12 +199,13 @@ export async function createInstallationReadTokens(
       const { data } = await app.octokit.rest.apps.createInstallationAccessToken({
         installation_id: installationId,
         repositories: installation.repos,
-        permissions,
+        permissions: installation.permissions,
       });
       tokens.push({
         token: data.token,
         appSlug: installation.appSlug,
         repositories: installation.repos.map((repo) => `${installation.owner}/${repo}`),
+        permissions: installation.permissions,
         revoke: async () => {
           await revokeInstallationToken(data.token);
         },

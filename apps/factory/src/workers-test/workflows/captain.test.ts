@@ -177,12 +177,12 @@ describe("the captain Workflow", () => {
     const tokens = readTokens();
     expect(tokens).toHaveLength(1);
     expect(tokens[0]?.repositories).toEqual(["oxc-factory", "oxc"]);
-    expect(tokens[0]?.permissions).toMatchObject({
+    // Only the reads the App holds: the README's setup grants no Actions, so none is asked for.
+    expect(tokens[0]?.permissions).toEqual({
       issues: "read",
       pull_requests: "read",
       contents: "read",
       checks: "read",
-      actions: "read",
     });
     // The read token is revoked when the turn ends, so GitHub no longer lists it. (The App's own
     // client mints a token for each connect, which the factory does not revoke.)
@@ -233,6 +233,53 @@ describe("the captain Workflow", () => {
     expect(fakeSandbox().starts).toHaveLength(0);
     // And revoked when the turn ended, so nothing the run leaves behind can read GitHub again.
     expect(fakeGitHub().tokens).not.toContain(readTokens()[0]?.token);
+  });
+
+  it("still reads when the App lacks Actions, and its job-log read says why it cannot", async () => {
+    const ask = "@oxc-captain did #7's CI fail?";
+    fakeModel().answer(
+      { when: ask, times: 1, toolCalls: [{ name: "read_issue", args: { number: SOLVED } }] },
+      { when: ask, times: 1, toolCalls: [{ name: "read_job_log", args: { job_id: 42 } }] },
+      { when: ask, toolCalls: [{ name: "think_final_answer", args: REPORT }] },
+    );
+    const comment = fakeGitHub().seedComment(ISSUE, { body: ask, user: "maintainer" }).id;
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("p1"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "p1", comment, body: ask }));
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("p1"), "complete");
+    expect(await run.output()).toMatchObject({ status: "answered", comment });
+
+    // The token was made, without Actions, and the issue read ran on it.
+    const tokens = readTokens();
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0]?.permissions).not.toHaveProperty("actions");
+    expect(fakeGitHub().requests).toContainEqual({
+      method: "GET",
+      url: "https://api.github.com/repos/oxc-project/oxc-factory/issues/7",
+    });
+    // The job-log read asked GitHub nothing, and told the model which permission is missing.
+    expect(fakeGitHub().requests.some((request) => request.url.includes("/actions/"))).toBe(false);
+    const seen = JSON.stringify(fakeModel().requests.at(-1));
+    expect(seen).toContain("the actions permission");
+    expect(seen).toContain("The logs script crashes with --dry-run");
+  });
+
+  it("asks for Actions once the App holds it", async () => {
+    fakeGitHub().seedAppActionsPermission();
+    const comment = seedRequest();
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("p2"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "p2", comment }));
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("p2"), "complete");
+    expect(readTokens()[0]?.permissions).toEqual({
+      issues: "read",
+      pull_requests: "read",
+      contents: "read",
+      checks: "read",
+      actions: "read",
+    });
   });
 
   it("answers a member of the organization, and sees a private member with Members", async () => {
