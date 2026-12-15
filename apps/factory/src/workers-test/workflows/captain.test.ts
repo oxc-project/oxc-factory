@@ -245,7 +245,7 @@ describe("the captain Workflow", () => {
       .seedPermission("member", "read")
       .seedOrgMember("member", "private")
       .seedAppMembersPermission();
-    // The first request holds its turn in the model call, so the second meets the queue's check.
+    // The member's request holds its turn in the model call, so the next meets the queue's check.
     fakeModel().hold();
     const first = fakeGitHub().seedComment(issue, { body: REQUEST, user: "member" }).id;
     const run = await trackRun("CAPTAIN_WORKFLOW", id("m1"));
@@ -257,13 +257,14 @@ describe("the captain Workflow", () => {
     await waitFor(async () => (await runStatusOf(id("m1"))) === "running");
     await waitFor(async () => fakeModel().requests.length > 0);
 
-    // The queue keeps the member's next request, checked on a token that asked for Members, since
-    // the App holds it, and for nothing that writes.
-    const second = fakeGitHub().seedComment(issue, { body: REQUEST, user: "member" }).id;
-    const queued = await post(
-      commentDelivery({ deliveryId: "m2", comment: second, user: "member", number: issue }),
+    // While the member's run is active, the queue checks the next request live, on a token that
+    // asked for Members, since the App holds it, and for nothing that writes. An outsider's request
+    // is turned away, so no run waits behind this one when the test ends.
+    const second = fakeGitHub().seedComment(issue, { body: REQUEST, user: "outsider" }).id;
+    const dropped = await post(
+      commentDelivery({ deliveryId: "m2", comment: second, user: "outsider", number: issue }),
     );
-    expect(await queued.json()).toEqual({ disposition: "queued", id: id("m2") });
+    expect(await dropped.json()).toMatchObject({ disposition: "dropped" });
     expect(fakeGitHub().tokenRequests).toContainEqual(
       expect.objectContaining({ permissions: { metadata: "read", members: "read" } }),
     );
@@ -277,10 +278,6 @@ describe("the captain Workflow", () => {
         .issue(issue)
         ?.comments.filter((one) => one.user.login === "oxc-factory[bot]"),
     ).toHaveLength(1);
-
-    // The kept request starts once the active run reports: stop it, so no run outlives the test.
-    await waitFor(async () => (await runStatusOf(id("m2"))) !== null);
-    await terminateRun("CAPTAIN_WORKFLOW", id("m2"));
   });
 
   it("refuses a private member the App cannot see, and asks for no Members it lacks", async () => {
