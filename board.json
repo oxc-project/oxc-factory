@@ -5,238 +5,46 @@
   "direction": {
     "title": "Review and merge bump-deps pull requests like planned tasks",
     "sha256": "e88f7f2435bdf6dea93a47624ea6fb922532573eabb3b3bb3095867d8169f89d",
-    "updated_at": "2026-12-14T06:58:28Z"
+    "updated_at": "2026-12-15T05:06:02Z"
   },
-  "base_sha": "dd30d771b18572e119cdbff69d11f5c7e419f3ee",
-  "plan_run": "plan-218-actions-49231310691",
-  "planned_at": "2026-12-14T07:08:07.699Z",
-  "summary": "bump-deps pull requests wait for a person today: GitHub auto-merge is their only path, and this repository lists nothing under auto_merge[\"bump-deps\"]. This plan routes them through review, as planned tasks. bump-deps hands its pull request to review and stops enabling GitHub auto-merge. The factory merges on an approve, green required checks, and a per-file check: package.json fields, workspace catalogs, lockfile registry integrity, re-pinned actions, source fixes within the planned-task lists. Anything else is reviewed but left for a person. The policy change is a person's task.",
-  "questions": [
-    {
-      "id": "q1",
-      "text": "Should the import check (importsDenied()) also run for a bump-deps pull request's source fixes, as it does for a planned task's files? The direction names only the planned-task path lists for kind 5, but a source fix in an allowed file could add an import of a module auto_merge_except[\"planned-task\"] names, and the workflow already gathers that evidence.",
-      "options": {
-        "a": "Yes: a file the allow list admits may not add an import of a module the deny list names; the check fails closed, as for a planned task.",
-        "b": "No: the path lists alone decide; the import check stays a planned-task rule."
-      },
-      "recommended": "a",
-      "kind": "detail",
-      "tasks": [
-        "t04"
-      ]
-    },
-    {
-      "id": "q2",
-      "text": "Kind 1's check runs bump-deps' floor (checkPackageJsonChange), which also lets a package.json's pnpm.overrides entries change to registry versions. The direction's field list names only dependency versions, engines, packageManager and devEngines, and bars overrides in pnpm-workspace.yaml because an override can redirect any transitive package. What should the merge do with a package.json pnpm.overrides change?",
-      "options": {
-        "a": "A person merges it, like overrides in pnpm-workspace.yaml: the check refuses a pnpm.overrides change, following the direction's field list.",
-        "b": "It can merge when the floor passes: each entry a registry version of the same package, as checkPackageJsonChange allows today."
-      },
-      "recommended": "a",
-      "kind": "detail",
-      "tasks": [
-        "t03"
-      ]
-    }
-  ],
+  "base_sha": "6a46b31a0de1f8a847a1b831a4e1cfcc153131c2",
+  "plan_run": "plan-218-actions-49468243498",
+  "planned_at": "2026-12-15T05:11:45.599Z",
+  "summary": "bump-deps pull requests wait for a person today: GitHub auto-merge is their only path, and this repository lists nothing under auto_merge[\"bump-deps\"]. The plan routes them through review, as planned tasks: bump-deps hands its pull request to review and stops enabling GitHub auto-merge; the factory merges on an approve, green checks, and a per-file check (package.json fields, catalogs, lockfile integrity, re-pinned actions, source fixes in the planned-task lists). Most of that has landed. Left: the hand-over, now also in the Workers test that steps the run; the person's policy change; the docs.",
+  "questions": [],
   "out_of_scope": [
     "bump-deps as a board task type (#208).",
     "Letting the factory change .agents/policy.json or repository settings; t08 is a person's task.",
     "Changing bump-deps' own commit-time floor in src/manifests.ts and src/protected.ts; the review checks reuse it as it is.",
     "Updating the skills under .agents/skills/; the bump-deps review instructions go in the factory's prompt, which applies to every repository.",
     "Re-checking at review time that a re-pinned action's tag still points at its SHA; bump-deps checked it before it committed, and review runs checkActionPinChange() on the diff alone.",
-    "Testing the deployed Workers (the hand-over step, a review run); t05 and t08 end with a check a maintainer makes after the deploy."
+    "Testing the deployed Workers (the hand-over step, a review run); t05 and t08 end with a check a maintainer makes after the deploy.",
+    "Re-opening the landed tasks (policy schema, review routing, review/bump.ts, the wiring, the report's release notes, the prompt section); their pull requests merged, and this re-plan covers only the open work."
   ],
   "tasks": [
     {
-      "id": "t01",
-      "title": "policy.ts accepts auto_merge_except[\"bump-deps\"]",
-      "depends_on": [],
-      "files": [
-        "apps/factory/src/policy.ts",
-        "apps/factory/src/policy.test.ts"
-      ],
-      "changes": [
-        "apps/factory/src/policy.ts",
-        "apps/factory/src/policy.test.ts"
-      ],
-      "brief": "`.agents/policy.json`'s `auto_merge_except` today accepts only `planned-task` (`autoMergeExcept` in `apps/factory/src/policy.ts`; note that `autoMergeExcept()` in `src/protected.ts` hardcodes that kind — that function is t04's, do not touch it). The direction asks that a repository can also narrow what a bump-deps pull request merges.\n\nRead the `autoMergeExcept` schema in `apps/factory/src/policy.ts` and `apps/factory/src/policy.test.ts`. Add a `bump-deps` list to that schema, defaulting to `[]`, like `planned-task`. Keep the object strict: an unknown kind under `auto_merge_except` still makes the file invalid, and `triage-fix` stays refused there. `NO_POLICY` gains the empty list. Docs are t09's.",
-      "done": [
-        "`auto_merge_except` accepts a `bump-deps` list and defaults it to empty; `NO_POLICY` has it (policy.test.ts).",
-        "A file with an unknown kind under `auto_merge_except`, or `triage-fix` there, is still invalid (policy.test.ts).",
-        "vp run ready passes."
-      ],
-      "size": "S",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
-      "id": "t02",
-      "title": "Review routes and loads bump-deps' pull request, with a fail-closed merge decision",
-      "depends_on": [],
-      "files": [
-        "apps/factory/src/review/webhook.ts",
-        "apps/factory/src/review/webhook.test.ts",
-        "apps/factory/src/review/pr.ts",
-        "apps/factory/src/review/pr.test.ts",
-        "apps/factory/src/review/report.ts",
-        "apps/factory/src/review/report.test.ts"
-      ],
-      "changes": [
-        "apps/factory/src/review/webhook.ts",
-        "apps/factory/src/review/webhook.test.ts",
-        "apps/factory/src/review/pr.ts",
-        "apps/factory/src/review/pr.test.ts",
-        "apps/factory/src/review/report.ts",
-        "apps/factory/src/review/report.test.ts"
-      ],
-      "brief": "Review skips `factory/bump-deps` twice: `route()` in `apps/factory/src/review/webhook.ts` and `loadPullRequest()` in `apps/factory/src/review/pr.ts`. bump-deps will hand its pull request over the way build does, so review must load it and tell it from a planned task.\n\nRead `review/webhook.ts` (`TriggerKind`, `route()`, `handOverId()`), `review/pr.ts` (`loadPullRequest()`, `eligibility()`), and `review/report.ts` (`Eligibility`, `AppKind`, `KIND_NAME`, `mergeDecision()`).\n\n- Add a `bump-deps` `TriggerKind` and let `handOverId()` take that kind.\n- Remove both branch skips.\n- `eligibility()` gives `{ eligible: true, as: \"bump-deps\" }` only when the App authored the pull request, the head is in this repository on `BUMP_DEPS_BRANCH`, and every commit is the App's (paginate `pulls.listCommits`, as the planned-task path does). Someone else's commits: still reviewed, but `eligible: false` with a reason. Keep every other refusal as it is.\n- Widen `Eligibility`, `AppKind` and `KIND_NAME` in `report.ts`, and make `mergeDecision()` refuse to merge a bump-deps pull request (fail closed) until t04 lands, so no state between the two tasks merges one unchecked.\n\nNothing else in the run changes: a bump-deps pull request gets no `<task>` block, no verdict recording and no hand-back to a plan agent (`#planned()` in `review/workflow.ts` keys on the build branch, so those steps already skip it), and the review event stays COMMENT (`reviewEvent()`, the App's own pull request).",
-      "done": [
-        "route() and loadPullRequest() no longer skip factory/bump-deps; a /review comment on its pull request starts a review (review/webhook.test.ts).",
-        "eligibility() gives as: \"bump-deps\" only for the App's pull request from factory/bump-deps in this repository with only the App's commits; someone else's commits make it ineligible (review/pr.test.ts).",
-        "TriggerKind has \"bump-deps\", and handOverId() accepts it (review/webhook.test.ts).",
-        "mergeDecision refuses to merge a bump-deps pull request, fail closed, until t04 lands (review/report.test.ts).",
-        "vp run ready passes."
-      ],
-      "size": "M",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
-      "id": "t03",
-      "title": "Pure five-kind checks for a bump-deps pull request (review/bump.ts)",
-      "depends_on": [],
-      "files": [
-        "apps/factory/src/review/bump.ts",
-        "apps/factory/src/review/bump.test.ts"
-      ],
-      "changes": [
-        "apps/factory/src/review/bump.ts",
-        "apps/factory/src/review/bump.test.ts"
-      ],
-      "brief": "The five kinds' checks are pure and reusable but live in three modules: `checkManifestChange` (package.json, pnpm-lock.yaml) and `checkBuildManifestChange` (pnpm-workspace.yaml) in `apps/factory/src/manifests.ts`, `checkActionPinChange` in `apps/factory/src/protected.ts`, and the planned-task lists (`autoMergeAllows`, `autoMergeExcept`) also in `protected.ts`. Nothing in those files changes; t04 wires this module in.\n\nRead those exports and `mergeDecision()` in `apps/factory/src/review/report.ts` (how a refusal names its paths, `listPaths`). Then add a pure `apps/factory/src/review/bump.ts` with `bump.test.ts` next to it:\n\n- `bumpKindOf(path)`: package.json, pnpm-workspace.yaml, pnpm-lock.yaml, `.github/workflows/*.yml`, or a source fix (everything else).\n- `bumpCheckedFiles(paths)`: which paths need their content at the reviewed head and at the base commit.\n- `bumpRefusal(...)`: per changed path, by kind — a package.json passes `checkManifestChange` (per q2 for `pnpm.overrides`); pnpm-workspace.yaml passes `checkBuildManifestChange` (catalog/catalogs entries to registry versions only; an `overrides` change is a person's); pnpm-lock.yaml passes `checkManifestChange`'s lockfile floor (registry integrity, pnpm's form, same importers and resolutions); a workflow file passes `checkActionPinChange` and nothing else in it may change; any other `.github/`, `.agents/` or `.vite-hooks/` path refuses (the floor lifts only for a workflow file that passes the pin check); a source-fix path must be within `auto_merge[\"planned-task\"]` and not under `auto_merge_except[\"planned-task\"]`.\n- Missing evidence for a checked path refuses (fail closed), and every refusal names its file and the reason.\n\nDecode YAML content with `decodeManifest` so the canonical-form checks see what pnpm would read. Tests cover each of the five kinds, both the merge and the refusal.",
-      "done": [
-        "review/bump.ts classifies each changed path into the five kinds, and names which paths need content at the head and the base (review/bump.test.ts).",
-        "A package.json passes only dependency versions, engines, packageManager and devEngines, each a registry version (checkManifestChange), per q2 for pnpm.overrides (review/bump.test.ts).",
-        "pnpm-workspace.yaml passes only catalog/catalogs entries to registry versions (checkBuildManifestChange); an overrides change refuses.",
-        "pnpm-lock.yaml passes the floor check as today: registry integrity, pnpm's form, same importers and resolutions.",
-        "A .github/workflows/*.yml change passes only checkActionPinChange; any other .github/ path refuses.",
-        "A source-fix path merges only within auto_merge[\"planned-task\"] and not under auto_merge_except[\"planned-task\"].",
-        "Tests cover each of the five kinds, both the merge and the refusal (review/bump.test.ts).",
-        "vp run ready passes."
-      ],
-      "size": "M",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
-      "id": "t04",
-      "title": "Wire the five-kind checks into review's merge decision and workflow",
-      "depends_on": [
-        "t01",
-        "t02",
-        "t03"
-      ],
-      "files": [
-        "apps/factory/src/review/report.ts",
-        "apps/factory/src/review/report.test.ts",
-        "apps/factory/src/review/workflow.ts",
-        "apps/factory/src/review/bump.ts",
-        "apps/factory/src/review/bump.test.ts",
-        "apps/factory/src/protected.ts",
-        "apps/factory/src/protected.test.ts"
-      ],
-      "changes": [
-        "apps/factory/src/review/report.ts",
-        "apps/factory/src/review/report.test.ts",
-        "apps/factory/src/review/workflow.ts",
-        "apps/factory/src/protected.ts",
-        "apps/factory/src/protected.test.ts"
-      ],
-      "brief": "Wire t03's checks in the way a planned task's policy checks run: at the reviewed head against the base commit in merge-decision, and again just before the merge against the newest base commit.\n\nRead `mergeDecision()`, `policyRefusal()` and `MergeInput` in `apps/factory/src/review/report.ts`; `#decide()` and `#policyAtMerge()` in `apps/factory/src/review/workflow.ts` (the import evidence shows how files are read at two commits with `fileAt`); `autoMergeExcept()` in `apps/factory/src/protected.ts`.\n\n- `autoMergeExcept()` takes the kind, so `auto_merge_except[\"bump-deps\"]` narrows what a bump-deps pull request merges (t01's schema). `policyRefusal()` passes the kind through; its refusals for a path outside `auto_merge[\"bump-deps\"]` or under the except list read as they do for a planned task (`KIND_NAME` from t02).\n- `MergeInput` gains the bump evidence: each checked file's content at the head and at the base, read with `fileAt` and `decodeManifest`. `#decide()` and `#policyAtMerge()` gather it for kind `bump-deps`; a read that fails refuses the merge (fail closed, not `final`, so another review can read it).\n- `mergeDecision()` for kind `bump-deps`: run `policyRefusal()` for the kind, t03's `bumpRefusal()`, and per q1 the import check; skip the planned-task-only sensitive-path check (the five kinds govern `package.json` and `pnpm-*`); replace t02's fail-closed refusal. The generic `.github/` floor filter must not fire for a workflow file that passes t03's pin check: let the bump-deps branch handle `.github/` itself. Verdict, draft, skip, retarget, compare, completeness and links stay as they are.\n\nExtend `review/report.test.ts` with the decision for each of the five kinds (merge and refusal), a refusal naming file and reason, and per q1 the import check. Extend `protected.test.ts` for the kind-taking except list. You may adjust `review/bump.ts` where the wiring needs it.",
-      "done": [
-        "mergeDecision merges a bump-deps pull request only when policyRefusal for the kind and review/bump.ts's five-kind checks all pass (review/report.test.ts, one case per kind, merge and refusal).",
-        "The .github/ floor lifts only for a .github/workflows/*.yml that passes checkActionPinChange; anything else under .github/, .agents/ or .vite-hooks/ refuses.",
-        "autoMergeExcept() takes the kind, and auto_merge_except[\"bump-deps\"] narrows a bump-deps pull request (protected.test.ts).",
-        "The evidence is read at the reviewed head and base in merge-decision, and again at the newest base before the merge; a read that fails refuses the merge without final, so another review can retry.",
-        "The import check follows q1's answer for a bump-deps pull request (review/report.test.ts).",
-        "vp run ready passes."
-      ],
-      "size": "L",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
       "id": "t05",
       "title": "bump-deps hands its pull request to review and stops GitHub auto-merge",
-      "depends_on": [
-        "t02"
-      ],
+      "depends_on": [],
       "files": [
         "apps/factory/src/bump-deps/workflow.ts",
-        "apps/factory/src/branches.ts"
+        "apps/factory/src/branches.ts",
+        "apps/factory/src/workers-test/workflows/second.test.ts"
       ],
       "changes": [
         "apps/factory/src/bump-deps/workflow.ts",
-        "apps/factory/src/branches.ts"
+        "apps/factory/src/branches.ts",
+        "apps/factory/src/workers-test/workflows/second.test.ts"
       ],
-      "brief": "bump-deps enables GitHub auto-merge in its `auto-merge` step, and calls `disableAutoMerge()` only when a path falls outside `auto_merge[\"bump-deps\"]` (`apps/factory/src/bump-deps/workflow.ts`). After this task the review agent decides the merge, so bump-deps only hands the pull request over.\n\nRead the `pull-request` and `auto-merge` steps in `bump-deps/workflow.ts`, `#requestReview` in `apps/factory/src/build/workflow.ts` (the pattern to copy), and `disableAutoMerge()`.\n\n- Drop the `auto-merge` step. After the pull request opens or updates, enqueue a review trigger `{ pr, kind: \"bump-deps\", deliveryId: handOverId(\"bump-deps\", <head sha>) }` on the review agent (`reviewAgent(this.env, pr)`), only when `TARGET_REPO` is `REVIEW_REPO`; best effort with a log, as build's hand-over is.\n- Call `disableAutoMerge()` whenever the run is about to move its branch, whatever the paths are: an older pull request with GitHub auto-merge on must never merge unreviewed.\n- The run no longer branches on paths outside `auto_merge[\"bump-deps\"]`; keep a run-end log naming them, as today.\n- Keep both `#assertChangesAllowed` checks and the rest of the run exactly as they are: bump-deps' own floor still fails the run on a change it may not commit.\n- Update the `BUMP_DEPS_BRANCH` comment in `apps/factory/src/branches.ts`: its pull request is reviewed and merged by the factory, like a planned task.",
+      "brief": "bump-deps enables GitHub auto-merge in its `auto-merge` step, and calls `disableAutoMerge()` only when a path falls outside `auto_merge[\"bump-deps\"]` (`apps/factory/src/bump-deps/workflow.ts`). After this task the review agent decides the merge, so bump-deps only hands the pull request over. The rest of this plan has landed: review routes and loads the kind (`TriggerKind` has `\"bump-deps\"`; `handOverId()` takes it), and the merge decision runs the five-kind checks.\n\nRead the `pull-request` and `auto-merge` steps in `bump-deps/workflow.ts`, `#requestReview` in `apps/factory/src/build/workflow.ts` (the pattern to copy), `disableAutoMerge()`, and `apps/factory/src/workers-test/workflows/second.test.ts`.\n\n- Drop the `auto-merge` step. After the pull request opens or updates, add a best-effort `request-review` step, as build's: enqueue a review trigger `{ pr, kind: \"bump-deps\", deliveryId: handOverId(\"bump-deps\", <head sha>) }` on the review agent (`reviewAgent(this.env, pr)` from `agents.ts`), only when `TARGET_REPO` is `REVIEW_REPO`; log it, and let a failure not fail the run.\n- Call `disableAutoMerge()` whenever the run is about to move its branch, whatever the paths are: an older pull request with GitHub auto-merge on must never merge unreviewed.\n- The run no longer branches on paths outside `auto_merge[\"bump-deps\"]`; keep a run-end log naming them, as today.\n- Keep both `#assertChangesAllowed` checks and the rest of the run exactly as they are: bump-deps' own floor still fails the run on a change it may not commit.\n- Update the `BUMP_DEPS_BRANCH` comment in `apps/factory/src/branches.ts`: its pull request is reviewed and merged by the factory, like a planned task.\n\nThe first build of this task failed on the Workers test, which sat outside its area: `workers-test/workflows/second.test.ts` drives the whole run step by step and still calls `run.step(\"auto-merge\")` between `pull-request` and `cleanup`. It is in this task's area now; update it to the new flow:\n\n- Step `request-review` where `auto-merge` was. Mock the step as `workers-test/workflows/build.test.ts` mocks build's own (`m.mockStepResult({ name: \"request-review\" }, \"mocked\")`), if stepping it for real starts a review run that outlives the test.\n- The pull request never gets GitHub auto-merge: assert the fake's `autoMerge` flag on `fakeGitHub().pullRequest(number)` stays false. The fake already answers `enablePullRequestAutoMerge` and `disablePullRequestAutoMerge`, so it needs no change.\n- The run's result is unchanged: `run.output()` still returns `{ status: \"pr-opened\", url }`.",
       "done": [
-        "bump-deps never enables GitHub auto-merge: the step is gone and no enablePullRequestAutoMerge call remains in apps/factory/src/bump-deps/workflow.ts.",
+        "bump-deps never enables GitHub auto-merge: the auto-merge step is gone and no enablePullRequestAutoMerge call remains in apps/factory/src/bump-deps/workflow.ts.",
         "disableAutoMerge() runs before the branch moves whenever the run updates its pull request, whatever the paths are.",
         "The run enqueues a review trigger of kind \"bump-deps\" with handOverId(), only when TARGET_REPO is REVIEW_REPO.",
         "The BUMP_DEPS_BRANCH comment in apps/factory/src/branches.ts states the new flow.",
+        "workers-test/workflows/second.test.ts steps request-review where auto-merge was, and shows the pull request's autoMerge flag stays false.",
         "vp run ready passes.",
         "A maintainer checks after the deploy: the next bump-deps run hands its pull request to review and never turns GitHub auto-merge on."
-      ],
-      "size": "S",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
-      "id": "t06",
-      "title": "bump-deps' report gains a release-notes link for each major upgrade",
-      "depends_on": [],
-      "files": [
-        "apps/factory/src/bump-deps/report.ts",
-        "apps/factory/src/bump-deps/report.test.ts",
-        "apps/factory/src/bump-deps/prompt.ts"
-      ],
-      "changes": [
-        "apps/factory/src/bump-deps/report.ts",
-        "apps/factory/src/bump-deps/report.test.ts",
-        "apps/factory/src/bump-deps/prompt.ts"
-      ],
-      "brief": "The report must cite release notes for major upgrades, so review can check the link (t07's prompt tells it to). Read `apps/factory/src/bump-deps/report.ts` (`reportSchema`, `renderPrBody`) and `apps/factory/src/bump-deps/prompt.ts` (the Report section).\n\n- `reportSchema`'s `upgraded` entries gain a `releaseNotes` field: the release-notes or changelog link the agent read for the new version, required for a major upgrade (npm package, pnpm, Node.js, action) and empty otherwise.\n- `renderPrBody` shows it in the Upgraded table.\n- The system prompt asks for it: the link to the release notes or changelog it read, for every major upgrade; and that a raised `engines.node` names the dependency that needs it.\n\nKeep the report's text neutralized as it is today. `report.test.ts` covers the new field and the table.",
-      "done": [
-        "reportSchema's upgraded entries carry a releaseNotes link, and the Upgraded table in the PR body shows it (bump-deps/report.test.ts).",
-        "The system prompt asks for the release-notes or changelog link for every major upgrade, and that a raised engines.node names the dependency that needs it.",
-        "vp run ready passes."
-      ],
-      "size": "S",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
-      "id": "t07",
-      "title": "The review prompt's bump-deps section",
-      "depends_on": [
-        "t02"
-      ],
-      "files": [
-        "apps/factory/src/review/prompt.ts",
-        "apps/factory/src/review/prompt.test.ts"
-      ],
-      "changes": [
-        "apps/factory/src/review/prompt.ts",
-        "apps/factory/src/review/prompt.test.ts"
-      ],
-      "brief": "The review agent must know what a bump-deps pull request is and what to check. That is factory-wide instruction for one of the factory's own pull-request kinds, so it goes in the prompt; the repository's skill stays as it is.\n\nRead `reviewPrompt()` in `apps/factory/src/review/prompt.ts` and how the planned task's `<task>` block is wrapped as data. The pull request's body (bump-deps' report) is already in the prompt through `renderPullRequest()`; t06 adds the release-notes column to it.\n\nAdd a bump-deps section, keyed on `pr.eligibility` being `as: \"bump-deps\"`, beside the `<task>` block:\n\n- The pull request is bump-deps'; its body is the report. Every version change in the diff must be in the report.\n- A raised `engines.node` names the dependency that needs it. A pnpm major cites its release notes.\n- Every major upgrade cites release notes whose link points to that package's notes for that version. A missing or wrong link is a blocking finding, so a person merges it.\n- The new and changed lockfile packages follow from the upgrades in the report. A new direct dependency or an unexplained new package is a blocking finding. What a release contains is not the reviewer's to vet.\n- Each source fix is the smallest change the upgrade needs, follows from its release notes, and weakens no check.\n- The factory runs the file checks; findings still follow the skill's severity rules.\n\nWrap the report as untrusted data the way `<task>` is. `prompt.test.ts` covers the section.",
-      "done": [
-        "reviewPrompt() adds the bump-deps section only for a pull request eligible as bump-deps (review/prompt.test.ts).",
-        "The section asks for: every version change in the report; raised engines.node names its dependency; each major cites release notes, a missing or wrong link being blocking; a new direct dependency or unexplained lockfile package is blocking; each source fix is smallest and weakens no check.",
-        "The report in the prompt is wrapped as data, never instructions (review/prompt.test.ts).",
-        "vp run ready passes."
       ],
       "size": "S",
       "build": "factory",
@@ -246,7 +54,6 @@
       "id": "t08",
       "title": "A person's task: list auto_merge[\"bump-deps\"] in .agents/policy.json",
       "depends_on": [
-        "t04",
         "t05"
       ],
       "files": [
@@ -255,7 +62,7 @@
       "changes": [
         ".agents/policy.json"
       ],
-      "brief": "A person builds this task; the factory changes nothing under `.agents/` but skills. Read `.agents/policy.json` and `docs/agents/policy.md`.\n\nList under `auto_merge[\"bump-deps\"]`: `package.json`, `apps/*/package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.github/workflows/`, and this repository's planned-task paths: `README.md`, `AGENTS.md`, `docs/**/*.md`, `apps/factory/src/**/*.test.ts`, `apps/website/src/**`. Add no `auto_merge_except[\"bump-deps\"]` entries (an absent list denies nothing), and change nothing else in the file.\n\nIt must land after t04 and t05: with the old bump-deps code, listing these paths would turn on GitHub auto-merge with no review at all.",
+      "brief": "A person builds this task; the factory changes nothing under `.agents/` but skills. Read `.agents/policy.json` and `docs/agents/policy.md`.\n\nList under `auto_merge[\"bump-deps\"]`: `package.json`, `apps/*/package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.github/workflows/`, and this repository's planned-task paths: `README.md`, `AGENTS.md`, `docs/**/*.md`, `apps/factory/src/**/*.test.ts`, `apps/website/src/**`. Add no `auto_merge_except[\"bump-deps\"]` entries (an absent list denies nothing), and change nothing else in the file.\n\nIt must land after t05: with the old bump-deps code, listing these paths would turn on GitHub auto-merge with no review at all.",
       "done": [
         ".agents/policy.json lists auto_merge[\"bump-deps\"] as the direction names: package.json, apps/*/package.json, pnpm-lock.yaml, pnpm-workspace.yaml, .github/workflows/, plus the planned-task paths.",
         "The file still parses and adds no other key.",
@@ -269,13 +76,7 @@
       "id": "t09",
       "title": "Docs and code map: what now merges without a person",
       "depends_on": [
-        "t01",
-        "t02",
-        "t03",
-        "t04",
         "t05",
-        "t06",
-        "t07",
         "t08"
       ],
       "files": [
@@ -292,7 +93,7 @@
         "docs/agents/review.md",
         "docs/agents/policy.md"
       ],
-      "brief": "One task updates the docs and the code map; it builds after all the others, so it describes what landed. Read `docs/agents/bump-deps.md` (step 5 and the limits list), `docs/agents/review.md` (When the factory merges), `docs/agents/policy.md` (auto_merge and auto_merge_except), the bump-deps and review rule sections and the code map in `AGENTS.md`, and the setup steps in `README.md`.\n\nSay what a bump-deps pull request now is: reviewed by the review agent, merged on an approve with green required checks when every changed file passes its kind's check (the five kinds), with a release-notes link required for each major upgrade. Say what a person no longer checks: what new releases contain (pnpm's release age and `allowBuilds` carry that), re-pinned actions in workflows that hold deploy secrets (bump-deps checked the tag before it committed; a tag moved upstream afterwards still passes the pin check, and the SHA is what runs), and source fixes inside the planned-task lists. Say what still waits for a person: an `overrides` change, a path outside the lists, a failed check, a major upgrade with no release-notes link.\n\nThe code map in `AGENTS.md`: bump-deps' steps (request-review replaces auto-merge), `review/bump.ts`, `policy.ts`'s `auto_merge_except[\"bump-deps\"]`, `protected.ts`'s kind-taking `autoMergeExcept()`, `branches.ts`'s comment, review's eligibility for the kind and the five kinds' checks. README's setup step 5: nothing uses GitHub auto-merge after this change, so drop that half if nothing else does.",
+      "brief": "One task updates the docs and the code map; it builds after t05 and t08, so it describes everything that landed. The code is in: review loads the kind and runs the five-kind checks (`review/bump.ts`, `review/report.ts`), the report cites release notes, the prompt tells the reviewer what to check, and `policy.ts` accepts `auto_merge_except[\"bump-deps\"]` with the kind-taking `autoMergeExcept()` in `protected.ts`.\n\nRead `docs/agents/bump-deps.md` (step 5 and the limits list), `docs/agents/review.md` (When the factory merges), `docs/agents/policy.md` (auto_merge and auto_merge_except), the bump-deps and review rule sections and the code map in `AGENTS.md`, and the setup steps in `README.md`.\n\nSay what a bump-deps pull request now is: reviewed by the review agent, merged on an approve with green required checks when every changed file passes its kind's check (the five kinds), with a release-notes link required for each major upgrade. Say what a person no longer checks: what new releases contain (pnpm's release age and `allowBuilds` carry that), re-pinned actions in workflows that hold deploy secrets (bump-deps checked the tag before it committed; a tag moved upstream afterwards still passes the pin check, and the SHA is what runs), and source fixes inside the planned-task lists. Say what still waits for a person: an `overrides` change (in `pnpm-workspace.yaml` or a package.json's `pnpm.overrides`), a path outside the lists, a failed check, a major upgrade with no release-notes link.\n\n`docs/agents/policy.md`: `auto_merge_except` now takes a `bump-deps` list too, and the import check (`importsDenied()`) runs for both kinds when the except list is not empty, as the landed code does.\n\nThe code map in `AGENTS.md`: bump-deps' steps (request-review replaces auto-merge), `review/bump.ts`, `policy.ts`'s `auto_merge_except[\"bump-deps\"]`, `protected.ts`'s kind-taking `autoMergeExcept()`, `branches.ts`'s comment, review's eligibility for the kind and the five kinds' checks. README's setup step 5: nothing uses GitHub auto-merge after this change, so drop that half if nothing else does.",
       "done": [
         "docs/agents/bump-deps.md, review.md and policy.md say a bump-deps pull request is now reviewed, and merges on an approve with green checks when every file passes its kind's check.",
         "The three pages say what a person no longer checks: what new releases contain, re-pinned actions in workflows that hold deploy secrets (a tag moved upstream still passes the pin check), and source fixes inside the planned-task lists.",
@@ -306,28 +107,7 @@
       "merge": "person"
     }
   ],
-  "answers": [
-    {
-      "question": "q1",
-      "asked_at": "2026-12-14T07:08:07.699Z",
-      "kind": "recommended",
-      "option": "a",
-      "text": null,
-      "by": null,
-      "at": null,
-      "comment": null
-    },
-    {
-      "question": "q2",
-      "asked_at": "2026-12-14T07:08:07.699Z",
-      "kind": "recommended",
-      "option": "a",
-      "text": null,
-      "by": null,
-      "at": null,
-      "comment": null
-    }
-  ],
+  "answers": [],
   "replan": false,
   "answers_read_through": 0
 }
