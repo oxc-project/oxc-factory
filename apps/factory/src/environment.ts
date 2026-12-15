@@ -1,13 +1,24 @@
 /**
- * A repository's sandbox environment: `.agents/environment.json` on its default branch. It names
- * a setup script the factory runs once on a clone of the default branch and then snapshots, so
- * later runs restore the set-up workspace instead of cloning and installing from nothing.
+ * A repository's own config: `.agents/environment.json` on its default branch. It holds what the
+ * factory would otherwise hard-code for every project: the sandbox's instance and build limit,
+ * the checks a change must pass, the build cache, the pull request's title and body, the issue
+ * labels, which comments re-run triage, the bug fast path, the agents' switches, the review's
+ * scope and shadow mode. Its `setup` key names a script the factory runs once on a clone of the
+ * default branch and then snapshots, so later runs restore the set-up workspace instead of
+ * cloning and installing from nothing.
+ *
+ * Every key but `setup` is optional and defaults to the factory's own value, so a repository with
+ * no file behaves as the factory always has. The file is read from the default branch only, never
+ * from a sandbox or a pull request, and a deployment caps what it may ask for
+ * (`DeploymentCaps`, README's Configuration section).
  */
 import { z } from "zod";
+import { fileAt, parseRepo, type Octokit, type RepoRef } from "./github.ts";
+import { log } from "./log.ts";
 import { chooseSandboxSource, type SandboxSource } from "./sandbox-start.ts";
 import type { StoredSnapshot } from "./snapshots.ts";
 
-/** Where a repository defines its environment, read from the default branch only. */
+/** Where a repository defines its config, read from the default branch only. */
 export const ENVIRONMENT_PATH = ".agents/environment.json";
 
 /** The file's size cap, in UTF-8 bytes. */
@@ -29,6 +40,58 @@ export const DEFAULT_CACHE_KEY_FILES = [
 export const BUILD_RETRY_MS = 60 * 60 * 1000;
 /** After the same build failed twice in a row, they wait a day. */
 export const BUILD_RETRY_REPEATED_MS = 24 * 60 * 60 * 1000;
+
+/** The instance types Cloudflare's containers offer (`ContainerStartupOptions.instance`). */
+export const INSTANCE_NAMES = [
+  "lite",
+  "basic",
+  "standard-1",
+  "standard-2",
+  "standard-3",
+  "standard-4",
+] as const;
+
+export type InstanceName = (typeof INSTANCE_NAMES)[number];
+
+/**
+ * What each named instance offers, in Cloudflare's published numbers: vCPU, MiB of memory and MiB
+ * of disk. A deployment's cap (`FACTORY_MAX_INSTANCE`) names one of these, so a custom instance
+ * can be checked against it.
+ */
+const INSTANCE_RESOURCES: Record<
+  InstanceName,
+  { vcpu: number; memory_mib: number; disk_mb: number }
+> = {
+  lite: { vcpu: 0.0625, memory_mib: 256, disk_mb: 2048 },
+  basic: { vcpu: 0.25, memory_mib: 1024, disk_mb: 4096 },
+  "standard-1": { vcpu: 0.5, memory_mib: 4096, disk_mb: 20480 },
+  "standard-2": { vcpu: 1, memory_mib: 6144, disk_mb: 20480 },
+  "standard-3": { vcpu: 2, memory_mib: 8192, disk_mb: 20480 },
+  "standard-4": { vcpu: 4, memory_mib: 12288, disk_mb: 20480 },
+};
+
+/** Today's sandbox instance, sized for `vp run ready`: 1 vCPU, 6 GiB, 20 GB of disk. */
+export const DEFAULT_INSTANCE: InstanceName = "standard-2";
+
+/** Today's time limit for building an environment, in ms: 8 minutes. */
+export const DEFAULT_BUILD_MS = 8 * 60 * 1000;
+/** The shortest build limit a repository may ask for, in ms. */
+export const MIN_BUILD_MS = 60 * 1000;
+/**
+ * The factory's ceiling on a build limit, in ms. It stays under the prepare step's 50 minutes, so
+ * a build that runs out still leaves the step time to fall back and to record the failure. A
+ * deployment caps it further (`FACTORY_MAX_BUILD_MS`).
+ */
+export const MAX_BUILD_MS = 45 * 60 * 1000;
+
+/** Today's limit for one check, in ms: the 30 minutes `verify()` gives `vp run ready`. */
+export const DEFAULT_CHECK_MS = 30 * 60 * 1000;
+/** The shortest and longest limits a check may have, in ms. */
+export const MIN_CHECK_MS = 60 * 1000;
+export const MAX_CHECK_MS = 60 * 60 * 1000;
+
+/** Most paths or lines one list may hold. */
+const MAX_LIST = 16;
 
 /**
  * Names the factory sets itself, or that change how every command runs: `GIT_*` carries the
@@ -81,38 +144,257 @@ function envNameError(name: string): string | null {
   return null;
 }
 
+/** Whether `path` is a path inside the repository, without empty, `.` or `..` segments. */
+function repoPathOk(path: string): boolean {
+  return (
+    path !== "" &&
+    path.length <= 200 &&
+    !path.startsWith("/") &&
+    !path.endsWith("/") &&
+    !/[\0\\]/.test(path) &&
+    path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
+  );
+}
+
 const repoPath = z
   .string()
   .min(1)
   .max(200)
+  .refine(repoPathOk, "must be a relative path inside the repository");
+
+/** A path to cache, where a trailing `/` names a directory, as `target/` does. */
+const cachePath = z
+  .string()
+  .min(1)
+  .max(200)
   .refine(
-    (path) =>
-      !path.startsWith("/") &&
-      !path.endsWith("/") &&
-      !/[\0\\]/.test(path) &&
-      path.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
+    (path) => repoPathOk(path.replace(/\/$/, "")),
     "must be a relative path inside the repository",
   );
 
-const environmentSchema = z
-  .object({
-    /** A bash script, run with `set -e` in the workspace on the default branch's commit. */
-    setup: z.string().min(1).max(8000),
-    /** Non-secret variables for the setup and every later command in the sandbox. */
-    env: z
-      .record(z.string(), z.string().max(1000))
-      .refine((env) => Object.keys(env).length <= 32, "at most 32 variables")
-      .superRefine((env, ctx) => {
-        for (const name of Object.keys(env)) {
-          const error = envNameError(name);
-          if (error) ctx.addIssue({ code: "custom", message: `${name} ${error}`, path: [name] });
-        }
-      })
-      .optional(),
-    /** Files whose contents the setup's result depends on, besides the default lockfiles. */
-    cache_key_files: z.array(repoPath).max(16).optional(),
-  })
-  .strict();
+/** Whether `value` is printable ASCII on one line, without leading or trailing spaces. */
+function oneLine(value: string): boolean {
+  return value === value.trim() && /^[\x20-\x7e]+$/.test(value);
+}
+
+/**
+ * A command the sandbox runs: one line of printable ASCII. It comes from the default branch, like
+ * the setup, and runs in the sandbox without a token, so it is only held to what `exec` can run.
+ */
+const command = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine(oneLine, "must be one line of printable ASCII, without leading or trailing spaces");
+
+/** A line a pull request's body must hold, as written. */
+const bodyLine = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine(oneLine, "must be one line of printable ASCII, without leading or trailing spaces");
+
+/** An issue label's prefix, such as `P` or `A-`; the run appends the rest of the label. */
+const labelPrefix = z
+  .string()
+  .min(1)
+  .max(20)
+  .refine(oneLine, "must be one line of printable ASCII, without leading or trailing spaces");
+
+/** A comment that re-runs triage, such as `/triage`. */
+const slashCommand = z
+  .string()
+  .regex(/^\/[a-z][a-z0-9-]{0,30}$/, "must be a slash command, like /triage");
+
+/** A sandbox instance: a named Cloudflare size, or the vCPU, memory and disk to ask for. */
+const instanceSchema = z.union(
+  [
+    z.enum(INSTANCE_NAMES),
+    z.strictObject({
+      /** 4 is the largest named size's. */
+      vcpu: z.number().min(0.0625).max(4),
+      memory_mib: z.number().int().min(256).max(12288),
+      disk_mb: z.number().int().min(2048).max(20480),
+    }),
+  ],
+  {
+    error: `must be a named size (${INSTANCE_NAMES.join(", ")}), or vcpu, memory_mib and disk_mb no larger than the largest`,
+  },
+);
+
+export type Instance = z.infer<typeof instanceSchema>;
+
+/** One of the factory's checks: the command, and how long it may run. */
+const checkSchema = z.strictObject({
+  command,
+  timeout_ms: z.number().int().min(MIN_CHECK_MS).max(MAX_CHECK_MS).default(DEFAULT_CHECK_MS),
+});
+
+export type Check = z.infer<typeof checkSchema>;
+
+/** Today's full check. */
+const FULL_CHECK: Check = { command: "vp run ready", timeout_ms: DEFAULT_CHECK_MS };
+/** Today's fix-round check: the repository's own `ready:changed`, when it has one. */
+const FIX_CHECK: Check = { command: "vp run ready:changed", timeout_ms: DEFAULT_CHECK_MS };
+
+/**
+ * Every setting but the environment's own. Each is optional in the file and defaults to what the
+ * factory hard-codes today, so a repository that names none behaves exactly as before.
+ */
+const configFields = {
+  /**
+   * The sandbox's instance. A deployment caps it (`FACTORY_MAX_INSTANCE`): an ask above the cap
+   * runs at the cap (`sandboxLimits()`).
+   */
+  instance: instanceSchema.default(DEFAULT_INSTANCE),
+  /**
+   * Time limit for building the environment, in ms. A deployment caps it further
+   * (`FACTORY_MAX_BUILD_MS`).
+   */
+  build_timeout_ms: z.number().int().min(MIN_BUILD_MS).max(MAX_BUILD_MS).default(DEFAULT_BUILD_MS),
+  /** The checks `verify()` runs: the full one, and a fix round's. */
+  checks: z
+    .strictObject({
+      full: checkSchema.default(() => ({ ...FULL_CHECK })),
+      fix: checkSchema.default(() => ({ ...FIX_CHECK })),
+    })
+    .default(() => ({ full: { ...FULL_CHECK }, fix: { ...FIX_CHECK } })),
+  /**
+   * The build cache a deployment keeps warm for the repository: the paths to store and restore,
+   * and the files whose contents key it. Empty caches nothing.
+   */
+  build_cache: z
+    .strictObject({
+      paths: z
+        .array(cachePath)
+        .max(MAX_LIST)
+        .default(() => []),
+      key_files: z
+        .array(repoPath)
+        .max(MAX_LIST)
+        .default(() => []),
+    })
+    .default(() => ({ paths: [], key_files: [] })),
+  /** The pull requests the factory opens. */
+  pull_request: z
+    .strictObject({
+      /** A regular expression the title must match; absent, the task's own title is used. */
+      title_pattern: z
+        .string()
+        .min(1)
+        .max(200)
+        .refine(oneLine, "must be one line of printable ASCII")
+        .refine((pattern) => {
+          try {
+            new RegExp(pattern);
+            return true;
+          } catch {
+            return false;
+          }
+        }, "must be a regular expression")
+        .nullable()
+        .default(null),
+      /** Lines the body must hold, such as a closing keyword or an AI disclosure. */
+      body_lines: z
+        .array(bodyLine)
+        .max(MAX_LIST)
+        .default(() => []),
+    })
+    .default(() => ({ title_pattern: null, body_lines: [] })),
+  /** The repository's issue labels the run picks, by prefix. */
+  labels: z
+    .strictObject({
+      /** Absent, the run picks no priority. */
+      priority_prefix: labelPrefix.nullable().default(null),
+      /** Absent, area labels come only from the skill's classification. */
+      area_prefix: labelPrefix.nullable().default(null),
+    })
+    .default(() => ({ priority_prefix: null, area_prefix: null })),
+  /** What re-runs triage on an issue, and how a bug reaches the build agent. */
+  triage: z
+    .strictObject({
+      /** The comments that re-run triage on an unresolved issue. */
+      rerun: z
+        .strictObject({
+          /** Comments whose text is exactly one of these, such as `/triage`. */
+          commands: z
+            .array(slashCommand)
+            .max(8)
+            .default(() => ["/triage"]),
+          /** The author's reply on an issue labeled `triage: needs info`. */
+          author_reply: z.boolean().default(true),
+          /** Any other person's comment, judged by the model, as the bot the factory replaces. */
+          any_comment: z.boolean().default(false),
+        })
+        .default(() => ({ commands: ["/triage"], author_reply: true, any_comment: false })),
+      /**
+       * Build an unassigned, reproduced, confidently diagnosed bug without waiting for a writer's
+       * `plan: approved`. A person still merges the pull request.
+       */
+      fast_path: z.boolean().default(false),
+      /** Triage and record on the website, writing nothing to GitHub. */
+      shadow: z.boolean().default(false),
+    })
+    .default(() => ({
+      rerun: { commands: ["/triage"], author_reply: true, any_comment: false },
+      fast_path: false,
+      shadow: false,
+    })),
+  /** Which agents may act on the repository. Each defaults to on. */
+  agents: z
+    .strictObject({
+      build: z.boolean().default(true),
+      "bump-deps": z.boolean().default(true),
+      captain: z.boolean().default(true),
+      plan: z.boolean().default(true),
+      rebase: z.boolean().default(true),
+      review: z.boolean().default(true),
+      triage: z.boolean().default(true),
+    })
+    .default(() => ({
+      build: true,
+      "bump-deps": true,
+      captain: true,
+      plan: true,
+      rebase: true,
+      review: true,
+      triage: true,
+    })),
+  /** What the review agent handles. */
+  review: z
+    .strictObject({
+      /** `all` reviews every pull request; `factory` only the factory's own. */
+      scope: z.enum(["all", "factory"]).default("all"),
+    })
+    .default(() => ({ scope: "all" as const })),
+};
+
+/** The config without the environment's own keys: every setting's value, defaults filled. */
+const configSchema = z.strictObject(configFields);
+
+export type RepositoryConfig = z.infer<typeof configSchema>;
+
+/** The config of a repository with no `.agents/environment.json`: every key's default. */
+export const DEFAULT_CONFIG: RepositoryConfig = configSchema.parse({});
+
+const environmentSchema = z.strictObject({
+  /** A bash script, run with `set -e` in the workspace on the default branch's commit. */
+  setup: z.string().min(1).max(8000),
+  /** Non-secret variables for the setup and every later command in the sandbox. */
+  env: z
+    .record(z.string(), z.string().max(1000))
+    .refine((env) => Object.keys(env).length <= 32, "at most 32 variables")
+    .superRefine((env, ctx) => {
+      for (const name of Object.keys(env)) {
+        const error = envNameError(name);
+        if (error) ctx.addIssue({ code: "custom", message: `${name} ${error}`, path: [name] });
+      }
+    })
+    .optional(),
+  /** Files whose contents the setup's result depends on, besides the default lockfiles. */
+  cache_key_files: z.array(repoPath).max(MAX_LIST).optional(),
+  ...configFields,
+});
 
 export type Environment = z.infer<typeof environmentSchema>;
 
@@ -145,8 +427,89 @@ export function parseEnvironment(text: string): ParsedEnvironment {
 }
 
 /** The files the snapshot key hashes: the defaults and the file's own, sorted, once each. */
-export function cacheKeyFiles(environment: Environment): string[] {
+export function cacheKeyFiles(environment: Pick<Environment, "cache_key_files">): string[] {
   return [...new Set([...DEFAULT_CACHE_KEY_FILES, ...(environment.cache_key_files ?? [])])].sort();
+}
+
+/**
+ * What a deployment allows a repository's config to ask for, from its Worker bindings
+ * (`FACTORY_MAX_*`, README's Configuration section). The factory caps the repository's asks at
+ * these, so one deployment serves repositories with very different needs.
+ */
+export interface DeploymentCaps {
+  /** The largest instance a repository may ask for; a bigger ask runs at this one. */
+  maxInstance: InstanceName;
+  /** The longest environment build, in ms. */
+  maxBuildMs: number;
+  /** The largest build cache the deployment stores for one repository, in bytes. */
+  maxCacheBytes: number;
+}
+
+/** What a deployment that sets no cap binding allows: the largest standard instance, 30 minutes
+ * of environment build, and a cache that fits the sandbox's 20 GB disk. */
+export const DEFAULT_CAPS: DeploymentCaps = {
+  maxInstance: "standard-4",
+  maxBuildMs: 30 * 60 * 1000,
+  maxCacheBytes: 20 * 1024 ** 3,
+};
+
+/** The cap bindings the Worker reads, as `cloudflare.config.ts` sets them. */
+export interface CapBindings {
+  FACTORY_MAX_INSTANCE?: string;
+  FACTORY_MAX_BUILD_MS?: string;
+  FACTORY_MAX_CACHE_BYTES?: string;
+}
+
+/**
+ * The deployment's caps, from its bindings. A binding that is absent, empty or not a value the
+ * factory can enforce falls back to `DEFAULT_CAPS`; a build limit above `MAX_BUILD_MS` is cut to
+ * it, so no cap lets a build outrun the prepare step.
+ */
+export function deploymentCaps(bindings: CapBindings): DeploymentCaps {
+  const instance = bindings.FACTORY_MAX_INSTANCE?.trim();
+  const buildMs = Number(bindings.FACTORY_MAX_BUILD_MS?.trim() ?? "");
+  const cacheBytes = Number(bindings.FACTORY_MAX_CACHE_BYTES?.trim() ?? "");
+  return {
+    maxInstance: (INSTANCE_NAMES as readonly string[]).includes(instance ?? "")
+      ? (instance as InstanceName)
+      : DEFAULT_CAPS.maxInstance,
+    maxBuildMs:
+      Number.isInteger(buildMs) && buildMs >= MIN_BUILD_MS
+        ? Math.min(buildMs, MAX_BUILD_MS)
+        : DEFAULT_CAPS.maxBuildMs,
+    maxCacheBytes:
+      Number.isInteger(cacheBytes) && cacheBytes > 0 ? cacheBytes : DEFAULT_CAPS.maxCacheBytes,
+  };
+}
+
+/** The vCPU, memory and disk an instance asks for, named or custom. */
+function instanceResources(instance: Instance): {
+  vcpu: number;
+  memory_mib: number;
+  disk_mb: number;
+} {
+  return typeof instance === "string"
+    ? INSTANCE_RESOURCES[instance]
+    : { vcpu: instance.vcpu, memory_mib: instance.memory_mib, disk_mb: instance.disk_mb };
+}
+
+/**
+ * What a repository's config asks the sandbox for, cut down to what its deployment allows: an
+ * instance no larger than the cap (the cap's own when it is), and the build limit no longer than
+ * the cap's.
+ */
+export function sandboxLimits(
+  config: Pick<RepositoryConfig, "instance" | "build_timeout_ms">,
+  caps: DeploymentCaps,
+): { instance: Instance; buildMs: number } {
+  const cap = INSTANCE_RESOURCES[caps.maxInstance];
+  const asked = instanceResources(config.instance);
+  const fits =
+    asked.vcpu <= cap.vcpu && asked.memory_mib <= cap.memory_mib && asked.disk_mb <= cap.disk_mb;
+  return {
+    instance: fits ? config.instance : caps.maxInstance,
+    buildMs: Math.min(config.build_timeout_ms, caps.maxBuildMs),
+  };
 }
 
 /** What `prepare()` needs to build or restore a repository's environment. */
@@ -302,4 +665,113 @@ export function unexpectedGitConfig(names: string): string[] {
     .map((name) => name.trim())
     .filter((name) => name !== "");
   return [...new Set(keys.filter((key) => !EXPECTED_GIT_CONFIG.has(key.toLowerCase())))];
+}
+
+/** The repository's default branch and its head commit, through the GitHub API. */
+export async function defaultBranchHead(
+  github: Octokit,
+  ref: RepoRef,
+): Promise<{ defaultBranch: string; commit: string }> {
+  const defaultBranch = (await github.rest.repos.get(ref)).data.default_branch;
+  const commit = (await github.rest.repos.getBranch({ ...ref, branch: defaultBranch })).data.commit
+    .sha;
+  return { defaultBranch, commit };
+}
+
+/** A config file that parsed, and where it was read from. */
+interface ReadConfig {
+  environment: Environment;
+  defaultBranch: string;
+  commit: string;
+  ref: RepoRef;
+}
+
+/**
+ * The repository's config at its default branch's head, through the GitHub API: never from a
+ * sandbox or a pull request, so a pull request cannot change the config it is run with. Null when
+ * there is no file, or when it is invalid (logged), in which case the run goes on as if there
+ * were none.
+ */
+async function readConfigFile(
+  github: Octokit,
+  repo: string,
+  runId: string,
+): Promise<ReadConfig | null> {
+  const ref = parseRepo(repo);
+  const { defaultBranch, commit } = await defaultBranchHead(github, ref);
+  const text = await fileAt(github, ref, ENVIRONMENT_PATH, commit);
+  if (text === null) return null;
+  const parsed = parseEnvironment(text);
+  if (!parsed.ok) {
+    log(
+      "environment-invalid",
+      { runId, path: ENVIRONMENT_PATH, commit, error: parsed.error },
+      "warn",
+    );
+    return null;
+  }
+  return { environment: parsed.environment, defaultBranch, commit, ref };
+}
+
+/**
+ * The repository's config (`RepositoryConfig`), from `ENVIRONMENT_PATH` at its default branch's
+ * head through the GitHub API, for a step that needs it and not the environment snapshot
+ * (`prepare()` reads that with `readEnvironment()`). A repository with no file, or an invalid
+ * one, gets `DEFAULT_CONFIG`: every key's default, as the factory hard-codes them.
+ */
+export async function readRepositoryConfig(
+  github: Octokit,
+  repo: string,
+  runId: string,
+): Promise<RepositoryConfig> {
+  const read = await readConfigFile(github, repo, runId);
+  return read?.environment ?? DEFAULT_CONFIG;
+}
+
+/**
+ * The repository's environment, from `ENVIRONMENT_PATH` at its default branch's head through the
+ * GitHub API: never from a sandbox or a pull request, so a pull request cannot change the
+ * environment it is reviewed in. Null when there is no file, or when it is invalid (logged), in
+ * which case the run goes on as if there were none.
+ */
+export async function readEnvironment(
+  github: Octokit,
+  repo: string,
+  runId: string,
+): Promise<EnvironmentRequest | null> {
+  const read = await readConfigFile(github, repo, runId);
+  if (read === null) return null;
+  const cacheFiles = await blobShas(github, read.ref, read.commit, cacheKeyFiles(read.environment));
+  log("environment-read", {
+    runId,
+    path: ENVIRONMENT_PATH,
+    commit: read.commit,
+    cacheFiles,
+  });
+  return {
+    environment: read.environment,
+    defaultBranch: read.defaultBranch,
+    commit: read.commit,
+    cacheFiles,
+  };
+}
+
+/** Each path's blob SHA at `commit`, or null where there is none, without downloading files. */
+async function blobShas(
+  github: Octokit,
+  ref: RepoRef,
+  commit: string,
+  paths: string[],
+): Promise<Record<string, string | null>> {
+  return blobShasInTree(commit, paths, async (sha) => {
+    const { data } = await github.rest.git.getTree({ ...ref, tree_sha: sha });
+    if (data.truncated) throw new Error(`The tree ${sha} is too large to list.`);
+    const entries: TreeEntries = new Map();
+    for (const entry of data.tree) {
+      if (entry.path && entry.type && entry.sha) {
+        entries.set(entry.path, { type: entry.type, sha: entry.sha });
+      }
+    }
+    return entries;
+  });
 }

@@ -151,6 +151,13 @@ export default defineConfig({
           allow: ["@cf/zai-org/glm-5.3", "@cf/deepseek-ai/deepseek-v4.1-flash-1017"],
         }),
       ),
+      /**
+       * The deployment's caps on what a repository's `.agents/environment.json` may ask for,
+       * as in production (`src/environment.ts`): the largest instance, build limit and cache.
+       */
+      FACTORY_MAX_INSTANCE: bindings.text("standard-4"),
+      FACTORY_MAX_BUILD_MS: bindings.text(String(30 * 60 * 1000)),
+      FACTORY_MAX_CACHE_BYTES: bindings.text(String(20 * 1024 ** 3)),
       // The six secrets are fake: nothing in the tests signs a webhook or reaches GitHub for real.
       AI_GATEWAY_ACCOUNT_ID: bindings.text("test-ai-gateway-account-id"),
       AI_GATEWAY_API_TOKEN: bindings.text("test-ai-gateway-api-token"),
