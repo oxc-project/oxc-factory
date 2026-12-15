@@ -44,6 +44,7 @@ const ALLOW_ALL = {
 
 const MAINTAINER: Eligibility = { eligible: true, as: "maintainer" };
 const PLANNED: Eligibility = { eligible: true, as: "planned-task", issue: 43, task: "t01" };
+const BUMP: Eligibility = { eligible: true, as: "bump-deps" };
 /** A planned task whose area on the approved board is every path, so the policy's rules show. */
 const ANY_TASK: Partial<MergeInput> = {
   eligibility: PLANNED,
@@ -133,6 +134,31 @@ describe("effectiveVerdict", () => {
 describe("mergeDecision", () => {
   it("merges a maintainer's approved pull request", () => {
     expect(mergeDecision(input())).toEqual({ merge: true });
+  });
+
+  it("never merges bump-deps' pull request, fail closed, until its own file checks land", () => {
+    const bump = input({
+      eligibility: BUMP,
+      paths: ["package.json", "pnpm-lock.yaml"],
+      policy: {
+        ok: true,
+        policy: {
+          ...NO_POLICY,
+          auto_merge: { "triage-fix": [], "bump-deps": ["**"], "planned-task": [] },
+        },
+      },
+    });
+    expect(mergeDecision(bump)).toEqual({
+      merge: false,
+      reason: "the factory does not merge bump-deps' pull request yet",
+    });
+    // Not final: once the checks land, another review may merge it.
+    expect(mergeDecision(bump)).not.toHaveProperty("final");
+    // The verdict is decided first, as for any pull request.
+    expect(mergeDecision({ ...bump, verdict: "comment" })).toEqual({
+      merge: false,
+      reason: "the review did not approve",
+    });
   });
 
   it("never merges when GitHub may not have listed every changed path", () => {

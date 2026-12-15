@@ -358,4 +358,32 @@ describe("the App's own pull requests", () => {
       reason: "someone else pushed commits to this planned task",
     });
   });
+
+  it("takes bump-deps' pull request as the factory's own, which no review merges yet", async () => {
+    // Loaded, not skipped: the review runs on it, and the merge decision refuses it
+    // (`mergeDecision()` in `report.ts`).
+    const { pr } = await load(app("factory/bump-deps"));
+    expect(pr.eligibility).toEqual({ eligible: true, as: "bump-deps" });
+  });
+
+  it("refuses a bump-deps pull request someone else pushed commits to, still reviewing it", async () => {
+    const mocked = {
+      ...app("factory/bump-deps"),
+      commits: [{ author: { login: "alice" } }, { author: { login: BOT } }],
+    };
+    const { pr } = await load(mocked);
+    expect(pr.eligibility).toEqual({
+      eligible: false,
+      reason: "someone else pushed commits to this bump-deps pull request",
+    });
+  });
+
+  it("leaves a bump-deps branch the App did not open to its author", async () => {
+    const own = app("factory/bump-deps");
+    const { pr } = await load({
+      ...own,
+      pr: { ...own.pr, user: { login: "alice", type: "User" } },
+    });
+    expect(pr.eligibility).toEqual({ eligible: true, as: "maintainer" });
+  });
 });

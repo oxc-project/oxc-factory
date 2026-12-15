@@ -196,14 +196,20 @@ export type Eligibility =
   | { eligible: true; as: "maintainer" }
   /** The build agent's pull request for task `task` of the plan board on issue `issue`. */
   | { eligible: true; as: "planned-task"; issue: number; task: string }
+  /**
+   * bump-deps' pull request, from `factory/bump-deps` in this repository, every commit the App's.
+   * No review merges one yet: `mergeDecision()` refuses it until its own file checks land.
+   */
+  | { eligible: true; as: "bump-deps" }
   | { eligible: false; reason: string };
 
 /** The App's own pull requests that merge only within the policy's `auto_merge` for their kind. */
-export type AppKind = Extract<AutoMergeKind, "planned-task">;
+export type AppKind = Extract<AutoMergeKind, "planned-task" | "bump-deps">;
 
 /** How a merge refusal names the pull request of `kind`. */
 const KIND_NAME: Record<AppKind, string> = {
   "planned-task": "planned task",
+  "bump-deps": "bump-deps pull request",
 };
 
 /**
@@ -241,10 +247,18 @@ function listPaths(paths: readonly string[]): string {
  *
  * The factory's triage agent no longer opens fix pull requests, so a `factory/triage-<n>` pull
  * request left from before is not the factory's to merge (`eligibility()` in `pr.ts`).
+ *
+ * bump-deps' pull request fails closed: the checks that decide whether its own files may merge
+ * (its manifest fields, the workspace catalogues, the lockfile's registry, its re-pinned actions)
+ * are not here yet, so no review merges one, whatever the verdict or `auto_merge["bump-deps"]`
+ * says. Its review still runs and posts.
  */
 export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.verdict !== "approve") return { merge: false, reason: "the review did not approve" };
   if (!input.eligibility.eligible) return { merge: false, reason: input.eligibility.reason };
+  if (input.eligibility.as === "bump-deps") {
+    return { merge: false, reason: "the factory does not merge bump-deps' pull request yet" };
+  }
   if (input.draft) return { merge: false, reason: "it is a draft" };
   if (input.skipped) return { merge: false, reason: "it is labeled `review: skip`" };
   if (input.retargetedTo !== null) {
