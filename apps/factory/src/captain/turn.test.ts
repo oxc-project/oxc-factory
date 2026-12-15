@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { heldPermissions } from "../github.ts";
+import { heldPermissions, refusedTokenError } from "../github.ts";
 import { missingPermission, READ_TOOL_NAMES, READ_TOOL_PERMISSIONS, readsFor } from "./turn.ts";
 
 /** A client for `repositories`, as `createInstallationReadTokens()` gives one. */
@@ -99,5 +99,33 @@ describe("missingPermission", () => {
 
   it("maps every read tool to a permission", () => {
     expect(Object.keys(READ_TOOL_PERMISSIONS)).toEqual([...READ_TOOL_NAMES]);
+  });
+});
+
+describe("refusedTokenError", () => {
+  it("adds what the token asked for and what the installation lists to GitHub's message", () => {
+    const github = new Error("The permissions requested are not granted to this installation.");
+    const error = refusedTokenError(github, {
+      owner: "oxc-project",
+      repos: ["oxc-factory"],
+      permissions: { issues: "read", checks: "read" },
+      held: { issues: "write", metadata: "read", actions: undefined },
+    });
+    expect(error.message).toBe(
+      "GitHub refused the captain's read token for oxc-project/oxc-factory: The permissions requested are not granted to this installation. Asked for: checks (read), issues (read). The installation lists: issues (write), metadata (read).",
+    );
+    expect(error.cause).toBe(github);
+  });
+
+  it("says when GitHub gave no permissions list", () => {
+    const error = refusedTokenError("refused", {
+      owner: "o",
+      repos: ["a", "b"],
+      permissions: {},
+      held: undefined,
+    });
+    expect(error.message).toBe(
+      "GitHub refused the captain's read token for o/a, o/b: refused Asked for: none. The installation lists: no permissions list.",
+    );
   });
 });

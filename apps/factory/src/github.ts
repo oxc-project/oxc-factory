@@ -166,7 +166,13 @@ export async function createInstallationReadTokens(
   const app = new App({ appId: creds.appId, privateKey: creds.privateKey });
   const installations = new Map<
     number,
-    { appSlug: string; owner: string; repos: string[]; permissions: ReadPermissions }
+    {
+      appSlug: string;
+      owner: string;
+      repos: string[];
+      permissions: ReadPermissions;
+      held: Readonly<Record<string, string | undefined>> | undefined;
+    }
   >();
   for (const ref of refs) {
     let installation: { id: number; app_slug: string; permissions?: object };
@@ -177,6 +183,7 @@ export async function createInstallationReadTokens(
       if (httpStatus(error) === 404) continue;
       throw error;
     }
+    const held = installation.permissions as Record<string, string | undefined> | undefined;
     const known = installations.get(installation.id);
     if (known) {
       if (!known.repos.includes(ref.repo)) known.repos.push(ref.repo);
@@ -186,21 +193,23 @@ export async function createInstallationReadTokens(
         appSlug: installation.app_slug,
         owner: ref.owner,
         repos: [ref.repo],
-        permissions: heldPermissions(
-          permissions,
-          installation.permissions as Record<string, string | undefined> | undefined,
-        ),
+        permissions: heldPermissions(permissions, held),
+        held,
       });
     }
   }
   const tokens: InstallationReadToken[] = [];
   try {
     for (const [installationId, installation] of installations) {
-      const { data } = await app.octokit.rest.apps.createInstallationAccessToken({
-        installation_id: installationId,
-        repositories: installation.repos,
-        permissions: installation.permissions,
-      });
+      const { data } = await app.octokit.rest.apps
+        .createInstallationAccessToken({
+          installation_id: installationId,
+          repositories: installation.repos,
+          permissions: installation.permissions,
+        })
+        .catch((error: unknown) => {
+          throw refusedTokenError(error, installation);
+        });
       tokens.push({
         token: data.token,
         appSlug: installation.appSlug,
@@ -217,6 +226,39 @@ export async function createInstallationReadTokens(
     throw error;
   }
   return tokens;
+}
+
+/** `level` pairs as `name (level)`, sorted, or `none` for an empty or missing list. */
+function permissionList(permissions: Readonly<Record<string, string | undefined>> | undefined) {
+  const pairs = Object.entries(permissions ?? {})
+    .filter((pair): pair is [string, string] => pair[1] !== undefined)
+    .map(([name, level]) => `${name} (${level})`)
+    .sort();
+  return pairs.length === 0 ? "none" : pairs.join(", ");
+}
+
+/**
+ * GitHub's refusal of a read token, with what the token asked for and what the installation
+ * lists, so a reader of the error sees which permission is missing. GitHub's own message names
+ * none. Permission names and levels only: never a token.
+ */
+export function refusedTokenError(
+  error: unknown,
+  installation: {
+    owner: string;
+    repos: readonly string[];
+    permissions: ReadPermissions;
+    held: Readonly<Record<string, string | undefined>> | undefined;
+  },
+): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  const where = installation.repos.map((repo) => `${installation.owner}/${repo}`).join(", ");
+  return new Error(
+    `GitHub refused the captain's read token for ${where}: ${message} ` +
+      `Asked for: ${permissionList(installation.permissions)}. ` +
+      `The installation lists: ${installation.held === undefined ? "no permissions list" : permissionList(installation.held)}.`,
+    { cause: error },
+  );
 }
 
 /**
