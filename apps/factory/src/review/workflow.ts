@@ -44,6 +44,7 @@ import {
   type ReviewThread,
   type ReviewThreadNode,
 } from "./answer.ts";
+import { bumpCheckedFiles, bumpRefusal, type BumpEvidence, type BumpFile } from "./bump.ts";
 import {
   importCheckedFiles,
   importsDenied,
@@ -884,6 +885,11 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       policy?.ok === true
         ? await this.#importEvidence(github, policy.policy, files, pr.headSha, baseSha, runId)
         : null;
+    // A bump-deps pull request's own checks read each checked file at the same two commits.
+    const bump =
+      kind === "bump-deps" && policy?.ok === true
+        ? await this.#bumpEvidence(github, paths, pr.headSha, baseSha, runId)
+        : null;
     const decision = mergeDecision({
       verdict,
       eligibility: pr.eligibility,
@@ -899,6 +905,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       retargetedTo: current.base.ref === pr.baseRef ? null : current.base.ref,
       plannedTask,
       imports,
+      bump,
     });
     log("merge-decision", { runId, files: files.length, complete, compareError: error, decision });
     return { status: "decided", verdict, decision };
@@ -1429,10 +1436,43 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   /**
-   * `policyRefusal()` for a planned task against the policy at the tip of
-   * `baseRef` now, `importsDenied()` against the files' imports at the reviewed head, and for a
-   * planned task `plannedTaskRefusal()` against its approved board read now under that policy, or
-   * null if they allow it.
+   * What the bump checks read for a bump-deps pull request: every changed path, and the content of
+   * each checked one (`bumpCheckedFiles()`) at the reviewed head `headSha` and at the base commit
+   * it merges into, as `BumpFile` holds what the contents API sends. Null when a read fails, which
+   * the checks refuse the merge on, without `final`, so another review can read it.
+   */
+  async #bumpEvidence(
+    github: Octokit,
+    paths: readonly string[],
+    headSha: string,
+    baseSha: string,
+    runId: string,
+  ): Promise<BumpEvidence | null> {
+    const ref = this.#repo;
+    try {
+      const files: BumpFile[] = [];
+      for (const path of bumpCheckedFiles(paths)) {
+        files.push({
+          path,
+          head: encodeContent(await fileAt(github, ref, path, headSha)),
+          base: encodeContent(await fileAt(github, ref, path, baseSha)),
+        });
+      }
+      log("bump-check", { runId, head: headSha, base: baseSha, checked: files.length });
+      return { paths, files };
+    } catch (error) {
+      // The checks fail closed: the decision reads this as evidence it was not given.
+      log("bump-check-unread", { runId, ...describeError(error) }, "warn");
+      return null;
+    }
+  }
+
+  /**
+   * `policyRefusal()` for a pull request of `kind` against the policy at the tip of `baseRef` now,
+   * `importsDenied()` against the files' imports at the reviewed head, for a bump-deps pull
+   * request `bumpRefusal()` against its checked files at the reviewed head and at that newest base,
+   * and for a planned task `plannedTaskRefusal()` against its approved board read now under that
+   * policy, or null if they allow it.
    */
   async #policyAtMerge(
     github: Octokit,
@@ -1467,7 +1507,13 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         baseSha,
         runId,
       );
-      refused = importsDenied(policy.policy, imports);
+      refused =
+        kind === "bump-deps"
+          ? (bumpRefusal(
+              policy.policy,
+              await this.#bumpEvidence(github, paths, pr.headSha, baseSha, runId),
+            ) ?? importsDenied(policy.policy, imports))
+          : importsDenied(policy.policy, imports);
     }
     if (!refused && pr.eligibility.eligible && pr.eligibility.as === "planned-task") {
       const plannedTask = await this.#readTask(
@@ -1710,6 +1756,19 @@ function answerSkipReason(error: unknown): string {
     graphqlRefusal(error) ??
     (isRateLimited(error) ? "GitHub rate-limited it" : describeError(error).message)
   );
+}
+
+/**
+ * `text` as base64, the way the contents API sends a file and `BumpFile` holds it, so the bump
+ * checks decode it with `decodeManifest()` exactly as they do what the API sends. `fileAt()`
+ * decodes the text, so a byte order mark is already gone here; bump-deps' own check refuses one
+ * before it opens the pull request (`#assertChangesAllowed()` in `src/bump-deps/workflow.ts`).
+ */
+function encodeContent(text: string | null): string | null {
+  if (text === null) return null;
+  let binary = "";
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 /** Why the reviewed commit no longer stands for the pull request: closed, or pushed to. */

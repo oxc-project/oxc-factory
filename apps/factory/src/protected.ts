@@ -213,6 +213,17 @@ export function triageForbidden(policy: RepoPolicy): (change: PathChange) => boo
 }
 
 /**
+ * Whether the policy's own `triage_forbidden` names `change`, without the floor every repository
+ * has (`triageForbidden`). bump-deps reads this list alone: its floor lets a workflow file through
+ * where only actions are re-pinned (`bumpRefusal` in `src/review/bump.ts`), while the paths the
+ * repository names still bar it. Case-insensitive, to be safe.
+ */
+export function policyTriageForbidden(policy: RepoPolicy): (change: PathChange) => boolean {
+  return ({ path, link }) =>
+    policy.triage_forbidden.some((pattern) => touchesPattern(path, pattern, link));
+}
+
+/**
  * Whether a pull request of `kind` that makes `change` may still merge without a person, on the
  * repository with `policy`: the path is within a pattern the policy's `auto_merge` lists for that
  * kind (`withinPattern`), and the change neither writes nor removes a symbolic link, which can
@@ -228,15 +239,26 @@ export function autoMergeAllows(
 }
 
 /**
- * Whether a planned task may not make `change` even when `autoMergeAllows` allows it, on the
- * repository with `policy`: the path matches one of the policy's
- * `auto_merge_except["planned-task"]` patterns, or, for a symbolic link, is a parent of a possible
- * match (`touchesPattern`, as the bars match). It is the only kind with a list. It only narrows:
- * an empty list denies nothing.
+ * The kinds the policy's `auto_merge_except` has a list for: a planned task's and bump-deps'. The
+ * triage fix's old list is not one (`policy.ts`).
  */
-export function autoMergeExcept(policy: RepoPolicy): (change: PathChange) => boolean {
-  return ({ path, link }) =>
-    policy.auto_merge_except["planned-task"].some((pattern) => touchesPattern(path, pattern, link));
+export type ExceptKind = "planned-task" | "bump-deps";
+
+/**
+ * Whether a pull request of `kind` may not make `change` even when `autoMergeAllows` allows it, on
+ * the repository with `policy`: the path matches one of the policy's `auto_merge_except[kind]`
+ * patterns, or, for a symbolic link, is a parent of a possible match (`touchesPattern`, as the
+ * bars match). A planned task's list is what its review leaves to a person; bump-deps' is what its
+ * run may not change. `kind` defaults to `planned-task`, the only list the import check reads
+ * (`importsDenied()`); every other caller names its kind. It only narrows: an empty list, or one
+ * the policy leaves out, denies nothing.
+ */
+export function autoMergeExcept(
+  policy: RepoPolicy,
+  kind: ExceptKind = "planned-task",
+): (change: PathChange) => boolean {
+  const patterns = policy.auto_merge_except[kind] ?? [];
+  return ({ path, link }) => patterns.some((pattern) => touchesPattern(path, pattern, link));
 }
 
 /**

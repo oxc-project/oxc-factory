@@ -5,12 +5,14 @@ import { POLICY_PATH, type AutoMergeKind, type ParsedPolicy, type RepoPolicy } f
 import {
   isSensitivePath,
   isTriageForbiddenPath,
+  policyTriageForbidden,
   triageForbidden,
   autoMergeAllows,
   autoMergeExcept,
   type PathChange,
 } from "../protected.ts";
 import { MERGE_COMMAND, MERGE_LABEL } from "../rebase/webhook.ts";
+import { bumpRefusal, type BumpEvidence } from "./bump.ts";
 import { importsDenied, type ImportEvidence } from "./imports.ts";
 import { retargetedReason } from "./merge.ts";
 
@@ -180,6 +182,13 @@ export interface MergeInput {
    * not gathered, which refuses the merge then, since the check fails closed.
    */
   imports: ImportEvidence | null;
+  /**
+   * What the bump-deps checks read (`bumpRefusal()`): every changed path, and each checked file's
+   * content at the reviewed head and at the base commit (`bumpCheckedFiles()`). Only a bump-deps
+   * pull request needs it; null when it was not gathered, which refuses its merge, since the
+   * checks fail closed.
+   */
+  bump: BumpEvidence | null;
 }
 
 /**
@@ -198,7 +207,8 @@ export type Eligibility =
   | { eligible: true; as: "planned-task"; issue: number; task: string }
   /**
    * bump-deps' pull request, from `factory/bump-deps` in this repository, every commit the App's.
-   * No review merges one yet: `mergeDecision()` refuses it until its own file checks land.
+   * A review merges one only within the policy's `auto_merge["bump-deps"]` and its own file
+   * checks (`bumpRefusal()`).
    */
   | { eligible: true; as: "bump-deps" }
   | { eligible: false; reason: string };
@@ -231,7 +241,8 @@ function listPaths(paths: readonly string[]): string {
  * - only a maintainer's pull request (its author can push) or the factory's own planned task;
  * - only when every changed path is known, so the rules below see all of them;
  * - never a change to `.github/`, `.agents/` or `.vite-hooks/`: workflows run with deploy
- *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines;
+ *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines (a
+ *   bump-deps pull request reads its own floor: only a workflow file whose actions are re-pinned);
  * - a planned task, built by the factory's agents from an approved plan board (a bug board from
  *   an untrusted issue included), also never changes a file that runs in CI or at deploy time
  *   (`isSensitivePath`), nor a path the base commit's policy forbids (`triageForbidden`), and
@@ -248,17 +259,17 @@ function listPaths(paths: readonly string[]): string {
  * The factory's triage agent no longer opens fix pull requests, so a `factory/triage-<n>` pull
  * request left from before is not the factory's to merge (`eligibility()` in `pr.ts`).
  *
- * bump-deps' pull request fails closed: the checks that decide whether its own files may merge
- * (its manifest fields, the workspace catalogues, the lockfile's registry, its re-pinned actions)
- * are not here yet, so no review merges one, whatever the verdict or `auto_merge["bump-deps"]`
- * says. Its review still runs and posts.
+ * bump-deps' pull request obeys the policy for its kind too (`policyRefusal`, so
+ * `auto_merge["bump-deps"]` and `auto_merge_except["bump-deps"]` narrow it), and then its own
+ * per-file checks (`bumpRefusal`): package.json fields, the workspace catalogues, the lockfile's
+ * registry integrity, re-pinned actions, and source fixes only within the planned-task lists. Its
+ * source fixes may not add an import of a module `auto_merge_except["planned-task"]` names
+ * (`importsDenied()`, as for a planned task), and the `.github/` floor lifts only for a workflow
+ * file that passes its pin check.
  */
 export function mergeDecision(input: MergeInput): MergeDecision {
   if (input.verdict !== "approve") return { merge: false, reason: "the review did not approve" };
   if (!input.eligibility.eligible) return { merge: false, reason: input.eligibility.reason };
-  if (input.eligibility.as === "bump-deps") {
-    return { merge: false, reason: "the factory does not merge bump-deps' pull request yet" };
-  }
   if (input.draft) return { merge: false, reason: "it is a draft" };
   if (input.skipped) return { merge: false, reason: "it is labeled `review: skip`" };
   if (input.retargetedTo !== null) {
@@ -273,6 +284,17 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   if (!input.complete) {
     return { merge: false, reason: "GitHub did not list all of its changed files" };
   }
+  const kind = input.eligibility.as;
+  // bump-deps' own checks read its floor: they refuse every `.github/`, `.agents/` and
+  // `.vite-hooks/` path themselves, and lift `.github/` for a workflow file that only re-pins
+  // actions, which the generic floor below would refuse whatever it holds.
+  if (kind === "bump-deps") {
+    return (
+      policyRefusal(input, kind) ??
+      bumpChecksRefusal(input) ??
+      importsRefusal(input) ?? { merge: true }
+    );
+  }
   const forbidden = input.paths.filter(isTriageForbiddenPath);
   if (forbidden.length > 0) {
     return {
@@ -280,7 +302,6 @@ export function mergeDecision(input: MergeInput): MergeDecision {
       reason: `it changes ${listPaths(forbidden)}, which only a maintainer merges`,
     };
   }
-  const kind = input.eligibility.as;
   if (kind === "planned-task") {
     const refused =
       policyRefusal(input, kind) ?? importsRefusal(input) ?? plannedTaskRefusal(input);
@@ -297,14 +318,25 @@ export function mergeDecision(input: MergeInput): MergeDecision {
 }
 
 /**
- * `importsDenied()` for a planned task whose policy `policyRefusal()` has already found valid:
- * a file the change adds an import of a denied module to never merges without a person, and the
- * check fails closed on what it cannot read.
+ * `importsDenied()` for a planned task or a bump-deps pull request whose policy `policyRefusal()`
+ * has already found valid: a file the change adds an import of a denied module to never merges
+ * without a person, and the check fails closed on what it cannot read.
  */
 function importsRefusal(input: Pick<MergeInput, "policy" | "imports">): MergeDecision | null {
   const policy = input.policy;
   // An invalid or unread policy is `policyRefusal()`'s refusal; there is nothing to deny.
   return policy?.ok ? importsDenied(policy.policy, input.imports) : null;
+}
+
+/**
+ * `bumpRefusal()` for a bump-deps pull request whose policy `policyRefusal()` has already found
+ * valid: its per-file checks fail closed, so evidence the factory could not gather refuses the
+ * merge.
+ */
+function bumpChecksRefusal(input: Pick<MergeInput, "policy" | "bump">): MergeDecision | null {
+  const policy = input.policy;
+  // An invalid or unread policy is `policyRefusal()`'s refusal; there is nothing to check against.
+  return policy?.ok ? bumpRefusal(policy.policy, input.bump) : null;
 }
 
 /**
@@ -335,11 +367,13 @@ export function plannedTaskRefusal(
 
 /**
  * Why the repository's policy (`policy`, read at the base commit) refuses to merge an App pull
- * request of `kind` (a planned task) that changes `paths`, or null if it allows it. It refuses a
- * file list that may be incomplete
+ * request of `kind` (a planned task or a bump-deps pull request) that changes `paths`, or null if
+ * it allows it. It refuses a file list that may be incomplete
  * (`fileCount`: GitHub lists at most `LIST_FILES_LIMIT` files), an invalid or unread policy, a path
- * the policy forbids (`triage_forbidden`), or a symbolic link (`links`) that can stand in for one, as
- * `touchesPattern` explains, any path its `auto_merge_except[kind]` lists (`autoMergeExcept`, which
+ * the policy forbids (`triage_forbidden`; for bump-deps, the paths the repository names, since its
+ * floor lets a re-pinned workflow file through), or a symbolic link (`links`) that can stand in for
+ * one, as `touchesPattern` explains, any path its `auto_merge_except[kind]` lists (`autoMergeExcept`,
+ * which
  * a person merges whatever the allow list says), and then any path its `auto_merge[kind]` does
  * not list (`autoMergeAllows`), and any symbolic link, or any path at all when the modes are
  * unknown. The merge step checks it again against the newest base commit.
@@ -362,13 +396,17 @@ export function policyRefusal(
   return (
     matchRefusal(
       input,
-      triageForbidden(input.policy.policy),
+      // bump-deps' floor lets a workflow file through where only actions are re-pinned
+      // (`bumpRefusal()`), so only the paths the repository names bar it.
+      kind === "bump-deps"
+        ? policyTriageForbidden(input.policy.policy)
+        : triageForbidden(input.policy.policy),
       `the repository's policy forbids a ${KIND_NAME[kind]}`,
       kind,
     ) ??
     matchRefusal(
       input,
-      autoMergeExcept(input.policy.policy),
+      autoMergeExcept(input.policy.policy, kind),
       `the repository's policy lists under auto_merge_except["${kind}"], so a person must merge this pull request`,
       kind,
     ) ??
