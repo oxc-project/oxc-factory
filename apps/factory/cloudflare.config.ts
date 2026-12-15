@@ -218,6 +218,18 @@ export default defineConfig({
           allow: ["@cf/zai-org/glm-5.3", "@cf/deepseek-ai/deepseek-v4.1-flash-1017"],
         }),
       ),
+      /**
+       * The deployment's caps on what a repository's `.agents/environment.json` may ask for
+       * (`src/environment.ts`), so one deployment can serve repositories with very different
+       * needs. An ask above a cap runs at the cap; a binding that is absent or invalid falls back
+       * to the code default.
+       */
+      /** The largest sandbox instance a repository may ask for: a Cloudflare instance type. */
+      FACTORY_MAX_INSTANCE: bindings.text("standard-4"),
+      /** The longest environment build, in ms: 30 minutes, under the prepare step's 50. */
+      FACTORY_MAX_BUILD_MS: bindings.text(String(30 * 60 * 1000)),
+      /** The largest build cache the deployment keeps for one repository, in bytes: 20 GiB. */
+      FACTORY_MAX_CACHE_BYTES: bindings.text(String(20 * 1024 ** 3)),
       // Secrets carry the same name as the GitHub Actions secrets they come from; see the
       // Configuration section of README.md.
       /** Cloudflare account that owns the AI Gateway; not necessarily the one this Worker runs in. */

@@ -4,14 +4,7 @@
  */
 import { NonRetryableError } from "cloudflare:workflows";
 import { isUnsupportedModeError } from "./changes.ts";
-import {
-  ENVIRONMENT_PATH,
-  blobShasInTree,
-  cacheKeyFiles,
-  parseEnvironment,
-  type EnvironmentRequest,
-  type TreeEntries,
-} from "./environment.ts";
+import { defaultBranchHead, readEnvironment } from "./environment.ts";
 import {
   Octokit,
   connectApp,
@@ -186,46 +179,6 @@ export async function readPolicy(
 }
 
 /**
- * The repository's environment, from `ENVIRONMENT_PATH` at its default branch's head through the
- * GitHub API: never from a sandbox or a pull request, so a pull request cannot change the
- * environment it is reviewed in. Null when there is no file, or when it is invalid (logged), in
- * which case the run goes on as if there were none.
- */
-async function readEnvironment(
-  github: Octokit,
-  repo: string,
-  runId: string,
-): Promise<EnvironmentRequest | null> {
-  const ref = parseRepo(repo);
-  const { defaultBranch, commit } = await defaultBranchHead(github, ref);
-  const text = await fileAt(github, ref, ENVIRONMENT_PATH, commit);
-  if (text === null) return null;
-  const parsed = parseEnvironment(text);
-  if (!parsed.ok) {
-    log(
-      "environment-invalid",
-      { runId, path: ENVIRONMENT_PATH, commit, error: parsed.error },
-      "warn",
-    );
-    return null;
-  }
-  const cacheFiles = await blobShas(github, ref, commit, cacheKeyFiles(parsed.environment));
-  log("environment-read", { runId, path: ENVIRONMENT_PATH, commit, cacheFiles });
-  return { environment: parsed.environment, defaultBranch, commit, cacheFiles };
-}
-
-/** The repository's default branch and its head commit, through the GitHub API. */
-async function defaultBranchHead(
-  github: Octokit,
-  ref: RepoRef,
-): Promise<{ defaultBranch: string; commit: string }> {
-  const defaultBranch = (await github.rest.repos.get(ref)).data.default_branch;
-  const commit = (await github.rest.repos.getBranch({ ...ref, branch: defaultBranch })).data.commit
-    .sha;
-  return { defaultBranch, commit };
-}
-
-/**
  * The repository's models (`.agents/models.json`, `src/model.ts`) at its default branch's head
  * through the GitHub API: never from a sandbox or a pull request, so a pull request cannot choose
  * the model that reviews it. Null when there is no file; a file that does not parse comes back as
@@ -246,26 +199,6 @@ async function readModelsFile(
   const parsed = parseRepositoryModels(text);
   log("models-read", { runId, path: MODELS_PATH, commit, found: true, ok: parsed.ok });
   return parsed;
-}
-
-/** Each path's blob SHA at `commit`, or null where there is none, without downloading files. */
-async function blobShas(
-  github: Octokit,
-  ref: RepoRef,
-  commit: string,
-  paths: string[],
-): Promise<Record<string, string | null>> {
-  return blobShasInTree(commit, paths, async (sha) => {
-    const { data } = await github.rest.git.getTree({ ...ref, tree_sha: sha });
-    if (data.truncated) throw new Error(`The tree ${sha} is too large to list.`);
-    const entries: TreeEntries = new Map();
-    for (const entry of data.tree) {
-      if (entry.path && entry.type && entry.sha) {
-        entries.set(entry.path, { type: entry.type, sha: entry.sha });
-      }
-    }
-    return entries;
-  });
 }
 
 /**
