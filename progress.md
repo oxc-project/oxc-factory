@@ -437,3 +437,4 @@
 - 02:48Z check-in: #223 (#218 t07) open; #214 still waits on the user.
 - 03:48Z: #224 (#218 t04) open; #223, #214 wait on the user. Check-in back to every 4 hours while everything waits on the user.
 - 04:48Z: #224 (#218 t04) approved; #224, #223, #214 all approved + clean, waiting on the user's merge go-ahead.
+- 08:48Z: #214 #223 #224 merged (user). Open: #228 (#191 t06) conflicting (factory conflict round), #226 (#218 t05).
