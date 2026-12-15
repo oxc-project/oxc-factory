@@ -11,6 +11,7 @@ import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import type { CaptainAgent } from "../../captain/agent.ts";
+import { MAX_CAPTAIN_HISTORY_COMMITS, MAX_NEEDS_CONTINUATIONS } from "../../captain/limits.ts";
 import { captainRunId } from "../../captain/webhook.ts";
 import { triageRunId } from "../../triage/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
@@ -31,6 +32,22 @@ const REQUEST = "@oxc-captain is #7 already solved?";
 const ANSWER = `Yes: #${SOLVED} was solved by pull request #12 (commit abc1234).`;
 const FINDINGS = [`#12 solved it at abc1234`];
 const SKILL = "---\nname: answer\ndescription: answer a maintainer's request\n---\nAnswer it.\n";
+
+/** The request that reports a regression, and the commit a bisect finds for it. */
+const REGRESSION = "@oxc-captain the logs script regressed with --dry-run: find the commit";
+const CULPRIT = "d".repeat(40);
+const CULPRIT_ANSWER = `The regression came in with ${CULPRIT}: it changed the dry-run branch of the logs script.`;
+/** The line a continuation prompt opens with once the factory has given the turn a sandbox. */
+const ASKED_SANDBOX = "what it asked for: a sandbox.";
+/** The same, once the clone's history is deepened too. */
+const ASKED_HISTORY = "what it asked for: a sandbox and more git history";
+/** The line the continuation prompt opens with once a request has had every sandbox and history step. */
+const REFUSED_NEEDS = `has had all ${MAX_NEEDS_CONTINUATIONS} sandbox and history steps`;
+
+/** A report tool call, with the fields the test does not name left empty. */
+function report(args: Record<string, unknown>) {
+  return { name: "think_final_answer", args: { answer: "", findings: [], ...args } };
+}
 
 /** A captain run's id, as the webhook derives it from the delivery. */
 function runIdOf(deliveryId: string): string {
@@ -92,6 +109,8 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 20_0
 }
 
 describe("the captain Workflow", () => {
+  /** The commit the repository is seeded at: what `prepare()` checks out. */
+  let head = "";
   /** The runs each test started, stopped after it: none may keep running into the next test. */
   const started: RunHandle[] = [];
 
@@ -104,7 +123,7 @@ describe("the captain Workflow", () => {
       .seedPermission("maintainer", "admin")
       .seedPermission("writer", "write")
       .seedPermission("outsider", "read");
-    const head = await github.seedCommit({
+    head = await github.seedCommit({
       message: "Seed the repository",
       files: {
         "AGENTS.md": "# Agents\n",
@@ -387,6 +406,155 @@ describe("the captain Workflow", () => {
     // so no run outlives the test (`docs/workers-tests.md`).
     await waitFor(async () => (await runStatusOf(runIdOf("d8"))) !== null);
     await terminateRun("CAPTAIN_WORKFLOW", runIdOf("d8"));
+  });
+
+  it("gives a regression request a sandbox, bounded history, and the commit that broke it", async () => {
+    const comment = fakeGitHub().seedComment(ISSUE, { body: REGRESSION, user: "maintainer" }).id;
+    fakeSandbox()
+      .scriptPrepare({ headSha: head })
+      .also([
+        { command: "git rev-parse --is-shallow-repository", answer: { stdout: "true\n" } },
+        { command: "git rev-list --count HEAD", answer: { stdout: "5000\n" } },
+        { command: "git bisect", answer: { stdout: `${CULPRIT} is the first bad commit\n` } },
+      ]);
+    fakeModel()
+      // The turn starts with GitHub reads only: it asks for a sandbox instead of answering.
+      .answer({
+        when: REGRESSION,
+        times: 1,
+        toolCalls: [report({ needs: { sandbox: true } })],
+      })
+      // In the sandbox it finds it needs history, and asks for far more than the factory allows.
+      .answer({
+        when: ASKED_SANDBOX,
+        times: 1,
+        toolCalls: [report({ needs: { history: 1_000_000 } })],
+      })
+      // With the clone deepened it bisects, and answers with the commit it found.
+      .answer({
+        when: ASKED_HISTORY,
+        times: 1,
+        toolCalls: [{ name: "run_command", args: { command: "git bisect start" } }],
+      })
+      .answer({
+        when: ASKED_HISTORY,
+        toolCalls: [report({ answer: CULPRIT_ANSWER, findings: [`${CULPRIT} broke it`] })],
+      });
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d9"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "d9", comment, body: REGRESSION }));
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d9"), "complete");
+    expect(await run.output()).toMatchObject({ status: "answered", comment });
+
+    // The request's sandbox: `prepare()` started one, at the default branch's head, in its own
+    // step, and the conversation went on in it.
+    const prepared = await run.step("prepare-1");
+    expect(prepared).toMatchObject({ headSha: head, baseSha: head });
+    expect(fakeSandbox().starts).toHaveLength(1);
+    expect(fakeModel().requests[1]?.lastUserText).toContain(`A sandbox is ready at commit ${head}`);
+    expect(fakeModel().requests[1]?.lastUserText).toContain("is still the only instruction");
+
+    // The deepen: one fetch, bounded by what the factory allows, whatever the turn asked for.
+    const deepen = await run.step("deepen-2");
+    expect(deepen).toMatchObject({ commits: 5000, headSha: head });
+    const fetches = fakeSandbox().ran("--deepen=");
+    expect(fetches).toHaveLength(1);
+    expect(fetches[0]?.line).toContain(`--deepen=${MAX_CAPTAIN_HISTORY_COMMITS}`);
+    expect(fetches[0]?.line).not.toContain("1000000");
+
+    // The deepen's clone token was created and revoked inside its own step. It reached only that
+    // fetch, through git's environment config: never the turn's commands, a tool result, a step
+    // result or the model.
+    const header = fetches[0]?.env?.GIT_CONFIG_VALUE_0 ?? "";
+    const cloneToken = atob(header.replace("AUTHORIZATION: basic ", "")).replace(
+      "x-access-token:",
+      "",
+    );
+    expect(cloneToken).toContain("ghs_");
+    expect(fakeGitHub().tokenRequests.map((request) => request.token)).toContain(cloneToken);
+    expect(fakeGitHub().tokens).not.toContain(cloneToken);
+    for (const command of fakeSandbox().ran("bash -lc")) {
+      expect(command.env?.GIT_CONFIG_VALUE_0).toBeUndefined();
+    }
+    expect(JSON.stringify(await run.step("deepen-2"))).not.toContain(cloneToken);
+    expect(JSON.stringify(await run.step("check-report-3"))).not.toContain(cloneToken);
+    expect(JSON.stringify(fakeModel().requests)).not.toContain(cloneToken);
+    expect(JSON.stringify(fakeModel().requests)).not.toContain(header);
+
+    // The sandbox ran the turn's bisect, and the one reply names the commit that broke it.
+    expect(fakeSandbox().ran("git bisect")).toHaveLength(1);
+    const comments = posted();
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toContain(CULPRIT_ANSWER);
+    expect(comments[0]).toContain("logs script regressed");
+  });
+
+  it("fails a step whose sandbox is gone instead of starting another one", async () => {
+    const comment = fakeGitHub().seedComment(ISSUE, { body: REGRESSION, user: "maintainer" }).id;
+    fakeSandbox()
+      .scriptPrepare({ headSha: head })
+      .also([
+        { command: "git rev-parse --is-shallow-repository", answer: { stdout: "true\n" } },
+        { command: "vp run ready", answer: { stops: true } },
+      ]);
+    fakeModel()
+      .answer({ when: REGRESSION, times: 1, toolCalls: [report({ needs: { sandbox: true } })] })
+      // The turn takes the sandbox down with a command, then asks for history it can only have
+      // from the clone that went with it.
+      .answer({
+        when: ASKED_SANDBOX,
+        times: 1,
+        toolCalls: [{ name: "run_command", args: { command: "vp run ready" } }],
+      })
+      .answer({
+        when: ASKED_SANDBOX,
+        times: 1,
+        toolCalls: [report({ needs: { history: 50 } })],
+      });
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d10"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "d10", comment, body: REGRESSION }));
+    expect(response.status).toBe(202);
+    // The deepen step fails, retries and fails again: no step starts a sandbox of its own.
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d10"), "errored");
+    expect(fakeSandbox().starts).toHaveLength(1);
+    expect(fakeSandbox().ran("--deepen=")).toHaveLength(0);
+    expect(posted()).toEqual([]);
+  });
+
+  it("gives a request no more sandbox and history steps than it allows", async () => {
+    const comment = fakeGitHub().seedComment(ISSUE, { body: REGRESSION, user: "maintainer" }).id;
+    fakeSandbox().scriptPrepare({ headSha: head });
+    const asks = report({ needs: { sandbox: true } });
+    fakeModel()
+      // The first turn asks for a sandbox, and so does every continuation it is given.
+      .answer({ when: REGRESSION, times: 1, toolCalls: [asks] })
+      .answer({ when: ASKED_SANDBOX, times: MAX_NEEDS_CONTINUATIONS, toolCalls: [asks] })
+      // One ask past the limit is refused, and the turn answers with the sandbox it already has.
+      .answer({
+        when: REFUSED_NEEDS,
+        times: 1,
+        toolCalls: [report({ answer: CULPRIT_ANSWER, findings: [`${CULPRIT} broke it`] })],
+      });
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d11"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "d11", comment, body: REGRESSION }));
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d11"), "complete");
+    expect(await run.output()).toMatchObject({ status: "answered", comment });
+
+    // One sandbox for the whole request: the asks after the first reuse the one `prepare()` started.
+    expect(fakeSandbox().starts).toHaveLength(1);
+    expect(await run.step("prepare-1")).toMatchObject({ headSha: head });
+    // The ask past the limit got the refusal prompt, and the request still got its one reply.
+    expect(fakeModel().requests).toHaveLength(MAX_NEEDS_CONTINUATIONS + 2);
+    expect(fakeModel().requests[MAX_NEEDS_CONTINUATIONS + 1]?.lastUserText).toContain(
+      REFUSED_NEEDS,
+    );
+    const comments = posted();
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toContain(CULPRIT_ANSWER);
   });
 });
 
