@@ -365,6 +365,7 @@ export class FakeGitHub {
   /** Whether the App holds the organization's Members permission, so it sees private members. */
   #appMembers = false;
   #appActions = false;
+  #refuseTokens = false;
   #installations = new Map<number, { id: number; slug: string; appId: string }>();
   #tokens: string[] = [];
   #tokenRequests: FakeTokenRequest[] = [];
@@ -411,6 +412,7 @@ export class FakeGitHub {
     this.#orgMembers.clear();
     this.#appMembers = false;
     this.#appActions = false;
+    this.#refuseTokens = false;
     this.#installations.clear();
     this.#tokens = [];
     this.#tokenRequests = [];
@@ -694,6 +696,15 @@ export class FakeGitHub {
   /** Grants the App the organization's Members permission (read), so it sees private members. */
   seedAppMembersPermission(): this {
     this.#appMembers = true;
+    return this;
+  }
+
+  /**
+   * Refuses every installation token that names permissions, with GitHub's message, even ones the
+   * installation lists: a refusal the factory cannot foresee, which it must still explain.
+   */
+  seedTokenRefusal(): this {
+    this.#refuseTokens = true;
     return this;
   }
 
@@ -2116,7 +2127,7 @@ export class FakeGitHub {
     // As GitHub does: a token that asks for a permission the installation lacks is refused whole.
     const held = this.#appPermissions();
     const lacking = Object.keys(body.permissions ?? {}).filter((name) => held[name] === undefined);
-    if (lacking.length > 0) {
+    if (lacking.length > 0 || (this.#refuseTokens && body.permissions !== undefined)) {
       return HttpResponse.json(
         { message: "The permissions requested are not granted to this installation." },
         { status: 422 },

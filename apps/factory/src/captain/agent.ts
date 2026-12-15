@@ -216,7 +216,11 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
       appCredentials(this.env),
       repositories.map((repository) => parseRepo(repository)),
       READ_PERMISSIONS,
-    );
+    ).catch((error: unknown) => {
+      // The error names what was asked for and what the installation lists, never a token.
+      log("captain-read-tokens-failed", { repositories, ...describeError(error) }, "warn");
+      throw error;
+    });
     const clients = tokens.map((token) => ({
       github: new Octokit({ auth: token.token }),
       repositories: token.repositories,

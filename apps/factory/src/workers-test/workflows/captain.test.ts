@@ -265,6 +265,25 @@ describe("the captain Workflow", () => {
     expect(seen).toContain("The logs script crashes with --dry-run");
   });
 
+  it("tells the model what its refused token asked for and what the App holds", async () => {
+    fakeGitHub().seedTokenRefusal();
+    const comment = seedRequest();
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("p3"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "p3", comment }));
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("p3"), "complete");
+
+    // The read failed, and its error, which the model saw, names both lists and no token.
+    const seen = JSON.stringify(fakeModel().requests.at(-1));
+    expect(seen).toContain("The permissions requested are not granted to this installation.");
+    expect(seen).toContain(
+      "Asked for: checks (read), contents (read), issues (read), pull_requests (read).",
+    );
+    expect(seen).toContain("The installation lists: checks (read), contents (write)");
+    expect(seen).not.toContain("ghs_");
+  });
+
   it("asks for Actions once the App holds it", async () => {
     fakeGitHub().seedAppActionsPermission();
     const comment = seedRequest();
