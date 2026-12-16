@@ -28,6 +28,8 @@ import { SKILL_PATH, investigatePrompt } from "./prompt.ts";
 import {
   bugHandOff,
   commentMarker,
+  failureComment,
+  failureMarker,
   investigationSchema,
   noHandOffReason,
   renderComment,
@@ -94,10 +96,23 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         });
       try {
         await step.do("mark-failed", GITHUB_RETRY, async () => {
-          const { github } = await connectApp(this.#creds, this.#repo);
-          // An issue the plan agent now has gets no triage state, not even `triage: failed`.
+          const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+          // An issue the plan agent now has gets no triage state and no failure comment, not even
+          // `triage: failed`.
           if (await handOffToPlan(github, this.#repo, trigger.issue, loadedAt.since)) return;
           await setState(github, this.#repo, trigger.issue, "failed");
+          // One short comment, under a marker of its own (`failureMarker()`), so it never replaces
+          // the run's report and repeated failures keep one comment. It names no error: the run
+          // log has it, and the error's text can hold anything the agent read.
+          const url = await upsertMarkedComment(
+            github,
+            this.#repo,
+            trigger.issue,
+            botLogin,
+            failureMarker(),
+            failureComment(runId),
+          );
+          log("failure-comment", { runId, url });
         });
       } catch {
         // Best effort; the run's own error is the one to report.
