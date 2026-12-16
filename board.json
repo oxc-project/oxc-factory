@@ -375,7 +375,6 @@
       "merge": "person"
     }
   ],
-  "questions_round": 2,
   "answers": [
     {
       "question": "q1",
@@ -398,6 +397,81 @@
       "comment": null
     }
   ],
-  "replan": false,
-  "answers_read_through": 7757797102
+  "replan": true,
+  "answers_read_through": 7758197530,
+  "questions_round": 2,
+  "feedback": [
+    {
+      "task": "t02",
+      "text": "An absent `FACTORY_SANDBOX_BACKENDS` also means `container` only, so the runner is always an explicit opt-in. Production already declares the binding.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:32:05Z",
+      "comment": 7758197530,
+      "revision": "2d19cafcb7edc3d9524cdf09c89155031e65e2cc"
+    },
+    {
+      "task": "t03",
+      "text": "- Resolve the `factory/sandbox` head SHA first, read both copies at that SHA (the default branch's at its own head SHA), and return that SHA; never read the file by branch name.\n- The lint also refuses `github.token`, `strategy` or `matrix`, a job-level `uses:`, and a `runs-on` that isn't a plain string from the allowlist.\n- The relay action itself faces the same `action.yml` check: no `post:`, no `post-if:`, no nested `uses:`.\n- The checked-in action allowlist and its pinning test live in `apps/factory/src/runner/`.\n- The mount contract from t09: the lint checks that the template passes only the fixed mount set (or allowlisted inputs) and nothing under the runner's work, temp, diagnostics or home directories.\n- Before dispatch, check through the API that `factory/sandbox` has a ruleset or protection, and that the `factory-sandbox` environment exists and allows only that branch; refuse with a fixed reason otherwise. Check `ref_protected` in the OIDC token too (t04).",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:32:05Z",
+      "comment": 7758197530,
+      "revision": "2d19cafcb7edc3d9524cdf09c89155031e65e2cc"
+    },
+    {
+      "task": "t04",
+      "text": "Also require `ref_protected: true`. Leave recording the `jti` to t05's one atomic call, after verification.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:32:05Z",
+      "comment": 7758197530,
+      "revision": "2d19cafcb7edc3d9524cdf09c89155031e65e2cc"
+    },
+    {
+      "task": "t05",
+      "text": "- One atomic call, made after the token is verified, records the `jti` and claims the run id.\n- The per-repository budget counts verified tokens only, so junk tokens can't use up a repository's budget.\n- Release a slot at once when dispatch fails, give a reserved slot that has no run id yet a short TTL, and test both.\n- Cancel only run ids the factory recorded as its own.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:32:05Z",
+      "comment": 7758197530,
+      "revision": "2d19cafcb7edc3d9524cdf09c89155031e65e2cc"
+    },
+    {
+      "task": "t06",
+      "text": "- The order is: the global limit, the token's size cap, signature and JWKS verification, then t05's per-repository budget. Correct the wording that puts both limits before any token work.\n- Tune or document the per-IP limit, since GitHub-hosted runners share IP ranges and a throttled relay is lost.\n- Add a done item: an integration test of the real handshake between t06's route and t07's connection over a local socket, not only against stubs.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:32:05Z",
+      "comment": 7758197530,
+      "revision": "2d19cafcb7edc3d9524cdf09c89155031e65e2cc"
+    },
+    {
+      "task": "t07",
+      "text": "- End the relay's socket in a dedicated Durable Object that holds no agent protocol (a per-run session, or the coordinator), and let the agent reach it over RPC. Failing that, name the exact SDK hooks overridden and pin the SDK version in a test.\n- Exec messages carry request ids; the socket closes on any unsolicited or unknown frame.\n- Share the handshake integration test with t06.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:32:05Z",
+      "comment": 7758197530,
+      "revision": "2d19cafcb7edc3d9524cdf09c89155031e65e2cc"
+    },
+    {
+      "task": "t08",
+      "text": "The runner image carries no toolchain or cache of its own: they come in through t09's mount contract. Say whether prepare clones the repository itself with the clone token on a private repository, since the template's checkout has no token.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:32:05Z",
+      "comment": 7758197530,
+      "revision": "2d19cafcb7edc3d9524cdf09c89155031e65e2cc"
+    },
+    {
+      "task": "t09",
+      "text": "- A fixed mount contract: the paths the workflow's setup steps fill (the toolchain read-only; writable copies for the cache directories a build writes, such as Cargo's registry and `target/`), and never a runner-internal path. t03's lint checks the template against it.\n- On a private repository, the template's plain checkout can't clone with `id-token: write` only: skip it, and let prepare clone with the clone token.\n- Name the runtime: rootless podman, never the rootful Docker daemon, with `--cap-drop=ALL`, `no-new-privileges` and no `keep-id`, and say how `169.254.169.254` is blocked.\n- Replace the `.git/config` check with a planted hostile config (for example `core.fsmonitor` writing a marker) and show the marker never appears up to the end of the job.\n- Run the self-test for every label in t03's `runs-on` allowlist, or shrink the allowlist.\n- t07 sends the exact strings to mask, so the relay masks those and never parses a header; drop \"the decoded token\" here.\n- Fix the reason for adding `apps/factory/src/runner/**` to `auto_merge_except`: it protects the runner code here; `bump.ts` is what protects the pin in every repository.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:32:05Z",
+      "comment": 7758197530,
+      "revision": "2d19cafcb7edc3d9524cdf09c89155031e65e2cc"
+    },
+    {
+      "task": "t10",
+      "text": "- Say that bump-deps never bumps the relay pin, so a relay security release is applied by a person.\n- Move the end-to-end person check to a new last task, t11 (built by a person), which: runs t09's probe script through the protocol in a real dispatched job in the `factory-sandbox` environment; runs triage, a build with fix rounds and a review on a test repository's runner; shows a burst of events staying within `max_jobs`; and cancels a real job to show it ends as `sandbox-lost`.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:32:05Z",
+      "comment": 7758197530,
+      "revision": "2d19cafcb7edc3d9524cdf09c89155031e65e2cc"
+    }
+  ]
 }
