@@ -23,9 +23,11 @@ import {
   type BoardAnswer,
   type BoardFeedback,
   type BoardQuestion,
+  type DirectionPin,
   type OptionLetter,
 } from "./board.ts";
 import { isBot } from "../webhook.ts";
+import { isCaptainCommand } from "../captain/webhook.ts";
 
 /** What a box answers: one of the question's letters, or Other. */
 export type Choice = OptionLetter | "other";
@@ -678,6 +680,126 @@ export function answerEffect(
     changed = true;
   }
   return changed ? "patch" : "replan";
+}
+
+/**
+ * What started the re-plan about to run: a writer's label (a `plan: run`), an answer run, or the
+ * tasks run an answer run starts. Only an answer run may carry (`carriesOnlyFeedback()`).
+ */
+export type CarryRun = "label" | "answer" | "tasks";
+
+/**
+ * A writer's comment as the carry decision reads it: its text, when it was made, and when it was
+ * last edited. `updatedAt` is optional, as the direction's comments make it; a comment without
+ * one counts as edited.
+ */
+export interface CarryComment {
+  body: string;
+  createdAt: string;
+  updatedAt?: string | null;
+}
+
+/**
+ * Whether `time` is later than `than`. A time that does not parse counts as later, so a comment
+ * the factory cannot place in time blocks a carry rather than passing for an old one.
+ */
+function after(time: string, than: string): boolean {
+  return !(Date.parse(time) <= Date.parse(than));
+}
+
+/**
+ * Whether a comment was edited and, when the factory knows, when: `updatedAt` later than
+ * `createdAt`. A comment with no `updatedAt` at all counts as edited at no known time, because
+ * nothing says what it said when the board was planned.
+ */
+function editOf(comment: CarryComment): { edited: boolean; at: string | null } {
+  const updated = comment.updatedAt ?? null;
+  if (updated === null) return { edited: true, at: null };
+  return after(updated, comment.createdAt)
+    ? { edited: true, at: updated }
+    : { edited: false, at: null };
+}
+
+/**
+ * Whether a comment is a quote-reply of one line of the status comment: it quotes a
+ * `> Question qN:` or `> Task tNN:` line (`quotedItems()`), nothing of the writer's own comes
+ * before the first quote, and it does not quote the whole status comment
+ * (`quotesWholeStatus()`), which says nothing about the line its text is about.
+ */
+function isQuoteReply(body: string): boolean {
+  if (quotedItems(body).length === 0) return false;
+  for (const line of body.split(/\r?\n/)) {
+    if (QUOTED_LINE.test(line)) return true;
+    if (/^[ \t]*>/.test(line) || line.trim() === "") continue;
+    return false;
+  }
+  return false;
+}
+
+/**
+ * The carry decision: whether the re-plan about to run is driven only by task feedback, so the
+ * factory may keep every task the feedback does not name, byte for byte, instead of planning the
+ * whole board again. It carries only when all of these hold:
+ *
+ * - the run is an answer run (a `plan: run` label and the tasks run never carry), and the previous
+ *   board is a tasks revision that waits for a re-plan and holds task feedback;
+ * - no answer was recorded after `planned_at` except a tick on a detail question, whose options
+ *   only change how a task does its work: a design or Other answer may change the task list, and
+ *   a carry would never plan it;
+ * - the direction's pin still names the same title and hash — its `updated_at` aside, which moves
+ *   with every comment and label — and `base_sha` is the head the run reads;
+ * - every writer comment created or edited after `planned_at` is a quote-reply
+ *   (`isQuoteReply()`), and no comment was edited after `planned_at`, which may say something
+ *   else than the planner read. A comment with no edit time counts as edited. A captain command
+ *   (`isCaptainCommand()`) is a command, not an amendment, and never blocks.
+ */
+export function carriesOnlyFeedback(input: {
+  /** The previous board, as the board branch has it. */
+  previous: Pick<
+    Board,
+    | "phase"
+    | "planned_at"
+    | "base_sha"
+    | "replan"
+    | "questions"
+    | "answers"
+    | "feedback"
+    | "direction"
+  >;
+  /** What started the re-plan. */
+  run: CarryRun;
+  /** The default branch's head the run reads. */
+  headSha: string;
+  /** The direction's pin as the run loaded it: its title and hash, never its `updated_at`. */
+  pin: Pick<DirectionPin, "title" | "sha256">;
+  /** The direction's writers' comments, oldest first, with their created and edited times. */
+  comments: readonly CarryComment[];
+}): boolean {
+  const { previous, pin } = input;
+  if (input.run !== "answer") return false;
+  if (previous.phase === "questions" || !previous.replan) return false;
+  if ((previous.feedback?.length ?? 0) === 0) return false;
+  for (const answer of previous.answers) {
+    if (answer.at === null || !after(answer.at, previous.planned_at)) continue;
+    const question = previous.questions.find((candidate) => candidate.id === answer.question);
+    // A question the board no longer asks changes the tasks as a design answer does.
+    if (answer.kind !== "option" || question === undefined || question.kind === "design") {
+      return false;
+    }
+  }
+  if (previous.direction.sha256 !== pin.sha256 || previous.direction.title !== pin.title) {
+    return false;
+  }
+  if (previous.base_sha !== input.headSha) return false;
+  for (const comment of input.comments) {
+    if (isCaptainCommand(comment.body)) continue;
+    const edit = editOf(comment);
+    // An edit after `planned_at` may say something else than the planner read, and an edit at no
+    // known time may be one, so either blocks.
+    if (edit.edited && (edit.at === null || after(edit.at, previous.planned_at))) return false;
+    if (after(comment.createdAt, previous.planned_at) && !isQuoteReply(comment.body)) return false;
+  }
+  return true;
 }
 
 const previousShape = z.object({

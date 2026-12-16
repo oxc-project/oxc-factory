@@ -7,6 +7,7 @@ import {
   boxes,
   carryAnswers,
   carryQuestionKinds,
+  carriesOnlyFeedback,
   hasQuoteAnswer,
   pendingAnswers,
   previousAnswers,
@@ -21,9 +22,11 @@ import {
   tickChanges,
   revisionMarker,
   type AnswerComment,
+  type CarryComment,
+  type CarryRun,
   type TickEdit,
 } from "./answers.ts";
-import type { BoardFeedback, BoardQuestion } from "./board.ts";
+import type { BoardFeedback, BoardQuestion, DirectionPin } from "./board.ts";
 
 const TIP = "a".repeat(40);
 const ASKED = "2026-12-04T00:00:00Z";
@@ -888,5 +891,210 @@ describe("the patch-or-replan decision", () => {
 
   it("does not patch a run that changed nothing", () => {
     expect(decide({})).toBe("replan");
+  });
+});
+
+describe("carriesOnlyFeedback", () => {
+  const PLANNED = "2026-12-05T00:00:00Z";
+  const HEAD = "c".repeat(40);
+  const PIN: DirectionPin = {
+    title: "Direction",
+    sha256: "d".repeat(64),
+    updated_at: "2026-12-05T02:00:00Z",
+  };
+  const DETAIL: BoardQuestion[] = [
+    { id: "q1", text: "Which way?", options: { a: "this", b: "that" }, recommended: "a" },
+  ];
+  const FEEDBACK: BoardFeedback = {
+    task: "t01",
+    text: "Make it smaller.",
+    by: "carol",
+    at: "2026-12-05T01:00:00Z",
+    comment: 10,
+    revision: TIP,
+  };
+
+  type Previous = Parameters<typeof carriesOnlyFeedback>[0]["previous"];
+
+  function previous(overrides: Partial<Previous> = {}): Previous {
+    return {
+      planned_at: PLANNED,
+      base_sha: HEAD,
+      replan: true,
+      questions: DETAIL,
+      answers: recommendedAnswers(DETAIL, PLANNED),
+      feedback: [FEEDBACK],
+      direction: PIN,
+      ...overrides,
+    };
+  }
+
+  /** A quote-reply of a task line, written after the board was planned. */
+  function reply(overrides: Partial<CarryComment> = {}): CarryComment {
+    return {
+      body: "> Task t01: Add the thing\nMake it smaller.",
+      createdAt: "2026-12-05T01:00:00Z",
+      updatedAt: "2026-12-05T01:00:00Z",
+      ...overrides,
+    };
+  }
+
+  /** A comment as a person wrote it once and left alone. */
+  function said(body: string, createdAt = "2026-12-05T01:00:00Z"): CarryComment {
+    return { body, createdAt, updatedAt: createdAt };
+  }
+
+  function carries(
+    input: {
+      previous?: Partial<Previous>;
+      run?: CarryRun;
+      headSha?: string;
+      pin?: DirectionPin;
+      comments?: CarryComment[];
+    } = {},
+  ): boolean {
+    return carriesOnlyFeedback({
+      previous: previous(input.previous),
+      run: input.run ?? "answer",
+      headSha: input.headSha ?? HEAD,
+      pin: input.pin ?? PIN,
+      comments: input.comments ?? [reply()],
+    });
+  }
+
+  it("carries a re-plan that only task feedback asks for", () => {
+    expect(carries()).toBe(true);
+    expect(carries({ comments: [] })).toBe(true);
+  });
+
+  it("carries a tick on a detail question, whose options change how a task works", () => {
+    const answers = recommendedAnswers(DETAIL, PLANNED);
+    answers[0] = {
+      ...answers[0]!,
+      kind: "option",
+      option: "b",
+      by: "bob",
+      at: "2026-12-05T00:30:00Z",
+    };
+    expect(carries({ previous: { answers } })).toBe(true);
+  });
+
+  it("does not carry an answer that may change the task list", () => {
+    const design: BoardQuestion[] = [{ ...DETAIL[0]!, kind: "design" }];
+    const ticked = recommendedAnswers(DETAIL, PLANNED);
+    ticked[0] = {
+      ...ticked[0]!,
+      kind: "option",
+      option: "b",
+      by: "bob",
+      at: "2026-12-05T00:30:00Z",
+    };
+    expect(carries({ previous: { answers: ticked, questions: design } })).toBe(false);
+    const other = recommendedAnswers(DETAIL, PLANNED);
+    other[0] = {
+      ...other[0]!,
+      kind: "other",
+      option: null,
+      text: "Neither.",
+      by: "carol",
+      at: "2026-12-05T00:30:00Z",
+      comment: 11,
+    };
+    expect(carries({ previous: { answers: other } })).toBe(false);
+  });
+
+  it("does not carry a board with no feedback, no re-plan, or questions to ask", () => {
+    expect(carries({ previous: { feedback: [] } })).toBe(false);
+    expect(carries({ previous: { feedback: undefined } })).toBe(false);
+    expect(carries({ previous: { replan: false } })).toBe(false);
+    expect(carries({ previous: { phase: "questions" } })).toBe(false);
+  });
+
+  it("does not carry a run a label or the tasks step started", () => {
+    expect(carries({ run: "label" })).toBe(false);
+    expect(carries({ run: "tasks" })).toBe(false);
+  });
+
+  it("does not carry a direction or a base the tasks were not planned for", () => {
+    expect(carries({ pin: { ...PIN, sha256: "e".repeat(64) } })).toBe(false);
+    expect(carries({ pin: { ...PIN, title: "Direction, reworded" } })).toBe(false);
+    expect(carries({ headSha: "f".repeat(40) })).toBe(false);
+    // `updated_at` moves with every comment and label, and decides nothing.
+    expect(carries({ pin: { ...PIN, updated_at: "2026-12-06T00:00:00Z" } })).toBe(true);
+  });
+
+  it("carries past a comment the board was planned after", () => {
+    expect(
+      carries({
+        comments: [said("Use the second option, please.", "2026-12-04T00:00:00Z"), reply()],
+      }),
+    ).toBe(true);
+  });
+
+  it("does not carry past a plain comment written after the board was planned", () => {
+    expect(carries({ comments: [said("Also change the route.")] })).toBe(false);
+  });
+
+  it("takes a quote-reply only when nothing comes before the first quote", () => {
+    expect(carries({ comments: [reply({ body: "\n> Task t01: Add the thing\nSmaller." })] })).toBe(
+      true,
+    );
+    const first = "Also, one more thing:\n> Task t01: Add the thing\nSmaller.";
+    expect(carries({ comments: [reply({ body: first })] })).toBe(false);
+    const after = "Also, one more thing:\n\n> Task t01: Add the thing\nSmaller.";
+    expect(carries({ comments: [reply({ body: after })] })).toBe(false);
+    // A quote of a question line is a quote-reply too, as `quotedItems()` reads both.
+    expect(carries({ comments: [reply({ body: "> Question q1: Which way?\nNeither." })] })).toBe(
+      true,
+    );
+  });
+
+  it("does not carry past a quote of the whole status comment", () => {
+    const whole = [
+      "> Task t01: Add the thing",
+      "> | Task | Title | Depends on |",
+      "",
+      "Looks good, approving tomorrow.",
+    ].join("\n");
+    expect(carries({ comments: [reply({ body: whole })] })).toBe(false);
+  });
+
+  it("does not carry past a comment edited after the board was planned", () => {
+    expect(carries({ comments: [reply({ updatedAt: "2026-12-05T03:00:00Z" })] })).toBe(false);
+    // Edited before `planned_at`, a comment still says what the planner read.
+    expect(
+      carries({
+        comments: [
+          {
+            body: "Use the second option, please.",
+            createdAt: "2026-12-04T00:00:00Z",
+            updatedAt: "2026-12-04T01:00:00Z",
+          },
+        ],
+      }),
+    ).toBe(true);
+    // An older plain comment edited after `planned_at` changes the direction the planner reads.
+    expect(
+      carries({
+        comments: [
+          {
+            body: "Use the second option, please.",
+            createdAt: "2026-12-04T00:00:00Z",
+            updatedAt: "2026-12-05T01:00:00Z",
+          },
+        ],
+      }),
+    ).toBe(false);
+  });
+
+  it("counts a comment with no edit time as edited", () => {
+    expect(carries({ comments: [reply({ updatedAt: undefined })] })).toBe(false);
+    expect(carries({ comments: [reply({ updatedAt: null })] })).toBe(false);
+  });
+
+  it("carries past a captain command, which is no amendment", () => {
+    expect(carries({ comments: [said("@oxc-captain what is left here?")] })).toBe(true);
+    // A mention later in a comment is a conversation between people, not a command.
+    expect(carries({ comments: [said("I asked @oxc-captain about this.")] })).toBe(false);
   });
 });
