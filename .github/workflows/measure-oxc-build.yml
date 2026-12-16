@@ -1,0 +1,211 @@
+name: Measure oxc build
+
+# Phase 0 of issue #225: measure before sizing. Before the factory picks oxc's sandbox, this
+# measures what a typical oxc triage's build costs. It does what oxc's warm-cache job does
+# (`.github/workflows/triage.yml` in oxc-project/oxc): it installs the same Rust toolchain,
+# components and tools, runs `cargo build --locked -p oxlint` and
+# `cargo test --locked --no-run -p oxc_linter`, then prints the toolchain's, Cargo's cache's and
+# `target/`'s sizes against `standard-4`'s 20 GB disk, and the build's wall time against the
+# environment build limit a deployment caps. The numbers say whether a named size is enough, a
+# custom instance size is needed, or the cache must be trimmed (for example the dependencies
+# alone, not oxc's own crates).
+#
+# No cache is restored, so `target/` is a cold build: the size a warmed cache would hold. The
+# numbers come from a GitHub-hosted runner, not from a container. The sizes are the build's own,
+# so they compare with a disk's capacity directly; the time is the runner's, which a container
+# with fewer vCPUs would only exceed.
+#
+# It checks oxc out read-only and writes no cache, comment or artifact. A person starts it from the
+# Actions tab and copies the numbers from the run's log and step summary onto issue #225. It
+# needs no secret.
+# Both actions are pinned to a full commit SHA.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-oxc-build
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: measure
+    runs-on: ubuntu-latest
+    # oxc's warm-cache job allows 30 minutes with a cache restored; a cold build takes longer.
+    timeout-minutes: 60
+    env:
+      # `standard-4`'s disk is 20480 MiB, as `INSTANCE_RESOURCES` in
+      # apps/factory/src/environment.ts has it. Sizes are bytes, so they compare with it directly.
+      DISK_GIB: "20"
+      # Incremental output is not part of a warmed cache, and the cache action oxc's job runs turns
+      # it off, so this build writes none: `target/` is the size a cache would hold.
+      CARGO_INCREMENTAL: "0"
+    steps:
+      # The hosted runner's disk is smaller than the sandbox's 20 GB one. These SDKs are not
+      # needed, and removing them leaves room for a cold build to reach the measurement.
+      - name: Free disk on the runner
+        run: |
+          set -euo pipefail
+          echo "Before:"
+          df -h .
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          echo "After:"
+          df -h .
+
+      # The clock starts here: the environment build limit must cover the checkout, installing
+      # the toolchain and the two cargo commands, but not freeing the runner's disk.
+      - name: Start the clock
+        run: echo "STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      # oxc at the workspace's root: setup-rust below rewrites oxc's `rust-toolchain.toml` in
+      # place and then `git restore`s it, so the file must be the workspace's own.
+      - name: Check out oxc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: oxc-project/oxc
+          persist-credentials: false
+
+      # The toolchain, components and tools of oxc's warm-cache job, so the sizes are the ones a
+      # triage run would carry. No cache is restored: `target/` must be a cold build.
+      - name: Install the Rust toolchain
+        uses: oxc-project/setup-rust@3d6fb132fbe7cdcb66bf8ec193911c2945369d12 # v1.0.17
+        with:
+          restore-cache: false
+          save-cache: false
+          tools: just,cargo-shear@1.13.1,cargo-insta,ast-grep
+          components: clippy rustfmt
+
+      - name: Build oxlint
+        run: |
+          set -euo pipefail
+          started=$(date +%s)
+          cargo build --locked -p oxlint
+          echo "OXLINT_SECONDS=$(($(date +%s) - started))" >> "$GITHUB_ENV"
+
+      - name: Compile oxc_linter's tests
+        run: |
+          set -euo pipefail
+          started=$(date +%s)
+          cargo test --locked --no-run -p oxc_linter
+          echo "LINTER_SECONDS=$(($(date +%s) - started))" >> "$GITHUB_ENV"
+
+      # Runs even when a build failed, so a partial `target/` still gives a number.
+      - name: Print the sizes and the times
+        if: always()
+        run: |
+          set -euo pipefail
+
+          # Bytes on disk, so they compare with a disk's capacity directly. A path that does not
+          # exist counts as zero, so a failed build still reports what it wrote.
+          bytes() {
+            local total=0 path
+            for path in "$@"; do
+              if [ -e "$path" ]; then
+                total=$((total + $(du -s --block-size=1 "$path" | cut -f1)))
+              fi
+            done
+            echo "$total"
+          }
+          gib() { awk -v bytes="$1" 'BEGIN { printf "%.2f", bytes / 1073741824 }'; }
+          share() {
+            awk -v bytes="$1" -v disk="$DISK_GIB" \
+              'BEGIN { printf "%.1f%%", 100 * bytes / (disk * 1073741824) }'
+          }
+          duration() {
+            if [ -n "${1:-}" ]; then
+              printf '%d min %02d s' $(($1 / 60)) $(($1 % 60))
+            else
+              printf 'not recorded'
+            fi
+          }
+          fits() {
+            if [ "$elapsed" -le "$1" ]; then printf 'yes'; else printf 'no'; fi
+          }
+
+          # Only the toolchain that built these crates, not the other toolchains the runner's
+          # image carries: the sandbox's image would install one.
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          sysroot=$(rustc --print sysroot)
+          toolchain=$(bytes "$sysroot" "$cargo_home/bin")
+          registry=$(bytes "$cargo_home/registry" "$cargo_home/git")
+          target=$(bytes target)
+          checkout=$(($(du -s --block-size=1 . | cut -f1) - target))
+          build=$((toolchain + registry + target))
+          sandbox=$((build + checkout))
+          left=$((DISK_GIB * 1073741824 - sandbox))
+
+          vcpu=$(nproc)
+          memory=$(awk '/^MemTotal:/ { printf "%.0f", $2 / 1048576 }' /proc/meminfo)
+          oxlint=${OXLINT_SECONDS:-}
+          linter=${LINTER_SECONDS:-}
+          if [ -n "$oxlint" ] && [ -n "$linter" ]; then both=$((oxlint + linter)); else both=; fi
+          elapsed=$(($(date +%s) - ${STARTED_AT:-$(date +%s)}))
+
+          report="$RUNNER_TEMP/oxc-build-measurement.md"
+          {
+            echo "## oxc's build against \`standard-4\`'s ${DISK_GIB} GiB disk"
+            echo
+            echo "oxc \`$(git rev-parse --short HEAD)\`, \`$(rustc -V)\`, \`$(cargo -V)\`."
+            echo
+            echo "The runner has $vcpu vCPU and $memory GiB of memory; \`standard-4\` has 4 vCPU and 12 GiB."
+            echo
+            echo "| What | Size (GiB) | Of the disk |"
+            echo "| --- | ---: | ---: |"
+            echo "| Rust toolchain (\`rustc --print sysroot\` and Cargo's binaries) | $(gib "$toolchain") | $(share "$toolchain") |"
+            echo "| Cargo's registry and git cache | $(gib "$registry") | $(share "$registry") |"
+            echo "| \`target/\` | $(gib "$target") | $(share "$target") |"
+            echo "| **Toolchain, Cargo's cache and \`target/\`** | **$(gib "$build")** | **$(share "$build")** |"
+            echo "| oxc's checkout, without \`target/\` | $(gib "$checkout") | $(share "$checkout") |"
+            echo
+            if [ "$left" -ge 0 ]; then
+              echo "All of it takes $(gib "$sandbox") GiB, $(share "$sandbox") of the disk, leaving $(gib "$left") GiB for the OS and the image."
+            else
+              echo "All of it takes $(gib "$sandbox") GiB, $(share "$sandbox") of the disk: over it by $(gib $((-left))) GiB before the OS and the image."
+            fi
+            echo
+            echo "### Time"
+            echo
+            echo "| What | Wall time |"
+            echo "| --- | ---: |"
+            echo "| \`cargo build --locked -p oxlint\` | $(duration "$oxlint") |"
+            echo "| \`cargo test --locked --no-run -p oxc_linter\` | $(duration "$linter") |"
+            echo "| Both commands | $(duration "$both") |"
+            echo "| The whole job, checkout and toolchain install included | $(duration "$elapsed") |"
+            echo
+            echo "The environment build limit must cover the whole job. The factory's limits, from"
+            echo "\`apps/factory/src/environment.ts\`:"
+            echo
+            echo "| Limit | Fits |"
+            echo "| --- | --- |"
+            echo "| 8 min, \`DEFAULT_BUILD_MS\` | $(fits $((8 * 60))) |"
+            echo "| 30 min, a deployment's cap by default (\`DEFAULT_CAPS.maxBuildMs\`) | $(fits $((30 * 60))) |"
+            echo "| 45 min, \`MAX_BUILD_MS\` | $(fits $((45 * 60))) |"
+            echo
+            echo "The largest directories under \`target/\`, to judge trimming the cache:"
+            echo "for example the dependencies alone, not oxc's own crates."
+            echo
+            echo '```'
+            { du -h --max-depth=2 target 2>/dev/null || true; } | sort -h | tail -n 15
+            echo '```'
+            echo
+            echo "The runner's disk after the build:"
+            echo
+            echo '```'
+            df -h .
+            echo '```'
+          } > "$report"
+          cat "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$left" -lt 0 ]; then
+            echo "::warning::The toolchain, Cargo's cache, target/ and the checkout take" \
+              "$(gib "$sandbox") GiB, more than standard-4's ${DISK_GIB} GiB disk."
+          fi
+          if [ "$elapsed" -gt $((8 * 60)) ]; then
+            echo "::notice::The whole job took $(duration "$elapsed"), longer than the factory's" \
+              "8 min default build limit: oxc's config must ask for more."
+          fi
