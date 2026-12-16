@@ -5,43 +5,74 @@
   "direction": {
     "title": "Run sandboxes on a repository's own GitHub runner, as well as in containers",
     "sha256": "6c5ef689ecdc43f14626395afd8b98772cdc6d42dcf272fde7295da88ad3cfae",
-    "updated_at": "2026-12-16T02:36:20Z"
+    "updated_at": "2026-12-16T02:43:57Z"
   },
   "base_sha": "84b1bff77e83c29acb05776fa8d00f5861677cf2",
-  "plan_run": "answer-236-actions-49702987185",
-  "planned_at": "2026-12-16T02:41:48.964Z",
-  "summary": "q1 and q2 are settled (both a): setup runs in the sandbox workflow's own steps, and the relay lives under `.github/`, built by a person. The t09 feedback is folded in: the relay gains a self-test mode probing every isolation rule, and `.github/workflows/sandbox-relay-test.yml` runs it on relay changes, weekly and on demand, so t09's done list names that workflow passing instead of manual checks. No new design question opens: the ten tasks stand, t09 revised, toward a repository running its sandboxes on its GitHub-hosted runner, admitted by a checked OIDC token; containers stay the default.",
-  "questions": [],
-  "out_of_scope": [],
-  "tasks": [
+  "plan_run": "plan-236-actions-49704047388",
+  "planned_at": "2026-12-16T02:48:36.148Z",
+  "phase": "questions",
+  "questions_round": 2,
+  "summary": "Goal: an agent's sandbox runs in a container, as today, or on the repository's own GitHub-hosted runner, set by a sandbox key in .agents/environment.json. This round asks nothing new: q1 and q2 return in their old words, both recommending the option a they were answered with. The tasks to plan restore the board the last re-plan dropped: the ten tasks and the out-of-scope list return as they were at 3d669a1, t01 unchanged, only t09 revised as asked - the relay gains a self-test mode whose isolation probes must all fail, run by .github/workflows/sandbox-relay-test.yml in place of manual checks.",
+  "questions": [
     {
-      "id": "t01",
-      "title": "One `Sandbox` interface, `ContainerSandbox` moved out of `SandboxAgent`",
-      "depends_on": [],
-      "files": [
-        "apps/factory/src/sandbox-agent.ts",
-        "apps/factory/src/sandbox.ts",
-        "apps/factory/src/sandbox-start.ts",
-        "apps/factory/src/sandbox-start.test.ts",
-        "apps/factory/src/sandbox-generation.ts",
-        "apps/factory/src/sandbox-generation.test.ts",
-        "apps/factory/src/workers-test/fakes/container.ts",
-        "apps/factory/src/workers-test/fakes/container.test.ts"
-      ],
-      "brief": "Read `apps/factory/src/sandbox-agent.ts` first. `SandboxAgent` touches its sandbox only through seven `this.container` calls: `start` (~line 743), `exec` (~960), `destroy` (~1749), `monitor` (~1784), `running` (~714), `setInactivityTimeout` (~380, ~954) and `snapshotContainer` (~860). Move them behind a `Sandbox` interface in a new `sandbox.ts`: start (from an image, a snapshot or nothing), exec (argv, cwd, env, stdin, timeout → exit code, stdout, stderr), destroy, watch for exit (`monitor`), `running`, `setInactivityTimeout`, and snapshot where the backend supports it. `ContainerSandbox`, in the same file, wraps today's `Container` calls unchanged. Keep the protected `container` accessor exactly as it is: `workers-test/worker.ts` overrides it with the fake, and `captain/agent.ts` reads `this.container?.running`; neither file may change here. The generation checks (`SandboxGenerations`), `DestroyTracker`, the `exec` log, `SandboxStopped` and the sandbox-lost path stay in `SandboxAgent`, now going through the interface. `SandboxSource` (`sandbox-start.ts`) keeps its meaning; reshape it only as the interface's start options need. No behavior change at all: this is the base every later task builds on.",
-      "done": [
-        "`vp run ready` passes.",
-        "`apps/factory/src/sandbox.ts` exports the `Sandbox` interface and a `ContainerSandbox` wrapping the `Container`; no direct `this.container` call remains in `sandbox-agent.ts` outside that wrapper.",
-        "The protected `container` accessor keeps its shape, so `workers-test/worker.ts`'s fake override and `captain/agent.ts`'s read compile untouched.",
-        "All existing tests pass unchanged: `sandbox-start.test.ts`, `sandbox-generation.test.ts`, `workers-test/fakes/container.test.ts` and the workers-test suite."
-      ],
-      "size": "M",
-      "build": "factory",
-      "merge": "person"
+      "id": "q1",
+      "text": "Where does a repository's environment setup run when its sandbox is a runner job? This decides what the sandbox workflow's steps hold and what `prepare()` does on the runner backend (t08, t09). The direction recommends the workflow's own steps.",
+      "options": {
+        "a": "In the sandbox workflow's own steps, before the relay starts: checkout, toolchain and a read-only cache restore, from allowlisted actions with no post steps. `.agents/environment.json`'s `setup` is unused on a runner.",
+        "b": "`.agents/environment.json`'s `setup` script runs inside the sandbox at the start of every runner job; the workflow carries no setup steps.",
+        "c": "Both: the workflow's own steps first, then the `setup` script inside the sandbox at the start of every job."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "Where do the relay script and the sandbox workflow template live in oxc-factory, and who lands them? The direction fixes them in this repository as a composite action pinned by SHA, but not the path or the builder. This decides the file area and who builds the relay task (t09).",
+      "options": {
+        "a": "Under `.github/`: the relay as a composite action in `.github/actions/sandbox-relay/`, the template beside it. A person builds the task from a drafted diff, and `vp run ready` never builds or lints the relay.",
+        "b": "In a new root directory that the build ignores, such as `sandbox-relay/`. The factory builds it, and CI must keep `vp run ready` from failing on its plain, dependency-free JS.",
+        "c": "In a separate repository, `oxc-project/factory-sandbox`, with its own rulesets. No relay files land here; this plan only pins and documents it. This goes against the direction's stated design (item 5)."
+      },
+      "recommended": "a",
+      "kind": "design"
     }
   ],
-  "questions_round": 1,
-  "answers": [],
+  "outline": [
+    "t01 (M): one Sandbox interface in apps/factory/src/sandbox.ts; ContainerSandbox moves out of SandboxAgent (sandbox-start.ts, sandbox-generation.ts, the workers-test container fake), with no behavior change.",
+    "t02 (S): the sandbox key of .agents/environment.json in apps/factory/src/environment.ts and environment.test.ts, and the FACTORY_SANDBOX_BACKENDS cap in both cloudflare.config.ts files.",
+    "t03 (M): apps/factory/src/runner/workflow-check.ts and its test: byte-compare the fixed sandbox workflow file on factory/sandbox with the default branch's copy, then lint the template.",
+    "t04 (M): apps/factory/src/runner/oidc.ts and its test: pure GitHub OIDC verification - RS256 and GitHub's published keys, issuer and audience, every claim check, and a one-use jti.",
+    "t05 (M): a RunnerCoordinator Durable Object (apps/factory/src/runner/coordinator.ts, agents.ts, index.ts, both cloudflare.config.ts files, workers-test): max_jobs slots, pending run ids, the jti store, the connection budget.",
+    "t06 (M): the /sandbox WebSocket route (apps/factory/src/runner/route.ts, index.ts): verify the token before routing, then rate-limit, claim the pending run id once, and hand the socket to the run's Durable Object.",
+    "t07 (L): RunnerSandbox (apps/factory/src/runner/sandbox.ts, sandbox-agent.ts, captain/agent.ts, github.ts): dispatch the fixed workflow, connect, exec, destroy and watch; a lost runner reads as sandbox-lost.",
+    "t08 (M): the runner prepare (apps/factory/src/sandbox-agent.ts, sandbox-start.ts, environment.ts): no snapshots on a runner; the checkout moves to the run's commit with the clone token.",
+    "t09 (L, built by a person): the relay composite action under .github/actions/sandbox-relay/ with its self-test mode and probe script, the workflow template, .github/workflows/sandbox-relay-test.yml, the floor and the pin.",
+    "t10 (M): docs, last (AGENTS.md, README.md, docs/agents/environments.md, docs/agents/policy.md, docs/design/captain-agent.md): the four-layer security model, the adopter setup, the code map, and the self-test in place of manual checks."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-16T02:48:36.148Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-16T02:48:36.148Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
   "replan": false,
   "answers_read_through": 7757141222
 }
