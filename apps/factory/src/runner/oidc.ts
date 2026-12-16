@@ -28,7 +28,7 @@ export const JWKS_REFETCH_MS = 5 * 60_000;
 
 /** The branch the sandbox workflow runs from, the file there, and the environment it runs in. */
 export const SANDBOX_REF = "refs/heads/factory/sandbox";
-export const SANDBOX_WORKFLOW = ".github/workflows/sandbox.yml";
+export const SANDBOX_WORKFLOW = ".github/workflows/factory-sandbox.yml";
 export const SANDBOX_ENVIRONMENT = "factory-sandbox";
 
 /** The only runner the sandbox accepts: the repository's own GitHub-hosted one. */
