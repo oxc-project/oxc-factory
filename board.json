@@ -5,12 +5,12 @@
   "direction": {
     "title": "A re-plan rewrites the whole board, not only the tasks the feedback names",
     "sha256": "753fa9a7f19a1a5d3cd9c378025926a21f1a280325cd235977a1f87d4cca631b",
-    "updated_at": "2026-12-16T05:42:02Z"
+    "updated_at": "2026-12-16T05:55:43Z"
   },
   "base_sha": "84b1bff77e83c29acb05776fa8d00f5861677cf2",
-  "plan_run": "tasks-243-answer-243-actions-49728532064-tasks",
-  "planned_at": "2026-12-16T05:51:35.709Z",
-  "summary": "Today a re-plan rewrites the whole board; only the planner's word keeps the tasks and answered questions no feedback named. This board makes the factory keep them in code: a re-plan driven only by task feedback merges the planner's changed tasks into the previous board, every forced follow-on listed with its reason, and the check refuses any other change. Writers also get quotable done-item lines, a what-changed list after each re-plan, and the captain reads to compare revisions; a failed triage run now says so on the issue.",
+  "plan_run": "answer-243-actions-49730432588",
+  "planned_at": "2026-12-16T06:03:42.097Z",
+  "summary": "Today a re-plan rewrites the whole board; only the planner's word keeps the tasks no feedback named. This board makes the factory keep them in code: a re-plan driven only by task feedback returns just the changed tasks, the factory merges them into the previous board, and the check refuses every other change, so a writer reviews only what they asked for. Done items get quotable lines, every tasks re-plan lists what changed, the captain gets reads to compare revisions, and a failed triage run says so on the issue.",
   "questions": [
     {
       "id": "q1",
@@ -44,28 +44,13 @@
       },
       "recommended": "a",
       "kind": "design"
-    },
-    {
-      "id": "q4",
-      "text": "The direction's own open question: a change to an unnamed task that a named change forces is a follow-on, and it must be listed with its reason. How far may a follow-on reach — which unnamed tasks may the planner change and list? The carry check refuses anything outside the reach, and the carry prompt tells the planner the same.",
-      "options": {
-        "a": "Only tasks whose `depends_on` chain reaches a task the feedback names, directly or through other listed follow-ons.",
-        "b": "Tasks that depend on a named one, or share files with it: the named task's area or its `changes` overlap the other task's area, worked out from the paths the plan run reads. This covers the direction's own examples: a dependency, a shared file, a renamed export.",
-        "c": "Any task the planner lists with a reason; the reviewer reads the reason on the what-changed list."
-      },
-      "recommended": "b",
-      "kind": "detail",
-      "tasks": [
-        "t02",
-        "t03"
-      ]
     }
   ],
   "out_of_scope": [
     "The website's board page: q3 keeps the done-item lines in the status comment; anchor ids on the page wait for their own direction.",
     "The factory invoking the captain itself after a re-plan: the captain ignores bot senders, so a person mentions it; its webhook does not change.",
     "#239's phase 5 beyond the two captain reads: no other captain tool, no workflow change.",
-    "Full re-plans — a changed direction, a plain comment, a design answer, or `plan: run` — keep today's whole-board behavior.",
+    "Full re-plans — a changed direction, a plain comment, a design or Other answer, or `plan: run` — still plan the whole board as today; only the what-changed list is new on them.",
     "Boards already on `factory/plan-<n>` branches: the carry path applies to re-plans from when it ships.",
     "Removing or minimizing a stale triage failure comment once a later run succeeds: the new run's own comment shows the outcome."
   ],
@@ -82,11 +67,12 @@
         "apps/factory/src/plan/answers.ts",
         "apps/factory/src/plan/answers.test.ts"
       ],
-      "brief": "Read `answerEffect()` in `apps/factory/src/plan/answers.ts` (it already tells a patch from a re-plan), the `Board` and `BoardFeedback` fields in `apps/factory/src/plan/board.ts` (`plannedFor()` there compares a board with a direction pin), and `Direction` in `apps/factory/src/plan/direction.ts`.\n\nAdd one pure exported function, the **carry decision**, that says whether the re-plan about to run is driven only by task feedback, so the factory can keep every task the feedback does not name byte for byte. Inputs: the previous board (phase, replan, questions, answers, feedback, direction pin, `base_sha`, `planned_at`), what this run changed (whether any answer changed, the feedback it added — the answer run's `Resolved` holds both), the run's kind (a `plan: run` label, an answer run, a tasks run), the direction's pin as loaded now, the head sha the plan run reads, and the writer comments since `planned_at`.\n\nCarry only when all of these hold: the previous board is a tasks revision; its feedback is not empty and no answer changed; the pin is unchanged, so no title or body edit amended the direction; `base_sha` equals the head sha; and every writer comment since `planned_at` is a quote-reply (it quotes a `Question qN:` or `Task tNN:` line, as `quotedItems()` reads), so no plain comment amended the direction. A label run and a tasks run never carry.\n\nNothing else changes in this task: the workflow calls the function in t04. Unit tests in `answers.test.ts`.",
+      "brief": "Read `answerEffect()`, `quotedItems()`, `quotesWholeStatus()` and `resolveAnswers()` in `apps/factory/src/plan/answers.ts` (its `Resolved` holds the answers and feedback the answer run recorded), the `Board` fields in `apps/factory/src/plan/board.ts` (`planned_at`, `base_sha`, `replan`, `answers`, `feedback`, and `plannedFor()` beside them), and `Direction` in `apps/factory/src/plan/direction.ts`.\n\nAdd one pure exported function, the **carry decision**: whether the re-plan about to run is driven only by task feedback, so the factory can keep every task the feedback does not name byte for byte. Inputs: the previous board (phase, `planned_at`, `base_sha`, `replan`, questions, answers, feedback, direction pin), the run's kind (a `plan: run` label, an answer run, a tasks run), the head sha the plan run reads, the direction's pin as loaded now, and the issue's writer comments since `planned_at`, each with its created and edited times.\n\nCarry only when all of these hold:\n- The previous board is a tasks revision that waits for a re-plan, and it holds feedback. A label run and a tasks run never carry.\n- No answer was recorded after `planned_at`, except option ticks on detail questions. A board that waits for a re-plan can hold a design or Other answer from an earlier re-plan that failed; a carry would never plan it, so any such answer blocks the carry. A detail option tick does not block: it reaches the build beside the brief.\n- The pin is unchanged, so no title or body edit amended the direction, and `base_sha` equals the head sha the run reads.\n- Every writer comment since `planned_at` is a quote-reply: `quotedItems()` finds a `Question qN:` or `Task tNN:` line in it, nothing comes before the first quote, it is not a quote of the whole status comment (`quotesWholeStatus()`), and it was not edited after `planned_at`. A comment that starts with `@oxc-captain` (import `CAPTAIN_COMMAND` from `apps/factory/src/captain/webhook.ts`; change nothing there) is a command, not an amendment, and does not block a carry.\n\nNothing else changes in this task: the workflow calls the decision in t04. Unit tests in `apps/factory/src/plan/answers.test.ts`.",
       "done": [
         "`vp run ready` passes.",
         "`apps/factory/src/plan/answers.ts` exports the pure carry decision.",
-        "`apps/factory/src/plan/answers.test.ts` shows: task feedback alone carries, and a changed answer, an empty feedback list, a changed title or body pin, a different base_sha, a plain writer comment since planned_at, a label run and a tasks run each do not."
+        "Tests show task feedback alone carries; a detail option tick after planned_at still carries; and a `replan: true` board holding a design answer, an Other answer, an empty feedback list, a changed pin, a different base_sha, a label run and a tasks run each do not.",
+        "Tests show a comment counts as a quote-reply only when `quotedItems()` finds an item, nothing comes before the first quote, it is not the whole status comment, and it was not edited after planned_at; an `@oxc-captain` command does not block a carry."
       ],
       "size": "M",
       "build": "factory",
@@ -101,20 +87,24 @@
         "apps/factory/src/plan/board.test.ts",
         "apps/factory/src/plan/fit.ts",
         "apps/factory/src/plan/fit.test.ts",
-        "apps/factory/src/plan/carry.ts"
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts"
       ],
       "changes": [
         "apps/factory/src/plan/board.ts",
         "apps/factory/src/plan/board.test.ts",
         "apps/factory/src/plan/fit.ts",
-        "apps/factory/src/plan/fit.test.ts"
+        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts"
       ],
-      "brief": "Read `planOutputSchema`, `validatePlan()` and the `Board` schema in `apps/factory/src/plan/board.ts`, and `checkPlan()` in `apps/factory/src/plan/fit.ts`. Put the new code in board.ts or in a new `apps/factory/src/plan/carry.ts` beside it, your choice.\n\nBuild the carry re-plan's own planner output and its check:\n\n- **Schema**: the planner returns only the tasks it changes, each marked as named by feedback or as a follow-on with a reason; the tasks it adds or drops, each with a reason; or a declaration that a broader change is needed (q2: the run then refuses; the reason is one short line).\n- **Validation**: a task may change only when a piece of feedback on the previous board names it, or it is listed as a follow-on whose reach follows q4. Nothing else may change.\n- **Merge**: the previous board's unnamed tasks, its questions and its answers land in the new board byte for byte. The merged board has `replan: false` and starts with no feedback, as boards do. The carry record — named tasks, follow-ons and their reasons, adds and drops — is stored on the board (add it to the `Board` schema) so later renders can show it.\n- **Check**: `checkPlan()` gains the previous board and its feedback as *optional* inputs, so `workflow.ts` keeps compiling until t04 wires them. It refuses a merged board that changes a task outside the named tasks and the listed follow-ons, or drops an answered question or a task with no reason — errors worded like the file cap's, so a fix round can hand them back.\n\nUnit tests in `board.test.ts` and `fit.test.ts`.",
+      "brief": "Read `planOutputSchema`, `strictPlan`, `validatePlan()`, the `Board` interface, `boardMeta` and `checkBoard()` in `apps/factory/src/plan/board.ts`, and `checkPlan()` and `statusSizeErrors()` in `apps/factory/src/plan/fit.ts`. The new code lives in a new `apps/factory/src/plan/carry.ts`, pure, unit-tested beside it in `carry.test.ts`; t05 and t06 hold it in their areas too.\n\nBuild the carry re-plan's own planner output, its check and its merge:\n\n- **Schema**: the planner returns only the tasks it changes, each marked as named by feedback or as a follow-on with its reason; the tasks it adds or drops, each with a reason; an optional new summary; or a declaration that a broader change is needed, with one short reason. Cap every reason in the schema at 200 characters: t06 renders them and the size check counts them.\n- **The follow-on reach**, pure, worked out from the previous board only: one hop from the tasks the feedback names. An unnamed task is within reach when it depends on a named task, or a named task depends on it, or its area or `changes` overlap a named task's area or `changes`, compared as the plan's own area rules compare paths. Never work the reach out from what the planner returns, so a widened area cannot make every task a follow-on.\n- **Validation**: a task may change only when feedback on the previous board names it, or it is within the reach and listed as a follow-on with its reason. An unnamed task outside the reach may be neither changed nor dropped, whatever reason the output gives: that is the broader change q2 refuses, not something a reason allows, and the error says so, so a fix round can hand it back. Adds and drops need reasons.\n- **Merge**: the previous board's unnamed tasks, its questions and its answers land in the new board byte for byte; `out_of_scope` byte for byte; the summary is the previous board's unless the output returned one, and when it did, t06's what-changed list shows it. The merged board waits for no re-plan and starts with no feedback. Store the **carry record** on the board — named tasks, follow-ons with their reasons, adds, drops — as a new optional `Board` field, added to `boardMeta` and `checkBoard()` in board.ts, so later renders can show it.\n- **Back into `validatePlan()`'s input shape**: the merge returns the whole `Board` object, the same shape `#publish` writes. `strictPlan` is a plain `z.object`, so the board's extra keys pass; the carry path runs the count-files step on the merged tasks and calls `checkPlan(board, policy, root, counts, paths)` on the whole board, as a plan run does.\n- **Check**: `checkPlan()` in fit.ts gains the previous board and its feedback as *optional* inputs, so `workflow.ts` keeps compiling until t04 wires them. Beside its usual checks it refuses a merged board that changes a task outside the named tasks and the listed follow-ons, or drops an answered question or an unnamed task — errors worded like the file cap's.\n\nUnit tests in `carry.test.ts`, `board.test.ts` and `fit.test.ts`.",
       "done": [
         "`vp run ready` passes.",
-        "A partial plan validates: a task changes only when feedback names it or a follow-on lists it with a reason, per q4; adds and drops carry reasons (`apps/factory/src/plan/board.test.ts`).",
-        "The merge keeps the unnamed tasks and every question and answer byte for byte, and stores the carry record on the board.",
-        "`checkPlan()` refuses a merged board that changes anything else, or drops an answered question or a task with no reason (`apps/factory/src/plan/fit.test.ts`)."
+        "A partial plan validates: a task changes only when feedback names it or a one-hop follow-on lists it with a reason, the reach worked out from the previous board, never from the planner's output; reasons are capped at 200 characters (`apps/factory/src/plan/carry.test.ts`).",
+        "An unnamed task outside the reach is neither changed nor dropped, whatever reason the output gives: that is the broader change q2 refuses. Adds and drops need reasons.",
+        "The merge keeps the unnamed tasks, the questions and the answers byte for byte, keeps `out_of_scope` byte for byte, keeps the summary unless the output returned one, and stores the carry record on the board (`apps/factory/src/plan/board.test.ts`).",
+        "The merged board, a whole `Board`, goes back through `checkPlan()` as `validatePlan()` reads it; with the previous board and its feedback it refuses any other change, or a dropped answered question or unnamed task (`apps/factory/src/plan/fit.test.ts`)."
       ],
       "size": "L",
       "build": "factory",
@@ -138,11 +128,12 @@
         "apps/factory/src/plan/report.ts",
         "apps/factory/src/plan/report.test.ts"
       ],
-      "brief": "Read `planPrompt()` and `fixPlanPrompt()` in `apps/factory/src/plan/prompt.ts`, and `renderPlanInvalid()` in `apps/factory/src/plan/report.ts`.\n\nAdd the carry turn's prompt, shaped to t02's output. It shows the direction, the writer comments and the previous board with the tasks the feedback names marked; asks for only the changed tasks; says follow-ons must be listed with a reason and may reach only as far as per q4; says adds and drops need reasons; and says a change beyond those ends in the broader-change declaration (q2: the run refuses and comments — the planner never plans the whole board on its own word).\n\nAlso render that refusal comment in `report.ts`: the run id, what broader change is needed and the reason the planner gave, shown as data through `neutralize()`; never other model text. Unit tests in `prompt.test.ts` and `report.test.ts`.",
+      "brief": "Read `planPrompt()`, `questionsPrompt()` and `fixPlanPrompt()` in `apps/factory/src/plan/prompt.ts`, and `renderStatus()`, `renderPlanInvalid()`, `renderRefused()` and `neutralize()` (from `../markdown.ts`) in `apps/factory/src/plan/report.ts`.\n\nAdd the carry turn's prompt in `prompt.ts`, shaped to t02's schema: the direction, the writer comments and the previous board, with the tasks the feedback names marked; it asks for only the changed tasks; it says a follow-on must be listed with its reason and may reach only one hop from a named task, worked out from the previous board; it says adds and drops need reasons; and it says a change beyond those ends in the broader-change declaration, never in a whole board: the run refuses and comments (q2's answer). The carry fix round reuses `fixPlanPrompt()`.\n\nAdd the refusal renders in `report.ts`:\n- The **broader-change refusal comment**: the run id, what broader change is needed and the reason the planner gave — planner text shown as data, through `neutralize()` or a code block, never as the factory's prose. It names both ways forward: quote-reply the extra tasks' `Task tNN:` lines, or add `plan: run` for a full re-plan.\n- The **status comment after a refusal**: `renderStatus()` gains an optional refusal note that replaces its \"the factory is planning again\" lines, so the status says the re-plan was refused and the board stands. Without the input, the render is unchanged.\n\nUnit tests in `prompt.test.ts` and `report.test.ts`.",
       "done": [
         "`vp run ready` passes.",
-        "`apps/factory/src/plan/prompt.ts` has the carry prompt, matching t02's output and the follow-on reach per q4 (`apps/factory/src/plan/prompt.test.ts`).",
-        "`apps/factory/src/plan/report.ts` renders the q2 refusal comment: the broader change and why (`apps/factory/src/plan/report.test.ts`)."
+        "`apps/factory/src/plan/prompt.ts` has the carry prompt: only the changed tasks, one-hop follow-ons with reasons, and the broader-change declaration instead of a whole board (`apps/factory/src/plan/prompt.test.ts`).",
+        "`apps/factory/src/plan/report.ts` renders the refusal comment: the run id, the broader change and its reason, and both ways forward — quote-reply the extra tasks' lines, or `plan: run` (`apps/factory/src/plan/report.test.ts`).",
+        "After a refusal the status comment no longer says the factory is planning again (`apps/factory/src/plan/report.test.ts`)."
       ],
       "size": "M",
       "build": "factory",
@@ -164,12 +155,13 @@
         "apps/factory/src/plan/workflow.ts",
         "apps/factory/src/workers-test/workflows/plan.test.ts"
       ],
-      "brief": "Read `#planFrom` and `#publish` in `apps/factory/src/plan/workflow.ts` — the answer run calls `#planFrom` after it records answers; a `plan: run` label and the tasks run call it too — and the nearest tests in `apps/factory/src/workers-test/workflows/plan.test.ts`.\n\nWire the carry path:\n\n- Thread into `#planFrom` the run's kind and what the answer run changed (its `Resolved`). Call t01's decision there, with what the run already loads: the direction with its comments, the previous board, the head sha from `prepare`.\n- On carry: prompt t03's carry prompt instead of `planPrompt()`, validate and merge with t02's code, then run the count-files step and `checkPlan()` on the whole merged board as today, with one fix round that hands the errors back, and publish through `#publish`. The merged board's questions, answers and questions round come from the merge itself, not from `carryQuestionKinds()` or `carryAnswers()`.\n- On t02's broader-change declaration: the run refuses — post t03's comment, write no revision, end the run without an error.\n- A `plan: run` label, a plain writer comment since `planned_at`, a changed pin or a different base commit still plan the whole board, as today; t01's decision says so.\n\nThe fake model scripts the carry turn by matching its prompt text (`when:`). Workers-runtime tests in `plan.test.ts`: a feedback-only re-plan keeps every unnamed task and question byte for byte (read `board.json` on the branch); a broader declaration refuses with the comment and no new revision; a label run after feedback still plans in full. Script the follow-on so it qualifies under every q4 answer (a task that depends on a named one).",
+      "brief": "Read `#planFrom`, `#questionsRound`, `#publish` and `#refusePlan` in `apps/factory/src/plan/workflow.ts` — the answer run calls `#planFrom` after `record-answers`; a `plan: run` label and the tasks run call it too — and the nearest tests in `apps/factory/src/workers-test/workflows/plan.test.ts` (the fake model scripts a turn by matching its prompt text, `when:`).\n\nWire the carry path:\n\n- Thread into `#planFrom` the run's kind, the answer run's `Resolved`, and the issue's writer comments since the previous board's `planned_at`, with their created and edited times. Call t01's decision there, with what the run already loads: the direction with its pin, the previous board, the head sha from `prepare`.\n- On a carry: skip `#questionsRound` — no `questions` prompt at all, since a new design question there would publish a questions revision with no tasks and re-plan everything. Prompt t03's carry prompt, validate and merge with t02's code, run the count-files step and `checkPlan()` on the whole merged board, with one fix round that hands the errors back; a second failure ends `plan-invalid`, as today. Publish through `#publish`. The merged board's questions, answers and questions round come from the merge itself, not from `carryQuestionKinds()` or `carryAnswers()`.\n- On t02's broader-change declaration: the run refuses — post t03's refusal comment, upsert the status comment through t03's refusal note so it no longer says the factory is planning again, write no revision, and end the run as `#refusePlan` does, without an error.\n- A `plan: run` label, a plain writer comment since `planned_at`, a changed pin, a different base commit, a design or Other answer and a tasks run still plan the whole board, as today; t01's decision says so.\n\nWorkers-runtime tests in `plan.test.ts`, scripting the carry turn by its prompt: a feedback-only re-plan keeps every unnamed task, question and answer byte for byte (read `board.json` on the branch) and makes no `questions` prompt; the broader declaration refuses with the comment and no new revision; a change to an unnamed task that the output does not declare broader is refused through the fix round and ends `plan-invalid`; a label run after feedback still plans in full. Script the follow-on as a task that depends on a named one, so it is inside t02's one-hop reach.",
       "done": [
         "`vp run ready` passes.",
-        "A feedback-only re-plan publishes a board whose unnamed tasks and questions match the previous revision byte for byte (`apps/factory/src/workers-test/workflows/plan.test.ts`).",
-        "The broader-change declaration refuses: the comment is posted, no revision is written, the issue keeps its board tip.",
-        "A `plan: run` label, a plain comment since planned_at, a changed pin or a different base commit still re-plan the whole board."
+        "A feedback-only re-plan publishes a board whose unnamed tasks, questions and answers match the previous revision byte for byte, and the run makes no `questions` prompt (`apps/factory/src/workers-test/workflows/plan.test.ts`).",
+        "The broader-change declaration refuses: the comment is posted, the status comment no longer says the factory is planning again, no revision is written, the issue keeps its board tip.",
+        "A change to an unnamed task is refused through the fix round and ends `plan-invalid`.",
+        "A `plan: run` label, a plain comment since planned_at, a changed pin, a different base commit, a design or Other answer and a tasks run still re-plan the whole board."
       ],
       "size": "L",
       "build": "factory",
@@ -188,8 +180,12 @@
         "apps/factory/src/plan/answers.test.ts",
         "apps/factory/src/plan/board.ts",
         "apps/factory/src/plan/board.test.ts",
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts",
         "apps/factory/src/plan/fit.ts",
         "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
         "apps/factory/src/plan/report.ts",
         "apps/factory/src/plan/report.test.ts"
       ],
@@ -198,18 +194,23 @@
         "apps/factory/src/plan/answers.test.ts",
         "apps/factory/src/plan/board.ts",
         "apps/factory/src/plan/board.test.ts",
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts",
         "apps/factory/src/plan/fit.ts",
         "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
         "apps/factory/src/plan/report.ts",
         "apps/factory/src/plan/report.test.ts"
       ],
-      "brief": "Read the collapsed `How to change the plan` section of `renderStatus()` in `apps/factory/src/plan/report.ts` (`taskLine()` makes the `Task tNN:` lines a writer quotes), `quotedItems()` and `resolveAnswers()` in `apps/factory/src/plan/answers.ts` (`sameTitle()` checks a quoted title), `statusSizeErrors()` in `apps/factory/src/plan/fit.ts`, and the `BoardFeedback` schema in `apps/factory/src/plan/board.ts`.\n\nPer q3: one quotable line per done item inside that collapsed section, `Task tNN done M: <text>`, the text cut as other shown text is, so the worst comment still fits `STATUS_BUDGET` — count the new lines in `statusSizeErrors()`.\n\n`quotedItems()` learns the new line kind. Feedback that quotes it records the task and the done item it is about (extend `BoardFeedback` and its `checkBoard()` validation); the quoted-title check applies to task lines, not to a done item. With t02's check: feedback naming a done item lets the re-plan change only that item inside its task; any other change to that task is still refused.\n\nUnit tests in `answers.test.ts`, `board.test.ts`, `fit.test.ts` and `report.test.ts`.",
+      "brief": "Read `taskLine()` and `quotedItems()` in `apps/factory/src/plan/answers.ts` (`taskLine()` makes the `Task tNN:` lines a writer quotes), the collapsed `How to change the plan` section of `renderStatus()` in `apps/factory/src/plan/report.ts`, `statusSizeErrors()` and `STATUS_BUDGET` in `apps/factory/src/plan/fit.ts`, the `BoardFeedback` schema in `apps/factory/src/plan/board.ts`, the carry prompt from t03 in `apps/factory/src/plan/prompt.ts`, and the carry check from t02 in `apps/factory/src/plan/carry.ts`.\n\nPer q3's answer: one quotable line per done item inside the collapsed section, `Task tNN done M: <text>`. Cut each line's text to the room left in the comment, down to the id alone (`Task tNN done M:` with nothing after it), not a fixed 300-character cut: 12 tasks of 8 maximum-length items must still fit `STATUS_BUDGET`. Count the new lines in `statusSizeErrors()`, so the check and the cut agree and the 12-by-8 worst case passes.\n\n`quotedItems()` learns the new line kind. Feedback quoting it records the task and the done item it is about: extend `BoardFeedback`, its `checkBoard()` validation and `resolveAnswers()`; the quoted-title check (`sameTitle()`) applies to task lines, not to a done item. With t02's check: feedback naming a done item lets the re-plan change only that item inside its task; any other change to that task is still refused. The carry prompt says so too: only the quoted item may change.\n\nUnit tests in `answers.test.ts`, `board.test.ts`, `carry.test.ts`, `fit.test.ts`, `prompt.test.ts` and `report.test.ts`.",
       "done": [
         "`vp run ready` passes.",
-        "The status comment's collapsed `How to change the plan` section lists each done item as its own quotable `Task tNN done M:` line, cut to fit STATUS_BUDGET.",
-        "`quotedItems()` reads the new line kind, and feedback on it records the task and the done item (`apps/factory/src/plan/answers.test.ts`, `apps/factory/src/plan/board.test.ts`).",
-        "The carry check accepts a change to the quoted done item inside its task and refuses any other change to that task (`apps/factory/src/plan/fit.test.ts`).",
-        "`apps/factory/src/plan/report.test.ts` covers the rendered lines."
+        "The collapsed `How to change the plan` section lists each done item as its own quotable `Task tNN done M:` line, cut to the room left, down to the id alone; a 12-task board with 8 maximum-length items still fits `STATUS_BUDGET` (`apps/factory/src/plan/report.test.ts`).",
+        "`quotedItems()` reads the new line kind, and feedback quoting it records the task and the done item (`apps/factory/src/plan/answers.test.ts`, `apps/factory/src/plan/board.test.ts`).",
+        "The carry check accepts a change to the quoted done item inside its task and refuses any other change to that task (`apps/factory/src/plan/carry.test.ts`).",
+        "The carry prompt says only the quoted item may change (`apps/factory/src/plan/prompt.test.ts`).",
+        "`statusSizeErrors()` counts the new lines, and the 12-by-8 worst case passes (`apps/factory/src/plan/fit.test.ts`)."
       ],
       "size": "M",
       "build": "factory",
@@ -217,7 +218,7 @@
     },
     {
       "id": "t06",
-      "title": "The what-changed list after a carry re-plan",
+      "title": "The what-changed list after a tasks re-plan",
       "depends_on": [
         "t04",
         "t05"
@@ -225,6 +226,8 @@
       "files": [
         "apps/factory/src/plan/board.ts",
         "apps/factory/src/plan/board.test.ts",
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts",
         "apps/factory/src/plan/fit.ts",
         "apps/factory/src/plan/fit.test.ts",
         "apps/factory/src/plan/report.ts",
@@ -235,6 +238,8 @@
       "changes": [
         "apps/factory/src/plan/board.ts",
         "apps/factory/src/plan/board.test.ts",
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts",
         "apps/factory/src/plan/fit.ts",
         "apps/factory/src/plan/fit.test.ts",
         "apps/factory/src/plan/report.ts",
@@ -242,11 +247,11 @@
         "apps/factory/src/plan/workflow.ts",
         "apps/factory/src/workers-test/workflows/plan.test.ts"
       ],
-      "brief": "Read `renderStatus()` in `apps/factory/src/plan/report.ts`, the worst-case counting in `apps/factory/src/plan/fit.ts`, the `status` step of `#publish` in `apps/factory/src/plan/workflow.ts`, and the carry record t02 stores on the board (extend it in `apps/factory/src/plan/board.ts`).\n\nAfter a carry re-plan, the status comment lists what changed. Work it out in code by comparing the previous board with the new one field by field — id, title, size, files, changes, brief, done, depends_on; a plain text compare would show a whole brief as changed — plus the added and dropped tasks, and the follow-on reasons from the carry record. Compute the list in the plan run, where both boards exist, and store it in the carry record, so every later render (an approval, an answer run) shows the same list.\n\nLink a compare between the two revisions: `commitLink()` in report.ts shows the pattern, and the previous sha is the board tip the run read. Render through `neutralize()`, and count the section in `statusSizeErrors()`. Workers-runtime tests in `plan.test.ts` show the list after a carry re-plan; unit tests in `report.test.ts` and `fit.test.ts` cover the compare and the count.",
+      "brief": "Read `renderStatus()` in `apps/factory/src/plan/report.ts`, `worstStatusBytes()` and `statusSizeErrors()` in `apps/factory/src/plan/fit.ts`, the `status` step of `#publish` in `apps/factory/src/plan/workflow.ts` (its `boardTip` input is the board tip the run read), the `Board` schema in `apps/factory/src/plan/board.ts`, and the carry record from t02 in `apps/factory/src/plan/carry.ts`.\n\nShow what changed after every tasks re-plan whose previous board was a tasks revision — a carry or a full re-plan; follow-on reasons show only on a carry. Work the list out in code, in the plan run where both boards exist, by comparing the previous board with the new one field by field — the summary, and per task the id, title, size, files, changes, brief, done, depends_on; a plain text compare would show a whole brief as changed — plus the added and dropped tasks. Add the follow-on reasons from the carry record when the run was a carry. Store the list on the board, a new optional `Board` field in `boardMeta` and `checkBoard()`, so every later render — an approval, an answer run — shows the same list.\n\nLink a compare between the two revisions: `commitLink()` in report.ts shows the pattern; the previous sha is the board tip the run read, the new one the published revision. Render through `neutralize()`, and count the section in `statusSizeErrors()`.\n\nWorkers-runtime tests in `plan.test.ts` show the list after a carry re-plan and after a full re-plan; unit tests in `report.test.ts` and `fit.test.ts` cover the compare and the count.",
       "done": [
         "`vp run ready` passes.",
-        "After a carry re-plan the status comment lists, per task, which fields changed, plus added and dropped tasks and the follow-on reasons, with a compare link between the two revisions.",
-        "The list is computed in code, stored on the board, and shown by later renders too (`apps/factory/src/workers-test/workflows/plan.test.ts`).",
+        "After every tasks re-plan whose previous board was a tasks revision, carry or full, the status comment lists which fields changed per task, plus added and dropped tasks, with a compare link; follow-on reasons only on a carry.",
+        "The list is computed in code, stored on the board, and shown by later renders (`apps/factory/src/workers-test/workflows/plan.test.ts`).",
         "`statusSizeErrors()` counts the what-changed section (`apps/factory/src/plan/fit.test.ts`)."
       ],
       "size": "M",
@@ -337,7 +342,7 @@
         "docs/agents/triage.md",
         ".agents/skills/plan/SKILL.md"
       ],
-      "brief": "Read AGENTS.md's plan section and code map (the `src/plan/` entry, the plan run's step list, the task-feedback rule), its triage section and `src/triage/` entry, `docs/agents/plan.md`, `docs/agents/triage.md`, and `.agents/skills/plan/SKILL.md`.\n\nThe merged code of t01 to t08 is in your clone; bring every page up to date with it.\n\n- AGENTS.md: the plan run's steps on a feedback-only re-plan (the carry turn, the whole-board check, the refusal path); the new exports — `answers.ts`'s carry decision, the merge and the carry record, `fit.ts`'s check with the previous board, `report.ts`'s done-item lines, refusal and what-changed renders; the task-feedback rule extended with the follow-on rule and the done-item quote. The triage step list's `mark-failed` now posts the comment.\n- `docs/agents/plan.md` and `docs/agents/triage.md`: step lists that match the code.\n- `.agents/skills/plan/SKILL.md`: tell the planner what a feedback-only re-plan returns (only the changed tasks, follow-ons listed with reasons) and that a writer can quote a done-item line.\n\nThe captain's pages are t07's. AGENTS.md has no captain entry today and needs none. Keep every rule as strong as the code: nothing here may loosen a check.",
+      "brief": "Read AGENTS.md's plan section and code map (the `src/plan/` entry, the plan run's step list, the task-feedback rule), its triage section and `src/triage/` entry, `docs/agents/plan.md`, `docs/agents/triage.md`, and `.agents/skills/plan/SKILL.md`.\n\nThe merged code of t01 to t08 is in your clone; bring every page up to date with it.\n\n- AGENTS.md: the plan run's steps on a feedback-only re-plan (t01's carry decision, no questions round, the carry turn, the merge, the whole-board check, the refusal path); the new `plan/carry.ts` in the `src/plan/` entry; the new exports — `answers.ts`'s carry decision, the merge and the carry record, `fit.ts`'s check with the previous board, `report.ts`'s done-item lines, refusal and what-changed renders; the task-feedback rule extended with the follow-on rule and the done-item quote. The triage step list's `mark-failed` now posts the comment.\n- `docs/agents/plan.md` and `docs/agents/triage.md`: step lists that match the code.\n- `.agents/skills/plan/SKILL.md`: tell the planner what a feedback-only re-plan returns (only the changed tasks, follow-ons listed with reasons, a broader change declared, never planned) and that a writer can quote a done-item line.\n\nThe captain's pages are t07's. AGENTS.md has no captain entry today and needs none. Keep every rule as strong as the code: nothing here may loosen a check.",
       "done": [
         "`vp run ready` passes.",
         "AGENTS.md's plan section and code map name the carry re-plan end to end, and its triage section names the failure comment in `mark-failed`.",
@@ -349,6 +354,7 @@
       "merge": "person"
     }
   ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -379,69 +385,8 @@
       "by": "Dunqing",
       "at": "2026-12-16T05:41:42Z",
       "comment": null
-    },
-    {
-      "question": "q4",
-      "asked_at": "2026-12-16T05:51:35.709Z",
-      "kind": "recommended",
-      "option": "b",
-      "text": null,
-      "by": null,
-      "at": null,
-      "comment": null
     }
   ],
-  "replan": true,
-  "answers_read_through": 7760871064,
-  "questions_round": 1,
-  "feedback": [
-    {
-      "task": "t01",
-      "text": "- Carry only when no answer was recorded after `planned_at`, except detail option ticks: a `replan: true` board can hold a design or Other answer from an earlier re-plan that failed, and a carry would never plan it. Add a test with a `replan: true` board holding a design answer.\n- Count a comment as a quote-reply only if `quotedItems()` finds an item in it, nothing comes before the first quote, it isn't a quote of the whole status comment, and it wasn't edited after `planned_at`. An `@oxc-captain` command doesn't block a carry.",
-      "by": "Dunqing",
-      "at": "2026-12-16T05:55:43Z",
-      "comment": 7760871064,
-      "revision": "389a56f2d4f987d8526fff0fb1e48e394b0c4859"
-    },
-    {
-      "task": "t02",
-      "text": "- Work out the follow-on reach in code from the previous board's areas, `changes` and `depends_on`, one hop from the named tasks, not from what the planner returns. A widened area must not make every task a follow-on.\n- Dropping an unnamed task outside that reach is the broader-change refusal (q2), not something a reason allows; otherwise a board like #236's 2099afd would pass.\n- Keep `out_of_scope` byte for byte on a carry, and keep the summary or show the new one in the what-changed list.\n- Cap each reason in the schema (for example 200 characters), since t06 renders them and the size check counts them.\n- Say how the merged board goes back into `validatePlan()`'s input shape.\n- If the merge lives in a new `plan/carry.ts`, it must be in t05's and t06's areas too, or keep it out of a new file.",
-      "by": "Dunqing",
-      "at": "2026-12-16T05:55:43Z",
-      "comment": 7760871064,
-      "revision": "389a56f2d4f987d8526fff0fb1e48e394b0c4859"
-    },
-    {
-      "task": "t03",
-      "text": "- The refusal comment names both ways forward: quote-reply the extra tasks' lines, or add `plan: run` for a full re-plan. After a refusal the status comment must not still say the factory is planning again.",
-      "by": "Dunqing",
-      "at": "2026-12-16T05:55:43Z",
-      "comment": 7760871064,
-      "revision": "389a56f2d4f987d8526fff0fb1e48e394b0c4859"
-    },
-    {
-      "task": "t04",
-      "text": "- On a carry, skip the questions round: `#planFrom` runs `#questionsRound` first today, and a new design question there publishes a questions revision with no tasks, which then re-plans everything. A done item shows a carry run makes no `questions` prompt.\n- Add a workers test that a change to an unnamed task is refused through the fix round and ends `plan-invalid`.",
-      "by": "Dunqing",
-      "at": "2026-12-16T05:55:43Z",
-      "comment": 7760871064,
-      "revision": "389a56f2d4f987d8526fff0fb1e48e394b0c4859"
-    },
-    {
-      "task": "t05",
-      "text": "- Cut done-item lines to the room left in the comment, down to the id alone, instead of a fixed 300-character cut: 12 tasks of 8 maximum-length items is over `STATUS_BUDGET`, and q3 asked for a cut that keeps the size check passing. Test a 12-task board with 8 maximum-length items each.\n- Add `plan/prompt.ts` and its test to the area, so the carry prompt says only the quoted item may change. `taskLine()` is in `plan/answers.ts`.",
-      "by": "Dunqing",
-      "at": "2026-12-16T05:55:43Z",
-      "comment": 7760871064,
-      "revision": "389a56f2d4f987d8526fff0fb1e48e394b0c4859"
-    },
-    {
-      "task": "t06",
-      "text": "- Show the list after every tasks re-plan that has a previous tasks board, not only a carry; follow-on reasons only on a carry.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
-      "by": "Dunqing",
-      "at": "2026-12-16T05:55:43Z",
-      "comment": 7760871064,
-      "revision": "389a56f2d4f987d8526fff0fb1e48e394b0c4859"
-    }
-  ]
+  "replan": false,
+  "answers_read_through": 7760871064
 }
