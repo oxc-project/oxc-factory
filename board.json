@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 237,
+  "direction": {
+    "title": "The factory files its own issues from problems it finds",
+    "sha256": "bcae5c09385b136a14e002538ca1c64694d6d348c84fa70fb147513bb26b0502",
+    "updated_at": "2026-12-16T02:18:11Z"
+  },
+  "base_sha": "84b1bff77e83c29acb05776fa8d00f5861677cf2",
+  "plan_run": "plan-237-actions-49700303996",
+  "planned_at": "2026-12-16T02:23:20.432Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "The factory files its own issues for the problems it finds, so a writer sees them without watching runs. A new per-repository Durable Object takes reports: build, plan and review failures once the scheduler has given up on a task, and a cron sweep's finds — red main on the default branch, runs stuck in one stage, idle App pull requests, accepted commands that never got a run. It opens one `factory: self-filed` issue per problem, capped per day. A self-filed issue starts no run: every route ignores bots, so a person still starts each one.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "When the sweep finds main red, what happens to the factory's builds? The direction proposes holding them; the other choice keeps today's scheduling and only files the one main:red issue. This decides whether the plan includes the scheduler-hold task at all.",
+      "options": {
+        "a": "Hold them: no new build or fix round starts, nothing spends a retry or a round, running runs finish, and after main stays green for one full sweep the sweep advances every held board. One red main then files one issue, not a flood of gate failures.",
+        "b": "Builds carry on as today; the sweep only files the one main:red issue, and gate failures keep using each task's single retry."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "Environment keys: `agents.self_filing`, default off, plus the idle limits if they are per repository (q5), in `src/environment.ts` with tests; the schema lands before any repository sets the keys.",
+    "Filing pure core in a new `src/filing/`: report kinds and keys, the fixed list of fileable failures (q1), the daily cap with its own main:red and stuck-run budget (q3), fixed issue title and body, kept-over-cap records; unit tests.",
+    "The filing Durable Object: per-repository state (key-to-issue map, board registry recorded at approval, red-main record), writes through `connectApp()`, fallback listing by creator and label, the `factory: self-filed` label, `FACTORY_MAX_FILED_PER_DAY`, Worker wiring and workers-test fakes.",
+    "Failed runs report: the build's failure kind reaches the scheduler through `Builder`, which files only the kinds (q1) once a task is `failed` or `needs-person`; a plan run failed in the planner's own steps; review's `post-incomplete`.",
+    "Gate failures split by the base commit's CI, read once per base commit: a red base files one `main:red` issue a day, the factory's own check red on a green base files `env:broken`, otherwise the task's own failure files nothing.",
+    "The hold (q1): a `BoardFacts` field makes `nextActions()` hold new builds and fix rounds, spending no retry and no round, and the advance reads the hold from the Durable Object.",
+    "The sweep Workflow and the cron: `scheduled()` dispatches on `controller.cron` (q2), bump-deps stays Monday-only, the hold ends after one green sweep and advances held boards, and the website lists the sweep's runs and logs.",
+    "Stuck builds in the sweep: the board registry, each board's `status.json`, and stage limits from `BUILD_STEP_MS`, `FIX_STEP_MS` and the environment's build and check timeouts, never `UNKNOWN_RUN_MS`.",
+    "Idle App pull requests and accepted commands with no answer: thresholds (q5), read in the queue Durable Objects, never by listing comments; a planned task waiting for a person's merge is never filed.",
+    "The label is the factory's: the `factory:` prefix joins the ones triage's `selectClassificationLabels()` refuses, the captain's rules name it, and relay tests show an App-opened issue routes nowhere.",
+    "Docs, last, after the code tasks merge: AGENTS.md code map and rules, the captain design doc, docs/agents pages and README's Configuration section for the new binding and keys."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-16T02:23:20.432Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
