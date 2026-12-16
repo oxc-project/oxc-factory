@@ -352,7 +352,6 @@
       "merge": "person"
     }
   ],
-  "questions_round": 2,
   "answers": [
     {
       "question": "q1",
@@ -375,6 +374,81 @@
       "comment": null
     }
   ],
-  "replan": false,
-  "answers_read_through": 7757377101
+  "replan": true,
+  "answers_read_through": 7757595007,
+  "questions_round": 2,
+  "feedback": [
+    {
+      "task": "t02",
+      "text": "An absent `FACTORY_SANDBOX_BACKENDS` still allows both backends, but an empty or invalid value means `container` only, so a mistyped restriction never turns the runner on. Test both.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:00:32Z",
+      "comment": 7757595007,
+      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
+    },
+    {
+      "task": "t03",
+      "text": "- Drop `actions/checkout` and `actions/setup-node` from the allowlist: both declare `post:` steps, which would run after the relay. The template uses plain `run:` steps for checkout (git with no stored credentials) and the toolchain instead.\n- An allowlisted action counts only if its `action.yml` at the pinned SHA has no `post:`, no `post-if:` and no nested `uses:`; keep the list reviewed and checked in, with a test.\n- The lint also refuses: job-level `permissions`, more than one job, `container:` or `services:`, any trigger other than `workflow_dispatch` with no inputs, `${{ github.event` in a `run:` or `env:`, and `always()` or `continue-on-error`.\n- The relay step's `uses:` must pin a SHA that an oxc-factory release tag points at, so a fork's commit can't be pinned.\n- Record the `factory/sandbox` head SHA the check passed on and hand it to dispatch, so t04 can require it.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:00:32Z",
+      "comment": 7757595007,
+      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
+    },
+    {
+      "task": "t04",
+      "text": "- Check every claim against values the caller passes from the pending record t05 stores at dispatch (run id, repository id, owner id, expiry), never against the token's own claims.\n- `workflow_sha` and `job_workflow_sha` must equal the head SHA t03 recorded.\n- `actor_id` is the App bot's numeric id, fetched from the API once and cached; the code knows only its login today.\n- Refetch the JWKS at most once per few minutes on an unknown `kid`, and cap the token's size before parsing.\n- Test: a token for repository B that carries a run id pending for repository A is refused.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:00:32Z",
+      "comment": 7757595007,
+      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
+    },
+    {
+      "task": "t05",
+      "text": "- At dispatch, store `{ run_id, repository_id, repository_owner_id, agent Durable Object, expires_at }`, with `expires_at` from `start_timeout_ms`.\n- Take the `max_jobs` slot before dispatching, and test that nothing is dispatched over the cap.\n- Release a slot only when the run is confirmed finished or its alarm-based lease runs out, so a cancelled job that is still queued keeps its slot.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:00:32Z",
+      "comment": 7757595007,
+      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
+    },
+    {
+      "task": "t06",
+      "text": "- Rate-limit before any token work (per IP and overall), and use unverified claims only to find t05's pending record.\n- The audience is a fixed text binding holding the factory's URL, not the request's origin.\n- Hand the socket to the agent on a dedicated, tagged connection that bypasses the Agent and Think client protocol and its broadcasts. Tests: chat, state and RPC frames sent on the relay's socket do nothing, and the relay receives no broadcast.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:00:32Z",
+      "comment": 7757595007,
+      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
+    },
+    {
+      "task": "t07",
+      "text": "- Accept the relay only on t06's dedicated connection, never through the agent's client connections.\n- The exec protocol carries a per-request list of secret env keys, so the relay masks those values before it does anything else.\n- Move the maintainer's real end-to-end check to t10, since it can't run before t06 and t09 merge.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:00:32Z",
+      "comment": 7757595007,
+      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
+    },
+    {
+      "task": "t08",
+      "text": "Prepare's requests mark the clone token's env keys as secret, and a test shows it.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:00:32Z",
+      "comment": 7757595007,
+      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
+    },
+    {
+      "task": "t09",
+      "text": "- The template has no `actions/checkout` or `actions/setup-node`; checkout and toolchain setup are plain `run:` steps.\n- Masking: for every secret key a request lists, mask the value, its base64 form and the decoded token, before using it.\n- If the rootless container or the sandbox user can't be created, the relay runs nothing and exits with a fixed line.\n- Self-test positive controls: each probe first runs as the runner user outside the sandbox and must succeed there (token readable, `sudo` works, Docker socket reachable, a cache save works); inside the sandbox it must fail with the expected denial. Also probe the relay's own `/proc/<pid>/environ` and `169.254.169.254`, check the sandbox uid maps to a subuid and not the runner's uid, and pin the sandbox image by digest.\n- Logs: the self-test runs the relay as a child, captures stdout and stderr, compares them with the fixed-line list, and checks that `::add-mask::` comes before any other use of the token.\n- Replace the hostile `.git/config` check with: the original workspace's `.git/config` is unchanged after the relay exits.\n- The floor: add the relay directory, the fixed sandbox workflow and `sandbox-relay-test.yml` to the bump-deps floor too (it drops `.github/` today), with tests; add `apps/factory/src/runner/**` to `auto_merge_except.planned-task` in `.agents/policy.json`.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:00:32Z",
+      "comment": 7757595007,
+      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
+    },
+    {
+      "task": "t10",
+      "text": "- The setup section adds a Cloudflare Access Bypass application for `/sandbox`, the fixed audience binding, the relay's release-tag ruleset in oxc-factory, and granting the App Actions write.\n- Own the direction's end-to-end \"Done when\" checks as the board's final person check: the real dispatched job from t07, a test repository running triage, a build with fix rounds and a review on a runner, and a burst of events staying within `max_jobs`.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:00:32Z",
+      "comment": 7757595007,
+      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
+    }
+  ]
 }
