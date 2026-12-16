@@ -367,7 +367,6 @@
       "merge": "person"
     }
   ],
-  "questions_round": 2,
   "answers": [
     {
       "question": "q1",
@@ -390,6 +389,65 @@
       "comment": null
     }
   ],
-  "replan": false,
-  "answers_read_through": 7757595007
+  "replan": true,
+  "answers_read_through": 7757797102,
+  "questions_round": 2,
+  "feedback": [
+    {
+      "task": "t03",
+      "text": "- Define the relay's release-tag pattern (for example `sandbox-relay-v*`), the same one t10's ruleset protects, and accept a relay pin only when the SHA is what a tag matching that pattern points at.\n- `runs-on` accepts only an explicit allowlist of GitHub-hosted labels, checked in, with a test.\n- Add a test that pins the checked-in action allowlist itself, including that `actions/checkout` and `actions/setup-node` are not on it.\n- `defaultBranchHead` is in `github.ts`, not `environment.ts`.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:11:00Z",
+      "comment": 7757797102,
+      "revision": "420fc535a79b17649e46be168862264543e60a37"
+    },
+    {
+      "task": "t05",
+      "text": "- The pending record also stores the `workflow_sha` t03 checked and the prepare attempt it belongs to, and says where the bot's numeric `actor_id` is cached; t04 and t06 check against these stored values. Test it.\n- Keep the start deadline and the slot lease as separate values. `expires_at` from `start_timeout_ms` only bounds how long a run may take to connect. A connected run's lease is renewed while its relay stays connected, and the slot is released only when the GitHub API reports the run `completed`, or after a hard cap past GitHub's 6-hour job limit. Test that a job running longer than `start_timeout_ms` keeps its slot.\n- The per-repository budget is the second limit; the first is t06's global one.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:11:00Z",
+      "comment": 7757797102,
+      "revision": "420fc535a79b17649e46be168862264543e60a37"
+    },
+    {
+      "task": "t06",
+      "text": "- Rate-limit before any token work with a global limit that doesn't depend on the token (a Workers rate-limit binding, or a global Durable Object keyed by IP), then t05's per-repository budget.\n- The relay sends its token in a header, never the query string; test that a query-string token is refused.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:11:00Z",
+      "comment": 7757797102,
+      "revision": "420fc535a79b17649e46be168862264543e60a37"
+    },
+    {
+      "task": "t07",
+      "text": "- The pending run is tied to its prepare attempt: a relay from a stale attempt is refused and its run cancelled, a new `prepare()` cancels the previous run, and `destroy()` cancels the run through the API when the relay doesn't exit in time. Test each.\n- The Worker sends the exact strings to mask with each request, so the relay never parses the git header.\n- Note for the builder: hibernated sockets (`ctx.acceptWebSocket`) may be picked up by the SDK's connection list and broadcasts; tag the relay's socket so they aren't.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:11:00Z",
+      "comment": 7757797102,
+      "revision": "420fc535a79b17649e46be168862264543e60a37"
+    },
+    {
+      "task": "t08",
+      "text": "State which image the runner sandbox uses and that it has `/usr/bin/git` (for `TOKEN_GIT`), and whether prepare's bootstrap still runs on the runner.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:11:00Z",
+      "comment": 7757797102,
+      "revision": "420fc535a79b17649e46be168862264543e60a37"
+    },
+    {
+      "task": "t09",
+      "text": "- Positive controls: say how each one gets its target. A composite action's `run:` step may not see `ACTIONS_RUNTIME_TOKEN`, the cache URLs or `GITHUB_TOKEN`, so `sandbox-relay-test.yml` adds an allowlisted JavaScript action step with no post step that proves a cache save works and exposes the targets to the probe; mark which controls need it.\n- On a refused upgrade or a closed socket, the relay cleans up, exits with a fixed line and never reconnects; test it.\n- Feed hostile and malformed protocol frames to the real relay handler over a local socket, and compare its output with the fixed-line list.\n- Add `apps/factory/src/review/bump.ts` and a test, so bump-deps' review also refuses changes to the fixed sandbox workflow and the relay directory (today it lets any `.github/workflows/*.yml` re-pin auto-merge).\n- Make the floor's done item a concrete `bumpDepsForbidden` test.",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:11:00Z",
+      "comment": 7757797102,
+      "revision": "420fc535a79b17649e46be168862264543e60a37"
+    },
+    {
+      "task": "t10",
+      "text": "- The relay's release-tag ruleset uses t03's tag pattern, and the App is not a bypass actor on it.\n- Production's `FACTORY_SANDBOX_BACKENDS` is set to `container` until this task's end-to-end check passes.\n- Document the direction's item that a deployment allowing only `runner` needs no container bindings, or say which task makes it true.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
+      "by": "Dunqing",
+      "at": "2026-12-16T03:11:00Z",
+      "comment": 7757797102,
+      "revision": "420fc535a79b17649e46be168862264543e60a37"
+    }
+  ]
 }
