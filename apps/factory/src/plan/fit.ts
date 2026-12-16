@@ -25,6 +25,7 @@ import {
 } from "./board.ts";
 import type { RepoPolicy } from "../policy.ts";
 import { answeredInSameWords } from "./answers.ts";
+import { carryBoardErrors, type CarryCheckInput } from "./carry.ts";
 import { MAX_WEBSITE_URL_CHARS } from "../build/progress.ts";
 import { renderStatus, type StatusLinks } from "./report.ts";
 import type { BuildStatus } from "./status.ts";
@@ -361,6 +362,11 @@ export function questionsSizeErrors(revision: QuestionsRevision): string[] {
  * planner read: the root's names, each task's area files for `MAX_TASK_FILES`, and every file's
  * path, which a task's `changes` are resolved against. A board checked without them, as
  * `checkBoard()` is, passes as before.
+ *
+ * `carry` is the previous board, its feedback and its carry record, when a re-plan driven by
+ * feedback merged the board (`carryBoardErrors()`): the check then also refuses a task the
+ * feedback does not name and no follow-on lists that changed, a task dropped that no feedback
+ * names, and a question the re-plan did not keep as it was. A plan run passes none.
  */
 export function checkPlan(
   input: unknown,
@@ -368,10 +374,14 @@ export function checkPlan(
   root?: readonly string[],
   counts?: Readonly<Record<string, number>>,
   paths?: readonly string[],
+  carry?: CarryCheckInput,
 ): PlanCheck {
   const checked = validatePlan(input, policy, root, counts, paths);
   if (!checked.ok) return checked;
-  const errors = statusSizeErrors(checked.plan);
+  const errors = [
+    ...(carry === undefined ? [] : carryBoardErrors({ ...carry, plan: checked.plan })),
+    ...statusSizeErrors(checked.plan),
+  ];
   return errors.length > 0 ? { ok: false, errors } : checked;
 }
 

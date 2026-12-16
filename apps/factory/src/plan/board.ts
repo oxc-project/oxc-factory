@@ -93,6 +93,38 @@ const planOptions = z.preprocess(
 );
 
 /**
+ * One task as the planner returns it. Loose on purpose, like the plan: a task that breaks a limit
+ * comes back from `validatePlan()` with its errors, which the planner gets one chance to fix,
+ * instead of failing the prompt step. A carry re-plan returns the same fields for the tasks it
+ * changes and adds, so it shares this shape.
+ */
+export const planTaskOutput = z.object({
+  id: z.string().describe("t01, t02, ... in order"),
+  title: z.string().describe("At most 100 characters: what the task delivers"),
+  depends_on: z
+    .array(z.string())
+    .describe("Ids of the tasks that must land before this one starts"),
+  files: z
+    .array(z.string())
+    .describe(
+      "The task's file area: 1 to 20 path patterns, relative to the repository root. A directory ends in `/`; `*` and `?` match within a segment, and `**` (a whole segment) any number of segments",
+    ),
+  changes: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "The files this task's build will create or edit: at most 20 paths, relative to the repository root. A path that names a file at the commit, by its full path or by the relative form a brief uses (`build/builder.ts` for `apps/factory/src/build/builder.ts`), must lie in the task's area; one that names no file is a file the task creates, and is fine. Leave it out when unsure",
+    ),
+  brief: z
+    .string()
+    .describe(
+      "Markdown: the problem, and what to read first. No cap of its own, but every brief shares the plan's 64 KiB of JSON, so keep briefs to what the implementer needs. The status comment does not show briefs; the board page does",
+    ),
+  done: z.array(z.string()).describe("1 to 8 checkable conditions, each at most 300 characters"),
+  size: z.enum(["S", "M", "L"]).describe("S: under an hour; M: a few hours; L: a day or more"),
+});
+
+/**
  * What the planner returns. Loose on purpose: a plan that breaks a limit comes back from
  * `validatePlan()` with every error, which the planner gets one chance to fix, instead of failing
  * the prompt step.
@@ -103,39 +135,7 @@ export const planOutputSchema = z.object({
     .describe(
       "Markdown, at most 600 characters (2000 is refused): the goal and the approach in a short paragraph. The task table follows it, so no task list, file list or per-task detail",
     ),
-  tasks: z
-    .array(
-      z.object({
-        id: z.string().describe("t01, t02, ... in order"),
-        title: z.string().describe("At most 100 characters: what the task delivers"),
-        depends_on: z
-          .array(z.string())
-          .describe("Ids of the tasks that must land before this one starts"),
-        files: z
-          .array(z.string())
-          .describe(
-            "The task's file area: 1 to 20 path patterns, relative to the repository root. A directory ends in `/`; `*` and `?` match within a segment, and `**` (a whole segment) any number of segments",
-          ),
-        changes: z
-          .array(z.string())
-          .optional()
-          .describe(
-            "The files this task's build will create or edit: at most 20 paths, relative to the repository root. A path that names a file at the commit, by its full path or by the relative form a brief uses (`build/builder.ts` for `apps/factory/src/build/builder.ts`), must lie in the task's area; one that names no file is a file the task creates, and is fine. Leave it out when unsure",
-          ),
-        brief: z
-          .string()
-          .describe(
-            "Markdown: the problem, and what to read first. No cap of its own, but every brief shares the plan's 64 KiB of JSON, so keep briefs to what the implementer needs. The status comment does not show briefs; the board page does",
-          ),
-        done: z
-          .array(z.string())
-          .describe("1 to 8 checkable conditions, each at most 300 characters"),
-        size: z
-          .enum(["S", "M", "L"])
-          .describe("S: under an hour; M: a few hours; L: a day or more"),
-      }),
-    )
-    .describe(`1 to ${MAX_TASKS} tasks`),
+  tasks: z.array(planTaskOutput).describe(`1 to ${MAX_TASKS} tasks`),
   questions: z
     .array(
       z.object({
@@ -292,6 +292,22 @@ export interface BoardFeedback {
   revision: string;
 }
 
+/**
+ * What a re-plan driven by task feedback changed in the board it merged into, for the renders that
+ * show what changed (`mergeCarry()`): the named tasks it changed or dropped, the follow-ons it
+ * changed with the planner's reason, and the tasks it added or dropped, each with its reason.
+ */
+export interface CarryRecord {
+  /** The tasks the feedback names that the re-plan changed or dropped, by id. */
+  named: string[];
+  /** The tasks it changed that the feedback does not name, one hop from a named task, and why. */
+  follow_ons: { id: string; reason: string }[];
+  /** The tasks it added, and why. */
+  adds: { id: string; reason: string }[];
+  /** The tasks it dropped, and why. */
+  drops: { id: string; reason: string }[];
+}
+
 /** The direction issue a plan was made from, pinned by a hash of its title and body. */
 export interface DirectionPin {
   title: string;
@@ -343,6 +359,11 @@ export interface Board extends ValidPlan {
    */
   feedback?: BoardFeedback[];
   /**
+   * What the re-plan that merged this board changed, and why: present on a board a re-plan driven
+   * by task feedback merged (`mergeCarry()`), absent on one a plan run planned.
+   */
+  carry?: CarryRecord;
+  /**
    * Which shortcut wrote the board without a planner run: `implement` for a board the factory
    * wrote straight from the issue when a writer added `implement: run` (`implementBoard()`), and
    * `bug` for one a bug hand-off wrote from the triage agent's investigation (`bugBoard()`).
@@ -376,24 +397,22 @@ export type PlanCheck = { ok: true; plan: ValidPlan } | { ok: false; errors: str
 
 const strictText = (max: number) => z.string().trim().min(1).max(max);
 
+/** One task's shape as `validatePlan()` reads it, and as a carry re-plan's output reads it. */
+export const strictTask = z.object({
+  id: z.string().regex(/^t\d{2}$/, "must be t followed by two digits"),
+  title: strictText(100),
+  depends_on: z.array(z.string()).max(MAX_TASKS),
+  files: z.array(z.string().min(1).max(200)).min(1).max(MAX_TASK_PATTERNS),
+  // Optional, so a board planned before a task named its changes still validates.
+  changes: z.array(z.string().min(1).max(200)).max(MAX_TASK_PATTERNS).optional(),
+  brief: z.string().trim().min(1),
+  done: z.array(strictText(300)).min(1).max(8),
+  size: z.enum(["S", "M", "L"]),
+});
+
 const strictPlan = z.object({
   summary: strictText(2000),
-  tasks: z
-    .array(
-      z.object({
-        id: z.string().regex(/^t\d{2}$/, "must be t followed by two digits"),
-        title: strictText(100),
-        depends_on: z.array(z.string()).max(MAX_TASKS),
-        files: z.array(z.string().min(1).max(200)).min(1).max(MAX_TASK_PATTERNS),
-        // Optional, so a board planned before a task named its changes still validates.
-        changes: z.array(z.string().min(1).max(200)).max(MAX_TASK_PATTERNS).optional(),
-        brief: z.string().trim().min(1),
-        done: z.array(strictText(300)).min(1).max(8),
-        size: z.enum(["S", "M", "L"]),
-      }),
-    )
-    .min(1)
-    .max(MAX_TASKS),
+  tasks: z.array(strictTask).min(1).max(MAX_TASKS),
   questions: z
     .array(
       z.object({
@@ -607,18 +626,30 @@ function valueAt(input: unknown, path: readonly PropertyKey[]): unknown {
   return value;
 }
 
+/** How a schema issue names an entry of each list the planner returns. */
+const LIST_ENTRY_NAMES: Record<string, string> = {
+  tasks: "task",
+  questions: "question",
+  adds: "add",
+  drops: "drop",
+};
+
 /**
- * Where a schema issue is, for the planner to find: a task or question by its id when it has one
- * (`t05's brief`, not `tasks.4.brief`), else by its position (`task 5`).
+ * Where a schema issue is, for the planner to find: a task, question, add or drop by its id when it
+ * has one (`t05's brief`, not `tasks.4.brief`), else by its position (`task 5`).
  */
 function issueWhere(path: readonly PropertyKey[], input: unknown): string {
   const [list, index, ...rest] = path;
-  if ((list === "tasks" || list === "questions") && typeof index === "number") {
+  if (
+    typeof list === "string" &&
+    LIST_ENTRY_NAMES[list] !== undefined &&
+    typeof index === "number"
+  ) {
     const id = valueAt(input, [list, index, "id"]);
     const name =
       typeof id === "string" && /^[tq]\d{1,2}$/.test(id)
         ? id
-        : `${list === "tasks" ? "task" : "question"} ${index + 1}`;
+        : `${LIST_ENTRY_NAMES[list]} ${index + 1}`;
     if (rest.length === 0) return name;
     const [field, item] = rest;
     return typeof item === "number"
@@ -636,7 +667,7 @@ function issueWhere(path: readonly PropertyKey[], input: unknown): string {
  * A schema issue as the fix-plan round shows it: where, and for a length limit, the current
  * length and the limit (`t05's title is 112 characters; the limit is 100`).
  */
-function issueText(issue: z.core.$ZodIssue, input: unknown): string {
+export function issueText(issue: z.core.$ZodIssue, input: unknown): string {
   const where = issueWhere(issue.path, input);
   const value = valueAt(input, issue.path);
   if (issue.code === "too_big" && typeof issue.maximum === "number") {
@@ -1037,6 +1068,15 @@ const boardMeta = z.object({
     )
     .max(MAX_FEEDBACK)
     .optional(),
+  carry: z
+    .object({
+      named: z.array(z.string()),
+      follow_ons: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
+      adds: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
+      drops: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
+    })
+    .strict()
+    .optional(),
   source: z.enum(["implement", "bug"]).optional(),
 });
 
@@ -1274,6 +1314,72 @@ function checkQuestionsRevision(board: BoardMeta): BoardCheck {
   };
 }
 
+/**
+ * A board's plan fields, as `validatePlan()` reads them: a board stores a question's options as a
+ * lettered record, while `strictPlan` expects an array, so `checkBoard()` and a carry re-plan's
+ * merged board both come through here. Tasks' `build` and `merge` are dropped: the check sets
+ * them again from the policy.
+ */
+export function planFields(board: PlanBoard): PlanFields {
+  return {
+    summary: board.summary,
+    questions: board.questions.map((question) => ({
+      ...question,
+      options: Object.values(question.options),
+    })),
+    out_of_scope: board.out_of_scope,
+    tasks: board.tasks.map(({ build: _build, merge: _merge, ...task }) => task),
+  };
+}
+
+/** A board's plan fields, in the shape `validatePlan()` reads. */
+export interface PlanFields {
+  summary: unknown;
+  questions: PlanFieldQuestion[];
+  out_of_scope: unknown;
+  tasks: unknown[];
+}
+
+/** One of a board's questions as `validatePlan()` reads it: its options in letter order. */
+export interface PlanFieldQuestion {
+  id: unknown;
+  text: unknown;
+  options: unknown[];
+  recommended: unknown;
+  kind?: unknown;
+  tasks?: unknown;
+}
+
+/** What `planFields()` needs of a board: the loose shape `board.json` holds before the check. */
+export interface PlanBoard {
+  summary: unknown;
+  questions: readonly PlanBoardQuestion[];
+  out_of_scope: unknown;
+  tasks: readonly PlanBoardTask[];
+}
+
+interface PlanBoardQuestion {
+  id: unknown;
+  text: unknown;
+  options: Record<string, unknown>;
+  recommended: unknown;
+  kind?: unknown;
+  tasks?: unknown;
+}
+
+interface PlanBoardTask {
+  id?: unknown;
+  title?: unknown;
+  depends_on?: unknown;
+  files?: unknown;
+  changes?: unknown;
+  brief?: unknown;
+  done?: unknown;
+  size?: unknown;
+  build?: unknown;
+  merge?: unknown;
+}
+
 export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: string[] };
 
 /**
@@ -1314,17 +1420,14 @@ export function checkBoard(
   if (board.repo.toLowerCase() !== expected.repo.toLowerCase() || board.issue !== expected.issue) {
     return { ok: false, errors: [`${BOARD_FILE} is for ${board.repo}#${board.issue}`] };
   }
-  const questions = [];
   for (const question of board.questions) {
     const letters = Object.keys(question.options);
     if (letters.some((letter, index) => letter !== OPTION_LETTERS[index])) {
       return { ok: false, errors: [`${BOARD_FILE}: question options must be lettered a, b, ...`] };
     }
-    questions.push({ ...question, options: Object.values(question.options) });
   }
   // A questions revision asks its design questions and plans no tasks yet: it has its own shape.
   if (board.phase === "questions") return checkQuestionsRevision(board);
-  const tasks = board.tasks.map(({ build: _build, merge: _merge, ...task }) => task);
   // A board a shortcut wrote has one shape, and the factory builds its one task whatever the
   // policy says of its area: the build refuses those paths instead (`shortcutBoardErrors()`).
   const source = board.source ?? null;
@@ -1332,10 +1435,7 @@ export function checkBoard(
     const shape = shortcutBoardErrors(source, board);
     if (shape.length > 0) return { ok: false, errors: shape };
   }
-  const checked = validatePlan(
-    { summary: board.summary, tasks, questions, out_of_scope: board.out_of_scope },
-    policy,
-  );
+  const checked = validatePlan(planFields(board), policy);
   if (!checked.ok) return checked;
   // A shortcut board's area leaves out what the build refuses (`shortcutBoardErrors()`).
   if (source !== null) for (const task of checked.plan.tasks) task.build = "factory";
@@ -1393,6 +1493,7 @@ export function checkBoard(
       answers_read_through: readThrough,
       ...(round === 1 || round === 2 ? { questions_round: round } : {}),
       ...(board.feedback !== undefined ? { feedback: board.feedback } : {}),
+      ...(board.carry !== undefined ? { carry: board.carry } : {}),
       ...(source === null ? {} : { source }),
     },
   };
