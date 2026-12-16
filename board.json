@@ -354,7 +354,6 @@
       "merge": "person"
     }
   ],
-  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -387,6 +386,41 @@
       "comment": null
     }
   ],
-  "replan": false,
-  "answers_read_through": 7760871064
+  "replan": true,
+  "answers_read_through": 7761185812,
+  "questions_round": 1,
+  "feedback": [
+    {
+      "task": "t01",
+      "text": "- Check every writer comment created or edited after `planned_at`, not only the ones created after it: the planner reads every comment as it is now, so an older plain comment edited after `planned_at` changes the direction and must block a carry. Test it.",
+      "by": "Dunqing",
+      "at": "2026-12-16T06:11:48Z",
+      "comment": 7761185812,
+      "revision": "3c9b97d7c522b549dbd0315a225703e86670bc0b"
+    },
+    {
+      "task": "t02",
+      "text": "- State one drop rule in both the validation and the check: only a named task may be dropped.\n- Name the merged board's metadata: it takes the new run's `plan_run`, `planned_at`, `base_sha` and pin, and the previous board's `answers_read_through`; `checkPlan()` gets the previous board and its feedback.",
+      "by": "Dunqing",
+      "at": "2026-12-16T06:11:48Z",
+      "comment": 7761185812,
+      "revision": "3c9b97d7c522b549dbd0315a225703e86670bc0b"
+    },
+    {
+      "task": "t03",
+      "text": "- Add a carry fix prompt that asks for the changed tasks again, or the broader-change declaration. `fixPlanPrompt()` says \"Return the whole plan again\", which conflicts with the carry schema.",
+      "by": "Dunqing",
+      "at": "2026-12-16T06:11:48Z",
+      "comment": 7761185812,
+      "revision": "3c9b97d7c522b549dbd0315a225703e86670bc0b"
+    },
+    {
+      "task": "t04",
+      "text": "- Add `plan/direction.ts` and its test to the area, and give `DirectionComment` the comment's `id` and `updatedAt`: today it holds only the author, created time and body, so t01 has no edit time to check.\n- The carry fix round uses t03's carry fix prompt with t02's schema, and checks the result against the previous board again.\n- On a broader-change refusal, post only t03's comment and return `refused`; don't call `#refusePlan`, which posts its own \"cannot be written\" comment.",
+      "by": "Dunqing",
+      "at": "2026-12-16T06:11:48Z",
+      "comment": 7761185812,
+      "revision": "3c9b97d7c522b549dbd0315a225703e86670bc0b"
+    }
+  ]
 }
