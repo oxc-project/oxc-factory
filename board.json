@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 243,
+  "direction": {
+    "title": "A re-plan rewrites the whole board, not only the tasks the feedback names",
+    "sha256": "753fa9a7f19a1a5d3cd9c378025926a21f1a280325cd235977a1f87d4cca631b",
+    "updated_at": "2026-12-16T05:34:17Z"
+  },
+  "base_sha": "84b1bff77e83c29acb05776fa8d00f5861677cf2",
+  "plan_run": "plan-243-actions-49727521868",
+  "planned_at": "2026-12-16T05:39:17.481Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "A re-plan today rewrites the whole board: tasks and answered questions the feedback never named can change or vanish, and only the planner's word keeps them. The plan: tell a feedback-only re-plan apart in code, have the planner return only the tasks it changes with every forced follow-on listed and reasoned, merge that into the previous board in code, and refuse a board that changes anything else or drops an answered question. Then quotable done-item lines, a what-changed list per re-plan, and the captain reads to compare revisions.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Which parts of the direction does this board cover? Point 1 carries unnamed tasks over in code; point 2 checks the result; point 3 gives each done item a quotable line; point 4 lists what changed between two board revisions; point 5 gives the captain the reads it needs to compare revisions (a read_file tool at a ref, and patches in read_commit), which phase 5 of #239 also calls for.",
+      "options": {
+        "a": "Points 1 and 2 only, the fix: carry unnamed tasks and answered questions over in code, and refuse a board that changes what no one named. The review aids wait for their own direction.",
+        "b": "Points 1 to 4: the fix, plus quotable done-item lines and the what-changed list, all inside the plan agent. The captain reads stay with #239 phase 5.",
+        "c": "All five points: the fix and the review aids, plus one task of its own for the captain's read_file tool and read_commit patches (the direction's full proposal)."
+      },
+      "recommended": "c",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "When feedback on one task makes the planner want to change more than the follow-ons it may list (a dependency, a shared file, a renamed export) — say the approach of another task no longer holds — what happens? This is the direction's own open question: should the planner ask instead of doing it?",
+      "options": {
+        "a": "The run refuses and comments what broader change is needed and why. The writer names the extra tasks by quote-replying their Task lines, or adds plan: run for a full re-plan as today. No new board state; every change stays named by a person.",
+        "b": "The planner asks on the board: it publishes the named changes with a question naming the extra tasks; the writer's tick records it, starts the re-plan, and the check then counts those tasks as named. Costs new answer machinery and a questions round.",
+        "c": "The planner declares a full re-plan in the same run; the factory plans the whole board as today and the status comment says why. Fastest, but changes land that no writer named."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q3",
+      "text": "Point 3: where does each done item get its own quotable line, such as `Task t03 done 2: ...`, so a writer can change just that item by quote-reply? Briefs left the status comment for the website's board page in #89; the comment's budget is about 28 KB (STATUS_BUDGET), and done items are up to 8 per task, 300 characters each.",
+      "options": {
+        "a": "In the status comment, inside the collapsed 'How to change the plan' section: one line per done item, the item's text cut so the size check still passes. Quote-reply then works from GitHub's own UI.",
+        "b": "On the website's board page: each done item gets an anchor id and the quotable line to copy into a comment. The status comment stays as small as today, but the writer types the line by hand.",
+        "c": "Both: the lines in the comment when they fit its budget, and anchor ids on the board page always."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "Detect in code that a re-plan is driven only by task feedback: same direction pin and base_sha as the board, and no writer comment since planned_at that is not a quote-reply (plan/answers.ts, plan/direction.ts, plan/workflow.ts, unit tests).",
+    "The planner's turn for that run: a prompt and output schema that return only the changed tasks, every forced follow-on change with its reason, and per q2 the path when the change is broader (plan/prompt.ts, plan/board.ts, tests).",
+    "Merge that partial plan into the previous board and publish it: unnamed tasks and answered questions kept byte for byte, follow-ons recorded on the board; checkPlan() runs on the whole merged board (plan/workflow.ts, plan/board.ts, workers-test/workflows/plan.test.ts).",
+    "The re-plan check: refuse a board that changes a task outside the feedback's tasks and the listed follow-ons, or drops an answered question or a task with no reason; the fix-plan round gets the errors (plan/board.ts, plan/fit.ts, plan/workflow.ts, plan/report.ts).",
+    "Quotable done-item lines per q3: render them, quotedItems() reads the new line kind, feedback records the item it is about, and the comment size check counts them (plan/report.ts, plan/answers.ts, plan/fit.ts, plan/board.ts).",
+    "After a re-plan the status comment lists which tasks and which fields changed, worked out in code, with a compare link between the two revisions (plan/report.ts, plan/fit.ts, plan/branch.ts, plan/workflow.ts).",
+    "The captain's reads per q1: a read_file tool that reads a file at a ref, and file patches in read_commit (apps/factory/src/captain/).",
+    "The plan skill (.agents/skills/plan/SKILL.md), docs/agents/plan.md and AGENTS.md's code map brought up to date; the last task, after every task that changes behavior."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-16T05:39:17.481Z",
+      "kind": "recommended",
+      "option": "c",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-16T05:39:17.481Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-16T05:39:17.481Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
