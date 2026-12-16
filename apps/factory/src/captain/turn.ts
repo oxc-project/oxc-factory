@@ -11,6 +11,7 @@ import {
   createCaptainReads,
   readCheckRunsSchema,
   readCommitSchema,
+  readFileSchema,
   readIssueSchema,
   readJobLogSchema,
   readPullRequestSchema,
@@ -75,6 +76,7 @@ export const READ_TOOL_NAMES = [
   "read_issue",
   "read_pull_request",
   "read_commit",
+  "read_file",
   "read_check_runs",
   "read_job_log",
 ] as const;
@@ -86,6 +88,7 @@ export const READ_TOOL_PERMISSIONS = {
   read_issue: "issues",
   read_pull_request: "pull_requests",
   read_commit: "contents",
+  read_file: "contents",
   read_check_runs: "checks",
   read_job_log: "actions",
 } as const satisfies Record<(typeof READ_TOOL_NAMES)[number], keyof ReadPermissions>;
@@ -161,6 +164,14 @@ export function createTurnReads(load: () => Promise<readonly TurnClient[]>): Cap
       run: async (input) => {
         const reads = await serving("read_commit", input.repo);
         return typeof reads === "string" ? reads : reads.read_commit.run(input);
+      },
+    },
+    read_file: {
+      description: readFileSchema.description ?? "",
+      parameters: readFileSchema,
+      run: async (input) => {
+        const reads = await serving("read_file", input.repo);
+        return typeof reads === "string" ? reads : reads.read_file.run(input);
       },
     },
     read_check_runs: {
