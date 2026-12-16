@@ -1,3 +1,4 @@
+import { repositoryOf } from "../agents.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
@@ -17,8 +18,13 @@ export class TriageAgent extends QueuedSandboxAgent<Trigger> {
     return SYSTEM_PROMPT;
   }
 
-  protected repository(): string {
-    return this.env.TRIAGE_REPO;
+  /**
+   * The repository this issue's runs work on: its instance's own, since the agent is named
+   * `${repository}#${issue}` (`triageAgent()`). Public, so the run it started reads it from the
+   * agent, which is the only place a deployment of several repositories keeps it.
+   */
+  override repository(): string {
+    return repositoryOf(this.name);
   }
 
   protected runId(trigger: Trigger): string {

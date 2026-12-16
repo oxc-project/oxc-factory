@@ -1,3 +1,4 @@
+import { repositoryOf } from "../agents.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
 import type { RecordedVerdict } from "./planned.ts";
@@ -52,8 +53,13 @@ export class ReviewAgent extends QueuedSandboxAgent<Trigger> {
     return (await this.ctx.storage.get<string>(`${REBASE_PREFIX}${headSha}`)) ?? null;
   }
 
-  protected repository(): string {
-    return this.env.REVIEW_REPO;
+  /**
+   * The repository this pull request's runs work on: its instance's own, since the agent is
+   * named `${repository}#${pr}` (`reviewAgent()`). Public, so the run it started reads it from
+   * the agent, which is the only place a deployment of several repositories keeps it.
+   */
+  override repository(): string {
+    return repositoryOf(this.name);
   }
 
   protected runId(trigger: Trigger): string {

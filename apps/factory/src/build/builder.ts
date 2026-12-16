@@ -10,14 +10,15 @@ import { scheduleVerdict } from "../review/planned.ts";
 import { buildTrigger, currentRunId } from "./trigger.ts";
 
 /**
- * The builder, or null while the Worker has no build agent bound (row 7 of the M2 spec's §8 binds
+ * The builder for the runs of `repository` (the plan run's own, since one deployment serves
+ * several), or null while the Worker has no build agent bound (row 7 of the M2 spec's §8 binds
  * it): the scheduler then starts nothing and records nothing.
  */
-export function createBuilder(env: Env): Builder | null {
+export function createBuilder(env: Env, repository: string): Builder | null {
   if (!hasBuildAgent(env)) return null;
   return {
     async outcome(issue, board, task, approvedAt) {
-      const agent = await buildAgent(env, issue, task.id);
+      const agent = await buildAgent(env, repository, issue, task.id);
       // The same attempt's id from before runs were named by revision (`LegacyBuildTrigger`).
       return agent.outcome(
         currentRunId(issue, board, task),
@@ -33,13 +34,13 @@ export function createBuilder(env: Env): Builder | null {
      * (`null` on a verdict recorded before the factory kept them).
      */
     async review(_issue, _task, pr, head) {
-      const agent = await reviewAgent(env, pr);
+      const agent = await reviewAgent(env, repository, pr);
       const recorded = await agent.verdict(head);
       return { verdict: scheduleVerdict(recorded), counts: recorded?.counts ?? null };
     },
     async dispatch(issue, action) {
       const trigger = buildTrigger(issue, action);
-      const agent = await buildAgent(env, issue, action.task);
+      const agent = await buildAgent(env, repository, issue, action.task);
       const result = await agent.enqueue(trigger);
       log("build-dispatched", { trigger, ...result });
     },

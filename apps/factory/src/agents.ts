@@ -1,6 +1,12 @@
 /**
  * The agents' Durable Objects, by what each one is for. The bindings refer to this Worker by
  * name, so their generated types are untyped.
+ *
+ * One deployment may serve several repositories: `TRIAGE_REPO`, `PLAN_REPO` and `REVIEW_REPO`
+ * list them (see `repositories()`), and every instance is named after the repository it serves
+ * (`${repository}#${issue}`), so two repositories' issues with the same number never share a
+ * conversation, a sandbox or a run queue. The lookups below take the repository their run works
+ * on, and each agent answers its own (`repositoryOf()` of its name).
  */
 import { getAgentByName } from "agents";
 import type { BuildAgent } from "./build/agent.ts";
@@ -12,16 +18,47 @@ import type { RebaseQueueAgent } from "./rebase/queue.ts";
 import type { ReviewAgent } from "./review/agent.ts";
 import type { TriageAgent } from "./triage/agent.ts";
 
+/**
+ * The repositories a list binding names: `owner/repo` values separated by commas, or by any
+ * whitespace. A binding that names one repository is a list of one.
+ */
+export function repositories(binding: string): string[] {
+  return binding.split(/[\s,]+/).filter((repository) => repository !== "");
+}
+
+/** The repository `binding` lists that `fullName` names, in the list's own spelling, or null. */
+export function matchRepository(binding: string, fullName: string | undefined): string | null {
+  if (fullName === undefined) return null;
+  const wanted = fullName.toLowerCase();
+  return repositories(binding).find((repository) => repository.toLowerCase() === wanted) ?? null;
+}
+
+/** Whether `binding` lists `repository`, whatever the case of either. */
+export function servesRepository(binding: string, repository: string): boolean {
+  return matchRepository(binding, repository) !== null;
+}
+
+/**
+ * The repository an agent instance serves: its name's part before the `#`, since every lookup
+ * here names an instance `${repository}#${issue}`. So a run asks its own agent for its
+ * repository, and one deployment's runs on two repositories never mix.
+ */
+export function repositoryOf(name: string): string {
+  const hash = name.indexOf("#");
+  if (hash <= 0) throw new Error(`The agent's name ${name} names no repository`);
+  return name.slice(0, hash);
+}
+
 /** One bump-deps agent (and sandbox) per target repository. */
 export function bumpAgent(env: Env) {
   const namespace = env.BUMP_AGENT as DurableObjectNamespace<BumpAgent>;
   return getAgentByName<Env, BumpAgent>(namespace, env.TARGET_REPO);
 }
 
-/** One triage agent (conversation, sandbox, and run queue) per issue. */
-export function triageAgent(env: Env, issue: number) {
+/** One triage agent (conversation, sandbox, and run queue) per issue of `repository`. */
+export function triageAgent(env: Env, repository: string, issue: number) {
   const namespace = env.TRIAGE_AGENT as DurableObjectNamespace<TriageAgent>;
-  return getAgentByName<Env, TriageAgent>(namespace, `${env.TRIAGE_REPO}#${issue}`);
+  return getAgentByName<Env, TriageAgent>(namespace, `${repository}#${issue}`);
 }
 
 /** One captain agent (conversation, record, and run queue) per issue or pull request. */
@@ -30,10 +67,10 @@ export function captainAgent(env: Env, issue: number) {
   return getAgentByName<Env, CaptainAgent>(namespace, `${env.CAPTAIN_REPO}#${issue}`);
 }
 
-/** One review agent (conversation, sandbox, and run queue) per pull request. */
-export function reviewAgent(env: Env, pr: number) {
+/** One review agent (conversation, sandbox, and run queue) per pull request of `repository`. */
+export function reviewAgent(env: Env, repository: string, pr: number) {
   const namespace = env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>;
-  return getAgentByName<Env, ReviewAgent>(namespace, `${env.REVIEW_REPO}#${pr}`);
+  return getAgentByName<Env, ReviewAgent>(namespace, `${repository}#${pr}`);
 }
 
 /** One rebase agent (conversation, sandbox, and run queue) per pull request. */
@@ -48,10 +85,10 @@ export function rebaseQueueAgent(env: Env): DurableObjectStub<RebaseQueueAgent> 
   return namespace.getByName(env.REBASE_REPO);
 }
 
-/** One plan agent (conversation, sandbox, and run queue) per direction issue. */
-export function planAgent(env: Env, issue: number) {
+/** One plan agent (conversation, sandbox, and run queue) per direction issue of `repository`. */
+export function planAgent(env: Env, repository: string, issue: number) {
   const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
-  return getAgentByName<Env, PlanAgent>(namespace, `${env.PLAN_REPO}#${issue}`);
+  return getAgentByName<Env, PlanAgent>(namespace, `${repository}#${issue}`);
 }
 
 /** The build agents' namespace, or null while the Worker has no `BUILD_AGENT` binding. */
@@ -68,9 +105,12 @@ export function hasBuildAgent(env: Env): boolean {
   return buildNamespace(env) !== null;
 }
 
-/** One build agent (conversation, sandbox, and run queue) per planned task: `owner/repo#N/tNN`. */
-export function buildAgent(env: Env, issue: number, task: string) {
+/**
+ * One build agent (conversation, sandbox, and run queue) per planned task of `repository`:
+ * `owner/repo#N/tNN`.
+ */
+export function buildAgent(env: Env, repository: string, issue: number, task: string) {
   const namespace = buildNamespace(env);
   if (!namespace) throw new Error("The Worker has no BUILD_AGENT binding");
-  return getAgentByName<Env, BuildAgent>(namespace, `${env.PLAN_REPO}#${issue}/${task}`);
+  return getAgentByName<Env, BuildAgent>(namespace, `${repository}#${issue}/${task}`);
 }

@@ -425,8 +425,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   /** Whether this run set (or tried to set) `plan: planning`, which its end then removes. */
   #planning = false;
 
+  /**
+   * The repository this run works on, `owner/repo`: the agent's own, since one agent serves one
+   * repository. Read at the start of `run()`, before any step, from the agent that started the
+   * run; a read, so a replay reads the same.
+   */
+  #repository = "";
+
   get #repo(): RepoRef {
-    return parseRepo(this.env.PLAN_REPO);
+    return parseRepo(this.#repository);
   }
 
   get #creds(): AppCredentials {
@@ -451,6 +458,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   ): Promise<PlanResult> {
     const trigger = event.payload;
     const runId = event.instanceId;
+    this.#repository = await this.agent.repository();
     this.#planning = false;
     let result: PlanResult;
     let failed: FailureCause | null = null;
@@ -745,7 +753,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
   async #plan(trigger: LabelTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
     const loaded = await step.do("load-direction", GITHUB_RETRY, async () => {
-      log("plan-start", { runId, repo: this.env.PLAN_REPO, trigger });
+      log("plan-start", { runId, repo: this.#repository, trigger });
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const loadedDirection = await loadDirection(github, this.#repo, trigger);
       if ("skip" in loadedDirection) {
@@ -804,7 +812,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     issue: number,
     loaded: { direction: Direction; previousBoard: string | null; boardTip: string | null },
   ): Promise<PlanResult> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const { direction, previousBoard } = loaded;
     // Earlier runs are on the issue as comments and on the board branch; this run starts a fresh
     // conversation. A step, so a replay never clears a prompt this run already submitted.
@@ -948,7 +956,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       previousBoard: string | null;
     },
   ): Promise<{ ok: true; revision: QuestionsRevision | null } | { ok: false; result: PlanResult }> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const previousRound = questionsRoundOf(input.previousBoard, input.direction.pin.sha256);
     // A design question a writer already answered in the same words, for this title and body, is
     // settled, not asked again: a round of only those plans the tasks (`checkQuestions()`).
@@ -1022,7 +1030,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       content: { phase: "questions"; revision: QuestionsRevision } | { plan: ValidPlan };
     },
   ): Promise<PlanResult> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const branch = planBranch(input.issue);
     const { direction, headSha } = input;
     const previous = previousAnswers(input.previousBoard);
@@ -1180,7 +1188,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       !policy.ok ||
       !checkApprovedBoard(
         { board: read.board, approval: read.approval, status: read.status },
-        { repo: this.env.PLAN_REPO, issue, approvedSha: read.approvedSha },
+        { repo: this.#repository, issue, approvedSha: read.approvedSha },
         policy.policy,
         STATUS_CAPS,
       ).ok;
@@ -1233,7 +1241,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<PlanResult> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const branch = planBranch(trigger.issue);
 
     const loaded = await step.do("load-approval", GITHUB_RETRY, async () => {
@@ -1437,7 +1445,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     runId: string,
     step: ThinkWorkflowStep,
   ): Promise<PlanResult> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const branch = planBranch(trigger.issue);
     const label = IMPLEMENT_LABEL.name;
 
@@ -1626,7 +1634,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * triage stays off it (`isPlanLabel()`).
    */
   async #bug(trigger: BugTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const branch = planBranch(trigger.issue);
 
     type Load = { skip: string } | { refuse: string; details?: string[] } | { text: string };
@@ -1940,7 +1948,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * status comment is rendered from the board again, which undoes stray ticks.
    */
   async #answer(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const branch = planBranch(trigger.issue);
 
     const loaded = await step.do("load-answers", GITHUB_RETRY, async () => {
@@ -2232,7 +2240,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               deliveryId: `${runId}-tasks`,
               tip: recorded,
             };
-            const result = await (await planAgent(this.env, trigger.issue)).enqueue(next);
+            const result = await (
+              await planAgent(this.env, this.#repository, trigger.issue)
+            ).enqueue(next);
             log("tasks-requested", { runId, trigger: next, ...result });
             return result;
           })
@@ -2307,7 +2317,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * revision it was started for, so a later answer's own run plans the tasks it answered.
    */
   async #tasks(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const branch = planBranch(trigger.issue);
 
     const loaded = await step.do("load-tasks", GITHUB_RETRY, async () => {
@@ -2378,7 +2388,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * of showing tasks as building that nothing builds.
    */
   #builder(): Builder | null {
-    return createBuilder(this.env);
+    return createBuilder(this.env, this.#repository);
   }
 
   /**
@@ -2425,7 +2435,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     runId: string,
     trigger: PlanTrigger,
   ): Promise<PlanResult> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const issue = trigger.issue;
     const branch = planBranch(issue);
     const builder = this.#builder();

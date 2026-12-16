@@ -86,7 +86,7 @@ const THREADS: SeedThread[] = [
 /** The review agent's Durable Object: a real one, whose `env` is the Worker's. */
 function reviewAgent(): DurableObjectStub<ReviewAgent> {
   const namespace = env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>;
-  return namespace.getByName(`${env.REVIEW_REPO}#${PR}`);
+  return namespace.getByName(`${REPO}#${PR}`);
 }
 
 /** The plan agent's Durable Object, for seeding the board the merge rule reads. */

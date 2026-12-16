@@ -11,21 +11,26 @@
  * its first step re-reads the issue or pull request the trigger (the Workflow's params) names,
  * which is what the fake GitHub's record of the calls shows.
  */
+import { env, exports } from "cloudflare:workers";
 import type { WorkflowIntrospector } from "cloudflare:test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { type PlanTrigger, planRunId } from "../../plan/webhook.ts";
 import { rebaseRunId, type Trigger as RebaseTrigger } from "../../rebase/webhook.ts";
+import { triageRunId, type Trigger as TriageTrigger } from "../../triage/webhook.ts";
 import type { WebhookPayload } from "../../webhook.ts";
 import { fakeGitHub } from "../fakes/github.ts";
 import { reset, setupFakes, teardownFakes, trackAll, trackRun } from "../fakes/runs.ts";
 import { type Delivery, post, postUnsigned } from "./delivery.ts";
 
 const REPO = "oxc-project/oxc-factory";
+/** The second repository the test Worker's `TRIAGE_REPO` lists. */
+const SECOND_REPO = "oxc-project/oxc";
 const ISSUE = 7;
 const PR = 3;
 const PLAN_DELIVERY = "11111111-1111-4111-8111-111111111111";
 const MERGE_DELIVERY = "22222222-2222-4222-8222-222222222222";
 const IGNORED_DELIVERY = "33333333-3333-4333-8333-333333333333";
+const TRIAGE_DELIVERY = "44444444-4444-4444-8444-444444444444";
 const MAINTAINER = { login: "maintainer", type: "User" };
 /** The Workflows a webhook delivery can start; nothing else runs work of its own. */
 const WORKFLOWS = ["PLAN_WORKFLOW", "REVIEW_WORKFLOW", "REBASE_WORKFLOW", "TRIAGE_WORKFLOW"];
@@ -65,6 +70,17 @@ function mergeLabeled(): WebhookPayload {
   };
 }
 
+/** An `issues.opened` delivery for `repository`, before a test bends it. */
+function opened(repository: string): WebhookPayload {
+  const reporter = { login: "reporter", type: "User" };
+  return {
+    action: "opened",
+    sender: reporter,
+    repository: { full_name: repository },
+    issue: { number: ISSUE, state: "open", user: reporter, labels: [] },
+  };
+}
+
 /** Opens the introspection of every Workflow a delivery could start, to show it started none. */
 async function trackEveryWorkflow(): Promise<WorkflowIntrospector[]> {
   return await Promise.all(WORKFLOWS.map(async (workflow) => await trackAll(workflow)));
@@ -77,20 +93,34 @@ async function runsSeen(introspectors: readonly WorkflowIntrospector[]): Promise
   );
 }
 
+/** Posts a manual `POST /triage` request, with the run token the Worker's bindings hold. */
+async function triage(body: unknown): Promise<Response> {
+  return await exports.default.fetch("https://factory.test/triage", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.FACTORY_RUN_TOKEN}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+/** The introspectors a test opened, which the test after it disposes. */
+let introspectors: WorkflowIntrospector[] = [];
+
+beforeAll(setupFakes);
+afterAll(teardownFakes);
+beforeEach(() => {
+  reset();
+  const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc-factory" });
+  github.seedPermission("maintainer", "admin");
+});
+afterEach(async () => {
+  for (const introspector of introspectors) await introspector.dispose();
+  introspectors = [];
+});
+
 describe("POST /webhook in the Workers runtime", () => {
-  let introspectors: WorkflowIntrospector[] = [];
-
-  beforeAll(setupFakes);
-  afterAll(teardownFakes);
-  beforeEach(() => {
-    reset();
-    const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc-factory" });
-    github.seedPermission("maintainer", "admin");
-  });
-  afterEach(async () => {
-    for (const introspector of introspectors) await introspector.dispose();
-  });
-
   it("starts the plan agent's run from a signed plan: run delivery", async () => {
     const github = fakeGitHub();
     github.seedIssue({ number: ISSUE, title: "Plan this direction", labels: ["plan: run"] });
@@ -172,6 +202,48 @@ describe("POST /webhook in the Workers runtime", () => {
     await run.dispose();
   });
 
+  it("routes a delivery from the second repository its bindings list, and ignores an unknown one", async () => {
+    // The fake serves one repository at a time, so this is the second one's own issue.
+    const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
+    github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
+    const trigger: TriageTrigger = { issue: ISSUE, kind: "opened", deliveryId: TRIAGE_DELIVERY };
+    const run = await trackRun<TriageTrigger>("TRIAGE_WORKFLOW", triageRunId(trigger));
+
+    const routed = await post({
+      event: "issues",
+      deliveryId: TRIAGE_DELIVERY,
+      payload: opened(SECOND_REPO),
+    });
+
+    // The delivery started the triage run of the issue it names.
+    expect(routed.status).toBe(202);
+    expect(await routed.json()).toEqual({ disposition: "started", id: triageRunId(trigger) });
+    // The run works on the delivery's own repository, not the first one the binding lists: its
+    // first step read that issue there.
+    await run.step("load-issue");
+    expect(github.requests).toContainEqual({
+      method: "GET",
+      url: expect.stringContaining(`/repos/${SECOND_REPO}/issues/${ISSUE}`),
+    });
+
+    // A repository no binding lists starts nothing, and says which one it was.
+    introspectors = await trackEveryWorkflow();
+    const unknown = await post({
+      event: "issues",
+      deliveryId: IGNORED_DELIVERY,
+      payload: opened("other/repo"),
+    });
+    expect(unknown.status).toBe(202);
+    expect(await unknown.json()).toEqual({
+      disposition: "ignored",
+      reason: "repository other/repo",
+    });
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+
+    await run.terminate();
+    await run.dispose();
+  });
+
   it("refuses an unsigned delivery and starts nothing", async () => {
     introspectors = await trackEveryWorkflow();
 
@@ -218,5 +290,37 @@ describe("POST /webhook in the Workers runtime", () => {
       expect(await response.json(), why).toEqual({ disposition: "ignored", reason });
     }
     expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+  });
+});
+
+describe("POST /triage in the Workers runtime", () => {
+  it("triages the repository the request names, and refuses one no binding lists", async () => {
+    // The fake serves one repository at a time, so this is the second one's own issue.
+    const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
+    github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
+    const runs = await trackAll("TRIAGE_WORKFLOW");
+    introspectors = [runs];
+
+    const started = await triage({ issue: ISSUE, repo: SECOND_REPO });
+    expect(started.status).toBe(202);
+    const answer = (await started.json()) as { disposition: string; id: string };
+    expect(answer.disposition).toBe("started");
+
+    // The run works on the repository the request named, not the first one the binding lists:
+    // its first step read that issue there.
+    const [instance] = await runs.get();
+    await instance!.waitForStepResult({ name: "load-issue" });
+    expect(github.requests).toContainEqual({
+      method: "GET",
+      url: expect.stringContaining(`/repos/${SECOND_REPO}/issues/${ISSUE}`),
+    });
+
+    // A request that names no repository, while the binding lists two, starts nothing; nor does
+    // one that names a repository the binding does not list.
+    expect((await triage({ issue: ISSUE })).status).toBe(400);
+    expect((await triage({ issue: ISSUE, repo: "other/repo" })).status).toBe(400);
+    expect(await runs.get()).toHaveLength(1);
+
+    await (await env.TRIAGE_WORKFLOW.get(answer.id)).terminate();
   });
 });

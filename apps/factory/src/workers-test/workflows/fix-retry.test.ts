@@ -162,7 +162,7 @@ function planAgent(name: string): DurableObjectStub<PlanAgent> {
 /** The pull request's review agent: a real Durable Object, whose `env` is the Worker's. */
 function reviewAgent(): DurableObjectStub<ReviewAgent> {
   const namespace = env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>;
-  return namespace.getByName(`${env.REVIEW_REPO}#${PR}`);
+  return namespace.getByName(`${REPO}#${PR}`);
 }
 
 /**

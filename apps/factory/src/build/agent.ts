@@ -1,6 +1,7 @@
 import type { PrepareStepContext, TurnConfig, TurnContext } from "@cloudflare/think";
 import { BUILD_MODELS, fallbackFirst } from "../model.ts";
 import type { RunOutcome } from "../plan/schedule.ts";
+import { repositoryOf } from "../agents.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
 import type { TurnSteps } from "./budget.ts";
@@ -196,8 +197,13 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
     return { recorded: null, live };
   }
 
-  protected repository(): string {
-    return this.env.PLAN_REPO;
+  /**
+   * The repository this task's runs work on: its instance's own, since the agent is named
+   * `${repository}#${issue}/${task}` (`buildAgent()`). Public, so the run it started reads it
+   * from the agent, which is the only place a deployment of several repositories keeps it.
+   */
+  override repository(): string {
+    return repositoryOf(this.name);
   }
 
   protected runId(trigger: LegacyBuildTrigger): string {

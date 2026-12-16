@@ -1,8 +1,10 @@
 import {
   bumpAgent,
   captainAgent,
+  matchRepository,
   planAgent,
   rebaseQueueAgent,
+  repositories,
   reviewAgent,
   triageAgent,
 } from "./agents.ts";
@@ -67,20 +69,45 @@ async function runBumpDeps(env: Env): Promise<Response> {
   return Response.json({ id }, { status: 202 });
 }
 
-/** The issue number of a `{"issue": N}` request body, or null. */
-async function requestedIssue(request: Request): Promise<number | null> {
-  const body = (await request.json().catch(() => null)) as { issue?: unknown } | null;
+/** The `{"issue": N, "repo": "owner/repo"}` request body, or null. `repo` may be left out. */
+async function requestedRun(request: Request): Promise<{ issue: number; repo: unknown } | null> {
+  const body = (await request.json().catch(() => null)) as {
+    issue?: unknown;
+    repo?: unknown;
+  } | null;
   const issue = body?.issue;
-  return typeof issue === "number" && Number.isSafeInteger(issue) && issue >= 1 ? issue : null;
+  if (typeof issue !== "number" || !Number.isSafeInteger(issue) || issue < 1) return null;
+  return { issue, repo: body?.repo };
 }
 
-/** `POST /triage` with `{"issue": N}`: triage an issue now, as a maintainer would. */
+/**
+ * `POST /triage` with `{"issue": N, "repo": "owner/repo"}`: triage an issue now, as a maintainer
+ * would. `repo` names which of the repositories `TRIAGE_REPO` lists, and a request that names
+ * none means the one repository when the binding lists only one, as a deployment of one
+ * repository had it.
+ */
 async function runTriage(request: Request, env: Env): Promise<Response> {
-  const issue = await requestedIssue(request);
-  if (issue === null) return new Response('Expected {"issue": <number>}', { status: 400 });
-  const trigger: Trigger = { issue, kind: "manual", deliveryId: `manual-${Date.now()}` };
-  const result = await (await triageAgent(env, issue)).enqueue(trigger);
-  log("triage-requested", { trigger, ...result });
+  const requested = await requestedRun(request);
+  if (requested === null) return new Response('Expected {"issue": <number>}', { status: 400 });
+  const listed = repositories(env.TRIAGE_REPO);
+  const repository =
+    requested.repo === undefined
+      ? listed.length === 1
+        ? (listed[0] ?? null)
+        : null
+      : typeof requested.repo === "string"
+        ? matchRepository(env.TRIAGE_REPO, requested.repo)
+        : null;
+  if (repository === null) {
+    return new Response('Expected {"repo": "owner/repo"} that TRIAGE_REPO lists', { status: 400 });
+  }
+  const trigger: Trigger = {
+    issue: requested.issue,
+    kind: "manual",
+    deliveryId: `manual-${Date.now()}`,
+  };
+  const result = await (await triageAgent(env, repository, requested.issue)).enqueue(trigger);
+  log("triage-requested", { repo: repository, trigger, ...result });
   return Response.json(result, { status: 202 });
 }
 
@@ -146,14 +173,22 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   // Issue events go to the plan agent when they add a plan label, and to triage otherwise; other
   // pull request events go to review, as a `/review` comment and a `/fix` one do: a `/fix` asks
   // for a fix round, which review's short run hands to the issue's plan agent to decide.
+  //
+  // One deployment serves several repositories: each list binding names the ones its agent
+  // serves, and the run it starts works on the delivery's own. A delivery from a repository a
+  // route's binding does not list is ignored, as a single binding always ignored another's.
+  const repository = payload.repository?.full_name;
+  const planRepo = matchRepository(env.PLAN_REPO, repository);
+  const reviewRepo = matchRepository(env.REVIEW_REPO, repository);
+  const triageRepo = matchRepository(env.TRIAGE_REPO, repository);
   const prEvent = isPullRequestEvent(event, payload);
   const rebase = prEvent ? routeRebase(event, payload, env.REBASE_REPO, deliveryId) : null;
   const plan =
     rebase && "trigger" in rebase
       ? null
       : prEvent
-        ? routeBuildClosed(event, payload, env.PLAN_REPO, deliveryId)
-        : routePlan(event, payload, env.PLAN_REPO, deliveryId);
+        ? routeBuildClosed(event, payload, planRepo ?? "", deliveryId)
+        : routePlan(event, payload, planRepo ?? "", deliveryId);
   // A `/merge` comment the rebase route ignores is still the queue's to explain, not review's.
   const mergeCommand = event === "issue_comment" && isMergeCommand(payload.comment?.body);
   const agent =
@@ -170,8 +205,8 @@ async function webhook(request: Request, env: Env): Promise<Response> {
       : agent === "plan"
         ? plan!
         : agent === "review"
-          ? routeReview(event, payload, env.REVIEW_REPO, deliveryId)
-          : routeTriage(event, payload, env.TRIAGE_REPO, deliveryId);
+          ? routeReview(event, payload, reviewRepo ?? "", deliveryId)
+          : routeTriage(event, payload, triageRepo ?? "", deliveryId);
   if ("ignore" in routed) {
     log("webhook-ignored", {
       event,
@@ -183,18 +218,22 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     return Response.json({ disposition: "ignored", reason: routed.ignore }, { status: 202 });
   }
   const trigger = routed.trigger;
+  // A route answers with a trigger only when the delivery's repository is one its binding lists,
+  // so each of these names the repository that route matched.
   const result =
     agent === "rebase"
       ? await rebaseQueueAgent(env).add(trigger as RebaseTrigger)
       : agent === "review"
         ? await (
-            await reviewAgent(env, (trigger as ReviewTrigger).pr)
+            await reviewAgent(env, reviewRepo!, (trigger as ReviewTrigger).pr)
           ).enqueue(trigger as ReviewTrigger)
         : agent === "plan"
           ? await (
-              await planAgent(env, (trigger as PlanTrigger).issue)
+              await planAgent(env, planRepo!, (trigger as PlanTrigger).issue)
             ).enqueue(trigger as PlanTrigger)
-          : await (await triageAgent(env, (trigger as Trigger).issue)).enqueue(trigger as Trigger);
+          : await (
+              await triageAgent(env, triageRepo!, (trigger as Trigger).issue)
+            ).enqueue(trigger as Trigger);
   log("webhook-routed", { event, action: payload.action, agent, trigger, ...result });
   return Response.json(result, { status: 202 });
 }
@@ -204,7 +243,9 @@ export default {
    * - `POST /webhook`: issue and pull request events from the Factory relay (signed with
    *   FACTORY_WEBHOOK_SECRET).
    * - `POST /run`, `POST /triage`: manual runs, with
-   *   `Authorization: Bearer <FACTORY_RUN_TOKEN>`.
+   *   `Authorization: Bearer <FACTORY_RUN_TOKEN>`. `/triage` takes `{"issue": N, "repo":
+   *   "owner/repo"}`; `repo` may be left out only when `TRIAGE_REPO` lists one repository, and
+   *   then the run is on that one.
    *
    * Nothing else is served.
    */
@@ -223,6 +264,7 @@ export default {
 
   async scheduled(controller, env) {
     const date = new Date(controller.scheduledTime).toISOString().slice(0, 10);
+    // The cron picks the repository it bumps from its binding: `TARGET_REPO`, which names one.
     const id = await (await bumpAgent(env)).startRun(date);
     log("bump-deps-started", { runId: id, repo: env.TARGET_REPO, trigger: "cron" });
   },

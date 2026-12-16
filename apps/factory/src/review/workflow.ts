@@ -12,7 +12,7 @@ import {
   type Octokit,
   type RepoRef,
 } from "../github.ts";
-import { planAgent, rebaseQueueAgent } from "../agents.ts";
+import { planAgent, rebaseQueueAgent, servesRepository } from "../agents.ts";
 import { parseBuildBranch } from "../branches.ts";
 import {
   fixCommandProblem,
@@ -233,8 +233,15 @@ type FixLoaded =
  * write happens in a step here, from what the agent returned.
  */
 export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
+  /**
+   * The repository this run works on, `owner/repo`: the agent's own, since one agent serves one
+   * repository. Read at the start of `run()`, before any step, from the agent that started the
+   * run; a read, so a replay reads the same.
+   */
+  #repository = "";
+
   get #repo(): RepoRef {
-    return parseRepo(this.env.REVIEW_REPO);
+    return parseRepo(this.#repository);
   }
 
   get #creds(): AppCredentials {
@@ -247,6 +254,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   ): Promise<ReviewResult> {
     const trigger = event.payload;
     const runId = event.instanceId;
+    this.#repository = await this.agent.repository();
     // A `rebase` trigger is the rebase queue's merge of a pull request a writer labeled or
     // commented `/merge` on: the run merges under that instruction (`MergeOrder`), and reports
     // its end to the queue.
@@ -374,7 +382,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   async #review(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<Reviewed> {
-    const repo = this.env.REVIEW_REPO;
+    const repo = this.#repository;
 
     const loaded = await step.do("load-pr", GITHUB_RETRY, async () => {
       log("run-start", { runId, repo, trigger });
@@ -657,7 +665,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
    */
   async #fixCommand(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<Done> {
     const loaded = await step.do("load-fix-request", GITHUB_RETRY, async (): Promise<FixLoaded> => {
-      log("run-start", { runId, repo: this.env.REVIEW_REPO, trigger });
+      log("run-start", { runId, repo: this.#repository, trigger });
       const comment = trigger.comment;
       if (comment === undefined) {
         log("run-end", { runId, status: "skipped", reason: "the run names no /fix comment" });
@@ -669,9 +677,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       // fork's pull request builds no planned task, and the scheduler would refuse it anyway.
       const planned = parseBuildBranch(pr.head.ref);
       const own = pr.user.login === botLogin;
-      const sameRepo = pr.head.repo?.full_name.toLowerCase() === this.env.REVIEW_REPO.toLowerCase();
+      const sameRepo = pr.head.repo?.full_name.toLowerCase() === this.#repository.toLowerCase();
       // As `#planned()`: an advance only reaches a plan agent that works on this repository.
-      const plansHere = this.env.PLAN_REPO.toLowerCase() === this.env.REVIEW_REPO.toLowerCase();
+      const plansHere = servesRepository(this.env.PLAN_REPO, this.#repository);
       if (!plansHere || pr.state !== "open" || !planned || !own || !sameRepo) {
         const skip = !plansHere
           ? "the plan agent does not work on this repository"
@@ -732,7 +740,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       deliveryId: `${runId}-fix`,
     };
     await step.do("hand-fix-request", GITHUB_RETRY, async () => {
-      const result = await (await planAgent(this.env, loaded.issue)).enqueue(advance);
+      const result = await (
+        await planAgent(this.env, this.#repository, loaded.issue)
+      ).enqueue(advance);
       log("advance-requested", { runId, trigger: advance, ...result });
       // Inside the step, as every log is: code outside steps reruns on every replay, so a log
       // there would be recorded again.
@@ -756,7 +766,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
    * since an advance only makes the scheduler read GitHub again.
    */
   #planned(pr: PullRequestContext): { issue: number; task: string } | null {
-    if (this.env.PLAN_REPO.toLowerCase() !== this.env.REVIEW_REPO.toLowerCase()) return null;
+    if (!servesRepository(this.env.PLAN_REPO, this.#repository)) return null;
     return parseBuildBranch(pr.headRef);
   }
 
@@ -785,7 +795,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
                 deliveryId: `${runId}-merged`,
               }
             : { issue: planned.issue, kind: "advance", reason: "review", deliveryId: runId };
-        const result = await (await planAgent(this.env, planned.issue)).enqueue(advance);
+        const result = await (
+          await planAgent(this.env, this.#repository, planned.issue)
+        ).enqueue(advance);
         log("advance-requested", { runId, trigger: advance, ...result });
       })
       .catch(() => {
@@ -918,7 +930,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     policy: Parameters<typeof readPlannedTask>[4],
   ): Promise<PlannedTask> {
     const { botLogin } = await connectApp(this.#creds, this.#repo);
-    return readPlannedTask(github, this.#repo, this.env.PLAN_REPO, planned, policy, botLogin);
+    return readPlannedTask(github, this.#repo, this.#repository, planned, policy, botLogin);
   }
 
   /** Why the reviewed commit is no longer the pull request's head, or null. */
@@ -957,7 +969,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       const placed = placeFindings(
         review.findings,
         await this.#commentable(github, pr.number),
-        this.env.REVIEW_REPO,
+        this.#repository,
         pr.headSha,
       );
       const comments = await this.#commentIds(
@@ -986,7 +998,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const placed = placeFindings(
       review.findings,
       await this.#commentable(github, pr.number),
-      this.env.REVIEW_REPO,
+      this.#repository,
       pr.headSha,
     );
     const event = reviewEvent(verdict, pr.ownPullRequest);
@@ -995,7 +1007,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       const general = inline ? placed.general : review.findings;
       const body = renderReviewBody({
         runId,
-        repo: this.env.REVIEW_REPO,
+        repo: this.#repository,
         headSha: pr.headSha,
         verdict,
         review,
@@ -1136,7 +1148,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
             comment_id: comment,
             body: renderAnswer({
               runId,
-              repo: this.env.REVIEW_REPO,
+              repo: this.#repository,
               headSha: pr.headSha,
               comment,
               state: one.state,

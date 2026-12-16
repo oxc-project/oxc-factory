@@ -1,7 +1,7 @@
 import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { buildAgent, planAgent, reviewAgent } from "../agents.ts";
+import { buildAgent, planAgent, reviewAgent, servesRepository } from "../agents.ts";
 import { buildBranch } from "../branches.ts";
 import {
   alreadyOnBranch,
@@ -272,8 +272,15 @@ interface Clock {
  * then hands the board back to the scheduler with an `advance`.
  */
 export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger> {
+  /**
+   * The repository this run works on, `owner/repo`: the agent's own, since one agent serves one
+   * repository. Read at the start of `run()`, before any step, from the agent that started the
+   * run; a read, so a replay reads the same.
+   */
+  #repository = "";
+
   get #repo(): RepoRef {
-    return parseRepo(this.env.PLAN_REPO);
+    return parseRepo(this.#repository);
   }
 
   get #creds(): AppCredentials {
@@ -286,6 +293,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   ): Promise<BuildResult> {
     const trigger = event.payload;
     const runId = event.instanceId;
+    this.#repository = await this.agent.repository();
     const clock: Clock = { startedAt: null };
     // Which step a thrown error came from, for the progress comment (`rejectedStep()`).
     const rejections = new Map<unknown, string>();
@@ -382,7 +390,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     clock: Clock,
     progress: Progress,
   ): Promise<Ended> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
 
     const loaded = await step.do("load-task", GITHUB_RETRY, async (): Promise<LoadedTask> => {
       log("build-start", { runId, repo, trigger });
@@ -1029,7 +1037,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     trigger: LegacyBuildTrigger,
     runId: string,
   ): Promise<LoadedTask> {
-    const repo = this.env.PLAN_REPO;
+    const repo = this.#repository;
     const read = await readApprovedBoard(github, this.#repo, trigger.issue, botLogin);
     if (read.kind === "missing" || read.kind === "unapproved") {
       return { kind: "refused", reason: "the issue has no approved board" };
@@ -1110,7 +1118,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     const { data: pull } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
     const problem = fixPullProblem(pull, trigger, {
       branch: buildBranch(trigger.issue, trigger.task),
-      repo: this.env.PLAN_REPO,
+      repo: this.#repository,
       botLogin,
     });
     if (problem) return problem;
@@ -1143,11 +1151,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       }
       return { ...loaded, fix: { cause, pr, head, mergeBase } };
     }
-    // The review agent records verdicts only for the repository it reviews.
-    if (this.env.REVIEW_REPO.toLowerCase() !== this.env.PLAN_REPO.toLowerCase()) {
+    // The review agent records verdicts only for the repositories it reviews.
+    if (!servesRepository(this.env.REVIEW_REPO, this.#repository)) {
       return { kind: "refused", reason: "the review agent does not review this repository" };
     }
-    const review = await reviewAgent(this.env, pr);
+    const review = await reviewAgent(this.env, this.#repository, pr);
     const recorded = await review.verdict(head);
     if (recorded?.verdict !== "request-changes") {
       return { kind: "superseded", reason: `the review of ${head} does not ask for changes` };
@@ -1432,7 +1440,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         : { status: "superseded", reason };
     }
     const body = renderDraft({
-      repo: this.env.PLAN_REPO,
+      repo: this.#repository,
       issue: trigger.issue,
       task,
       summary: report.summary,
@@ -1521,7 +1529,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
             botLogin,
             known: write === 0 ? recorded.commentId : id,
             body: renderBuilds({
-              repo: this.env.PLAN_REPO,
+              repo: this.#repository,
               issue: trigger.issue,
               tasks,
               now: Date.now(),
@@ -1543,7 +1551,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           deliveryId: `${runId}-progress-${id}`,
           reason: "build",
         };
-        const result = await (await planAgent(this.env, trigger.issue)).enqueue(advance);
+        const result = await (
+          await planAgent(this.env, this.#repository, trigger.issue)
+        ).enqueue(advance);
         log("advance-requested", { runId, trigger: advance, ...result });
         await this.agent.setProgressComment(id);
       })
@@ -1574,7 +1584,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       const record =
         task === trigger.task
           ? await this.agent.readProgress()
-          : await (await buildAgent(this.env, trigger.issue, task)).readProgress();
+          : await (
+              await buildAgent(this.env, this.#repository, trigger.issue, task)
+            ).readProgress();
       const shown = record ?? (task === trigger.task ? recorded : null);
       if (!shown || shown.runs.length === 0) continue;
       if ((shown.approvedSha ?? null) !== (recorded.approvedSha ?? null)) continue;
@@ -1590,7 +1602,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
    * the relay skips the App's own events. Best effort: a `/review` from a writer reviews it too.
    */
   async #requestReview(pr: number, runId: string, step: ThinkWorkflowStep): Promise<void> {
-    if (this.env.REVIEW_REPO.toLowerCase() !== this.env.PLAN_REPO.toLowerCase()) return;
+    if (!servesRepository(this.env.REVIEW_REPO, this.#repository)) return;
     await step
       .do("request-review", GITHUB_RETRY, async () => {
         const { github } = await connectApp(this.#creds, this.#repo);
@@ -1600,7 +1612,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           kind: "build",
           deliveryId: handOverId("build", data.head.sha),
         };
-        const result = await (await reviewAgent(this.env, pr)).enqueue(trigger);
+        const result = await (await reviewAgent(this.env, this.#repository, pr)).enqueue(trigger);
         log("review-requested", { runId, trigger, ...result });
       })
       .catch(() => {
@@ -1626,7 +1638,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           deliveryId: runId,
           reason: "build",
         };
-        const result = await (await planAgent(this.env, trigger.issue)).enqueue(advance);
+        const result = await (
+          await planAgent(this.env, this.#repository, trigger.issue)
+        ).enqueue(advance);
         log("advance-requested", { runId, trigger: advance, ...result });
       })
       .catch(() => {
