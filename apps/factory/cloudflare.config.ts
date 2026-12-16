@@ -230,6 +230,14 @@ export default defineConfig({
       FACTORY_MAX_BUILD_MS: bindings.text(String(30 * 60 * 1000)),
       /** The largest build cache the deployment keeps for one repository, in bytes: 20 GiB. */
       FACTORY_MAX_CACHE_BYTES: bindings.text(String(20 * 1024 ** 3)),
+      /**
+       * The sandbox backends a repository's `.agents/environment.json` may ask for, comma
+       * separated: `container` (today's Cloudflare container) or `runner` (the repository's own
+       * GitHub-hosted runner). Absent, empty or invalid allows the container only, so turning the
+       * runner on is this line's change. A backend the deployment does not allow fails the run with
+       * a fixed reason (`sandboxRefusal()` in `src/environment.ts`).
+       */
+      FACTORY_SANDBOX_BACKENDS: bindings.text("container"),
       // Secrets carry the same name as the GitHub Actions secrets they come from; see the
       // Configuration section of README.md.
       /** Cloudflare account that owns the AI Gateway; not necessarily the one this Worker runs in. */

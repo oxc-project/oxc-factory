@@ -1,10 +1,10 @@
 /**
  * A repository's own config: `.agents/environment.json` on its default branch. It holds what the
- * factory would otherwise hard-code for every project: the sandbox's instance and build limit,
- * the checks a change must pass, the build cache, the pull request's title and body, the issue
- * labels, which comments re-run triage, the bug fast path, the agents' switches, the review's
- * scope and shadow mode. Its `setup` key names a script the factory runs once on a clone of the
- * default branch and then snapshots, so later runs restore the set-up workspace instead of
+ * factory would otherwise hard-code for every project: the sandbox's backend, instance and build
+ * limit, the checks a change must pass, the build cache, the pull request's title and body, the
+ * issue labels, which comments re-run triage, the bug fast path, the agents' switches, the
+ * review's scope and shadow mode. Its `setup` key names a script the factory runs once on a clone
+ * of the default branch and then snapshots, so later runs restore the set-up workspace instead of
  * cloning and installing from nothing.
  *
  * Every key but `setup` is optional and defaults to the factory's own value, so a repository with
@@ -89,6 +89,34 @@ export const DEFAULT_CHECK_MS = 30 * 60 * 1000;
 /** The shortest and longest limits a check may have, in ms. */
 export const MIN_CHECK_MS = 60 * 1000;
 export const MAX_CHECK_MS = 60 * 60 * 1000;
+
+/**
+ * Where a sandbox runs: Cloudflare's container (today's), or the repository's own GitHub-hosted
+ * runner (which dispatches a Workflow on `factory/sandbox` and is dialled back by a relay). A
+ * deployment allows the container unless its `FACTORY_SANDBOX_BACKENDS` binding allows more, so
+ * the runner is always an explicit opt-in.
+ */
+export const SANDBOX_BACKENDS = ["container", "runner"] as const;
+
+export type SandboxBackend = (typeof SANDBOX_BACKENDS)[number];
+
+/** Today's backend: the Cloudflare container every agent starts. */
+export const DEFAULT_SANDBOX_BACKEND: SandboxBackend = "container";
+
+/** Today's limit on the runner jobs one repository's runs hold at once. */
+export const DEFAULT_SANDBOX_MAX_JOBS = 4;
+/** The smallest and largest runner job limit a repository may ask for. */
+export const MIN_SANDBOX_MAX_JOBS = 1;
+export const MAX_SANDBOX_MAX_JOBS = 8;
+
+/** Today's limit for a sandbox to start, in ms: 10 minutes. */
+export const DEFAULT_SANDBOX_START_MS = 10 * 60 * 1000;
+/**
+ * The shortest and longest start limits a repository may ask for, in ms. The longest stays under
+ * the prepare step's 50 minutes, as `MAX_BUILD_MS` does.
+ */
+export const MIN_SANDBOX_START_MS = 60 * 1000;
+export const MAX_SANDBOX_START_MS = 45 * 60 * 1000;
 
 /** Most paths or lines one list may hold. */
 const MAX_LIST = 16;
@@ -243,8 +271,8 @@ const FIX_CHECK: Check = { command: "vp run ready:changed", timeout_ms: DEFAULT_
  */
 const configFields = {
   /**
-   * The sandbox's instance. A deployment caps it (`FACTORY_MAX_INSTANCE`): an ask above the cap
-   * runs at the cap (`sandboxLimits()`).
+   * The sandbox's instance, for the container backend only. A deployment caps it
+   * (`FACTORY_MAX_INSTANCE`): an ask above the cap runs at the cap (`sandboxLimits()`).
    */
   instance: instanceSchema.default(DEFAULT_INSTANCE),
   /**
@@ -252,6 +280,35 @@ const configFields = {
    * (`FACTORY_MAX_BUILD_MS`).
    */
   build_timeout_ms: z.number().int().min(MIN_BUILD_MS).max(MAX_BUILD_MS).default(DEFAULT_BUILD_MS),
+  /**
+   * Where the sandbox runs, and the limits of that backend. `instance` and `build_cache` keep
+   * their meaning for the container only. A deployment allows the container unless its
+   * `FACTORY_SANDBOX_BACKENDS` binding allows more (`sandboxRefusal()`).
+   */
+  sandbox: z
+    .strictObject({
+      /** `container` (today's) or `runner`, the repository's own GitHub-hosted runner. */
+      backend: z.enum(SANDBOX_BACKENDS).default(DEFAULT_SANDBOX_BACKEND),
+      /** How many runner jobs the repository's runs hold at once. */
+      max_jobs: z
+        .number()
+        .int()
+        .min(MIN_SANDBOX_MAX_JOBS)
+        .max(MAX_SANDBOX_MAX_JOBS)
+        .default(DEFAULT_SANDBOX_MAX_JOBS),
+      /** How long a sandbox may take to start, in ms. */
+      start_timeout_ms: z
+        .number()
+        .int()
+        .min(MIN_SANDBOX_START_MS)
+        .max(MAX_SANDBOX_START_MS)
+        .default(DEFAULT_SANDBOX_START_MS),
+    })
+    .default(() => ({
+      backend: DEFAULT_SANDBOX_BACKEND,
+      max_jobs: DEFAULT_SANDBOX_MAX_JOBS,
+      start_timeout_ms: DEFAULT_SANDBOX_START_MS,
+    })),
   /** The checks `verify()` runs: the full one, and a fix round's. */
   checks: z
     .strictObject({
@@ -260,8 +317,8 @@ const configFields = {
     })
     .default(() => ({ full: { ...FULL_CHECK }, fix: { ...FIX_CHECK } })),
   /**
-   * The build cache a deployment keeps warm for the repository: the paths to store and restore,
-   * and the files whose contents key it. Empty caches nothing.
+   * The build cache a deployment keeps warm for the repository, for the container backend only:
+   * the paths to store and restore, and the files whose contents key it. Empty caches nothing.
    */
   build_cache: z
     .strictObject({
@@ -433,8 +490,8 @@ export function cacheKeyFiles(environment: Pick<Environment, "cache_key_files">)
 
 /**
  * What a deployment allows a repository's config to ask for, from its Worker bindings
- * (`FACTORY_MAX_*`, README's Configuration section). The factory caps the repository's asks at
- * these, so one deployment serves repositories with very different needs.
+ * (`FACTORY_MAX_*`, `FACTORY_SANDBOX_BACKENDS`, README's Configuration section). The factory caps
+ * the repository's asks at these, so one deployment serves repositories with very different needs.
  */
 export interface DeploymentCaps {
   /** The largest instance a repository may ask for; a bigger ask runs at this one. */
@@ -443,14 +500,20 @@ export interface DeploymentCaps {
   maxBuildMs: number;
   /** The largest build cache the deployment stores for one repository, in bytes. */
   maxCacheBytes: number;
+  /**
+   * The sandbox backends a repository may ask for, in `SANDBOX_BACKENDS`'s order. It holds the
+   * container alone unless the deployment's binding allows the runner too (`sandboxRefusal()`).
+   */
+  sandboxBackends: SandboxBackend[];
 }
 
 /** What a deployment that sets no cap binding allows: the largest standard instance, 30 minutes
- * of environment build, and a cache that fits the sandbox's 20 GB disk. */
+ * of environment build, a cache that fits the sandbox's 20 GB disk, and the container only. */
 export const DEFAULT_CAPS: DeploymentCaps = {
   maxInstance: "standard-4",
   maxBuildMs: 30 * 60 * 1000,
   maxCacheBytes: 20 * 1024 ** 3,
+  sandboxBackends: [DEFAULT_SANDBOX_BACKEND],
 };
 
 /** The cap bindings the Worker reads, as `cloudflare.config.ts` sets them. */
@@ -458,6 +521,25 @@ export interface CapBindings {
   FACTORY_MAX_INSTANCE?: string;
   FACTORY_MAX_BUILD_MS?: string;
   FACTORY_MAX_CACHE_BYTES?: string;
+  /** The sandbox backends a repository may ask for, comma separated, such as `container,runner`. */
+  FACTORY_SANDBOX_BACKENDS?: string;
+}
+
+/**
+ * The sandbox backends a `FACTORY_SANDBOX_BACKENDS` binding allows, in `SANDBOX_BACKENDS`'s order.
+ * An absent, empty or invalid binding allows the container only, so the runner is always an
+ * explicit opt-in and a mistyped restriction never turns it on.
+ */
+function sandboxBackendsOf(binding: string | undefined): SandboxBackend[] {
+  const names = (binding ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+  const known = SANDBOX_BACKENDS as readonly string[];
+  if (names.length === 0 || !names.every((name) => known.includes(name))) {
+    return [DEFAULT_SANDBOX_BACKEND];
+  }
+  return SANDBOX_BACKENDS.filter((backend) => names.includes(backend));
 }
 
 /**
@@ -479,7 +561,29 @@ export function deploymentCaps(bindings: CapBindings): DeploymentCaps {
         : DEFAULT_CAPS.maxBuildMs,
     maxCacheBytes:
       Number.isInteger(cacheBytes) && cacheBytes > 0 ? cacheBytes : DEFAULT_CAPS.maxCacheBytes,
+    sandboxBackends: sandboxBackendsOf(bindings.FACTORY_SANDBOX_BACKENDS),
   };
+}
+
+/**
+ * Why a repository's config asking for `backend` cannot run on this deployment, or null when it
+ * can. The text is fixed for a given deployment, so a run can refuse with it as it is.
+ */
+export function sandboxRefusal(
+  backend: SandboxBackend,
+  caps: Pick<DeploymentCaps, "sandboxBackends">,
+): string | null {
+  if (caps.sandboxBackends.includes(backend)) return null;
+  const allows = caps.sandboxBackends.join(", ") || DEFAULT_SANDBOX_BACKEND;
+  return `the deployment does not allow the ${backend} sandbox backend (it allows ${allows})`;
+}
+
+/** Whether the deployment lets a repository run its sandbox on `backend` (`sandboxRefusal()`). */
+export function sandboxAllowed(
+  backend: SandboxBackend,
+  caps: Pick<DeploymentCaps, "sandboxBackends">,
+): boolean {
+  return sandboxRefusal(backend, caps) === null;
 }
 
 /** The vCPU, memory and disk an instance asks for, named or custom. */
