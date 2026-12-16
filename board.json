@@ -5,11 +5,11 @@
   "direction": {
     "title": "Run sandboxes on a repository's own GitHub runner, as well as in containers",
     "sha256": "6c5ef689ecdc43f14626395afd8b98772cdc6d42dcf272fde7295da88ad3cfae",
-    "updated_at": "2026-12-16T02:49:51Z"
+    "updated_at": "2026-12-16T03:00:32Z"
   },
   "base_sha": "84b1bff77e83c29acb05776fa8d00f5861677cf2",
-  "plan_run": "tasks-236-answer-236-actions-49704809889-tasks",
-  "planned_at": "2026-12-16T02:55:19.982Z",
+  "plan_run": "answer-236-actions-49706313187",
+  "planned_at": "2026-12-16T03:07:01.914Z",
   "summary": "Each agent's sandbox runs in a Cloudflare container, as today, or on the repository's own GitHub-hosted runner, set by a `sandbox` key in `.agents/environment.json`. Seven `SandboxAgent` calls move behind one `Sandbox` interface; a `RunnerSandbox` dispatches a fixed workflow on `factory/sandbox`, and a relay dials back to a `/sandbox` route, admitted by a checked OIDC token tied to the dispatched run id. Setup runs in the workflow's own steps (q1: a); the relay lives under `.github/` (q2: a), its isolation proven by a self-test. The Worker still commits; containers stay the default.",
   "questions": [
     {
@@ -90,10 +90,11 @@
         "apps/factory/cloudflare.config.ts",
         "apps/factory/src/workers-test/cloudflare.config.ts"
       ],
-      "brief": "Read `environment.ts`'s `configFields`, `DeploymentCaps`, `CapBindings` and `deploymentCaps()`, and both `cloudflare.config.ts` files (production and workers-test). Add a `sandbox` key to `configFields`: a strict object, default `{ backend: \"container\" }`, holding `backend` (`container` or `runner`), `max_jobs` (int, a small fixed range, default 4) and `start_timeout_ms` (int, default 600000). `instance` and `cache` keep their meaning for containers only. Add the `FACTORY_SANDBOX_BACKENDS` text binding to `CapBindings` and `DeploymentCaps` (a list of allowed backends): absent, empty or invalid lets both backends run, so a repository adopts the runner with no deployment change; a repository asking for a backend the deployment does not allow fails with a fixed reason. Export a pure check (for example `sandboxAllowed()`) that t07 and t08 call. Declare the binding in both configs with a comment. A repository with no `sandbox` key parses to exactly today's defaults. Tests in `environment.test.ts`.",
+      "brief": "Read `environment.ts`'s `configFields`, `DeploymentCaps`, `CapBindings` and `deploymentCaps()`, and both `cloudflare.config.ts` files (production and workers-test). Add a `sandbox` key to `configFields`: a strict object, default `{ backend: \"container\" }`, holding `backend` (`container` or `runner`), `max_jobs` (int, a small fixed range, default 4) and `start_timeout_ms` (int, default 600000). `instance` and `cache` keep their meaning for containers only. Add the `FACTORY_SANDBOX_BACKENDS` text binding to `CapBindings` and `DeploymentCaps` (a list of allowed backends): an absent binding allows both backends, so a repository adopts the runner with no deployment change; an empty or invalid binding allows `container` only, so a mistyped restriction never turns the runner on. A repository asking for a backend the deployment does not allow fails with a fixed reason. Export a pure check (for example `sandboxAllowed()`) that t07 and t08 call. Declare the binding in both configs with a comment. A repository with no `sandbox` key parses to exactly today's defaults. Tests in `environment.test.ts`.",
       "done": [
         "`vp run ready` passes.",
-        "`environment.test.ts` covers: no `sandbox` key parses to `{ backend: \"container\" }`; `runner` parses with `max_jobs` and `start_timeout_ms`; an unknown backend, and a backend the caps refuse, fail with a fixed reason; an absent or invalid binding allows both backends.",
+        "`environment.test.ts` covers: no `sandbox` key parses to `{ backend: \"container\" }`; `runner` parses with `max_jobs` and `start_timeout_ms`; an unknown backend, and a backend the caps refuse, fail with a fixed reason.",
+        "The same test covers the cap binding: an absent `FACTORY_SANDBOX_BACKENDS` allows both backends; an empty or invalid one allows `container` only, so a mistyped restriction never turns the runner on.",
         "`FACTORY_SANDBOX_BACKENDS` is declared with a comment in `apps/factory/cloudflare.config.ts` and `apps/factory/src/workers-test/cloudflare.config.ts`."
       ],
       "size": "S",
@@ -112,11 +113,13 @@
         "apps/factory/src/runner/workflow-check.ts",
         "apps/factory/src/runner/workflow-check.test.ts"
       ],
-      "brief": "New `runner/workflow-check.ts` plus `workflow-check.test.ts`. Before anything is dispatched, the factory reads the one fixed sandbox workflow file — name it and its branch as exported constants here, e.g. `.github/workflows/factory-sandbox.yml` on `factory/sandbox` (the direction fixes the name in code, never in config) — from `factory/sandbox` and from the default branch through the API (`fileAt` in `github.ts`, `defaultBranchHead` in `environment.ts`). The two copies must be byte-identical. The file must pass the template lint: every `uses:` line pinned by full commit SHA and on a code allowlist of actions known to have no post step (checkout, cache/restore, setup-node and the like); the relay step last; `permissions` exactly `{ id-token: write }`; no `secrets.`; `environment: factory-sandbox`; GitHub-hosted `runs-on`. Any failure returns a fixed reason, and nothing is dispatched. Parse YAML with the repo's `yaml` package as `manifests.ts` does. Pure logic, GitHub reads injected.",
+      "brief": "New `runner/workflow-check.ts` plus `workflow-check.test.ts`. Before anything is dispatched, the factory reads the one fixed sandbox workflow file — name it and its branch as exported constants here, e.g. `.github/workflows/factory-sandbox.yml` on `factory/sandbox`, never from config — from `factory/sandbox` and from the default branch through the API (`fileAt` in `github.ts`, `defaultBranchHead` in `environment.ts`). The two copies must be byte-identical. The template lint refuses, each with a fixed reason, so nothing is dispatched:\n- every `uses:` pinned by full commit SHA and on a checked-in allowlist — no `actions/checkout` and no `actions/setup-node`, both of which declare `post:` steps; the template's checkout and toolchain setup are plain `run:` steps;\n- an allowlisted action counts only if its `action.yml` at the pinned SHA (read through the injected GitHub client) has no `post:`, no `post-if:` and no nested `uses:`;\n- the relay step is last, its `uses:` pinned at a SHA an oxc-factory release tag points at (read the tags through the injected client), so a fork's commit cannot be pinned;\n- one job only; no job-level `permissions`, and top-level `permissions` exactly `{ id-token: write }`; no `container:` or `services:`; only the `workflow_dispatch` trigger, with no inputs; no `${{ github.event` in any `run:` or `env:`; no `always()` and no `continue-on-error`; no `secrets.`; `environment: factory-sandbox`; GitHub-hosted `runs-on`.\n\nThe check records the `factory/sandbox` head SHA it passed on and returns it, so dispatch can hand it to t04. Parse YAML with the repo's `yaml` package as `manifests.ts` does. Pure logic, GitHub reads injected.",
       "done": [
         "`vp run ready` passes.",
-        "`workflow-check.test.ts` refuses, each with its own fixed reason: a branch copy that differs from the default's, an unknown action, a tag pin, a step after the relay, wrong permissions, a `secrets.` use, a wrong environment and self-hosted `runs-on`; it accepts a passing template.",
-        "The workflow file's name and the `factory/sandbox` branch are exported constants, read from no config."
+        "`workflow-check.test.ts` accepts a passing template and refuses, each with its own fixed reason: a branch copy that differs from the default's, an action off the allowlist, a tag pin, and a relay pin no oxc-factory release tag points at.",
+        "The same test refuses an allowlisted action whose `action.yml` at the pinned SHA has a `post:`, `post-if:` or nested `uses:`, a step after the relay, a second job, `container:` or `services:`, job-level `permissions`, another trigger or an input, and `${{ github.event` in a `run:` or `env:`.",
+        "The same test also refuses `always()`, `continue-on-error`, wrong permissions, a `secrets.` use, a wrong environment and self-hosted `runs-on`.",
+        "The workflow file's name and the `factory/sandbox` branch are exported constants, read from no config; the check returns the `factory/sandbox` head SHA it passed on, which dispatch hands to t04."
       ],
       "size": "M",
       "build": "factory",
@@ -134,11 +137,12 @@
         "apps/factory/src/runner/oidc.ts",
         "apps/factory/src/runner/oidc.test.ts"
       ],
-      "brief": "New `runner/oidc.ts` plus `oidc.test.ts`: verify the GitHub Actions OIDC token the relay presents, as a pure module with `fetch` and clock injected. RS256 only; the `kid` must be in GitHub's published JWKS (`https://token.actions.githubusercontent.com/.well-known/jwks`), cached with a TTL and refetched once on an unknown `kid`. `iss` is exactly `https://token.actions.githubusercontent.com` (keep the check open to a configured enterprise issuer, but ship only the fixed one: the factory has no enterprise config today). `aud` is exactly the expected URL, passed in by the caller. `exp` and `nbf` must hold. Claims: `repository_id` and `repository_owner_id` match the target (ids, not names); `event_name` is `workflow_dispatch`; `ref` is `refs/heads/factory/sandbox`; `environment` is `factory-sandbox`; `workflow_ref` and `job_workflow_ref` both name the fixed workflow file at that ref; `run_id` equals the pending id the caller passes; `run_attempt` is 1; `actor_id` is the App's bot; `runner_environment` is `github-hosted`. The one-use `jti` is a hook: report each accepted `jti` to an injected store (t05's Durable Object provides it) and refuse a repeated one. Tests generate RSA keys with WebCrypto and sign sample tokens.",
+      "brief": "New `runner/oidc.ts` plus `oidc.test.ts`: verify the GitHub Actions OIDC token the relay presents, as a pure module with `fetch` and clock injected. Cap the token's size before parsing. RS256 only; the `kid` must be in GitHub's published JWKS (`https://token.actions.githubusercontent.com/.well-known/jwks`), cached with a TTL and refetched at most once per few minutes on an unknown `kid`. `iss` is exactly `https://token.actions.githubusercontent.com` (keep the check open to a configured enterprise issuer, but ship only the fixed one: the factory has no enterprise config today). `aud` is exactly the expected URL, passed in by the caller. `exp` and `nbf` must hold against the clock, and a token is refused once the caller-passed expiry has passed.\n\nEvery claim is checked against values the caller passes — the pending record t05 stores at dispatch: run id, repository id, owner id, expiry — plus the head SHA t03's check recorded, never against the token's own claims: `repository_id` and `repository_owner_id` match the passed ids (ids, not names); `event_name` is `workflow_dispatch`; `ref` is `refs/heads/factory/sandbox`; `environment` is `factory-sandbox`; `workflow_ref` and `job_workflow_ref` both name the fixed workflow file at that ref; `workflow_sha` and `job_workflow_sha` equal the recorded head SHA; `run_id` equals the pending id; `run_attempt` is 1; `actor_id` is the App bot's numeric id — resolved from the API once and cached, since the code knows only its login today (`connectApp` returns `botLogin`); `runner_environment` is `github-hosted`. The one-use `jti` is a hook: report each accepted `jti` to an injected store (t05's Durable Object provides it) and refuse a repeated one. Tests generate RSA keys with WebCrypto and sign sample tokens.",
       "done": [
         "`vp run ready` passes.",
-        "`oidc.test.ts` verifies a signed sample token and refuses, each as a named case: wrong signature, unknown `kid`, wrong `iss`, wrong `aud`, expired, not yet valid, and every claim mismatch above.",
-        "A reused `jti` is refused through the injected store; a second verify within the JWKS TTL fetches no keys."
+        "`oidc.test.ts` verifies a signed sample token and refuses, each as a named case: wrong signature, unknown `kid`, wrong `iss`, wrong `aud`, expired, not yet valid, and every claim mismatch, each checked against caller-passed values.",
+        "The same test refuses: a token for repository B that carries a run id pending for repository A; a reused `jti`; a token past the pending record's `expires_at`; an oversized token. An unknown `kid` refetches at most once per few minutes; a second verify within the TTL fetches no keys.",
+        "The expected `actor_id` is the App bot's numeric id, resolved from the API once and cached; `workflow_sha` and `job_workflow_sha` are checked against the head SHA t03 recorded."
       ],
       "size": "M",
       "build": "factory",
@@ -168,10 +172,11 @@
         "apps/factory/src/workers-test/worker.ts",
         "apps/factory/src/workers-test/cloudflare.config.ts"
       ],
-      "brief": "Depends on t02's parsed `max_jobs`. New Durable Object `RunnerCoordinator` in `runner/coordinator.ts` plus `coordinator.test.ts`, one per repository (named by the repo, as `RebaseQueueAgent` is). It holds: the repository's runner slots as a hard `max_jobs` cap for all agents together (a start over the cap fails, so issue spam cannot take the organization's concurrent jobs); the pending run ids, each with the Durable Object it belongs to, recorded when a `RunnerSandbox` dispatches (the run's own DO keeps its record too, as the direction says); a once-only claim of a pending run id, so the first valid connection takes it; the one-use `jti` set for t04's module; and a fixed connection budget that t06's route uses as its rate limit. It releases a slot when told. Wire it like `RebaseQueueAgent`: a `runnerCoordinator(env, repo)` helper in `agents.ts`, the class exported from `index.ts`, the DO and a `RUNNER_COORDINATOR` binding in both `cloudflare.config.ts` files, and the re-export plus binding in `workers-test/worker.ts` and `workers-test/cloudflare.config.ts`.",
+      "brief": "Depends on t02's parsed `max_jobs` and `start_timeout_ms`. New Durable Object `RunnerCoordinator` in `runner/coordinator.ts` plus `coordinator.test.ts`, one per repository (named by the repo, as `RebaseQueueAgent` is). It holds: the repository's runner slots as a hard `max_jobs` cap for all agents together — a slot is taken *before* anything is dispatched, so issue spam cannot take the organization's concurrent jobs; the pending runs, each recorded at dispatch as `{ run_id, repository_id, repository_owner_id, agent Durable Object, expires_at }`, with `expires_at` from `start_timeout_ms` (the run's own DO keeps its record too, as the direction says); a once-only claim of a pending run id, so the first valid connection takes it; the one-use `jti` set for t04's module; and a fixed connection budget that t06's route uses as its rate limit. A slot is released only when the run is confirmed finished, or when its alarm-based lease runs out at `expires_at` — a job cancelled while still queued keeps its slot. An alarm settles expired leases, as `RebaseQueueAgent`'s does. Wire it like `RebaseQueueAgent`: a `runnerCoordinator(env, repo)` helper in `agents.ts`, the class exported from `index.ts`, the DO and a `RUNNER_COORDINATOR` binding in both `cloudflare.config.ts` files, and the re-export plus binding in `workers-test/worker.ts` and `workers-test/cloudflare.config.ts`.",
       "done": [
         "`vp run ready` passes.",
-        "`coordinator.test.ts` covers: a start beyond `max_jobs` fails; a pending run id is claimed once and a second claim is refused; a released slot lets the next start through; a `jti` is accepted once; the connection budget refuses repeats.",
+        "`coordinator.test.ts` covers: nothing is dispatched over `max_jobs` (the slot is taken before the dispatch); the pending record stores run id, repository id, owner id, the agent Durable Object and `expires_at` from `start_timeout_ms`; a pending run id is claimed once, a second claim refused.",
+        "The same test covers: a released slot lets the next start through; a cancelled job that is still queued keeps its slot until its alarm-based lease runs out; a `jti` is accepted once; the connection budget refuses repeats.",
         "`RunnerCoordinator` is exported from `index.ts`, bound as `RUNNER_COORDINATOR` in both configs, and reached through a helper in `agents.ts`."
       ],
       "size": "M",
@@ -189,17 +194,23 @@
       "files": [
         "apps/factory/src/runner/route.ts",
         "apps/factory/src/runner/route.test.ts",
-        "apps/factory/src/index.ts"
+        "apps/factory/src/index.ts",
+        "apps/factory/cloudflare.config.ts",
+        "apps/factory/src/workers-test/cloudflare.config.ts"
       ],
       "changes": [
         "apps/factory/src/runner/route.ts",
         "apps/factory/src/runner/route.test.ts",
-        "apps/factory/src/index.ts"
+        "apps/factory/src/index.ts",
+        "apps/factory/cloudflare.config.ts",
+        "apps/factory/src/workers-test/cloudflare.config.ts"
       ],
-      "brief": "Depends on t04 (verification), t05 (coordinator) and t07 (the connection entry t07 adds on `SandboxAgent`). Read `index.ts`'s `fetch` handler: it serves only `POST /run`, `/triage` and `/webhook`. Add the `/sandbox` WebSocket route in a new `runner/route.ts` plus `route.test.ts`, wired into the handler. The route verifies the relay's OIDC token with t04's module before anything is routed: the audience is the request's own origin; the repository, workflow and run claims are checked; then t05's coordinator rate-limits, accepts the `jti` once, and claims the pending run id once; then the socket is handed to the Durable Object the coordinator names, by calling the connection method t07 added. A token that fails any check closes the socket at once, before any Durable Object sees it, and nothing of the token is logged. The route sits outside Cloudflare Access: the Access application names `/webhook`, `/run` and `/triage` only, and the OIDC check is the runner's sign-in. Tests use a fake env and fake namespaces.",
+      "brief": "Depends on t04 (verification), t05 (coordinator) and t07 (the dedicated connection entry t07 adds on `SandboxAgent`). Read `index.ts`'s `fetch` handler: it serves only `POST /run`, `/triage` and `/webhook`. Add the `/sandbox` WebSocket route in a new `runner/route.ts` plus `route.test.ts`, wired into the handler. The route rate-limits before any token work, per IP and overall, through t05's connection budget. It then reads the token's claims without trusting them — unverified claims serve only to find t05's pending record — and verifies with t04's module: the audience is a fixed text binding holding the factory's URL (declare it with a comment in both `cloudflare.config.ts` files), never the request's origin; the repository, workflow, head-SHA, run and actor claims are checked against the pending record's values. Then t05's coordinator accepts the `jti` once and claims the pending run id once, and the socket is handed to the Durable Object the coordinator names, on t07's dedicated, tagged connection — never through the agent's client connections — where the first valid connection wins. A token that fails any check closes the socket at once, before any Durable Object sees it, and nothing of the token is logged. The route sits outside Cloudflare Access: the Access application names `/webhook`, `/run` and `/triage` only, and the OIDC check is the runner's sign-in. Tests use a fake env and fake namespaces; t07's tests cover the dedicated connection's bypass of the client protocol.",
       "done": [
         "`vp run ready` passes.",
-        "`route.test.ts` covers: each failed check (bad signature, wrong audience, non-pending run id, reused `jti`, over the rate limit) closes the socket and routes nothing; a valid token for a pending run id reaches the run's Durable Object once.",
+        "`route.test.ts` covers: the rate limit is checked before any token work, per IP and overall; each failed check (bad signature, wrong audience, a non-pending run id, a run id pending for another repository, a reused `jti`, over the rate limit) closes the socket and routes nothing.",
+        "The same test covers: a valid token for a pending run id reaches the run's Durable Object once, handed to the dedicated tagged connection only, never an agent client connection; unverified claims are used only to find the pending record.",
+        "The audience comes from a fixed text binding holding the factory's URL, declared with a comment in both `cloudflare.config.ts` files, never from the request's origin.",
         "`/run`, `/triage` and `/webhook` behave exactly as before (existing tests pass unchanged).",
         "After the deploy, a maintainer checks that `/sandbox` answers outside Cloudflare Access and refuses a request without a token."
       ],
@@ -219,6 +230,7 @@
       "files": [
         "apps/factory/src/runner/sandbox.ts",
         "apps/factory/src/runner/sandbox.test.ts",
+        "apps/factory/src/sandbox.ts",
         "apps/factory/src/sandbox-agent.ts",
         "apps/factory/src/captain/agent.ts",
         "apps/factory/src/github.ts"
@@ -226,17 +238,18 @@
       "changes": [
         "apps/factory/src/runner/sandbox.ts",
         "apps/factory/src/runner/sandbox.test.ts",
+        "apps/factory/src/sandbox.ts",
         "apps/factory/src/sandbox-agent.ts",
         "apps/factory/src/captain/agent.ts",
         "apps/factory/src/github.ts"
       ],
-      "brief": "Depends on t01's `Sandbox` interface, t02's config and caps, t03's workflow check, t05's coordinator. Read `sandbox-agent.ts`'s `#startSandbox`, `#exec`, `#destroy`, `#watchSandbox` and the `SandboxStopped`/sandbox-lost path. New `runner/sandbox.ts` plus `sandbox.test.ts`: `RunnerSandbox` implements `Sandbox` over the WebSocket the relay opens. Start: read the repository's `sandbox` config and t02's caps; run t03's workflow check; dispatch the one fixed workflow on `factory/sandbox` with `return_run_details: true` through a new helper in `github.ts` (the App's installation client, Actions write; the code dispatches only that one file); record the returned run id as pending with t05's coordinator, with the DO it belongs to; wait for the connection t06's route hands the DO. If none arrives within `start_timeout_ms`, cancel that run with the same client and fail the start like any sandbox loss. Exec: one request (argv, cwd, env, stdin, timeout) and one response (exit code, stdout, stderr) on the socket, each message and the total output capped as today. Destroy: tell the relay to clean up and exit. Watch: a closed socket, a cancelled job or a lost runner reads as a stopped sandbox, so today's sandbox-lost retry applies and `#watchSandbox` logs `sandbox-exit`. In `sandbox-agent.ts`, `#startSandbox` picks the backend from the config, and the DO gains the connection entry the route calls, where the first connection for the pending run id wins. `captain/agent.ts`'s active-tools read must ask the running sandbox, not `this.container`, so the runner backend counts. Tests use a fake socket pair and a fake GitHub (msw, like the existing fakes).",
+      "brief": "Depends on t01's `Sandbox` interface, t02's config and caps, t03's workflow check and its recorded head SHA, t05's coordinator. Read `sandbox-agent.ts`'s `#startSandbox`, `#exec`, `#destroy`, `#watchSandbox` and the `SandboxStopped`/sandbox-lost path. New `runner/sandbox.ts` plus `sandbox.test.ts`: `RunnerSandbox` implements `Sandbox` over the WebSocket the relay opens. Start: read the repository's `sandbox` config and t02's caps; run t03's workflow check; take a `max_jobs` slot with t05's coordinator before anything is dispatched; dispatch the one fixed workflow on `factory/sandbox` with `return_run_details: true` through a new helper in `github.ts` (the App's installation client, Actions write; the code dispatches only that one file); record the returned run id as pending with t05's coordinator, with the DO it belongs to; wait for the connection t06's route hands the DO. If none arrives within `start_timeout_ms`, cancel that run with the same client and fail the start like any sandbox loss. Exec: one request (argv, cwd, env, stdin, timeout) and one response (exit code, stdout, stderr) on the socket, each message and the total output capped as today. The `Sandbox` interface's exec options in `sandbox.ts` gain a per-request list of secret env keys, and the wire request carries it, so the relay can mask those values before it does anything else (t08's prepare fills it in). Destroy: tell the relay to clean up and exit. Watch: a closed socket, a cancelled job or a lost runner reads as a stopped sandbox, so today's sandbox-lost retry applies and `#watchSandbox` logs `sandbox-exit`.\n\nIn `sandbox-agent.ts`, `#startSandbox` picks the backend from the config, and the DO gains the dedicated connection entry the route calls: a tagged connection that bypasses the Agent and Think client protocol and its broadcasts, where the first connection for the pending run id wins, and the relay is accepted only there, never through the agent's client connections. `captain/agent.ts`'s active-tools read must ask the running sandbox, not `this.container`, so the runner backend counts. Tests use a fake socket pair and a fake GitHub (msw, like the existing fakes), and show chat, state and RPC frames sent on the relay's socket do nothing, with no broadcast reaching it. The real end-to-end check of a dispatched job is t10's.",
       "done": [
         "`vp run ready` passes.",
-        "`runner/sandbox.test.ts` covers: dispatch on the fixed file at `factory/sandbox` with `return_run_details: true`; nothing dispatched when t03's check refuses; a start beyond `max_jobs` (t05) fails; a backend the deployment does not allow fails.",
-        "The same test covers: exec round-trips argv, cwd, env, stdin and timeout into exit code, stdout and stderr with the caps; destroy ends the job; a closed socket reads as `SandboxStopped` with the sandbox-lost retry; the start timeout cancels the dispatched run.",
-        "A repository with no `sandbox` key still starts a container: existing tests pass unchanged.",
-        "After the deploy, a maintainer checks a real dispatched job connects and runs commands end to end."
+        "`runner/sandbox.test.ts` covers: a `max_jobs` slot is taken before dispatch; dispatch is on the fixed file at `factory/sandbox` with `return_run_details: true`; nothing is dispatched when t03's check refuses; a start beyond `max_jobs` fails; a backend the deployment does not allow fails.",
+        "The same test covers: exec round-trips argv, cwd, env, stdin and timeout into exit code, stdout and stderr with the caps, and lists each request's secret env keys; destroy ends the job; a closed socket reads as `SandboxStopped` with the sandbox-lost retry; the start timeout cancels the run.",
+        "The relay is accepted only on the dedicated tagged connection, never an agent client connection: tests show chat, state and RPC frames sent on the relay's socket do nothing, and the relay receives no broadcast.",
+        "A repository with no `sandbox` key still starts a container: existing tests pass unchanged."
       ],
       "size": "L",
       "build": "factory",
@@ -262,11 +275,11 @@
         "apps/factory/src/environment.ts",
         "apps/factory/src/environment.test.ts"
       ],
-      "brief": "Depends on t07's runner start (q1: a settles what this builds). Read `sandbox-agent.ts`'s `prepare()` and `#startEnvironment()`, `environment.ts`'s `chooseEnvironmentStart()`, and `steps.ts`'s `prepareSandbox()` for how the clone token reaches git. On the runner backend there is no snapshot: the workflow's own setup steps took the environment's place, and `.agents/environment.json`'s `setup` is unused there. `chooseEnvironmentStart()` learns the runner path: never build, never restore. `prepare()` skips the tools snapshot for the runner backend and moves the workflow's checkout copy to the run's commit — or the pull request's head — with the clone token, through the same token-carrying git calls as after a restore (`TOKEN_GIT`, `TOKEN_GIT_ENV`, `#moveToBranchHead`, the pull request fetch), still created and revoked inside the prepare step. The environment's `env` still applies. The container path is unchanged.",
+      "brief": "Depends on t07's runner start (q1: a settles what this builds). Read `sandbox-agent.ts`'s `prepare()` and `#startEnvironment()`, `environment.ts`'s `chooseEnvironmentStart()`, and `steps.ts`'s `prepareSandbox()` for how the clone token reaches git. On the runner backend there is no snapshot: the workflow's own setup steps took the environment's place, and `.agents/environment.json`'s `setup` is unused there. `chooseEnvironmentStart()` learns the runner path: never build, never restore. `prepare()` skips the tools snapshot for the runner backend and moves the workflow's checkout copy to the run's commit — or the pull request's head — with the clone token, through the same token-carrying git calls as after a restore (`TOKEN_GIT`, `TOKEN_GIT_ENV`, `#moveToBranchHead`, the pull request fetch), still created and revoked inside the prepare step. Every exec request that carries the clone token marks its env keys as secret (the per-request list t07 added), and a test shows it. The environment's `env` still applies. The container path is unchanged.",
       "done": [
         "`vp run ready` passes.",
         "`environment.test.ts`'s `chooseEnvironmentStart` cases gain the runner backend: it never builds and never restores.",
-        "A test of the runner's `prepare()` shows: no tools or environment snapshot is saved or restored, and the checkout moves to the commit or the pull request head with the clone token through `TOKEN_GIT`.",
+        "A test of the runner's `prepare()` shows: no tools or environment snapshot is saved or restored, and the checkout moves to the commit or the pull request head with the clone token through `TOKEN_GIT`, every request carrying the token marking its env keys as secret.",
         "The container path's snapshot and environment behavior is unchanged (existing tests pass)."
       ],
       "size": "M",
@@ -298,15 +311,16 @@
         "apps/factory/src/protected.test.ts",
         ".agents/policy.json"
       ],
-      "brief": "Depends on t03's lint and fixed file name, and t07's protocol (q2: a settles where this lives). Read `protected.ts`'s floor first. Under `.github/actions/sandbox-relay/`: `action.yml` (a composite action running the relay with the Node the workflow sets up), the relay script (plain JS, no dependencies, Node's built-in WebSocket), and the sandbox workflow template beside them. The template runs on `factory/sandbox` in the `factory-sandbox` environment, `permissions: { id-token: write }` only, no `secrets.`, GitHub-hosted `runs-on`; its setup steps may check out the default branch (`persist-credentials: false`), install the toolchain and restore the CI cache with `actions/cache/restore`; the relay is the last step; it must pass t03's lint, name t07's fixed file, and pass the relay the factory's URL (`vars.FACTORY_URL`, as relay.yml does). The relay: asks GitHub for its OIDC token with that URL as the audience; opens the WebSocket to `/sandbox`; starts the rootless sandbox container and the unprivileged user (no sudo, no Docker socket, clean environment, piped stdio, no inherited file descriptors); copies the checkout in, owned by the sandbox user, toolchain read-only to it; speaks t07's exec protocol; exits after 30 idle minutes; and before exiting kills every process the sandbox started and confirms none is left. It prints only fixed text, with one top-level handler turning every error into a fixed line, and masks the clone token with `::add-mask::` the moment one arrives. No template step has an `env:` block holding run data.\n\nSelf-test, as the t09 comment asks, so no relay or runner-image change can break isolation quietly: the relay script gains a self-test mode that starts the sandbox exactly as a real job does — rootless container, unprivileged user, clean environment — with no connection to the Worker, runs a fixed probe script inside it, and fails unless every probe fails. The probe tries to read `ACTIONS_RUNTIME_TOKEN`, the OIDC request token and URL, and `GITHUB_TOKEN`; read runner files under `_work/_temp`, `_diag` and `.credentials` and other users' `/proc/*/environ`; reach the Docker socket; run `sudo`; and save to the Actions cache. The same self-test covers cleanup and logs: a process the probe leaves behind is gone after the relay exits, a hostile `.git/config` planted in the sandbox's copy is never used by a later step, and a forced crash prints only the relay's fixed lines, with a planted fake token masked. A workflow beside the template, `.github/workflows/sandbox-relay-test.yml`, runs the self-test on a GitHub-hosted runner on every pull request that changes `.github/actions/sandbox-relay/**`, weekly on a schedule, and on `workflow_dispatch`; it holds no secrets and asks only the permissions the probes need to prove they are blocked (`id-token: write`), and a failure fails the run.\n\nKeep the relay directory and the fixed sandbox workflow file behind the floor in `protected.ts` (update `protected.test.ts`), and keep the relay's pin out of bump-deps' auto-merge in `.agents/policy.json` (`auto_merge_except`). Make sure `vp run ready` passes and never formats, lints or builds anything under `.github/actions/sandbox-relay/` (ignore patterns in `vite.config.ts` if it tries).",
+      "brief": "Depends on t03's lint and fixed file name, and t07's protocol (q2: a settles where this lives). Read `protected.ts`'s floor first: its bump-deps floor drops `.github/` today (`BUMP_DEPS_FORBIDDEN_PREFIXES`), so the relay needs its own entries.\n\nUnder `.github/actions/sandbox-relay/`: `action.yml` (a composite action running the relay with the Node the workflow sets up), the relay script (plain JS, no dependencies, Node's built-in WebSocket), the fixed probe script, and the sandbox workflow template beside them. The template runs on `factory/sandbox` in the `factory-sandbox` environment, `permissions: { id-token: write }` only, no `secrets.`, GitHub-hosted `runs-on`, one job; checkout (git, no stored credentials) and toolchain setup are plain `run:` steps — no `actions/checkout`, no `actions/setup-node`, both of which declare `post:` steps that would run after the relay — plus a read-only `actions/cache/restore`; the relay is the last step; its file name is the fixed workflow file name, it must pass t03's lint, and it passes the relay the factory's URL (`vars.FACTORY_URL`, as relay.yml does).\n\nThe relay: asks GitHub for its OIDC token with that URL as the audience; opens the WebSocket to `/sandbox`; starts the rootless sandbox container, its image pinned by digest, and the unprivileged user — if either cannot be created it runs nothing and exits with a fixed line; the sandbox uid must map to a subuid, not the runner's uid; no `sudo`, no Docker socket, a clean environment, piped stdio, no inherited file descriptors; copies the checkout in, owned by the sandbox user, the toolchain read-only to it; speaks t07's exec protocol; for every secret env key a request lists, masks the value, its base64 form and the decoded token with `::add-mask::` before using any of them; exits after 30 idle minutes; and before exiting kills every process the sandbox started and confirms none is left. It prints only fixed text, with one top-level handler turning every error into a fixed line. No template step has an `env:` block holding run data.\n\nSelf-test, so no relay or runner-image change can break isolation quietly: the relay script gains a self-test mode that starts the sandbox exactly as a real job does — rootless container, unprivileged user, clean environment — with no connection to the Worker, runs the fixed probe script inside it, and fails unless every probe fails. Each probe has a positive control: it first runs as the runner user outside the sandbox and must succeed there (token readable, `sudo` works, Docker socket reachable, a cache save works); inside the sandbox it must fail with the expected denial. The probes try to read `ACTIONS_RUNTIME_TOKEN`, the OIDC request token and URL, and `GITHUB_TOKEN`; read runner files under `_work/_temp`, `_diag` and `.credentials`; read other users' `/proc/*/environ` and the relay's own `/proc/<pid>/environ`; reach the Docker socket and `169.254.169.254`; run `sudo`; save to the Actions cache; and check the sandbox uid maps to a subuid, not the runner's. The self-test also covers cleanup and logs: a process the probe leaves behind is gone after the relay exits; the original workspace's `.git/config` is unchanged after the relay exits; and it runs the relay as a child, captures stdout and stderr, compares them with the fixed-line list, and checks that `::add-mask::` for a planted fake token comes before any other use of it. A workflow beside the template, `.github/workflows/sandbox-relay-test.yml`, runs the self-test on a GitHub-hosted runner on every pull request that changes `.github/actions/sandbox-relay/**`, weekly on a schedule, and on `workflow_dispatch`; it holds no secrets and asks only the permissions the probes need to prove they are blocked (`id-token: write`), and a failure fails the run.\n\nKeep the relay directory, the fixed sandbox workflow and `.github/workflows/sandbox-relay-test.yml` behind the floor in `protected.ts` — on the bump-deps floor as well, which lets `.github/` through today — with tests in `protected.test.ts`, and add `apps/factory/src/runner/**` to `auto_merge_except.planned-task` in `.agents/policy.json`, so the relay's pin needs a person's review in every repository. Make sure `vp run ready` passes and never formats, lints or builds anything under `.github/actions/sandbox-relay/` (ignore patterns in `vite.config.ts` if it tries).",
       "done": [
-        ".github/actions/sandbox-relay/ holds the composite action, the relay script, the fixed probe script and the sandbox workflow template; the template passes t03's lint and names t07's fixed workflow file.",
+        ".github/actions/sandbox-relay/ holds the composite action, the relay script, the fixed probe script and the workflow template; the template has no `actions/checkout` or `actions/setup-node` (checkout and toolchain are plain `run:` steps) and passes t03's lint.",
         "`vp run ready` passes, and nothing under `.github/actions/sandbox-relay/` is formatted, linted or built by it.",
-        "The relay's self-test mode starts the sandbox exactly as a real job does, with no connection to the Worker, runs the fixed probe script inside it, and fails unless every probe fails.",
-        "Every probe fails: reading `ACTIONS_RUNTIME_TOKEN`, the OIDC request token and URL, and `GITHUB_TOKEN`; runner files under `_work/_temp`, `_diag` and `.credentials`; other users' `/proc/*/environ`; the Docker socket; `sudo`; and an Actions cache save.",
-        "The same self-test covers cleanup and logs: a process the probe leaves behind is gone after the relay exits, a hostile `.git/config` is never used by a later step, and a forced crash prints only fixed lines, with a planted fake token masked.",
-        "`.github/workflows/sandbox-relay-test.yml` runs the self-test on a GitHub-hosted runner on pull requests that change `.github/actions/sandbox-relay/**`, weekly, and on `workflow_dispatch`; no secrets, `id-token: write` only, and a failure fails the run.",
-        "The floor bars bump-deps from the relay directory and the fixed sandbox workflow file; `protected.test.ts` pins the new floor; `.agents/policy.json` keeps the relay pin out of bump-deps' auto-merge."
+        "If the rootless container or the sandbox user cannot be created, the relay runs nothing and exits with a fixed line; the sandbox image is pinned by digest; the sandbox uid maps to a subuid, not the runner's.",
+        "The self-test starts the sandbox exactly as a real job does, with no connection to the Worker, and each probe has a positive control: it succeeds as the runner user outside the sandbox and fails inside it.",
+        "Every probe fails inside the sandbox: `ACTIONS_RUNTIME_TOKEN`, the OIDC request token and URL, `GITHUB_TOKEN`; files under `_work/_temp`, `_diag` and `.credentials`; other users' and the relay's own `/proc/*/environ`; the Docker socket and `169.254.169.254`; `sudo`; a cache save.",
+        "Cleanup and logs: a process left behind is gone after the relay exits; the original workspace's `.git/config` is unchanged; a forced crash prints only the fixed lines, `::add-mask::` for a planted token before any other use; each secret key's value, base64 form and decoded token are masked.",
+        ".github/workflows/sandbox-relay-test.yml runs the self-test on pull requests that change `.github/actions/sandbox-relay/**`, weekly, and on `workflow_dispatch`; no secrets, `id-token: write` only, and a failure fails the run.",
+        "The bump-deps floor bars the relay directory, the fixed sandbox workflow and `sandbox-relay-test.yml` (`protected.test.ts` tests it); `.agents/policy.json` adds `apps/factory/src/runner/**` to `auto_merge_except.planned-task` and keeps the relay pin out of bump-deps' auto-merge."
       ],
       "size": "L",
       "build": "person",
@@ -340,18 +354,20 @@
         "docs/agents/policy.md",
         "docs/design/captain-agent.md"
       ],
-      "brief": "The board's docs task, last: read the merged code before writing. `docs/design/captain-agent.md` §5's bullet \"Why Cloudflare containers, not GitHub runners\" is replaced by the runner's security model, the four layers: the dedicated `factory/sandbox` branch and `factory-sandbox` environment (so no OIDC trust policy may match it), the rootless container with an unprivileged user on the runner, nothing running after the relay, and the Worker trusting nothing the runner says; where the layers are checked, name t09's self-test workflow, not a manual check. `AGENTS.md`: the Sandbox section gains both backends — the workflow check, the coordinator's `max_jobs`, the `/sandbox` route outside Access, the runner's no-snapshot prepare; the Security section's credentials rule is corrected to name the captain's `deepen-N` clone token as a third exception beside the prepare-step clone token and the queue's token (it passes a token after model commands have already run, on containers and runners alike); the code map gains `src/runner/` (workflow check, OIDC, coordinator, route, `RunnerSandbox`), the `RunnerCoordinator` Durable Object, the `/sandbox` route, and in the repository files the relay action with `.github/workflows/sandbox-relay-test.yml`, whose probes keep the relay's isolation checked on every relay change and weekly. `README.md`: the Configuration table gains `FACTORY_SANDBOX_BACKENDS` and `RUNNER_COORDINATOR`; the setup section gains the adopter steps — install the App with Actions write, add the sandbox workflow from the template, protect the `factory/sandbox` branch, create the `factory-sandbox` environment allowing that branch only, set no OIDC trust policy matching it, set `sandbox` in `.agents/environment.json`, keep the relay pin out of bump-deps' auto-merge — and the note that `/sandbox` sits outside Cloudflare Access. `docs/agents/environments.md` documents the `sandbox` key, with `setup` unused on a runner; `docs/agents/policy.md` documents the floor and auto-merge entries for the relay.",
+      "brief": "The board's docs task, last: read the merged code before writing. `docs/design/captain-agent.md` §5's bullet \"Why Cloudflare containers, not GitHub runners\" is replaced by the runner's security model, the four layers: the dedicated `factory/sandbox` branch and `factory-sandbox` environment (so no OIDC trust policy may match it), the rootless container with an unprivileged user on the runner, nothing running after the relay, and the Worker trusting nothing the runner says; where the layers are checked, name t09's self-test workflow, not a manual check. `AGENTS.md`: the Sandbox section gains both backends — the workflow check, the coordinator's `max_jobs`, the `/sandbox` route outside Access, the runner's no-snapshot prepare; the Security section's credentials rule is corrected to name the captain's `deepen-N` clone token as a third exception beside the prepare-step clone token and the queue's token (it passes a token after model commands have already run, on containers and runners alike); the code map gains `src/runner/` (workflow check, OIDC, coordinator, route, `RunnerSandbox`), the `RunnerCoordinator` Durable Object, the `/sandbox` route, and in the repository files the relay action with `.github/workflows/sandbox-relay-test.yml`, whose probes keep the relay's isolation checked on every relay change and weekly. `README.md`: the Configuration table gains `FACTORY_SANDBOX_BACKENDS`, `RUNNER_COORDINATOR` and the audience binding t06 declared; the setup section gains the adopter steps — grant the App Actions write, add the sandbox workflow from the template, protect the `factory/sandbox` branch with a ruleset, create the `factory-sandbox` environment allowing that branch only, set no OIDC trust policy matching it, protect the relay's release tags with a ruleset in oxc-factory, add a Cloudflare Access Bypass application for `/sandbox`, set `sandbox` in `.agents/environment.json`, keep the relay pin out of bump-deps' auto-merge. `docs/agents/environments.md` documents the `sandbox` key, with `setup` unused on a runner; `docs/agents/policy.md` documents the floor and auto-merge entries for the relay.\n\nThis task also owns the board's final person check of the direction's end-to-end \"Done when\": the real dispatched job from t07, a test repository running triage, a build with fix rounds and a review on its GitHub-hosted runner with no secret stored, and a burst of events holding no more than `max_jobs` runner jobs at once.",
       "done": [
         "`vp run ready` passes.",
         "`AGENTS.md`'s code map names the runner modules, the coordinator DO, the `/sandbox` route, the relay action and `.github/workflows/sandbox-relay-test.yml`; its Sandbox section covers both backends; its Security section lists the captain's `deepen-N` clone token.",
-        "`README.md`'s Configuration lists `FACTORY_SANDBOX_BACKENDS` and `RUNNER_COORDINATOR`; its setup section covers the runner adopter steps and the `/sandbox` Access note.",
-        "`docs/agents/environments.md` documents the `sandbox` key (`setup` unused on a runner); `docs/design/captain-agent.md` §5 carries the revised security model and names the self-test that keeps it checked; `docs/agents/policy.md` covers the relay's floor and auto-merge entries."
+        "`README.md`'s Configuration lists `FACTORY_SANDBOX_BACKENDS`, `RUNNER_COORDINATOR` and the audience binding; its setup section covers the adopter steps — the App's Actions write, the Access Bypass application for `/sandbox`, the relay's release-tag ruleset — and the `/sandbox` Access note.",
+        "`docs/agents/environments.md` documents the `sandbox` key (`setup` unused on a runner); `docs/design/captain-agent.md` §5 carries the revised security model and names the self-test; `docs/agents/policy.md` covers the relay's floor and auto-merge entries.",
+        "A maintainer checks after the merges and the deploy: a dispatched job connects and runs commands end to end; a test repository set up per the README gets a triage, a build with fix rounds and a review on its runner, with no secret stored; a burst of events holds no more than `max_jobs` runner jobs."
       ],
       "size": "M",
       "build": "factory",
       "merge": "person"
     }
   ],
+  "questions_round": 2,
   "answers": [
     {
       "question": "q1",
@@ -374,81 +390,6 @@
       "comment": null
     }
   ],
-  "replan": true,
-  "answers_read_through": 7757595007,
-  "questions_round": 2,
-  "feedback": [
-    {
-      "task": "t02",
-      "text": "An absent `FACTORY_SANDBOX_BACKENDS` still allows both backends, but an empty or invalid value means `container` only, so a mistyped restriction never turns the runner on. Test both.",
-      "by": "Dunqing",
-      "at": "2026-12-16T03:00:32Z",
-      "comment": 7757595007,
-      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
-    },
-    {
-      "task": "t03",
-      "text": "- Drop `actions/checkout` and `actions/setup-node` from the allowlist: both declare `post:` steps, which would run after the relay. The template uses plain `run:` steps for checkout (git with no stored credentials) and the toolchain instead.\n- An allowlisted action counts only if its `action.yml` at the pinned SHA has no `post:`, no `post-if:` and no nested `uses:`; keep the list reviewed and checked in, with a test.\n- The lint also refuses: job-level `permissions`, more than one job, `container:` or `services:`, any trigger other than `workflow_dispatch` with no inputs, `${{ github.event` in a `run:` or `env:`, and `always()` or `continue-on-error`.\n- The relay step's `uses:` must pin a SHA that an oxc-factory release tag points at, so a fork's commit can't be pinned.\n- Record the `factory/sandbox` head SHA the check passed on and hand it to dispatch, so t04 can require it.",
-      "by": "Dunqing",
-      "at": "2026-12-16T03:00:32Z",
-      "comment": 7757595007,
-      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
-    },
-    {
-      "task": "t04",
-      "text": "- Check every claim against values the caller passes from the pending record t05 stores at dispatch (run id, repository id, owner id, expiry), never against the token's own claims.\n- `workflow_sha` and `job_workflow_sha` must equal the head SHA t03 recorded.\n- `actor_id` is the App bot's numeric id, fetched from the API once and cached; the code knows only its login today.\n- Refetch the JWKS at most once per few minutes on an unknown `kid`, and cap the token's size before parsing.\n- Test: a token for repository B that carries a run id pending for repository A is refused.",
-      "by": "Dunqing",
-      "at": "2026-12-16T03:00:32Z",
-      "comment": 7757595007,
-      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
-    },
-    {
-      "task": "t05",
-      "text": "- At dispatch, store `{ run_id, repository_id, repository_owner_id, agent Durable Object, expires_at }`, with `expires_at` from `start_timeout_ms`.\n- Take the `max_jobs` slot before dispatching, and test that nothing is dispatched over the cap.\n- Release a slot only when the run is confirmed finished or its alarm-based lease runs out, so a cancelled job that is still queued keeps its slot.",
-      "by": "Dunqing",
-      "at": "2026-12-16T03:00:32Z",
-      "comment": 7757595007,
-      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
-    },
-    {
-      "task": "t06",
-      "text": "- Rate-limit before any token work (per IP and overall), and use unverified claims only to find t05's pending record.\n- The audience is a fixed text binding holding the factory's URL, not the request's origin.\n- Hand the socket to the agent on a dedicated, tagged connection that bypasses the Agent and Think client protocol and its broadcasts. Tests: chat, state and RPC frames sent on the relay's socket do nothing, and the relay receives no broadcast.",
-      "by": "Dunqing",
-      "at": "2026-12-16T03:00:32Z",
-      "comment": 7757595007,
-      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
-    },
-    {
-      "task": "t07",
-      "text": "- Accept the relay only on t06's dedicated connection, never through the agent's client connections.\n- The exec protocol carries a per-request list of secret env keys, so the relay masks those values before it does anything else.\n- Move the maintainer's real end-to-end check to t10, since it can't run before t06 and t09 merge.",
-      "by": "Dunqing",
-      "at": "2026-12-16T03:00:32Z",
-      "comment": 7757595007,
-      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
-    },
-    {
-      "task": "t08",
-      "text": "Prepare's requests mark the clone token's env keys as secret, and a test shows it.",
-      "by": "Dunqing",
-      "at": "2026-12-16T03:00:32Z",
-      "comment": 7757595007,
-      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
-    },
-    {
-      "task": "t09",
-      "text": "- The template has no `actions/checkout` or `actions/setup-node`; checkout and toolchain setup are plain `run:` steps.\n- Masking: for every secret key a request lists, mask the value, its base64 form and the decoded token, before using it.\n- If the rootless container or the sandbox user can't be created, the relay runs nothing and exits with a fixed line.\n- Self-test positive controls: each probe first runs as the runner user outside the sandbox and must succeed there (token readable, `sudo` works, Docker socket reachable, a cache save works); inside the sandbox it must fail with the expected denial. Also probe the relay's own `/proc/<pid>/environ` and `169.254.169.254`, check the sandbox uid maps to a subuid and not the runner's uid, and pin the sandbox image by digest.\n- Logs: the self-test runs the relay as a child, captures stdout and stderr, compares them with the fixed-line list, and checks that `::add-mask::` comes before any other use of the token.\n- Replace the hostile `.git/config` check with: the original workspace's `.git/config` is unchanged after the relay exits.\n- The floor: add the relay directory, the fixed sandbox workflow and `sandbox-relay-test.yml` to the bump-deps floor too (it drops `.github/` today), with tests; add `apps/factory/src/runner/**` to `auto_merge_except.planned-task` in `.agents/policy.json`.",
-      "by": "Dunqing",
-      "at": "2026-12-16T03:00:32Z",
-      "comment": 7757595007,
-      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
-    },
-    {
-      "task": "t10",
-      "text": "- The setup section adds a Cloudflare Access Bypass application for `/sandbox`, the fixed audience binding, the relay's release-tag ruleset in oxc-factory, and granting the App Actions write.\n- Own the direction's end-to-end \"Done when\" checks as the board's final person check: the real dispatched job from t07, a test repository running triage, a build with fix rounds and a review on a runner, and a burst of events staying within `max_jobs`.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
-      "by": "Dunqing",
-      "at": "2026-12-16T03:00:32Z",
-      "comment": 7757595007,
-      "revision": "d4dfcddd112a1bc47611980d35c2d392d3cbbe2f"
-    }
-  ]
+  "replan": false,
+  "answers_read_through": 7757595007
 }
