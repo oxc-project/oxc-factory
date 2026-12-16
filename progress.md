@@ -441,3 +441,4 @@
 - 12:48Z: #228 (#191 t06) conflict round done, approved at beba884; #226 (#218 t05) approved. Both wait on the user's merge.
 - 16:48Z: #226 merged (user). #228 (#191 t06) approved, clean, waits on the user.
 - 16:55Z User: "Leave it" on #228 (#191 t06): don't enqueue or ask again; report only if its state changes.
+- 04:48Z: new boards (user-filed) #225 (run the factory on oxc in place of its triage bot) and #237 (factory files its own issues), both building. Approved, waiting on the user: #242 (#237 t02), #240 (#237 t01), #238 (oxc build measure workflow, user's). #241 (#225 t02) in review. #228 left per the user.
