@@ -443,3 +443,4 @@
 - 16:55Z User: "Leave it" on #228 (#191 t06): don't enqueue or ask again; report only if its state changes.
 - 04:48Z: new boards (user-filed) #225 (run the factory on oxc in place of its triage bot) and #237 (factory files its own issues), both building. Approved, waiting on the user: #242 (#237 t02), #240 (#237 t01), #238 (oxc build measure workflow, user's). #241 (#225 t02) in review. #228 left per the user.
 - 08:48Z: board #236 building (t01 #245, t02 #246, t04 #247 approved; t03 #244 in review). Approved waiting on the user: #240 #242 (#237), #245 #246 #247 (#236), #238. #241 (#225 t02) no review after ~5h (bug 23 again?).
+- 12-16 12:48Z: no change since 08:48. 6 approved PRs (#245 #246 #247? #240 #242 #238) wait on user's enqueue answer; #241 (#225 t02) still unreviewed ~9h (bug 23); #244 unreviewed.
