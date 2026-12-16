@@ -5,12 +5,12 @@
   "direction": {
     "title": "Run the factory on oxc in place of its triage bot",
     "sha256": "2b2ce265551e57235accfc8cf88e45bf9357753fb03e486eca4baf5e84db2fb6",
-    "updated_at": "2026-12-15T19:34:20Z"
+    "updated_at": "2026-12-16T01:59:52Z"
   },
   "base_sha": "84b1bff77e83c29acb05776fa8d00f5861677cf2",
-  "plan_run": "plan-225-actions-49628843013",
-  "planned_at": "2026-12-15T19:49:46.825Z",
-  "summary": "The factory takes over oxc's triage from oxc-captain's bot, so oxc can delete `triage.yml`. The config schema, reader and deployment caps have landed (#235); the rest follows. One deployment serves both repositories (q1). The container code moves behind one sandbox interface, and a GitHub Actions runner becomes a second backend a repository picks in its config; containers stay the default and the runner job holds no write token. An R2 cache warms container repositories (q3), and an opt-in builds an unassigned bug with no approval wait (q2). An oxc pack then puts oxc's own files in place.",
+  "plan_run": "plan-225-actions-49697566719",
+  "planned_at": "2026-12-16T02:08:21.397Z",
+  "summary": "The factory takes over oxc's triage from oxc-captain's bot, so oxc can delete `triage.yml`. The config schema, reader and caps have landed (#235); the rest follows. One deployment serves both repositories (q1), on containers only: #236 plans runners, so this plan adds no sandbox interface or backend switch. Each repository's config drives the instance, checks, PR rules, labels and re-runs; an R2 cache warms builds (q3); an opt-in builds an unassigned bug with no approval wait (q2). A repository without a config keeps today's behaviour; an oxc pack then puts oxc's files in place.",
   "questions": [
     {
       "id": "q1",
@@ -44,31 +44,19 @@
       },
       "recommended": "b",
       "kind": "design"
-    },
-    {
-      "id": "q4",
-      "text": "How should the runner job in the target repository run the commands the Worker sends? It dials out to the Worker — the Worker pushes nothing in — and a dropped connection must not lose the run.",
-      "options": {
-        "a": "HTTPS polling: the job asks the Worker for the next command (its OIDC token plus the repository's Access service token), runs it, posts the output, and repeats until the run ends. Stateless; the Worker holds the queue.",
-        "b": "One WebSocket the job opens to the Worker and keeps open: commands and output stream both ways. Lower latency, but it needs reconnect logic and a long-lived connection."
-      },
-      "recommended": "a",
-      "kind": "detail",
-      "tasks": [
-        "t05"
-      ]
     }
   ],
   "out_of_scope": [
     "Replacing Renovate, autofix.ci or oxc's labeler, and merging fix PRs without a person.",
     "The shadow week on oxc, removing oxc's `triage.yml` and retiring the bot's labels: oxc's maintainers do that with the pack this plan delivers.",
     "A second factory deployment or website: q1 chose one deployment serving both repositories.",
-    "This repository's own `.agents/environment.json` and `policy.json`: today's values stay the defaults, and a person builds any change to them."
+    "This repository's own `.agents/environment.json` and `policy.json`: today's values stay the defaults, and a person builds any change to them.",
+    "A GitHub Actions runner as a second sandbox: #236 covers it. This plan stays on containers, with no sandbox interface and no backend switch."
   ],
   "tasks": [
     {
       "id": "t01",
-      "title": "Measure oxc's build: sizes and times for container and runner",
+      "title": "Measure oxc's container build: sizes and times",
       "depends_on": [],
       "files": [
         ".github/workflows/"
@@ -76,10 +64,10 @@
       "changes": [
         ".github/workflows/measure-oxc-build.yml"
       ],
-      "brief": "The direction's Phase 0: measure before sizing. Draft a workflow under `.github/workflows/` in this repository, run by hand (`workflow_dispatch`), that does what oxc's warm-cache job does: install the Rust toolchain, `cargo build -p oxlint`, `cargo test --no-run -p oxc_linter`, then print the toolchain's and `target/`'s sizes and the build's wall time. The numbers now size two backends: a standard-4 container's 20 GB disk, and a GitHub-hosted runner job — its prepare deadline, GitHub's 6-hour cap, and the 10 GB an Actions cache entry may hold — so the cache can be trimmed if needed (dependencies only, not oxc's own crates). Pin every action to a full commit SHA. The factory drafts `.github/` changes as a diff on the issue and a person applies it; keep every file of this task under `.github/`. A person records the numbers on the issue; t11 uses them.",
+      "brief": "The direction's Phase 0: measure before sizing, on the container only (#236 covers runners). Draft a workflow under `.github/workflows/` in this repository, run by hand (`workflow_dispatch`), that does what oxc's warm-cache job does (`.github/workflows/triage.yml` in oxc): install the Rust toolchain, `cargo build --locked -p oxlint`, `cargo test --locked --no-run -p oxc_linter`, then print the toolchain's and `target/`'s sizes and the build's wall time. The numbers size oxc's container: the toolchain plus `target/` against a `standard-4`'s 20 GB disk, and the build's time against the environment build limit a deployment caps, so the cache can be trimmed if it must be (the dependencies only, not oxc's own crates). Pin every action to a full commit SHA. The factory drafts `.github/` changes as a diff on the issue and a person applies it; keep every file of this task under `.github/`. A person runs it and records the numbers on the issue; t10's pack uses them.",
       "done": [
-        "The workflow exists under .github/workflows/, runs by hand (workflow_dispatch), builds `cargo build -p oxlint` and `cargo test --no-run -p oxc_linter`, and prints the toolchain and target/ sizes and the build time.",
-        "A maintainer applies the diff, runs it and records the numbers on the issue; they set oxc's cache size and how much of target/ it holds.",
+        "The workflow exists under .github/workflows/, runs by hand (workflow_dispatch), builds `cargo build --locked -p oxlint` and `cargo test --locked --no-run -p oxc_linter`, and prints the sizes and the build time.",
+        "A maintainer applies the diff, runs it and records the numbers on the issue; they set oxc's instance, its build limit and how much of target/ its cache holds.",
         "vp run ready passes."
       ],
       "size": "S",
@@ -133,7 +121,7 @@
         "apps/factory/src/workers-test/queues/support.ts",
         "apps/factory/src/workers-test/cloudflare.config.ts"
       ],
-      "brief": "q1's answer: one deployment, per-repository routing. Read `index.ts` (each route gets one binding: `routeTriage(event, payload, env.TRIAGE_REPO, ...)`), `agents.ts` (each Durable Object is named `${env.TRIAGE_REPO}#${issue}`) and each agent's `repository()` first. Make `TRIAGE_REPO`, `PLAN_REPO` and `REVIEW_REPO` list bindings: `index.ts` matches the event's repository against the list and hands the matched one to the route; the lookups in `agents.ts` take the repository; each agent's `repository()` returns its own. Per the round's feedback, every caller of those lookups passes its run's repository, and all of them sit in this task's area: `build/builder.ts` (`createBuilder()` closes over the run's repository; `plan/workflow.ts` names it), `rebase/queue.ts`, `rebase/workflow.ts` and `bump-deps/workflow.ts` (the `reviewAgent` callers). Drop triage's decide-hand-off refusal that compares `PLAN_REPO` with `TRIAGE_REPO` (one repository now serves both agents), and fix bump-deps' `TARGET_REPO`/`REVIEW_REPO` compare to compile. Leave `TARGET_REPO`, `REBASE_REPO` and `CAPTAIN_REPO` single for t03. Raise the triage and build Workflow concurrency limits to carry two repositories. Update the workers-test bindings, `queues/support.ts` and the workflow tests. oxc joins no list here; t11's apply steps add it.",
+      "brief": "q1's answer: one deployment, per-repository routing, on containers. Read `index.ts` (each route gets one binding, as `routeTriage(event, payload, env.TRIAGE_REPO, ...)`; the cron and the manual `POST /run` and `POST /triage` name no repository), `agents.ts` (each Durable Object is named from a binding, as `${env.TRIAGE_REPO}#${issue}`) and each agent's `repository()` first. Make `TRIAGE_REPO`, `PLAN_REPO` and `REVIEW_REPO` list bindings: `index.ts` matches the event's repository against the list and hands the matched one to the route; the manual endpoints and the cron take or pick their repository; the lookups in `agents.ts` take the repository; each agent's `repository()` returns its own. Per the round's feedback, every caller of those lookups passes its run's repository, and all of them sit in this area: `build/builder.ts` (`createBuilder()` closes over the run's repository), `plan/workflow.ts`, `rebase/queue.ts`, `rebase/workflow.ts` and `bump-deps/workflow.ts` (the `reviewAgent` callers). Drop triage's hand-off refusal that compares `PLAN_REPO` with `TRIAGE_REPO` (`triage/workflow.ts`): the hand-off now checks that the issue's repository is one the plan agent serves. Fix bump-deps' `TARGET_REPO`/`REVIEW_REPO` compare to work with lists. Leave `TARGET_REPO`, `REBASE_REPO` and `CAPTAIN_REPO` single for t03. Raise the triage and build Workflow concurrency limits to carry two repositories. Update the workers-test bindings, `queues/support.ts` and the workflow tests. oxc joins no list here; t10's apply steps add it.",
       "done": [
         "TRIAGE_REPO, PLAN_REPO and REVIEW_REPO are list bindings.",
         "Routes, queues and Durable Object names key every run by its repository, and every caller of the agents.ts lookups passes its run's repository, build/builder.ts included.",
@@ -147,7 +135,7 @@
     },
     {
       "id": "t03",
-      "title": "One deployment, several repositories: bump-deps, rebase, captain, eval (2/2)",
+      "title": "One deployment, several repositories: bump-deps, rebase, captain (2/2)",
       "depends_on": [
         "t02"
       ],
@@ -164,8 +152,6 @@
         "apps/factory/src/captain/agent.ts",
         "apps/factory/src/captain/workflow.ts",
         "apps/factory/src/captain/config.ts",
-        "apps/factory/src/eval/harness.ts",
-        "apps/factory/src/eval/run.ts",
         "apps/factory/src/workers-test/queues/",
         "apps/factory/src/workers-test/workflows/",
         "apps/factory/src/workers-test/cloudflare.config.ts",
@@ -184,15 +170,13 @@
         "apps/factory/src/captain/agent.ts",
         "apps/factory/src/captain/workflow.ts",
         "apps/factory/src/captain/config.ts",
-        "apps/factory/src/eval/harness.ts",
-        "apps/factory/src/eval/run.ts",
         "apps/factory/src/workers-test/cloudflare.config.ts",
         "README.md"
       ],
-      "brief": "t02 routed triage, plan, build and review. The rest follow: `TARGET_REPO`, `REBASE_REPO` and `CAPTAIN_REPO` become list bindings too, and bump-deps, rebase (its queue names one Durable Object per repository), the captain and the eval harness key their work by the repository they serve, exactly as t02 did: bindings match in `index.ts`, the `agents.ts` lookups take the repository, `repository()` returns the agent's own. `captain/config.ts`'s allowlist home and `eval/harness.ts` read the repository from the bindings. Update `workers-test/cloudflare.config.ts`, `queues/` and the workflow tests, and README's bindings table, which names all six lists.",
+      "brief": "t02 routed triage, plan, build and review. The rest follow: `TARGET_REPO`, `REBASE_REPO` and `CAPTAIN_REPO` become list bindings too, and bump-deps, rebase (its queue names one Durable Object per repository) and the captain key their work by the repository they serve, exactly as t02 did: bindings match in `index.ts`, the `agents.ts` lookups take the repository, `repository()` returns the agent's own, and the cron starts one bump-deps run per repository. `captain/config.ts`'s `allowlistRepo()` reads the `TARGET_REPO` binding today: name and document which repository holds the allowlist file when the list has several (the factory's own). The eval harness needs no change: it already takes its repository from each case (`entry.input.repo` in `eval/harness.ts`). Update `workers-test/cloudflare.config.ts`, `queues/` and the workflow tests, and README's Configuration section, whose bindings table names all six lists.",
       "done": [
-        "TARGET_REPO, REBASE_REPO and CAPTAIN_REPO are list bindings, named in README's bindings table.",
-        "bump-deps, rebase, captain and the eval harness key their work by the repository they serve.",
+        "TARGET_REPO, REBASE_REPO and CAPTAIN_REPO are list bindings, named in README's Configuration section.",
+        "bump-deps, rebase and the captain key their work by the repository they serve, and the allowlist's home is named.",
         "vp run ready passes."
       ],
       "size": "M",
@@ -201,7 +185,7 @@
     },
     {
       "id": "t04",
-      "title": "Sandbox behind one interface; size, checks and PR rules from the config",
+      "title": "The repository's config drives the sandbox, the checks and the pull requests",
       "depends_on": [
         "t02",
         "t03"
@@ -211,7 +195,6 @@
         "apps/factory/src/steps.ts",
         "apps/factory/src/environment.ts",
         "apps/factory/src/environment.test.ts",
-        "apps/factory/src/sandbox/",
         "apps/factory/src/build/workflow.ts",
         "apps/factory/src/build/report.ts",
         "apps/factory/src/build/report.test.ts",
@@ -231,23 +214,22 @@
         "apps/factory/src/steps.ts",
         "apps/factory/src/environment.ts",
         "apps/factory/src/environment.test.ts",
-        "apps/factory/src/sandbox/sandbox.ts",
-        "apps/factory/src/sandbox/container.ts",
         "apps/factory/src/build/workflow.ts",
         "apps/factory/src/build/report.ts",
+        "apps/factory/src/build/report.test.ts",
         "apps/factory/src/changes.ts",
+        "apps/factory/src/changes.test.ts",
         "apps/factory/src/bump-deps/workflow.ts",
         "apps/factory/src/rebase/workflow.ts",
         "apps/factory/src/workers-test/fakes/container.ts",
         "apps/factory/src/workers-test/worker.ts"
       ],
-      "brief": "The sandbox work moves behind one interface, and the repository's config picks the backend. Read `sandbox-agent.ts` (the container accessor every sandbox agent inherits — triage included — plus `#startSandbox`, `#exec`, `#bootstrap`, `#destroy`; `SANDBOX_INSTANCE` is `standard-2`, `ENVIRONMENT_BUILD_MS` is 8 minutes, `verify()` runs `vp run ready`) and AGENTS.md's prepare and verify rules first. Add a `sandbox` key to the merged config schema in `environment.ts`: `backend`, `container` or `runner`, default `container`. Move the code that talks to the container behind a `Sandbox` interface in a new `apps/factory/src/sandbox/` module (start within the configured instance and build limit, exec, stop); the container backend keeps today's behaviour, and the test worker's container accessor override becomes a sandbox override backed by `fakes/container.ts`. t05 implements the runner behind the same interface. Then the merged config keys drive the rest, within the deployment's caps (`FACTORY_MAX_INSTANCE`, `FACTORY_MAX_BUILD_MS`), with a logged fallback: `prepare()` starts the configured instance, the environment build runs within the configured limit, and `verify()` runs the configured full and fix-round checks with their timeouts, naming the command it ran in the Verified record, the pull request's gate line and rebase's failure message. Build pull requests follow the config too: `buildPrTitle` matches the configured title pattern (the agent's title neutralized inside it) and `renderBuildPrBody` carries the configured body lines. `foreignCommits` in `changes.ts` (it takes the App's `botLogin` today) also tolerates the repository's configured formatter bots on build and bump-deps branches; a person's commit still refuses a fix round. A repository without a config keeps today's values. Tests: `environment.test.ts` for the key, `changes.test.ts`, `build/report.test.ts`, the fake and the four workflow tests that assert verify output.",
+      "brief": "The repository's config drives what the factory hard-codes today, on containers; no sandbox interface and no backend switch (#236 plans those). Read `sandbox-agent.ts` (`SANDBOX_INSTANCE` is `standard-2`, `ENVIRONMENT_BUILD_MS` is 8 minutes, `#startSandbox` starts the container, `verify()` runs `vp run ready`, or `READY_CHANGED` when the repository defines it), `environment.ts` (`sandboxLimits()` and `deploymentCaps()`; the merged `instance`, `build_timeout_ms`, `checks` and `pull_request` keys; `readEnvironment()` in the prepare step already hands the whole file to `prepare()`) and AGENTS.md's prepare and verify rules first. Wire them: `prepare()` starts the configured instance and builds the environment within the configured limit, both cut to the deployment's caps with a logged fallback; `verify()` runs the configured full and fix-round checks with their timeouts (the default keeps today's `ready:changed`-when-defined fallback), naming the command it ran in the Verified record, the pull request's gate line, and rebase's and bump-deps' failure messages, which name `vp run ready` today. Build pull requests follow the config too: `buildPrTitle` fits the configured `title_pattern` (the task's title neutralized inside it) and `renderBuildPrBody` carries the configured `body_lines`. Add a config key for the bots whose commits a branch tolerates (for example `formatter_bots`, a list of logins): `foreignCommits()` and `branchState()` in `changes.ts` take them beside the App's `botLogin`, so a formatter bot's commit no longer refuses a fix round on a build or bump-deps branch; a person's still does. A repository without a config keeps today's values. Tests: `environment.test.ts` for the new key, `changes.test.ts`, `build/report.test.ts`, the container fake's start options, and the workflow tests that assert verify output.",
       "done": [
-        "The container code sits behind one Sandbox interface in apps/factory/src/sandbox/, and the config's sandbox.backend picks the backend; container stays the default.",
-        "prepare() starts the configured instance within the deployment's cap with a logged fallback, and verify() runs the configured checks, naming the command it ran.",
+        "prepare() starts the configured instance and build limit within the deployment's caps, with a logged fallback; a repository without a config keeps standard-2 and 8 minutes.",
+        "verify() runs the configured checks with their timeouts and names the command it ran in the Verified record, the gate line and the failure messages.",
         "A build pull request's title matches the repository's pattern and its body carries the required lines; build/report.test.ts covers it.",
         "A configured formatter bot's commit no longer refuses a fix round; a person's still does. changes.test.ts covers it.",
-        "A repository without a config keeps today's values (standard-2, 8 minutes, vp run ready, the task's title, no tolerated bots).",
         "vp run ready passes."
       ],
       "size": "L",
@@ -256,44 +238,9 @@
     },
     {
       "id": "t05",
-      "title": "The runner backend: a GitHub Actions job as the second sandbox",
+      "title": "A warmed build cache in R2, restored at every sandbox start",
       "depends_on": [
         "t04"
-      ],
-      "files": [
-        "apps/factory/src/sandbox/",
-        "apps/factory/src/index.ts",
-        "apps/factory/src/workers-test/fakes/",
-        "apps/factory/src/workers-test/worker.ts",
-        "apps/factory/src/workers-test/workflows/",
-        "apps/factory/src/workers-test/cloudflare.config.ts"
-      ],
-      "changes": [
-        "apps/factory/src/sandbox/runner.ts",
-        "apps/factory/src/index.ts",
-        "apps/factory/src/workers-test/fakes/runner.ts",
-        "apps/factory/src/workers-test/worker.ts",
-        "apps/factory/src/workers-test/workflows/runner.test.ts"
-      ],
-      "brief": "The runner backend behind t04's interface, for a repository whose config picks `runner`. Read t04's `Sandbox` interface, `github.ts` (App credentials, scoped tokens) and this repository's `.github/workflows/relay.yml` (how a job in a target repository reaches the Worker through Access) first. The Worker starts a hand-run workflow in the target repository through the App, which needs `actions: write` there; the dispatch inputs hold no secret, they are public. The job proves its repository, workflow and run to the Worker with GitHub's OIDC token, which the Worker verifies against GitHub's published keys (the audience names the factory), and presents the repository's Access service token, as the relay workflow does. How the job receives commands follows q4's answer; either way the Worker holds the run's command queue and output, the job runs each command it is sent and returns its output, and a dropped dial-out never loses the run. The job prints nothing of the run to its public log, holds a `GITHUB_TOKEN` with no write permissions, never writes the Actions cache (it may restore the repository's own cache read-only), and ends at the run's deadline, well under GitHub's 6-hour cap. A run waiting in GitHub's queue counts against the prepare limit, and the queue wait and the job's start show in the run's log, so the website shows them. The agent loop and the model stay in the Worker, which still makes every commit; the runner holds no write token. The workflow file for oxc is t11's pack. Tests: a fake job in `workers-test/fakes/runner.ts` and a workers-test run that drives a build on the fake runner; a maintainer checks a real dispatched job after the deploy.",
-      "done": [
-        "The Worker dispatches a hand-run workflow and runs commands through the runner backend behind the Sandbox interface.",
-        "The job proves its repository, workflow and run by OIDC token, verified by the Worker; the dispatch inputs hold no secret.",
-        "The job holds a GITHUB_TOKEN with no write permissions, writes no Actions cache, and prints nothing of the run to its public log.",
-        "A run waiting in GitHub's queue counts against the prepare limit, and the queue wait and job start show in the run's log.",
-        "A workers-test run drives a build on the fake runner.",
-        "A maintainer checks a real dispatched runner job after the deploy.",
-        "vp run ready passes."
-      ],
-      "size": "L",
-      "build": "factory",
-      "merge": "person"
-    },
-    {
-      "id": "t06",
-      "title": "A warmed build cache in R2 for container repositories",
-      "depends_on": [
-        "t05"
       ],
       "files": [
         "apps/factory/src/build-cache.ts",
@@ -310,15 +257,18 @@
         "apps/factory/src/build-cache.ts",
         "apps/factory/src/build-cache.test.ts",
         "apps/factory/src/sandbox-agent.ts",
+        "apps/factory/src/environment.ts",
         "apps/factory/cloudflare.config.ts",
         "apps/factory/src/workers-test/cloudflare.config.ts",
+        "apps/factory/src/workers-test/worker.ts",
         "README.md"
       ],
-      "brief": "q3's answer, narrowed by the round's amendment: the R2 cache serves container repositories only; a runner repository restores its own Actions cache read-only in its job (t05, t11) and never touches R2. Read AGENTS.md's environment snapshot rules, `environment.ts` (the merged `build_cache` key names the paths and key files) and `sandbox-agent.ts` first. Add a per-repository build cache: a default-branch build warms the configured paths after its setup and uploads them to R2 once per key, keyed like the environment snapshot (tools key, repository, setup, the cache files' blob SHAs); a pull request's run never writes. Every container sandbox start restores the cache into the workspace before the agent runs; a failed or missing restore logs and continues without it. Uploads respect the deployment's `FACTORY_MAX_CACHE_BYTES`. The environment snapshot keeps the tools only; the warmed cache never enters a snapshot. Add the R2 binding to `cloudflare.config.ts` and the test worker, and document it in README's Configuration section. Unit-test the key and size logic in a new `build-cache.test.ts`; a maintainer checks a restore on a deployed run.",
+      "brief": "q3's answer. Read AGENTS.md's environment snapshot rules, `environment.ts` (the merged `build_cache` key names the paths and the files that key them; `environmentKey()` hashes the tools key, the repository, the setup and the cache files' blob SHAs) and the environment build in `sandbox-agent.ts`'s `prepare()` first. A repository that configures `build_cache.paths` gets its cache in R2: the environment build, which runs on a clone of the default branch, warms the configured paths after the setup, within the configured build limit, and uploads them to the R2 bucket once per key, keyed like the environment snapshot. The warmed paths never enter a snapshot; the tools and environment snapshots keep holding what they hold today. A pull request's run never writes the cache; a failed or missing upload logs and the run goes on without it. Every sandbox start restores the cache into the workspace before the agent runs; a failed or missing restore logs and continues. Uploads respect the deployment's `FACTORY_MAX_CACHE_BYTES`. Add the R2 binding to `cloudflare.config.ts` and the test worker, and document it in README's Configuration section. Unit-test the key and size logic in a new `build-cache.test.ts`; a maintainer checks a restore on a deployed run.",
       "done": [
-        "A default-branch build uploads the configured cache paths to R2 once per key; no pull request run writes the cache, and only container repositories use it.",
-        "Every container sandbox start restores the cache before the agent runs; a failed restore logs and continues without it.",
-        "Uploads respect the deployment's size cap; the R2 binding is documented in README's Configuration section.",
+        "A default-branch environment build warms the configured paths and uploads them to R2 once per key; a pull request run never writes them.",
+        "Every sandbox start restores the cache before the agent runs; a failed or missing restore logs and continues without it.",
+        "The warmed paths never enter a snapshot.",
+        "Uploads respect the deployment's FACTORY_MAX_CACHE_BYTES; the R2 binding is documented in README's Configuration section.",
         "A maintainer checks a cache restore on a deployed run after the deploy.",
         "vp run ready passes."
       ],
@@ -327,11 +277,11 @@
       "merge": "person"
     },
     {
-      "id": "t07",
+      "id": "t06",
       "title": "Triage to the repository's rules: labels, re-runs, assigned bugs",
       "depends_on": [
         "t02",
-        "t05"
+        "t04"
       ],
       "files": [
         "apps/factory/src/triage/",
@@ -342,13 +292,14 @@
         "apps/factory/src/triage/labels.ts",
         "apps/factory/src/triage/labels.test.ts",
         "apps/factory/src/triage/webhook.ts",
+        "apps/factory/src/triage/webhook.test.ts",
         "apps/factory/src/triage/workflow.ts",
         "apps/factory/src/triage/report.ts",
         ".agents/skills/triage/SKILL.md"
       ],
-      "brief": "Triage follows the repository's own rules, from the merged config keys (`labels.priority_prefix`, `labels.area_prefix`, `triage.rerun`). Read `triage/labels.ts` (the model picks at most five of the repository's existing labels, minus `triage:` and `plan:` ones), `triage/webhook.ts` (today a writer's `/triage` or the author's reply to `triage: needs info` starts a run) and `#assignOwners` in `triage/workflow.ts` first. Labels: with a configured priority prefix (oxc: `- P`) the model picks one priority, with an area prefix (oxc: `A-`) it picks areas, both validated against the repository's existing labels; the `triage:` state labels stay the factory's. Re-runs: the configured `triage.rerun` keys decide which comment starts a run (oxc: `any_comment`, any person's comment on an unresolved issue, judged by the model), and three consecutive failed attempts stop further ones. Assigned bugs: `#handOff` checks the issue's assignees as `#assignOwners` does for features, and the comment says why the fix stayed with them. Update `.agents/skills/triage/SKILL.md`. A repository without the keys keeps today's rules. Tests: a new `labels.test.ts`, `triage/webhook.test.ts` and the triage workflow tests.",
+      "brief": "Triage follows the repository's own rules, from the merged config keys (`labels.priority_prefix`, `labels.area_prefix`, `triage.rerun`), read with `readRepositoryConfig()` (per repository since t02). Read `triage/labels.ts` (`MAX_CLASSIFICATION_LABELS` is five; `triage:` and `plan:` labels are never chosen), `triage/webhook.ts` (today a writer's `/triage` or the author's reply to `triage: needs info` starts a run) and `#assignOwners` in `triage/workflow.ts` first. Labels: with a configured priority prefix (oxc: `- P`) the model picks one priority label; with an area prefix (oxc: `A-`) it picks areas; both are validated against labels the repository already has, and the `triage:` state labels stay the factory's. Re-runs: the configured `triage.rerun` keys decide which comment starts a run (oxc: `any_comment`, any person's comment on an unresolved issue, judged by the model), and three consecutive failed attempts stop further ones. Assigned bugs: `#handOff` checks the issue's assignees as `#assignOwners` does for features, and the comment says why the fix stayed with them. Update `.agents/skills/triage/SKILL.md`. A repository without the keys keeps today's rules. Tests: a new `labels.test.ts`, `triage/webhook.test.ts` and the triage workflow tests.",
       "done": [
-        "Triage sets a priority label from the repository's prefix and area labels from its area prefix, validated against the repository's own labels; labels.test.ts covers it.",
+        "Triage sets one priority label from the repository's prefix and area labels from its area prefix, validated against labels the repository already has; labels.test.ts covers it.",
         "A comment the config says re-runs triage starts a run, and three consecutive failed attempts stop further ones.",
         "A bug with assignees is not handed off, and the comment says why.",
         ".agents/skills/triage/SKILL.md describes the repository's labels, re-runs and assignee rule.",
@@ -359,13 +310,14 @@
       "merge": "person"
     },
     {
-      "id": "t08",
+      "id": "t07",
       "title": "Fast path: the hand-off approves its own board where opted in",
       "depends_on": [
-        "t07"
+        "t06"
       ],
       "files": [
         "apps/factory/src/triage/report.ts",
+        "apps/factory/src/triage/report.test.ts",
         "apps/factory/src/triage/workflow.ts",
         "apps/factory/src/plan/webhook.ts",
         "apps/factory/src/plan/report.ts",
@@ -375,15 +327,16 @@
       ],
       "changes": [
         "apps/factory/src/triage/report.ts",
+        "apps/factory/src/triage/report.test.ts",
         "apps/factory/src/triage/workflow.ts",
         "apps/factory/src/plan/webhook.ts",
         "apps/factory/src/plan/report.ts",
         "apps/factory/src/plan/workflow.ts",
         ".agents/skills/triage/SKILL.md"
       ],
-      "brief": "q2's answer, on t07's assignee check. Read `bugHandOff()` in `triage/report.ts` (it sets `approved: false`; comments there, in `plan/webhook.ts` and `plan/report.ts` say the board always waits) and the plan run's `#bug` step, which already records a hand-off's approval and starts the build. Where the repository's config opts in (`triage.fast_path`, merged schema), `bugHandOff()` sets `approved: true` for an unassigned, reproduced, confidently diagnosed bug; update the comments and the comment wording to say the repository's opt-in approves the board, not a person. The area, gate, self-review and review checks still run, and a person still merges. A repository without the opt-in keeps today's waiting board. Tests: `triage/report.test.ts` and the plan workflow tests.",
+      "brief": "q2's answer, on t06's assignee check. Read `bugHandOff()` in `triage/report.ts` (it sets `approved: false`; the comments there, in `plan/webhook.ts` and `plan/report.ts` say the board always waits) and the plan run's `#bug` step, which already records a hand-off's approval and starts the build. Where the repository's config opts in (`triage.fast_path`), `bugHandOff()` sets `approved: true` for an unassigned, reproduced, confidently diagnosed bug; update the comments and the comment wording to say the repository's opt-in approves the board, not a person. The area, gate, self-review and review checks still run, and a person still merges. A repository without the opt-in keeps today's waiting board. Tests: `triage/report.test.ts` and the plan workflow tests.",
       "done": [
-        "Where the repository opts in, an unassigned, reproduced, confidently diagnosed bug's hand-off carries approved: true; report.test.ts covers it.",
+        "Where the repository opts in, an unassigned, reproduced, confidently diagnosed bug's hand-off carries approved: true; triage/report.test.ts covers it.",
         "The plan run records the self-approval naming the hand-off and starts the build; no maintainer step before the pull request.",
         "A repository without the opt-in keeps today's waiting board.",
         "vp run ready passes."
@@ -393,12 +346,12 @@
       "merge": "person"
     },
     {
-      "id": "t09",
+      "id": "t08",
       "title": "Agent switches, review scope and shadow mode",
       "depends_on": [
         "t03",
-        "t07",
-        "t08"
+        "t06",
+        "t07"
       ],
       "files": [
         "apps/factory/src/index.ts",
@@ -422,10 +375,10 @@
         "apps/factory/src/triage/workflow.ts",
         "apps/factory/src/captain/agent.ts"
       ],
-      "brief": "The direction's agent switches and shadow mode, from the merged config keys (`agents`, `review.scope`, `triage.shadow`). Switches: a repository turns agents off (oxc: bump-deps, rebase, the captain); a delivery for a switched-off agent is ignored and logged — check the config where the route or the queue decides, never trusting the delivery alone. Review scope: where the repository asks (`review.scope: \"factory\"`), review runs only on the factory's own pull requests (the build branches of `branches.ts` and bump-deps' branch), not on every pull request of the repository. Shadow mode: where the config sets it, a triage run investigates and records as any run does — its report goes to the run's log, so the website shows it — but writes nothing to GitHub: no comment, no labels, no hand-off (t08's self-approving hand-off included). Defaults stay today's behaviour. Tests: `review/webhook.test.ts`, the webhook tests and a workers-test run in shadow mode.",
+      "brief": "The direction's agent switches and shadow mode, from the merged config keys (`agents`, `review.scope`, `triage.shadow`), read with `readRepositoryConfig()`. Switches: a repository turns agents off (oxc: bump-deps, rebase, the captain); a delivery for a switched-off agent is ignored and logged — check the config where the route or the queue decides (`index.ts`'s routes and starters, `run-queue.ts`), never trusting the delivery alone. Review scope: where the repository asks (`review.scope: \"factory\"`), review runs only on the factory's own pull requests (the build branches of `branches.ts` and bump-deps' branch), not on every pull request of the repository. Shadow mode: where the config sets it, a triage run investigates and records as any run does — its report goes to the run's log, so the website shows it — but writes nothing to GitHub: no comment, no labels, no hand-off (t07's self-approving hand-off included). Defaults stay today's behaviour. Tests: `review/webhook.test.ts`, the webhook tests and a workers-test run in shadow mode.",
       "done": [
         "A repository's config turns agents off; a delivery for a switched-off agent is ignored and logged.",
-        "Where the repository asks, review runs only on the factory's own pull requests.",
+        "Where the repository asks, review runs only on the factory's own pull requests; review/webhook.test.ts covers it.",
         "Shadow mode records the run and its report on the website and writes nothing to GitHub; a workers-test run covers it.",
         "vp run ready passes."
       ],
@@ -434,7 +387,7 @@
       "merge": "person"
     },
     {
-      "id": "t10",
+      "id": "t09",
       "title": "The website serves each repository's boards",
       "depends_on": [
         "t02"
@@ -449,9 +402,9 @@
         "apps/website/src/server/plans.ts",
         "apps/website/src/routeTree.gen.ts"
       ],
-      "brief": "The website reads each repository. Read `apps/website/src/plan-board.ts` first: `PLAN_REPO` is one constant and `boardView` refuses a `board.json` whose `repo` is not it; the board page is `/plans/$issue`. Serve the repositories the factory serves: the constant becomes the list kept equal to the factory's bindings (as AGENTS.md's website rules say), the board page takes the repository (a route segment or equivalent), and `board.json`'s `repo` must match the route's repository. Run pages key by run id and need no change. `routeTree.gen.ts` is regenerated by the build; commit it and never edit it by hand. Tests in `plan-board.test.ts`.",
+      "brief": "The website reads each repository. Read `apps/website/src/plan-board.ts` first: `PLAN_REPO` is one constant and `boardView` refuses a `board.json` whose `repo` is not it; the board page is `/plans/$issue`, served through `apps/website/src/server/plans.ts`. Serve the repositories the factory serves: the constant becomes the list kept equal to the factory's bindings (as AGENTS.md's website rules say), the board page takes the repository (a route segment or equivalent), and `board.json`'s `repo` must match the route's repository. Run pages key by run id and need no change. `routeTree.gen.ts` is regenerated by the build; commit it and never edit it by hand. Tests in `plan-board.test.ts`.",
       "done": [
-        "The board page serves each repository the factory serves; board.json's repo must match the route.",
+        "The board page serves each repository the factory serves; board.json's repo must match the route's repository.",
         "plan-board.test.ts covers a second repository's board and a repo mismatch.",
         "vp run ready passes."
       ],
@@ -460,7 +413,7 @@
       "merge": "person"
     },
     {
-      "id": "t11",
+      "id": "t10",
       "title": "The oxc onboarding pack",
       "depends_on": [
         "t01",
@@ -471,8 +424,7 @@
         "t06",
         "t07",
         "t08",
-        "t09",
-        "t10"
+        "t09"
       ],
       "files": [
         "docs/onboarding/oxc/"
@@ -482,15 +434,14 @@
         "docs/onboarding/oxc/.agents/skills/triage/SKILL.md",
         "docs/onboarding/oxc/.agents/environment.json",
         "docs/onboarding/oxc/.agents/policy.json",
-        "docs/onboarding/oxc/.github/workflows/factory-relay.yml",
-        "docs/onboarding/oxc/.github/workflows/factory-runner.yml"
+        "docs/onboarding/oxc/.github/workflows/factory-relay.yml"
       ],
-      "brief": "The oxc pack (the direction's Phase 2), drafted here for a person to apply in oxc. Fetch oxc's four bot step files with `fetch_url` from oxc's repository — `.github/workflows/triage.yml` names the action that holds them — and read this repository's `.github/workflows/relay.yml`. Under `docs/onboarding/oxc/` write, each as a file to copy into oxc: a factory-format triage skill built from those step files; `.agents/environment.json` with the `runner` backend, oxc's toolchain setup (rustup, `just`, `cargo-insta`, clippy, rustfmt), its checks (`just lint -p <crate>`, `just test -p <crate>`, `just fmt`), its PR rules (`type(scope): subject`, `Closes #<n>`, AI disclosure), its label prefixes (`- P`, `A-`), `any_comment` re-runs, the fast path, and the agents oxc turns off — with, per the numbers a maintainer recorded from t01, how much of `target/` the cache holds; `.agents/policy.json`; a relay workflow after this repository's; a runner workflow for t05's backend, which restores oxc's Actions cache read-only, presents its OIDC token and the Access service token, prints nothing of the run to its public log, runs with a read-only `GITHUB_TOKEN`, and ends at the run's deadline; and the factory's `triage:` labels to create. The README lists the apply steps: the secrets `FACTORY_WEBHOOK_SECRET`, `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, the variable `FACTORY_URL`, adding oxc to the factory's bindings, and the App's permissions on oxc: Workflows write, Checks and Commit statuses read, and `actions: write` to start the runner workflow.",
+      "brief": "The oxc pack (the direction's Phase 2), drafted here for a person to apply in oxc. Fetch oxc's four bot step files with `fetch_url` from oxc's repository — `.agents/skills/triage/{reproduce,diagnose,verify,fix}.md`, named by its `.agents/skills/triage/SKILL.md` — and read its `.agents/verification.md` (its checks) and this repository's `.github/workflows/relay.yml`. Under `docs/onboarding/oxc/` write, each as a file to copy into oxc: a factory-format triage skill built from those step files; `.agents/environment.json` with oxc's toolchain setup (rustup, `just`, `cargo-insta`, clippy, rustfmt), its checks (`just lint -p <crate>`, `just test -p <crate>`, `just fmt`), its PR rules (`type(scope): subject`, `Closes #<n>`, AI disclosure), its label prefixes (`- P`, `A-`), `any_comment` re-runs, the fast path, the agents oxc turns off, review limited to the factory's own pull requests, its instance and build limit, and its build cache — sized per the numbers t01 recorded; `.agents/policy.json` after this repository's; a relay workflow after this repository's; and the factory's `triage:` labels to create. Start with `triage.shadow: true`, and the README says when to turn writes on. The README lists the apply steps: the secrets `FACTORY_WEBHOOK_SECRET`, `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, the variable `FACTORY_URL`, adding oxc to the factory's bindings, and the App's permissions on oxc: Workflows write, Checks and Commit statuses read. No runner workflow: #236 covers runners.",
       "done": [
-        "docs/onboarding/oxc/ holds the triage skill, environment.json, policy.json, the relay and runner workflow drafts and the labels list, each written to be copied into oxc.",
-        "environment.json picks the runner backend and names oxc's toolchain, checks, PR rules, labels and re-runs, with cache sizes per the recorded numbers.",
-        "The runner workflow restores oxc's Actions cache read-only, holds a read-only GITHUB_TOKEN, prints nothing of the run, and ends at the run's deadline.",
-        "The pack's README lists the apply steps: the three secrets, FACTORY_URL, the bindings, and the App's permissions on oxc, including actions: write.",
+        "docs/onboarding/oxc/ holds the triage skill, environment.json, policy.json, the relay workflow draft and the labels list, each written to be copied into oxc.",
+        "environment.json names oxc's toolchain, checks, PR rules, labels, re-runs, switched-off agents and cache, sized per the numbers t01 recorded.",
+        "The pack starts in shadow mode, and its README says when to turn writes on.",
+        "The README lists the apply steps: the three secrets, FACTORY_URL, the bindings, and the App's permissions on oxc (Workflows write, Checks and Commit statuses read).",
         "vp run ready passes."
       ],
       "size": "L",
@@ -498,7 +449,7 @@
       "merge": "person"
     },
     {
-      "id": "t12",
+      "id": "t11",
       "title": "Docs: README, AGENTS.md and the agent pages",
       "depends_on": [
         "t02",
@@ -508,8 +459,7 @@
         "t06",
         "t07",
         "t08",
-        "t09",
-        "t10"
+        "t09"
       ],
       "files": [
         "README.md",
@@ -529,11 +479,11 @@
         "docs/agents/eval.md",
         "docs/agents/README.md"
       ],
-      "brief": "The board's last task: bring the docs up to date, after every behaviour task merged. README: the Configuration section lists every new binding (the repository lists, the caps, the R2 bucket) and config key, including `sandbox.backend`; the How-it-runs section describes one deployment serving several repositories and the two sandbox backends. AGENTS.md: the code map names the new modules (per-repository routing, the `sandbox/` interface with its container and runner backends, the build cache) and the rules cover the config keys, the fast path (replacing the deferred Q2 note) and the runner's no-write-token rule. docs/agents: triage.md (labels from prefixes, re-runs, the fast path, shadow mode), build.md (checks, PR title and body rules, formatter bots), review.md (the scope limit), plan.md (the opt-in approval), environments.md (every config key and both backends), bump-deps.md, rebase.md and eval.md for the per-repository wiring and switches.",
+      "brief": "The board's last task: bring the docs up to date, after every behaviour task merged. README: the Configuration section lists every new binding (the six repository lists, the caps, the R2 bucket) and config key; the How-it-runs section describes one deployment serving several repositories. AGENTS.md: the code map names the new modules (per-repository routing, the build cache) and the rules cover the config keys and the fast path, replacing the deferred Q2 note in AGENTS.md's hand-off rule and `docs/agents/plan.md`. docs/agents: triage.md (labels from prefixes, re-runs, the fast path, shadow mode), build.md (checks, PR title and body rules, formatter bots), review.md (the scope limit), plan.md (the opt-in approval), environments.md (every config key, the cache, the caps), bump-deps.md and rebase.md for the per-repository wiring and switches, eval.md noting a case names its own repository, and README.md's index.",
       "done": [
-        "README's Configuration section lists every new binding and config key; How-it-runs describes one deployment, several repositories and both sandbox backends.",
-        "AGENTS.md's code map names the new modules and its rules cover the config, the fast path, the cache and the runner.",
-        "The docs/agents pages describe the config keys, labels, re-runs, fast path, PR rules, switches, shadow mode and the runner backend.",
+        "README's Configuration section lists every new binding and config key; How-it-runs describes one deployment serving several repositories.",
+        "AGENTS.md's code map names the new modules, and its rules and docs/agents/plan.md cover the config and the fast path, replacing the deferred Q2 note.",
+        "The docs/agents pages describe the config keys, labels, re-runs, fast path, PR rules, switches, shadow mode and the cache.",
         "vp run ready passes."
       ],
       "size": "L",
@@ -571,16 +521,6 @@
       "text": null,
       "by": "Dunqing",
       "at": "2026-12-15T16:52:22Z",
-      "comment": null
-    },
-    {
-      "question": "q4",
-      "asked_at": "2026-12-15T19:49:46.825Z",
-      "kind": "recommended",
-      "option": "a",
-      "text": null,
-      "by": null,
-      "at": null,
       "comment": null
     }
   ],
