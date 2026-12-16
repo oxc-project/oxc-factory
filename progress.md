@@ -445,3 +445,4 @@
 - 08:48Z: board #236 building (t01 #245, t02 #246, t04 #247 approved; t03 #244 in review). Approved waiting on the user: #240 #242 (#237), #245 #246 #247 (#236), #238. #241 (#225 t02) no review after ~5h (bug 23 again?).
 - 12-16 12:48Z: no change since 08:48. 6 approved PRs (#245 #246 #247? #240 #242 #238) wait on user's enqueue answer; #241 (#225 t02) still unreviewed ~9h (bug 23); #244 unreviewed.
 - 12-16 16:48Z: #238 (#225 t01) merged. Still waiting on user: enqueue #245 #246 #247 #240 #242; #241 and #244 unreviewed (bug 23).
+- 12-16 20:48Z: new board #243 building (PRs #248-#251; #249 #250 #251 approved, #248 unreviewed); added to status.sh. Waiting on user: enqueue approved PRs; #241 #244 unreviewed (bug 23).
