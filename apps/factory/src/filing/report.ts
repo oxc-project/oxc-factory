@@ -1,0 +1,411 @@
+/**
+ * What a report is: one problem the factory found, named by its kind and its source, and the
+ * fixed list of problems q2 names as fileable. A report holds only the factory's own facts
+ * — a kind, the issue, task, pull request, revision and run or comment it is about, and the
+ * structured failure — never text copied from an issue, a pull request or a log. Pure: no
+ * Durable Object, no I/O, so it is unit-tested.
+ *
+ * The key is on the kind and the source, and on the issue, task, pull request and revision the
+ * report is about: task ids such as `t01` repeat on every board, and a new revision of a board is
+ * a new problem. `text.ts` writes a report out, `budget.ts` caps the day's issues, and
+ * `decide.ts` puts the three together.
+ */
+import type { FailureWhy } from "../build/progress.ts";
+import { PLANNER_STEPS, type FailureCause } from "../plan/report.ts";
+import { hasSelfFiledLabel } from "./labels.ts";
+
+/** The kinds of report the filing step knows, one per problem it can find. */
+export const REPORT_KINDS = [
+  "build",
+  "plan",
+  "review",
+  "main",
+  "env",
+  "stuck",
+  "idle",
+  "command",
+] as const;
+export type ReportKind = (typeof REPORT_KINDS)[number];
+
+/**
+ * The build failures q2 names as fileable: `gate`, a lost sandbox, an error, no report. A `gate`
+ * failure is judged by the base's checks first (`buildFailureReport()`).
+ */
+export const FILEABLE_BUILD_WHY = ["gate", "sandbox-lost", "error", "no-report"] as const;
+export type FileableBuildWhy = (typeof FILEABLE_BUILD_WHY)[number];
+/** The build failures a report can hold: the fileable ones alone, so no reason can reach it. */
+export type FileableWhy = Extract<FailureWhy, { kind: FileableBuildWhy }>;
+
+/**
+ * Every `kind:source` q2 names as fileable, and nothing else. Triage files nothing: its
+ * investigation is a comment on the issue a person wrote, not a problem with the factory. The
+ * first group is what q2 files once the scheduler has given up on the task; the second is what a
+ * scheduled sweep finds. A `gate` failure is judged by the base's checks first
+ * (`buildFailureReport()`): it becomes `main:red` or `env:broken` when the base says so, and the
+ * task's own gate failure files nothing.
+ */
+export const FILEABLE_REPORTS = [
+  "build:gate",
+  "build:sandbox-lost",
+  "build:error",
+  "build:no-report",
+  "plan:planner",
+  "review:post-incomplete",
+  "main:red",
+  "env:broken",
+  "stuck:stuck",
+  "idle:idle",
+  "command:unanswered",
+] as const;
+
+/** The source of a report within its kind. */
+export type ReportSource =
+  | FileableBuildWhy
+  | "planner"
+  | "post-incomplete"
+  | "red"
+  | "broken"
+  | "stuck"
+  | "idle"
+  | "unanswered";
+
+/** The agents whose runs have a page on the website (`apps/website/src/agents.ts`). */
+export const RUN_AGENTS = ["build", "plan", "review", "rebase", "bump-deps", "triage"] as const;
+export type RunAgent = (typeof RUN_AGENTS)[number];
+
+/** The two repositories the filing step knows: the factory's own, and the one a run worked on. */
+export interface FilingRepos {
+  /** The repository whose issues the factory files. */
+  factory: string;
+  /** The repository the run worked on. */
+  target: string;
+}
+
+/**
+ * The repository each kind files in. A problem in the target repository (a red main, a broken
+ * environment, an idle App pull request) files there, where that repository's writers see it. A
+ * problem in the factory itself (a build's own failure, a planner failure, a review that posted
+ * nothing, a stuck run, a command with no answer) files in the factory's own repository, which
+ * holds only the factory's own facts about it. The two are the same repository until #225 routes
+ * by repository.
+ */
+const FILING_REPO: Readonly<Record<ReportKind, keyof FilingRepos>> = {
+  build: "factory",
+  plan: "factory",
+  review: "factory",
+  main: "target",
+  env: "target",
+  stuck: "factory",
+  idle: "target",
+  command: "factory",
+};
+
+/** The repository a report of `kind` files its issue in (`FILING_REPO`). */
+export function filingRepo(kind: ReportKind, repos: FilingRepos): string {
+  return repos[FILING_REPO[kind]];
+}
+
+/** A build's failure on a task of a direction issue's board. */
+export interface BuildReport {
+  kind: "build";
+  /** The repository whose board holds the task. */
+  repo: string;
+  /** The direction issue whose board holds the task. */
+  issue: number;
+  /** The task on that board, e.g. `t01`; ids repeat on every board, so the key names the issue too. */
+  task: string;
+  /** The commit the run built: a new revision of the board files anew. */
+  rev: string;
+  /** The run's id, for the website. */
+  run: string;
+  why: FileableWhy;
+}
+
+/** A plan run that failed in the planner's own steps (`PLANNER_STEPS`). */
+export interface PlanReport {
+  kind: "plan";
+  repo: string;
+  /** The direction issue the run planned. */
+  issue: number;
+  /** The default branch's head the run read. */
+  rev: string;
+  run: string;
+  cause: FailureCause;
+}
+
+/** A review that found its sandbox gone on every retry, so it posted nothing (`post-incomplete`). */
+export interface ReviewReport {
+  kind: "review";
+  repo: string;
+  /** The pull request the review was for. */
+  pr: number;
+  /** The head commit the review read. */
+  rev: string;
+  run: string;
+}
+
+/** A default branch whose own checks are red: every build would fail the same way. */
+export interface MainReport {
+  kind: "main";
+  repo: string;
+}
+
+/** A green base whose factory check is red: the factory's environment is broken, not the change. */
+export interface EnvReport {
+  kind: "env";
+  repo: string;
+}
+
+/** A run the scheduler has given up on that is still where it was: nothing will finish it. */
+export interface StuckReport {
+  kind: "stuck";
+  repo: string;
+  issue: number;
+  task: string;
+  run: string;
+  /** The agent whose run is stuck, for the website's page. */
+  agent: RunAgent;
+}
+
+/** The factory's own pull request that has waited for a person longer than the factory allows. */
+export interface IdleReport {
+  kind: "idle";
+  repo: string;
+  pr: number;
+}
+
+/** A writer's command that has had no answer from the factory. */
+export interface UnansweredReport {
+  kind: "command";
+  repo: string;
+  issue: number;
+  /** The comment that asked, by its GitHub id. */
+  comment: number;
+}
+
+/** One problem the factory found, as the filing step handles it. */
+export type Report =
+  | BuildReport
+  | PlanReport
+  | ReviewReport
+  | MainReport
+  | EnvReport
+  | StuckReport
+  | IdleReport
+  | UnansweredReport;
+
+/** The fileable build failures, for the check below. */
+const FILEABLE_BUILD = new Set<string>(FILEABLE_BUILD_WHY);
+
+/** Whether q2 files a build failure of `why`. */
+export function filesBuildFailure(why: FailureWhy): why is FileableWhy {
+  return FILEABLE_BUILD.has(why.kind);
+}
+
+/** The source of `report` within its kind, as its key and title name it. */
+export function reportSource(report: Report): ReportSource {
+  switch (report.kind) {
+    case "build":
+      return report.why.kind;
+    case "plan":
+      return "planner";
+    case "review":
+      return "post-incomplete";
+    case "main":
+      return "red";
+    case "env":
+      return "broken";
+    case "stuck":
+      return "stuck";
+    case "idle":
+      return "idle";
+    case "command":
+      return "unanswered";
+  }
+}
+
+/**
+ * The key of `report`: its kind and source, and the issue, task, pull request and revision it is
+ * about, e.g. `build:gate:oxc-project/oxc-factory#225/t01@<rev>`. Two reports with the same key
+ * are the same problem, so a repeat comments on the issue the first one filed. The key holds
+ * only letters, digits and `. _ ~ : / @ # -`, so `text.ts` can put it in a marker.
+ */
+export function reportKey(report: Report): string {
+  const source = reportSource(report);
+  switch (report.kind) {
+    case "build":
+      return `build:${source}:${report.repo}#${report.issue}/${report.task}@${report.rev}`;
+    case "plan":
+      return `plan:${source}:${report.repo}#${report.issue}@${report.rev}`;
+    case "review":
+      return `review:${source}:${report.repo}#${report.pr}@${report.rev}`;
+    case "main":
+    case "env":
+      return `${report.kind}:${source}:${report.repo}`;
+    case "stuck":
+      return `stuck:${source}:${report.repo}#${report.issue}/${report.task}@${report.run}`;
+    case "idle":
+      return `idle:${source}:${report.repo}#${report.pr}`;
+    case "command":
+      return `command:${source}:${report.repo}#${report.issue}@${report.comment}`;
+  }
+}
+
+/** Whether a check on the base is green, red, or unknown because it could not be read. */
+export type CheckState = "green" | "red" | "unknown";
+
+/** The base a build's failed gate is judged against. */
+export interface GateBase {
+  /** The default branch's own CI on the head the build was based on. */
+  ci: CheckState;
+  /** The factory's own run of the gate on that same commit. */
+  own: CheckState;
+}
+
+/** Whose failure a build's failed gate is, or null when the base cannot say. */
+export type GateFault = "main" | "env" | "task";
+
+/**
+ * Whose failure a build's failed gate is: `main` when the base's own CI is red, `env` when that
+ * CI is green but the factory's own check on the same commit is red (the environment is broken,
+ * not the change), and `task` when that CI is green and that check is green or unreadable: the
+ * task's own failure, which its fix rounds and re-plan handle. Null when the base's CI cannot be
+ * read, since a report filed on a guess would blame the wrong thing.
+ */
+export function gateFault(base: GateBase | null): GateFault | null {
+  if (base === null) return null;
+  if (base.ci === "red") return "main";
+  if (base.ci !== "green") return null;
+  return base.own === "red" ? "env" : "task";
+}
+
+/**
+ * The report a build's failure files, or null when q2 files none. A gate failure is judged by
+ * `gateFault()` once the base's checks are read: a red base files `main:red`, a red factory check
+ * on a green base files `env:broken`, and a green base whose factory check is not red files
+ * nothing, because the task's own gate failure is what its fix rounds and re-plan handle. With no
+ * base read yet (`base` unset), the gate failure files as `build:gate`: the report the filing step
+ * reads the base for and asks about again. Every other failure of the fixed list
+ * (`FILEABLE_BUILD_WHY`) files as itself; a `forbidden`, `area` or `package-manager` failure, a
+ * refusal, and every other kind file nothing.
+ */
+export function buildFailureReport(input: {
+  repo: string;
+  issue: number;
+  task: string;
+  rev: string;
+  run: string;
+  why: FailureWhy;
+  /** For a gate failure, the base's CI and the factory's own check on it, once read. */
+  base?: GateBase | null;
+}): Report | null {
+  const { repo, issue, task, rev, run, why } = input;
+  const build = (fileable: FileableWhy): BuildReport => ({
+    kind: "build",
+    repo,
+    issue,
+    task,
+    rev,
+    run,
+    why: fileable,
+  });
+  if (why.kind === "gate") {
+    if (input.base === undefined) return build(why);
+    const fault = gateFault(input.base);
+    if (fault === "main") return { kind: "main", repo };
+    if (fault === "env") return { kind: "env", repo };
+    return null;
+  }
+  return filesBuildFailure(why) ? build(why) : null;
+}
+
+/**
+ * The report a plan run's failure files, or null when q2 files none: only a failure in the
+ * planner's own steps (`PLANNER_STEPS`) is the planner's, and the rest is the repository's or the
+ * factory's, which the run's own status comment shows.
+ */
+export function planFailureReport(input: {
+  repo: string;
+  issue: number;
+  rev: string;
+  run: string;
+  cause: FailureCause;
+}): PlanReport | null {
+  const { cause } = input;
+  if (cause.step === null || !PLANNER_STEPS.has(cause.step)) return null;
+  return {
+    kind: "plan",
+    repo: input.repo,
+    issue: input.issue,
+    rev: input.rev,
+    run: input.run,
+    cause,
+  };
+}
+
+/** The report a review whose sandbox stayed gone files: `post-incomplete`, with no verdict. */
+export function incompleteReviewReport(input: {
+  repo: string;
+  pr: number;
+  rev: string;
+  run: string;
+}): ReviewReport {
+  return { kind: "review", ...input };
+}
+
+/** The report a sweep files for a default branch whose own checks are red. */
+export function mainRedReport(repo: string): MainReport {
+  return { kind: "main", repo };
+}
+
+/** The report a sweep files for a green base whose factory check is red. */
+export function envBrokenReport(repo: string): EnvReport {
+  return { kind: "env", repo };
+}
+
+/** The report a sweep files for a run that has not moved and will not finish. */
+export function stuckRunReport(input: {
+  repo: string;
+  issue: number;
+  task: string;
+  run: string;
+  agent: RunAgent;
+}): StuckReport {
+  return { kind: "stuck", ...input };
+}
+
+/** The report a sweep files for the factory's own pull request that waits for a person. */
+export function idlePullRequestReport(input: { repo: string; pr: number }): IdleReport {
+  return { kind: "idle", ...input };
+}
+
+/** The report a sweep files for a writer's command that has had no answer. */
+export function unansweredCommandReport(input: {
+  repo: string;
+  issue: number;
+  comment: number;
+}): UnansweredReport {
+  return { kind: "command", ...input };
+}
+
+/**
+ * The issue a report comments on instead of filing a new one, by the no-chains rule: the issue it
+ * came from, when that issue is itself factory-filed (`hasSelfFiledLabel()`). Null when the
+ * report has no issue of its own (a review, a red main, a broken environment, an idle pull
+ * request) or its issue is a person's.
+ */
+export function chainIssue(report: Report, labels: readonly string[]): number | null {
+  if (!hasSelfFiledLabel(labels)) return null;
+  switch (report.kind) {
+    case "build":
+    case "plan":
+    case "stuck":
+    case "command":
+      return report.issue;
+    case "review":
+    case "main":
+    case "env":
+    case "idle":
+      return null;
+  }
+}
