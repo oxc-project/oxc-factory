@@ -5,14 +5,12 @@
   "direction": {
     "title": "The factory files its own issues from problems it finds",
     "sha256": "bcae5c09385b136a14e002538ca1c64694d6d348c84fa70fb147513bb26b0502",
-    "updated_at": "2026-12-16T02:18:11Z"
+    "updated_at": "2026-12-16T02:26:10Z"
   },
   "base_sha": "84b1bff77e83c29acb05776fa8d00f5861677cf2",
-  "plan_run": "plan-237-actions-49700303996",
-  "planned_at": "2026-12-16T02:23:20.432Z",
-  "phase": "questions",
-  "questions_round": 1,
-  "summary": "The factory files its own issues for the problems it finds, so a writer sees them without watching runs. A new per-repository Durable Object takes reports: build, plan and review failures once the scheduler has given up on a task, and a cron sweep's finds — red main on the default branch, runs stuck in one stage, idle App pull requests, accepted commands that never got a run. It opens one `factory: self-filed` issue per problem, capped per day. A self-filed issue starts no run: every route ignores bots, so a person still starts each one.",
+  "plan_run": "tasks-237-answer-237-actions-49701437656-tasks",
+  "planned_at": "2026-12-16T02:36:55.986Z",
+  "summary": "The factory files its own issues for the problems it finds, so a writer sees them without watching runs. A per-repository Durable Object takes every report — build, plan and review failures once the scheduler has given up, and a scheduled sweep's finds: red main, stuck runs, idle App pull requests, commands with no answer — and opens one `factory: self-filed` issue per problem, capped per day. Per the answered q1, a red main also holds new builds until one green sweep. A self-filed issue starts no run: every route ignores bots, so a person still starts each one.",
   "questions": [
     {
       "id": "q1",
@@ -23,23 +21,353 @@
       },
       "recommended": "a",
       "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "Which failures does the filing step file, once the scheduler has given up on the task? The filing core keeps the fixed list (t02); the advance, plan and review report only what it names (t04, t05).",
+      "options": {
+        "a": "A fixed list: `gate` with CI green on the base, `sandbox-lost` after retries, `error`, `no-report`, a plan run failed in the planner's own steps, review's `post-incomplete`, plus `main:red` and `env:broken`. Nothing from triage.",
+        "b": "Every failure that ends a task."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t02",
+        "t04",
+        "t05"
+      ]
+    },
+    {
+      "id": "q3",
+      "text": "How often does the sweep run? A Worker cron has no working hours. The hold on builds lasts until one full sweep sees main green, so this also sets how long a red main holds (t05, t07).",
+      "options": {
+        "a": "Hourly, all day (UTC).",
+        "b": "Daily."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t05",
+        "t07",
+        "t10"
+      ]
+    },
+    {
+      "id": "q4",
+      "text": "What is the daily cap on new issues per repository? The core keeps the budget (t02), the deployment binding sets the default (t03), and the repository key's default follows it (t01).",
+      "options": {
+        "a": "5 new issues per repository per day, plus 2 kept for `main:red` and stuck runs, which no other kind can use up.",
+        "b": "10 per day, with no separate budget."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t01",
+        "t02",
+        "t03"
+      ]
+    },
+    {
+      "id": "q5",
+      "text": "After how long is an App pull request in review, or an accepted command whose run never ended, filed as idle? This decides whether the idle limits are per-repository keys in `.agents/environment.json` (t01) or fixed in code (t08).",
+      "options": {
+        "a": "Fixed in code: 24 hours for a pull request in review with nothing waiting on a person; 2 hours past its run's own timeouts for a command.",
+        "b": "Per repository, as keys in `.agents/environment.json`."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t01",
+        "t08"
+      ]
     }
   ],
-  "outline": [
-    "Environment keys: `agents.self_filing`, default off, plus the idle limits if they are per repository (q5), in `src/environment.ts` with tests; the schema lands before any repository sets the keys.",
-    "Filing pure core in a new `src/filing/`: report kinds and keys, the fixed list of fileable failures (q1), the daily cap with its own main:red and stuck-run budget (q3), fixed issue title and body, kept-over-cap records; unit tests.",
-    "The filing Durable Object: per-repository state (key-to-issue map, board registry recorded at approval, red-main record), writes through `connectApp()`, fallback listing by creator and label, the `factory: self-filed` label, `FACTORY_MAX_FILED_PER_DAY`, Worker wiring and workers-test fakes.",
-    "Failed runs report: the build's failure kind reaches the scheduler through `Builder`, which files only the kinds (q1) once a task is `failed` or `needs-person`; a plan run failed in the planner's own steps; review's `post-incomplete`.",
-    "Gate failures split by the base commit's CI, read once per base commit: a red base files one `main:red` issue a day, the factory's own check red on a green base files `env:broken`, otherwise the task's own failure files nothing.",
-    "The hold (q1): a `BoardFacts` field makes `nextActions()` hold new builds and fix rounds, spending no retry and no round, and the advance reads the hold from the Durable Object.",
-    "The sweep Workflow and the cron: `scheduled()` dispatches on `controller.cron` (q2), bump-deps stays Monday-only, the hold ends after one green sweep and advances held boards, and the website lists the sweep's runs and logs.",
-    "Stuck builds in the sweep: the board registry, each board's `status.json`, and stage limits from `BUILD_STEP_MS`, `FIX_STEP_MS` and the environment's build and check timeouts, never `UNKNOWN_RUN_MS`.",
-    "Idle App pull requests and accepted commands with no answer: thresholds (q5), read in the queue Durable Objects, never by listing comments; a planned task waiting for a person's merge is never filed.",
-    "The label is the factory's: the `factory:` prefix joins the ones triage's `selectClassificationLabels()` refuses, the captain's rules name it, and relay tests show an App-opened issue routes nowhere.",
-    "Docs, last, after the code tasks merge: AGENTS.md code map and rules, the captain design doc, docs/agents pages and README's Configuration section for the new binding and keys."
+  "out_of_scope": [
+    "Enabling `agents.self_filing` in this repository's own `.agents/environment.json`: a person flips it after the deploy, when the schema is live.",
+    "Letting a self-filed issue start a run by itself, or a self-filed bug board skip `plan: approved`: a later direction, once self-filed issues have a track record.",
+    "Reading every comment, review or CI event through an App webhook: a separate direction.",
+    "Filing from triage runs: outsiders can start and steer them.",
+    "#225's routing by repository: every binding stays `oxc-project/oxc-factory`, so the target and the factory are the same repository for now.",
+    "#225's `triage.fast_path` and its exclusion of App-authored issues: it is not in code today; #225 builds it with the exclusion.",
+    "Running `vp run ready` on a failing build's base to decide `main:red`: reading the base's existing CI results is enough."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Environment keys: agents.self_filing, the repository cap, and the idle limits per q5",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/environment.ts",
+        "apps/factory/src/environment.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/environment.ts",
+        "apps/factory/src/environment.test.ts"
+      ],
+      "brief": "The self-filing switches a repository sets, in `.agents/environment.json`'s schema. Read `src/environment.ts` first: the `agents` block in `configFields`, and how `build_timeout_ms` is bounded in the schema at the code default and capped at runtime by `FACTORY_MAX_BUILD_MS` — follow that pattern. Add `agents.self_filing` (boolean, default off); a repository cap key for self-filing, which may only lower the deployment's `FACTORY_MAX_FILED_PER_DAY`, defaulting to the normal budget per q4; and, per q5, the idle limits — per-repository keys if q5 picks them (hours for an idle App pull request, hours past a run's own timeouts for a command), no keys if q5 fixes them in code. Both schemas are `strictObject`, so a deployment that predates the keys rejects a file that sets them: this task lands first, and #225 adds keys too — keep the shapes independent. Tests in `environment.test.ts`.",
+      "done": [
+        "`vp run ready` passes.",
+        "`environment.test.ts` covers `agents.self_filing` default off, the cap key's default and bound, and the idle limit keys per q5 (or their absence when q5 fixes them in code).",
+        "A `.agents/environment.json` that sets none of the new keys parses exactly as today."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Filing pure core: report kinds and keys, the fileable list, the cap, the issue text",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/filing/"
+      ],
+      "brief": "A new `src/filing/` directory, pure code only — no Durable Object, no I/O. It defines what a report is, which reports file, and what a filed issue says. Read first: `build/progress.ts` (`FailureWhy`, `failurePhrase()`, `websiteUrl()`), `plan/report.ts` (`FailureCause`, `failureSummary()`), `markdown.ts` (`inlineCode()`), `triage/labels.ts`. Build:\n- Report kinds and keys on kind and source — e.g. `build:gate:<repo>#<issue>/t01@<rev>`, `main:red:<repo>`, `env:broken:<repo>`, plan, review `post-incomplete`, stuck, idle pull request, unanswered command — since task ids such as `t01` repeat across boards.\n- The fixed list of fileable failures per q2; nothing from triage.\n- The daily cap per q4: a normal budget plus a small reserved budget for `main:red` and stuck-run kinds that no other kind can use up; day rollover; reports over the cap become kept records, never lost.\n- The fixed issue title from the kind and numbers only (e.g. \"Factory: #225 t01 build failed (gate)\", never a task, pull request or branch title), and a body holding the kind, the run or pull request it came from, the factory's own fixed phrase through `failurePhrase()`/`failureSummary()`, and a `websiteUrl()` link — nothing else: no raw log text, nothing copied from issue or pull request bodies, not the implementer's stated reason. Paths through `inlineCode()`, so no closing keyword stays live. A filed body is never edited; repeats go in one capped comment or only in the record.\n- The base-CI three-way decision: a red base is `main:red`; a green base with the factory's own check red is `env:broken`; otherwise the task's own failure, filed nothing.\n- Which repository a kind files in (the target vs the factory's own — the same today) and the no-chains rule: a report whose own issue carries the label comments there instead.\nExport the `factory: self-filed` label name and the `factory:` prefix for t03 and t09. Unit tests in `src/filing/*.test.ts`.",
+      "done": [
+        "`vp run ready` passes.",
+        "Unit tests in `src/filing/` cover the keys and the fileable list per q2: a `forbidden`, `area` or `package-manager` failure never files, and nothing from triage.",
+        "Tests show the cap per q4: a burst of task failures files at most the normal budget, `main:red` still files after it is spent, and over-cap reports are kept as records.",
+        "A test shows the title holds the kind and numbers only, and the body holds no implementer reason, no log text and no text copied from an issue or pull request."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The filing Durable Object and its wiring",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/filing/",
+        "apps/factory/src/index.ts",
+        "apps/factory/src/agents.ts",
+        "apps/factory/cloudflare.config.ts",
+        "apps/factory/src/workers-test/worker.ts",
+        "apps/factory/src/workers-test/cloudflare.config.ts",
+        "apps/factory/src/workers-test/fakes/github.ts",
+        "apps/factory/src/workers-test/workflows/filing*.test.ts",
+        "README.md"
+      ],
+      "brief": "The per-repository singleton Durable Object that takes every report: a plain DO like `SnapshotRegistry` — no container, no sandbox, no model — one instance per repository, `storage: \"sqlite\"`. t02's core decides what files; this task builds the object that does it. Read first: `snapshots.ts` (a plain DO's shape), `github.ts` (`connectApp()` returns the installation client and the App's `botLogin`; `ensureLabels()`), `environment.ts` (`readEnvironment`, the `agents.*` switches), `run-queue.ts` (the queue's read token is the one DO that touches GitHub today; this object is the first that writes — with fixed factory text only, which is what keeps the structural protection), `.github/workflows/relay-watch.yml` (the creator-and-label listing pattern), and t02's core. Build:\n- State: the key-to-issue map as the truth; day counters per q4; kept-over-cap records; a board registry (issue, revision, approved sha — written by t04's approve run); a red-main record (filled by t05).\n- Report intake: apply the core's list, cap and kept records; write through `connectApp()`; `ensureLabels()` for `factory: self-filed`; never edit a filed issue's body; a repeat adds at most one capped comment; no chains — when the report's own issue carries the label, comment there instead of filing.\n- Fallback after a lost record: list issues by `creator=<app>[bot]` and the label, and accept a match only when its author is the App. Never full-text search.\n- Gate: read the repository's environment config; `agents.self_filing` off (the default) files nothing; the repository cap key from t01 may only lower the binding.\n- Wiring: export the class in `index.ts`; a helper in `agents.ts` (e.g. `filingAgent(env)`); `cloudflare.config.ts` gains the DO class, its binding and the `FACTORY_MAX_FILED_PER_DAY` text binding (default per q4); mirror both in `workers-test/cloudflare.config.ts` and `worker.ts`; extend the fake GitHub's issue listing with the `creator` filter; update README's Configuration rows in the same change.",
+      "done": [
+        "`vp run ready` passes.",
+        "`cloudflare.config.ts` and its workers-test copy bind the Durable Object and `FACTORY_MAX_FILED_PER_DAY` (default per q4), and README's Configuration section lists both.",
+        "A workers-test in `workers-test/workflows/filing*.test.ts` shows one report opening one issue labeled `factory: self-filed`, and a repeat of the same key adding no issue while the first is open.",
+        "A test shows an issue by someone else that holds the label or the marker text suppresses nothing: the fallback accepts a match only when its author is the App.",
+        "A test shows reports over the cap become kept records, and a repository with `agents.self_filing` off (the default) files nothing.",
+        "A test shows the object never edits a filed issue's body.",
+        "After the deploy, a maintainer checks the App can open and label one issue on the deployed Worker."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Failed runs report to the filing step; boards enter the registry",
+      "depends_on": [
+        "t03",
+        "t05"
+      ],
+      "files": [
+        "apps/factory/src/plan/",
+        "apps/factory/src/build/builder.ts",
+        "apps/factory/src/build/builder.test.ts",
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts",
+        "apps/factory/src/workers-test/workflows/filing*.test.ts"
+      ],
+      "brief": "Wire the typed failures the runs already record into the filing object, and the board registry the sweep reads. Read first: `plan/advance.ts` (`Builder`, `BoardFacts`), `build/builder.ts` (`createBuilder()`), `build/agent.ts` (`readProgress()`; `BuildResult` holds only a string `reason`, the typed `FailureWhy` lives in the progress record), `plan/workflow.ts` (`#advance()` gathers facts and does actions in steps; `#approve()` records an approval), `plan/schedule.ts` (when `nextActions()` ends a task `failed` or `needs-person`, and `MAX_RETRIES`), `plan/report.ts` (`FailureCause`), `review/workflow.ts` (the `post-incomplete` step after `REVIEW_SANDBOX_RETRIES`), and t03's `filingAgent(env)`. Build:\n- The `Builder` carries the build failure's typed kind to the advance: extend the interface and `createBuilder()`, reading it from the build agent's progress record.\n- A filing step in the advance: for a task the scheduler has given up on (`failed` or `needs-person`), report to the filing object — only the kinds per q2, never on an attempt it will retry. The object dedups by key, so a repeat adds nothing while the first issue is open.\n- The approve run records the board in the object's registry (issue, revision, approved sha), and a board that is done is dropped.\n- A plan run that failed in the planner's own steps reports once, from the workflow's own failure record; a plan failure that is the task's own files nothing.\n- Review's `post-incomplete` reports once.\n- Nothing from triage runs is ever reported.",
+      "done": [
+        "`vp run ready` passes.",
+        "The `Builder` interface carries the failure kind; tests in `plan/advance.test.ts` and `build/builder.test.ts` cover the plumbing.",
+        "A test shows the advance reports only the kinds per q2, and only a task ended `failed` or `needs-person`, never an attempt it retries.",
+        "A workers-test shows the approve run records the board in the registry and a done board is dropped.",
+        "Tests show a planner-step plan failure and review's `post-incomplete` each report once, and no triage run reports anything."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Gate failures split by the base's CI; the red-main record",
+      "depends_on": [
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/filing/"
+      ],
+      "brief": "The filing object reads CI itself where the direction says: once per base commit before filing a build `gate` failure, and it keeps the red-main record that t06's hold and t07's sweep use. Reading CI costs no sandbox time. Never run `vp run ready` on the base again: one flaky result must not hold a repository, and a fix round would test the pull request's earlier head, not main. Read first: `review/pr.ts` (`loadCheckGate()`, the required-checks read review already uses; the App holds Checks and Commit statuses read), t02's core (the three-way decision, the reserved budget), t03's object (report intake, red-main record storage). Build in the object:\n- Before filing a `gate` report, read the base commit's required checks once per base commit (cache by sha), then apply the core's decision: a red base files one `main:red` issue, not one per task; a green base with the factory's own check red files `env:broken`; otherwise the task's own failure files nothing.\n- `main:red` files from the reserved budget, and a main that goes red again within a day comments on the same issue rather than opening a new one.\n- The red-main record: red and green windows on the default branch's head. The sweep reports what it reads (t07); the object answers the advance's hold query (red, or green not yet confirmed by a full sweep) for t06.",
+      "done": [
+        "`vp run ready` passes.",
+        "A unit test covers the base-commit cache: two gate failures on one base read the checks once.",
+        "A workers-test shows a red base filing one `main:red` issue (not one per task), from the reserved budget, and red again within a day commenting on the same issue.",
+        "A workers-test shows a green base with the factory's own check red filing `env:broken`, and a gate failure on a fully green base filing nothing.",
+        "A test shows the red-main record answers the hold query from its windows."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "The hold: a red main waits new builds and fix rounds",
+      "depends_on": [
+        "t04",
+        "t05"
+      ],
+      "files": [
+        "apps/factory/src/plan/",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "brief": "The answered q1 settles this: while main is red, the scheduler holds new builds and fix rounds. The hold reaches the scheduler as a `BoardFacts` field — `nextActions()` is pure, and the hold does not depend on whether the issue was filed. Read first: `plan/schedule.ts` (`BoardFacts`, `nextActions()`, the `failed` branch that counts `task.failures` against `MAX_RETRIES`, the fix-round counters), `plan/advance.ts`, `plan/workflow.ts` (`#advance()`'s facts gathering, where the object's hold query from t05 is read). Build:\n- A `BoardFacts` field for the hold (main red, or green but not yet confirmed), gathered by the advance from the filing object.\n- While it holds, `nextActions()` starts no new build or fix action; running ones finish — nothing interrupts them.\n- A build that failed because main was red — a gate failure inside a red window — does not count against `MAX_RETRIES`; a held fix round spends no round.\n- With the hold off, the scheduler behaves exactly as today: the existing `schedule.test.ts` cases pass unchanged.",
+      "done": [
+        "`vp run ready` passes.",
+        "`schedule.test.ts` gains cases: while held, no build or fix action starts; a gate failure in a red window spends no retry; a held fix round spends no round; running runs finish.",
+        "A test shows the advance reads the hold from the filing object and passes it into `BoardFacts`.",
+        "With the hold off, the existing scheduler tests pass unchanged."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "The sweep Workflow and the second cron",
+      "depends_on": [
+        "t03",
+        "t04",
+        "t05",
+        "t06"
+      ],
+      "files": [
+        "apps/factory/src/sweep/",
+        "apps/factory/src/index.ts",
+        "apps/factory/cloudflare.config.ts",
+        "apps/factory/src/workers-test/worker.ts",
+        "apps/factory/src/workers-test/cloudflare.config.ts",
+        "apps/factory/src/workers-test/workflows/sweep*.test.ts",
+        "README.md"
+      ],
+      "brief": "The scheduled sweep that finds what sends no event. Read first: `index.ts` (`scheduled()` starts bump-deps on every tick today, and bump-deps' run id is `bump-<date>`, so without dispatching on `controller.cron` an hourly cron would start bump-deps daily), `cloudflare.config.ts` (triggers, workflow exports, and the mirrored test config), `review/pr.ts` (`loadCheckGate()` on the default branch's head), `plan/webhook.ts` (`planAuthority()`: an advance takes only an empty pending slot), `agents.ts` (`planAgent`), t03's object, t05's record, t04's registry. Build:\n- A second cron per q3 beside `0 2 * * 1`; `scheduled()` dispatches on `controller.cron`, so bump-deps still starts only from `0 2 * * 1`. Keep the dispatch a pure function in `src/sweep/`, unit-tested there.\n- A `SweepWorkflow` (name \"sweep\", one run per tick, its id distinct per tick so a repeat starts nothing new): read the default branch head's required checks and report them to the filing object, which files `main:red` per t05; end the hold only after one full sweep has seen main green, then send an advance to every held board through its plan agent — no CI or push event reaches the factory, so the sweep is what resumes them; log the object's kept-over-cap reports in the run, so the website shows them rather than losing them.\n- README's Configuration rows for the new workflow binding and the cron, in the same change.",
+      "done": [
+        "`vp run ready` passes.",
+        "A test shows the cron dispatch: the sweep cron starts the sweep, and bump-deps still starts only from `0 2 * * 1`.",
+        "A workers-test shows a sweep run reading main's checks, reporting them to the filing object, and the hold ending only after one full green sweep.",
+        "A workers-test shows the hold ending sends an advance to every held board, and an advance takes only an empty pending slot.",
+        "A test shows each sweep run logs the kept-over-cap reports.",
+        "After the deploy, a maintainer checks the cron fires and a sweep run appears on the website."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t08",
+      "title": "The sweep's finds: stuck runs, idle pull requests, unanswered commands",
+      "depends_on": [
+        "t07"
+      ],
+      "files": [
+        "apps/factory/src/sweep/",
+        "apps/factory/src/run-queue.ts",
+        "apps/factory/src/rebase/queue.ts",
+        "apps/factory/src/workers-test/queues/",
+        "apps/factory/src/workers-test/workflows/sweep*.test.ts"
+      ],
+      "brief": "What the sweep looks for, inside the Workflow t07 starts. Read first: `build/progress.ts` (`RunProgress`: `stage`, `stageAt`, `startedAt`), `build/agent.ts` (`readProgress()`), `plan/status.ts` and `plan/board.ts` (a board's `status.json` lists its building tasks), `plan/schedule.ts` (`BUILD_STEP_MS`, `FIX_STEP_MS`), `environment.ts` (`build_timeout_ms`, `checks.*.timeout_ms`), `build/outcome.ts` (`UNKNOWN_RUN_MS` is the budget charged for a run that ended without a record — never a run's length), `run-queue.ts` (the queue's active, pending and untracked records), `rebase/queue.ts`, `bump-deps/workflow.ts` (paths a person merges). Build:\n- Stuck runs: for each board in the registry, read its `status.json`; for each building or fixing task, read the build agent's progress; a run sitting in one stage past that stage's real limit — `BUILD_STEP_MS` for implementing, `FIX_STEP_MS` for a fix round, the environment's `build_timeout_ms` for preparing and its checks' `timeout_ms` for verifying, plus the transient back-off, never `UNKNOWN_RUN_MS` — is reported to the filing object from its reserved budget.\n- Idle App pull requests, per q5's threshold: only a task in review with nothing waiting on a person. A planned task's pull request that waits for a person's merge, and a bump-deps pull request that touches a path a person merges, are idle by design and never filed.\n- Accepted commands (`/fix`, `/review`, `/merge`, `@oxc-captain`) whose run never ended: add a read-only queue-facts view to `QueuedSandboxAgent` in `run-queue.ts` and to `RebaseQueueAgent` in `rebase/queue.ts` — the accepted trigger, since when, and whether its run ended. The sweep reads the queue objects named by the registry's boards and by the App's own open issues and pull requests, and lists no comments. A command past q5's threshold is reported once; the object's key dedups it.",
+      "done": [
+        "`vp run ready` passes.",
+        "Unit tests cover the stage limits: a run past its own stage's limit is reported, one inside it is not, and no limit is `UNKNOWN_RUN_MS`.",
+        "A test shows a pull request waiting for a person's merge — a planned task, or a bump-deps pull request on a person-merged path — is never reported.",
+        "A workers-test shows an accepted command whose run never ended, past q5's threshold, is reported once from its queue object, and a command whose run ended is not.",
+        "Tests for the queue-facts read live in `workers-test/queues/`."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t09",
+      "title": "The `factory:` label is refused; an App-opened issue routes nowhere",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/triage/",
+        "apps/factory/src/relay.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/triage/labels.ts",
+        "apps/factory/src/triage/report.test.ts",
+        "apps/factory/src/relay.test.ts"
+      ],
+      "brief": "Triage's `selectClassificationLabels()` today refuses only `triage:`, `plan:` and `implement:` labels, so it would apply `factory: self-filed` to an outsider's issue if the model asked. Read first: `triage/labels.ts` (`selectClassificationLabels()`, `isTriageLabel` and friends), `relay.test.ts` (it sends events through every route and checks the relay's `on:` and `if`), `webhook.ts` (`isBot()`; the App's login is `oxc-captain[bot]`). Build: the `factory:` prefix joins the refused prefixes (import it from the filing core); a test that `factory: self-filed` is never applied, even when the repository has the label and the model asks for it; relay tests showing an issue opened by the App — sender `oxc-captain[bot]` — routes nowhere: no triage, no plan run. The relay's `on:` and `if` stay unchanged; a self-filed issue needs no relay clause, and the routes' bot filters are what stop it.",
+      "done": [
+        "`vp run ready` passes.",
+        "`selectClassificationLabels()` refuses `factory:` labels; a test in `triage/report.test.ts` shows `factory: self-filed` is never applied.",
+        "`relay.test.ts` shows an issue opened by the App routes nowhere, with the relay's `on:` and `if` unchanged."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t10",
+      "title": "The website lists the sweep's runs and logs",
+      "depends_on": [
+        "t07"
+      ],
+      "files": [
+        "apps/website/src/"
+      ],
+      "brief": "The sweep is a Workflow like the others, so the website's generic agent page can show it. Read first: `apps/website/src/agents.ts` (each page under `/agents/$agent` is generic over this list; an entry is enough to get runs and logs), `server/runs.ts`, `run-view.ts`, `format.ts`. Build: add the sweep agent — workflow \"sweep\", schedule per q3, a description of what it files — so `/agents/sweep` lists its runs and logs; the kept-over-cap reports t07 logs show in a run's log. If the new log event names need friendlier rendering, add it where the existing ones are.",
+      "done": [
+        "`vp run ready` passes.",
+        "`apps/website/src/agents.ts` lists the sweep agent with its workflow name and schedule per q3, and `/agents/sweep` renders its runs."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t11",
+      "title": "Docs: AGENTS.md code map and rules, the captain design doc, README",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05",
+        "t06",
+        "t07",
+        "t08",
+        "t09",
+        "t10"
+      ],
+      "files": [
+        "AGENTS.md",
+        "README.md",
+        "docs/design/captain-agent.md",
+        "docs/agents/"
+      ],
+      "brief": "Last, after the code tasks merge, so the clone holds their code. Read the merged `src/filing/` and `src/sweep/` and bring the docs up to date:\n- AGENTS.md's code map: entries for `src/filing/` and `src/sweep/`, and the wiring notes for the new Durable Object, workflow, cron and `FACTORY_MAX_FILED_PER_DAY`.\n- AGENTS.md's rules: the Security section names the filing object as the one Durable Object that writes to GitHub outside a Workflow step — fixed factory text only, no model text, no untrusted text, so the structural protection holds; the plan section gains the hold (a red main holds new builds and fix rounds, spends no retry and no round, ends after one full green sweep); the relay rules stay as they are — a self-filed issue routes nowhere.\n- `docs/agents/`: a page for self-filing and the sweep, linked from the code map, and `environments.md` documents `agents.self_filing`, the repository cap and the idle limits per q5.\n- `docs/design/captain-agent.md`: the classify action's refused prefixes gain `factory:` (§3), and a sentence on self-filed issues.\n- README: the prose on what the factory does and how it runs on Cloudflare gains self-filed issues (the Configuration rows landed with the bindings).\n- Where the docs note #225: when `triage.fast_path` is built, App-authored issues are excluded from it in code.",
+      "done": [
+        "`vp run ready` passes.",
+        "AGENTS.md's code map has `src/filing/` and `src/sweep/` entries, and its rules name the filing object's writes and the hold.",
+        "`docs/agents/` has a page for self-filing, and `environments.md` documents the new keys.",
+        "The captain design doc's classify row refuses `factory:` labels.",
+        "README's prose describes self-filed issues and the sweep's cron."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -49,6 +377,46 @@
       "text": null,
       "by": "Dunqing",
       "at": "2026-12-16T02:25:47Z",
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-16T02:36:55.986Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-16T02:36:55.986Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q4",
+      "asked_at": "2026-12-16T02:36:55.986Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q5",
+      "asked_at": "2026-12-16T02:36:55.986Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
       "comment": null
     }
   ],
