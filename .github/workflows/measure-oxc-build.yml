@@ -1,19 +1,21 @@
 name: Measure oxc build
 
 # Phase 0 of issue #225: measure before sizing. Before the factory picks oxc's sandbox, this
-# measures what a typical oxc triage's build costs. It does what oxc's warm-cache job does
-# (`.github/workflows/triage.yml` in oxc-project/oxc): it installs the same Rust toolchain,
-# components and tools, runs `cargo build --locked -p oxlint` and
+# measures what a typical oxc triage's build costs. It does the Rust half of oxc's warm-cache job
+# (`.github/workflows/triage.yml` in oxc-project/oxc; its Node setup is not measured): it installs
+# the same Rust toolchain, components and tools, runs `cargo build --locked -p oxlint` and
 # `cargo test --locked --no-run -p oxc_linter`, then prints the toolchain's, Cargo's cache's and
 # `target/`'s sizes against `standard-4`'s 20 GB disk, and the build's wall time against the
 # environment build limit a deployment caps. The numbers say whether a named size is enough, a
 # custom instance size is needed, or the cache must be trimmed (for example the dependencies
 # alone, not oxc's own crates).
 #
-# No cache is restored, so `target/` is a cold build: the size a warmed cache would hold. The
-# numbers come from a GitHub-hosted runner, not from a container. The sizes are the build's own,
-# so they compare with a disk's capacity directly; the time is the runner's, which a container
-# with fewer vCPUs would only exceed.
+# No cache is restored, so `target/` is a cold build. That is an upper bound for a warmed cache:
+# the cache action oxc's job runs drops oxc's own crates and the final binaries when it saves, so
+# the report also splits `target/` into the dependencies and the rest. The numbers come from a
+# GitHub-hosted runner, not from a container. The sizes are the build's own, so they compare
+# with a disk's capacity directly; the time is the runner's, which a container with fewer vCPUs
+# would only exceed.
 #
 # It checks oxc out read-only and writes no cache, comment or artifact. A person starts it from the
 # Actions tab and copies the numbers from the run's log and step summary onto issue #225. It
@@ -41,11 +43,11 @@ jobs:
       # apps/factory/src/environment.ts has it. Sizes are bytes, so they compare with it directly.
       DISK_GIB: "20"
       # Incremental output is not part of a warmed cache, and the cache action oxc's job runs turns
-      # it off, so this build writes none: `target/` is the size a cache would hold.
+      # it off, so this build writes none either.
       CARGO_INCREMENTAL: "0"
     steps:
-      # The hosted runner's disk is smaller than the sandbox's 20 GB one. These SDKs are not
-      # needed, and removing them leaves room for a cold build to reach the measurement.
+      # The hosted runner's free disk varies with its image. These SDKs are not needed, and removing
+      # them makes sure a cold build has room to reach the measurement.
       - name: Free disk on the runner
         run: |
           set -euo pipefail
@@ -122,18 +124,71 @@ jobs:
               printf 'not recorded'
             fi
           }
+          # A failed build stops the clock early, so its time says nothing about the limits.
           fits() {
-            if [ "$elapsed" -le "$1" ]; then printf 'yes'; else printf 'no'; fi
+            if [ -z "$both" ]; then
+              printf 'unknown: a build failed'
+            elif [ "$elapsed" -le "$1" ]; then
+              printf 'yes'
+            else
+              printf 'no'
+            fi
           }
 
           # Only the toolchain that built these crates, not the other toolchains the runner's
-          # image carries: the sandbox's image would install one.
+          # image carries: the sandbox's image would install one. Cargo's binaries also hold the
+          # tools the runner's image ships, so this figure runs slightly high.
           cargo_home=${CARGO_HOME:-$HOME/.cargo}
           sysroot=$(rustc --print sysroot)
           toolchain=$(bytes "$sysroot" "$cargo_home/bin")
           registry=$(bytes "$cargo_home/registry" "$cargo_home/git")
           target=$(bytes target)
           checkout=$(($(du -s --block-size=1 . | cut -f1) - target))
+
+          # `target/` split into the dependencies, the part a trimmed cache would keep, and the rest
+          # (oxc's own crates, the final binaries). An entry under `build/`, `deps/` or
+          # `.fingerprint/` is a dependency's when its name, without `lib`, the hash and the
+          # extension, is none of the workspace's packages or targets. Cargo's older layout puts
+          # a hash in each entry's name; its newer one puts a directory per package.
+          workspace="$RUNNER_TEMP/workspace-crates.txt"
+          if cargo metadata --no-deps --format-version 1 --offline 2>/dev/null \
+            | jq -r '.packages[] | .name, (.targets[] | select(.kind != ["custom-build"]) | .name)' \
+            | tr '-' '_' | sort -u > "$workspace" && [ -s "$workspace" ] && [ -d target ]; then
+            if dependencies=$(
+              { find target -mindepth 3 -maxdepth 3 \
+                  \( -path 'target/*/build/*' -o -path 'target/*/deps/*' -o -path 'target/*/.fingerprint/*' \) \
+                  -print0 | xargs -0 -r du -s --block-size=1; } \
+                | awk -v list="$workspace" '
+                    BEGIN { while ((getline name < list) > 0) own[name] = 1 }
+                    {
+                      size = $1
+                      sub(/^[0-9]+[ \t]+/, "")
+                      n = split($0, parts, "/")
+                      name = parts[n]
+                      sub(/^lib/, "", name)
+                      gsub(/-/, "_", name)
+                      sub(/\..*$/, "", name)
+                      sub(/_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+$/, "", name)
+                      if (!(name in own)) total += size
+                    }
+                    END { printf "%.0f", total }'
+            ); then
+              own_crates=$((target - dependencies))
+            else
+              dependencies=
+              own_crates=
+            fi
+          else
+            dependencies=
+            own_crates=
+          fi
+          split_row() {
+            if [ -n "$2" ]; then
+              echo "| $1 | $(gib "$2") | $(share "$2") |"
+            else
+              echo "| $1 | not measured | |"
+            fi
+          }
           build=$((toolchain + registry + target))
           sandbox=$((build + checkout))
           left=$((DISK_GIB * 1073741824 - sandbox))
@@ -158,6 +213,8 @@ jobs:
             echo "| Rust toolchain (\`rustc --print sysroot\` and Cargo's binaries) | $(gib "$toolchain") | $(share "$toolchain") |"
             echo "| Cargo's registry and git cache | $(gib "$registry") | $(share "$registry") |"
             echo "| \`target/\` | $(gib "$target") | $(share "$target") |"
+            split_row "&nbsp;&nbsp;of it, the dependencies alone (what a trimmed cache keeps)" "$dependencies"
+            split_row "&nbsp;&nbsp;of it, oxc's own crates, the binaries and the rest" "$own_crates"
             echo "| **Toolchain, Cargo's cache and \`target/\`** | **$(gib "$build")** | **$(share "$build")** |"
             echo "| oxc's checkout, without \`target/\` | $(gib "$checkout") | $(share "$checkout") |"
             echo
@@ -189,7 +246,7 @@ jobs:
             echo "for example the dependencies alone, not oxc's own crates."
             echo
             echo '```'
-            { du -h --max-depth=2 target 2>/dev/null || true; } | sort -h | tail -n 15
+            { du -h --max-depth=3 target 2>/dev/null || true; } | sort -h | tail -n 15
             echo '```'
             echo
             echo "The runner's disk after the build:"
