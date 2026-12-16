@@ -27,7 +27,7 @@ const RUN = "build-7-aaaaaaaa";
 const WEBSITE = "https://factory.example.com";
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
 
-/** A build whose gate failed on a green base: the report q2 files as `build:gate`. */
+/** A build whose gate failed: the `build:gate` source, which the base's checks judge first. */
 const BUILD: BuildReport = {
   kind: "build",
   repo: REPO,
@@ -107,6 +107,7 @@ describe("reportBody", () => {
       rev: REV,
       run: RUN,
       why: { kind: "not-implemented", reason },
+      base: null,
     });
     expect(notImplemented).toBeNull();
 
@@ -125,6 +126,7 @@ describe("reportBody", () => {
       rev: REV,
       run: RUN,
       why: { kind: "error", step: "verify", timeout: false },
+      base: null,
     });
     expect(reportBody(report as Report)).toContain("the `verify` step failed");
     expect(reportBody(report as Report)).not.toContain("Error");

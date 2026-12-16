@@ -27,7 +27,6 @@ import { SELF_FILED_LABEL } from "./labels.ts";
 const REPO = "oxc-project/oxc-factory";
 const REV = "a".repeat(40);
 const RUN = "build-7-aaaaaaaa";
-const REPOS: FilingRepos = { factory: REPO, target: REPO };
 
 /** `report`, or a throw: a test that expects one should not go on without it. */
 function must(report: Report | null): Report {
@@ -37,7 +36,10 @@ function must(report: Report | null): Report {
 
 type BuildInput = Parameters<typeof buildFailureReport>[0];
 
-/** A build failure on `t01` of issue #225: one of the fixed list, with no base read yet. */
+/**
+ * A build failure on `t01` of issue #225: one of the fixed list. The base is unreadable by
+ * default, which only a gate failure cares about.
+ */
 function build(overrides: Partial<BuildInput> = {}): Report | null {
   return buildFailureReport({
     repo: REPO,
@@ -46,12 +48,13 @@ function build(overrides: Partial<BuildInput> = {}): Report | null {
     rev: REV,
     run: RUN,
     why: { kind: "error", step: "verify", timeout: false },
+    base: null,
     ...overrides,
   });
 }
 
 /** A build whose gate failed, on the base `base` says: null when the base cannot be read. */
-function gate(base: GateBase | null | undefined): Report | null {
+function gate(base: GateBase | null): Report | null {
   return build({ why: { kind: "gate", exitCode: 1 }, base });
 }
 
@@ -122,7 +125,6 @@ describe("reportKey", () => {
 describe("the fileable list", () => {
   it("holds the fixed list q2 names, and the sweep's finds, and nothing else", () => {
     expect([...FILEABLE_REPORTS]).toEqual([
-      "build:gate",
       "build:sandbox-lost",
       "build:error",
       "build:no-report",
@@ -136,14 +138,18 @@ describe("the fileable list", () => {
     ]);
   });
 
+  it("does not list build:gate, because the base decides whose failure the gate is", () => {
+    expect((FILEABLE_REPORTS as readonly string[]).includes("build:gate")).toBe(false);
+    expect(reportKey(GATE_BUILD)).toBe(`build:gate:${REPO}#225/t01@${REV}`);
+  });
+
   it("files nothing triage finds", () => {
     expect(FILEABLE_REPORTS.filter((entry) => entry.startsWith("triage:"))).toEqual([]);
     expect((REPORT_KINDS as readonly string[]).includes("triage")).toBe(false);
   });
 
-  it("files the four build failures of the list, before the base is read", () => {
+  it("files the three build failures of the list that are the task's own", () => {
     for (const why of [
-      { kind: "gate", exitCode: 1 },
       { kind: "sandbox-lost" },
       { kind: "error", step: "verify", timeout: false },
       { kind: "no-report", turns: 2 },
@@ -236,11 +242,6 @@ describe("buildFailureReport", () => {
 
   it("files nothing when a green base's own check cannot be read", () => {
     expect(gate({ ci: "green", own: "unknown" })).toBeNull();
-  });
-
-  it("files an unjudged gate failure as build:gate, for the base's checks to be read", () => {
-    const report = must(gate(undefined));
-    expect(reportKey(report)).toBe(`build:gate:${REPO}#225/t01@${REV}`);
   });
 
   it("leaves a failure that is not the gate's alone, whatever the base says", () => {

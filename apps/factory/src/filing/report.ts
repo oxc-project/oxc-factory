@@ -29,7 +29,8 @@ export type ReportKind = (typeof REPORT_KINDS)[number];
 
 /**
  * The build failures q2 names as fileable: `gate`, a lost sandbox, an error, no report. A `gate`
- * failure is judged by the base's checks first (`buildFailureReport()`).
+ * failure is judged by the base's checks first (`buildFailureReport()`), so it files as
+ * `main:red`, as `env:broken`, or as nothing, never as a `build:gate` report of its own.
  */
 export const FILEABLE_BUILD_WHY = ["gate", "sandbox-lost", "error", "no-report"] as const;
 export type FileableBuildWhy = (typeof FILEABLE_BUILD_WHY)[number];
@@ -40,12 +41,12 @@ export type FileableWhy = Extract<FailureWhy, { kind: FileableBuildWhy }>;
  * Every `kind:source` q2 names as fileable, and nothing else. Triage files nothing: its
  * investigation is a comment on the issue a person wrote, not a problem with the factory. The
  * first group is what q2 files once the scheduler has given up on the task; the second is what a
- * scheduled sweep finds. A `gate` failure is judged by the base's checks first
- * (`buildFailureReport()`): it becomes `main:red` or `env:broken` when the base says so, and the
- * task's own gate failure files nothing.
+ * scheduled sweep finds. A `gate` failure is not here: `buildFailureReport()` judges it by the
+ * base's checks first, so it becomes `main:red` or `env:broken` when the base says so, and the
+ * task's own gate failure files nothing. Its key (`build:gate`) stays, so the judgement is read
+ * and written under one name.
  */
 export const FILEABLE_REPORTS = [
-  "build:gate",
   "build:sandbox-lost",
   "build:error",
   "build:no-report",
@@ -197,7 +198,11 @@ export type Report =
 /** The fileable build failures, for the check below. */
 const FILEABLE_BUILD = new Set<string>(FILEABLE_BUILD_WHY);
 
-/** Whether q2 files a build failure of `why`. */
+/**
+ * Whether a build failure of `why` is one of the fixed list. A `gate` failure is judged by the
+ * base's checks first, so it files as `main:red`, as `env:broken`, or as nothing, never as a
+ * `build:gate` report of its own.
+ */
 export function filesBuildFailure(why: FailureWhy): why is FileableWhy {
   return FILEABLE_BUILD.has(why.kind);
 }
@@ -281,13 +286,13 @@ export function gateFault(base: GateBase | null): GateFault | null {
 
 /**
  * The report a build's failure files, or null when q2 files none. A gate failure is judged by
- * `gateFault()` once the base's checks are read: a red base files `main:red`, a red factory check
- * on a green base files `env:broken`, and a green base whose factory check is not red files
- * nothing, because the task's own gate failure is what its fix rounds and re-plan handle. With no
- * base read yet (`base` unset), the gate failure files as `build:gate`: the report the filing step
- * reads the base for and asks about again. Every other failure of the fixed list
- * (`FILEABLE_BUILD_WHY`) files as itself; a `forbidden`, `area` or `package-manager` failure, a
- * refusal, and every other kind file nothing.
+ * `gateFault()` against the base's checks, which the caller reads first: a red base files
+ * `main:red`, a red factory check on a green base files `env:broken`, and a green base whose
+ * factory check is not red files nothing, because the task's own gate failure is what its fix
+ * rounds and re-plan handle. A base whose CI cannot be read files nothing either: a report on a
+ * guess would blame the wrong thing. Every other failure of the fixed list (`FILEABLE_BUILD_WHY`)
+ * files as itself; a `forbidden`, `area` or `package-manager` failure, a refusal, and every other
+ * kind file nothing.
  */
 export function buildFailureReport(input: {
   repo: string;
@@ -296,8 +301,8 @@ export function buildFailureReport(input: {
   rev: string;
   run: string;
   why: FailureWhy;
-  /** For a gate failure, the base's CI and the factory's own check on it, once read. */
-  base?: GateBase | null;
+  /** The base's CI and the factory's own check on it: read first, so a gate failure is judged. */
+  base: GateBase | null;
 }): Report | null {
   const { repo, issue, task, rev, run, why } = input;
   const build = (fileable: FileableWhy): BuildReport => ({
@@ -310,7 +315,6 @@ export function buildFailureReport(input: {
     why: fileable,
   });
   if (why.kind === "gate") {
-    if (input.base === undefined) return build(why);
     const fault = gateFault(input.base);
     if (fault === "main") return { kind: "main", repo };
     if (fault === "env") return { kind: "env", repo };

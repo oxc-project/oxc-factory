@@ -19,6 +19,7 @@ function failure(issue: number, repo = REPO): Report {
     rev: REV,
     run: `build-${issue}-aaaaaaaa`,
     why: { kind: "error", step: "verify", timeout: false },
+    base: null,
   });
   if (report === null) throw new Error("expected a report");
   return report;
