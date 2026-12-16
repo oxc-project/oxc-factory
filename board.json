@@ -55,24 +55,24 @@
     {
       "question": "q1",
       "asked_at": "2026-12-16T02:48:36.148Z",
-      "kind": "recommended",
+      "kind": "accepted",
       "option": "a",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Dunqing",
+      "at": "2026-12-16T02:49:29Z",
       "comment": null
     },
     {
       "question": "q2",
       "asked_at": "2026-12-16T02:48:36.148Z",
-      "kind": "recommended",
+      "kind": "accepted",
       "option": "a",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Dunqing",
+      "at": "2026-12-16T02:49:29Z",
       "comment": null
     }
   ],
   "replan": false,
-  "answers_read_through": 7757141222
+  "answers_read_through": 7757377101
 }
