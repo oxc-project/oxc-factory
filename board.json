@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 236,
+  "direction": {
+    "title": "Run sandboxes on a repository's own GitHub runner, as well as in containers",
+    "sha256": "6c5ef689ecdc43f14626395afd8b98772cdc6d42dcf272fde7295da88ad3cfae",
+    "updated_at": "2026-12-16T02:03:46Z"
+  },
+  "base_sha": "84b1bff77e83c29acb05776fa8d00f5861677cf2",
+  "plan_run": "plan-236-actions-49698157814",
+  "planned_at": "2026-12-16T02:10:07.584Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Run each agent's sandbox either in a Cloudflare container, as today, or on the repository's own GitHub-hosted runner, chosen per repository by a new `sandbox` key in `.agents/environment.json`. The seven container calls in `SandboxAgent` move behind a `Sandbox` interface; a new `RunnerSandbox` dispatches one fixed workflow on `factory/sandbox`, and a small relay on the runner connects back to a new `/sandbox` WebSocket route, admitted only by a fully checked GitHub OIDC token tied to the dispatched run id. Commands run inside a rootless container on the runner; the Worker still reads results and commits; containers stay the default, and a repository with no `sandbox` key runs exactly as today.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Where does a repository's environment setup run when its sandbox is a runner job? This decides what the sandbox workflow's steps hold and what `prepare()` does on the runner backend (t08, t09). The direction recommends the workflow's own steps.",
+      "options": {
+        "a": "In the sandbox workflow's own steps, before the relay starts: checkout, toolchain and a read-only cache restore, from allowlisted actions with no post steps. `.agents/environment.json`'s `setup` is unused on a runner.",
+        "b": "`.agents/environment.json`'s `setup` script runs inside the sandbox at the start of every runner job; the workflow carries no setup steps.",
+        "c": "Both: the workflow's own steps first, then the `setup` script inside the sandbox at the start of every job."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "Where do the relay script and the sandbox workflow template live in oxc-factory, and who lands them? The direction fixes them in this repository as a composite action pinned by SHA, but not the path or the builder. This decides the file area and who builds the relay task (t09).",
+      "options": {
+        "a": "Under `.github/`: the relay as a composite action in `.github/actions/sandbox-relay/`, the template beside it. A person builds the task from a drafted diff, and `vp run ready` never builds or lints the relay.",
+        "b": "In a new root directory that the build ignores, such as `sandbox-relay/`. The factory builds it, and CI must keep `vp run ready` from failing on its plain, dependency-free JS.",
+        "c": "In a separate repository, `oxc-project/factory-sandbox`, with its own rulesets. No relay files land here; this plan only pins and documents it. This goes against the direction's stated design (item 5)."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "t01: Extract a `Sandbox` interface behind `SandboxAgent`'s seven container calls; move today's code into `ContainerSandbox` with no behavior change (sandbox-agent.ts, sandbox-start.ts, sandbox-generation.ts, the workers-test container fake).",
+    "t02: Add the `sandbox` key to `.agents/environment.json` (backend, max_jobs, start_timeout_ms) and the `FACTORY_SANDBOX_BACKENDS` deployment cap; a repository with no key runs containers exactly as today; README's Configuration updated.",
+    "t03: The sandbox-workflow check: read the one fixed file at `factory/sandbox` and on the default branch through the API, byte-compare them, and lint the file (uses allowlist, no post steps, relay last, permissions, environment) — pure logic with unit tests.",
+    "t04: GitHub OIDC verification as a pure module: RS256 with cached JWKS, iss/aud, exp/nbf, a one-use `jti`, and the repository, workflow and run claim checks — unit-tested against forged tokens.",
+    "t05: A per-repository runner coordinator: `max_jobs` slots shared by all agents together, the pending run ids a connection may claim, and cancellation of runs no runner picks up.",
+    "t06: The `/sandbox` WebSocket route in the Worker: verify the OIDC token before routing to any Durable Object, claim the pending run id once, rate-limit the route, close a refused relay at once.",
+    "t07: `RunnerSandbox`: dispatch the one fixed workflow with Actions write, run each `exec` as one request and response over the socket, cap message and output sizes, destroy, watch, and map a lost job to today's sandbox-lost retry.",
+    "t08: Environment start without snapshots on the runner: `chooseEnvironmentStart()` learns the runner path, `prepare()` moves the workflow's copy to the run's commit or pull request head with the clone token, and the tools snapshot is skipped (per q1).",
+    "t09: The relay Node script, its composite action and the sandbox workflow template (per q2), plus this repository's policy entries keeping them behind the floor and out of bump-deps' auto-merge.",
+    "t10: Docs, last: AGENTS.md's code map, Sandbox rules and the credentials correction (the captain's deepen step), README's runner setup, Access note and adopter steps, docs/agents/environments.md, and the captain design §5."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-16T02:10:07.584Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-16T02:10:07.584Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
