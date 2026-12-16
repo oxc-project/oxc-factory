@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 0
+      "tasks": 1
     },
     "needs_person": {
       "tasks": 0,
@@ -29,11 +29,11 @@
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
-      "head": null,
+      "head": "aa0394714a6d7a72693330dcbb10414111269510",
       "id": "t01",
-      "pr": null,
+      "pr": 238,
       "reason": null,
-      "state": "drafted"
+      "state": "merged"
     },
     {
       "attempt": 1,
