@@ -6,7 +6,7 @@
     "findings": {
       "blocking": 0,
       "question": 0,
-      "reviews": 1,
+      "reviews": 2,
       "suggestion": 1,
       "unknown": 0
     },
@@ -118,7 +118,8 @@
       "id": "t08",
       "pr": 251,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "dc7e7c55544e37d25ad8de138d3e191e256cac52",
+      "state": "ready"
     },
     {
       "attempt": 0,
