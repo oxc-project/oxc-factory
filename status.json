@@ -5,8 +5,8 @@
   "measures": {
     "findings": {
       "blocking": 0,
-      "question": 1,
-      "reviews": 1,
+      "question": 2,
+      "reviews": 2,
       "suggestion": 1,
       "unknown": 0
     },
@@ -130,7 +130,8 @@
       "id": "t09",
       "pr": 258,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "2200c3f70ddce359c03cea4af4d0d691b63e3526",
+      "state": "ready"
     },
     {
       "attempt": 0,
