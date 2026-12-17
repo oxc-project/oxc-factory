@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as PlansIssueRouteImport } from './routes/plans/$issue'
 import { Route as AgentsAgentIndexRouteImport } from './routes/agents/$agent/index'
 import { Route as AgentsAgentRunsRunIdRouteImport } from './routes/agents/$agent/runs/$runId'
+import { Route as PlansOwnerNameIssueRouteImport } from './routes/plans/$owner/$name/$issue'
 import { Route as ApiAgentsAgentRunsIndexRouteImport } from './routes/api/agents/$agent/runs/index'
 import { Route as ApiAgentsAgentRunsRunIdRouteImport } from './routes/api/agents/$agent/runs/$runId'
 
@@ -36,6 +37,11 @@ const AgentsAgentRunsRunIdRoute = AgentsAgentRunsRunIdRouteImport.update({
   path: '/agents/$agent/runs/$runId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PlansOwnerNameIssueRoute = PlansOwnerNameIssueRouteImport.update({
+  id: '/plans/$owner/$name/$issue',
+  path: '/plans/$owner/$name/$issue',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAgentsAgentRunsIndexRoute = ApiAgentsAgentRunsIndexRouteImport.update({
   id: '/api/agents/$agent/runs/',
   path: '/api/agents/$agent/runs/',
@@ -52,6 +58,7 @@ export interface FileRoutesByFullPath {
   '/plans/$issue': typeof PlansIssueRoute
   '/agents/$agent/': typeof AgentsAgentIndexRoute
   '/agents/$agent/runs/$runId': typeof AgentsAgentRunsRunIdRoute
+  '/plans/$owner/$name/$issue': typeof PlansOwnerNameIssueRoute
   '/api/agents/$agent/runs/$runId': typeof ApiAgentsAgentRunsRunIdRoute
   '/api/agents/$agent/runs/': typeof ApiAgentsAgentRunsIndexRoute
 }
@@ -60,6 +67,7 @@ export interface FileRoutesByTo {
   '/plans/$issue': typeof PlansIssueRoute
   '/agents/$agent': typeof AgentsAgentIndexRoute
   '/agents/$agent/runs/$runId': typeof AgentsAgentRunsRunIdRoute
+  '/plans/$owner/$name/$issue': typeof PlansOwnerNameIssueRoute
   '/api/agents/$agent/runs/$runId': typeof ApiAgentsAgentRunsRunIdRoute
   '/api/agents/$agent/runs': typeof ApiAgentsAgentRunsIndexRoute
 }
@@ -69,6 +77,7 @@ export interface FileRoutesById {
   '/plans/$issue': typeof PlansIssueRoute
   '/agents/$agent/': typeof AgentsAgentIndexRoute
   '/agents/$agent/runs/$runId': typeof AgentsAgentRunsRunIdRoute
+  '/plans/$owner/$name/$issue': typeof PlansOwnerNameIssueRoute
   '/api/agents/$agent/runs/$runId': typeof ApiAgentsAgentRunsRunIdRoute
   '/api/agents/$agent/runs/': typeof ApiAgentsAgentRunsIndexRoute
 }
@@ -79,6 +88,7 @@ export interface FileRouteTypes {
     | '/plans/$issue'
     | '/agents/$agent/'
     | '/agents/$agent/runs/$runId'
+    | '/plans/$owner/$name/$issue'
     | '/api/agents/$agent/runs/$runId'
     | '/api/agents/$agent/runs/'
   fileRoutesByTo: FileRoutesByTo
@@ -87,6 +97,7 @@ export interface FileRouteTypes {
     | '/plans/$issue'
     | '/agents/$agent'
     | '/agents/$agent/runs/$runId'
+    | '/plans/$owner/$name/$issue'
     | '/api/agents/$agent/runs/$runId'
     | '/api/agents/$agent/runs'
   id:
@@ -95,6 +106,7 @@ export interface FileRouteTypes {
     | '/plans/$issue'
     | '/agents/$agent/'
     | '/agents/$agent/runs/$runId'
+    | '/plans/$owner/$name/$issue'
     | '/api/agents/$agent/runs/$runId'
     | '/api/agents/$agent/runs/'
   fileRoutesById: FileRoutesById
@@ -104,6 +116,7 @@ export interface RootRouteChildren {
   PlansIssueRoute: typeof PlansIssueRoute
   AgentsAgentIndexRoute: typeof AgentsAgentIndexRoute
   AgentsAgentRunsRunIdRoute: typeof AgentsAgentRunsRunIdRoute
+  PlansOwnerNameIssueRoute: typeof PlansOwnerNameIssueRoute
   ApiAgentsAgentRunsRunIdRoute: typeof ApiAgentsAgentRunsRunIdRoute
   ApiAgentsAgentRunsIndexRoute: typeof ApiAgentsAgentRunsIndexRoute
 }
@@ -138,6 +151,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AgentsAgentRunsRunIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/plans/$owner/$name/$issue': {
+      id: '/plans/$owner/$name/$issue'
+      path: '/plans/$owner/$name/$issue'
+      fullPath: '/plans/$owner/$name/$issue'
+      preLoaderRoute: typeof PlansOwnerNameIssueRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/agents/$agent/runs/': {
       id: '/api/agents/$agent/runs/'
       path: '/api/agents/$agent/runs'
@@ -160,6 +180,7 @@ const rootRouteChildren: RootRouteChildren = {
   PlansIssueRoute: PlansIssueRoute,
   AgentsAgentIndexRoute: AgentsAgentIndexRoute,
   AgentsAgentRunsRunIdRoute: AgentsAgentRunsRunIdRoute,
+  PlansOwnerNameIssueRoute: PlansOwnerNameIssueRoute,
   ApiAgentsAgentRunsRunIdRoute: ApiAgentsAgentRunsRunIdRoute,
   ApiAgentsAgentRunsIndexRoute: ApiAgentsAgentRunsIndexRoute,
 }

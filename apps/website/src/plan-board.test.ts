@@ -2,15 +2,22 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vite-plus/test";
 import {
-  PLAN_REPO,
+  PLAN_REPOS,
   boardState,
   boardView,
+  defaultPlanRepo,
   findRef,
   measureFacts,
   parseIssue,
+  planRepo,
   taskRuns,
 } from "./plan-board.ts";
-import { Measures, TaskDetails } from "./routes/plans/$issue.tsx";
+import { Measures, TaskDetails } from "./routes/plans/$owner/$name/$issue.tsx";
+
+/** The first repository the factory plans: the one every fixture board below belongs to. */
+const REPO = PLAN_REPOS[0];
+/** Another repository, like the second one the factory plans would be. */
+const OTHER = "oxc-project/oxc";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -112,7 +119,7 @@ function task(id: string, depends_on: string[] = []) {
 function board(overrides: Record<string, unknown> = {}) {
   return {
     version: 1,
-    repo: PLAN_REPO,
+    repo: REPO,
     issue: 43,
     direction: { title: "A direction", sha256: "0".repeat(64), updated_at: "2026-12-01T00:00:00Z" },
     base_sha: A,
@@ -179,9 +186,25 @@ function entry(id: string, fields: Record<string, unknown> = {}) {
   };
 }
 
+describe("planRepo", () => {
+  test("a listed repository resolves in the list's spelling, whatever the case", () => {
+    expect(planRepo("oxc-project", "oxc-factory")).toBe(REPO);
+    expect(planRepo("Oxc-Project", "OXC-Factory")).toBe(REPO);
+    expect(defaultPlanRepo()).toEqual({ owner: "oxc-project", name: "oxc-factory" });
+  });
+
+  test("a repository the factory does not plan names no page", () => {
+    expect(planRepo("oxc-project", "oxc")).toBeNull();
+    expect(planRepo("someone", "else")).toBeNull();
+    expect(planRepo("", "")).toBeNull();
+    // A name that carries a second slash names no repository either.
+    expect(planRepo("oxc-project", "oxc-factory/extra")).toBeNull();
+  });
+});
+
 describe("boardView", () => {
   test("a planned board without status or approval", () => {
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(board()),
       status: null,
@@ -199,7 +222,7 @@ describe("boardView", () => {
   });
 
   test("an approved, building board", () => {
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(board()),
       status: JSON.stringify(
@@ -217,34 +240,56 @@ describe("boardView", () => {
     expect(view.tasks[1]?.status).toMatchObject({ state: "waiting", runs: [] });
   });
 
+  test("a second repository's board reads as that repository's", () => {
+    // The page serves each repository the factory plans, and a view is no repository's: the
+    // route's repository is the board's, and its links and facts follow it.
+    const view = boardView(OTHER, 43, {
+      tip: C,
+      board: JSON.stringify(board({ repo: OTHER })),
+      status: JSON.stringify(status([entry("t01", { state: "merged" })])),
+      approval: null,
+    });
+    expect(view.repo).toBe(OTHER);
+    expect(view.issue).toBe(43);
+    expect(view.branch).toBe("factory/plan-43");
+    expect(view.tasks[0]?.status).toMatchObject({ state: "merged" });
+  });
+
   test("a board of another repository or issue is refused", () => {
     const files = { tip: C, status: null, approval: null };
+    // The route's repository is the page's: a board of another one is never shown under it.
     expect(() =>
-      boardView(43, { ...files, board: JSON.stringify(board({ repo: "someone/else" })) }),
+      boardView(REPO, 43, { ...files, board: JSON.stringify(board({ repo: OTHER })) }),
+    ).toThrow(/oxc-project\/oxc, not oxc-project\/oxc-factory/);
+    expect(() => boardView(OTHER, 43, { ...files, board: JSON.stringify(board()) })).toThrow(
+      /oxc-project\/oxc-factory, not oxc-project\/oxc/,
+    );
+    expect(() =>
+      boardView(REPO, 43, { ...files, board: JSON.stringify(board({ repo: "someone/else" })) }),
     ).toThrow(/someone\/else/);
-    expect(() => boardView(44, { ...files, board: JSON.stringify(board()) })).toThrow(/#44/);
+    expect(() => boardView(REPO, 44, { ...files, board: JSON.stringify(board()) })).toThrow(/#44/);
   });
 
   test("a malformed board is refused", () => {
     const files = { tip: C, status: null, approval: null };
-    expect(() => boardView(43, { ...files, board: "not json" })).toThrow(/JSON/);
+    expect(() => boardView(REPO, 43, { ...files, board: "not json" })).toThrow(/JSON/);
     expect(() =>
-      boardView(43, { ...files, board: JSON.stringify(board({ version: 2 })) }),
+      boardView(REPO, 43, { ...files, board: JSON.stringify(board({ version: 2 })) }),
     ).toThrow();
     expect(() =>
-      boardView(43, {
+      boardView(REPO, 43, {
         ...files,
         board: JSON.stringify(board({ tasks: [task("t01"), task("t01")] })),
       }),
     ).toThrow(/t01/);
     expect(() =>
-      boardView(43, {
+      boardView(REPO, 43, {
         ...files,
         board: JSON.stringify(board({ tasks: [{ ...task("t01"), files: "docs/" }] })),
       }),
     ).toThrow(/files/);
     expect(() =>
-      boardView(43, {
+      boardView(REPO, 43, {
         ...files,
         board: JSON.stringify(board({ tasks: [{ ...task("t01"), changes: "docs/" }] })),
       }),
@@ -252,7 +297,7 @@ describe("boardView", () => {
   });
 
   test("a malformed status is dropped with a warning, keeping the board", () => {
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(board()),
       status: JSON.stringify(status([entry("t01", { state: "merged" }), entry("t09")])),
@@ -268,7 +313,7 @@ describe("boardView", () => {
   });
 
   test("a status with measures reads them into the build", () => {
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(board()),
       status: JSON.stringify(
@@ -297,7 +342,7 @@ describe("boardView", () => {
   test("a status written before the board kept measures reads with none, and no warning", () => {
     // Every status committed before the measures existed: not malformed, so the page keeps the
     // build and shows no numbers.
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(board()),
       status: JSON.stringify(
@@ -313,7 +358,10 @@ describe("boardView", () => {
   test("measures of the wrong shape drop the status with a warning", () => {
     const files = { tip: C, board: JSON.stringify(board()), approval: null };
     const drop = (bad: Record<string, unknown>) => {
-      const view = boardView(43, { ...files, status: JSON.stringify(status([entry("t01")], bad)) });
+      const view = boardView(REPO, 43, {
+        ...files,
+        status: JSON.stringify(status([entry("t01")], bad)),
+      });
       expect(view.build).toBeNull();
       expect(view.tasks.every((task) => task.status === null)).toBe(true);
       return view.warnings;
@@ -378,7 +426,7 @@ function questionsBoard(overrides: Record<string, unknown> = {}) {
 
 describe("boardView with the questions-first fields", () => {
   test("a questions revision shows its outline, round, question kinds and the accepted answer", () => {
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(questionsBoard()),
       status: null,
@@ -409,7 +457,7 @@ describe("boardView with the questions-first fields", () => {
   });
 
   test("a tasks revision shows detail questions with their tasks and an accepted answer", () => {
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(
         questionsBoard({
@@ -451,14 +499,14 @@ describe("boardView with the questions-first fields", () => {
   test("a board without the new fields reads as it did before they existed", () => {
     // The page renders such a board as today: no outline, no round, no question kind, no
     // accepted answer. The view is the whole page input, so this pins every field of it.
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(board()),
       status: null,
       approval: null,
     });
     expect(view).toEqual({
-      repo: PLAN_REPO,
+      repo: REPO,
       issue: 43,
       branch: "factory/plan-43",
       tip: C,
@@ -531,7 +579,7 @@ describe("boardView with the questions-first fields", () => {
     const files = { tip: C, status: null, approval: null };
     const refuse = (overrides: Record<string, unknown>) =>
       expect(() =>
-        boardView(43, { ...files, board: JSON.stringify(questionsBoard(overrides)) }),
+        boardView(REPO, 43, { ...files, board: JSON.stringify(questionsBoard(overrides)) }),
       ).toThrow(/board\.json/);
     refuse({ phase: "tasks" });
     refuse({ phase: 1 });
@@ -543,7 +591,7 @@ describe("boardView with the questions-first fields", () => {
   });
 
   test("the badge state names what a board waits for", () => {
-    const planned = boardView(43, {
+    const planned = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(board()),
       status: null,
@@ -663,7 +711,7 @@ describe("Measures", () => {
 
 describe("TaskDetails", () => {
   test("a task that names its changes renders them beside its files", () => {
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(
         board({
@@ -692,7 +740,7 @@ describe("TaskDetails", () => {
   test("a board whose tasks name no changes still renders, files and all", () => {
     // Every board planned before the planner named changes: the view reads them as empty and the
     // page shows no changes list, as it did before.
-    const view = boardView(43, {
+    const view = boardView(REPO, 43, {
       tip: C,
       board: JSON.stringify(board()),
       status: null,

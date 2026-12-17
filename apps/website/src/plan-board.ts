@@ -8,8 +8,36 @@
  * factory writes (`apps/factory/src/plan/board.ts` and `status.ts`) rather than guess.
  */
 
-/** The repository whose direction issues the factory plans and builds: the factory's `PLAN_REPO`. */
-export const PLAN_REPO = "oxc-project/oxc-factory";
+/**
+ * The repositories whose direction issues the factory plans and builds: the factory's `PLAN_REPO`
+ * binding, as a list (`repositories()` in `apps/factory/src/agents.ts`). The board page serves
+ * these and no others. Keep the list equal to that binding: a repository joins it here when it
+ * joins the factory's.
+ */
+export const PLAN_REPOS: readonly string[] = ["oxc-project/oxc-factory"];
+
+/** Whether two `owner/repository` full names name the same repository: GitHub ignores their case. */
+export function sameRepository(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * The repository `owner`/`name` names among those the factory plans, in the list's spelling, or
+ * null when the factory plans no such repository.
+ */
+export function planRepo(owner: string, name: string): string | null {
+  const wanted = `${owner}/${name}`;
+  return PLAN_REPOS.find((repository) => sameRepository(repository, wanted)) ?? null;
+}
+
+/**
+ * The first repository the factory plans, split into the board page's two route segments: where a
+ * board link that names no repository lands.
+ */
+export function defaultPlanRepo(): { owner: string; name: string } {
+  const [owner = "", name = ""] = PLAN_REPOS[0].split("/");
+  return { owner, name };
+}
 
 /** The orphan branch holding issue `issue`'s board (`boardBranch()` in the factory). */
 export function boardBranch(issue: number): string {
@@ -343,11 +371,12 @@ export interface BoardFiles {
 }
 
 /**
- * The view of issue `issue`'s board. Throws when `board.json` is not a board of `PLAN_REPO`'s
- * issue `issue`; a malformed `status.json` or `approval.json` only drops that part, with a warning.
+ * The view of issue `issue`'s board of `repository`. Throws when `board.json` is not a board of
+ * that repository's issue `issue`; a malformed `status.json` or `approval.json` only drops that
+ * part, with a warning.
  */
-export function boardView(issue: number, files: BoardFiles): BoardView {
-  const view = readBoard(issue, files.tip, parseJson(files.board, "board.json"));
+export function boardView(repository: string, issue: number, files: BoardFiles): BoardView {
+  const view = readBoard(repository, issue, files.tip, parseJson(files.board, "board.json"));
 
   if (files.approval !== null) {
     try {
@@ -445,10 +474,12 @@ function percent(part: number, whole: number): number {
   return Math.round((part / whole) * 100);
 }
 
-function readBoard(issue: number, tip: string, board: Json): BoardView {
+function readBoard(repository: string, issue: number, tip: string, board: Json): BoardView {
   try {
     const repo = str(board, "repo");
-    if (repo !== PLAN_REPO) throw new ShapeError(`board.json is for ${repo}, not ${PLAN_REPO}`);
+    if (!sameRepository(repo, repository)) {
+      throw new ShapeError(`board.json is for ${repo}, not ${repository}`);
+    }
     if (board.issue !== issue) throw new ShapeError(`board.json is not for issue #${issue}`);
     const direction = board.direction;
     if (!isRecord(direction)) throw new ShapeError("direction is not an object");
@@ -509,7 +540,7 @@ function readBoard(issue: number, tip: string, board: Json): BoardView {
     });
 
     return {
-      repo,
+      repo: repository,
       issue,
       branch: boardBranch(issue),
       tip,

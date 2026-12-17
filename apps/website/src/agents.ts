@@ -40,7 +40,7 @@ export const AGENTS: readonly Agent[] = [
     id: "plan",
     name: "plan",
     description:
-      "Turns a direction issue into a task board when a maintainer labels it plan: run: follows the repository's plan skill to write tasks with file areas and done conditions, commits the board to factory/plan-<number>, and labels the issue plan: ready. A maintainer's plan: approved starts the build: plan schedules the board's tasks and records their progress in status.json, shown on the board page at /plans/<number>.",
+      "Turns a direction issue into a task board when a maintainer labels it plan: run: follows the repository's plan skill to write tasks with file areas and done conditions, commits the board to factory/plan-<number>, and labels the issue plan: ready. A maintainer's plan: approved starts the build: plan schedules the board's tasks and records their progress in status.json, shown on the board page at /plans/<owner>/<repository>/<number>.",
     workflow: "plan",
   },
   {
