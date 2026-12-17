@@ -468,10 +468,14 @@ describe("the captain Workflow", () => {
     expect(notes[0]).toContain(`oxc-factory:captain run=${runIdOf("d7")}`);
     expect(notes[0]).toContain("Mention the captain again once that run ends.");
 
-    // The request that replaced the waiting one starts once the active run reports: stop it here,
-    // so no run outlives the test (`docs/workers-tests.md`).
-    await waitFor(async () => (await runStatusOf(runIdOf("d8"))) !== null);
-    await terminateRun("CAPTAIN_WORKFLOW", runIdOf("d8"));
+    // The request that replaced the waiting one starts once the active run reports. Let it finish
+    // rather than stop it halfway: a run terminated mid-step can leave the next test's run on this
+    // issue stuck in its first step.
+    fakeModel().answer({
+      when: "and #13?",
+      toolCalls: [{ name: "think_final_answer", args: REPORT }],
+    });
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d8"), "complete");
   });
 
   it("gives a regression request a sandbox, bounded history, and the commit that broke it", async () => {
