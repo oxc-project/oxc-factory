@@ -11,8 +11,8 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 0,
-      "tasks": 0
+      "rounds": 1,
+      "tasks": 2
     },
     "needs_person": {
       "tasks": 0,
@@ -34,20 +34,20 @@
       "pr": 245,
       "reason": null,
       "review_counted": "e0b7efd172807db433f148e26c977c248da25d7c",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 1,
-      "conflict_rounds": 0,
+      "conflict_rounds": 1,
       "failures": 0,
-      "fix_cause": null,
+      "fix_cause": "conflict",
       "fix_rounds": 0,
       "head": "86ea3818f03f46a3a889ff60caab28ac58eb9c65",
       "id": "t02",
       "pr": 246,
       "reason": null,
       "review_counted": "86ea3818f03f46a3a889ff60caab28ac58eb9c65",
-      "state": "ready"
+      "state": "fixing"
     },
     {
       "attempt": 1,
@@ -72,7 +72,7 @@
       "pr": 247,
       "reason": null,
       "review_counted": "c2c9e0f6065f3131c14ba358a192137455ee09f1",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 0,
