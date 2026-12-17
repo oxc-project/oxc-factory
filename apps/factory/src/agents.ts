@@ -16,6 +16,7 @@ import type { PlanAgent } from "./plan/agent.ts";
 import type { RebaseAgent } from "./rebase/agent.ts";
 import type { RebaseQueueAgent } from "./rebase/queue.ts";
 import type { ReviewAgent } from "./review/agent.ts";
+import type { RunnerCoordinator } from "./runner/coordinator.ts";
 import type { TriageAgent } from "./triage/agent.ts";
 
 /**
@@ -83,6 +84,19 @@ export function rebaseAgent(env: Env, pr: number) {
 export function rebaseQueueAgent(env: Env): DurableObjectStub<RebaseQueueAgent> {
   const namespace = env.REBASE_QUEUE_AGENT as DurableObjectNamespace<RebaseQueueAgent>;
   return namespace.getByName(env.REBASE_REPO);
+}
+
+/**
+ * The repository's runner coordinator, one per repository, keyed by the repository's numeric id
+ * rather than its name: the record it writes at dispatch and the one the sandbox route fetches
+ * through the verified `repository_id` are then the same object.
+ */
+export function runnerCoordinator(
+  env: Env,
+  repositoryId: string | number,
+): DurableObjectStub<RunnerCoordinator> {
+  const namespace = env.RUNNER_COORDINATOR as DurableObjectNamespace<RunnerCoordinator>;
+  return namespace.getByName(String(repositoryId));
 }
 
 /** One plan agent (conversation, sandbox, and run queue) per direction issue of `repository`. */
