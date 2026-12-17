@@ -500,7 +500,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     }
     // Before the branch moves: a retried step then finds its own head by this record, and
     // review knows the head before any hand-over names it.
-    await (await reviewAgent(this.env, pr.number)).recordRebase(head, runId);
+    await (await reviewAgent(this.env, this.env.REBASE_REPO, pr.number)).recordRebase(head, runId);
     // A failure here (a push in between, or a transient one) retries the step, which reads the
     // branch again: at its own head, or at the head the run read, or at someone else's push.
     await moveBranch(github, {
@@ -527,7 +527,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
    */
   async #isOwnHead(github: Octokit, pr: number, tip: string, runId: string): Promise<boolean> {
     const { data } = await github.rest.repos.getCommit({ ...this.#repo, ref: tip });
-    const recorded = await (await reviewAgent(this.env, pr)).rebase(tip);
+    const recorded = await (await reviewAgent(this.env, this.env.REBASE_REPO, pr)).rebase(tip);
     return recorded === runId && isFactoryRebase(data.commit.message, tip, [{ head: tip, runId }]);
   }
 
@@ -629,7 +629,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
       if (entry.kind === "merge-command" && entry.commentId !== undefined) {
         trigger.mergeCommand = entry.commentId;
       }
-      const result = await (await reviewAgent(this.env, pr)).enqueue(trigger);
+      const result = await (await reviewAgent(this.env, this.env.REBASE_REPO, pr)).enqueue(trigger);
       log("review-requested", { runId, trigger, ...result });
       // The queue waits for the review run's report of what GitHub did with the merge, never
       // for this run again.

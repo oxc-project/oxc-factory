@@ -2,7 +2,7 @@ import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import type { BumpAgent } from "./agent.ts";
-import { reviewAgent } from "../agents.ts";
+import { reviewAgent, servesRepository } from "../agents.ts";
 import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import {
   alreadyOnBranch,
@@ -128,7 +128,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
 
   /** Whether this run hands its pull request to review: only when review reviews this repository. */
   get #reviewRepo(): boolean {
-    return this.env.TARGET_REPO.toLowerCase() === this.env.REVIEW_REPO.toLowerCase();
+    return servesRepository(this.env.REVIEW_REPO, this.env.TARGET_REPO);
   }
 
   /**
@@ -151,7 +151,9 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           kind: "bump-deps",
           deliveryId: handOverId("bump-deps", headSha),
         };
-        const result = await (await reviewAgent(this.env, pr)).enqueue(trigger);
+        const result = await (
+          await reviewAgent(this.env, this.env.TARGET_REPO, pr)
+        ).enqueue(trigger);
         log("review-requested", { runId, trigger, ...result });
       })
       .catch(() => {

@@ -42,7 +42,7 @@ export default defineConfig({
       }),
       TriageWorkflow: exports.workflow({
         name: "triage",
-        concurrency: { limit: 2 },
+        concurrency: { limit: 4 },
         defaultRetention: RETENTION,
       }),
       ReviewWorkflow: exports.workflow({
@@ -62,7 +62,7 @@ export default defineConfig({
       }),
       BuildWorkflow: exports.workflow({
         name: "build",
-        concurrency: { limit: 6 },
+        concurrency: { limit: 12 },
         defaultRetention: RETENTION,
       }),
       RebaseWorkflow: exports.workflow({
@@ -121,7 +121,9 @@ export default defineConfig({
         exportName: "RebaseWorkflow",
       }),
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
-      TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
+      // A list, as in production. The second repository is what the webhook tests route a
+      // delivery from: one deployment serves both.
+      TRIAGE_REPO: bindings.text("oxc-project/oxc-factory,oxc-project/oxc"),
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
       CAPTAIN_REPO: bindings.text("oxc-project/oxc-factory"),
       REBASE_REPO: bindings.text("oxc-project/oxc-factory"),

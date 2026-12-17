@@ -1,6 +1,6 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { planAgent } from "../agents.ts";
+import { planAgent, servesRepository } from "../agents.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import {
   appCredentials,
@@ -66,8 +66,15 @@ const MAX_OWNER_CHECKS = 10;
  * every write happens in a step here, from what the agent returned.
  */
 export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
+  /**
+   * The repository this run works on, `owner/repo`: the agent's own, since one agent serves one
+   * repository. Read at the start of `run()`, before any step, from the agent that started the
+   * run; a read, so a replay reads the same.
+   */
+  #repository = "";
+
   get #repo(): RepoRef {
-    return parseRepo(this.env.TRIAGE_REPO);
+    return parseRepo(this.#repository);
   }
 
   get #creds(): AppCredentials {
@@ -80,6 +87,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   ): Promise<TriageResult> {
     const trigger = event.payload;
     const runId = event.instanceId;
+    this.#repository = await this.agent.repository();
     let result: TriageResult;
     // When load-issue read the issue, once it has; from its cached result on a replay.
     const loadedAt: { since: string | null } = { since: null };
@@ -132,7 +140,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     step: ThinkWorkflowStep,
     loadedAt: { since: string | null },
   ): Promise<TriageResult> {
-    const repo = this.env.TRIAGE_REPO;
+    const repo = this.#repository;
 
     const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
       log("run-start", { runId, repo, trigger });
@@ -200,7 +208,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
           : // In a step, so a replay reads the decision the comment was posted with, never the
             // bindings as a later deploy has them.
             await step.do("decide-hand-off", async (): Promise<HandOff> => {
-              if (this.env.PLAN_REPO.toLowerCase() === this.env.TRIAGE_REPO.toLowerCase()) {
+              // The hand-off reaches only a plan agent that serves this issue's repository.
+              if (servesRepository(this.env.PLAN_REPO, this.#repository)) {
                 return { status: "handed-off" };
               }
               const reason = "the factory's plan agent serves another repository";
@@ -410,7 +419,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         deliveryId: runId,
         bug: bugHandOff(investigation),
       };
-      const result = await (await planAgent(this.env, issue)).enqueue(trigger);
+      const result = await (await planAgent(this.env, this.#repository, issue)).enqueue(trigger);
       if (result.disposition === "dropped") {
         log("bug-not-handed-off", { runId, ...result }, "warn");
         throw new Error("the plan agent's queue did not take the bug hand-off");

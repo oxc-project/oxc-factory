@@ -16,6 +16,8 @@ vi.spyOn(console, "log").mockImplementation(() => {});
 const BOARD = "b".repeat(40);
 const HEAD = "a".repeat(40);
 const REPO = "oxc-project/oxc-factory";
+/** A second repository the same deployment serves, whose runs get their own agents. */
+const OTHER_REPO = "oxc-project/oxc";
 
 /**
  * A Worker's env with a `BUILD_AGENT` namespace that records the agent names it is asked for and
@@ -51,8 +53,6 @@ function fakeEnv(recorded: RecordedVerdict | null = null) {
   const env = {
     BUILD_AGENT: namespace(buildStub),
     REVIEW_AGENT: namespace(reviewStub),
-    PLAN_REPO: REPO,
-    REVIEW_REPO: REPO,
   } as unknown as Env;
   return { env, names, triggers, heads };
 }
@@ -60,7 +60,7 @@ function fakeEnv(recorded: RecordedVerdict | null = null) {
 describe("Builder.dispatch", () => {
   it("enqueues a writer's fix round, comment and all, on the task's build agent", async () => {
     const { env, names, triggers } = fakeEnv();
-    const builder = createBuilder(env);
+    const builder = createBuilder(env, REPO);
     expect(builder).not.toBeNull();
     await builder!.dispatch(42, {
       kind: "fix",
@@ -92,7 +92,7 @@ describe("Builder.dispatch", () => {
 
   it("enqueues a review's round without a comment, and a build attempt as one", async () => {
     const { env, triggers } = fakeEnv();
-    const builder = createBuilder(env)!;
+    const builder = createBuilder(env, REPO)!;
     await builder.dispatch(42, {
       kind: "fix",
       task: "t02",
@@ -115,7 +115,17 @@ describe("Builder.dispatch", () => {
   });
 
   it("has no builder while the Worker binds no build agent", () => {
-    expect(createBuilder({} as unknown as Env)).toBeNull();
+    expect(createBuilder({} as unknown as Env, REPO)).toBeNull();
+  });
+});
+
+describe("Builder of a run on another repository", () => {
+  it("hands every run to the agents named for that repository, not the first one listed", async () => {
+    const { env, names } = fakeEnv();
+    const builder = createBuilder(env, OTHER_REPO)!;
+    await builder.dispatch(42, { kind: "build", task: "t01", attempt: 1, board: BOARD });
+    expect(await builder.review(42, "t01", 7, HEAD)).toEqual({ verdict: "pending", counts: null });
+    expect(names).toEqual([`${OTHER_REPO}#42/t01`, `${OTHER_REPO}#7`]);
   });
 });
 
@@ -128,7 +138,7 @@ describe("Builder.review", () => {
       runId: "review-7-1",
       counts,
     });
-    const builder = createBuilder(env)!;
+    const builder = createBuilder(env, REPO)!;
     expect(await builder.review(42, "t02", 7, HEAD)).toEqual({
       verdict: "blocking",
       counts: { blocking: 2, suggestion: 1, question: 0 },
@@ -139,7 +149,7 @@ describe("Builder.review", () => {
 
   it("hands a verdict recorded before the factory kept counts as no counts, never as zero", async () => {
     const { env } = fakeEnv({ verdict: "approve", runId: "review-7-1" });
-    const builder = createBuilder(env)!;
+    const builder = createBuilder(env, REPO)!;
     expect(await builder.review(42, "t02", 7, HEAD)).toEqual({
       verdict: "approve",
       counts: null,
@@ -148,13 +158,13 @@ describe("Builder.review", () => {
 
   it("hands a comment verdict as none, with its counts", async () => {
     const { env } = fakeEnv({ verdict: "comment", runId: "review-7-1", counts });
-    const builder = createBuilder(env)!;
+    const builder = createBuilder(env, REPO)!;
     expect(await builder.review(42, "t02", 7, HEAD)).toEqual({ verdict: "none", counts });
   });
 
   it("hands pending, and no counts, while no review of the head recorded a verdict", async () => {
     const { env, heads } = fakeEnv(null);
-    const builder = createBuilder(env)!;
+    const builder = createBuilder(env, REPO)!;
     expect(await builder.review(42, "t02", 7, HEAD)).toEqual({ verdict: "pending", counts: null });
     expect(heads).toEqual([HEAD]);
   });

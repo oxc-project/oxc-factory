@@ -76,10 +76,11 @@ export default defineConfig({
         concurrency: { limit: 1 },
         defaultRetention: RETENTION,
       }),
-      // Each run holds a sandbox; at most this many run at once, the rest wait their turn.
+      // Each run holds a sandbox; at most this many run at once, the rest wait their turn. Two
+      // repositories get two runs each.
       TriageWorkflow: exports.workflow({
         name: "triage",
-        concurrency: { limit: 2 },
+        concurrency: { limit: 4 },
         defaultRetention: RETENTION,
       }),
       ReviewWorkflow: exports.workflow({
@@ -101,10 +102,11 @@ export default defineConfig({
       }),
       // One run per planned task's build attempt or fix round, each with its own sandbox. The
       // scheduler starts at most 3 per board (MAX_RUNNING_TASKS); this caps the boards together
-      // at 6 sandboxes, and further runs wait their turn.
+      // at 6 sandboxes per repository, 12 for the two this deployment serves, and further runs
+      // wait their turn.
       BuildWorkflow: exports.workflow({
         name: "build",
-        concurrency: { limit: 6 },
+        concurrency: { limit: 12 },
         defaultRetention: RETENTION,
       }),
       // One run per rebase queue entry. The repository's queue runs one entry at a time; like
@@ -167,9 +169,16 @@ export default defineConfig({
       }),
       /** The repository bump-deps keeps up to date. */
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
-      /** The repository whose issues triage handles; webhooks from other repositories are ignored. */
+      /**
+       * The repositories whose issues triage handles, as a list separated by commas; deliveries
+       * from other repositories are ignored. `POST /triage` may name one of them, and may leave
+       * it out only while the list names one repository.
+       */
       TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
-      /** The repository whose pull requests review reviews and merges. */
+      /**
+       * The repositories whose pull requests review reviews and merges, as a list separated by
+       * commas; deliveries from other repositories are ignored.
+       */
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
        * The repository whose pull requests the rebase queue rebases onto its default branch and
@@ -183,9 +192,9 @@ export default defineConfig({
        */
       CAPTAIN_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
-       * The repository whose direction issues the plan agent plans (labels `plan: run`,
-       * `plan: approved`) and whose approved boards the build agent builds; webhooks from other
-       * repositories are ignored.
+       * The repositories whose direction issues the plan agent plans (labels `plan: run`,
+       * `plan: approved`) and whose approved boards the build agent builds, as a list separated
+       * by commas; deliveries from other repositories are ignored.
        */
       PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
       /**

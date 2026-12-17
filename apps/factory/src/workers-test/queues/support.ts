@@ -9,7 +9,10 @@
 import { env } from "cloudflare:workers";
 import { fakeGitHub } from "../fakes/github.ts";
 
-/** The repository the test Worker's bindings name (`PLAN_REPO`, `REBASE_REPO`, ...). */
+/**
+ * The first repository the test Worker's bindings name (`PLAN_REPO`, `REBASE_REPO`, ...): the
+ * ones that list repositories may list more (`TRIAGE_REPO` lists a second one).
+ */
 export const REPO = "oxc-project/oxc-factory";
 
 /** The statuses a Workflow instance has while it may still report, as `run-queue.ts` reads them. */
