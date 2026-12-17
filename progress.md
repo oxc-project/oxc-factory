@@ -449,3 +449,4 @@
 - 12-17 00:48Z: no change. Waiting on user: enqueue 8 approved PRs; #241 #244 #248 unreviewed.
 - 12-17 04:48Z: no change. Waiting on user.
 - 12-17 08:48Z: no change. Waiting on user.
+- 12-17 12:48Z: user merged #228 #240 #242 #245 #247 #249 #250 #251; user stopped #237 (08:56, plan: stop recorded). #241 reviewed+approved (bug 23 cleared itself). #236 t02 #246 needs-person: conflict round 1 failed after pushing 896837a, but PR is clean and approved on that head. Ready: #241 #244 #246 #248 #252 #253 #254. #255 (#237 t03) changes requested, CI failing.
