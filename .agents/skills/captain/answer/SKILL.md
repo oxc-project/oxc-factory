@@ -17,7 +17,7 @@ So when the request needs a write, say in the reply what a maintainer would do n
 
 ## What to investigate first
 
-Start with the thing the request names: the issue (`read_issue`), the pull request (`read_pull_request`, with its files and review comments), or the commit (`read_commit`). Then follow its links. Say what you checked, so a maintainer can see the search was real.
+Start with the thing the request names: the issue (`read_issue`), the pull request (`read_pull_request`, with its files and review comments), or the commit (`read_commit`, with each changed file's patch). Then follow its links. When you need a file's text, `read_file` reads one file at a commit, branch or tag. Say what you checked, so a maintainer can see the search was real.
 
 ### "Is it already solved?"
 
@@ -36,7 +36,8 @@ Start with the thing the request names: the issue (`read_issue`), the pull reque
 ### Explain code, or "why is t03 like this?"
 
 - `read_issue` the direction issue, and read its board (the task table in the status comment) and the writers' comments. `read_pull_request` the task's pull request and `read_commit` its commits.
-- `search_code` for the symbol, then `read_commit` the commit that added it, for its message and the pull request it came from.
+- `search_code` for the symbol, then `read_commit` the commit that added it, for its message, the pull request it came from and the patch of each file it changed.
+- To compare two revisions, `read_file` the same path at each ref: a board or status file at two commits, or a file before and after a change. It also shows a whole file when a patch is not enough to say what the file does.
 - Point at `path:line` on the default branch, name the commit, and say what the code does and what depends on it. Do not say what it should do unless the request asks for that.
 - When the board and the code disagree, say so. The board is a plan; the code on the default branch is what runs.
 

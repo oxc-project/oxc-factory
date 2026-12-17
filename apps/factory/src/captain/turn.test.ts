@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
-import { heldPermissions, refusedTokenError } from "../github.ts";
-import { missingPermission, READ_TOOL_NAMES, READ_TOOL_PERMISSIONS, readsFor } from "./turn.ts";
+import { type Octokit, heldPermissions, refusedTokenError } from "../github.ts";
+import {
+  createTurnReads,
+  missingPermission,
+  READ_TOOL_NAMES,
+  READ_TOOL_PERMISSIONS,
+  readsFor,
+  type TurnClient,
+} from "./turn.ts";
 
 /** A client for `repositories`, as `createInstallationReadTokens()` gives one. */
 function client(repositories: string[]) {
@@ -43,6 +50,7 @@ describe("READ_TOOL_NAMES", () => {
       "read_issue",
       "read_pull_request",
       "read_commit",
+      "read_file",
       "read_check_runs",
       "read_job_log",
     ]);
@@ -99,6 +107,47 @@ describe("missingPermission", () => {
 
   it("maps every read tool to a permission", () => {
     expect(Object.keys(READ_TOOL_PERMISSIONS)).toEqual([...READ_TOOL_NAMES]);
+  });
+
+  it("asks the contents permission for read_file, as for read_commit and search_code", () => {
+    expect(READ_TOOL_PERMISSIONS.read_file).toBe("contents");
+    expect(
+      missingPermission("read_file", { repositories, permissions: { contents: "read" } }),
+    ).toBeNull();
+    expect(missingPermission("read_file", { repositories, permissions: {} })).toBe(
+      "read_file cannot run on oxc-project/oxc-factory: the factory's GitHub App is not granted the contents permission there.",
+    );
+  });
+});
+
+describe("createTurnReads", () => {
+  const REPO = "oxc-project/oxc-factory";
+  /** A turn's client, whose contents API answers one file, as the fake GitHub does. */
+  function one(permissions: TurnClient["permissions"]): TurnClient {
+    const github = {
+      rest: {
+        repos: {
+          getContent: async () => ({
+            data: { type: "file", encoding: "base64", content: btoa("FILE_MARKER\n") },
+          }),
+        },
+      },
+    };
+    return { github: github as unknown as Octokit, repositories: [REPO], permissions };
+  }
+
+  it("serves read_file on a token that holds contents", async () => {
+    const reads = createTurnReads(async () => [one({ contents: "read" })]);
+    const text = await reads.read_file.run({ path: "docs/a.md", ref: "abc1234" });
+    expect(text).toContain(`File docs/a.md at abc1234 in ${REPO}`);
+    expect(text).toContain("FILE_MARKER");
+  });
+
+  it("answers with the missing permission instead of reading", async () => {
+    const reads = createTurnReads(async () => [one({ issues: "read" })]);
+    expect(await reads.read_file.run({ path: "docs/a.md", ref: "abc1234" })).toContain(
+      "the factory's GitHub App is not granted the contents permission there",
+    );
   });
 });
 

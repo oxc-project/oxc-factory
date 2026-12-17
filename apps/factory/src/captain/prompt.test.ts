@@ -257,6 +257,23 @@ describe("SYSTEM_PROMPT", () => {
     expect(SYSTEM_PROMPT).toContain("is reported in your answer, never done");
   });
 
+  it("names every read tool the turn may call, read_file among them", () => {
+    for (const tool of [
+      "search_issues",
+      "search_code",
+      "read_issue",
+      "read_pull_request",
+      "read_commit",
+      "read_file",
+      "read_check_runs",
+      "read_job_log",
+    ]) {
+      expect(SYSTEM_PROMPT).toContain(`\`${tool}\``);
+    }
+    expect(SYSTEM_PROMPT).toContain("read_file` (one file at a commit, branch or tag)");
+    expect(SYSTEM_PROMPT).toContain("read_commit` (with each changed file's patch)");
+  });
+
   it("says the turn writes nothing and holds no credential", () => {
     expect(SYSTEM_PROMPT).toContain("You commit nothing");
     expect(SYSTEM_PROMPT).toContain("You never see a credential");

@@ -12,7 +12,7 @@
  * here reads `github.auth`, and no output carries it.
  */
 import { z } from "zod";
-import { type Octokit, type RepoRef, parseRepo } from "../github.ts";
+import { type Octokit, type RepoRef, entryAt, parseRepo } from "../github.ts";
 import { MAX_FETCH_CHARS, MAX_OUTPUT_CHARS, truncateHead, truncateTail } from "../tools.ts";
 import { escapeWrapperTags, renderThread, type CaptainComment } from "./prompt.ts";
 
@@ -61,6 +61,18 @@ function out(text: string, max = MAX_OUTPUT_CHARS): string {
 /** A log's output, truncated to its tail, which is where a failure is. */
 function outTail(text: string, max = MAX_OUTPUT_CHARS): string {
   return truncateTail(text, max);
+}
+
+/**
+ * A changed file's patch, escaped and indented under the file's own line, so a patch line that
+ * starts with `-` or `+` stays part of the patch. GitHub leaves the patch out for a binary file
+ * and for a diff it will not send, and the line says so instead of showing nothing.
+ */
+function patchLines(patch: string | undefined): string[] {
+  if (patch === undefined || patch.trim() === "") return ["  (no patch shown)"];
+  return escapeWrapperTags(patch)
+    .split("\n")
+    .map((line) => `  ${line}`);
 }
 
 /** A GitHub comment, reduced to what the tools show. */
@@ -376,11 +388,11 @@ export const readCommitSchema = z
       .optional()
       .describe("The repository as owner/repo; default: the one the request is on"),
   })
-  .describe("Read one commit: its message, author, parents and the files it changed");
+  .describe("Read one commit: its message, author, parents, and each changed file with its patch");
 
 export type ReadCommitInput = z.infer<typeof readCommitSchema>;
 
-/** Reads one commit: its message, who wrote it, its parents, and the files it changed. */
+/** Reads one commit: its message, who wrote it, its parents, and each file with its patch. */
 export async function readCommit(
   github: Octokit,
   repositories: ReadableRepositories,
@@ -407,10 +419,50 @@ export async function readCommit(
   for (const file of files.slice(0, MAX_FILES)) {
     lines.push(
       `- ${oneLine(file.filename)} (${oneLine(file.status)}, +${file.additions} -${file.deletions})`,
+      ...patchLines(file.patch),
     );
   }
   if (files.length > MAX_FILES) lines.push(`- (${files.length - MAX_FILES} more files)`);
   return out(lines.join("\n"), MAX_FETCH_CHARS);
+}
+
+export const readFileSchema = z
+  .object({
+    path: z.string().describe("The file's path from the repository root, such as src/index.ts"),
+    ref: z.string().describe("The commit sha, branch or tag to read the file at"),
+    repo: z
+      .string()
+      .optional()
+      .describe("The repository as owner/repo; default: the one the request is on"),
+  })
+  .describe(
+    "Read one file at a commit, branch or tag: its content, truncated. Use it for a file that read_commit or search_code only names",
+  );
+
+export type ReadFileInput = z.infer<typeof readFileSchema>;
+
+/** Reads one file at a ref: its text, escaped and truncated, or why there is none to show. */
+export async function readFile(
+  github: Octokit,
+  repositories: ReadableRepositories,
+  input: ReadFileInput,
+): Promise<string> {
+  const ref = readable(repositories, input.repo);
+  const path = input.path.trim();
+  const at = input.ref.trim();
+  if (path === "") throw new Error("read_file needs a path: name the file to read.");
+  if (at === "") throw new Error("read_file needs a ref: a commit sha, a branch or a tag.");
+  const entry = await entryAt(github, ref, path, at);
+  if (entry.kind === "missing") {
+    return `No file at ${oneLine(path)} in ${fullName(ref)} at ${oneLine(at)}.`;
+  }
+  if (entry.kind === "other") {
+    return `${oneLine(path)} in ${fullName(ref)} at ${oneLine(at)} is a ${oneLine(entry.type)}, not a file: name a file's path, or search_code for one.`;
+  }
+  return out(
+    `File ${oneLine(path)} at ${oneLine(at)} in ${fullName(ref)}, ${entry.text.length} characters:\n\n${escapeWrapperTags(entry.text)}`,
+    MAX_FETCH_CHARS,
+  );
 }
 
 export const readCheckRunsSchema = z
@@ -523,6 +575,11 @@ export function createCaptainReads(github: Octokit, repositories: ReadableReposi
       description: readCommitSchema.description ?? "",
       parameters: readCommitSchema,
       run: (input: ReadCommitInput) => readCommit(github, repositories, input),
+    },
+    read_file: {
+      description: readFileSchema.description ?? "",
+      parameters: readFileSchema,
+      run: (input: ReadFileInput) => readFile(github, repositories, input),
     },
     read_check_runs: {
       description: readCheckRunsSchema.description ?? "",
