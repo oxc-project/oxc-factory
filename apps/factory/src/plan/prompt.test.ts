@@ -2,6 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { STEP_BUDGETS } from "../build/budget.ts";
 import { MAX_TASK_FILES } from "./board.ts";
 import {
+  carryBoardText,
+  carryPrompt,
+  feedbackNames,
+  fixCarryPrompt,
   fixQuestionsPrompt,
   planPrompt,
   previousPlanText,
@@ -191,5 +195,174 @@ describe("the system prompt's size and dependency rules", () => {
     );
     expect(SYSTEM_PROMPT).toContain("search the clone for the files that read it");
     expect(SYSTEM_PROMPT).toContain("merge the two tasks or make one depend on the other");
+  });
+});
+
+const CARRY_TASKS = [
+  {
+    id: "t01",
+    title: "Scan",
+    depends_on: [],
+    files: ["apps/factory/src/scan/"],
+    brief: "Scan.",
+    done: ["it scans"],
+    size: "M",
+    build: "factory",
+    merge: "person",
+  },
+  {
+    id: "t02",
+    title: "Label",
+    depends_on: ["t01"],
+    files: ["apps/factory/src/label.ts"],
+    brief: "Label.",
+    done: ["it labels"],
+    size: "S",
+    build: "factory",
+    merge: "person",
+  },
+  {
+    id: "t03",
+    title: "Queue",
+    depends_on: ["t02"],
+    files: ["apps/factory/src/queue.ts"],
+    brief: "Queue.",
+    done: ["it queues"],
+    size: "M",
+    build: "factory",
+    merge: "person",
+  },
+];
+// The board records feedback on t02 alone, while a comment quote-replies t01's line.
+const CARRY_BOARD = {
+  ...BOARD,
+  tasks: CARRY_TASKS,
+  feedback: [
+    {
+      task: "t02",
+      text: "Use the merge label.",
+      by: "dave",
+      at: "2026-12-05T00:00:00Z",
+      comment: 9,
+      revision: "b".repeat(40),
+    },
+  ],
+};
+const CARRY_DIRECTION = {
+  ...DIRECTION,
+  comments: [
+    ...DIRECTION.comments,
+    {
+      author: "carol",
+      createdAt: "2026-12-05T00:00:00Z",
+      body: "> Task t01: Scan\n\nAlso rewrite the scan.",
+    },
+  ],
+};
+
+describe("feedbackNames", () => {
+  it("names only the tasks the board's recorded feedback names", () => {
+    expect(feedbackNames(JSON.stringify(CARRY_BOARD))).toEqual([
+      { id: "t02", by: "dave", text: "Use the merge label." },
+    ]);
+    expect(feedbackNames(JSON.stringify({ ...CARRY_BOARD, feedback: [] }))).toEqual([]);
+    expect(feedbackNames("not json")).toEqual([]);
+    expect(feedbackNames("[1]")).toEqual([]);
+  });
+});
+
+describe("carryBoardText", () => {
+  it("marks the tasks the recorded feedback names, and no other task", () => {
+    const shown = JSON.parse(carryBoardText(JSON.stringify(CARRY_BOARD)));
+    expect(
+      shown.tasks
+        .filter((task: { feedback?: boolean }) => task.feedback === true)
+        .map((task: { id: string }) => task.id),
+    ).toEqual(["t02"]);
+    // The tasks keep every field they had, and the answers keep only people's.
+    expect(shown.tasks[0]).toEqual(CARRY_TASKS[0]);
+    expect(shown.answers).toEqual([TICKED]);
+  });
+
+  it("passes text that is not a board with tasks as is", () => {
+    expect(carryBoardText("not json")).toBe("not json");
+    expect(carryBoardText("[1]")).toBe("[1]");
+  });
+});
+
+describe("carryPrompt", () => {
+  const input = {
+    repo: "o/r",
+    headSha: "b".repeat(40),
+    skill: "Plan well.",
+    direction: CARRY_DIRECTION,
+    previousBoard: JSON.stringify(CARRY_BOARD),
+  };
+
+  it("asks for only the changed tasks, never the whole board", () => {
+    const prompt = carryPrompt(input);
+    expect(prompt).toContain("Return only the tasks that feedback changes, never the whole plan");
+    expect(prompt).toContain("refuses every other change");
+    expect(prompt).toContain("Give a changed or added task every field");
+    expect(prompt).toContain("Scan every open pull request on each push.");
+    expect(prompt).toContain("Plan well.");
+  });
+
+  it("marks the tasks the board's recorded feedback names, and no task a comment quotes", () => {
+    const prompt = carryPrompt(input);
+    const shown = JSON.parse(
+      prompt
+        .slice(
+          prompt.indexOf("<previous-plan>") + "<previous-plan>".length,
+          prompt.indexOf("</previous-plan>"),
+        )
+        .trim(),
+    );
+    expect(
+      shown.tasks
+        .filter((task: { feedback?: boolean }) => task.feedback === true)
+        .map((task: { id: string }) => task.id),
+    ).toEqual(["t02"]);
+    expect(prompt).toContain("- t02 (from dave): Use the merge label.");
+    // The comment quotes t01's line, and the factory did not record it: it names nothing.
+    expect(prompt).toContain("> Task t01: Scan");
+    expect(prompt).toContain(
+      "A comment that quotes a `Task tNN:` line names nothing unless the board records it",
+    );
+  });
+
+  it("names no task when the board records no feedback", () => {
+    const prompt = carryPrompt({
+      ...input,
+      previousBoard: JSON.stringify({ ...CARRY_BOARD, feedback: [] }),
+    });
+    expect(prompt).toContain("records no task feedback, so no task is named");
+    expect(prompt).not.toContain("- t02 (from dave)");
+  });
+
+  it("says a follow-on is one hop from a named task and needs its reason", () => {
+    const prompt = carryPrompt(input);
+    expect(prompt).toContain("one hop from a named task on the previous board");
+    expect(prompt).toContain("One hop only, and worked out from the previous board");
+    expect(prompt).toContain('`by: "follow-on"` and its `reason`');
+    expect(prompt).toContain("only a task the feedback names may be dropped");
+    expect(prompt).toContain("A new task goes in `adds`, with a new id and its `reason`");
+  });
+
+  it("ends a change beyond those in the broader-change declaration", () => {
+    const prompt = carryPrompt(input);
+    expect(prompt).toContain("return `broader` alone, with one short reason");
+    expect(prompt).toContain("The run then refuses and comments on the issue");
+    expect(prompt).toContain("Never return the whole board");
+  });
+});
+
+describe("fixCarryPrompt", () => {
+  it("asks for the changed tasks again, or the broader-change declaration, never the whole plan", () => {
+    const prompt = fixCarryPrompt(["t03: is not one hop from a task the feedback names"]);
+    expect(prompt).toContain("- t03: is not one hop from a task the feedback names");
+    expect(prompt).toContain("Return the changed tasks again");
+    expect(prompt).toContain("`broader` alone with its reason");
+    expect(prompt).toContain("Do not return the whole plan");
   });
 });
