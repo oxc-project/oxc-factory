@@ -1,0 +1,548 @@
+/**
+ * A re-plan driven by task feedback: what its planner returns (`carryOutputSchema`), the check it
+ * must pass (`checkCarry()`), and the merge into the previous board (`mergeCarry()`). Pure, so it
+ * is unit-tested. The planner returns only the tasks the feedback names and their one-hop
+ * follow-ons, the tasks it adds or drops, or a declaration that the feedback needs a broader
+ * change than a re-plan may make. The previous board's other tasks, its questions, its answers and
+ * its out-of-scope list land in the merged board as they were.
+ */
+import { z } from "zod";
+import type { RepoPolicy } from "../policy.ts";
+import {
+  MAX_TASKS,
+  buildBy,
+  issueText,
+  mayOverlap,
+  planTaskOutput,
+  strictTask,
+  thousands,
+  type Board,
+  type BoardFeedback,
+  type BoardQuestion,
+  type BoardTask,
+  type CarryRecord,
+  type DirectionPin,
+  type ValidPlan,
+} from "./board.ts";
+
+/**
+ * Most characters of any reason a carry re-plan gives: a follow-on's, an add's, a drop's, or the
+ * broader change's. It is in the schema's description and checked by `checkCarry()`, never by the
+ * schema, so a reason that is too long is an error the fix round can shorten instead of a parse
+ * failure that ends the run.
+ */
+export const MAX_CARRY_REASON_CHARS = 200;
+/** Most errors `checkCarry()` lists, so a broken output's comment stays readable. */
+const MAX_CARRY_ERRORS = 30;
+
+/**
+ * What a carry re-plan's planner returns. Loose on purpose, like the plan: an output that breaks a
+ * limit comes back from `checkCarry()` with every error, which the planner gets one chance to fix,
+ * instead of failing the prompt step.
+ */
+export const carryOutputSchema = z.object({
+  summary: z
+    .string()
+    .optional()
+    .describe(
+      "Markdown, at most 600 characters (2000 is refused): the plan's new summary, when the feedback changes it. Leave it out, or leave it empty, to keep the previous board's summary",
+    ),
+  tasks: z
+    .array(
+      planTaskOutput.extend({
+        id: z.string().describe("The id of a task on the previous board that this re-plan changes"),
+        by: z
+          .enum(["feedback", "follow-on"])
+          .describe(
+            "feedback when task feedback on the previous board names this task; follow-on when it does not, and the task is one hop from a task the feedback names: it depends on it or the named task depends on it, or their areas or changes may overlap",
+          ),
+        reason: z
+          .string()
+          .optional()
+          .describe(
+            `A follow-on's reason, at most ${MAX_CARRY_REASON_CHARS} characters (a longer one is refused): why the feedback needs this task changed. Leave it out for a task the feedback names`,
+          ),
+      }),
+    )
+    .describe(
+      "The tasks this re-plan changes, and nothing else: every field as the whole plan's tasks carry it, with `by` and a follow-on's `reason`. A task the feedback does not name and that is not one hop from one may not change at all; that is a broader change",
+    ),
+  adds: z
+    .array(
+      planTaskOutput.extend({
+        id: z.string().describe("A new id, t01, t02, ... not used on the previous board"),
+        reason: z
+          .string()
+          .describe(
+            `At most ${MAX_CARRY_REASON_CHARS} characters (a longer one is refused): why the feedback needs this task added`,
+          ),
+      }),
+    )
+    .describe("The tasks this re-plan adds, each with its reason; empty if none"),
+  drops: z
+    .array(
+      z.object({
+        id: z.string().describe("The id of a task on the previous board"),
+        reason: z
+          .string()
+          .describe(
+            `At most ${MAX_CARRY_REASON_CHARS} characters (a longer one is refused): why the feedback means the task goes`,
+          ),
+      }),
+    )
+    .describe(
+      "The tasks this re-plan drops, each with its reason; empty if none. Only a task the feedback names may be dropped",
+    ),
+  broader: z
+    .object({
+      reason: z
+        .string()
+        .describe(
+          `At most ${MAX_CARRY_REASON_CHARS} characters: why the feedback needs a change this re-plan may not make, such as a task no feedback names`,
+        ),
+    })
+    .optional()
+    .describe(
+      "When the feedback needs a broader change than a re-plan may make, return this alone, with one short reason, and change nothing. A maintainer then plans the whole board again",
+    ),
+});
+
+export type CarryOutput = z.infer<typeof carryOutputSchema>;
+
+/** A task as a carry re-plan returns it: a plan task's fields, without `build` and `merge`. */
+export type CarryTask = Omit<BoardTask, "build" | "merge">;
+
+/** One task the output changes, and how it may change. */
+export interface CarryChange {
+  /** The task as it should now read. */
+  task: CarryTask;
+  /** `feedback` when the feedback names the task, `follow-on` when it is one hop from a named one. */
+  by: "feedback" | "follow-on";
+  /** The follow-on's reason, at most `MAX_CARRY_REASON_CHARS` characters; null for a named task. */
+  reason: string | null;
+}
+
+/** A checked carry re-plan's output: what `mergeCarry()` applies to the previous board. */
+export interface CarryPlan {
+  /** The new summary, or null to keep the previous board's. */
+  summary: string | null;
+  /** The tasks the output changes. */
+  changes: CarryChange[];
+  /** The tasks the output adds, each with its reason. */
+  adds: { task: CarryTask; reason: string }[];
+  /** The tasks the output drops, each with its reason. */
+  drops: { id: string; reason: string }[];
+  /**
+   * Set when the output declares that the feedback needs a broader change than a re-plan may
+   * make, with its reason: the run then comments instead of merging anything.
+   */
+  broader: { reason: string } | null;
+}
+
+export type CarryCheck = { ok: true; carry: CarryPlan } | { ok: false; errors: string[] };
+
+/** The shape `checkCarry()` reads, stricter than the schema the planner answers. */
+const strictReason = z.string().trim().min(1);
+
+const strictChange = strictTask.extend({
+  by: z.enum(["feedback", "follow-on"]),
+  reason: strictReason.optional(),
+});
+
+const strictAdd = strictTask.extend({ reason: strictReason });
+
+const strictDrop = z.object({
+  id: z.string().regex(/^t\d{2}$/, "must be t followed by two digits"),
+  reason: strictReason,
+});
+
+const strictCarry = z.object({
+  summary: z.string().trim().max(2000).optional(),
+  tasks: z.array(strictChange).max(MAX_TASKS),
+  adds: z.array(strictAdd).max(MAX_TASKS),
+  drops: z.array(strictDrop).max(MAX_TASKS),
+  broader: z.object({ reason: strictReason }).optional(),
+});
+
+/** A task's area and its changes, as `mayOverlap()` compares them: the paths it may write. */
+function patterns(task: CarryTask | BoardTask): string[] {
+  return [...task.files, ...(task.changes ?? [])];
+}
+
+/** Whether `task` and `named` are one hop apart: a dependency either way, or a shared path. */
+function oneHop(task: BoardTask, named: BoardTask): boolean {
+  if (task.depends_on.includes(named.id) || named.depends_on.includes(task.id)) return true;
+  const mine = patterns(task);
+  const theirs = patterns(named);
+  return mine.some((a) => theirs.some((b) => mayOverlap(a, b)));
+}
+
+/**
+ * The tasks one hop from the tasks the feedback names, on the previous board alone: an unnamed task
+ * is in reach when it depends on a named task, or a named task depends on it, or its area or
+ * `changes` may overlap a named task's area or `changes` (`mayOverlap()`, the plan's own rule for
+ * paths). One hop only, and never worked out from what the planner returns, so a widened area
+ * cannot make every task a follow-on. The named tasks themselves are not in reach.
+ */
+export function followOnReach(previous: Board, named: readonly string[]): Set<string> {
+  const names = new Set(named);
+  const targets = previous.tasks.filter((task) => names.has(task.id));
+  const reach = new Set<string>();
+  for (const task of previous.tasks) {
+    if (names.has(task.id)) continue;
+    if (targets.some((target) => oneHop(task, target))) reach.add(task.id);
+  }
+  return reach;
+}
+
+/**
+ * Why a reason is over `MAX_CARRY_REASON_CHARS`, or null: `what` names whose reason it is (`t03's
+ * follow-on reason`). Worded like the file cap's, so the fix round knows what to shorten.
+ */
+function reasonLengthError(what: string, reason: string): string | null {
+  if (reason.length <= MAX_CARRY_REASON_CHARS) return null;
+  return `${what} is ${thousands(reason.length)} characters, over the ${MAX_CARRY_REASON_CHARS}-character cap; say it in one sentence`;
+}
+
+/** `task` as the board holds it: the output's task without the fields only the output has. */
+function carryTask(task: CarryTask): CarryTask {
+  return {
+    id: task.id,
+    title: task.title,
+    depends_on: task.depends_on,
+    files: task.files,
+    ...(task.changes !== undefined ? { changes: task.changes } : {}),
+    brief: task.brief,
+    done: task.done,
+    size: task.size,
+  };
+}
+
+/**
+ * Checks a carry re-plan's output against the board its feedback was written on. Fails closed,
+ * listing every error it finds (up to a cap):
+ * - the shape and limits of `strictCarry`, which shares a task's shape with `validatePlan()`;
+ * - every reason is at most `MAX_CARRY_REASON_CHARS` characters: checked here, not in the shape,
+ *   so a long one reaches the fix round;
+ * - a changed task is on the previous board, and either the feedback names it or it is one hop
+ *   from a named task (`followOnReach()`) and listed as a follow-on with its reason. An unnamed
+ *   task outside the reach may change nothing at all, whatever reason the output gives: that is a
+ *   broader change, which the error says needs `plan: run`;
+ * - only a task the feedback names may be dropped: a follow-on may change, never drop;
+ * - an added task has a new id and a reason;
+ * - the output either declares a broader change alone, with its reason, or changes something: it
+ *   may not do both, and an output that does neither changes nothing.
+ */
+export function checkCarry(
+  input: unknown,
+  previous: Board,
+  feedback: readonly BoardFeedback[],
+): CarryCheck {
+  const parsed = strictCarry.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues
+        .slice(0, MAX_CARRY_ERRORS)
+        .map((issue) => issueText(issue, input)),
+    };
+  }
+  const { summary, tasks: changes, adds, drops, broader } = parsed.data;
+  const errors: string[] = [];
+  const onBoard = new Map(previous.tasks.map((task) => [task.id, task]));
+  const named = new Set(feedback.map((item) => item.task));
+  const reach = followOnReach(previous, [...named]);
+
+  const changed = new Set<string>();
+  for (const change of changes) {
+    const id = change.id;
+    if (!onBoard.has(id)) {
+      errors.push(
+        `${id}: is not a task on the previous board, so this re-plan cannot change it; a new task goes in adds`,
+      );
+      continue;
+    }
+    if (changed.has(id)) errors.push(`${id}: is changed twice`);
+    changed.add(id);
+    const length =
+      change.reason === undefined ? null : reasonLengthError(`${id}'s reason`, change.reason);
+    if (length !== null) errors.push(length);
+    if (named.has(id)) continue;
+    if (!reach.has(id)) {
+      errors.push(
+        `${id}: is not named by any task feedback on the previous board and is not one hop from a task the feedback names, so a re-plan driven by feedback cannot change it; that is a broader change, which needs plan: run on the issue, whatever reason the output gives`,
+      );
+      continue;
+    }
+    if (change.by !== "follow-on") {
+      errors.push(
+        `${id}: is one hop from a task the feedback names, but is not marked as a follow-on; give it \`by: "follow-on"\` and say why the feedback needs it changed`,
+      );
+      continue;
+    }
+    if (change.reason === undefined) {
+      errors.push(
+        `${id}: is a follow-on without its reason; say in one sentence why the feedback needs it changed`,
+      );
+    }
+  }
+
+  const dropped = new Set<string>();
+  for (const drop of drops) {
+    const id = drop.id;
+    if (!onBoard.has(id)) {
+      errors.push(`${id}: is not a task on the previous board, so this re-plan cannot drop it`);
+    }
+    if (dropped.has(id)) errors.push(`${id}: is dropped twice`);
+    dropped.add(id);
+    if (!named.has(id)) {
+      errors.push(
+        `${id}: is dropped, but no task feedback on the previous board names it; only a task the feedback names may be dropped, so this is a broader change, which needs plan: run on the issue`,
+      );
+    }
+    if (changed.has(id)) {
+      errors.push(`${id}: is both changed and dropped; keep it changed, or drop it`);
+    }
+    const length = reasonLengthError(`${id}'s drop reason`, drop.reason);
+    if (length !== null) errors.push(length);
+  }
+
+  const added = new Set<string>();
+  for (const add of adds) {
+    const id = add.id;
+    if (onBoard.has(id)) {
+      errors.push(
+        `${id}: is already a task on the previous board; an added task needs an id no task has`,
+      );
+    }
+    if (added.has(id)) errors.push(`${id}: is added twice`);
+    added.add(id);
+    const length = reasonLengthError(`${id}'s add reason`, add.reason);
+    if (length !== null) errors.push(length);
+  }
+
+  // An empty summary is the planner leaving it out: the previous board's stays.
+  const newSummary = summary === undefined || summary === "" ? null : summary;
+  const changesSomething =
+    newSummary !== null || changes.length > 0 || adds.length > 0 || drops.length > 0;
+  if (broader !== undefined) {
+    if (changesSomething) {
+      errors.push(
+        "the output declares a broader change and also changes tasks; return the broader change alone, with its reason, and let a maintainer plan the whole board again",
+      );
+    }
+    const length = reasonLengthError("the broader change's reason", broader.reason);
+    if (length !== null) errors.push(length);
+  } else if (!changesSomething) {
+    errors.push(
+      "the output changes nothing: change the tasks the feedback names, add the tasks the feedback needs, or declare the broader change it needs, with its reason",
+    );
+  }
+  if (errors.length > 0) return { ok: false, errors: errors.slice(0, MAX_CARRY_ERRORS) };
+
+  return {
+    ok: true,
+    carry: {
+      summary: newSummary,
+      changes: changes.map((change) => ({
+        task: carryTask(change),
+        by: change.by,
+        reason: change.reason ?? null,
+      })),
+      adds: adds.map((add) => ({ task: carryTask(add), reason: add.reason })),
+      drops: drops.map((drop) => ({ id: drop.id, reason: drop.reason })),
+      broader: broader === undefined ? null : { reason: broader.reason },
+    },
+  };
+}
+
+/**
+ * The carry record the merged board holds: the named tasks the re-plan changed or dropped, the
+ * follow-ons it changed with their reasons, and the tasks it added or dropped with theirs, in the
+ * output's order.
+ */
+export function carryRecord(carry: CarryPlan, feedback: readonly BoardFeedback[]): CarryRecord {
+  const named = new Set(feedback.map((item) => item.task));
+  const touched = [
+    ...carry.changes.filter((change) => named.has(change.task.id)).map((change) => change.task.id),
+    ...carry.drops.filter((drop) => named.has(drop.id)).map((drop) => drop.id),
+  ];
+  return {
+    named: [...new Set(touched)],
+    // A change the feedback does not name is a follow-on, which `checkCarry()` refuses without a
+    // reason.
+    follow_ons: carry.changes
+      .filter((change) => !named.has(change.task.id))
+      .map((change) => ({ id: change.task.id, reason: change.reason ?? "" })),
+    adds: carry.adds.map((add) => ({ id: add.task.id, reason: add.reason })),
+    drops: carry.drops.map((drop) => ({ id: drop.id, reason: drop.reason })),
+  };
+}
+
+/** What a carry re-plan merged into the previous board: the run that merged it, and the policy. */
+export interface CarryMergeInput {
+  /** The board the feedback was written on. */
+  previous: Board;
+  /** The task feedback the re-plan was driven by, which the carry record names. */
+  feedback: readonly BoardFeedback[];
+  /** The checked output of the re-plan (`checkCarry()`). */
+  carry: CarryPlan;
+  /** The repository's policy now, which gives every changed and added task its `build`. */
+  policy: RepoPolicy;
+  /** The new run's mark, the commit it planned on, and the direction pin it planned for. */
+  run: { plan_run: string; planned_at: string; base_sha: string; direction: DirectionPin };
+}
+
+/** `task` as the board holds it, with who builds it from `policy` as a plan run sets it. */
+function built(task: CarryTask, policy: RepoPolicy): BoardTask {
+  return { ...carryTask(task), build: buildBy(task.files, policy), merge: "person" };
+}
+
+/**
+ * The board a carry re-plan publishes: the previous board with the output's changes, adds and
+ * drops applied, and everything the feedback does not touch as it was. The previous board's
+ * questions, answers and `out_of_scope` land in it as they were; so do its other tasks, with the
+ * `build` and `merge` they recorded. A changed or added task takes both from `buildBy()` as a plan
+ * run sets them, since the board is published as it is and a wrong value would make a board that
+ * can never be approved. A dropped task's id leaves the carried questions' `tasks`, so
+ * `validatePlan()` does not refuse a question that names a task now gone. The summary is the
+ * previous board's unless the output gave one. The merged board takes the new run's `plan_run`,
+ * `planned_at`, `base_sha` and direction pin, and the previous board's `answers_read_through` and
+ * `questions_round`; it waits for no re-plan and starts with no feedback. It also holds the carry
+ * record (`carryRecord()`), for the renders that show what changed.
+ *
+ * A declaration of a broader change merges nothing: the run comments instead.
+ */
+export function mergeCarry(input: CarryMergeInput): Board {
+  const { previous, feedback, carry, policy, run } = input;
+  const dropped = new Set(carry.drops.map((drop) => drop.id));
+  const changed = new Map(carry.changes.map((change) => [change.task.id, change.task]));
+  const tasks: BoardTask[] = [];
+  for (const task of previous.tasks) {
+    if (dropped.has(task.id)) continue;
+    const change = changed.get(task.id);
+    tasks.push(change === undefined ? task : built(change, policy));
+  }
+  for (const add of carry.adds) tasks.push(built(add.task, policy));
+  const questions = previous.questions.map((question) => {
+    if (question.tasks === undefined) return question;
+    const kept = question.tasks.filter((id) => !dropped.has(id));
+    return kept.length === question.tasks.length ? question : { ...question, tasks: kept };
+  });
+  return {
+    version: 1,
+    repo: previous.repo,
+    issue: previous.issue,
+    direction: run.direction,
+    base_sha: run.base_sha,
+    plan_run: run.plan_run,
+    planned_at: run.planned_at,
+    summary: carry.summary ?? previous.summary,
+    questions,
+    out_of_scope: previous.out_of_scope,
+    tasks,
+    answers: previous.answers,
+    replan: false,
+    answers_read_through: previous.answers_read_through,
+    ...(previous.questions_round !== undefined
+      ? { questions_round: previous.questions_round }
+      : {}),
+    carry: carryRecord(carry, feedback),
+  };
+}
+
+/** The previous board, its feedback and its carry record, as `checkPlan()` reads them. */
+export interface CarryCheckInput {
+  previous: Board;
+  feedback: readonly BoardFeedback[];
+  record: CarryRecord;
+}
+
+/** A question's fields, as `carryBoardErrors()` compares them: the words and options it asks. */
+function questionFieldsOf(question: BoardQuestion): string {
+  return JSON.stringify([
+    question.id,
+    question.text,
+    Object.entries(question.options).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    question.recommended,
+    question.kind ?? null,
+    question.tasks ?? null,
+  ]);
+}
+
+/** A task's plan fields, as `carryBoardErrors()` compares them: never its `build` or `merge`. */
+function planFieldsOf(task: CarryTask | BoardTask): string {
+  return JSON.stringify([
+    task.title,
+    task.depends_on,
+    task.files,
+    task.changes ?? null,
+    task.brief,
+    task.done,
+    task.size,
+  ]);
+}
+
+/**
+ * Why a merged board is not the re-plan its feedback allows, or an empty list: every task the
+ * feedback does not name keeps the plan fields it had, and only a named task may go; the previous
+ * board's questions stay as they were, but for a dropped task's id leaving their `tasks`, so an
+ * answered question is never dropped. Worded like the file cap's, so the fix round knows what to
+ * hand back.
+ */
+export function carryBoardErrors(input: CarryCheckInput & { plan: ValidPlan }): string[] {
+  const { previous, feedback, record, plan } = input;
+  const named = new Set(feedback.map((item) => item.task));
+  const followOns = new Set(record.follow_ons.map((followOn) => followOn.id));
+  const added = new Set(record.adds.map((add) => add.id));
+  const merged = new Map(plan.tasks.map((task) => [task.id, task]));
+  const errors: string[] = [];
+  for (const task of previous.tasks) {
+    const after = merged.get(task.id);
+    if (after === undefined) {
+      if (!named.has(task.id)) {
+        errors.push(
+          `${task.id}: is dropped, but no task feedback on the previous board names it; a re-plan driven by feedback drops only a task the feedback names, so this is a broader change, which needs plan: run on the issue`,
+        );
+      }
+      continue;
+    }
+    if (planFieldsOf(task) === planFieldsOf(after)) continue;
+    if (named.has(task.id) || followOns.has(task.id)) continue;
+    errors.push(
+      `${task.id}: changes, but no task feedback on the previous board names it and the carry record lists no follow-on for it; a re-plan driven by feedback changes only a task its feedback names or one hop from one, and a broader change needs plan: run`,
+    );
+  }
+  for (const task of plan.tasks) {
+    if (previous.tasks.some((before) => before.id === task.id)) continue;
+    if (!added.has(task.id)) {
+      errors.push(
+        `${task.id}: is added, but the carry record lists no add for it; a re-plan driven by feedback adds only a task it gave a reason for`,
+      );
+    }
+  }
+  const gone = new Set(
+    previous.tasks.filter((task) => !merged.has(task.id)).map((task) => task.id),
+  );
+  for (const question of previous.questions) {
+    const after = plan.questions.find((item) => item.id === question.id);
+    if (after === undefined) {
+      errors.push(
+        `${question.id}: is a question on the previous board, but the re-plan drops it; a re-plan driven by feedback keeps the questions and answers it had, so an answered question is never lost`,
+      );
+      continue;
+    }
+    // A dropped task's id leaves the question's `tasks`, as `mergeCarry()` leaves it: any other
+    // change to the question is one the feedback does not allow.
+    const kept =
+      question.tasks === undefined
+        ? question
+        : { ...question, tasks: question.tasks.filter((id) => !gone.has(id)) };
+    if (questionFieldsOf(after) !== questionFieldsOf(kept)) {
+      errors.push(
+        `${question.id}: is reworded, but a re-plan driven by feedback keeps the previous board's questions and answers as they are`,
+      );
+    }
+  }
+  return errors;
+}

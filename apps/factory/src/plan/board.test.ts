@@ -22,9 +22,12 @@ import {
   rootError,
   validatePlan,
   validateQuestions,
+  type Board,
+  type BoardFeedback,
   type BoardQuestion,
   type PlanOutput,
 } from "./board.ts";
+import { checkCarry, mergeCarry } from "./carry.ts";
 import { bugBoard, implementBoard, type BugBoardInput } from "./implement.ts";
 import { recommendedAnswers } from "./answers.ts";
 import { STATUS_CAPS } from "./schedule.ts";
@@ -1274,6 +1277,207 @@ describe("checkBoard", () => {
     expect(checkBoard(JSON.stringify(listed), expected, NO_POLICY)).toEqual({
       ok: true,
       board: listed,
+    });
+  });
+});
+
+describe("mergeCarry", () => {
+  const expected = { repo: "oxc-project/oxc-factory", issue: 42 };
+  const SHA = "b".repeat(40);
+  const NEXT = "d".repeat(40);
+  const NEXT_DIRECTION = {
+    title: "Do it, again",
+    sha256: "e".repeat(64),
+    updated_at: "2026-12-06T00:00:00Z",
+  };
+
+  function feedback(id: string, comment = 7): BoardFeedback {
+    return {
+      task: id,
+      text: "Its brief is wrong.",
+      by: "alice",
+      at: "2026-12-05T00:00:00Z",
+      comment,
+      revision: SHA,
+    };
+  }
+
+  /** The previous board: q1 is a detail question that names both tasks, and t02 waits on t01. */
+  function previous(): Board {
+    const checked = validatePlan(
+      plan(
+        [
+          { ...task("t01", ["apps/website/"]), changes: ["apps/website/src/index.ts"] },
+          task("t02", ["docs/"], ["t01"]),
+        ],
+        {
+          summary: "The old summary.",
+          out_of_scope: ["Not this"],
+          questions: [
+            {
+              id: "q1",
+              text: "Which pages?",
+              options: ["all", "some"],
+              recommended: "a",
+              kind: "detail",
+              tasks: ["t01", "t02"],
+            },
+          ],
+        },
+      ),
+      NO_POLICY,
+    );
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    return {
+      version: 1,
+      ...expected,
+      direction: { title: "Do it", sha256: "a".repeat(64), updated_at: "2026-12-04T00:00:00Z" },
+      base_sha: SHA,
+      plan_run: "plan-42-x",
+      planned_at: "2026-12-04T00:00:00Z",
+      ...checked.plan,
+      answers: recommendedAnswers(checked.plan.questions, "2026-12-04T00:00:00Z"),
+      replan: true,
+      answers_read_through: 11,
+      questions_round: 1,
+      feedback: [feedback("t01")],
+    };
+  }
+
+  /** `id`'s task as a carry output returns it, with `extra` on top. */
+  function changed(before: Board, id: string, extra: Record<string, unknown> = {}) {
+    const {
+      build: _build,
+      merge: _merge,
+      ...fields
+    } = before.tasks.find((item) => item.id === id)!;
+    return { ...fields, by: "feedback", ...extra };
+  }
+
+  /** The board that `output`, checked against `before`, merges into. */
+  function merged(
+    before: Board,
+    output: Record<string, unknown>,
+    items: BoardFeedback[] = [feedback("t01")],
+  ): Board {
+    const checked = checkCarry({ tasks: [], adds: [], drops: [], ...output }, before, items);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    return mergeCarry({
+      previous: before,
+      feedback: items,
+      carry: checked.carry,
+      policy: NO_POLICY,
+      run: {
+        plan_run: "plan-43-y",
+        planned_at: "2026-12-06T00:00:00Z",
+        base_sha: NEXT,
+        direction: NEXT_DIRECTION,
+      },
+    });
+  }
+
+  it("keeps the tasks, questions, answers and out-of-scope list it does not touch, and the summary", () => {
+    const before = previous();
+    const after = merged(before, {
+      tasks: [changed(before, "t01", { title: "Task t01, fixed" })],
+    });
+    expect(after.tasks[0]!.title).toBe("Task t01, fixed");
+    expect(JSON.stringify(after.tasks.slice(1))).toBe(JSON.stringify(before.tasks.slice(1)));
+    expect(JSON.stringify(after.questions)).toBe(JSON.stringify(before.questions));
+    expect(JSON.stringify(after.answers)).toBe(JSON.stringify(before.answers));
+    expect(after.out_of_scope).toEqual(["Not this"]);
+    expect(after.summary).toBe("The old summary.");
+  });
+
+  it("takes the output's summary when it returned one", () => {
+    const before = previous();
+    const after = merged(before, {
+      summary: "A new summary.",
+      tasks: [changed(before, "t01")],
+    });
+    expect(after.summary).toBe("A new summary.");
+  });
+
+  it("takes the new run's mark and pin, and the previous board's answers mark and questions round", () => {
+    const before = previous();
+    const after = merged(before, { tasks: [changed(before, "t01")] });
+    expect(after).toMatchObject({
+      repo: expected.repo,
+      issue: expected.issue,
+      direction: NEXT_DIRECTION,
+      base_sha: NEXT,
+      plan_run: "plan-43-y",
+      planned_at: "2026-12-06T00:00:00Z",
+      answers_read_through: 11,
+      questions_round: 1,
+      replan: false,
+    });
+    expect(after.feedback).toBeUndefined();
+    expect(after.carry).toEqual({ named: ["t01"], follow_ons: [], adds: [], drops: [] });
+  });
+
+  it("gives every changed and added task its build and merge from buildBy()", () => {
+    const before = previous();
+    const after = merged(before, {
+      tasks: [
+        changed(before, "t01", { files: [".github/workflows/ci.yml"] }),
+        changed(before, "t02", {
+          files: ["**/*.md"],
+          by: "follow-on",
+          reason: "It follows t01's area",
+        }),
+      ],
+      adds: [{ ...task("t03", ["scripts/"], ["t02"]), reason: "The feedback asks for it" }],
+    });
+    expect(after.tasks.map((item) => [item.id, item.build, item.merge])).toEqual([
+      ["t01", "draft", "person"],
+      ["t02", "person", "person"],
+      ["t03", "factory", "person"],
+    ]);
+  });
+
+  it("removes a dropped named task's id from the carried questions' tasks", () => {
+    const before = previous();
+    const after = merged(before, {
+      tasks: [
+        changed(before, "t02", {
+          depends_on: [],
+          by: "follow-on",
+          reason: "t01 is gone, so it starts on its own",
+        }),
+      ],
+      drops: [{ id: "t01", reason: "The feedback says it goes" }],
+    });
+    expect(after.tasks.map((item) => item.id)).toEqual(["t02"]);
+    expect(after.questions).toEqual([{ ...before.questions[0]!, tasks: ["t02"] }]);
+    expect(after.answers).toEqual(before.answers);
+    expect(after.carry).toEqual({
+      named: ["t01"],
+      follow_ons: [{ id: "t02", reason: "t01 is gone, so it starts on its own" }],
+      adds: [],
+      drops: [{ id: "t01", reason: "The feedback says it goes" }],
+    });
+    expect(checkBoard(JSON.stringify(after, null, 2), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: after,
+    });
+  });
+
+  it("stores the carry record, which checkBoard() reads back", () => {
+    const before = previous();
+    const after = merged(before, {
+      tasks: [changed(before, "t01", { title: "Task t01, fixed" })],
+      adds: [{ ...task("t03", ["scripts/"]), reason: "The feedback asks for it" }],
+    });
+    expect(after.carry).toEqual({
+      named: ["t01"],
+      follow_ons: [],
+      adds: [{ id: "t03", reason: "The feedback asks for it" }],
+      drops: [],
+    });
+    expect(checkBoard(JSON.stringify(after, null, 2), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: after,
     });
   });
 });

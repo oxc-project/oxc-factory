@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
-import type { Board, BoardAnswer, BoardQuestion, PlanOutput, QuestionsOutput } from "./board.ts";
+import {
+  checkBoard,
+  planFields,
+  validatePlan,
+  type Board,
+  type BoardAnswer,
+  type BoardFeedback,
+  type BoardQuestion,
+  type PlanOutput,
+  type QuestionsOutput,
+} from "./board.ts";
+import { checkCarry, mergeCarry } from "./carry.ts";
+import { recommendedAnswers } from "./answers.ts";
 import {
   MAX_COMMENT_CHARS,
   MAX_STATUS_BYTES,
@@ -156,6 +168,258 @@ describe("checkPlan", () => {
     expect(MAX_STATUS_BYTES).toBeLessThan(MAX_COMMENT_CHARS);
     expect(MAX_STATUS_BYTES).toBeLessThan(33_000);
     expect(STATUS_BUDGET).toBeLessThan(MAX_STATUS_BYTES);
+  });
+});
+
+describe("checkPlan with a carry re-plan", () => {
+  const SHA = "b".repeat(40);
+  const NEXT = "d".repeat(40);
+  const feedback: BoardFeedback = {
+    task: "t01",
+    text: "Its brief is wrong.",
+    by: "alice",
+    at: "2026-12-05T00:00:00Z",
+    comment: 7,
+    revision: SHA,
+  };
+
+  /** A task as the plan's tasks carry it, before `validatePlan()` sets build and merge. */
+  function taskOf(
+    id: string,
+    files: string[],
+    depends_on: string[] = [],
+  ): PlanOutput["tasks"][number] {
+    return {
+      id,
+      title: `Task ${id}`,
+      depends_on,
+      files,
+      brief: `Do ${id}.`,
+      done: ["it works"],
+      size: "S",
+    };
+  }
+
+  /** The previous board: q1 is a detail question that names t01, and t02 waits on it. */
+  function previous(): Board {
+    const checked = validatePlan(
+      {
+        summary: "The old summary.",
+        tasks: [
+          { ...taskOf("t01", ["apps/website/"]), changes: ["apps/website/src/index.ts"] },
+          taskOf("t02", ["docs/"], ["t01"]),
+        ],
+        questions: [
+          {
+            id: "q1",
+            text: "Which pages?",
+            options: ["all", "some"],
+            recommended: "a",
+            kind: "detail",
+            tasks: ["t01"],
+          },
+        ],
+        out_of_scope: ["Not this"],
+      },
+      NO_POLICY,
+    );
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    return {
+      version: 1,
+      repo: "oxc-project/oxc-factory",
+      issue: 42,
+      direction: { title: "Do it", sha256: "a".repeat(64), updated_at: "2026-12-04T00:00:00Z" },
+      base_sha: SHA,
+      plan_run: "plan-42-x",
+      planned_at: "2026-12-04T00:00:00Z",
+      ...checked.plan,
+      answers: recommendedAnswers(checked.plan.questions, "2026-12-04T00:00:00Z"),
+      replan: true,
+      answers_read_through: 11,
+      feedback: [feedback],
+    };
+  }
+
+  /** t01 as a carry output returns it, with its title changed. */
+  function changed(before: Board) {
+    const { build: _build, merge: _merge, ...fields } = before.tasks[0]!;
+    return { ...fields, title: "Task t01, fixed", by: "feedback" };
+  }
+
+  /** The board the feedback's re-plan merges into `before`. */
+  function merged(before: Board): Board {
+    const checked = checkCarry({ tasks: [changed(before)], adds: [], drops: [] }, before, [
+      feedback,
+    ]);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    return mergeCarry({
+      previous: before,
+      feedback: [feedback],
+      carry: checked.carry,
+      policy: NO_POLICY,
+      run: {
+        plan_run: "plan-43-y",
+        planned_at: "2026-12-06T00:00:00Z",
+        base_sha: NEXT,
+        direction: before.direction,
+      },
+    });
+  }
+
+  /** The merged board's plan fields, as the carry path hands them to `checkPlan()`. */
+  function fields(before: Board): ReturnType<typeof planFields> {
+    return planFields(merged(before));
+  }
+
+  it("passes a merged board that has a question, through the conversion checkBoard() uses", () => {
+    const before = previous();
+    const after = merged(before);
+    expect(after.questions[0]!.options).toEqual({ a: "all", b: "some" });
+    expect(checkPlan(fields(before), NO_POLICY)).toMatchObject({ ok: true });
+    expect(
+      checkBoard(JSON.stringify(after), { repo: "oxc-project/oxc-factory", issue: 42 }, NO_POLICY),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("accepts the merged board with the previous board, its feedback and the carry record", () => {
+    const before = previous();
+    const after = merged(before);
+    expect(
+      checkPlan(fields(before), NO_POLICY, undefined, undefined, undefined, {
+        previous: before,
+        feedback: [feedback],
+        record: after.carry!,
+      }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("refuses a task changed that no feedback names and no follow-on lists", () => {
+    const before = previous();
+    const after = merged(before);
+    const plan = fields(before);
+    const tasks = plan.tasks as { id: string; title: string }[];
+    const mutated = {
+      ...plan,
+      tasks: tasks.map((item) =>
+        item.id === "t02" ? { ...item, title: "Task t02, changed" } : item,
+      ),
+    };
+    const checked = checkPlan(mutated, NO_POLICY, undefined, undefined, undefined, {
+      previous: before,
+      feedback: [feedback],
+      record: after.carry!,
+    });
+    expect(checked.ok).toBe(false);
+    expect(checked.ok ? [] : checked.errors).toEqual([
+      expect.stringContaining(
+        "t02: changes, but no task feedback on the previous board names it and the carry record lists no follow-on for it; a re-plan driven by feedback changes only a task its feedback names or one hop from one, and a broader change needs plan: run",
+      ),
+    ]);
+  });
+
+  it("accepts a merged board that drops a named task its question names", () => {
+    const before = previous();
+    const t02 = before.tasks[1]!;
+    const checked = checkCarry(
+      {
+        tasks: [
+          {
+            id: t02.id,
+            title: t02.title,
+            depends_on: [],
+            files: t02.files,
+            brief: t02.brief,
+            done: t02.done,
+            size: t02.size,
+            by: "follow-on",
+            reason: "t01 is gone, so it starts on its own",
+          },
+        ],
+        adds: [],
+        drops: [{ id: "t01", reason: "The feedback says it goes" }],
+      },
+      before,
+      [feedback],
+    );
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const after = mergeCarry({
+      previous: before,
+      feedback: [feedback],
+      carry: checked.carry,
+      policy: NO_POLICY,
+      run: {
+        plan_run: "plan-43-y",
+        planned_at: "2026-12-06T00:00:00Z",
+        base_sha: NEXT,
+        direction: before.direction,
+      },
+    });
+    // The merge takes the dropped task's id out of the question that named it, so the question
+    // still validates, and the carry check allows exactly that.
+    expect(after.questions[0]!.tasks).toEqual([]);
+    expect(after.tasks.map((item) => item.id)).toEqual(["t02"]);
+    expect(
+      checkPlan(planFields(after), NO_POLICY, undefined, undefined, undefined, {
+        previous: before,
+        feedback: [feedback],
+        record: after.carry!,
+      }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("refuses a task dropped that no feedback names", () => {
+    const before = previous();
+    const after = merged(before);
+    const plan = fields(before);
+    const tasks = plan.tasks as { id: string }[];
+    const checked = checkPlan(
+      { ...plan, tasks: tasks.filter((item) => item.id !== "t02") },
+      NO_POLICY,
+      undefined,
+      undefined,
+      undefined,
+      { previous: before, feedback: [feedback], record: after.carry! },
+    );
+    expect(checked.ok).toBe(false);
+    expect(checked.ok ? [] : checked.errors).toEqual([
+      expect.stringContaining(
+        "t02: is dropped, but no task feedback on the previous board names it; a re-plan driven by feedback drops only a task the feedback names",
+      ),
+    ]);
+  });
+
+  it("refuses a dropped answered question", () => {
+    const before = previous();
+    const after = merged(before);
+    const checked = checkPlan(
+      { ...fields(before), questions: [] },
+      NO_POLICY,
+      undefined,
+      undefined,
+      undefined,
+      { previous: before, feedback: [feedback], record: after.carry! },
+    );
+    expect(checked.ok).toBe(false);
+    expect(checked.ok ? [] : checked.errors).toEqual([
+      expect.stringContaining(
+        "q1: is a question on the previous board, but the re-plan drops it; a re-plan driven by feedback keeps the questions and answers it had, so an answered question is never lost",
+      ),
+    ]);
+  });
+
+  it("checks no carry rule for a plan run, which passes no previous board", () => {
+    const before = previous();
+    const plan = fields(before);
+    const tasks = plan.tasks as { id: string; title: string }[];
+    expect(
+      checkPlan(
+        {
+          ...plan,
+          tasks: tasks.map((item) => ({ ...item, title: "Task, changed" })),
+        },
+        NO_POLICY,
+      ),
+    ).toMatchObject({ ok: true });
   });
 });
 
