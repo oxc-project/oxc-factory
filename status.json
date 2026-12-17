@@ -5,9 +5,9 @@
   "measures": {
     "findings": {
       "blocking": 0,
-      "question": 0,
-      "reviews": 0,
-      "suggestion": 0,
+      "question": 1,
+      "reviews": 1,
+      "suggestion": 1,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -45,7 +45,8 @@
       "id": "t02",
       "pr": 241,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "d6f8daf60ab318eb6eca20c861f7a6fe33635f30",
+      "state": "ready"
     },
     {
       "attempt": 0,
