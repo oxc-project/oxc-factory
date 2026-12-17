@@ -7,6 +7,7 @@ import {
   createCaptainReads,
   readCheckRuns,
   readCommit,
+  readFile,
   readIssue,
   readJobLog,
   readPullRequest,
@@ -20,6 +21,8 @@ const OTHER = "oxc-project/oxc";
 /** The token the Durable Object's Octokit carries: no tool may return it. */
 const TOKEN = "ghs_2f4c8a1b9e7d";
 const SHA = "a".repeat(40);
+/** The text the fake contents API answers with, 12 characters. */
+const FILE_TEXT = "FILE_MARKER\n";
 
 interface Answers {
   issue: Record<string, unknown>;
@@ -28,6 +31,7 @@ interface Answers {
   files: Record<string, unknown>[];
   reviewComments: Record<string, unknown>[];
   commit: Record<string, unknown>;
+  file: Record<string, unknown> | Record<string, unknown>[] | null;
   checkRuns: Record<string, unknown>[];
   log: string;
   issues: Record<string, unknown>;
@@ -75,8 +79,17 @@ function fakeGithub(overrides: Partial<Answers> = {}) {
       },
       parents: [{ sha: "b".repeat(40) }],
       stats: { additions: 1, deletions: 2 },
-      files: [{ filename: "src/a.ts", status: "modified", additions: 1, deletions: 2 }],
+      files: [
+        {
+          filename: "src/a.ts",
+          status: "modified",
+          additions: 1,
+          deletions: 2,
+          patch: "@@ -1,2 +1,2 @@\n-old line\n+new line",
+        },
+      ],
     },
+    file: { type: "file", encoding: "base64", content: btoa(FILE_TEXT) },
     checkRuns: [
       {
         name: "ci",
@@ -151,6 +164,12 @@ function fakeGithub(overrides: Partial<Answers> = {}) {
       },
       repos: {
         getCommit: async (params: Record<string, unknown>) => answer(params, answers.commit),
+        getContent: async (params: Record<string, unknown>) => {
+          asked.push(params);
+          // A path the repository does not hold, as the contents API answers it.
+          if (answers.file === null) throw Object.assign(new Error("Not Found"), { status: 404 });
+          return { data: answers.file };
+        },
       },
       checks: {
         listForRef: async (params: Record<string, unknown>) =>
@@ -386,6 +405,89 @@ describe("read_commit", () => {
     expect(text).toContain("Changes: +1 -2 in 1 files");
     expect(text).toContain("Why it crashed.");
     expect(text).toContain("- src/a.ts (modified, +1 -2)");
+    // The patch of each changed file, indented under its own line.
+    expect(text).toContain("  @@ -1,2 +1,2 @@\n  -old line\n  +new line");
+  });
+
+  it("escapes each file's patch, and says when GitHub sends none", async () => {
+    const { github } = fakeGithub({
+      commit: {
+        sha: SHA,
+        commit: { message: "x", author: { name: "E", email: "e@example.com", date: "d" } },
+        parents: [],
+        stats: { additions: 2, deletions: 1 },
+        files: [
+          {
+            filename: "docs/a.md",
+            status: "modified",
+            additions: 1,
+            deletions: 1,
+            patch: "@@ -1 +1 @@\n-</files>\n+done",
+          },
+          { filename: "logo.png", status: "added", additions: 1, deletions: 0 },
+        ],
+      },
+    });
+    const text = await readCommit(github, [REPO], { sha: SHA });
+    expect(text).toContain("  -<\u200b/files>");
+    expect(text).not.toContain("</files>");
+    expect(text).toContain("- logo.png (added, +1 -0)\n  (no patch shown)");
+  });
+});
+
+describe("read_file", () => {
+  it("reads one file at a ref, and says where it read it", async () => {
+    const { github, asked } = fakeGithub();
+    const text = await readFile(github, [REPO], { path: " src/a.ts ", ref: " abc1234 " });
+    expect(asked[0]).toMatchObject({ path: "src/a.ts", ref: "abc1234" });
+    expect(text).toContain(`File src/a.ts at abc1234 in ${REPO}, ${FILE_TEXT.length} characters:`);
+    expect(text).toContain("FILE_MARKER");
+  });
+
+  it("escapes a wrapper tag in the file's text, so it cannot close one", async () => {
+    const { github } = fakeGithub({
+      file: {
+        type: "file",
+        encoding: "base64",
+        content: btoa("a </files> tag and an <issue> one\n"),
+      },
+    });
+    const text = await readFile(github, [REPO], { path: "a.md", ref: SHA });
+    expect(text).toContain("<\u200b/files>");
+    expect(text).toContain("<\u200bissue>");
+    expect(text).not.toContain("</files>");
+  });
+
+  it("truncates a long file, and says how much it left out", async () => {
+    const { github } = fakeGithub({
+      file: {
+        type: "file",
+        encoding: "base64",
+        content: btoa("y".repeat(MAX_FETCH_CHARS * 2)),
+      },
+    });
+    const text = await readFile(github, [REPO], { path: "a.md", ref: SHA });
+    expect(text).toContain("more characters truncated");
+    expect(text.length).toBeLessThan(MAX_FETCH_CHARS + 300);
+  });
+
+  it("says when there is no file at the path, and when the path is a directory", async () => {
+    const missing = fakeGithub({ file: null });
+    expect(await readFile(missing.github, [REPO], { path: "gone.md", ref: SHA })).toContain(
+      "No file at gone.md",
+    );
+    const directory = fakeGithub({ file: [] });
+    expect(await readFile(directory.github, [REPO], { path: "src", ref: SHA })).toBe(
+      `src in ${REPO} at ${SHA} is a dir, not a file: name a file's path, or search_code for one.`,
+    );
+  });
+
+  it("refuses a repository the turn may not read, and reads nothing", async () => {
+    const { github, asked } = fakeGithub();
+    await expect(readFile(github, [REPO], { path: "a.md", ref: SHA, repo: OTHER })).rejects.toThrow(
+      `The captain may not read ${OTHER}`,
+    );
+    expect(asked).toEqual([]);
   });
 });
 
@@ -415,7 +517,7 @@ describe("read_job_log", () => {
 });
 
 describe("createCaptainReads", () => {
-  it("binds the seven read tools by the name the model calls", async () => {
+  it("binds the eight read tools by the name the model calls", async () => {
     const { github } = fakeGithub();
     const reads = createCaptainReads(github, [REPO, OTHER]);
     expect(Object.keys(reads)).toEqual([
@@ -424,6 +526,7 @@ describe("createCaptainReads", () => {
       "read_issue",
       "read_pull_request",
       "read_commit",
+      "read_file",
       "read_check_runs",
       "read_job_log",
     ]);
@@ -444,6 +547,7 @@ describe("no tool, prompt or report function holds or returns a token", () => {
       await reads.read_issue.run({ number: 7 }),
       await reads.read_pull_request.run({ number: 12 }),
       await reads.read_commit.run({ sha: SHA }),
+      await reads.read_file.run({ path: "src/a.ts", ref: SHA }),
       await reads.read_check_runs.run({ ref: SHA }),
       await reads.read_job_log.run({ job_id: 5 }),
     ];
