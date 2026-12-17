@@ -54,6 +54,7 @@ import {
   SandboxGenerations,
   StaleAttempt,
 } from "./sandbox-generation.ts";
+import { ContainerSandbox, type Sandbox } from "./sandbox.ts";
 import {
   chooseEnvironmentStart,
   environmentKey,
@@ -173,7 +174,7 @@ const PREPARED_KEY = "preparedGeneration";
 /** The storage key holding when the running sandbox started (ms), for `sandbox-exit`'s uptime. */
 const SANDBOX_STARTED_KEY = "sandboxStartedAt";
 
-/** A sandbox operation found the sandbox stopped since `prepare()` (`#runningContainer()`). */
+/** A sandbox operation found the sandbox stopped since `prepare()` (`#runningSandbox()`). */
 class SandboxStopped extends Error {}
 
 /** A time budget, which the environment build spends across its phases. */
@@ -367,6 +368,15 @@ export abstract class SandboxAgent extends Think<Env> {
     return this.ctx.container;
   }
 
+  /**
+   * The sandbox this agent runs in: the container accessor's container, behind `Sandbox`, so that
+   * `SandboxAgent` touches a container only through these seven operations. The Workers-runtime
+   * tests override `container`, not this, so their fake sandbox is what production code reaches.
+   */
+  protected get sandbox(): Sandbox {
+    return new ContainerSandbox(this.container);
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#generations = new SandboxGenerations(ctx.storage.kv);
@@ -375,11 +385,11 @@ export abstract class SandboxAgent extends Think<Env> {
     void ctx.blockConcurrencyWhile(async () => {
       this.#models = (await ctx.storage.get<ModelChoice>(MODELS_KEY)) ?? undefined;
     });
-    const container = this.container;
-    if (container?.running) {
-      void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
+    const sandbox = this.sandbox;
+    if (sandbox.running) {
+      void ctx.blockConcurrencyWhile(() => sandbox.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
       // A restarted Durable Object lost the earlier `monitor()` call; watch the sandbox again.
-      this.#watchSandbox(container, ctx.storage.kv.get<number>(SANDBOX_STARTED_KEY));
+      this.#watchSandbox(sandbox, ctx.storage.kv.get<number>(SANDBOX_STARTED_KEY));
     }
   }
 
@@ -673,7 +683,7 @@ export abstract class SandboxAgent extends Think<Env> {
       const current =
         generation === this.#generations.current() &&
         this.ctx.storage.kv.get(PREPARED_KEY) === generation;
-      if (current && (error instanceof SandboxStopped || this.container?.running === false)) {
+      if (current && (error instanceof SandboxStopped || this.sandbox.running === false)) {
         await this.ctx.storage.put(SANDBOX_LOST_KEY, generation);
         log(
           "sandbox-lost",
@@ -700,7 +710,7 @@ export abstract class SandboxAgent extends Think<Env> {
    * Starts a fresh sandbox for a new run from `source`. A sandbox still running from an earlier
    * run or attempt is destroyed first, never reused: processes it left running (a pull request's
    * install script, say) could read the clone token from the next clone, and could end up in a
-   * snapshot. Only `prepare()` starts the sandbox; see `#runningContainer()`. A stale `attempt`
+   * snapshot. Only `prepare()` starts the sandbox; see `#runningSandbox()`. A stale `attempt`
    * starts nothing, so it cannot destroy a newer attempt's sandbox.
    */
   async #startSandbox(
@@ -708,10 +718,9 @@ export abstract class SandboxAgent extends Think<Env> {
     kind: "tools" | "environment",
     attempt: number,
   ): Promise<void> {
-    const container = this.container;
-    if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
+    const sandbox = this.sandbox;
     this.#generations.assertCurrent(attempt, "sandbox start");
-    if (container.running) {
+    if (sandbox.running) {
       log(
         "sandbox-discarded",
         { runId: await this.#currentRunId(), previousRunId: this.#previousRunId },
@@ -719,29 +728,29 @@ export abstract class SandboxAgent extends Think<Env> {
       );
       this.#generations.assertCurrent(attempt, "sandbox start");
       await withTimeout(
-        this.#destroyContainer(container),
+        this.#destroySandbox(sandbox),
         DESTROY_TIMEOUT_MS,
         "Destroying the previous sandbox",
       );
       // destroy() stops the container immediately, but `running` may lag behind it; monitor()
       // settles once it has exited (rejecting if it exited with an error, which is expected).
       // Bound the wait, so a container that never exits fails here fast, not at the step timeout.
-      if (container.running) {
-        await Promise.race([container.monitor().catch(() => {}), scheduler.wait(DESTROY_WAIT_MS)]);
+      if (sandbox.running) {
+        await Promise.race([sandbox.monitor().catch(() => {}), scheduler.wait(DESTROY_WAIT_MS)]);
       }
-      if (container.running) throw new Error("The previous sandbox is still running.");
+      if (sandbox.running) throw new Error("The previous sandbox is still running.");
     }
     // A destroy that a stale attempt started before this attempt claimed its generation could
     // still tear down the container started below; let it finish first.
     await this.#destroys.settled(DESTROY_TIMEOUT_MS);
-    if (container.running) throw new Error("The previous sandbox is still running.");
-    // `start()` is synchronous, so nothing can claim a newer generation or start a destroy
-    // between this check and it.
+    if (sandbox.running) throw new Error("The previous sandbox is still running.");
+    // `ContainerSandbox.start()` is synchronous, so nothing can claim a newer generation or
+    // start a destroy between this check and it. A backend that dispatches first resolves later.
     this.#generations.assertCurrent(attempt, "sandbox start");
     const snapshot = source.from === "snapshot" ? source.snapshot : undefined;
     // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
-    container.start({
-      ...(snapshot ? { containerSnapshot: { id: snapshot.id } } : { image: SANDBOX_IMAGE }),
+    await sandbox.start({
+      ...(snapshot ? { snapshot: snapshot.id } : { image: SANDBOX_IMAGE }),
       instance: SANDBOX_INSTANCE,
       // The image's default command exits immediately, which stops the container and kills
       // every exec (exit 137). Keep it alive; commands run through `exec`.
@@ -750,7 +759,7 @@ export abstract class SandboxAgent extends Think<Env> {
     });
     const startedAt = Date.now();
     this.ctx.storage.kv.put(SANDBOX_STARTED_KEY, startedAt);
-    this.#watchSandbox(container, startedAt);
+    this.#watchSandbox(sandbox, startedAt);
     log("sandbox-start", {
       runId: await this.#currentRunId(),
       source: snapshot ? `${kind}-snapshot` : "image",
@@ -829,15 +838,14 @@ export abstract class SandboxAgent extends Think<Env> {
    * The running sandbox. Throws if it stopped since `prepare()`: starting a new one here
    * would silently run later steps without the clone and the agent's changes.
    */
-  #runningContainer(): Container {
-    const container = this.container;
-    if (!container) throw new Error(`No container is configured for ${this.constructor.name}`);
-    if (!container.running) {
+  #runningSandbox(): Sandbox {
+    const sandbox = this.sandbox;
+    if (!sandbox.running) {
       throw new SandboxStopped(
         "The sandbox stopped since prepare(); its workspace is gone. Rerun the workflow.",
       );
     }
-    return container;
+    return sandbox;
   }
 
   /**
@@ -854,13 +862,9 @@ export abstract class SandboxAgent extends Think<Env> {
     timeoutMs = SNAPSHOT_TIMEOUT_MS,
   ): Promise<StoredSnapshot> {
     const started = Date.now();
-    const container = this.#runningContainer();
+    const sandbox = this.#runningSandbox();
     this.#generations.assertCurrent(attempt, "snapshot");
-    const snapshot = await withTimeout(
-      container.snapshotContainer({ name }),
-      timeoutMs,
-      "Container snapshot",
-    );
+    const snapshot = await withTimeout(sandbox.snapshot({ name }), timeoutMs, "Container snapshot");
     if (this.#generations.current() !== attempt) {
       // The Container binding cannot delete a snapshot; an unregistered one expires on its own.
       log("snapshot-orphaned", {
@@ -943,7 +947,7 @@ export abstract class SandboxAgent extends Think<Env> {
   ): Promise<CommandResult> {
     const started = Date.now();
     const action = argv.slice(0, 2).join(" ");
-    const container = this.#runningContainer();
+    const sandbox = this.#runningSandbox();
     // The repository's `env` is validated to never name a SANDBOX_ENV variable or GIT_*.
     const env = {
       ...(options.withoutRepoEnv ? {} : await this.#currentSandboxEnv()),
@@ -951,24 +955,12 @@ export abstract class SandboxAgent extends Think<Env> {
       ...options.env,
     };
     this.#generations.assertCurrent(options.attempt, action);
-    await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+    await sandbox.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
     const cwd = options.cwd ?? WORKSPACE;
-    const timeout = String(options.timeoutSeconds ?? COMMAND_TIMEOUT_S);
-    // Checked again right before the synchronous `exec()` call, after the last await.
+    const timeoutSeconds = options.timeoutSeconds ?? COMMAND_TIMEOUT_S;
+    // Checked again right before the `exec()` call, after the last await.
     this.#generations.assertCurrent(options.attempt, action);
-    // `timeout` stops the command and every process it started.
-    const process = await container.exec(["timeout", "--kill-after=5", timeout, ...argv], {
-      cwd,
-      env,
-      stdin: options.stdin === undefined ? undefined : new Blob([options.stdin]).stream(),
-    });
-    const output = await process.output();
-    const decoder = new TextDecoder();
-    const result = {
-      exitCode: output.exitCode,
-      stdout: decoder.decode(output.stdout),
-      stderr: decoder.decode(output.stderr),
-    };
+    const result = await sandbox.exec(argv, { cwd, env, stdin: options.stdin, timeoutSeconds });
     log(
       "exec",
       {
@@ -1735,18 +1727,18 @@ export abstract class SandboxAgent extends Think<Env> {
 
   /** Destroys the sandbox, unless `attempt` is a stale `prepare()` attempt. */
   async #destroy(attempt: number): Promise<void> {
-    const container = this.container;
+    const sandbox = this.sandbox;
     this.#generations.assertCurrent(attempt, "sandbox destroy");
-    if (container?.running) await this.#destroyContainer(container);
+    if (sandbox.running) await this.#destroySandbox(sandbox);
   }
 
-  /** Destroys `container`, tracked in `#destroys`. Call it right after a generation check. */
-  #destroyContainer(container: Container): Promise<void> {
+  /** Destroys `sandbox`, tracked in `#destroys`. Call it right after a generation check. */
+  #destroySandbox(sandbox: Sandbox): Promise<void> {
     // Counted as the factory's from the call, since the exit can settle before `destroy()` does;
     // a destroy that fails leaves the sandbox running, so whatever stops it later is not.
     const watch = this.#watched;
     this.#destroyedWatches.add(watch);
-    const destroy = container.destroy();
+    const destroy = sandbox.destroy();
     destroy.catch(() => this.#destroyedWatches.delete(watch));
     return this.#destroys.track(destroy);
   }
@@ -1762,7 +1754,7 @@ export abstract class SandboxAgent extends Think<Env> {
    * while this Durable Object is in memory, which a pending call keeps it for up to 15 minutes; an
    * exit after it leaves memory goes unlogged.
    */
-  #watchSandbox(container: Container, startedAt: number | undefined): void {
+  #watchSandbox(sandbox: Sandbox, startedAt: number | undefined): void {
     const watch = ++this.#watched;
     const runId = this.#currentRunId();
     // Read when the exit is logged; a failed read only fails that log, never unhandled.
@@ -1780,7 +1772,7 @@ export abstract class SandboxAgent extends Think<Env> {
         byFactory ? "info" : failed ? "error" : "warn",
       );
     };
-    container
+    sandbox
       .monitor()
       .then(
         () => exited({}, false),

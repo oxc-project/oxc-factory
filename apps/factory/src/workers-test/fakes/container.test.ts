@@ -1,11 +1,13 @@
 /**
  * The fake sandbox's self-check: `SandboxAgent.prepare()` — the production command path — runs
  * against the fake container from a real Durable Object, its bootstrap and install commands run,
- * and the answers the test scripted come back.
+ * and the answers the test scripted come back. The `ContainerSandbox` tests at the end then call
+ * the production wrapper over the fake directly, one sandbox operation at a time.
  */
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import type { PlanAgent } from "../../plan/agent.ts";
+import { ContainerSandbox, NO_CONTAINER_REASON } from "../../sandbox.ts";
 import { fakeSandbox } from "./container.ts";
 
 const REPO = "oxc-project/oxc-factory";
@@ -86,5 +88,98 @@ describe("the fake sandbox", () => {
 
     expect(sandbox.running).toBe(false);
     expect(sandbox.destroys).toBe(1);
+  });
+});
+
+describe("the container sandbox", () => {
+  beforeEach(() => {
+    fakeSandbox().reset();
+  });
+
+  it("starts the container from an image, from a snapshot, or from nothing", () => {
+    const fake = fakeSandbox();
+
+    new ContainerSandbox(fake).start({
+      image: "cloudflare/debian-trixie",
+      instance: "standard-2",
+      entrypoint: ["sleep", "infinity"],
+      enableInternet: true,
+    });
+
+    expect(fake.starts[0]?.options).toEqual({
+      image: "cloudflare/debian-trixie",
+      instance: "standard-2",
+      entrypoint: ["sleep", "infinity"],
+      enableInternet: true,
+    });
+    fake.reset();
+
+    new ContainerSandbox(fake).start({ snapshot: "snapshot-9" });
+
+    expect(fake.starts[0]?.options).toEqual({ containerSnapshot: { id: "snapshot-9" } });
+    fake.reset();
+
+    new ContainerSandbox(fake).start({});
+
+    expect(fake.starts[0]?.options).toEqual({});
+  });
+
+  it("runs a command with its cwd, env, stdin and time limit, and returns its output", async () => {
+    const fake = fakeSandbox().script([
+      { command: "git status", answer: { stdout: "clean\n", stderr: "warn\n", exitCode: 3 } },
+    ]);
+
+    const result = await new ContainerSandbox(fake).exec(["git", "status"], {
+      cwd: "/workspace",
+      env: { CI: "1" },
+      stdin: "input",
+      timeoutSeconds: 30,
+    });
+
+    expect(result).toEqual({ exitCode: 3, stdout: "clean\n", stderr: "warn\n" });
+    const [command] = fake.commands;
+    // The command runs behind the factory's `timeout` wrapper, as it did before the interface.
+    expect(command?.argv).toEqual(["timeout", "--kill-after=5", "30", "git", "status"]);
+    expect(command?.cwd).toBe("/workspace");
+    expect(command?.env).toEqual({ CI: "1" });
+    expect(command?.stdin).toBe("input");
+  });
+
+  it("sets the inactivity timeout, snapshots by name, watches the exit and destroys", async () => {
+    const fake = fakeSandbox();
+    const sandbox = new ContainerSandbox(fake);
+    sandbox.start({ image: "cloudflare/debian-trixie" });
+
+    await sandbox.setInactivityTimeout(1000);
+
+    expect(fake.inactivityTimeouts).toEqual([1000]);
+    expect(sandbox.running).toBe(true);
+
+    expect(await sandbox.snapshot({ name: "plan" })).toEqual({ id: "snapshot-1", size: 1024 });
+    expect(fake.snapshots).toEqual([{ name: "plan" }]);
+
+    // The watch settles when the destroy stops the sandbox.
+    const exited = sandbox.monitor();
+    await sandbox.destroy();
+    await exited;
+
+    expect(sandbox.running).toBe(false);
+    expect(fake.destroys).toBe(1);
+  });
+
+  it("fails every ask with a fixed reason when the deployment binds no container", async () => {
+    const sandbox = new ContainerSandbox(undefined);
+
+    expect(sandbox.running).toBe(false);
+    expect(() => sandbox.start({ image: "cloudflare/debian-trixie" })).toThrow(NO_CONTAINER_REASON);
+    for (const ask of [
+      () => sandbox.exec(["true"], { cwd: "/", env: {}, timeoutSeconds: 1 }),
+      () => sandbox.destroy(),
+      () => sandbox.monitor(),
+      () => sandbox.setInactivityTimeout(1000),
+      () => sandbox.snapshot({ name: "plan" }),
+    ]) {
+      await expect(ask()).rejects.toThrow(NO_CONTAINER_REASON);
+    }
   });
 });
