@@ -23,6 +23,8 @@ import {
 import { describeError, log } from "../log.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { type Disposition, QueuedSandboxAgent } from "../run-queue.ts";
+import type { CommandResult } from "../sandbox-agent.ts";
+import { WORKSPACE, truncateTail } from "../tools.ts";
 import { mayAskCaptain } from "./command.ts";
 import { CAPTAIN_STEP_BUDGET, MAX_NOT_TAKEN } from "./limits.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
@@ -46,6 +48,23 @@ const READ_PERMISSIONS: ReadPermissions = {
 /** The sandbox tools: in the turn's tool set, but active only once a sandbox exists (`docs/…` §5). */
 const SANDBOX_TOOLS = ["run_command", "write_file", "fetch_url"] as const;
 
+/**
+ * The git a deepen's fetch runs as, and its environment: the same settings `prepare()`'s fetch
+ * gets in `sandbox-agent.ts` (`TOKEN_GIT`, `TOKEN_GIT_ENV`), written again here because only the
+ * captain deepens a clone from a step of its own. The system git by absolute path, hooks off, a
+ * system-only PATH and no global or system config, so nothing a setup left in `$HOME` or `/etc`
+ * runs with the clone token, and the repository's `env` never applies.
+ */
+const DEEPEN_GIT = ["/usr/bin/git", "-c", "core.hooksPath=/dev/null"];
+const DEEPEN_GIT_ENV: Record<string, string> = {
+  PATH: "/usr/bin:/bin",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_TERMINAL_PROMPT: "0",
+};
+/** Time limit of one git command a deepen runs, in seconds. */
+const DEEPEN_GIT_TIMEOUT_S = 900;
+
 /** The repositories the allowlist allows, as the run's read-config step stored them. */
 const REPOSITORIES_KEY = "captainRepositories";
 /** The record of earlier requests on this thread (`record.ts`). */
@@ -57,6 +76,14 @@ const NOT_TAKEN_KEY = "captainNotTaken";
  * reads it to know which request its queue turned away when a newer one replaced it.
  */
 const QUEUE_PENDING_KEY = "pendingTrigger";
+
+/** What a deepen left the clone holding, as its step hands it back to the run. */
+export interface Deepened {
+  /** The commits the clone now reaches back from its head, as `git rev-list --count HEAD` counts. */
+  commits: number;
+  /** The commit the history reaches back from: the workspace's `HEAD`. */
+  headSha: string;
+}
 
 /** The strings `value` holds, for a value read back from storage. */
 function strings(value: unknown): string[] {
@@ -179,6 +206,101 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
       ...base,
       maxSteps: CAPTAIN_STEP_BUDGET,
       activeTools: [...READ_TOOL_NAMES, ...(this.container?.running === true ? SANDBOX_TOOLS : [])],
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // The clone's history, deepened in a step of the run's own (`docs/…` §5, decision D).
+
+  /**
+   * Fetches more of the clone's history into the sandbox `prepare()` started, so `git log`,
+   * `git blame` and `git bisect` reach back further. `cloneToken` is the deepen step's own
+   * read-only token: it reaches only the fetch, through git's environment config, and never argv,
+   * a file or a tool. `commits` is what the step already bounded.
+   *
+   * Reads only the sandbox `prepare()` started: it never starts one, so a sandbox that is gone
+   * fails here, and the run does not go on with an empty workspace.
+   */
+  async deepenHistory(
+    cloneToken: string,
+    commits: number,
+    options: { pullRequest?: number } = {},
+  ): Promise<Deepened> {
+    if (!Number.isInteger(commits) || commits < 1) throw new Error(`Invalid depth ${commits}`);
+    const container = this.container;
+    if (container === undefined || !container.running) {
+      throw new Error(
+        "The sandbox stopped since prepare(); its workspace is gone. Rerun the workflow.",
+      );
+    }
+    const shallow = await this.#deepenGit(container, ["rev-parse", "--is-shallow-repository"]);
+    // A clone `prepare()` made with full history has nothing to deepen.
+    if (shallow.stdout.trim() === "false") return await this.#deepened(container);
+    // GitHub keeps every pull request's head under refs/pull/, forks included: the same ref
+    // `prepare()` fetched, deepened here.
+    const refspec =
+      options.pullRequest === undefined
+        ? []
+        : [
+            `+refs/pull/${options.pullRequest}/head:refs/remotes/origin/pull/${options.pullRequest}`,
+          ];
+    const auth: Record<string, string> = {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${cloneToken}`)}`,
+    };
+    const fetched = await this.#deepenGit(
+      container,
+      ["fetch", `--deepen=${commits}`, "--no-tags", "origin", ...refspec],
+      { ...DEEPEN_GIT_ENV, ...auth },
+    );
+    if (fetched.exitCode !== 0) {
+      const output = truncateTail(`${fetched.stdout}${fetched.stderr}`, 4000);
+      throw new Error(
+        `git fetch --deepen=${commits} failed with exit code ${fetched.exitCode}\n${output}`,
+      );
+    }
+    return await this.#deepened(container);
+  }
+
+  /** What the clone now holds: the commits its head reaches back, and the head itself. */
+  async #deepened(container: Container): Promise<Deepened> {
+    const count = await this.#deepenGit(container, ["rev-list", "--count", "HEAD"]);
+    if (count.exitCode !== 0) {
+      throw new Error(`git rev-list failed with exit code ${count.exitCode}`);
+    }
+    const commits = Number.parseInt(count.stdout.trim(), 10);
+    if (!Number.isInteger(commits)) {
+      throw new Error(`git rev-list printed no count: ${JSON.stringify(count.stdout)}`);
+    }
+    const head = await this.#deepenGit(container, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    if (head.exitCode !== 0) {
+      throw new Error(`git rev-parse failed with exit code ${head.exitCode}`);
+    }
+    return { commits, headSha: head.stdout.trim() };
+  }
+
+  /**
+   * Runs one git command for a deepen, in `/workspace`, bounded by the factory's `timeout`
+   * wrapper. The fetch that carries the clone token runs `DEEPEN_GIT` with its locked `env`;
+   * the commands that only read the clone need neither, and run as `prepare()`'s do.
+   */
+  async #deepenGit(
+    container: Container,
+    args: string[],
+    env?: Record<string, string>,
+  ): Promise<CommandResult> {
+    const git = env === undefined ? ["git"] : DEEPEN_GIT;
+    const process = await container.exec(
+      ["timeout", "--kill-after=5", String(DEEPEN_GIT_TIMEOUT_S), ...git, ...args],
+      { cwd: WORKSPACE, ...(env === undefined ? {} : { env }) },
+    );
+    const output = await process.output();
+    const decoder = new TextDecoder();
+    return {
+      exitCode: output.exitCode,
+      stdout: decoder.decode(output.stdout),
+      stderr: decoder.decode(output.stderr),
     };
   }
 

@@ -1,8 +1,11 @@
 /**
  * What every agent's Workflow does the same way: step retry settings, the body of the prepare
- * step, which owns the clone token, and reading the sandbox's changes.
+ * step, which owns the clone token, the captain's deepen step, which owns its own, and reading
+ * the sandbox's changes.
  */
 import { NonRetryableError } from "cloudflare:workflows";
+import type { CaptainAgent, Deepened } from "./captain/agent.ts";
+import { captainHistoryDepth } from "./captain/limits.ts";
 import { isUnsupportedModeError } from "./changes.ts";
 import { defaultBranchHead, readEnvironment } from "./environment.ts";
 import {
@@ -59,6 +62,16 @@ export const CLEANUP_STEP = {
 } as const;
 
 /**
+ * Retries for the captain's deepen step, which fetches more of the clone's history into a sandbox
+ * `prepare()` started. The timeout stays under the clone token's lifetime, as `PREPARE_STEP`'s
+ * does: `deepenSandbox()` mints the token once per attempt, so a retry carries a fresh one.
+ */
+export const DEEPEN_STEP = {
+  retries: { limit: 2, delay: "1 minute", backoff: "constant" },
+  timeout: "20 minutes",
+} as const;
+
+/**
  * The prepare step: clones `repo` into the agent's sandbox, set up by the repository's
  * environment when its default branch defines one. The repository's environment and models
  * (`.agents/environment.json`, `.agents/models.json`) are read here, through the GitHub API at
@@ -107,6 +120,38 @@ export async function prepareSandbox(
     });
     log("prepared", { runId, ...prepared });
     return prepared;
+  } finally {
+    await read.revoke().catch((error: unknown) => {
+      log("clone-token-revoke-failed", { runId, ...describeError(error) }, "warn");
+    });
+  }
+}
+
+/**
+ * The captain's deepen step: more of the clone's history, fetched into the sandbox `prepare()`
+ * started (`docs/design/captain-agent.md` §5). The turn asks for commits; `captainHistoryDepth()`
+ * bounds them by `MAX_CAPTAIN_HISTORY_COMMITS`, so one request cannot fetch more than the factory
+ * allows.
+ *
+ * The read-only clone token is created and revoked here, inside the step, as `prepareSandbox()`'s
+ * is, and reaches only the fetch, through git's own environment config: the sandbox's later
+ * commands, the agent's tools and every step result are without it. Only `prepare()` starts a
+ * sandbox, so a sandbox that is gone fails this step instead of starting an empty one.
+ */
+export async function deepenSandbox(
+  agent: Pick<CaptainAgent, "deepenHistory">,
+  creds: AppCredentials,
+  repo: string,
+  runId: string,
+  commits: number,
+  options?: { pullRequest?: number },
+): Promise<Deepened> {
+  const depth = captainHistoryDepth(commits);
+  const read = await createReadToken(creds, parseRepo(repo));
+  try {
+    const deepened = await agent.deepenHistory(read.token, depth, options);
+    log("deepened", { runId, requested: commits, depth, ...deepened });
+    return deepened;
   } finally {
     await read.revoke().catch((error: unknown) => {
       log("clone-token-revoke-failed", { runId, ...describeError(error) }, "warn");

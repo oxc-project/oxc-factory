@@ -3,8 +3,11 @@
  *
  * The run re-reads the comment by its id and checks live that its author is a maintainer, reads the
  * context around it as data, runs one agent turn with the typed GitHub read tools, and posts one
- * reply. Every write happens here, in a step: the agent returns its answer through the report tool,
- * and the token its reads run on never leaves its Durable Object.
+ * reply. A turn that needs code asks for a sandbox, or for more of the clone's history, and the run
+ * gives it that in a step of its own and continues the same conversation (`docs/design/captain-agent.md`
+ * §5, decisions D and E). Every write happens here, in a step: the agent returns its answer through
+ * the report tool, the token its reads run on never leaves its Durable Object, and a deepen's clone
+ * token never leaves its step.
  */
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
@@ -19,8 +22,17 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import { CLEANUP_STEP, GITHUB_RETRY, readSkillAt } from "../steps.ts";
-import type { CaptainAgent } from "./agent.ts";
+import type { PrepareOptions, Prepared } from "../sandbox-agent.ts";
+import {
+  CLEANUP_STEP,
+  DEEPEN_STEP,
+  GITHUB_RETRY,
+  PREPARE_STEP,
+  deepenSandbox,
+  prepareSandbox,
+  readSkillAt,
+} from "../steps.ts";
+import type { CaptainAgent, Deepened } from "./agent.ts";
 import {
   CAPTAIN_CONFIG_PATH,
   appInstalled,
@@ -34,9 +46,15 @@ import {
   type CaptainRefusal,
 } from "./command.ts";
 import { readLinked, readThread } from "./context.ts";
-import { CAPTAIN_STEP_BUDGET, CAPTAIN_STEP_MS, MAX_CONTINUATIONS } from "./limits.ts";
+import {
+  CAPTAIN_STEP_BUDGET,
+  CAPTAIN_STEP_MS,
+  MAX_CONTINUATIONS,
+  MAX_NEEDS_CONTINUATIONS,
+} from "./limits.ts";
 import {
   SKILL_PATH,
+  answerContinuePrompt,
   answerPrompt,
   budgetSection,
   type CaptainRequest,
@@ -72,10 +90,21 @@ interface LoadedRequest {
   text: string;
 }
 
+/** Why a turn ended without a report: as the factory reads its end, not as the turn tells it. */
+type TurnShortfall = "no-output" | "invalid" | "out-of-time";
+
+/** A turn's end: the report it returned, or why it returned none. */
+interface TurnEnd {
+  /** The report the turn returned, or null when it returned none. */
+  report: AnswerReport | null;
+  /** Why it returned none, when it did not. */
+  shortfall?: TurnShortfall;
+}
+
 /** Whether a report can be posted, or what the turn must return instead. */
 type Check =
   | { ok: true }
-  | { ok: false; why: "no-report" }
+  | { ok: false; why: "no-report"; shortfall: TurnShortfall }
   | { ok: false; why: "problem"; problem: ReportProblem }
   | { ok: false; why: "needs"; needs: CaptainNeeds };
 
@@ -87,13 +116,21 @@ const PROBLEMS: Readonly<Record<ReportProblem, string>> = {
     "your report's `needs` asked for nothing: say `{ sandbox: true }` or `{ history: <commits> }`, or answer",
 };
 
+/** What a turn that returned no report says, in one fixed line each. */
+const SHORTFALLS: Readonly<Record<TurnShortfall, string>> = {
+  "no-output":
+    "your last response did not return the answer report: it ended without the report tool",
+  invalid: "the arguments your last response sent to the report tool did not match the schema",
+  "out-of-time": `your last turn ran out of its ${CAPTAIN_STEP_MS} before it returned a report`,
+};
+
 /** The continuation prompt after a report the factory cannot use. */
 function unusablePrompt(check: Check): string {
   const why =
     check.ok || check.why === "needs"
       ? ""
       : check.why === "no-report"
-        ? "your last response did not return the answer report: it ended without the report tool, or the arguments it sent did not match the schema"
+        ? SHORTFALLS[check.shortfall]
         : PROBLEMS[check.problem];
   return [
     `The factory cannot post your last report: ${why}.`,
@@ -104,19 +141,18 @@ function unusablePrompt(check: Check): string {
 }
 
 /**
- * The continuation prompt after a report that asks for a sandbox or more history. This version of
- * the captain answers from GitHub reads alone: the step that prepares a sandbox for a turn that
- * asked for one comes later (`docs/design/captain-agent.md` §5).
+ * The continuation prompt when a request has had all the sandbox and history steps it may
+ * (`MAX_NEEDS_CONTINUATIONS`): the turn answers with what it already has.
  */
-function needsPrompt(needs: CaptainNeeds): string {
+function needsRefusedPrompt(needs: CaptainNeeds): string {
   const asked = [
     needs.sandbox ? "a sandbox" : "",
     needs.history > 0 ? `git history deepened to ${needs.history} commits` : "",
   ].filter((part) => part !== "");
   return [
-    `The factory cannot give this turn ${asked.join(" or ")}: this version of the captain answers from GitHub reads alone.`,
+    `The factory cannot give this turn ${asked.join(" or ")}: this request has had all ${MAX_NEEDS_CONTINUATIONS} sandbox and history steps the factory allows.`,
     "",
-    "Answer the request with what the read tools show, and say in one line what you could not check. Do not ask for a sandbox or more history again.",
+    "Answer the request with what you have, and say in one line what you could not check. Do not ask for a sandbox or more history again.",
     "",
     ...budgetSection(CAPTAIN_STEP_BUDGET),
     "Return the answer report now.",
@@ -125,7 +161,9 @@ function needsPrompt(needs: CaptainNeeds): string {
 
 /** The continuation prompt for `check`. */
 function continuationPrompt(check: Check): string {
-  return check.ok || check.why !== "needs" ? unusablePrompt(check) : needsPrompt(check.needs);
+  return check.ok || check.why !== "needs"
+    ? unusablePrompt(check)
+    : needsRefusedPrompt(check.needs);
 }
 
 /**
@@ -334,7 +372,12 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
       subject: { kind: context.thread.kind, number: trigger.issue },
     };
 
-    let report = await this.#turn(
+    // The pull request the request sits on, if any: the sandbox is checked out at its head, and a
+    // deepen fetches its ref, so a bisect sees what the pull request changed.
+    const pullRequest =
+      request.subject.kind === "pull_request" ? request.subject.number : undefined;
+
+    let turn = await this.#turn(
       step,
       runId,
       "answer",
@@ -349,8 +392,15 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         steps: CAPTAIN_STEP_BUDGET,
       }),
     );
-    // A report the factory cannot use gets one continuation, and a turn that asked for a sandbox
-    // one that tells it to answer without it; a request gets at most `MAX_CONTINUATIONS`.
+    // A turn that asked for a sandbox or more of the clone's history gets it, in a step of its own,
+    // and continues in the same conversation (`docs/design/captain-agent.md` §5, decisions D and E);
+    // a turn that returned no usable report continues too, rather than ending the run with no reply.
+    // A request gets at most `MAX_NEEDS_CONTINUATIONS` sandbox and history steps, and at most
+    // `MAX_CONTINUATIONS` other continuations.
+    let prepared: Prepared | null = null;
+    let deepened: Deepened | null = null;
+    let needsRounds = 0;
+    let reportRounds = 0;
     for (let round = 1; ; round++) {
       const check = await step.do(
         round === 1 ? "check-report" : `check-report-${round}`,
@@ -358,27 +408,89 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
           // The turn is over: its read token is revoked here, in a step, so it never lives past
           // the turn, and the Durable Object holds none between the run's steps.
           await this.agent.endTurn();
-          if (report === null) return { ok: false, why: "no-report" };
-          const problem = reportProblem(report);
+          if (turn.report === null) {
+            return { ok: false, why: "no-report", shortfall: turn.shortfall ?? "no-output" };
+          }
+          const problem = reportProblem(turn.report);
           if (problem !== null) return { ok: false, why: "problem", problem };
-          const needs = needsOf(report);
+          const needs = needsOf(turn.report);
           if (needs !== null) return { ok: false, why: "needs", needs };
           return { ok: true };
         },
       );
       if (check.ok) break;
-      if (round > MAX_CONTINUATIONS) {
+      if (check.why === "needs" && needsRounds < MAX_NEEDS_CONTINUATIONS) {
+        needsRounds += 1;
+        const needs = check.needs;
+        // The history a turn asks for lives in the clone, so a request for history alone gets the
+        // sandbox that holds it too. One sandbox per run: `prepare()` starts a fresh one, so a
+        // second call would throw away the clone the earlier steps deepened.
+        if (prepared === null && (needs.sandbox || needs.history > 0)) {
+          prepared = await step.do(
+            `prepare-${round}`,
+            PREPARE_STEP,
+            async (): Promise<Prepared> => {
+              const options: PrepareOptions = {};
+              if (pullRequest !== undefined) {
+                const { github } = await connectApp(this.#creds, this.#repo);
+                const { data } = await github.rest.pulls.get({
+                  ...this.#repo,
+                  pull_number: pullRequest,
+                });
+                options.pullRequest = { number: data.number, sha: data.head.sha };
+              }
+              const result = await prepareSandbox(this.agent, this.#creds, repo, runId, options);
+              log("captain-prepared", { runId, comment: request.comment, ...result });
+              return result;
+            },
+          );
+        }
+        if (needs.history > 0) {
+          deepened = await step.do(`deepen-${round}`, DEEPEN_STEP, () =>
+            deepenSandbox(
+              this.agent,
+              this.#creds,
+              repo,
+              runId,
+              needs.history,
+              pullRequest === undefined ? undefined : { pullRequest },
+            ),
+          );
+        }
+        await step.do(`continue-${round}`, async () => {
+          log("captain-continue", { runId, round, why: "needs", needs, prepared, deepened });
+        });
+        turn = await this.#turn(
+          step,
+          runId,
+          `answer-continue-${round}`,
+          answerContinuePrompt({
+            repo,
+            headSha: prepared?.headSha ?? config.headSha,
+            request,
+            needs: { sandbox: prepared !== null, history: deepened?.commits ?? 0 },
+            pullRequest: pullRequest !== undefined,
+            steps: CAPTAIN_STEP_BUDGET,
+          }),
+        );
+        continue;
+      }
+      // A report the factory cannot use, or a request that has had all the sandbox and history
+      // steps it may: one continuation more, then the run ends with no reply.
+      if (reportRounds >= MAX_CONTINUATIONS) {
         const reason = "the turn returned no answer the factory could post";
         await step.do("record-no-report", async () => {
           log("run-end", { runId, status: "no-report", reason, check }, "warn");
         });
         return { status: "no-report", reason };
       }
+      reportRounds += 1;
       await step.do(`continue-${round}`, async () => {
-        log("captain-continue", { runId, round, check });
+        log("captain-continue", { runId, round, why: check.why, check });
       });
-      report = await this.#turn(step, runId, `answer-continue-${round}`, continuationPrompt(check));
+      turn = await this.#turn(step, runId, `answer-continue-${round}`, continuationPrompt(check));
     }
+    const report = turn.report;
     if (report === null) throw new Error("the answer loop ended without a report");
 
     // The run's one reply, under its marker, so a retried step updates it. The fixed notes for the
@@ -459,23 +571,25 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
   }
 
   /**
-   * One answer turn, `step.prompt` step `name`: its report; null when the turn ended without one,
-   * either as text alone (`TurnFailure` `no-output`, read in a step from the submission the error
-   * names) or with arguments the report schema refused, which the run continues once
-   * (`docs/design/captain-agent.md` §5). Any other failure is thrown.
+   * One answer turn, `step.prompt` step `name`: its report, or why it returned none — as text
+   * alone (`TurnFailure` `no-output`, read in a step from the submission the error names), with
+   * arguments the report schema refused, or out of its time (`docs/design/captain-agent.md` §5).
+   * Any other failure is thrown. The run continues a turn that returned no report, so what it read
+   * and ran is not lost with it.
    */
   async #turn(
     step: ThinkWorkflowStep,
     runId: string,
     name: string,
     prompt: string,
-  ): Promise<AnswerReport | null> {
+  ): Promise<TurnEnd> {
     try {
-      return await step.prompt(name, {
+      const report = await step.prompt(name, {
         prompt,
         output: answerReportSchema,
         timeout: CAPTAIN_STEP_MS,
       });
+      return { report };
     } catch (error) {
       const { name: errorName, submissionId } = (error ?? {}) as {
         name?: unknown;
@@ -485,7 +599,15 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         await step.do(`${name}-invalid`, async () => {
           log("captain-report-invalid", { runId, step: name, ...describeError(error) }, "warn");
         });
-        return null;
+        return { report: null, shortfall: "invalid" };
+      }
+      // The turn outgrew its time: the factory continues the conversation with a fresh turn
+      // rather than failing the run, as it does for one that returned no report.
+      if (errorName === "ThinkPromptTimeoutError") {
+        await step.do(`${name}-timeout`, async () => {
+          log("captain-turn-timeout", { runId, step: name, timeout: CAPTAIN_STEP_MS }, "warn");
+        });
+        return { report: null, shortfall: "out-of-time" };
       }
       if (errorName !== "ThinkPromptError" || typeof submissionId !== "string") throw error;
       const noOutput = await step.do(`${name}-ended`, async () => {
@@ -493,7 +615,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         return failure?.kind === "no-output";
       });
       if (!noOutput) throw error;
-      return null;
+      return { report: null, shortfall: "no-output" };
     }
   }
 }
