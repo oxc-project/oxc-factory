@@ -46,14 +46,14 @@
     {
       "question": "q6",
       "asked_at": "2026-12-17T14:18:15.985Z",
-      "kind": "recommended",
-      "option": "a",
+      "kind": "option",
+      "option": "b",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Dunqing",
+      "at": "2026-12-17T14:22:59Z",
       "comment": null
     }
   ],
   "replan": false,
-  "answers_read_through": 7756890313
+  "answers_read_through": 7808860505
 }
