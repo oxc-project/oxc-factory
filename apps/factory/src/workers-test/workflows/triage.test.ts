@@ -5,7 +5,8 @@
  * and hands it to the issue's plan agent (#78), whose bug run writes the one-task board, which
  * waits for a writer's `plan: approved` whoever filed the bug. Triage
  * writes no fix: no `factory/triage-<n>` branch, no pull request, no second model turn. A run
- * whose issue gains a `plan:` label mid-run stands down instead, posting nothing (#107).
+ * whose issue gains a `plan:` label mid-run stands down instead, posting nothing (#107), and a
+ * run that fails posts one short comment, or nothing when the issue has gone to the plan agent.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { BOARD_FILE } from "../../plan/board.ts";
@@ -209,6 +210,106 @@ describe("the triage Workflow", () => {
       expect(await plans.get()).toHaveLength(0);
       // The run reached the investigation, so the label landed mid-run, not before it.
       expect(fakeModel().requests).toHaveLength(1);
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
+
+  it("posts one short comment when the run fails, naming the run and how to try again", async () => {
+    // Workers AI refuses the turn (a 413, past the context window, for the primary and for the
+    // fallback), so the run ends errored: it marks the issue failed and posts one comment. The
+    // error's own text never reaches the issue, and the comment keeps its own marker.
+    fakeModel().answers([{ errorStatus: 413, errorMessage: "The prompt is too long" }]);
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    const trigger = opened("delivery-4");
+    const runId = triageRunId(trigger);
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("errored");
+      const issue = fakeGitHub().issue(ISSUE)!;
+      expect(issue.labels.map((label) => label.name)).toContain(STATE_LABELS.failed.name);
+      expect(issue.comments).toHaveLength(1);
+      const body = issue.comments[0]!.body;
+      expect(body).toContain(`\`${runId}\``);
+      expect(body).toContain("`/triage`");
+      expect(body).not.toContain("too long");
+      expect(body).not.toContain("Fake model error");
+
+      // A second failure finds the comment the first one posted: the marker is the same for
+      // every failed run, so the issue keeps one.
+      const again = opened("delivery-6");
+      const second = await startRun({
+        workflow: "TRIAGE_WORKFLOW",
+        agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+        id: triageRunId(again),
+        params: again,
+      });
+      try {
+        await second.waitForStatus("errored");
+      } finally {
+        await second.dispose();
+      }
+      const after = fakeGitHub().issue(ISSUE)!;
+      expect(after.comments).toHaveLength(1);
+      expect(after.comments[0]!.body).toContain(`\`${triageRunId(again)}\``);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("posts nothing when a failed run's issue has gone to the plan agent", async () => {
+    // The writer's `plan: run` lands while the turn runs. The failure skips the issue exactly
+    // where the run's label check does: no state label, and no comment.
+    fakeModel()
+      .answers([{ errorStatus: 413 }])
+      .hold();
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    // Nothing may start the plan agent: the hand-off is not this run's to make any more.
+    const plans = await trackAll("PLAN_WORKFLOW");
+    const trigger = opened("delivery-5");
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      // load-issue read the issue and set `triage: in progress`.
+      expect(await run.step("load-issue")).toMatchObject({ since: expect.any(String) });
+      const before = fakeGitHub().issue(ISSUE)!;
+      fakeGitHub().labelIssue(ISSUE, "plan: run", {
+        actor: "maintainer",
+        at: new Date(Date.parse(before.createdAt) + 60_000).toISOString(),
+      });
+      // The turn fails now, after the label.
+      fakeModel().release();
+      await run.waitForStatus("errored");
+
+      const issue = fakeGitHub().issue(ISSUE)!;
+      expect(issue.labels.map((label) => label.name)).toEqual(["plan: run"]);
+      expect(issue.comments).toEqual([]);
+      expect(
+        fakeGitHub().requests.filter(
+          (request) => request.method === "POST" && request.url.endsWith("/comments"),
+        ),
+      ).toEqual([]);
+      expect(await plans.get()).toHaveLength(0);
     } finally {
       await run.dispose();
       await plans.dispose();

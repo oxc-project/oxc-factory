@@ -6,6 +6,8 @@ import {
   MAX_HAND_OFF_FILES,
   bugHandOff,
   commentMarker,
+  failureComment,
+  failureMarker,
   handOffFiles,
   investigationSchema,
   nextStep,
@@ -323,6 +325,28 @@ describe("planHandOff", () => {
 
   it("hands off on any plan: label, however it is spelled", () => {
     expect(planHandOff([" Plan: Ready", "triage: in progress"], [])?.label).toBe(" Plan: Ready");
+  });
+});
+
+describe("failureComment", () => {
+  it("names the run and how to try again, and nothing else", () => {
+    const body = failureComment("triage-78-delivery-4");
+    expect(body).toBe(
+      [
+        failureMarker(),
+        "The triage run failed. See the run log (`triage-78-delivery-4`). A maintainer can comment `/triage` to try again.",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps a fixed marker of its own, apart from the run's report", () => {
+    // A failure after the run's own comment must not replace the report, and a second failure
+    // must find the comment the first one posted.
+    expect(failureMarker()).not.toContain("triage-78-delivery-4");
+    expect(failureMarker()).not.toBe(commentMarker("triage-78-delivery-4"));
+    expect(failureComment("triage-78-delivery-4")).not.toContain(
+      commentMarker("triage-78-delivery-4"),
+    );
   });
 });
 

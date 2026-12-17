@@ -203,6 +203,26 @@ export function commentMarker(runId: string): string {
   return `<!-- oxc-factory:triage run=${runId} -->`;
 }
 
+/**
+ * Identifies the comment of a failed run (`failureComment()`). Fixed, not per run, so a failure
+ * that comes after the run's own comment never replaces the report, and repeated failures keep
+ * one comment.
+ */
+export function failureMarker(): string {
+  return "<!-- oxc-factory:triage failed -->";
+}
+
+/**
+ * The comment of a run that failed: the run id, and how to try again. It never quotes the error:
+ * the error's text can hold anything the agent read, and the run log has it.
+ */
+export function failureComment(runId: string): string {
+  return [
+    failureMarker(),
+    `The triage run failed. See the run log (\`${runId}\`). A maintainer can comment \`/triage\` to try again.`,
+  ].join("\n");
+}
+
 const HEADLINES: Record<TriageState, string> = {
   inProgress: "in progress",
   needsInfo: "more information needed",
