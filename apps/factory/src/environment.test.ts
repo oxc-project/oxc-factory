@@ -8,13 +8,21 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_FILED_PER_DAY,
   DEFAULT_INSTANCE,
+  DEFAULT_SANDBOX_BACKEND,
+  DEFAULT_SANDBOX_MAX_JOBS,
+  DEFAULT_SANDBOX_START_MS,
   MAX_BUILD_MS,
   MAX_CHECK_MS,
   MAX_FILED_PER_DAY,
   MAX_ENVIRONMENT_BYTES,
+  MAX_SANDBOX_MAX_JOBS,
+  MAX_SANDBOX_START_MS,
   MIN_BUILD_MS,
   MIN_CHECK_MS,
   MIN_FILED_PER_DAY,
+  MIN_SANDBOX_MAX_JOBS,
+  MIN_SANDBOX_START_MS,
+  SANDBOX_BACKENDS,
   blobShasInTree,
   cacheKeyFiles,
   chooseEnvironmentStart,
@@ -25,10 +33,13 @@ import {
   readEnvironment,
   readRepositoryConfig,
   recordBuildFailure,
+  sandboxAllowed,
   sandboxLimits,
+  sandboxRefusal,
   unexpectedGitConfig,
   type DeploymentCaps,
   type Environment,
+  type SandboxBackend,
   type TreeEntries,
 } from "./environment.ts";
 import type { Octokit } from "./github.ts";
@@ -54,6 +65,7 @@ const FULL_CONFIG = {
   cache_key_files: ["pnpm-workspace.yaml", "apps/web/package.json"],
   instance: { vcpu: 4, memory_mib: 12288, disk_mb: 20480 },
   build_timeout_ms: 20 * 60 * 1000,
+  sandbox: { backend: "runner", max_jobs: 6, start_timeout_ms: 20 * 60 * 1000 },
   checks: {
     full: { command: "just lint", timeout_ms: 20 * 60 * 1000 },
     fix: { command: "just fmt", timeout_ms: 5 * 60 * 1000 },
@@ -107,6 +119,11 @@ describe("parseEnvironment", () => {
       fix: { command: "vp run ready:changed", timeout_ms: 30 * 60 * 1000 },
     });
     expect(parsed.environment.build_cache).toEqual({ paths: [], key_files: [] });
+    expect(parsed.environment.sandbox).toEqual({
+      backend: "container",
+      max_jobs: 4,
+      start_timeout_ms: 10 * 60 * 1000,
+    });
     expect(parsed.environment.pull_request).toEqual({ title_pattern: null, body_lines: [] });
     expect(parsed.environment.labels).toEqual({ priority_prefix: null, area_prefix: null });
     expect(parsed.environment.triage).toEqual({
@@ -287,6 +304,60 @@ describe("parseEnvironment", () => {
     expect(errorOf({ setup: "x", review: { scope: "some" } })).toMatch(/review\.scope/);
   });
 
+  it("runs the container when the file names no sandbox key", () => {
+    const parsed = parseEnvironment(JSON.stringify({ setup: "x" }));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.environment.sandbox).toEqual({
+      backend: "container",
+      max_jobs: DEFAULT_SANDBOX_MAX_JOBS,
+      start_timeout_ms: DEFAULT_SANDBOX_START_MS,
+    });
+    expect(DEFAULT_CONFIG.sandbox.backend).toBe(DEFAULT_SANDBOX_BACKEND);
+  });
+
+  it("takes the runner, with its job and start limits, and fills the ones it leaves out", () => {
+    const parsed = parseEnvironment(
+      JSON.stringify({
+        setup: "x",
+        sandbox: { backend: "runner", max_jobs: 2, start_timeout_ms: 60 * 1000 },
+      }),
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.environment.sandbox).toEqual({
+      backend: "runner",
+      max_jobs: 2,
+      start_timeout_ms: 60 * 1000,
+    });
+    const bare = parseEnvironment(JSON.stringify({ setup: "x", sandbox: { backend: "runner" } }));
+    if (!bare.ok) throw new Error(bare.error);
+    expect(bare.environment.sandbox).toEqual({
+      backend: "runner",
+      max_jobs: DEFAULT_SANDBOX_MAX_JOBS,
+      start_timeout_ms: DEFAULT_SANDBOX_START_MS,
+    });
+    expect(parseEnvironment(JSON.stringify({ setup: "x", sandbox: {} })).ok).toBe(true);
+  });
+
+  it("refuses a backend the factory does not have, and limits outside their range", () => {
+    for (const backend of ["lambda", "Runner", "", 1, null]) {
+      expect(errorOf({ setup: "x", sandbox: { backend } })).toMatch(/sandbox\.backend/);
+    }
+    for (const max_jobs of [MIN_SANDBOX_MAX_JOBS - 1, MAX_SANDBOX_MAX_JOBS + 1, 1.5, "4"]) {
+      expect(errorOf({ setup: "x", sandbox: { max_jobs } })).toMatch(/sandbox\.max_jobs/);
+    }
+    for (const start_timeout_ms of [
+      MIN_SANDBOX_START_MS - 1,
+      MAX_SANDBOX_START_MS + 1,
+      0,
+      "600000",
+    ]) {
+      expect(errorOf({ setup: "x", sandbox: { start_timeout_ms } })).toMatch(
+        /sandbox\.start_timeout_ms/,
+      );
+    }
+    expect(errorOf({ setup: "x", sandbox: { backend: "runner", vcpu: 2 } })).toMatch(/sandbox/);
+  });
+
   it("refuses a switch that is not a boolean", () => {
     expect(errorOf({ setup: "x", triage: { shadow: "yes" } })).toMatch(/triage\.shadow/);
     expect(errorOf({ setup: "x", triage: { fast_path: 1 } })).toMatch(/triage\.fast_path/);
@@ -322,6 +393,7 @@ describe("deploymentCaps", () => {
         FACTORY_MAX_BUILD_MS: "",
         FACTORY_MAX_FILED_PER_DAY: "",
         FACTORY_MAX_CACHE_BYTES: "",
+        FACTORY_SANDBOX_BACKENDS: "",
       }),
     ).toEqual(DEFAULT_CAPS);
   });
@@ -333,12 +405,14 @@ describe("deploymentCaps", () => {
         FACTORY_MAX_BUILD_MS: "1200000",
         FACTORY_MAX_FILED_PER_DAY: "8",
         FACTORY_MAX_CACHE_BYTES: "1073741824",
+        FACTORY_SANDBOX_BACKENDS: "container,runner",
       }),
     ).toEqual({
       maxInstance: "standard-3",
       maxBuildMs: 1_200_000,
       maxFiledPerDay: 8,
       maxCacheBytes: 1_073_741_824,
+      sandboxBackends: ["container", "runner"],
     });
   });
 
@@ -369,6 +443,35 @@ describe("deploymentCaps", () => {
       deploymentCaps({ FACTORY_MAX_FILED_PER_DAY: String(MAX_FILED_PER_DAY * 2) }).maxFiledPerDay,
     ).toBe(MAX_FILED_PER_DAY);
   });
+
+  it("allows the container only when the backend binding is absent, empty or invalid", () => {
+    for (const FACTORY_SANDBOX_BACKENDS of [
+      undefined,
+      "",
+      " ",
+      ",",
+      "runnerr",
+      "container,runnerr",
+      "lambda",
+      "Container",
+    ]) {
+      expect(deploymentCaps({ FACTORY_SANDBOX_BACKENDS }).sandboxBackends).toEqual(["container"]);
+    }
+    expect(DEFAULT_CAPS.sandboxBackends).toEqual(["container"]);
+  });
+
+  it("allows the runner only when the binding names it", () => {
+    expect(deploymentCaps({ FACTORY_SANDBOX_BACKENDS: "runner" }).sandboxBackends).toEqual([
+      "runner",
+    ]);
+    expect(
+      deploymentCaps({ FACTORY_SANDBOX_BACKENDS: " runner , container " }).sandboxBackends,
+    ).toEqual(["container", "runner"]);
+    expect(deploymentCaps({ FACTORY_SANDBOX_BACKENDS: "runner,runner" }).sandboxBackends).toEqual([
+      "runner",
+    ]);
+    expect(SANDBOX_BACKENDS).toEqual(["container", "runner"]);
+  });
 });
 
 describe("filedPerDay", () => {
@@ -389,12 +492,49 @@ describe("filedPerDay", () => {
   });
 });
 
+describe("sandboxAllowed", () => {
+  const container = deploymentCaps({});
+  const both = deploymentCaps({ FACTORY_SANDBOX_BACKENDS: "container,runner" });
+
+  it("allows the backend the deployment lists, and refuses the others with a fixed reason", () => {
+    expect(sandboxAllowed("container", container)).toBe(true);
+    expect(sandboxAllowed("runner", container)).toBe(false);
+    expect(sandboxRefusal("container", container)).toBeNull();
+    expect(sandboxRefusal("runner", container)).toBe(
+      "the deployment does not allow the runner sandbox backend (it allows container)",
+    );
+    expect(sandboxAllowed("runner", both)).toBe(true);
+    expect(sandboxRefusal("runner", both)).toBeNull();
+  });
+
+  it("refuses the runner when the deployment's binding is a typo, or the runner alone", () => {
+    const typo = deploymentCaps({ FACTORY_SANDBOX_BACKENDS: "runnerr" });
+    expect(sandboxAllowed("runner", typo)).toBe(false);
+    expect(sandboxRefusal("runner", typo)).toBe(
+      "the deployment does not allow the runner sandbox backend (it allows container)",
+    );
+    const runnerOnly = deploymentCaps({ FACTORY_SANDBOX_BACKENDS: "runner" });
+    expect(sandboxAllowed("container", runnerOnly)).toBe(false);
+    expect(sandboxRefusal("container", runnerOnly)).toBe(
+      "the deployment does not allow the container sandbox backend (it allows runner)",
+    );
+  });
+
+  it("allows the container alone for every backend when the deployment sets no binding", () => {
+    const allowed: SandboxBackend[] = SANDBOX_BACKENDS.filter((backend) =>
+      sandboxAllowed(backend, DEFAULT_CAPS),
+    );
+    expect(allowed).toEqual(["container"]);
+  });
+});
+
 describe("sandboxLimits", () => {
   const caps: DeploymentCaps = {
     maxInstance: "standard-3",
     maxBuildMs: 15 * 60 * 1000,
     maxFiledPerDay: DEFAULT_FILED_PER_DAY,
     maxCacheBytes: 1024,
+    sandboxBackends: ["container"],
   };
 
   it("keeps an instance and a build limit within the caps", () => {

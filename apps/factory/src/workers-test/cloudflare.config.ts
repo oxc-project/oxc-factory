@@ -153,11 +153,17 @@ export default defineConfig({
       ),
       /**
        * The deployment's caps on what a repository's `.agents/environment.json` may ask for,
-       * as in production (`src/environment.ts`): the largest instance, build limit and cache.
+       * as in production (`src/environment.ts`): the largest instance, build limit and cache,
+       * and the sandbox backends a repository may ask for.
        */
       FACTORY_MAX_INSTANCE: bindings.text("standard-4"),
       FACTORY_MAX_BUILD_MS: bindings.text(String(30 * 60 * 1000)),
       FACTORY_MAX_CACHE_BYTES: bindings.text(String(20 * 1024 ** 3)),
+      /**
+       * The sandbox backends a repository may ask for, as in production: both here, so the tests
+       * cover the runner as well as the container.
+       */
+      FACTORY_SANDBOX_BACKENDS: bindings.text("container,runner"),
       // The six secrets are fake: nothing in the tests signs a webhook or reaches GitHub for real.
       AI_GATEWAY_ACCOUNT_ID: bindings.text("test-ai-gateway-account-id"),
       AI_GATEWAY_API_TOKEN: bindings.text("test-ai-gateway-api-token"),
