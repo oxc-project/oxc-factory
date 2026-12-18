@@ -47,6 +47,16 @@ export const MAX_ANSWER_CHARS = 2000;
 /** Most pieces of task feedback a board holds while it waits for its re-plan. */
 export const MAX_FEEDBACK = 20;
 
+/**
+ * Most settled questions a board holds. Per q1 = a, each approval settles up to `MAX_QUESTIONS`
+ * recommendations, and #237 was at six already. 16 covers a direction that settles two rounds of
+ * design questions (`MAX_DESIGN_QUESTIONS` + `MAX_DESIGN_QUESTIONS`), a tasks board's five open
+ * questions and one approval's five recommendations (6 + 5 + 5). The status comment's bound clips
+ * each settled line so 16 fit, and the plan step refuses a plan whose carried settled list plus
+ * its open questions pass it: the cap is a stop with a clear error, never a silent drop.
+ */
+export const MAX_SETTLED = 16;
+
 /** The letters a question's options take, in order. */
 export const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
 export type OptionLetter = (typeof OPTION_LETTERS)[number];
@@ -139,7 +149,7 @@ export const planOutputSchema = z.object({
   questions: z
     .array(
       z.object({
-        id: z.string().describe("q1, q2, ... in order"),
+        id: z.string().describe("q1, q2, ...; a new question takes an id no settled entry uses"),
         text: z.string().describe("At most 1000 characters: the decision a maintainer must make"),
         options: planOptions.describe(
           "2 to 4 options, each a plain string of at most 300 characters, not an object; the factory letters them a, b, c, d in order",
@@ -184,7 +194,7 @@ export const questionsOutputSchema = z.object({
   questions: z
     .array(
       z.object({
-        id: z.string().describe("q1, q2, ... in order"),
+        id: z.string().describe("q1, q2, ...; a new question takes an id no settled entry uses"),
         text: z.string().describe("At most 1000 characters: the decision a maintainer must make"),
         options: planOptions.describe(
           "2 to 4 options, each a plain string of at most 300 characters, not an object; the factory letters them a, b, c, d in order",
@@ -278,6 +288,23 @@ export interface BoardAnswer {
 }
 
 /**
+ * One answered question, whole, on `board.json`'s `settled` list: the question as it was asked
+ * and the answer a writer gave it. The entry is flat, so the answer check reads it as a question
+ * with its answer (`settledAnswerErrors()`), and the website's question view shows it as it shows
+ * an open one. It names no `tasks`: a settled question is asked before any task it would change,
+ * so its answer is given to every task (`answersForTask()`).
+ */
+export interface SettledEntry {
+  id: string;
+  text: string;
+  options: Partial<Record<OptionLetter, string>>;
+  recommended: OptionLetter;
+  /** The question's kind, as `BoardQuestion` holds it; absent reads as `detail`. */
+  kind?: "design" | "detail";
+  answer: BoardAnswer;
+}
+
+/**
  * A writer's feedback on a task: the text they wrote below a quote of its `Task tNN:` line
  * (comment `comment`, by `by` at `at`), on the board revision `revision`, whose task `task` it is
  * about. It waits on the board for the re-plan that the same run starts, which gets it with the
@@ -346,6 +373,13 @@ export interface Board extends ValidPlan {
   outline?: string[];
   /** The answers to `questions`, which `plan: approved` approves with the tasks. */
   answers: BoardAnswer[];
+  /**
+   * The questions this direction has settled: each answered question whole, with its answer, out
+   * of `questions` and `answers`, and outside their caps (at most `MAX_SETTLED` of them). A
+   * settled question is never in `questions`, so `answers` keeps one answer per open question
+   * only. Absent on a board that has settled none, as every board had before the list existed.
+   */
+  settled?: SettledEntry[];
   /**
    * Whether answers were recorded after the tasks were planned, so the board waits for the
    * re-plan that the same run starts. Such a board is never approved.
@@ -416,7 +450,7 @@ const strictPlan = z.object({
   questions: z
     .array(
       z.object({
-        id: z.string().regex(/^q\d$/, "must be q followed by one digit"),
+        id: z.string().regex(/^q\d{1,2}$/, "must be q followed by one or two digits"),
         text: strictText(1000),
         options: z.array(strictText(300)).min(2).max(OPTION_LETTERS.length),
         recommended: z.enum(OPTION_LETTERS),
@@ -630,13 +664,14 @@ function valueAt(input: unknown, path: readonly PropertyKey[]): unknown {
 const LIST_ENTRY_NAMES: Record<string, string> = {
   tasks: "task",
   questions: "question",
+  settled: "settled question",
   adds: "add",
   drops: "drop",
 };
 
 /**
- * Where a schema issue is, for the planner to find: a task, question, add or drop by its id when it
- * has one (`t05's brief`, not `tasks.4.brief`), else by its position (`task 5`).
+ * Where a schema issue is, for the planner to find: a task, question, settled entry, add or drop by
+ * its id when it has one (`t05's brief`, not `tasks.4.brief`), else by its position (`task 5`).
  */
 function issueWhere(path: readonly PropertyKey[], input: unknown): string {
   const [list, index, ...rest] = path;
@@ -1008,6 +1043,21 @@ export function carriedQuestionsRound(
   return { questions_round: round === 1 ? 1 : 2 };
 }
 
+/** The shape of one `BoardAnswer`, on the open questions' `answers` and on a settled entry. */
+const answerShape = z.object({
+  question: z.string(),
+  asked_at: z.string().refine((at) => !Number.isNaN(Date.parse(at)), "must be a time"),
+  kind: z.enum(["recommended", "option", "accepted", "other"]),
+  option: z.enum(OPTION_LETTERS).nullable(),
+  text: z.string().max(MAX_ANSWER_CHARS).nullable(),
+  by: z.string().min(1).nullable(),
+  at: z
+    .string()
+    .refine((at) => !Number.isNaN(Date.parse(at)), "must be a time")
+    .nullable(),
+  comment: z.number().int().positive().nullable(),
+});
+
 const boardMeta = z.object({
   version: z.literal(1),
   repo: z.string(),
@@ -1036,21 +1086,9 @@ const boardMeta = z.object({
   ),
   out_of_scope: z.unknown(),
   tasks: z.array(z.object({ build: z.unknown(), merge: z.unknown() }).catchall(z.unknown())),
-  answers: z.array(
-    z.object({
-      question: z.string(),
-      asked_at: z.string().refine((at) => !Number.isNaN(Date.parse(at)), "must be a time"),
-      kind: z.enum(["recommended", "option", "accepted", "other"]),
-      option: z.enum(OPTION_LETTERS).nullable(),
-      text: z.string().max(MAX_ANSWER_CHARS).nullable(),
-      by: z.string().min(1).nullable(),
-      at: z
-        .string()
-        .refine((at) => !Number.isNaN(Date.parse(at)), "must be a time")
-        .nullable(),
-      comment: z.number().int().positive().nullable(),
-    }),
-  ),
+  answers: z.array(answerShape),
+  // Loose here, so `checkSettled()` names each bad entry by its id or place.
+  settled: z.array(z.unknown()).optional(),
   replan: z.boolean(),
   answers_read_through: z.number().int().nonnegative(),
   feedback: z
@@ -1096,7 +1134,7 @@ const strictQuestionsRound = z.object({
   questions: z
     .array(
       z.object({
-        id: z.string().regex(/^q\d$/, "must be q followed by one digit"),
+        id: z.string().regex(/^q\d{1,2}$/, "must be q followed by one or two digits"),
         text: strictText(1000),
         options: z.array(strictText(300)).min(2).max(OPTION_LETTERS.length),
         recommended: z.enum(OPTION_LETTERS),
@@ -1111,7 +1149,7 @@ const strictQuestionsRound = z.object({
  * the revision is for, with its options as `board.json` letters them.
  */
 const strictDesignQuestion = z.object({
-  id: z.string().regex(/^q\d$/, "must be q followed by one digit"),
+  id: z.string().regex(/^q\d{1,2}$/, "must be q followed by one or two digits"),
   text: strictText(1000),
   options: z.record(z.string(), strictText(300)).refine((options) => {
     const count = Object.keys(options).length;
@@ -1135,6 +1173,30 @@ const strictQuestions = z.object({
   out_of_scope: z.array(strictText(300)).max(10),
   questions_round: z.number().int(),
 });
+
+/**
+ * The shape of one settled entry: a question whole (its id, text, options, recommendation and
+ * kind) with the answer it got. `tasks` is here only to be refused: a settled question names no
+ * task, so its answer is given to every task. Strict, so the list holds nothing the factory does
+ * not read.
+ */
+const strictSettledEntry = z
+  .object({
+    id: z.string().regex(/^q\d{1,2}$/, "must be q followed by one or two digits"),
+    text: strictText(1000),
+    options: z.record(z.string(), strictText(300)).refine((options) => {
+      const count = Object.keys(options).length;
+      return count >= 2 && count <= OPTION_LETTERS.length;
+    }, `must offer 2 to ${OPTION_LETTERS.length} options`),
+    recommended: z.enum(OPTION_LETTERS),
+    kind: z.enum(["design", "detail"]).optional(),
+    tasks: z.unknown().optional(),
+    answer: answerShape,
+  })
+  .strict();
+
+/** A board's settled list: at most `MAX_SETTLED` entries, each `strictSettledEntry`. */
+const strictSettled = z.array(strictSettledEntry).max(MAX_SETTLED);
 
 /**
  * The one task's area on a board a shortcut wrote (`source: "implement"` or `"bug"`): every path
@@ -1185,11 +1247,37 @@ export function shortcutBoardErrors(
 }
 
 /**
- * Why `answers` are not one well-formed answer per question, in order: a `recommended` answer
- * names the recommendation and no person; an `option` answer names an offered letter and its
- * writer; an `accepted` answer names the recommendation a writer took with the plan box, and its
- * writer, like an `option` one; an `other` answer has text, its writer and comment, and no letter.
+ * Why `answer` is not a well-formed answer to `question`, or null: a `recommended` answer names
+ * the recommendation and no person; an `option` answer names an offered letter and its writer; an
+ * `accepted` answer names the recommendation a writer took with the plan box, and its writer, like
+ * an `option` one; an `other` answer has text, its writer and comment, and no letter. The open
+ * questions' answers and the settled list's answers (`settledAnswerErrors()`) share it.
  */
+function answerProblem(question: BoardQuestion, answer: BoardAnswer): string | null {
+  if (answer.question !== question.id) return `answers ${answer.question}, not ${question.id}`;
+  const person = answer.by !== null && answer.at !== null;
+  const ok =
+    answer.kind === "recommended"
+      ? answer.option === question.recommended &&
+        answer.text === null &&
+        answer.by === null &&
+        answer.at === null &&
+        answer.comment === null
+      : answer.kind === "option" || answer.kind === "accepted"
+        ? answer.option !== null &&
+          question.options[answer.option] !== undefined &&
+          answer.text === null &&
+          answer.comment === null &&
+          person
+        : answer.option === null &&
+          answer.text !== null &&
+          answer.text.trim() !== "" &&
+          answer.comment !== null &&
+          person;
+  return ok ? null : `not a well-formed ${answer.kind} answer to ${question.id}`;
+}
+
+/** Why `answers` are not one well-formed answer per question, in order (`answerProblem()`). */
 export function answerErrors(
   questions: readonly BoardQuestion[],
   answers: readonly BoardAnswer[],
@@ -1199,43 +1287,89 @@ export function answerErrors(
   }
   const errors: string[] = [];
   for (const [index, question] of questions.entries()) {
-    const answer = answers[index]!;
-    const at = `${BOARD_FILE}: answers.${index}`;
-    if (answer.question !== question.id) {
-      errors.push(`${at}: answers ${answer.question}, not ${question.id}`);
-      continue;
-    }
-    const person = answer.by !== null && answer.at !== null;
-    const ok =
-      answer.kind === "recommended"
-        ? answer.option === question.recommended &&
-          answer.text === null &&
-          answer.by === null &&
-          answer.at === null &&
-          answer.comment === null
-        : answer.kind === "option" || answer.kind === "accepted"
-          ? answer.option !== null &&
-            question.options[answer.option] !== undefined &&
-            answer.text === null &&
-            answer.comment === null &&
-            person
-          : answer.option === null &&
-            answer.text !== null &&
-            answer.text.trim() !== "" &&
-            answer.comment !== null &&
-            person;
-    if (!ok) errors.push(`${at}: not a well-formed ${answer.kind} answer to ${question.id}`);
+    const problem = answerProblem(question, answers[index]!);
+    if (problem !== null) errors.push(`${BOARD_FILE}: answers.${index}: ${problem}`);
   }
   return errors;
+}
+
+/**
+ * Why `settled`'s answers are not well-formed for the questions they answer, one error per entry
+ * that is not (`answerProblem()`, the rules `answerErrors()` applies to the open questions'), each
+ * named by its place in the list: a plan step that moves an answered question onto the list checks
+ * it here before it writes the board.
+ */
+export function settledAnswerErrors(settled: readonly SettledEntry[]): string[] {
+  return settled.flatMap((entry, index) => {
+    const problem = answerProblem(entry, entry.answer);
+    return problem === null ? [] : [`${BOARD_FILE}: settled.${index}: ${problem}`];
+  });
+}
+
+/** A board's settled list, checked: the errors it has, and the entries to write back. */
+interface SettledCheck {
+  errors: string[];
+  entries: SettledEntry[];
+}
+
+/**
+ * Why `settled` is not the list a board holds, and the entries it holds when it is:
+ * - its shape (`strictSettledEntry`): a question whole, with 2 to 4 options and its answer;
+ * - a recommendation among its options, as a question on `questions` has;
+ * - at most `MAX_SETTLED` entries, and no id used twice among them;
+ * - no entry naming `tasks`: a settled question names no task, so `answersForTask()` gives its
+ *   answer to every task, whether it was carried from an earlier board or moved onto the list this
+ *   round;
+ * - no id on both `questions` and the list: a settled question is not asked again;
+ * - each answer well-formed for its question (`settledAnswerErrors()`).
+ * A board with no `settled` passes with none, as every board did before the list existed.
+ */
+function checkSettled(
+  questions: readonly BoardQuestion[],
+  settled: readonly unknown[] | undefined,
+): SettledCheck {
+  if (settled === undefined) return { errors: [], entries: [] };
+  // Parsed as the board's field, so an issue's path names `settled` and the entry it is in.
+  const parsed = z.object({ settled: strictSettled }).safeParse({ settled });
+  if (!parsed.success) {
+    return {
+      errors: parsed.error.issues
+        .slice(0, MAX_ERRORS)
+        .map((issue) => `${BOARD_FILE}: ${issueText(issue, { settled })}`),
+      entries: [],
+    };
+  }
+  const entries: SettledEntry[] = [];
+  const errors: string[] = [];
+  const asked = new Set(questions.map((question) => question.id));
+  const ids = new Set<string>();
+  for (const [index, { tasks, ...entry }] of parsed.data.settled.entries()) {
+    const at = `${BOARD_FILE}: settled.${index}`;
+    if (tasks !== undefined) errors.push(`${at} names tasks, but a settled question names none`);
+    if (entry.options[entry.recommended] === undefined) {
+      errors.push(`${at}: ${entry.id} recommends ${entry.recommended}, which is not an option`);
+    }
+    if (ids.has(entry.id)) errors.push(`${at}: the id ${entry.id} is used twice`);
+    ids.add(entry.id);
+    if (asked.has(entry.id)) {
+      errors.push(
+        `${at}: ${entry.id} is also a question on this board, and a settled question is not asked again`,
+      );
+    }
+    entries.push(entry);
+  }
+  errors.push(...settledAnswerErrors(entries));
+  return { errors: errors.slice(0, MAX_ERRORS), entries };
 }
 
 /**
  * Checks a `phase: "questions"` board, which asks design questions and plans no tasks yet: no
  * tasks, an outline of 1 to `MAX_OUTLINE` one-line strings, 1 to `MAX_DESIGN_QUESTIONS` design
  * questions with 2 to 4 lettered options and a recommendation among them, `questions_round` 1 or
- * `MAX_QUESTION_ROUNDS`, one well-formed answer per question (`answerErrors()`), and no task
- * feedback. The policy decides nothing here: with no tasks planned, nothing is built or merged
- * yet. It returns the board as the branch holds it, with no tasks and its questions.
+ * `MAX_QUESTION_ROUNDS`, one well-formed answer per question (`answerErrors()`), a settled list
+ * it may carry for the detail questions it settled (`checkSettled()`), and no task feedback. The
+ * policy decides nothing here: with no tasks planned, nothing is built or merged yet. It returns
+ * the board as the branch holds it, with no tasks and its questions.
  */
 function checkQuestionsRevision(board: BoardMeta): BoardCheck {
   const shape = strictQuestions.safeParse(board);
@@ -1277,6 +1411,8 @@ function checkQuestionsRevision(board: BoardMeta): BoardCheck {
     }
   }
   errors.push(...answerErrors(questions, board.answers));
+  const settled = checkSettled(questions, board.settled);
+  errors.push(...settled.errors);
   if (errors.length > 0) return { ok: false, errors };
   const {
     version,
@@ -1310,6 +1446,7 @@ function checkQuestionsRevision(board: BoardMeta): BoardCheck {
       answers,
       replan,
       answers_read_through: readThrough,
+      ...(board.settled !== undefined ? { settled: settled.entries } : {}),
     },
   };
 }
@@ -1394,7 +1531,9 @@ export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: strin
  * plan run makes that check, and the build is held to the area either way.
  * A tasks revision keeps the `questions_round` it carries, 1 or `MAX_QUESTION_ROUNDS` when it has
  * one: an answer run writes the checked board as its new revision, so the round the design
- * questions were asked in must survive it and reach the re-plan's previous board.
+ * questions were asked in must survive it and reach the re-plan's previous board. It keeps its
+ * `settled` list too, checked by `checkSettled()`, so the answered questions a plan carries stay
+ * on the board.
  */
 export function checkBoard(
   text: string,
@@ -1449,6 +1588,8 @@ export function checkBoard(
     }
   }
   errors.push(...answerErrors(checked.plan.questions, board.answers));
+  const settled = checkSettled(checked.plan.questions, board.settled);
+  errors.push(...settled.errors);
   const round = board.questions_round;
   if (round !== undefined && round !== 1 && round !== MAX_QUESTION_ROUNDS) {
     errors.push(
@@ -1491,6 +1632,7 @@ export function checkBoard(
       answers,
       replan,
       answers_read_through: readThrough,
+      ...(board.settled !== undefined ? { settled: settled.entries } : {}),
       ...(round === 1 || round === 2 ? { questions_round: round } : {}),
       ...(board.feedback !== undefined ? { feedback: board.feedback } : {}),
       ...(board.carry !== undefined ? { carry: board.carry } : {}),
