@@ -5,12 +5,12 @@
   "direction": {
     "title": "A writer's feedback is never dropped, and tasks wait until a fix comment is applied",
     "sha256": "51cdf1863457c018d0742fa6b2c561f27147c4a52e7ca67585a93a925e022e06",
-    "updated_at": "2026-12-18T13:05:09Z"
+    "updated_at": "2026-12-18T14:05:20Z"
   },
-  "base_sha": "67c4c43bc124d1fb234afc13d9beb0becc2bcb31",
-  "plan_run": "tasks-270-answer-270-actions-50300354569-tasks",
-  "planned_at": "2026-12-18T13:20:16.411Z",
-  "summary": "Both answers are in: the hold is built here in full, and a plain comment after the mark blocks no approval. Every writer comment now reaches the planner whole — the 4,000-character cut and the 50-comment and 20-author caps go — and a run over the limit refuses with a note instead of planning on a cut. The board records one outcome per comment (applied, declined, not read), listed in the status comment, so no feedback is dropped silently. On a building board a quote-reply or `Hold:` line holds those tasks and their dependants — no build, no fix round, no merge — until the comment is applied, declined or deleted.",
+  "base_sha": "c86368ec58cf13cf71ff161609944b828e9d1fb0",
+  "plan_run": "plan-270-actions-50311418705",
+  "planned_at": "2026-12-18T14:17:09.533Z",
+  "summary": "Both answers stand: the hold is built here in full, and a plain comment after the mark blocks no approval. Every writer comment reaches the planner whole — the 4,000-character cut and the comment and author caps go — and gets a recorded outcome (applied, declined, not read) listed on the issue. This revision applies the feedback: the limit sits in readDirection(), so the answer and tasks runs refuse too; a carry moves the mark with `applied` outcomes; the plan stays out of plan/answers.ts, which #267 holds, and the hold tasks build after #267 merged.",
   "questions": [
     {
       "id": "q1",
@@ -43,7 +43,8 @@
       "recommended": "a",
       "kind": "detail",
       "tasks": [
-        "t01"
+        "t01",
+        "t03"
       ]
     },
     {
@@ -63,33 +64,33 @@
   ],
   "out_of_scope": [
     "The `/plan edit` lift: #264 owns that command; linking a fix comment from `/plan edit` is added there, not here.",
-    "`/plan skip <comment>` (q2's other option): not built; a plain comment after the mark blocks no approval.",
+    "`/plan skip <​comment>` (q2's other option): not built; a plain comment after the mark blocks no approval.",
     "Answer outcomes for #261: this issue covers comments; answers stay with #261.",
     "Editing issue #256's own text (its \"Only the quote-reply format holds a task\" line): a maintainer updates that issue when this lands.",
     "A writer's comment still never changes a brief by itself on a building board: it only holds; the change comes from a re-plan, a `/plan edit` or a `/fix`.",
-    "`plan: stop` keeps stopping the whole board."
+    "`plan: stop` keeps stopping the whole board.",
+    "`plan/answers.ts` stays untouched: #267 holds it, its quote-reply caps (`MAX_QUOTE_WRITERS`, `MAX_QUOTE_CHECKS`) refuse loudly on the issue, and the run reads its notes for the `not read` outcomes."
   ],
   "tasks": [
     {
       "id": "t01",
-      "title": "Whole comments: no cut, no caps, refusal over the limit",
+      "title": "Whole comments: no cut, no caps, one shared limit",
       "depends_on": [],
       "files": [
         "apps/factory/src/plan/direction.ts",
-        "apps/factory/src/plan/direction.test.ts",
-        "apps/factory/src/plan/workflow.ts"
+        "apps/factory/src/plan/direction.test.ts"
       ],
       "changes": [
         "apps/factory/src/plan/direction.ts",
-        "apps/factory/src/plan/direction.test.ts",
-        "apps/factory/src/plan/workflow.ts"
+        "apps/factory/src/plan/direction.test.ts"
       ],
-      "brief": "Today `writersComments()` (`plan/direction.ts:12-17,158-181`) keeps only the newest 50 comments (`MAX_COMMENTS`), checks at most 20 authors (`MAX_AUTHORS`), and cuts every body to 4,000 characters (`MAX_COMMENT_CHARS`, `truncateHead()`); a writer's long comment reaches the planner cut, and GitHub shows nothing.\n\nRead `plan/direction.ts` (the caps, `readDirection()`, `loadDirection()`), the load-direction step in `plan/workflow.ts` (~line 809; a `refuse` from `loadDirection()` posts through `#refuseLabel`, which already takes details), and `renderRefused()` in `plan/report.ts`.\n\nDrop the three caps: every writer's comment reaches the planner whole, up to GitHub's own 65,536-character comment limit (`MAX_COMMENT_CHARS` in `plan/fit.ts`); the issue body keeps its `MAX_BODY_CHARS` cap. Keep dropping bots and people who cannot push. Per q3 (recommended: every comment whole, a total limit of 120,000 characters): when the comments together pass the limit, the run refuses before planning, with a note naming each comment that does not fit — fixed phrases, ids, authors and lengths only, never comment text. `loadDirection()` returns the refusal and the workflow posts it.",
+      "brief": "Today `writersComments()` (`plan/direction.ts:13-18`, the function at ~158-190) keeps only the newest 50 comments (`MAX_COMMENTS`), checks at most 20 authors (`MAX_AUTHORS`), and cuts every body to 4,000 characters (`MAX_COMMENT_CHARS`, `truncateHead()`); a writer's long comment reaches the planner cut, and GitHub shows nothing. The 14-fix comment on #237 (9,988 characters) lost fixes 5 to 14 that way.\n\nRead `plan/direction.ts` (the caps, `writersComments()`, `readDirection()` at ~258, `loadDirection()`), and `renderRefused()` in `plan/report.ts` (1035): the plan run posts a `refuse` from `loadDirection()` through `#refuseLabel`, which already takes details.\n\nDrop the three comment caps: every writer's comment reaches the planner whole, up to GitHub's own 65,536-character comment limit (`MAX_COMMENT_CHARS` in `plan/fit.ts`); only the issue body keeps its `MAX_BODY_CHARS` cap. Keep dropping bots and people who cannot push. Per q3 (recommended: every comment whole), one total limit of 120,000 characters sits in `readDirection()` itself, so every run that reads comments — the plan run through `loadDirection()`, the answer run (`load-answers`, `plan/workflow.ts:2456`) and the tasks run (`load-tasks`, `:2719`) — refuses before it plans instead of planning on a cut. `readDirection()` returns the refusal; t03 wires the answer and tasks callers to post it. The refusal names each comment that does not fit — ids, authors and lengths only, never comment text.\n\nWith `MAX_AUTHORS` gone, the push-access check would run once per distinct commenter with no bound. Bound it: skip authors whose `author_association` shows they cannot push, and live-check the rest (`hasWriteAccess`). No number caps the rest: every writer's comment is meant to reach the planner, so the pre-filter is the cap the checks get; say so in the code's doc comment.\n\nUnit tests in `direction.test.ts`.",
       "done": [
         "`vp run ready` passes.",
         "`plan/direction.ts` has no per-comment character, comment-count or author cap; only the issue body keeps `MAX_BODY_CHARS`, and comment bodies reach the planner whole.",
         "`direction.test.ts` shows a 9,988-character comment kept whole, 60 comments from 30 authors all kept, and the over-limit refusal (per q3) naming each comment that does not fit.",
-        "A direction over the limit refuses the run before planning, and the refusal comment posts on the issue (fixed phrases; no comment text in it)."
+        "The over-limit refusal sits in `readDirection()`, so the plan, answer and tasks runs all refuse before planning, with fixed phrases and no comment text.",
+        "The push-access checks skip authors whose `author_association` shows they cannot push and live-check the rest, with the reason written in the code (`direction.test.ts`)."
       ],
       "size": "M",
       "build": "factory",
@@ -97,7 +98,7 @@
     },
     {
       "id": "t02",
-      "title": "The board records one outcome per writer comment",
+      "title": "The board's comment record; a carry moves the mark",
       "depends_on": [],
       "files": [
         "apps/factory/src/plan/board.ts",
@@ -115,14 +116,14 @@
         "apps/factory/src/plan/carry.ts",
         "apps/factory/src/plan/carry.test.ts"
       ],
-      "brief": "`board.json` records `answers_read_through` but nothing about plain comments; a re-plan never says what it did with each one. This task adds the data only — nothing writes it yet (that is t03).\n\nRead `plan/board.ts` (`Board` ~line 340, `answers_read_through` at 355, `CarryRecord` at 300, `checkBoard()` at 1399, `planOutputSchema` at 132), `checkPlan()` in `plan/fit.ts` (371), and `mergeCarry()` in `plan/carry.ts` (416), which builds the merged board field by field, so a new board field is lost unless it is added there.\n\nAdd to `Board`: `comments_read_through` (the last comment id the run read, as `answers_read_through` works) and `comments` — one entry per writer comment up to that mark: id, author, a SHA-256 hash of the body the run read, and an outcome: `applied` (the task ids it changed, or `direction`), `declined` (a reason, at most 200 characters, as `CarryRecord` reasons are) or `not read` (the factory's reason). Cap the list's length; `checkBoard()` checks every entry and the cap. `checkPlan()` refuses a plan that leaves a comment after the previous mark without an outcome; the check takes the previous board's comment ids and hashes, and an edited comment whose hash no longer matches counts as new again. Add the planner's per-comment outcome field to `planOutputSchema`. `mergeCarry()` keeps both fields (a carry re-plan merges into a board that read the same comments).\n\nNote: #271 (issue #261) also changes `plan/board.ts`; this task builds after it merged. Unit tests in `board.test.ts`, `fit.test.ts`, `carry.test.ts`.",
+      "brief": "`board.json` records `answers_read_through` (`plan/board.ts:389`) but nothing about plain comments, so a re-plan never says what it did with each one. This task adds the data, its checks, and the pure helpers t03's runs call; nothing writes it yet.\n\nRead `plan/board.ts` (`Board` at 347, `CarryRecord` at 327, `planOutputSchema` at 142, `questionsOutputSchema` at 188, `strictQuestionsRound` at 1132, `checkBoard()` at 1538), `checkPlan()` in `plan/fit.ts` (371), and `mergeCarry()` in `plan/carry.ts` (416), which builds the merged board from a list of fields, so a new board field is lost unless it is added there.\n\nAdd to `Board`: `comments_read_through` (the last comment id the run read, as `answers_read_through` works) and `comments` — one entry per writer comment up to that mark: id, author, a SHA-256 hash of the body the run read, and an outcome: `applied` (the task ids it changed, or `direction`), `declined` (a reason, at most 200 characters, as `CarryRecord` reasons are) or `not read` (the factory's reason). Cap the list's length; `checkBoard()` checks every entry and the cap. Add the planner's per-comment outcome field to `planOutputSchema` and to `questionsOutputSchema` (the questions round reads the comments too, so its publish branch can write outcomes). `checkPlan()`, and the questions round's check, refuse a plan that leaves a comment after the previous mark without an outcome; the check takes the previous board's comment ids and hashes, and an edited comment whose hash no longer matches counts as new again.\n\nA carry must move the mark forward, or that outcome check would refuse every carry run: a feedback-only carry's own quote-replies come after the old mark. `mergeCarry()` sets `comments_read_through` to the run's read point and records `applied` for each feedback comment, with the task ids from `carryRecord()`; the outcome check accepts them. Provide the pure helpers t03 needs: one that merges a previous board's comment records with a run's new outcomes, and the carry's outcome builder.\n\nNote: #243 (t05, pull request #273, and t06) and #261 (t02, t04, t05, t07, t08) also change `board.ts`, `fit.ts` and `carry.ts`; this task builds on main after those merged. Unit tests in `board.test.ts`, `fit.test.ts`, `carry.test.ts`.",
       "done": [
         "`vp run ready` passes.",
         "`board.json` gains `comments_read_through` and `comments` (id, author, body hash, outcome: `applied` with task ids or `direction`, `declined` with a reason of at most 200 characters, or `not read` with the factory's reason).",
         "`checkBoard()` caps and checks the entries (`board.test.ts`).",
+        "`planOutputSchema` and `questionsOutputSchema` gain the planner's per-comment outcome field.",
         "`checkPlan()` refuses a plan that leaves a comment after the previous mark without an outcome, and an edited comment whose hash no longer matches counts as new again (`fit.test.ts`).",
-        "`mergeCarry()` keeps both fields across a carry re-plan (`carry.test.ts`).",
-        "`planOutputSchema` gains the planner's per-comment outcome field."
+        "`mergeCarry()` sets the mark to the run's read point and records `applied` for each feedback comment from `carryRecord()`, and the outcome check accepts them (`carry.test.ts`)."
       ],
       "size": "M",
       "build": "factory",
@@ -130,7 +131,7 @@
     },
     {
       "id": "t03",
-      "title": "The planner returns an outcome; the run records the mark",
+      "title": "Every run records the mark and the comment outcomes",
       "depends_on": [
         "t01",
         "t02"
@@ -139,22 +140,22 @@
         "apps/factory/src/plan/workflow.ts",
         "apps/factory/src/plan/prompt.ts",
         "apps/factory/src/plan/prompt.test.ts",
-        "apps/factory/src/plan/answers.ts",
-        "apps/factory/src/plan/answers.test.ts"
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
       ],
       "changes": [
         "apps/factory/src/plan/workflow.ts",
         "apps/factory/src/plan/prompt.ts",
         "apps/factory/src/plan/prompt.test.ts",
-        "apps/factory/src/plan/answers.ts",
-        "apps/factory/src/plan/answers.test.ts"
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
       ],
-      "brief": "t02 added `comments_read_through` and `comments` to the board; nothing writes them yet. This task makes the run and the planner fill them.\n\nRead the load-direction step and `#publish()` in `plan/workflow.ts` (~809, ~1330: the `planned-at` step sets `planned_at` at publish, later than the comments are read), `plan/prompt.ts` (`planPrompt()`, `renderDirection()`), and `plan/answers.ts` (`resolveAnswers()` at 450, the feedback skips at ~552-591, `carriesOnlyFeedback()` at 756).\n\nIn load-direction, record the last comment id read (`comments_read_through`), so a comment written while a plan run works counts as new. The plan prompt asks the planner for an outcome per comment after the previous mark (`applied` with task ids or `direction`, or `declined` with a reason); publish writes them with each comment's id, author and body hash. Feedback the run skips — over `MAX_ANSWER_CHARS`, past `MAX_FEEDBACK`, an unknown task, a stale title, written before `planned_at` — becomes a `not read` outcome with the factory's reason, so the next re-plan shows it instead of only a note. A comment-only re-plan still carries nothing (`carriesOnlyFeedback()`: a plain comment blocks it), so each comment gets its outcome on a full re-plan; `plan: run` never carries.\n\nNote: #267 (issue #260) also changes `plan/answers.ts`; this task builds after it merged. Unit tests in `prompt.test.ts`, `answers.test.ts`.",
+      "brief": "t02 added `comments_read_through` and `comments` to the board and their pure helpers; nothing writes them yet. This task makes every run that reads comments record both, and makes the planner return an outcome per comment. It changes no line of `plan/answers.ts`: #267 (issue #260) holds that file, and `resolveAnswers()`'s notes already carry each skip's comment id and the factory's reason.\n\nRead the load-direction step in `plan/workflow.ts` (809; the `planned-at` step at 1371 sets `planned_at` at publish, later than the comments are read), `#publish()` (1330) and its three branches — merged, questions, tasks — around 1377-1420, the answer run (load-answers at 2296; its record branch writes the board with `answers_read_through` at ~2450; `answerEffect()`'s patch path records without planning), the tasks run (load-tasks at 2672), and `renderDirection()` in `plan/prompt.ts` (65).\n\nLoad-direction records the last comment id read, so a comment written while a plan run works counts as new. All three `#publish()` branches write `comments` and the mark: the questions round's outcomes come from its own output (t02's schema field), the tasks round's from the planner, the merged board's from `mergeCarry()`. The answer run and the tasks run refuse past the 120,000-character limit and post the refusal `readDirection()` returns. When the answer run records answers it records the mark too, moving it only over the comments it has given an outcome — its quote-replies get `applied` with their task ids, the skips below get `not read` — so a plain comment still shows `not read yet` and gets its outcome at the next full re-plan.\n\nThe plan prompt asks the planner for an outcome per comment after the previous mark (`applied` with task ids or `direction`, or `declined` with a reason); publish writes each comment's id, author, body hash and outcome. Feedback the answer run skips — over `MAX_ANSWER_CHARS`, past `MAX_FEEDBACK`, an unknown task, a stale title, written before `planned_at` — becomes a `not read` outcome with the factory's reason, read from `resolveAnswers()`'s notes in `plan/workflow.ts`; the next re-plan shows it instead of only a note. `renderDirection()` tags every comment with its recorded outcome from the previous board, old and new alike, so a standing instruction in an older comment is not lost (the #261 case). A comment-only re-plan still carries nothing (`carriesOnlyFeedback()`: a plain comment blocks the carry), so each comment gets its outcome on a full re-plan; `plan: run` never carries.\n\nNote: #261 (t02, t04, t05, t07, t08) also changes `workflow.ts`, `prompt.ts` and `plan.test.ts`; this task builds on main after those merged. Unit tests in `prompt.test.ts`; the answer-path test — the refusal past the limit, the mark recorded, the outcomes written — in `workers-test/workflows/plan.test.ts`.",
       "done": [
         "`vp run ready` passes.",
-        "The board records `comments_read_through` from load-direction, before `planned_at` is taken at publish.",
+        "The board records `comments_read_through` at read time in load-direction, before `planned_at` is taken at publish, and all three `#publish()` branches write the mark and the outcomes.",
+        "The answer run and the tasks run refuse past the limit and post it, and a run that records without planning moves the mark only over the comments it gave an outcome (`workers-test/workflows/plan.test.ts`).",
         "The planner returns an outcome for each comment after the previous mark, and publish writes each comment's id, author, body hash and outcome (`prompt.test.ts`).",
-        "Feedback the run skips (over `MAX_ANSWER_CHARS`, past `MAX_FEEDBACK`, unknown task, stale title, before `planned_at`) is recorded as `not read` with the factory's reason (`answers.test.ts`).",
+        "Feedback the answer run skips (over `MAX_ANSWER_CHARS`, past `MAX_FEEDBACK`, unknown task, stale title, before `planned_at`) is recorded as `not read` with the factory's reason, read from `resolveAnswers()`'s notes, with no change to `plan/answers.ts`.",
+        "`renderDirection()` tags every comment, old and new, with its recorded outcome (`prompt.test.ts`).",
         "A comment-only re-plan still carries nothing; each comment gets its outcome on a full re-plan."
       ],
       "size": "L",
@@ -183,10 +184,11 @@
         "apps/factory/src/plan/workflow.ts",
         "apps/factory/src/workers-test/workflows/plan.test.ts"
       ],
-      "brief": "The status comment lists task feedback but says nothing about plain comments. t02 and t03 provide the board fields; this task renders them.\n\nRead `renderStatus()` in `plan/report.ts` (467; the `#### Task feedback` section), `worstStatusBytes()` in `plan/fit.ts` (122), and the status steps in `plan/workflow.ts` that call it.\n\nUnder the board, list one line per recorded comment: its outcome (`applied` with its task ids or `direction`, `declined` with its reason, or `not read` with the factory's reason) and a link to the comment, through `src/markdown.ts` as always. A writer comment after the mark shows as `not read yet`; per q2's answer it blocks no approval — the checks in `#approve()` stay as they are (quote-replies only). `worstStatusBytes()` counts the new lines. The approved-board answer note at `plan/workflow.ts:2385` is replaced by the hold work (t07), not here. End-to-end case in `apps/factory/src/workers-test/workflows/plan.test.ts`: a re-planned board's status comment lists the outcomes, and a comment after the mark shows `not read yet`.",
+      "brief": "The status comment lists task feedback but says nothing about plain comments. t02 and t03 provide the board fields; this task renders them.\n\nRead `renderStatus()` in `plan/report.ts` (467; the `#### Task feedback` section), `worstStatusBytes()` in `plan/fit.ts` (122), and the status steps in `plan/workflow.ts` that call it.\n\nUnder the board, list one line per recorded comment: its outcome — `applied` with its task ids or `direction`, `declined` with its reason, or `not read` with the factory's reason — and a link to the comment, through `src/markdown.ts` as always. A writer comment after the mark shows as `not read yet`; per q2's answer it blocks no approval, so the checks in `#approve()` (`plan/workflow.ts:1581`) stay as they are, quote-replies only. An edited comment whose hash no longer matches counts as new again, so its line too shows `not read yet`; add that case to `report.test.ts`. `worstStatusBytes()` counts the new lines. The approved-board answer note at `plan/workflow.ts:2385` is replaced by the hold work (t07), not here.\n\nNote: #243 (t05, pull request #273, and t06) and #261 (t02, t04, t05, t07, t08) also change `report.ts`, `fit.ts` and `workflow.ts`; this task builds on main after those merged. Unit tests in `report.test.ts`, `fit.test.ts`; an end-to-end case in `workers-test/workflows/plan.test.ts`: a re-planned board's status comment lists the outcomes, and a comment after the mark shows `not read yet`.",
       "done": [
         "`vp run ready` passes.",
         "The status comment lists one line per recorded comment — its outcome and a link to the comment — and a writer comment after the mark shows as `not read yet` (`report.test.ts`).",
+        "An edited comment whose hash no longer matches shows as `not read yet` (`report.test.ts`).",
         "`worstStatusBytes()` counts the new lines (`fit.test.ts`).",
         "A plain comment after the mark blocks no approval (q2): `#approve()` still checks quote-replies only.",
         "An end-to-end case in `workers-test/workflows/plan.test.ts` shows the outcomes under the board."
@@ -270,14 +272,15 @@
         "apps/factory/src/workers-test/workflows/plan.test.ts",
         "apps/factory/src/workers-test/fakes/github.ts"
       ],
-      "brief": "#256 Part C's hold does not exist in the code. t05 provides the status fields; t06 the relay clauses. Read `routeAnswer()` in `plan/webhook.ts` (~355: `created` comments route only on `hasQuoteAnswer()`; bots, commands and captain mentions drop), `AdvanceReason` (~160), the `#advance` run in `plan/workflow.ts`, `BoardFacts` in `plan/advance.ts`, and the approval the advance reads (`readApprovedBoard()`, `approval.json`).\n\nBuild the hold's read side: a writer's comment on an approved or building board, created after the approval in `approval.json`, holds tasks when it quote-replies a `Task tNN:` line or has a line that is exactly `Hold: tNN tNN …`. A `tNN` in prose holds nothing. Only comments created after the approval hold. Bots and commands drop; the run checks the author can push live, never from the payload. A new pure module `plan/hold.ts` parses the holds (and what q4 says of a task that has already merged). `routeAnswer()` routes the comment as an advance (a new `AdvanceReason`) and the `deleted` action too; the advance reads the comments live, records the holds in `status.json` (t05's fields, through `writeStatus()`), and the approved-board answer note at `plan/workflow.ts:2385` gives way to what the run now does. Deleting the comment (a `deleted` delivery) lifts its holds. `apps/factory/src/relay.test.ts` gains the new event shapes (a `Hold:` comment, a deleted comment).\n\nNote: #267 (issue #260) also changes `plan/webhook.ts`; #255 and #259 change `apps/factory/src/workers-test/worker.ts` and #255 `fakes/github.ts` — this task builds late enough to follow them; if the fake needs comment deletion for the end-to-end case, add it there. Unit tests in `webhook.test.ts`, `hold.test.ts`, `advance.test.ts`; end-to-end hold cases in `workers-test/workflows/plan.test.ts`.",
+      "brief": "#256 Part C's hold does not exist in the code. t05 provides the status fields, t06 the relay clauses, t03 the comment outcomes. This task builds late on purpose: it edits `plan/webhook.ts`, which #267 (issue #260) also edits, so it waits for #267 — it builds only on a main whose history holds #267's merge (`git log --oneline` names it), and a person merges #267 first.\n\nRead `routeAnswer()` in `plan/webhook.ts` (357: `created` comments route only on `hasQuoteAnswer()`; bots, commands and captain mentions drop), `AdvanceReason` (160), the `#advance` run in `plan/workflow.ts` (2785), `BoardFacts` and `replanCheck()` in `plan/advance.ts` (299; `onHold` at 285-310 is the board-level hold, not this one), and the approval the advance reads (`readApprovedBoard()` in `plan/branch.ts`, `approval.json`).\n\nBuild the hold's read side. A writer's comment on an approved or building board, created after the approval in `approval.json`, holds tasks when it quote-replies a `Task tNN:` line or has a line that is exactly `Hold: tNN tNN …`; a `tNN` in prose holds nothing. Only comments created after the approval hold. Bots and commands drop; the run checks the author can push live, never from the payload. A new pure module `plan/hold.ts` parses the holds, including what q4 says of a task that has already merged (recommended: it holds the tasks that depend on it). `routeAnswer()` routes the comment as an advance (a new `AdvanceReason`) and the `deleted` action too; the advance reads the comments live, records the holds in `status.json` (t05's fields, through `writeStatus()` in `plan/branch.ts`), and the approved-board answer note at `plan/workflow.ts:2385` gives way to what the run now does. Deleting the comment (a `deleted` delivery) lifts its holds. `apps/factory/src/relay.test.ts` gains the new event shapes (a `Hold:` comment, a deleted comment) and passes with t06's relay diff applied.\n\nNote: #255 and #259 change `apps/factory/src/workers-test/worker.ts`, and #255 changes `fakes/github.ts`; this task builds after them, and adds comment deletion to the fake if the end-to-end case needs it. Unit tests in `webhook.test.ts`, `hold.test.ts`, `advance.test.ts`; end-to-end hold cases in `workers-test/workflows/plan.test.ts`.",
       "done": [
         "`vp run ready` passes.",
         "A writer's comment created after the approval holds the tasks its `Task tNN:` quote-replies or its exact `Hold:` line name; a `tNN` in prose holds nothing (`hold.test.ts`).",
         "A comment created before the approval holds nothing, and a `Hold:` line from someone who cannot push holds nothing; bots and commands drop (`webhook.test.ts`, `hold.test.ts`).",
         "The advance records the holds in `status.json`, and deleting the comment lifts them (`workers-test/workflows/plan.test.ts`).",
-        "`apps/factory/src/relay.test.ts` covers the new event shapes and passes with the relay t06 applied.",
-        "On a task that has merged, the hold binds what q4's answer says (recommended: the tasks that depend on it) (`hold.test.ts`)."
+        "`apps/factory/src/relay.test.ts` covers the new event shapes and passes with the relay diff t06 applied.",
+        "On a task that has merged, the hold binds what q4's answer says (recommended: the tasks that depend on it) (`hold.test.ts`).",
+        "The build's clone holds #267's merge (its merge commit names #267), and the change sits on top of what #267 exports from `plan/webhook.ts`."
       ],
       "size": "L",
       "build": "factory",
@@ -321,7 +324,7 @@
         "apps/factory/src/workers-test/workflows/fix-command.test.ts",
         "apps/factory/src/workers-test/workflows/plan.test.ts"
       ],
-      "brief": "t07 records the holds in `status.json`. Read `nextActions()` in `plan/schedule.ts` (430; `Action` at 179, the `/fix` grant at ~314), `FixRefusal` and its fixed phrases in `src/fix-command.ts`, `plannedTaskOf()` in `src/review/planned.ts` (the merge's check of the task's status entry), `openAsks()` in `plan/asks.ts`, and the build-status lines of `renderStatus()` in `plan/report.ts`.\n\nBind the holds: a held task, and every task that depends on it, starts no build and no fix round; running attempts finish; a person merging the pull request clears the hold on its task. A writer's `/fix` on a held task's pull request in review links the holding comment, so the hold lifts and the writer's round runs (#256 Part C item 4); a `/fix` that links nothing on a still-held task is answered `held` (a new `FixRefusal` phrase). The factory merges no held task's pull request: review's `plannedTaskOf()` refuses while the task is held. The status comment shows `held by <login> until <comment> is applied` on each held task, and one ask (a new `Notice` in `schedule.ts`, read by `openAsks()`) names the held tasks and the next step. `worstStatusBytes()` counts the lines. On a task that has merged, per q4, the hold binds what that answer says (recommended: the tasks that depend on it). Unit tests in `schedule.test.ts`, `fix-command.test.ts`, `review/planned.test.ts`, `asks.test.ts`, `report.test.ts`, `fit.test.ts`; end-to-end cases in `workers-test/workflows/fix-command.test.ts` and `workers-test/workflows/plan.test.ts`.",
+      "brief": "t07 records the holds in `status.json`. Read `nextActions()` in `plan/schedule.ts` (430; `Action` at 179, the `/fix` grant at ~314), `FixRefusal` and its fixed phrases in `src/fix-command.ts`, `plannedTaskOf()` in `src/review/planned.ts` (123; the merge's check of the task's status entry), `openAsks()` in `plan/asks.ts` (107), and the build-status lines of `renderStatus()` in `plan/report.ts` (467).\n\nBind the holds: a held task, and every task that depends on it, starts no build and no fix round; running attempts finish; a person merging the pull request clears the hold on its task. A writer's `/fix` on a held task's pull request in review links the holding comment, so the hold lifts and the writer's round runs (#256 Part C item 4); a `/fix` that links nothing on a still-held task is answered `held` (a new `FixRefusal` phrase). The factory merges no held task's pull request: review's `plannedTaskOf()` refuses while the task is held. The status comment shows `held by <login> until <comment> is applied` on each held task, and one ask (a new `Notice` in `schedule.ts`, read by `openAsks()`) names the held tasks and the next step. `worstStatusBytes()` counts the lines. On a task that has merged, per q4, the hold binds what that answer says (recommended: the tasks that depend on it). Unit tests in `schedule.test.ts`, `fix-command.test.ts`, `review/planned.test.ts`, `asks.test.ts`, `report.test.ts`, `fit.test.ts`; end-to-end cases in `workers-test/workflows/fix-command.test.ts` and `workers-test/workflows/plan.test.ts`.",
       "done": [
         "`vp run ready` passes.",
         "`nextActions()` starts no build and no fix round for a held task or a task that depends on one; running attempts finish (`schedule.test.ts`).",
@@ -359,7 +362,7 @@
         "apps/factory/src/plan/status.ts",
         "apps/factory/src/plan/status.test.ts"
       ],
-      "brief": "A hold that no re-plan can apply would stop a board for good. t07 provides the recorded holds; t05 the status fields; t03 the comment outcomes.\n\nRead `replanCheck()` in `plan/advance.ts` (299; `replanBlockers()`, `onHold` at 285-310 — the board-level hold, not this one), the `#replanRefusal` step in `plan/workflow.ts` (1511), `replanRefusalReason()` in `plan/report.ts` (1247), and `carryStatus()` in `plan/status.ts` (458).\n\n`plan: run` may re-plan an approved board while the tasks the holds stop are only in review (#256 Part C item 7): `replanCheck()` allows it then (still refused while one builds or fixes), and `replanRefusalReason()` explains every refusal it still makes. The re-plan gives the holding comment an outcome (t03's records); when the new board is approved, `carryStatus()` lifts the holds whose comments have one and keeps the rest. The `/plan edit` lift stays with #264, which owns that command. Unit tests in `advance.test.ts`, `report.test.ts`, `status.test.ts`.",
+      "brief": "A hold that no re-plan can apply would stop a board for good. t07 provides the recorded holds; t05 the status fields; t03 the comment outcomes.\n\nRead `replanCheck()` in `plan/advance.ts` (299; `replanBlockers()`, and `onHold` at 285-310 — the board-level hold, not this one), the `#replanRefusal` step in `plan/workflow.ts` (1511), `replanRefusalReason()` in `plan/report.ts` (1247), and `carryStatus()` in `plan/status.ts` (458).\n\n`plan: run` may re-plan an approved board while the tasks the holds stop are only in review (#256 Part C item 7): `replanCheck()` allows it then (still refused while one builds or fixes), and `replanRefusalReason()` explains every refusal it still makes. The re-plan gives the holding comment an outcome (t03's records); when the new board is approved, `carryStatus()` lifts the holds whose comments have one and keeps the rest. The `/plan edit` lift stays with #264, which owns that command. Unit tests in `advance.test.ts`, `report.test.ts`, `status.test.ts`.",
       "done": [
         "`vp run ready` passes.",
         "`plan: run` may re-plan an approved board whose held tasks are only in review (`replanCheck()`, `advance.test.ts`).",
@@ -394,7 +397,7 @@
         "docs/agents/plan.md",
         ".agents/skills/plan/SKILL.md"
       ],
-      "brief": "The code map and the agent docs still describe the old behavior: comments cut and capped, feedback dropped after approval, no hold. This task builds after t01–t09 merged, so its clone holds their code.\n\nRead AGENTS.md's `src/plan/` code-map section and the plan rules (`Task feedback`, ~line 365: `nothing after approval`), `docs/agents/plan.md`, and `.agents/skills/plan/SKILL.md`.\n\nBring them up to date: whole comments and the over-limit refusal in `direction.ts`; `comments_read_through` and `comments` in `board.ts`, `checkBoard()`, `checkPlan()` and `mergeCarry()`; the outcomes and `not read yet` in the status comment (`report.ts`); the hold records in `status.ts`; the `Hold:` line, the hold route and `plan/hold.ts` in `webhook.ts`; the bound holds in `schedule.ts`, `fix-command.ts`, `review/planned.ts` and `asks.ts`; the re-plan lift in `advance.ts`. Replace `nothing after approval` with the outcomes and the hold: after approval a writer's comment holds tasks, and the next re-plan records what happened to each comment. The skill tells the planner to return an outcome for each writer comment.\n\nA maintainer also updates issue #256's own line \"Only the quote-reply format holds a task\" on GitHub when this lands; no file here holds that.",
+      "brief": "The code map and the agent docs still describe the old behavior: comments cut and capped, feedback dropped after approval, no hold. This task builds after t01–t09 merged, so its clone holds their code.\n\nNote: #243 t09 and #261 t05 and t09 also edit these files; this task comes after them merged.\n\nRead AGENTS.md's `src/plan/` code-map section and the plan rules (`Task feedback`, ~line 365: `nothing after approval`), `docs/agents/plan.md`, and `.agents/skills/plan/SKILL.md`.\n\nBring them up to date: whole comments and the over-limit refusal in `direction.ts`; `comments_read_through` and `comments` in `board.ts`, `checkBoard()`, `checkPlan()` and `mergeCarry()`; the outcomes and `not read yet` in the status comment (`report.ts`); the hold records in `status.ts`; the `Hold:` line, the hold route and `plan/hold.ts` in `webhook.ts`; the bound holds in `schedule.ts`, `fix-command.ts`, `review/planned.ts` and `asks.ts`; the re-plan lift in `advance.ts`. Replace `nothing after approval` with the outcomes and the hold: after approval a writer's comment holds tasks, and the next re-plan records what happened to each comment. The skill tells the planner to return an outcome for each writer comment.\n\nA maintainer also updates issue #256's own line \"Only the quote-reply format holds a task\" on GitHub when this lands; no file here holds that.",
       "done": [
         "`vp run ready` passes.",
         "AGENTS.md's `src/plan/` code map names every helper t01–t09 added or changed, and the plan rules replace `nothing after approval` (~line 365) with the outcomes and the hold.",
