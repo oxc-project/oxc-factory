@@ -377,7 +377,6 @@
       "merge": "person"
     }
   ],
-  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -410,6 +409,73 @@
       "comment": null
     }
   ],
-  "replan": false,
-  "answers_read_through": 7835676944
+  "replan": true,
+  "answers_read_through": 7836279433,
+  "questions_round": 1,
+  "feedback": [
+    {
+      "task": "t01",
+      "text": "- Add the factory's bundled skills: `apps/factory/skills/` with the seven default core skills, the `import.meta.glob` loader, `source` on each index entry, factory extras indexed first, and the unit test that checks every bundled skill against the rules. Add `apps/factory/skills/` to the area. If this makes t01 too large, split the bundle and the seven defaults into a new task after t01.\n- Describe the escape as a case-insensitive pattern, `<(\\/?)(skills?)\\b`, like the existing helpers (`plan/prompt.ts:56`, `captain/prompt.ts:80`), so `<skill name=\"x\">` is escaped too, not only the bare tags.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:28:18Z",
+      "comment": 7836279433,
+      "revision": "a7781e5eea12303ac1db2a250d7795dabdbd064b"
+    },
+    {
+      "task": "t02",
+      "text": "- On a 404 for the core skill, return the factory default with `source: \"factory\"` and log `core-skill-default`, instead of failing. Any other failure of the core read still fails the run.\n- Merge the factory's extra skills for the agent into the index before the repository's, and leave out a repository skill whose name clashes, logged with the reason.\n- Add `runId` to `readSkillsAt()`'s arguments: both log events carry `run`.\n- Say what `truncated: true` does: log `extra-skill-invalid` with the reason and return an empty extra index, so the run goes on. A plain throw inside the `GITHUB_RETRY` step would retry and then fail the run, which a bad extra skill must never do.\n- Drop \"the core skill exactly as today\": per the default core skills above, a 404 gives the factory default.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:28:18Z",
+      "comment": 7836279433,
+      "revision": "a7781e5eea12303ac1db2a250d7795dabdbd064b"
+    },
+    {
+      "task": "t03",
+      "text": "- Do not clear the stored skills in `resetConversation()`. A review whose sandbox is lost resets the conversation after its skill read (`review/workflow.ts:519`, after `read-skill` at `:435`), so its retry turn would answer \"no skills for this run\" while its prompt still lists the index. The store is already keyed by run id and a newer run replaces it, which is enough; this also makes t04's reset reorder unneeded.\n- Keep the per-turn set name in Durable Object storage, as `setStepBudget` does (`build/agent.ts:52-54`), so it survives a restart.\n- Index entries carry `source: \"factory\" | \"repo\"` (see t01 above).",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:28:18Z",
+      "comment": 7836279433,
+      "revision": "a7781e5eea12303ac1db2a250d7795dabdbd064b"
+    },
+    {
+      "task": "t04",
+      "text": "- Drop the self-review reset reorder: with t03 no longer clearing the store on reset, it is not needed.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:28:18Z",
+      "comment": 7836279433,
+      "revision": "a7781e5eea12303ac1db2a250d7795dabdbd064b"
+    },
+    {
+      "task": "t05",
+      "text": "- Build the rebase test on `workers-test/queues/rebase-queue.test.ts`, which already starts the real `REBASE_WORKFLOW`, rather than writing one from scratch.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:28:18Z",
+      "comment": 7836279433,
+      "revision": "a7781e5eea12303ac1db2a250d7795dabdbd064b"
+    },
+    {
+      "task": "t07",
+      "text": "- Make the isolation test able to fail: seed run 2 at a commit where run 1's extra skill was removed and expect the unknown-name answer, or unit-test a stale run id directly. As written, run 2 replaces the store before its first turn and loads its own copy.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:28:18Z",
+      "comment": 7836279433,
+      "revision": "a7781e5eea12303ac1db2a250d7795dabdbd064b"
+    },
+    {
+      "task": "t08",
+      "text": "- The walk of `.agents/skills` in a case's clone goes in `apps/factory/scripts/local.ts`, beside `readSkill()` (`scripts/local.ts:233`, called from `scripts/eval.ts:203-204`); the `eval/` modules are pure. Add `scripts/local.ts` to the area and drop \"only if needed\" from `scripts/eval.ts`. Keep the case-wins clash merge in pure eval code so it is unit-tested.\n- At #116's base commit (7eef7fd), where the \"skill applies\" case starts, `src/workers-test/` holds only the fakes and `smoke.test.ts`, and #116 is queue and Durable Object tests. Distill the skill from `docs/workers-tests.md`, name only helpers that exist at both case commits (`seedRepository`, `seedCommit`, `seedBranch`, `scriptPrepare`, `also`), cover Durable Object and queue tests, and do not cite `workflows/*.test.ts`.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:28:18Z",
+      "comment": 7836279433,
+      "revision": "a7781e5eea12303ac1db2a250d7795dabdbd064b"
+    },
+    {
+      "task": "t10",
+      "text": "- Document the default core skills and when the repository's file overrides one, the two clash rules side by side, and `apps/factory/skills/` in the code map.\n\nAlso in the out-of-scope list: drop \"Core skills stay as they are: ... required\" and reword \"Factory-shipped skills: the list starts empty\" to say factory extra skills start empty while the seven default core skills ship.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:28:18Z",
+      "comment": 7836279433,
+      "revision": "a7781e5eea12303ac1db2a250d7795dabdbd064b"
+    }
+  ]
 }
