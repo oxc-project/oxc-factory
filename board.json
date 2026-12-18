@@ -435,7 +435,6 @@
       "merge": "person"
     }
   ],
-  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -468,6 +467,89 @@
       "comment": null
     }
   ],
-  "replan": false,
-  "answers_read_through": 7836612186
+  "replan": true,
+  "answers_read_through": 7839093673,
+  "questions_round": 1,
+  "feedback": [
+    {
+      "task": "t01",
+      "text": "- Blocking: the bundle layout says `<agent>/<name>/SKILL.md` is a factory extra, which makes t02's `captain/answer/SKILL.md` a captain extra named `answer`, so the captain gets no default. In the bundle, as in the repository, `captain/answer/SKILL.md` is the captain's default core skill and never an extra.\n- The default picker takes the repository core path constant (for example `.agents/skills/captain/answer/SKILL.md`) and derives the bundle key by stripping `.agents/skills/` and `/SKILL.md`. One form everywhere: t03, t05 and t08 pass the same kind of path.\n- The done list still has the spaced pattern. Write it once, in both places, as `/<(\\/?)(skill|skills)\\b/gi`, the shape of `plan/prompt.ts:56`.\n- The stored set maps each name to `{ body, source, hash }`, so `skill-loaded` can log the source.\n- `skills.ts` never imports `factory-skills.ts`: the eval runs under plain Node, where `import.meta.glob` doesn't exist.",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    },
+    {
+      "task": "t02",
+      "text": "- Add `factory-skills.test.ts` to the area, and assert that the picker finds a default for all seven core paths, `.agents/skills/captain/answer/SKILL.md` included.\n- Make the genericity check catch this repository's specifics: `grep -riE 'oxc|\\bvp\\b|vite-plus|apps/|cloudflare|workerd|docs/(agents|design)|pnpm'` over `apps/factory/skills/` finds nothing, and no default names a package manager or tool command.",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    },
+    {
+      "task": "t03",
+      "text": "- `corePath` is always the repository path constant (`SKILL_PATH`), as t01 now says.\n- The wrapper turns each typed core failure into `NonRetryableError`: empty, not a file, too large, and missing with no bundled default. A thrown request error, such as a 5xx, is rethrown so `GITHUB_RETRY` retries it, as `readSkillAt()` does today (`steps.ts:275`).\n- Every new event's run field is `runId`, not `run`: the run page keeps only events whose `runId` matches (`apps/website/src/run-log.ts:63`). The same applies in t04 and t10.",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    },
+    {
+      "task": "t04",
+      "text": "- Store `{ body, source, hash }` per skill (t01), so `skill-loaded` carries `source` and `hash` from the store. The run field is `runId`.",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    },
+    {
+      "task": "t05",
+      "text": "- Add a `build.test.ts` case with no `.agents/skills/build/SKILL.md` seeded: the run logs `core-skill-default` and does not fail with `kind: \"skill\"`. Every Workers test seeds the core today (`build.test.ts:146`), so nothing else reads the real bundle on a 404.",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    },
+    {
+      "task": "t06",
+      "text": "- Say the new `rebase.test.ts` seeds `.agents/skills/rebase/SKILL.md`, and that it only needs to reach the first prompt, not the push.",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    },
+    {
+      "task": "t07",
+      "text": "- `scripts/local.ts`'s `readSkill()` is a different function and stays.",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    },
+    {
+      "task": "t08",
+      "text": "- Pass the core path constant, not `captain/answer` (t01).\n- Move the read to `GITHUB_RETRY`, as t07 does; today it uses `{ timeout: \"2 minutes\" }` (`captain/workflow.ts:338`).\n- Require the second isolation option: a load under a stale run id answers \"no skills for this run\". The first option passes whether or not the run-id guard works.",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    },
+    {
+      "task": "t09",
+      "text": "- Blocking: the \"does not apply\" case can't run. The `build-43-*` boards fail `checkBoard()` and end unfinished with the board's error before any turn (`docs/agents/eval.md`, The cases), so `build-43-t01-skills` never measures `skills-loaded`. Base that case on another recorded build case whose board passes the check, not any `build-43-*` case.",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    },
+    {
+      "task": "t10",
+      "text": "- Add `run-log.test.ts` to the changes; `run-log.ts` has no test file today.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
+      "by": "Dunqing",
+      "at": "2026-12-18T11:31:46Z",
+      "comment": 7839093673,
+      "revision": "10a03f0a39db94ffc23a3a818c3f2d0b934b2185"
+    }
+  ]
 }
