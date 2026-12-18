@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 270,
+  "direction": {
+    "title": "A writer's feedback is never dropped, and tasks wait until a fix comment is applied",
+    "sha256": "51cdf1863457c018d0742fa6b2c561f27147c4a52e7ca67585a93a925e022e06",
+    "updated_at": "2026-12-18T11:42:27Z"
+  },
+  "base_sha": "09b7dc726c049b0548a34342461cd23b109a391d",
+  "plan_run": "plan-270-actions-50288073889",
+  "planned_at": "2026-12-18T11:47:33.075Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Today a writer's comment on a plan issue can be cut at 4,000 characters, skipped as feedback, or plain ignored on an approved board, and tasks start on briefs the writer just asked to fix. Plan: every writer comment reaches the planner whole — a run refuses and says so rather than cut — and the board records one outcome per comment (applied, declined, not read), listed in the status comment. On a building board a quote-reply or `Hold:` line holds those tasks and their dependents until the comment is applied, declined or deleted.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "The hold in item 3 is #256 Part C's, but none of #256 is in the code: `plan/status.ts` and `plan/schedule.ts` have no hold, and #256 has no board. Where is the hold built?",
+      "options": {
+        "a": "This plan, in full: the quote-reply hold #256 Part C describes, plus the `Hold:` line, plus the outcomes that lift it. #256 keeps its other parts; its \"only the quote-reply format holds a task\" line is updated when this lands.",
+        "b": "No hold here: this plan builds only items 1 and 2 (comments whole, one recorded outcome each); the hold waits for #256's own board, and this issue stays open for it.",
+        "c": "The `Hold:` line only: a quote-reply holds nothing on a building board, and the exact `Hold:` line is the one format that holds; #256 Part C's quote-reply hold is dropped."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "Does a plain writer comment written after the board's comment mark block `plan: approved`? (The direction's own q2.)",
+      "options": {
+        "a": "No. The status comment shows it as \"not read yet\", and the next re-plan gives it an outcome. A writer who wants approval to wait uses a quote-reply, which already blocks it.",
+        "b": "Yes, until a re-plan reads it, or a writer records it as needing no change with a new `/plan skip <comment>` comment — which this plan also builds: relay filter, route and run."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "Whole comments: `plan/direction.ts` gives the planner every writer comment whole, with its id (no 4,000-character cut, no 50-comment cap); the plan run refuses before planning when the total is over the cap q3 picks, posting a note that names each comment that does not fit.",
+    "Recorded outcomes: `plan/board.ts` gains `comments_read_through` and `comments` (id, author, body hash, outcome `applied`, `declined` or `not read`); the planner returns one outcome per new comment; `checkPlan()` refuses a board that leaves one out; `checkBoard()` checks the record's cap.",
+    "Outcomes shown: `plan/report.ts` lists one line per recorded comment with its outcome and a link, and \"not read yet\" for one after the mark; the approval check treats a plain comment per q2; `worstStatusBytes()` counts the worst case.",
+    "`plan/status.ts`: the strict schema gains the hold and the comment-outcome fields, with `taskErrors()`, `carryStatus()` and a `replanRefusal()` that lets a re-plan run while held tasks are only in review; `worstStatusBytes()` counts the held lines.",
+    "Reading holds: `plan/advance.ts` and `plan/webhook.ts` read writers' comments created after the approval — a task quote-reply or an exact `Hold: tNN` line, author checked live, bots and commands dropped — and route them, and their deletions, to an advance.",
+    "Holds bind: `plan/schedule.ts` starts no build and no fix round for a held task and its dependents (per q1 when it has merged), answers a `/fix` with `held` (`src/fix-command.ts`), and `src/review/planned.ts` refuses to merge a held task's pull request.",
+    "Holds lift and show: the advance writes a comment's outcome into `status.json`; a `/fix` on a held task in review links the comment; deleting the comment lifts the hold; the answer run drops its \"not recorded\" note; the status comment and one ask name the held tasks.",
+    "Relay diff, `.github/workflows/relay.yml` only: forward a created `Hold:` comment on a `plan: approved` or `plan: building` issue (author_association pre-filter) and a deleted comment on a `plan:` issue; drafted as a diff, a person applies and merges it.",
+    "Fake-GitHub runs under `src/workers-test/`: a hold blocks a build start and a merge, a deletion lifts it, a plan run over the comment cap refuses with the note, and the outcome lines render; a maintainer checks one live issue after the deploy.",
+    "Docs, last: `AGENTS.md` plan rules and code map, `docs/agents/plan.md` and `.agents/skills/plan/SKILL.md` — whole comments, the planner's outcome output, the `Hold:` line, and the end of silent cuts and \"nothing after approval\"."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-18T11:47:33.075Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-18T11:47:33.075Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
