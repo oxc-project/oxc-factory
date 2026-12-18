@@ -2,10 +2,14 @@
  * The board page's server function. It reads a plan board from GitHub without credentials, as
  * any git client would: the branch's tip from the repository's ref advertisement, then each file
  * at that commit from raw.githubusercontent.com, so all three come from the same commit.
+ *
+ * The page serves the repositories the factory plans (`PLAN_REPOS`), and each board comes from
+ * the repository the route names: a repository the factory does not plan has no page, as an issue
+ * with no board branch has none.
  */
 import { notFound } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
-import { PLAN_REPO, boardBranch, boardView, findRef, parseIssue } from "../plan-board.ts";
+import { boardBranch, boardView, findRef, parseIssue, planRepo } from "../plan-board.ts";
 
 const USER_AGENT = "oxc-factory-website";
 
@@ -28,17 +32,18 @@ async function fileAt(repo: string, commit: string, path: string): Promise<strin
 }
 
 export const getBoard = createServerFn({ method: "GET" })
-  .validator((data: { issue: string }) => data)
+  .validator((data: { owner: string; name: string; issue: string }) => data)
   .handler(async ({ data }) => {
     const issue = parseIssue(data.issue);
-    if (issue === null) throw notFound();
-    const tip = await branchTip(PLAN_REPO, boardBranch(issue));
+    const repository = planRepo(data.owner, data.name);
+    if (issue === null || repository === null) throw notFound();
+    const tip = await branchTip(repository, boardBranch(issue));
     if (tip === null) throw notFound();
     const [board, status, approval] = await Promise.all([
-      fileAt(PLAN_REPO, tip, "board.json"),
-      fileAt(PLAN_REPO, tip, "status.json"),
-      fileAt(PLAN_REPO, tip, "approval.json"),
+      fileAt(repository, tip, "board.json"),
+      fileAt(repository, tip, "status.json"),
+      fileAt(repository, tip, "approval.json"),
     ]);
     if (board === null) throw new Error(`${boardBranch(issue)} at ${tip} has no board.json`);
-    return boardView(issue, { tip, board, status, approval });
+    return boardView(repository, issue, { tip, board, status, approval });
   });
