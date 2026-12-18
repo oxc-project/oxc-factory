@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 263,
+  "direction": {
+    "title": "Builds know what merged since their board was planned",
+    "sha256": "17ce70e8e0f02166dde76daded3678429a1605e90f1f4443d2c199b88b3372dc",
+    "updated_at": "2026-12-18T11:28:13Z"
+  },
+  "base_sha": "09b7dc726c049b0548a34342461cd23b109a391d",
+  "plan_run": "plan-263-actions-50285827301",
+  "planned_at": "2026-12-18T11:36:50.781Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Goal: a task built long after its board was planned should not redo merged work. Approach: before a first attempt or conflict round, one Workflow step compares the board's base with the cloned head and gives the prompt the changed paths in the task's area, wrapped as data; the builder can report `already_done`, a deterministic check closes a covered task as done with no pull request; a merged pull request marks unbuilt tasks stale on every open approved board, through each board's own queue, with a notice. No polling; approved boards change only by a writer.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "When the default branch changes the area of a task no build has started, what should the board do beyond the stale mark in `status.json` and one notice on the issue?",
+      "options": {
+        "a": "Mark the task and post the notice; a writer decides whether to re-plan it by quote-replying the task (recommended).",
+        "b": "Also hold that task's build until a writer re-plans it or ticks \"build as planned\"; this reuses the task hold #256 brings, which is still an open issue, so it waits for #256 landing first.",
+        "c": "Re-plan the task automatically; this changes an approved board without a writer, which the direction's \"What stays\" rules out."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "What closes a task the builder reports as `already_done`?",
+      "options": {
+        "a": "The deterministic check in item 3: when it passes, the task closes as done with no pull request and its dependents start; a failed check goes to a person with the claim, the paths and one tick to close it (recommended; the model's claim alone never closes a task).",
+        "b": "Always a person's tick, even when the check passes; the factory only shows the claim and the paths on the issue."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q3",
+      "text": "When a conflict round finds the task's change already on the default branch, what happens to the task's open pull request?",
+      "options": {
+        "a": "The factory closes the pull request with a comment naming the commits that covered it, and the task closes as done (recommended).",
+        "b": "The pull request stays open for a person to close, and the task waits for a person."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "Base diff and `already_done`: a Workflow step compares the board's base with the cloned head; the prompt gets the task-area paths, renames, caps, completeness and sibling marks; `buildSchema` gains optional `already_done` (build/workflow.ts, prompt.ts, report.ts, a new module).",
+    "Deterministic check and run end: the new `already-on-main` BuildResult and end kind, the check of the cited paths, the exact-duplicate case, and the conflict round's pull request closed with the covering commits per q3 (build/workflow.ts, outcome.ts, progress.ts, changes.ts).",
+    "The scheduler closes a covered task: merged with no pull request, covering commits in `status.json`, dependents start, the status comment counts it apart, and a failed check goes to a person with a one-tick close (plan/schedule.ts, status.ts, report.ts).",
+    "Merge route and fan-out: a merged pull request into the default branch, from a fork or not, sends every open approved board an advance with its changed paths through the board's own plan agent queue (plan/webhook.ts, index.ts, github.ts, agents.ts).",
+    "The stale mark: unbuilt tasks whose area changed get `stale: { pr, paths }`; a revision only on change; `carryStatus()` clears it; the comment shows it with one notice; `implement: run` boards stay out (plan/workflow.ts, advance.ts, schedule.ts, status.ts, report.ts).",
+    "Docs, last: docs/agents/build.md and docs/agents/plan.md describe the base diff, `already_done` and its check, and the stale mark; the AGENTS.md code map follows the new modules and routes (docs/agents/build.md, docs/agents/plan.md, AGENTS.md)."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-18T11:36:50.781Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-18T11:36:50.781Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-18T11:36:50.781Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
