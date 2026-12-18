@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   BUILD_RETRY_MS,
   BUILD_RETRY_REPEATED_MS,
@@ -37,6 +37,7 @@ import {
   sandboxLimits,
   sandboxRefusal,
   unexpectedGitConfig,
+  unreadConfigKeys,
   type DeploymentCaps,
   type Environment,
   type SandboxBackend,
@@ -56,6 +57,15 @@ function errorOf(value: unknown): string {
 /** A file's environment: the given keys over a setup and every default. */
 function environmentWith(overrides: Partial<Environment> = {}): Environment {
   return { ...DEFAULT_CONFIG, setup: "vp install", ...overrides };
+}
+
+/** The entries `console.warn` got, as the factory logs them. */
+function captureWarnings(): Record<string, unknown>[] {
+  const warn: Record<string, unknown>[] = [];
+  vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+    warn.push(entry as Record<string, unknown>);
+  });
+  return warn;
 }
 
 /** Every setting the file can hold, with values that are not the defaults. */
@@ -573,42 +583,42 @@ describe("sandboxLimits", () => {
   });
 });
 
-describe("readRepositoryConfig", () => {
-  const SHA = "0123456789abcdef0123456789abcdef01234567";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
 
-  /** A GitHub that lists `branch` as the default, and answers `found` for the config file. */
-  function github(found: { text: string } | "missing", branch = "trunk") {
-    const asked: string[] = [];
-    const fake = {
-      rest: {
-        repos: {
-          get: async () => ({ data: { default_branch: branch } }),
-          getBranch: async ({ branch }: { branch: string }) => {
-            asked.push(`branch ${branch}`);
-            return { data: { commit: { sha: SHA } } };
-          },
-          getContent: async ({ path, ref }: { path: string; ref: string }) => {
-            asked.push(`${path}@${ref}`);
-            if (found === "missing") throw Object.assign(new Error("Not Found"), { status: 404 });
-            return { data: { type: "file", encoding: "base64", content: btoa(found.text) } };
-          },
+/** A GitHub that lists `branch` as the default, and answers `found` for the config file. */
+function github(found: { text: string } | "missing", branch = "trunk") {
+  const asked: string[] = [];
+  const fake = {
+    rest: {
+      repos: {
+        get: async () => ({ data: { default_branch: branch } }),
+        getBranch: async ({ branch }: { branch: string }) => {
+          asked.push(`branch ${branch}`);
+          return { data: { commit: { sha: SHA } } };
         },
-        git: {
-          getTree: async ({ tree_sha }: { tree_sha: string }) => {
-            asked.push(`tree ${tree_sha}`);
-            return {
-              data: {
-                truncated: false,
-                tree: [{ path: "pnpm-lock.yaml", type: "blob", sha: "lock" }],
-              },
-            };
-          },
+        getContent: async ({ path, ref }: { path: string; ref: string }) => {
+          asked.push(`${path}@${ref}`);
+          if (found === "missing") throw Object.assign(new Error("Not Found"), { status: 404 });
+          return { data: { type: "file", encoding: "base64", content: btoa(found.text) } };
         },
       },
-    };
-    return { github: fake as unknown as Octokit, asked };
-  }
+      git: {
+        getTree: async ({ tree_sha }: { tree_sha: string }) => {
+          asked.push(`tree ${tree_sha}`);
+          return {
+            data: {
+              truncated: false,
+              tree: [{ path: "pnpm-lock.yaml", type: "blob", sha: "lock" }],
+            },
+          };
+        },
+      },
+    },
+  };
+  return { github: fake as unknown as Octokit, asked };
+}
 
+describe("readRepositoryConfig", () => {
   it("reads the file at the default branch's head, never a pull request's", async () => {
     const found = github({ text: JSON.stringify({ setup: "vp install", instance: "standard-4" }) });
     const config = await readRepositoryConfig(found.github, "oxc-project/oxc", "run");
@@ -634,6 +644,73 @@ describe("readRepositoryConfig", () => {
     expect(request?.environment).toEqual({ ...DEFAULT_CONFIG, setup: "vp install" });
     expect(request?.cacheFiles["pnpm-lock.yaml"]).toBe("lock");
     expect(request?.cacheFiles["yarn.lock"]).toBeNull();
+  });
+});
+
+describe("readEnvironment", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("parses a file that sets config keys, and warns once naming each", async () => {
+    const warn = captureWarnings();
+    const found = github({
+      text: JSON.stringify({
+        setup: "vp install",
+        env: { NODE_OPTIONS: "--max-old-space-size=4096" },
+        cache_key_files: ["extra.lock"],
+        checks: { full: { command: "vp run ready", timeout_ms: 20 * 60 * 1000 } },
+        agents: { triage: false },
+      }),
+    });
+    const request = await readEnvironment(found.github, "oxc-project/oxc", "run");
+    expect(request?.environment.checks.full.command).toBe("vp run ready");
+    expect(request?.environment.checks.full.timeout_ms).toBe(20 * 60 * 1000);
+    expect(request?.environment.agents.triage).toBe(false);
+    expect(request?.cacheFiles["extra.lock"]).toBeNull();
+    expect(warn.filter((entry) => entry.event === "environment-unread-keys")).toEqual([
+      {
+        event: "environment-unread-keys",
+        runId: "run",
+        path: ".agents/environment.json",
+        commit: SHA,
+        keys: ["checks", "agents"],
+      },
+    ]);
+  });
+
+  it("warns not at all for a file holding only the environment's own keys", async () => {
+    const warn = captureWarnings();
+    const found = github({
+      text: JSON.stringify({
+        setup: "vp install",
+        env: { A: "1" },
+        cache_key_files: ["extra.lock"],
+      }),
+    });
+    await readEnvironment(found.github, "oxc-project/oxc", "run");
+    expect(warn.filter((entry) => entry.event === "environment-unread-keys")).toEqual([]);
+  });
+});
+
+describe("unreadConfigKeys", () => {
+  it("names every config key a file sets, and none of the environment's own keys", () => {
+    expect(unreadConfigKeys(FULL_CONFIG)).toEqual(Object.keys(DEFAULT_CONFIG));
+    expect(unreadConfigKeys({ setup: "x", env: { A: "1" }, cache_key_files: ["a"] })).toEqual([]);
+  });
+
+  it("names the keys the file wrote, where the parsed environment fills them all", () => {
+    const raw = { setup: "vp install", checks: { full: { command: "vp run ready" } } };
+    const parsed = parseEnvironment(JSON.stringify(raw));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(Object.keys(parsed.environment).length).toBeGreaterThan(1);
+    expect(unreadConfigKeys(raw)).toEqual(["checks"]);
+  });
+
+  it("names none when the raw JSON is not an object", () => {
+    expect(unreadConfigKeys(null)).toEqual([]);
+    expect(unreadConfigKeys([{ setup: "x" }])).toEqual([]);
+    expect(unreadConfigKeys("setup")).toEqual([]);
   });
 });
 

@@ -8,7 +8,8 @@
  * runs restore the set-up workspace instead of cloning and installing from nothing.
  *
  * Every key but `setup` is optional and defaults to the factory's own value, so a repository with
- * no file behaves as the factory always has. The file is read from the default branch only, never
+ * no file behaves as the factory always has. Only `setup`, `env` and `cache_key_files` are read
+ * today: a run logs each other key the file sets as unread (`unreadConfigKeys()`). The file is read from the default branch only, never
  * from a sandbox or a pull request, and a deployment caps what it may ask for
  * (`DeploymentCaps`, README's Configuration section).
  */
@@ -320,7 +321,11 @@ const configFields = {
       max_jobs: DEFAULT_SANDBOX_MAX_JOBS,
       start_timeout_ms: DEFAULT_SANDBOX_START_MS,
     })),
-  /** The checks `verify()` runs: the full one, and a fix round's. */
+  /**
+   * The checks a change must pass: the full one, and a fix round's. Nothing reads the key yet:
+   * `verify()` hard-codes `vp run ready`, and `vp run ready:changed` on a fix round, so a
+   * repository that sets this key changes nothing (`unreadConfigKeys()` logs it as unread).
+   */
   checks: z
     .strictObject({
       full: checkSchema.default(() => ({ ...FULL_CHECK })),
@@ -515,6 +520,17 @@ export function parseEnvironment(text: string): ParsedEnvironment {
     };
   }
   return { ok: true, environment: parsed.data };
+}
+
+/**
+ * The config keys the file's raw JSON names: every setting a repository sets that nothing reads
+ * yet. It reads the raw JSON, never the parsed environment: `parseEnvironment()` fills every
+ * config key with its default, so the parsed environment names them all on every run. A file
+ * holding only the environment's own keys (`setup`, `env`, `cache_key_files`) names none.
+ */
+export function unreadConfigKeys(raw: unknown): string[] {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return [];
+  return Object.keys(raw).filter((key) => Object.hasOwn(configFields, key));
 }
 
 /** The files the snapshot key hashes: the defaults and the file's own, sorted, once each. */
@@ -841,6 +857,8 @@ export async function defaultBranchHead(
 /** A config file that parsed, and where it was read from. */
 interface ReadConfig {
   environment: Environment;
+  /** The file's JSON as it was written, before `parseEnvironment()` filled the defaults. */
+  raw: unknown;
   defaultBranch: string;
   commit: string;
   ref: RepoRef;
@@ -870,7 +888,9 @@ async function readConfigFile(
     );
     return null;
   }
-  return { environment: parsed.environment, defaultBranch, commit, ref };
+  // `parseEnvironment()` has accepted `text` as JSON, so this cannot throw.
+  const raw: unknown = JSON.parse(text);
+  return { environment: parsed.environment, raw, defaultBranch, commit, ref };
 }
 
 /**
@@ -901,6 +921,14 @@ export async function readEnvironment(
 ): Promise<EnvironmentRequest | null> {
   const read = await readConfigFile(github, repo, runId);
   if (read === null) return null;
+  const unread = unreadConfigKeys(read.raw);
+  if (unread.length > 0) {
+    log(
+      "environment-unread-keys",
+      { runId, path: ENVIRONMENT_PATH, commit: read.commit, keys: unread },
+      "warn",
+    );
+  }
   const cacheFiles = await blobShas(github, read.ref, read.commit, cacheKeyFiles(read.environment));
   log("environment-read", {
     runId,
