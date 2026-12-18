@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import { escapeWrapperTags, renderIssue, type IssueContext } from "./context.ts";
-import { finalState, planHandOff, selectClassificationLabels, staleStateLabels } from "./labels.ts";
+import {
+  fastPathAllowed,
+  finalState,
+  planHandOff,
+  selectClassificationLabels,
+  staleStateLabels,
+} from "./labels.ts";
 import {
   MAX_HAND_OFF_CHARS,
   MAX_HAND_OFF_FILES,
@@ -285,6 +291,15 @@ describe("labels", () => {
     expect(selectClassificationLabels(["implement: run"], repo)).toEqual([]);
   });
 
+  it("never applies a factory: label, even when the repository has it and the model asks", () => {
+    const repo = ["bug", "factory: self-filed", "Factory: Red Main"];
+    expect(
+      selectClassificationLabels(["factory: self-filed", "Factory: Red Main", "bug"], repo),
+    ).toEqual(["bug"]);
+    expect(selectClassificationLabels(["factory: self-filed"], repo)).toEqual([]);
+    expect(selectClassificationLabels(["Factory: Red Main"], repo, 1)).toEqual([]);
+  });
+
   it("removes other state labels but keeps triage: skip and the target", () => {
     expect(
       staleStateLabels(
@@ -292,6 +307,38 @@ describe("labels", () => {
         "confirmed",
       ),
     ).toEqual(["triage: in progress"]);
+  });
+});
+
+describe("fastPathAllowed", () => {
+  const APP = "oxc-captain[bot]";
+  const issue = (author: string, type = "User", labels: string[] = []) => ({
+    user: { login: author, type },
+    labels: labels.map((name) => ({ name })),
+  });
+
+  it("allows a person's issue that carries no factory: label", () => {
+    expect(fastPathAllowed(issue("alice"), APP)).toBe(true);
+    expect(fastPathAllowed(issue("alice"))).toBe(true);
+    expect(fastPathAllowed(issue("alice", "User", ["bug", "triage: confirmed"]), APP)).toBe(true);
+  });
+
+  it("refuses an issue the App wrote, whichever case GitHub spells its login in", () => {
+    expect(fastPathAllowed(issue(APP, "Bot"), APP)).toBe(false);
+    expect(fastPathAllowed(issue("Oxc-Captain[Bot]", "Bot"), APP)).toBe(false);
+  });
+
+  it("refuses any bot's issue when no App login is at hand", () => {
+    expect(fastPathAllowed(issue(APP, "Bot"))).toBe(false);
+    expect(fastPathAllowed(issue("renovate[bot]", "Bot"))).toBe(false);
+    // A login ending in [bot] reads as a bot, whatever the payload says its type is.
+    expect(fastPathAllowed(issue("renovate[bot]"))).toBe(false);
+  });
+
+  it("refuses an issue with a factory: label, whatever case it is spelled in", () => {
+    expect(fastPathAllowed(issue("alice", "User", ["factory: self-filed"]), APP)).toBe(false);
+    expect(fastPathAllowed(issue("alice", "User", ["Factory: Self-Filed"]), APP)).toBe(false);
+    expect(fastPathAllowed(issue("alice", "User", ["factory: red-main"]))).toBe(false);
   });
 });
 

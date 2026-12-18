@@ -2,8 +2,10 @@
  * The triage state labels. An issue carries at most one; the factory sets it at the start
  * and end of every run, re-reading the issue first, so a maintainer can change it any time.
  */
+import { FACTORY_LABEL_PREFIX } from "../filing/labels.ts";
 import type { LabelSpec } from "../github.ts";
 import { isImplementLabel, isPlanLabel } from "../plan/webhook.ts";
+import { isBot, labelNames, type User } from "../webhook.ts";
 import type { Investigation } from "./report.ts";
 
 export const STATE_LABELS = {
@@ -67,6 +69,14 @@ export const MAX_CLASSIFICATION_LABELS = 5;
 
 export function isTriageLabel(name: string): boolean {
   return name.trim().toLowerCase().startsWith(TRIAGE_PREFIX);
+}
+
+/**
+ * Whether `name` is one of the factory's own labels (`factory: self-filed`, and the ones the
+ * sweep files its reports with): the factory sets them, and no agent may choose one.
+ */
+export function isFactoryLabel(name: string): boolean {
+  return name.trim().toLowerCase().startsWith(FACTORY_LABEL_PREFIX);
 }
 
 /** Factory labels that maintainers set, which are not states. */
@@ -133,9 +143,10 @@ export function finalState(investigation: Investigation): TriageState {
 
 /**
  * The agent's label choices that the factory applies: labels the repository already has
- * (spelled as the repository spells them), never a `triage:`, `plan:` or `implement:` label,
- * at most `max`. The last two hand the issue to the plan agent, which only a writer does; the
- * comment names the one triage suggests.
+ * (spelled as the repository spells them), never a `triage:`, `plan:`, `implement:` or
+ * `factory:` label, at most `max`. The middle two hand the issue to the plan agent, which
+ * only a writer does; the comment names the one triage suggests. The factory's own labels are
+ * its record that it filed the issue, which no agent's choice may change.
  */
 export function selectClassificationLabels(
   requested: readonly string[],
@@ -146,10 +157,37 @@ export function selectClassificationLabels(
   const selected: string[] = [];
   for (const request of requested) {
     const name = byLowerName.get(request.trim().toLowerCase());
-    if (!name || isTriageLabel(name) || isPlanLabel(name) || isImplementLabel(name)) continue;
+    if (
+      !name ||
+      isTriageLabel(name) ||
+      isPlanLabel(name) ||
+      isImplementLabel(name) ||
+      isFactoryLabel(name)
+    ) {
+      continue;
+    }
     if (selected.includes(name)) continue;
     selected.push(name);
     if (selected.length === max) break;
   }
   return selected;
+}
+
+/** What the fast path reads of an issue: who wrote it, and the labels it carries. */
+export interface FastPathIssue {
+  user?: User;
+  labels?: ({ name?: string } | string)[];
+}
+
+/**
+ * Whether triage's fast path may build an issue without waiting for a writer's `plan: approved`.
+ * Never an issue the App wrote: those are the factory's own reports, filed for a person to
+ * decide. Never one carrying a `factory:` label either, whatever case the repository spells it
+ * in. `botLogin` is the deployment's App login (`connectApp()`); without it, any bot's issue is
+ * refused, so a caller with no login at hand still never builds the factory's own.
+ */
+export function fastPathAllowed(issue: FastPathIssue, botLogin?: string): boolean {
+  const author = issue.user?.login.toLowerCase();
+  if (botLogin === undefined ? isBot(issue.user) : author === botLogin.toLowerCase()) return false;
+  return !labelNames(issue.labels ?? []).some(isFactoryLabel);
 }
