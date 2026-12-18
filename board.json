@@ -63,34 +63,34 @@
     {
       "question": "q1",
       "asked_at": "2026-12-18T08:16:19.094Z",
-      "kind": "recommended",
+      "kind": "accepted",
       "option": "a",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Dunqing",
+      "at": "2026-12-18T08:40:21Z",
       "comment": null
     },
     {
       "question": "q2",
       "asked_at": "2026-12-18T08:16:19.094Z",
-      "kind": "recommended",
+      "kind": "accepted",
       "option": "a",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Dunqing",
+      "at": "2026-12-18T08:40:21Z",
       "comment": null
     },
     {
       "question": "q3",
       "asked_at": "2026-12-18T08:16:19.094Z",
-      "kind": "recommended",
+      "kind": "accepted",
       "option": "a",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Dunqing",
+      "at": "2026-12-18T08:40:21Z",
       "comment": null
     }
   ],
   "replan": false,
-  "answers_read_through": 0
+  "answers_read_through": 7834668343
 }
