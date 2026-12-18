@@ -18,6 +18,7 @@ import {
   recommendedAnswers,
   resolveAnswers,
   planBoxLine,
+  PLAN_BOX_TEXT,
   shownRevision,
   tickChanges,
   revisionMarker,
@@ -104,6 +105,18 @@ describe("the status comment's boxes", () => {
       { kind: "option", question: "q1", choice: "a" },
       { kind: "plan" },
     ]);
+  });
+});
+
+describe("the plan box's text", () => {
+  it("builds the box's line and the regex that reads it from one constant", () => {
+    expect(planBoxLine()).toContain(`**${PLAN_BOX_TEXT}**`);
+    // The regex reads back the line the writer shows, and the line alone.
+    expect([...boxes(`- [x] **${PLAN_BOX_TEXT}** and more`)]).toEqual([["plan", true]]);
+    expect(boxes(`- [ ] **${PLAN_BOX_TEXT}**`).get("plan")).toBe(false);
+    // Its full stop is a full stop: a line whose bold text differs is no plan box.
+    expect(boxes(`- [x] **${PLAN_BOX_TEXT.slice(0, -1)}x**`).size).toBe(0);
+    expect(boxes(`- [x] **${PLAN_BOX_TEXT.replace(".", "!")}**`).size).toBe(0);
   });
 });
 

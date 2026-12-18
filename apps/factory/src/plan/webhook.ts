@@ -426,6 +426,15 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
 const PERSON_BUILD_LINE = /^Builds #([1-9]\d{0,9}) (t\d{2})$/;
 
 /**
+ * The line `personBuildLine()` reads back, as a person writes it: `Builds #<issue> <task>`, the
+ * whole line of their pull request's body. The issue and task are the text a person writes, so
+ * the reference (`src/commands.ts`) shows the shape with placeholders.
+ */
+export function personBuildLineText(issue: string, task: string): string {
+  return `Builds #${issue} ${task}`;
+}
+
+/**
  * The issue and task a person's pull request body names, or null: the first line that is exactly
  * `Builds #<n> t<NN>`, with nothing else on it. A body is untrusted text, so this only says
  * which task the pull request is about; the run reads the pull request, the merge and the task

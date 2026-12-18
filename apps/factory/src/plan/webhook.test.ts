@@ -12,6 +12,7 @@ import {
   isPlanLabel,
   parseBuildBranch,
   personBuildLine,
+  personBuildLineText,
   planAuthority,
   planRunId,
   route,
@@ -496,6 +497,13 @@ describe("personBuildLine", () => {
       task: "t01",
     });
     expect(personBuildLine("Builds #7 t01\r\nBuilds #8 t02")).toEqual({ issue: 7, task: "t01" });
+  });
+
+  it("renders the line it reads back, from the issue and task a person names", () => {
+    expect(personBuildLineText("176", "t04")).toBe("Builds #176 t04");
+    expect(personBuildLine(personBuildLineText("176", "t04"))).toEqual({ issue: 176, task: "t04" });
+    // What the reference shows: the shape, with the placeholders a prompt reads.
+    expect(personBuildLineText("<n>", "t<NN>")).toBe("Builds #<n> t<NN>");
   });
 
   it("reads nothing looser than that line", () => {

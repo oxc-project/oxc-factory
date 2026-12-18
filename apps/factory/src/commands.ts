@@ -1,0 +1,493 @@
+/**
+ * One reference for every text a person can write to the factory: the commands, the labels, and
+ * the boxes and lines of the board's status comment and of a person's pull request. Each entry is
+ * built from the constant its route module exports, never from a copy, so a prompt that renders
+ * the reference cannot drift from the code that reads the text.
+ *
+ * Per q3, an entry says, in the same words wherever it is rendered: the exact text, how a person
+ * writes it, where it works (an issue or a pull request, anyone's or the factory's own), who may
+ * use it and how that is checked live, what blocks it, and what a refusal does (a fixed-phrase
+ * reply, or silence).
+ *
+ * Entries hold person-written texts only. The labels the factory sets itself, the self-filed one
+ * included, are the second list (`FACTORY_SET_LABELS`): no person writes them, and no agent may
+ * choose one.
+ *
+ * `renderCommands()` returns one agent's share as Markdown a prompt renders. The captain's share
+ * holds every person-written entry, since a request to the captain may be about any of them. Pure,
+ * no I/O, so `commands.test.ts` holds the entries and the shares in step.
+ */
+import { CAPTAIN_COMMAND } from "./captain/webhook.ts";
+import { SELF_FILED_LABEL } from "./filing/labels.ts";
+import { FIX_COMMAND } from "./fix-command.ts";
+import { PLAN_BOX_TEXT, questionLine, taskLine } from "./plan/answers.ts";
+import { IMPLEMENT_LABEL, PLAN_LABELS, doneLabel, personBuildLineText } from "./plan/webhook.ts";
+import { MERGE_COMMAND, MERGE_LABEL, REBASE_SKIP_LABEL } from "./rebase/webhook.ts";
+import { REVIEW_COMMAND, SKIP_LABEL as REVIEW_SKIP_LABEL } from "./review/webhook.ts";
+import { SKIP_LABEL as TRIAGE_SKIP_LABEL, STATE_LABELS } from "./triage/labels.ts";
+import { TRIAGE_COMMAND } from "./triage/webhook.ts";
+
+/** The agents whose prompts render the reference. */
+export const COMMAND_AGENTS = [
+  "captain",
+  "plan",
+  "review",
+  "triage",
+  "build",
+  "rebase",
+  "bump-deps",
+] as const;
+
+export type CommandAgent = (typeof COMMAND_AGENTS)[number];
+
+/** How a person writes a text, as the route that reads it expects it. */
+export type Written =
+  /** A comment whose first word is the mention. */
+  | "mention"
+  /** A label on an issue or a pull request. */
+  | "label"
+  /** A comment that is exactly the text, with nothing else in it. */
+  | "whole-comment"
+  /** A comment whose first word is the text, with the request after it. */
+  | "comment-with-text"
+  /** A box a writer ticks in the board's status comment. */
+  | "box"
+  /** A line of a pull request's body, on its own. */
+  | "body-line"
+  /** A comment that quote-replies the text's line, with the answer below the quote. */
+  | "quote-reply"
+  /** A comment by the issue's author, while the issue carries the entry's label. */
+  | "author-reply";
+
+/** One text a person can write to the factory, and everything a reader must know about it. */
+export interface PersonText {
+  /** A short name of the text, for a reader. */
+  name: string;
+  /** The exact text, from its route module's constant. */
+  text: string;
+  /** How a person writes it. */
+  written: Written;
+  /** Where it works: an issue or a pull request, anyone's or the factory's own. */
+  where: string;
+  /** Who may use it. */
+  who: string;
+  /** How the factory checks that, live from GitHub, never from the payload. */
+  checked: string;
+  /** What blocks it. */
+  blocks: readonly string[];
+  /** What a refusal does. */
+  refusal: string;
+  /** The agents whose prompts render it; the captain's prompt renders every entry. */
+  agents: readonly CommandAgent[];
+}
+
+/**
+ * The text of the issue author's reply to triage: any comment they write, so the reference names
+ * no fixed words. The triage state label that must be on the issue is in the entry's `where`, and
+ * on the list of labels the factory sets.
+ */
+export const AUTHOR_REPLY_TEXT = "<any comment>";
+
+/** The person-written texts, in the order the reference and every prompt show them. */
+export const PERSON_TEXTS: readonly PersonText[] = [
+  {
+    name: "ask the captain a question or a request",
+    text: CAPTAIN_COMMAND,
+    written: "mention",
+    where:
+      "the first word of a comment on an issue or a pull request, or of a reply in a review thread; never an issue's or a pull request's title or body",
+    who: "a maintainer, or a member of the organization that owns the repository; write access alone is not enough",
+    checked:
+      "`mayAskCaptain()` reads `hasMaintainAccess()` (maintain or admin) and `isOrgMember()` live, and the run re-reads the comment and its author by id",
+    blocks: [
+      "a bot's comment, or one GitHub names no person for",
+      "the mention anywhere but the first word of the comment",
+      "a comment edited to no longer start with the mention, or one deleted after the delivery",
+    ],
+    refusal: "silence: a request that does not stand starts no run and gets no reply",
+    agents: ["captain"],
+  },
+  {
+    name: "review the pull request again",
+    text: REVIEW_COMMAND,
+    written: "whole-comment",
+    where: "a comment on an open pull request in this repository",
+    who: "anyone who can push to the repository",
+    checked: "`loadPullRequest()` calls `hasWriteAccess()` live for a command, never the payload",
+    blocks: [
+      "extra text: the comment must be exactly the command",
+      `a pull request labeled ${REVIEW_SKIP_LABEL}`,
+      "a draft or closed pull request, or one that targets another branch than the default",
+      "a bot's comment",
+    ],
+    refusal: "silence: the run logs why it does nothing and posts nothing",
+    agents: ["captain", "review"],
+  },
+  {
+    name: "ask for a fix round, with the request after the command",
+    text: FIX_COMMAND,
+    written: "comment-with-text",
+    where:
+      "a comment on the factory's own open build pull request (`factory/build-<issue>-<task>`), for a task on the approved board",
+    who: "anyone who can push to the repository",
+    checked:
+      "the run reads the comment, its author and their write access live by id (`fixCommandProblem()`), and the plan run reads the comment again before it grants a round",
+    blocks: [
+      "no text after the command: there is nothing to fix",
+      "a pull request that is not the factory's own open build pull request, or a comment on another pull request",
+      "a comment edited to no longer be a fix request, or deleted",
+      "the task's fix rounds are used, a person builds the task, a round is already running, or the board is not building",
+    ],
+    refusal:
+      "elsewhere silence, as if the comment had never been made; on the factory's own build pull request a fixed-phrase comment (`fixRefusalBody()`), never the writer's words",
+    agents: ["captain", "review", "plan", "build"],
+  },
+  {
+    name: "rebase the pull request and hand it to review to merge",
+    text: MERGE_COMMAND,
+    written: "whole-comment",
+    where: "a comment on an open pull request; a conflicted pull request works too",
+    who: "anyone who can push to the repository",
+    checked:
+      "the repository's queue calls `hasWriteAccess()` live before it keeps an entry, and the run reads the comment again (`mergeCommandProblem()`)",
+    blocks: [
+      "extra text: the comment must be exactly the command",
+      `a pull request labeled ${REBASE_SKIP_LABEL}`,
+      "a build branch's or bump-deps' pull request, whose conflicts stay with the factory",
+      "a draft or closed pull request, a head outside this repository, or a base other than the default branch",
+      "a bot's comment",
+    ],
+    refusal:
+      "a comment on the pull request in the factory's own words, and the merge label comes off",
+    agents: ["captain", "rebase", "review"],
+  },
+  {
+    name: "triage the issue again",
+    text: TRIAGE_COMMAND,
+    written: "whole-comment",
+    where: "a comment on an open issue in this repository",
+    who: "anyone who can push to the repository",
+    checked:
+      "the issue's queue calls `hasWriteAccess()` live, and `loadIssue()` checks the commenter again",
+    blocks: [
+      "extra text: the comment must be exactly the command",
+      `an issue labeled ${TRIAGE_SKIP_LABEL}, or one with a plan or implement label, which the plan agent handles`,
+      "a closed issue, a pull request, or a bot's comment",
+    ],
+    refusal: "silence: the run logs why it does nothing and posts nothing",
+    agents: ["captain", "triage"],
+  },
+  {
+    name: "plan the direction, or plan it again",
+    text: PLAN_LABELS.run.name,
+    written: "label",
+    where: "the direction's open issue, never a pull request",
+    who: "anyone who can push to the repository",
+    checked:
+      "`checkLabeler()` reads the issue's own label events and calls `hasWriteAccess()` live for whoever added the label",
+    blocks: [
+      "a bot's label event, or a label added by someone who cannot push",
+      "the label removed before the run reads the issue",
+      "an approved board that is still building: any task building, in review or fixing refuses the re-plan",
+      `a stopped board, by a writer's \`${PLAN_LABELS.stop.name}\` or because its budget ran out, while a task is still building or fixing`,
+      `a board on hold: it re-plans once a writer has added \`${PLAN_LABELS.stop.name}\``,
+      "an approved board whose `status.json` cannot be read, since a run may be in flight",
+    ],
+    refusal:
+      "a comment on the issue in the factory's own words, with what to do next, and the label comes off",
+    agents: ["captain", "plan", "triage"],
+  },
+  {
+    name: "approve the plan the factory published",
+    text: PLAN_LABELS.approved.name,
+    written: "label",
+    where: "the direction's open issue, once the factory has published a tasks revision",
+    who: "anyone who can push to the repository",
+    checked: "`checkLabeler()` calls `hasWriteAccess()` live for whoever added the label",
+    blocks: [
+      "a bot's label event, or a label added by someone who cannot push",
+      "no board yet, a questions revision that asks first, or a board that no longer passes the factory's checks",
+      "a newer board revision committed after the label was added",
+      "answers or task feedback the board does not record, or an issue whose title or body changed since it was planned",
+      "a plan run still in progress",
+    ],
+    refusal: "a comment on the issue in the factory's own words, and the label comes off",
+    agents: ["captain", "plan", "triage"],
+  },
+  {
+    name: "stop building the approved plan",
+    text: PLAN_LABELS.stop.name,
+    written: "label",
+    where: "the direction's open issue, once a board is approved",
+    who: "anyone who can push to the repository",
+    checked:
+      "`stopFact()` reads the issue's own label events and calls `hasWriteAccess()` live for whoever added the label",
+    blocks: [
+      "a bot's label event, or a label added by someone who cannot push, which counts for nothing",
+      "a board that is not building, which has nothing to stop",
+    ],
+    refusal:
+      "silence: a stop by someone who cannot push is ignored, and the label stays until a writer adds it",
+    agents: ["captain", "plan"],
+  },
+  {
+    name: "build the issue as it stands, without a plan",
+    text: IMPLEMENT_LABEL.name,
+    written: "label",
+    where:
+      "an open, scoped issue with no board: the factory writes a one-task board from the issue and approves it itself",
+    who: "anyone who can push to the repository",
+    checked:
+      "`checkLabeler()` calls `hasWriteAccess()` live for whoever added the label, and the run re-reads the issue's edits and its board branch",
+    blocks: [
+      "an issue that already has a board, which the plan labels handle instead",
+      "an issue whose title or body changed after the label was added",
+      "a bot's label event, or a label added by someone who cannot push",
+      "a pull request, or a closed issue",
+    ],
+    refusal: "a comment on the issue in the factory's own words, and the label comes off",
+    agents: ["captain", "plan", "build", "triage"],
+  },
+  {
+    name: "rebase the pull request and merge it",
+    text: MERGE_LABEL,
+    written: "label",
+    where: "an open pull request into the default branch; a conflicted pull request works too",
+    who: "anyone who can push to the repository",
+    checked:
+      "the repository's queue calls `hasWriteAccess()` live for the labeler, and the run reads the pull request's own label events again",
+    blocks: [
+      `a pull request labeled ${REBASE_SKIP_LABEL}`,
+      "a build branch's or bump-deps' pull request, whose conflicts stay with the factory",
+      "a draft or closed pull request, a head outside this repository, or a base other than the default branch",
+      "a bot's label event, or a label added by someone who cannot push",
+    ],
+    refusal: "a comment on the pull request in the factory's own words, and the label comes off",
+    agents: ["captain", "rebase", "review"],
+  },
+  {
+    name: "keep the factory off the pull request's reviews",
+    text: REVIEW_SKIP_LABEL,
+    written: "label",
+    where: `a pull request; it blocks every review run on it, but not a ${FIX_COMMAND} request`,
+    who: "a maintainer in practice: anyone who can push can add a label in GitHub, and the factory reads this one without checking who added it",
+    checked:
+      "no check of its own: the routes read the label as it is, and the factory never adds it",
+    blocks: ["nothing else: the label is itself the block, and only a person takes it off"],
+    refusal: "silence: a skipped delivery starts no run and gets no reply",
+    agents: ["captain", "review", "build", "bump-deps"],
+  },
+  {
+    name: "keep the factory off the pull request's merge queue",
+    text: REBASE_SKIP_LABEL,
+    written: "label",
+    where: `a pull request; it keeps \`${MERGE_LABEL}\` and \`${MERGE_COMMAND}\` from queueing it`,
+    who: "a maintainer in practice: anyone who can push can add a label in GitHub, and the factory reads this one without checking who added it",
+    checked:
+      "no check of its own: the routes and the run read the label as it is, and the factory never adds it",
+    blocks: ["nothing else: the label is itself the block, and only a person takes it off"],
+    refusal: "silence: a skipped delivery starts no run and gets no reply",
+    agents: ["captain", "rebase", "review"],
+  },
+  {
+    name: "keep the factory off the issue",
+    text: TRIAGE_SKIP_LABEL,
+    written: "label",
+    where:
+      "an issue; it keeps triage off every event and comment on it, and no other route reads it",
+    who: "a maintainer in practice: anyone who can push can add a label in GitHub, and the factory reads this one without checking who added it",
+    checked:
+      "no check of its own: the triage route reads the label as it is, and the factory never adds it",
+    blocks: ["nothing else: the label is itself the block, and only a person takes it off"],
+    refusal: "silence: a skipped delivery starts no run and gets no reply",
+    agents: ["captain", "triage"],
+  },
+  {
+    name: "take every recommendation still on",
+    text: PLAN_BOX_TEXT,
+    written: "box",
+    where:
+      "a questions revision's status comment on the direction's issue; only that revision shows the box",
+    who: "anyone who can push to the repository",
+    checked:
+      "the answer run calls `hasWriteAccess()` live for the edit's sender, and re-reads the status comment it edited",
+    blocks: [
+      "a status comment that is not the factory's own for the issue",
+      "an edit that ticks no box",
+      "a board that is already approved, whose answers are no longer recorded",
+      "a tick by someone who cannot push, which the next render of the status comment undoes",
+    ],
+    refusal:
+      "silence: an ignored tick is undone the next time the factory renders the status comment",
+    agents: ["captain", "plan"],
+  },
+  {
+    name: "close out your own task once your pull request is merged",
+    text: doneLabel("tNN"),
+    written: "box",
+    where:
+      'an approved board\'s status comment, under a task a person builds (`build: "person"`) or a drafted task',
+    who: "anyone who can push to the repository",
+    checked:
+      "the advance calls `hasWriteAccess()` live for the edit's sender, and only counts ticks made after the status revision the comment showed",
+    blocks: [
+      "a task the factory builds, which has no close-out box",
+      "a box the status comment did not show yet: a person's task waits for its dependencies to merge, a draft for its diff",
+      "a tick against another status revision, or one by someone who cannot push",
+    ],
+    refusal:
+      "silence: an ignored tick is undone the next time the factory renders the status comment",
+    agents: ["captain", "plan"],
+  },
+  {
+    name: "name the task your pull request closes out",
+    text: personBuildLineText("<n>", "t<NN>"),
+    written: "body-line",
+    where:
+      "a line of a person's own pull request body, on its own, naming the issue and the task it builds",
+    who: "the pull request's author writes the line; whoever merges it must be able to push to the repository",
+    checked:
+      "the advance reads the merged pull request live: its merge, its base and its merger, whose write access `hasWriteAccess()` checks",
+    blocks: [
+      "a pull request that is not merged, or one that does not target the default branch",
+      "a body edited so the line is gone or is no longer a line of its own",
+      "a task the board does not have, or one that does not wait for a person",
+    ],
+    refusal: "silence: nothing is closed out, and the task keeps its close-out box",
+    agents: ["captain", "plan"],
+  },
+  {
+    name: "answer a question the plan asks",
+    text: questionLine("qN"),
+    written: "quote-reply",
+    where:
+      "a question's status comment on the direction's issue: tick one of its option boxes, or quote-reply the question's line with the answer below the quote",
+    who: "anyone who can push to the repository",
+    checked:
+      "the answer run calls `hasWriteAccess()` live for every quote-reply's author and for the edit's sender",
+    blocks: [
+      "a quote of the whole status comment, which names no single question",
+      "a quote-reply with nothing below the quote",
+      "an issue with no plan label, a closed issue, or a bot's comment",
+      "a board that is already approved, whose answers are no longer recorded",
+    ],
+    refusal:
+      "silence: an answer that does not count is left out, and the status comment keeps the recorded one",
+    agents: ["captain", "plan"],
+  },
+  {
+    name: "give feedback on a task of the plan",
+    text: taskLine("tNN"),
+    written: "quote-reply",
+    where:
+      "the task's line in the plan's status comment on the direction's issue, quote-replied with the feedback below the quote",
+    who: "anyone who can push to the repository",
+    checked: "the answer run calls `hasWriteAccess()` live for every quote-reply's author",
+    blocks: [
+      "a quote of the whole status comment, which names no single task",
+      "a quote-reply with nothing below the quote",
+      "an issue with no plan label, a closed issue, or a bot's comment",
+      "a board that is already approved, whose feedback is no longer recorded",
+    ],
+    refusal: "silence: feedback that does not count is left out, and the run records none of it",
+    agents: ["captain", "plan"],
+  },
+  {
+    name: "answer triage's request for more details",
+    text: AUTHOR_REPLY_TEXT,
+    written: "author-reply",
+    where: `a comment on the issue by its author, while the issue carries \`${STATE_LABELS.needsInfo.name}\``,
+    who: "the issue's author alone",
+    checked:
+      "the route compares the comment's author with the issue's author, and `loadIssue()` reads the label again live",
+    blocks: [
+      "a comment by anyone but the issue's author",
+      "the label gone by the time the run reads the issue",
+      `an issue labeled ${TRIAGE_SKIP_LABEL}, or one with a plan or implement label, which the plan agent handles`,
+      "a closed issue, a pull request, or a bot's comment",
+    ],
+    refusal: "silence: the comment starts no run and gets no reply",
+    agents: ["captain", "triage"],
+  },
+];
+
+/** One label the factory sets itself, and what it means. */
+export interface FactoryLabel {
+  /** The label's exact name, from its route module's constant. */
+  name: string;
+  /** When the factory sets it, and takes it off. */
+  when: string;
+}
+
+/**
+ * Labels the factory sets itself. No person writes one, so they are not entries; the guard test
+ * (t04) reads them too, so every label a prompt may show is in this one reference.
+ */
+export const FACTORY_SET_LABELS: readonly FactoryLabel[] = [
+  {
+    name: PLAN_LABELS.ready.name,
+    when: "the factory sets it when it publishes a board revision, and takes it off when a writer approves the board",
+  },
+  {
+    name: PLAN_LABELS.planning.name,
+    when: "the factory sets it while a plan run works, and takes it off when the run ends",
+  },
+  {
+    name: PLAN_LABELS.building.name,
+    when: "the factory sets it while an approved board builds, and takes it off when the board stops or is done",
+  },
+  ...Object.values(STATE_LABELS).map((label) => ({
+    name: label.name,
+    when: `${label.description}; an issue carries at most one triage state, which the factory sets at the start and end of every run`,
+  })),
+  {
+    name: SELF_FILED_LABEL,
+    when: "the factory sets it on an issue it files itself; a person decides what to do with the issue",
+  },
+];
+
+/** How a person writes an entry, as the reference says it. */
+const WRITTEN: Readonly<Record<Written, string>> = {
+  mention: "a comment that starts with the mention",
+  label: "a label",
+  "whole-comment": "a comment that is exactly this, with nothing else in it",
+  "comment-with-text": "a comment whose first word is this, with the request after it",
+  box: "a box a writer ticks in the board's status comment",
+  "body-line": "a line of a pull request's body, on its own",
+  "quote-reply": "a comment that quote-replies this line, with the answer below the quote",
+  "author-reply": "a comment by the issue's author, while the issue carries this label",
+};
+
+/** The entries an agent's prompt renders, in the reference's order. */
+export function personTextsFor(agent: CommandAgent): readonly PersonText[] {
+  return PERSON_TEXTS.filter((entry) => entry.agents.includes(agent));
+}
+
+/**
+ * One agent's share of the reference, as Markdown a prompt renders: each of the agent's entries,
+ * then the labels the factory sets itself. The captain's share holds every person-written entry,
+ * since a request to the captain may be about any of them.
+ */
+export function renderCommands(agent: CommandAgent): string {
+  return [
+    "Texts a person can write to the factory, and what each one does:",
+    "",
+    ...personTextsFor(agent).map(renderPersonText),
+    "",
+    "Labels the factory sets itself (a person never adds one, and no agent may choose one):",
+    "",
+    ...FACTORY_SET_LABELS.map((label) => `- \`${label.name}\` — ${label.when}.`),
+  ].join("\n");
+}
+
+/** One entry as a Markdown bullet, with its fields as indented lines below it. */
+function renderPersonText(entry: PersonText): string {
+  return [
+    `- \`${entry.text}\` — ${entry.name} (${WRITTEN[entry.written]}).`,
+    `  - Where: ${entry.where}.`,
+    `  - Who: ${entry.who}.`,
+    `  - Checked: ${entry.checked}.`,
+    `  - Blocked by: ${entry.blocks.join("; ")}.`,
+    `  - Refused with: ${entry.refusal}.`,
+  ].join("\n");
+}

@@ -61,7 +61,19 @@ export function taskLine(id: string): string {
 }
 
 const BOX = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\*\*(q\d) ([a-d]|other)\.\*\*/;
-const PLAN_BOX = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\*\*Plan the tasks with these answers\.\*\*/;
+
+/**
+ * The bold text of the plan box, as a questions revision's status comment shows it. The line
+ * (`planBoxLine()`) and the reader (`PLAN_BOX`) both build from it, so the two cannot drift.
+ */
+export const PLAN_BOX_TEXT = "Plan the tasks with these answers.";
+
+/** `PLAN_BOX_TEXT` as a regex matches it: its full stop is a full stop, not any character. */
+const PLAN_BOX_PATTERN = PLAN_BOX_TEXT.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const PLAN_BOX = new RegExp(
+  `^[ \\t]*[-*+][ \\t]+\\[([ xX])\\][ \\t]+\\*\\*${PLAN_BOX_PATTERN}\\*\\*`,
+);
 
 /**
  * The key `boxes()` gives the plan box, beside the questions' `qN a` ones. The plan box is the
@@ -72,7 +84,7 @@ export const PLAN_BOX_KEY = "plan";
 
 /** The plan box's line in a questions revision's status comment (`PLAN_BOX` reads it back). */
 export function planBoxLine(): string {
-  return "- [ ] **Plan the tasks with these answers.** Ticking it takes the recommendation still on for every question, as accepted by whoever ticks it; the factory records them and plans the tasks.";
+  return `- [ ] **${PLAN_BOX_TEXT}** Ticking it takes the recommendation still on for every question, as accepted by whoever ticks it; the factory records them and plans the tasks.`;
 }
 
 /** Each box in a status comment's text, by `qN a` or `PLAN_BOX_KEY`: whether it is ticked. */
