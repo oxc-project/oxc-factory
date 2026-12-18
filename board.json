@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 264,
+  "direction": {
+    "title": "Edit one task on an approved board: `/plan add`, `/plan edit tNN`, `/plan drop tNN`",
+    "sha256": "4ff8acad0da8f2d9df141e10b554f29558682d6f78890b633e6a3c1975d8c5b4",
+    "updated_at": "2026-12-18T11:28:16Z"
+  },
+  "base_sha": "09b7dc726c049b0548a34342461cd23b109a391d",
+  "plan_run": "plan-264-actions-50285832016",
+  "planned_at": "2026-12-18T11:33:15.590Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Today a small change to an approved board needs `plan: run`: a full re-plan that resets every unmerged task, can lose answers, and drops the approval. Plan: a writer comments `/plan add <text>`, `/plan edit tNN <text>` or `/plan drop tNN` on an approved board. A new amend run changes only the named task and the follow-ons it forces (reusing #243's carry merge), keeps every other task, answer and status, and the board stays approved and keeps building. The relay forwards the comments; the status comment shows each amend.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "When does a task that an amend added or edited start building? Its brief is the planner's text, not the writer's comment.",
+      "options": {
+        "a": "It waits until a writer comments `/plan confirm tNN` under the new brief. Adds a waiting state and the confirm command.",
+        "b": "It builds at once: the `/plan` comment is its approval, and no new command or state is needed."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "For `/plan edit tNN`: may the change reach a follow-on task that is already building or in review?",
+      "options": {
+        "a": "No: the amend is refused, naming that task; the writer waits for it, or uses `/fix` on its pull request.",
+        "b": "Yes: the amend may change it too, and its running attempt or open pull request must then be superseded, work this issue's scope does not include today."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "t01: Relay forwards a created comment starting with `/plan` on a `plan:` issue (`.github/workflows/relay.yml`; drafted as a diff, a person builds it).",
+    "t02: Parse the `/plan add|edit|drop|confirm` commands and route them as an `amend` trigger (amend-command.ts, webhook.ts), and skip them in writersComments() and quoteReplies().",
+    "t03: Pure rules: amendStatus() keeps every untouched task's status, the approval check accepts a revision whose untouched tasks match (status.ts, branch.ts, board.ts, carry.ts add-reach).",
+    "t04: Amend run, part 1: re-read the comment (hash), check the writer, refuse every wrong state with the fixed note, and apply `/plan drop` in code, no planner (workflow.ts, report.ts).",
+    "t05: Amend run, part 2: `/plan add` and `/plan edit` take one planner turn (prompt.ts, workflow.ts), check follow-ons and file counts, merge, checkPlan the whole board.",
+    "t06: Per q1: the waiting-for-confirm state, the `/plan confirm tNN` path, and the scheduler starting nothing before it (status.ts, schedule.ts, workflow.ts, report.ts).",
+    "t07: Docs and code map: AGENTS.md and docs/agents/plan.md describe the commands, the amend run and the status comment lines (last task)."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-18T11:33:15.590Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-18T11:33:15.590Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
