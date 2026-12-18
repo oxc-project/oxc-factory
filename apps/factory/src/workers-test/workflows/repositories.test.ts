@@ -8,7 +8,7 @@
  * back must still name that repository.
  *
  * The fake GitHub serves one repository at a time, so nothing here starts a run that reads it:
- * the agents are asked their repository alone.
+ * the agents are asked their repository, and the id a cron's run of it gets, and nothing else.
  */
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -68,5 +68,17 @@ describe("the repositories one deployment serves", () => {
     expect(second.id.name).toBe(SECOND_REPO);
     expect(first.id.equals(second.id)).toBe(false);
     expect(rebaseQueueAgent(env, REPO).id.equals(first.id)).toBe(true);
+  });
+
+  it("names each repository in the id its cron run gets", async () => {
+    // The cron passes the date alone. Two repositories' runs of that day must not share one
+    // Workflows instance: the second would join the first, and its dependencies never bump.
+    const date = "2026-01-01";
+    const first = await bumpAgent(env, REPO);
+    const second = await bumpAgent(env, SECOND_REPO);
+    expect(await first.runId(date)).toBe("bump-oxc-project-oxc-factory-2026-01-01");
+    expect(await second.runId(date)).toBe("bump-oxc-project-oxc-2026-01-01");
+    // A re-delivered cron of one repository and day joins that day's run: the id repeats.
+    expect(await (await bumpAgent(env, REPO)).runId(date)).toBe(await first.runId(date));
   });
 });

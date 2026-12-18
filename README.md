@@ -154,7 +154,7 @@ The factory:
 
 The three `FACTORY_MAX_*` bindings cap what a repository's [`.agents/environment.json`](docs/agents/environments.md) may ask for. A repository asks for its instance, build limit, checks, cache, pull request rules, labels, re-runs, fast path, agent switches, review scope and shadow mode there, from its default branch only; a key it leaves out keeps the factory's value. Absent or invalid, each cap falls back to the factory's default: `standard-4`, 30 minutes and 20 GiB.
 
-The captain answers on the repositories `CAPTAIN_REPO` lists, and reads each one plus the other public repositories that `.agents/captain.json` lists (`{ "repositories": ["owner/repo"] }`, at most 20, read at that repository's default branch head). The allowlist always comes from the factory's own repository, the first `TARGET_REPO` lists, never from a repository the captain answers on. A listed repository counts only when it is public and the App is installed on it, both read live. A listed repository's own copy of the file is never read, so it cannot widen the list.
+The captain answers on the repositories `CAPTAIN_REPO` lists, and reads each one plus the other public repositories that `.agents/captain.json` lists (`{ "repositories": ["owner/repo"] }`, at most 20). The allowlist always comes from the factory's own repository, the first `TARGET_REPO` lists, never from a repository the captain answers on: commit the file there, and the factory reads it at that repository's default branch head. A listed repository counts only when it is public and the App is installed on it, both read live. A listed repository's own copy of the file is never read, so it cannot widen the list.
 
 The website has only `CLOUDFLARE_READ_TOKEN`, a secret on its Void Cloud project.
 

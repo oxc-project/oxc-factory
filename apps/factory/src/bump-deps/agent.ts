@@ -28,14 +28,20 @@ export class BumpAgent extends SandboxAgent {
   }
 
   /**
-   * Starts (or joins) a run. The cron passes only the date, so a re-delivered cron joins that
-   * day's run of the same repository; the id names the repository, since one deployment bumps
-   * each repository it lists. Manual runs pass their own `id`.
+   * The id a cron's run of this repository gets for `date`. It names the repository, since one
+   * deployment bumps each repository it lists: two repositories' runs of the same day never
+   * share a Workflows instance, and a re-delivered cron joins that day's run of its own
+   * repository. Manual runs pass their own `id`.
    */
-  async startRun(
-    date: string,
-    id = `bump-${this.repository().replace("/", "-")}-${date}`,
-  ): Promise<string> {
+  runId(date: string): string {
+    return `bump-${this.repository().replace("/", "-")}-${date}`;
+  }
+
+  /**
+   * Starts (or joins) a run. The cron passes only the date, so a re-delivered cron joins that
+   * day's run of the same repository (`runId()`); manual runs pass their own `id`.
+   */
+  async startRun(date: string, id = this.runId(date)): Promise<string> {
     try {
       return await this.runWorkflow("BUMP_WORKFLOW", { date }, { id });
     } catch (error) {
