@@ -5,33 +5,52 @@
   "direction": {
     "title": "A re-plan can drop a writer's answers to plan questions",
     "sha256": "040b2a2a2c2913f3a1d481d69736194c1024d33ad0b90bca39324ab21e640daa",
-    "updated_at": "2026-12-18T06:09:00Z"
+    "updated_at": "2026-12-18T06:47:50Z"
   },
   "base_sha": "dc69d821b13e4ea7ddcc5f4e6af8745c95fac40d",
-  "plan_run": "bug-261-triage-261-actions-50236972214",
-  "planned_at": "2026-12-18T06:09:06.700Z",
-  "summary": "Issue #261 reports a bug the triage agent confirmed and reproduced, built as one task without a plan.",
-  "questions": [],
-  "out_of_scope": [],
-  "tasks": [
+  "plan_run": "plan-261-actions-50242869164",
+  "planned_at": "2026-12-18T06:54:34.317Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "A re-plan can lose the answers writers gave: a questions revision stores only its own round of questions, and the cap of five leaves no room for carried ones, so on #237 one re-plan lost a writer's q1 answer and a later one lost q6. Fix: board.json gets a settled list holding every answered question with its answer, carried onto each revision and outside the caps; the status comment shows settled answers as answered, still quotable to reopen; the plan step refuses a board that drops an answer; the questions prompt says settled questions ride the list, not disappear.",
+  "questions": [
     {
-      "id": "t01",
-      "title": "A re-plan can drop a writer's answers to plan questions",
-      "depends_on": [],
-      "files": [
-        "**"
-      ],
-      "brief": "**What the triage agent found.** A full re-plan can permanently drop a writer's recorded answers to plan questions, as happened twice on #237: a re-plan through a questions round stores only the round's questions (losing q1's answer), and a later re-plan had no room for q6 under `MAX_QUESTIONS = 5`, so the approved board shows the recommendation the writer had rejected. I reproduced both losses with the plan workflow's pure helpers and confirmed the cause: answers carry only from the board immediately before onto questions that board still asks, the questions-round prompt tells the planner to leave settled questions out, no check compares a new board with its predecessors, and approval accepts `recommended` answers. This is a data-loss bug in the plan workflow's carry logic, not a feature request; the issue's \"proposed direction\" is a f​ix design, and its two open questions are decisions for the f​ix.\n\n**Reproduction.**\n\n```\nThe deployed plan workflow needs the GitHub App and Workers, so I reproduced the #237 board sequence with the pure functions it calls at the cited lines. Wrote a scratch script (kept at `/tmp/repro-261.ts`, was `/workspace/apps/factory/repro-261.ts`) that:\n\n1. Builds board A (12d0c8d): a tasks board with q1 (`kind: \"design\"`, answered `option b` by the writer) and q2–q5 (`kind: \"detail\"`, recommended), via `validatePlan`.\n2. Prints the questions-round prompt the re-plan gives the planner (`questionsPrompt` with board A as `previousBoard`).\n3. Runs the planner's round that returns only a new q6 through `checkQuestions(round, 1, previousAnswers(boardA))`, assembles the questions revision exactly as `#publish` does (workflow.ts:1037-1047) and computes its `answers` with `carryAnswers` (workflow.ts:1074), then checks it with `checkBoard`; also tries carrying the detail question q2 and the settled q1 on the round.\n4. Builds board C (1ecee39) with q6 answered b, runs the next re-plan's plan (q1–q5 in the same words, q6 in `out_of_scope`) through `checkPlan` + `carryAnswers` + `checkBoard`, tries the six-question variant, and calls `carryBoardErrors` (the #243 check) on the same pair.\n\nRun: `cd /workspace/apps/factory && vpx repro-261.ts`.\n```\n\n```\n=== Loss 1: the questions round returns only the new q6 ===\ncheckQuestions(round with only q6): ok, revision asks q6\ncarryAnswers(previous board A, [q6]): [{\"q\":\"q6\",\"kind\":\"recommended\",\"option\":\"a\"}]\nq1's writer answer (option b by Dunqing) is on board A but on no question of the questions revision: LOST\ncheckBoard(the questions revision): ok — nothing flags the lost q1 answer\ncheckBoard(questions revision carrying the detail question q2): refused: board.json: q2's kind: must be \"design\" on a questions revision\ncheckQuestions(round with carried q1 + q6): ok (2 questions, within MAX_DESIGN_QUESTIONS=3)\ncarryAnswers would have kept q1's answer: {\"question\":\"q1\",\"kind\":\"option\",\"option\":\"b\",\"by\":\"Dunqing\"}\n\n=== Loss 2: the next re-plan brings q1-q5 back, at the MAX_QUESTIONS cap, and drops q6 ===\ncheckPlan(q1-q5 in the same words, q6 in out_of_scope): ok (5 questions = MAX_QUESTIONS 5); nothing compares with the previous board\ncarryAnswers(previous board C, [q1..q5]): [{\"q\":\"q1\",\"kind\":\"recommended\",\"option\":\"a\"},...]\nq6's writer answer (option b by Dunqing) is on board C but on no question of the new board: LOST\ncheckBoard(the re-planned board D): ok — the dropped answer is published without an error\ncheckPlan(q1-q6, six questions): refused: questions has 6 items; the limit is 5\n\ncarryBoardErrors(previous board C, the q1-q5 plan): ['q6: is a question on the previous board, but the re-plan drops it; a re-plan driven by feedback keeps the questions and answers it had, so an answered question is never lost']\n```\n\n**Root cause.** **A writer's answer lives only on the current board's question list, and carries only from the board immediately before.** `#publish` writes only the questions the current run returned — for a questions revision, exactly the round's questions (`apps/factory/src/plan/workflow.ts:1037-1047`, `questions` at :1043) — and sets `answers: carryAnswers(previous, content.questions, plannedAt)` (`apps/factory/src/plan/workflow.ts:1074`), where `previous` is `previousAnswers(input.previousBoard)`, the board at the branch tip only (`workflow.ts:1036`, `apps/factory/src/plan/answers.ts:825-846`). `carryAnswers()` (`apps/factory/src/plan/answers.ts:307-321`) keeps a person's answer only onto a question the new board asks in the same words. So a question any revision drops takes its answer with it, and nothing can bring it back: answers come only from people (ticks and quote-replies, `resolveAnswers`) or the previous board — the planner's output has no answers (`planOutputSchema`, `apps/factory/src/plan/board.ts:150-166`) — and the tasks run after a questions revision plans with that stripped revision as its previous board (`#tasks`, `workflow.ts:2369`). The status comment is re-rendered from the new board, so nothing on the issue says an answer was lost.\n\n**Loss 1 — the questions round drops settled questions.** The questions-round prompt says a settled design question is \\\"settled: plan by the answer, and do not ask it again — the plan's `questions` must carry it in the same words … so its answer stays on the tasks revision\\\" (`apps/factory/src/plan/prompt.ts:182`). The carrying is bound to \\\"the plan's questions\\\"; the round itself is told not to ask the settled question again, and the round's schema has no kind or answers to carry it with (`strictQuestionsRound`, `apps/factory/src/plan/board.ts:1093-1105`). A re-plan that goes through a round (`#planFrom`, `workflow.ts:853`) therefore publishes a questions revision holding only the new questions. Detail questions cannot ride a questions revision at all (`strictDesignQuestion` requires `kind: \\\"design\\\"` and names no tasks, `apps/factory/src/plan/board.ts:1113-1121`, checked by `checkQuestionsRevision`). My reproduction shows the checks would have allowed carrying the settled design question (q1 + q6 fits `MAX_DESIGN_QUESTIONS = 3`, `board.ts:29`, and `carryAnswers` then keeps its answer) — so it is the prompt's wording, not a validation rule, that loses the answer.\n\n**Loss 2 — the question cap counts settled questions.** `MAX_QUESTIONS = 5` (`apps/factory/src/plan/board.ts:27`) bounds a tasks board's `questions` (`board.ts:428`), and ids are one digit (`^q\\\\d$`, `board.ts:419`). With five questions kept in the same words there is no room for a sixth answered question, so the planner drops it to `out_of_scope` and its answer is lost on a re-plan that never went through a questions round.\n\n**Nothing checks, and approval accepts it.** `checkPlan`/`checkBoard` compare a plan with no earlier board. The only question-drop check, `carryBoardErrors` (`apps/factory/src/plan/carry.ts:527-545`), runs only through `checkPlan`'s `carry` parameter (`apps/factory/src/plan/fit.ts:371-382`) — the #243 feedback-carry path, which `#planFrom` never passes (`checkPlan` is called with five arguments at `workflow.ts:888` and `:909`) and which covers only feedback-driven re-plans in any case. `#approve` refuses only on unrecorded answers (`pendingAnswers`), so a board whose writer answer was replaced by the planner's recommendation is approvable — on #237 the opposite of the writer's q6 answer.\n\n**History.** Not a regression from a working state: the questions round and the \\\"settled … do not ask it again\\\" sentence came in 9fe624f (#135), which made a questions revision hold only the round's questions; dda7b71 (#149) added \\\"the plan's `questions` must carry it\\\" without changing what the revision stores; 8c6abf3 (#193) made the tasks run plan from the answered questions revision, severing the carry from the o\n\n**Files it names.** `apps/factory/src/plan/board.ts`, `apps/factory/src/plan/answers.ts`, `apps/factory/src/plan/workflow.ts`, `apps/factory/src/plan/prompt.ts`, `apps/factory/src/plan/fit.ts`, `apps/factory/src/plan/carry.ts`, `apps/factory/src/plan/report.ts`, `apps/factory/src/plan/answers.test.ts`, `apps/factory/src/plan/board.test.ts`, `apps/factory/src/plan/fit.test.ts`, `apps/factory/src/plan/prompt.test.ts`, `apps/factory/src/plan/report.test.ts`, `docs/agents/plan.md`, `apps/website/src/plan-board.ts`",
-      "done": [
-        "The bug in issue #261 no longer reproduces, with a test that shows it."
-      ],
-      "size": "M",
-      "build": "factory",
-      "merge": "person"
+      "id": "q1",
+      "text": "The fix keeps answered questions in a new settled list on the board. A recommendation is not a decision today: plan: approved approves it with the tasks, yet a later re-plan may drop or reword its question freely. Should approving a board settle its recommended answers too, so they ride the settled list like a writer's answer?",
+      "options": {
+        "a": "Yes, in the approver's name: approval records each recommendation still on as accepted, by whoever added plan: approved — the plan box's act on a tasks board. Every question an approval binds rides the settled list; a re-plan may not drop or reword it without a writer's comment.",
+        "b": "No: only a writer's own answer (a box tick, the plan box, or an Other reply) settles a question. Recommendations stay open questions, which a re-plan may drop, reword or ask again, as today.",
+        "c": "Yes, but in the board's name: approval settles its recommendations as approved with the board, with no person recorded as the answerer."
+      },
+      "recommended": "a",
+      "kind": "design"
     }
   ],
-  "answers": [],
+  "outline": [
+    "Board schema and checks: apps/factory/src/plan/board.ts and board.test.ts. The settled list on board.json, each answered question with its answer; its own cap; question ids past q9; checkBoard(), checkQuestionsRevision() and answerErrors() reading it.",
+    "Carry and reopen: apps/factory/src/plan/answers.ts, answers.test.ts, carry.ts, carry.test.ts, fit.ts, fit.test.ts. Read settled from the previous board, carry it onto every revision, reopen on a quote-reply, refuse in checkPlan() a board that drops an answer; tests replay the #237 losses.",
+    "Answers beside the brief: apps/factory/src/build/prompt.ts and prompt.test.ts. answersForTask() reads settled, so a detail question answered by a patch still reaches its task's build.",
+    "Status comment: apps/factory/src/plan/report.ts and report.test.ts. Settled questions shown answered, each with its Question qN: line to quote-reply; a detail question decides whether the board names the comment that reopened one.",
+    "Prompts and skill: apps/factory/src/plan/prompt.ts, prompt.test.ts, .agents/skills/plan/. The questions-round prompt says a settled question rides the settled list, not that it disappears; the plan prompt and the skill follow.",
+    "Website board page: apps/website/src/plan-board.ts, plan-board.test.ts, apps/website/src/routes/plans/. Read and show the settled list with its answers.",
+    "Workflow wiring: apps/factory/src/plan/workflow.ts and apps/factory/src/workers-test/. Publish writes settled on every revision; the questions round, answer runs and the tasks run carry it; the drop check runs in the plan step, with the writer comments that allow a reword.",
+    "Approval settles recommendations, per q1: record what plan: approved took, in #approve and the answers it writes, keeping the board-branch checks in branch.ts true.",
+    "Docs, last: docs/agents/plan.md and AGENTS.md. The settled list, reopening, the drop check and the approval rule, with the code map entries for the new functions."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-18T06:54:34.317Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
   "replan": false,
-  "answers_read_through": 0,
-  "source": "bug"
+  "answers_read_through": 0
 }
