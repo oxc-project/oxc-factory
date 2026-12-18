@@ -4,6 +4,7 @@ import {
   MAX_DESIGN_QUESTIONS,
   MAX_PLAN_BYTES,
   MAX_QUESTION_ROUNDS,
+  MAX_SETTLED,
   MAX_TASK_FILES,
   MAX_TASK_PATTERNS,
   answerErrors,
@@ -16,6 +17,8 @@ import {
   optionText,
   parseApproval,
   planOutputSchema,
+  questionsOutputSchema,
+  settledAnswerErrors,
   carriedQuestionsRound,
   plannedFor,
   questionsRoundOf,
@@ -437,6 +440,26 @@ describe("validatePlan", () => {
     expect(errors({})).not.toEqual([]);
     expect(errors(undefined)).not.toEqual([]);
   });
+
+  it("takes question ids up to two digits, so a settled question keeps its id", () => {
+    const q = (id: string) => ({ id, text: "?", options: ["x", "y"], recommended: "a" as const });
+    expect(errors(plan([task("t01", ["a/"])], { questions: [q("q10")] }))).toEqual([]);
+    expect(errors(plan([task("t01", ["a/"])], { questions: [q("q99")] }))).toEqual([]);
+    expect(errors(plan([task("t01", ["a/"])], { questions: [q("q100")] })).join("\n")).toContain(
+      "question 1's id: must be q followed by one or two digits",
+    );
+    expect(errors(plan([task("t01", ["a/"])], { questions: [q("q10"), q("q10")] }))).toEqual([
+      "q10: the id is used twice",
+    ]);
+  });
+});
+
+describe("the output schemas' question ids", () => {
+  it("tell the planner a new question takes an id no settled entry uses", () => {
+    const says = "q1, q2, ...; a new question takes an id no settled entry uses";
+    expect(planOutputSchema.shape.questions.element.shape.id.description).toBe(says);
+    expect(questionsOutputSchema.shape.questions.element.shape.id.description).toBe(says);
+  });
 });
 
 describe("a task's changes", () => {
@@ -680,8 +703,15 @@ describe("validateQuestions", () => {
       "q1's text is empty",
     ]);
     expect(errors(round({ questions: [{ ...question, id: "design-1" }] })).join("\n")).toContain(
-      "question 1's id: must be q followed by one digit",
+      "question 1's id: must be q followed by one or two digits",
     );
+  });
+
+  it("takes a design question id up to two digits", () => {
+    const checked = validateQuestions(
+      round({ questions: [{ id: "q10", text: "Which?", options: ["x", "y"], recommended: "a" }] }),
+    );
+    expect(checked).toMatchObject({ ok: true, revision: { questions: [{ id: "q10" }] } });
   });
 
   it("refuses a round that asks a design question without its outline", () => {
@@ -934,6 +964,118 @@ describe("checkBoard", () => {
       ),
     ).toBe(false);
   });
+
+  describe("a settled list", () => {
+    /** One answered question, as an answer run moves it onto the list: the question and its answer. */
+    const settled = (id: string, change: Record<string, unknown> = {}) => ({
+      id,
+      text: `Which? ${id}`,
+      options: { a: "x", b: "y" },
+      recommended: "a" as const,
+      answer: {
+        question: id,
+        asked_at: "2026-12-04T00:00:00Z",
+        kind: "option" as const,
+        option: "b" as const,
+        text: null,
+        by: "alice",
+        at: "2026-12-04T01:00:00Z",
+        comment: null,
+      },
+      ...change,
+    });
+    const checked = (committed: unknown) =>
+      checkBoard(JSON.stringify(committed), expected, NO_POLICY);
+
+    it("keeps a settled list on a tasks revision, beside the open questions", () => {
+      const committed = { ...board(), settled: [settled("q2"), settled("q3", { kind: "detail" })] };
+      expect(checked(committed)).toEqual({ ok: true, board: committed });
+    });
+
+    it("keeps a settled list on a questions revision, detail questions included", () => {
+      const committed = {
+        ...questionsRevision(),
+        settled: [settled("q2", { kind: "detail" })],
+      };
+      expect(checked(committed)).toEqual({ ok: true, board: committed });
+    });
+
+    it("passes a board with no settled list, as every board did before the list", () => {
+      const committed = board();
+      expect(JSON.parse(JSON.stringify(committed)).settled).toBeUndefined();
+      expect(checked(committed)).toEqual({ ok: true, board: committed });
+    });
+
+    it("refuses more settled entries than the cap, and a repeated settled id", () => {
+      const many = Array.from({ length: MAX_SETTLED + 1 }, (_, index) => settled(`q${index + 10}`));
+      expect(checked({ ...board(), settled: many })).toEqual({
+        ok: false,
+        errors: [`board.json: settled has ${MAX_SETTLED + 1} items; the limit is ${MAX_SETTLED}`],
+      });
+      expect(checked({ ...board(), settled: [settled("q2"), settled("q2")] })).toEqual({
+        ok: false,
+        errors: ["board.json: settled.1: the id q2 is used twice"],
+      });
+    });
+
+    it("refuses a settled entry that names tasks, since its answer is for every task", () => {
+      expect(checked({ ...board(), settled: [settled("q2", { tasks: ["t01"] })] })).toEqual({
+        ok: false,
+        errors: ["board.json: settled.0 names tasks, but a settled question names none"],
+      });
+    });
+
+    it("refuses an id that is both a question and a settled entry", () => {
+      expect(checked({ ...board(), settled: [settled("q1")] })).toEqual({
+        ok: false,
+        errors: [
+          "board.json: settled.0: q1 is also a question on this board, and a settled question is not asked again",
+        ],
+      });
+    });
+
+    it("refuses a settled answer that is not well-formed for its question", () => {
+      const answer = settled("q2").answer;
+      expect(
+        checked({
+          ...board(),
+          settled: [settled("q2", { answer: { ...answer, option: "c" } })],
+        }),
+      ).toEqual({
+        ok: false,
+        errors: ["board.json: settled.0: not a well-formed option answer to q2"],
+      });
+      expect(
+        checked({
+          ...board(),
+          settled: [settled("q2", { answer: { ...answer, question: "q3" } })],
+        }),
+      ).toEqual({ ok: false, errors: ["board.json: settled.0: answers q3, not q2"] });
+      // The same check, on its own, for the plan step that moves a question onto the list.
+      expect(settledAnswerErrors([settled("q2", { answer: { ...answer, option: "c" } })])).toEqual([
+        "board.json: settled.0: not a well-formed option answer to q2",
+      ]);
+    });
+
+    it("refuses a settled entry that recommends an option it does not offer", () => {
+      expect(checked({ ...board(), settled: [settled("q2", { recommended: "d" })] })).toEqual({
+        ok: false,
+        errors: ["board.json: settled.0: q2 recommends d, which is not an option"],
+      });
+    });
+
+    it("refuses a settled entry that is not a whole question with an answer", () => {
+      expect(checked({ ...board(), settled: [settled("q2", { id: "design-1" })] })).toEqual({
+        ok: false,
+        errors: ["board.json: settled question 1's id: must be q followed by one or two digits"],
+      });
+      expect(checked({ ...board(), settled: [{ id: "q2" }] })).toEqual({
+        ok: false,
+        errors: expect.arrayContaining([expect.stringContaining("q2's")]),
+      });
+    });
+  });
+
   describe("checkApprovedBoard", () => {
     const approvedSha = "c".repeat(40);
     const approved = { ...expected, approvedSha };
