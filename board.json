@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 262,
+  "direction": {
+    "title": "Agents load extra skills on demand, from an index in their prompt",
+    "sha256": "032dbef93513644411d2bff8350f2259df7a14310cac90dfeac25e24712f3c60",
+    "updated_at": "2026-12-18T08:10:59Z"
+  },
+  "base_sha": "dc69d821b13e4ea7ddcc5f4e6af8745c95fac40d",
+  "plan_run": "plan-262-actions-50254430320",
+  "planned_at": "2026-12-18T08:16:19.094Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Extra skills on demand: beside the core skill (unchanged, still whole in the prompt), a repository may commit optional skills. One read step per run lists `.agents/skills/` at the commit it already trusts, stores the bodies in the agent's Durable Object, and puts a one-line index in each prompt; a new `load_skill` tool returns a skill's text, with no GitHub call and no sandbox read. Loads are logged and shown on the run page, compaction drops loaded text, the eval gains a `skills-loaded` criterion, and this repository gets its first extra skill. #260's command reference stays in the system prompt.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Where does an extra skill live, and which agents see it? This decides the layout the read-skills step walks, what the index is built from, and where this repository's first extra skill goes.",
+      "options": {
+        "a": "Folders by audience: `.agents/skills/<agent>/<name>/SKILL.md` reaches that agent, `.agents/skills/shared/<name>/SKILL.md` reaches every agent, as the captain's `captain/answer` folder already does. The path names the reader, so one agent's skill cannot reach another's index.",
+        "b": "Flat folders with an `agents` field in the front matter: `.agents/skills/<name>/SKILL.md` names the agents that see it. The Agent Skills format's `metadata` holds strings only, so the field is a space-separated list, and a skill with none reaches no agent."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "May a skill bring other files with it, as Claude Code skills do (`references/`, `scripts/`)? This decides what `load_skill` returns and what a run must store.",
+      "options": {
+        "a": "Not now: only `SKILL.md` is read. A script would have to run in the sandbox, where a pull request's code may have run.",
+        "b": "Yes: text files under the skill's folder, loaded with `load_skill({ name, file })`, within the same size limits."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q3",
+      "text": "Is a new key in `.agents/environment.json` needed to turn extra skills on per repository, or is a committed skill itself the opt-in?",
+      "options": {
+        "a": "No new key: committing a skill is the opt-in, as a core skill is today. #260 found most of the environment's keys are parsed and never read; this adds none.",
+        "b": "Yes: add `skills.on_demand` (default `false`), so each repository rolls extra skills out itself; the index stays off until a repository opts in."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "Skills module (new): parse SKILL.md front matter, check name against the folder, enforce the limits (30 skills, 300-char description, 32 KB body, 256 KB total), hold the factory's own skills, drop name clashes; unit tests.",
+    "Read step in steps.ts: one recursive git trees call over .agents/skills/ at the trusted commit, read each extra SKILL.md blob, build the index, log names, sizes and skill-invalid reasons; unit tests.",
+    "Storage and the load_skill tool in sandbox-agent.ts: bodies keyed by run behind the generation check, answers from storage, unknown name lists names, a repeat load gets a short note, 8 loads a turn; skill-loaded log and turn-end.skillsLoaded.",
+    "Turn every workflow's read-skill step into read-skills and pass the index into each prompt: plan, build (keeping the review agent's set for the self-review), review and rebase at baseSha, captain; triage and bump-deps move to the API read at headSha.",
+    "Prompts: a <skills> index under the core skill in all eight prompts, the new tag in each escapeWrapperTags list, in CAPTAIN_WRAPPED_TAGS and in WRAPPED_TAGS, and the load rules in the system prompt.",
+    "Compaction: renderMessage() replaces a load_skill result with 'skill <name> was loaded'; the summarize prompt says the next turn can load it again.",
+    "Run page on the website (apps/website/src/): the index the run got, the skills it loaded, and the skills left out with their reasons.",
+    "Eval: load_skill in the eval's tool loop with the same name, description and answers; a case may carry skills and expected.loads; the skills-loaded criterion passes when the expected loads come before the first write_file (or the plan's report).",
+    "This repository's first extra skill (per q1) and two cases that use it, one where it applies and one where it does not; both models run and the report is posted on the issue.",
+    "Docs, last: docs/adding-agents.md part A, the AGENTS.md code map and the agent pages that change; a maintainer checks the eval report after the deploy."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-18T08:16:19.094Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-18T08:16:19.094Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-18T08:16:19.094Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
