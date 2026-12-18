@@ -147,6 +147,60 @@ describe("PERSON_TEXTS", () => {
     expect(where).not.toContain("plan agent");
   });
 
+  it("says which layer drops a merge request, and that only a kept run replies", () => {
+    // The route and the queue drop in silence, so the label stays; only a run that started
+    // and then refused posts the factory's own words and takes the label off.
+    for (const text of [MERGE_LABEL, MERGE_COMMAND]) {
+      const found = entry(text);
+      expect(found.refusal).toContain("silence when the route");
+      expect(found.refusal).toContain("in the factory's own words");
+      expect(found.refusal).toContain("when a kept run refuses");
+      expect(found.blocks.join(" ")).toContain("the route drops");
+      expect(found.blocks.join(" ")).toContain("the run ends with a comment");
+    }
+    // `merge: run`: the route drops a draft, a closed pull request, a build branch and the
+    // skip label in silence, and the queue drops a label by someone who cannot push the same
+    // way, so the label stays for a person to add again.
+    const said = entry(MERGE_LABEL).blocks.join(" ");
+    expect(said).toContain(
+      "or a bot's label event: the route drops the delivery in silence, and the label stays",
+    );
+    expect(said).toContain(
+      "the queue drops it in silence before it keeps an entry, and the label stays",
+    );
+    // `/merge`: extra text, `rebase: skip` and a bot's comment never reach a run.
+    const command = entry(MERGE_COMMAND).blocks.join(" ");
+    expect(command).toContain("extra text");
+    expect(command).toContain(REBASE_SKIP_LABEL);
+    expect(command).toContain("a bot's comment");
+    expect(command).toContain("a closed pull request: the route drops the comment in silence");
+  });
+
+  it("says a label's route and queue drop it in silence, and only a kept run comments", () => {
+    for (const text of [PLAN_LABELS.run.name, PLAN_LABELS.approved.name, IMPLEMENT_LABEL.name]) {
+      const found = entry(text);
+      const said = found.blocks.join(" ");
+      // A bot's label event never reaches a run: the route drops it in silence, and the
+      // label stays.
+      expect(said).toContain("a bot's label event");
+      expect(said).toContain("the route drops");
+      expect(said).toContain("the label stays");
+      // The queue drops a label by someone who cannot push while another run holds it, and
+      // the label stays; a run that starts refuses it with a comment.
+      expect(said).toContain("the queue drops it in silence while another run holds the queue");
+      expect(found.refusal).toContain("silence when the route or the queue drops the label");
+      expect(found.refusal).toContain("when a kept run refuses");
+    }
+    // The label removed before the run reads it is a skip: the run stops in silence.
+    expect(entry(PLAN_LABELS.run.name).blocks.join(" ")).toContain(
+      "the label removed before the run reads the issue: the run stops in silence",
+    );
+    // A pull request or a closed issue never starts an implement run.
+    expect(entry(IMPLEMENT_LABEL.name).blocks.join(" ")).toContain(
+      "a pull request, or a closed issue: the route drops the delivery in silence",
+    );
+  });
+
   it("gives every entry at least one agent, from the agents' list", () => {
     for (const found of PERSON_TEXTS) {
       expect(found.agents.length).toBeGreaterThan(0);

@@ -151,14 +151,13 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     checked:
       "the repository's queue calls `hasWriteAccess()` live before it keeps an entry, and the run reads the comment again (`mergeCommandProblem()`)",
     blocks: [
-      "extra text: the comment must be exactly the command",
-      `a pull request labeled ${REBASE_SKIP_LABEL}`,
-      "a build branch's or bump-deps' pull request, whose conflicts stay with the factory",
-      "a draft or closed pull request, a head outside this repository, or a base other than the default branch",
-      "a bot's comment",
+      "extra text: the route takes only a comment that is exactly the command, and drops any other in silence",
+      `a pull request labeled ${REBASE_SKIP_LABEL}, or a bot's comment: the route drops the delivery in silence`,
+      "a closed pull request: the route drops the comment in silence",
+      "a change the run re-reads before it rebases (the comment deleted or edited, its author no longer able to push, a draft, a head outside this repository, a base other than the default branch, a build branch's or bump-deps' pull request, or the skip label added since): the run ends with a comment in the factory's own words, and the merge label comes off",
     ],
     refusal:
-      "a comment on the pull request in the factory's own words, and the merge label comes off",
+      "silence when the route drops the comment, with nothing posted and no label touched: a comment on the pull request in the factory's own words, and the merge label off, when a kept run refuses",
     agents: ["captain", "rebase", "review"],
   },
   {
@@ -186,15 +185,16 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     checked:
       "`checkLabeler()` reads the issue's own label events and calls `hasWriteAccess()` live for whoever added the label",
     blocks: [
-      "a bot's label event, or a label added by someone who cannot push",
-      "the label removed before the run reads the issue",
+      "a bot's label event: the route drops it in silence, and the label stays",
+      "a label added by someone who cannot push: the queue drops it in silence while another run holds the queue, and the label stays; a run that starts refuses it with a comment and takes the label off",
+      "the label removed before the run reads the issue: the run stops in silence, and the label is already gone",
       "an approved board that is still building: any task building, in review or fixing refuses the re-plan",
       `a stopped board, by a writer's \`${PLAN_LABELS.stop.name}\` or because its budget ran out, while a task is still building or fixing`,
       `a board on hold: it re-plans once a writer has added \`${PLAN_LABELS.stop.name}\``,
       "an approved board whose `status.json` cannot be read, since a run may be in flight",
     ],
     refusal:
-      "a comment on the issue in the factory's own words, with what to do next, and the label comes off",
+      "silence when the route or the queue drops the label, with nothing posted and the label left on, and when the label is gone: a comment on the issue in the factory's own words, with what to do next, and the label off, when a kept run refuses",
     agents: ["captain", "plan", "triage"],
   },
   {
@@ -205,13 +205,15 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     who: "anyone who can push to the repository",
     checked: "`checkLabeler()` calls `hasWriteAccess()` live for whoever added the label",
     blocks: [
-      "a bot's label event, or a label added by someone who cannot push",
+      "a bot's label event: the route drops it in silence, and the label stays",
+      "a label added by someone who cannot push: the queue drops it in silence while another run holds the queue, and the label stays; a run that starts refuses it with a comment and takes the label off",
       "no board yet, a questions revision that asks first, or a board that no longer passes the factory's checks",
       "a newer board revision committed after the label was added",
       "answers or task feedback the board does not record, or an issue whose title or body changed since it was planned",
       "a plan run still in progress",
     ],
-    refusal: "a comment on the issue in the factory's own words, and the label comes off",
+    refusal:
+      "silence when the route or the queue drops the label, with nothing posted and the label left on: a comment on the issue in the factory's own words, and the label off, when a kept run refuses",
     agents: ["captain", "plan", "triage"],
   },
   {
@@ -242,10 +244,11 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     blocks: [
       "an issue that already has a board, which the plan labels handle instead",
       "an issue whose title or body changed after the label was added",
-      "a bot's label event, or a label added by someone who cannot push",
-      "a pull request, or a closed issue",
+      "a bot's label event, a pull request, or a closed issue: the route drops the delivery in silence, and the label stays",
+      "a label added by someone who cannot push: the queue drops it in silence while another run holds the queue, and the label stays; a run that starts refuses it with a comment and takes the label off",
     ],
-    refusal: "a comment on the issue in the factory's own words, and the label comes off",
+    refusal:
+      "silence when the route or the queue drops the label, with nothing posted and the label left on: a comment on the issue in the factory's own words, and the label off, when a kept run refuses",
     agents: ["captain", "plan", "build", "triage"],
   },
   {
@@ -257,12 +260,12 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     checked:
       "the repository's queue calls `hasWriteAccess()` live for the labeler, and the run reads the pull request's own label events again",
     blocks: [
-      `a pull request labeled ${REBASE_SKIP_LABEL}`,
-      "a build branch's or bump-deps' pull request, whose conflicts stay with the factory",
-      "a draft or closed pull request, a head outside this repository, or a base other than the default branch",
-      "a bot's label event, or a label added by someone who cannot push",
+      `a draft or closed pull request, a head outside this repository, a base other than the default branch, a pull request labeled ${REBASE_SKIP_LABEL}, a build branch's or bump-deps' pull request, or a bot's label event: the route drops the delivery in silence, and the label stays`,
+      "a label added by someone who cannot push: the queue drops it in silence before it keeps an entry, and the label stays",
+      "a change the run re-reads before it rebases (the label gone, added by someone who cannot push, a draft, a closed pull request, a head or base that changed, a build branch's or bump-deps' pull request, or the skip label added since): the run ends with a comment in the factory's own words, and the merge label comes off",
     ],
-    refusal: "a comment on the pull request in the factory's own words, and the label comes off",
+    refusal:
+      "silence when the route or the queue drops the delivery, with nothing posted and the label left on: a comment on the pull request in the factory's own words, and the merge label off, when a kept run refuses",
     agents: ["captain", "rebase", "review"],
   },
   {
