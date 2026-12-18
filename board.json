@@ -5,14 +5,12 @@
   "direction": {
     "title": "A re-plan can drop a writer's answers to plan questions",
     "sha256": "040b2a2a2c2913f3a1d481d69736194c1024d33ad0b90bca39324ab21e640daa",
-    "updated_at": "2026-12-18T06:47:50Z"
+    "updated_at": "2026-12-18T07:05:41Z"
   },
   "base_sha": "dc69d821b13e4ea7ddcc5f4e6af8745c95fac40d",
-  "plan_run": "plan-261-actions-50242869164",
-  "planned_at": "2026-12-18T06:54:34.317Z",
-  "phase": "questions",
-  "questions_round": 1,
-  "summary": "A re-plan can lose the answers writers gave: a questions revision stores only its own round of questions, and the cap of five leaves no room for carried ones, so on #237 one re-plan lost a writer's q1 answer and a later one lost q6. Fix: board.json gets a settled list holding every answered question with its answer, carried onto each revision and outside the caps; the status comment shows settled answers as answered, still quotable to reopen; the plan step refuses a board that drops an answer; the questions prompt says settled questions ride the list, not disappear.",
+  "plan_run": "tasks-261-answer-261-actions-50245194842-tasks",
+  "planned_at": "2026-12-18T07:18:16.661Z",
+  "summary": "A re-plan can lose a writer's answers: a questions revision stores only its own questions, and the cap of five leaves no room for carried ones; on #237 one re-plan lost an answered question and a later one lost another. Fix: board.json gains a settled list holding every answered question with its answer, carried onto each revision outside the caps; the status comment shows settled answers, still quotable to reopen; the plan step refuses a board that drops an answer; the questions prompt says a settled question rides the list; approval settles the recommendations it takes, per q1.",
   "questions": [
     {
       "id": "q1",
@@ -24,21 +22,275 @@
       },
       "recommended": "a",
       "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "A writer can reopen a settled question by quote-replying its Question qN: line and writing a new answer. Should the board say which comment gave a settled answer, so a reopen can be traced to its comment?",
+      "options": {
+        "a": "Yes: the status comment links the comment that gave a settled answer, as it links a long Other answer's comment today, and the board page shows it too.",
+        "b": "No: a settled answer shows its text, author and time only, as answers show today; the comment id stays in board.json and is not shown.",
+        "c": "Only on the board page: the website shows the comment, but the status comment does not, since it is long already."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t04",
+        "t06"
+      ]
     }
   ],
-  "outline": [
-    "Board schema and checks: apps/factory/src/plan/board.ts and board.test.ts. The settled list on board.json, each answered question with its answer; its own cap; question ids past q9; checkBoard(), checkQuestionsRevision() and answerErrors() reading it.",
-    "Carry and reopen: apps/factory/src/plan/answers.ts, answers.test.ts, carry.ts, carry.test.ts, fit.ts, fit.test.ts. Read settled from the previous board, carry it onto every revision, reopen on a quote-reply, refuse in checkPlan() a board that drops an answer; tests replay the #237 losses.",
-    "Answers beside the brief: apps/factory/src/build/prompt.ts and prompt.test.ts. answersForTask() reads settled, so a detail question answered by a patch still reaches its task's build.",
-    "Status comment: apps/factory/src/plan/report.ts and report.test.ts. Settled questions shown answered, each with its Question qN: line to quote-reply; a detail question decides whether the board names the comment that reopened one.",
-    "Prompts and skill: apps/factory/src/plan/prompt.ts, prompt.test.ts, .agents/skills/plan/. The questions-round prompt says a settled question rides the settled list, not that it disappears; the plan prompt and the skill follow.",
-    "Website board page: apps/website/src/plan-board.ts, plan-board.test.ts, apps/website/src/routes/plans/. Read and show the settled list with its answers.",
-    "Workflow wiring: apps/factory/src/plan/workflow.ts and apps/factory/src/workers-test/. Publish writes settled on every revision; the questions round, answer runs and the tasks run carry it; the drop check runs in the plan step, with the writer comments that allow a reword.",
-    "Approval settles recommendations, per q1: record what plan: approved took, in #approve and the answers it writes, keeping the board-branch checks in branch.ts true.",
-    "Docs, last: docs/agents/plan.md and AGENTS.md. The settled list, reopening, the drop check and the approval rule, with the code map entries for the new functions."
+  "out_of_scope": [
+    "#243's what-changed list and #256's plan-change line: other directions own them. This plan names dropped or reworded questions only in the dropped-answer check's errors.",
+    "Raising MAX_QUESTIONS or MAX_DESIGN_QUESTIONS, or letting a questions revision's questions hold detail questions: the settled list rides outside them, as the direction asks.",
+    "Recording answers on an approved board: the branch's tree checks forbid it; a writer stops the board and adds plan: run, as today."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Board schema: the settled list on board.json",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/board.ts",
+        "apps/factory/src/plan/board.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/board.ts",
+        "apps/factory/src/plan/board.test.ts"
+      ],
+      "brief": "## Problem\n\nA board loses answered questions: `questions` and `answers` are their only home, so a questions revision that does not re-ask one drops it, and the cap of five (`MAX_QUESTIONS`) counts answered ones. The direction: answered questions move to a new `settled` list on `board.json`, outside the caps. This task gives the list its shape and its checks; t02 carries it, t04 renders and bounds it, t07 wires it.\n\nRead first, in `apps/factory/src/plan/board.ts`: `Board`, `BoardQuestion`, `BoardAnswer`, the `boardMeta` schema of the committed board, `MAX_QUESTIONS`, `strictPlan` (question ids `/^q\\d$/`, around line 419), `strictQuestionsRound` and `strictDesignQuestion`, `answerErrors()`, `checkQuestionsRevision()`, `checkBoard()`.\n\n## Change\n\n- Add `settled?: SettledEntry[]` to `Board` (the entry type's exact JSON is yours): each entry holds one answered question whole — its `BoardQuestion` fields (id, text, options, recommended, kind, tasks) — and its `BoardAnswer`. A shape that lets the answer check reuse `answerErrors()` and lets the website reuse its question view is the easy one.\n- Export `MAX_SETTLED = 12`: it covers a direction that settles two rounds of design questions (3 + 3) and a tasks board's five detail questions (11). Say in a comment beside it that the status comment bound (t04) clips each settled line, so 12 fit.\n- Add `settled` to `boardMeta` and to the boards `checkBoard()` returns, and check it: at most `MAX_SETTLED` entries; each answer well-formed for its question (the `answerErrors()` rules); no id on both a question and a settled entry; a questions revision may carry detail questions in it — that is the fix for the first #237 loss — while `questions` keeps its own rules unchanged.\n- Question ids past q9: relax the id regex in `strictPlan`, `strictQuestionsRound` and `strictDesignQuestion` to two digits (`q10`), refusing duplicate ids as today.\n- A board with no `settled` — every board until now — passes as before. `answers` stays one answer per open question; a settled question is not in `questions`.\n\nKeep every new field optional, so the other modules compile before t02, t04 and t07 land. Export what they need: the entry type, `MAX_SETTLED`, and the settled-answer check.",
+      "done": [
+        "vp run ready passes.",
+        "board.test.ts: a board with a settled list passes checkBoard() on a tasks revision and a questions revision, and the returned board keeps the list.",
+        "board.test.ts: a settled list over MAX_SETTLED, a badly formed settled answer, or an id used by both a question and a settled entry is refused.",
+        "board.test.ts: a board with no settled list passes as before, and question ids q10 and beyond are accepted."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Carry settled answers, reopen them, refuse a dropped answer",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/plan/answers.ts",
+        "apps/factory/src/plan/answers.test.ts",
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/answers.ts",
+        "apps/factory/src/plan/answers.test.ts",
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts"
+      ],
+      "brief": "## Problem\n\nThe settled list (t01's shape) is carried, never planned: the planner returns only open questions, and the factory must compose every new revision so that each answered question on the previous board — in `questions` with its answer, or in `settled` — still has its answer, and a writer can reopen a settled one. This task is that pure logic; t04 wires its check into the plan checks, t07 into the workflow.\n\nRead first: in `apps/factory/src/plan/answers.ts` — `previousAnswers()` and `previousShape` (around line 800), `carryAnswers()`, `carryQuestionKinds()`, `resolveAnswers()`, `allAnswered()`, `answerEffect()`, `answeredInSameWords()`, `pendingAnswers()`; in `apps/factory/src/plan/carry.ts` — the question check inside `carryBoardErrors()` (around line 527) and `mergeCarry()`.\n\n## Change\n\n- `previousAnswers()` reads `settled` too, so every carry sees it.\n- The carry of settled onto a new revision (a new exported function): the previous entries ride as they are; an id the new plan re-asks in the same words keeps its answer and stays settled, leaving the published `questions` to open questions only.\n- `resolveAnswers()` takes the settled list (an optional parameter, so `workflow.ts` compiles before t07): an answered open question moves into `settled`, out of `questions` and `answers`; a quote-reply of a settled question's `Question qN:` line replaces its answer with an `other` one by the writer, with its comment id (the reopen). Settled questions have no boxes, so no tick reaches them.\n- Two-digit ids reach the parsers: the `BOX` and `QUOTED_LINE` regexes take `q\\d{1,2}`.\n- `allAnswered()`, `answerEffect()` and `pendingAnswers()` count settled as answered: a questions revision whose design questions all have writer's answers starts the tasks run wherever the answers sit, and a quote-reply of a settled line left unrecorded blocks an approval as an unrecorded answer does.\n- The dropped-answer check, new in `carry.ts` and exported for t04: lift the question comparison out of `carryBoardErrors()` into a helper both call. It takes the previous board's questions, answers and settled, the new plan's questions, and the writers' comments; it refuses an answered question whose answer is on neither the carried settled list nor a question kept in the same words, and a question reworded (same id, other text or options) whose answer went — unless a writer's comment written after the answer asks for that change. A `recommended` answer may always go.\n- `mergeCarry()` carries the previous board's settled list into the merged board unchanged.\n\nKeep every new parameter optional, so the workflow and the checks compile before t04 and t07 land. Replay the #237 losses in the tests.",
+      "done": [
+        "vp run ready passes.",
+        "answers.test.ts: previousAnswers() reads settled; an answered open question moves into settled; a quote-reply of a settled line replaces its answer, with the comment recorded.",
+        "answers.test.ts: allAnswered() counts settled, so a round whose design questions are all answered starts the tasks run.",
+        "carry.test.ts: the dropped-answer check refuses a reworded question whose answer went unless a writer's comment after the answer asked for the change; the same words keep the answer.",
+        "answers.test.ts and carry.test.ts replay the #237 losses: a questions round keeps an answered q1 in settled while asking only a new question, and a tasks board holds five answered questions and asks a sixth.",
+        "The changed functions keep their old callers compiling: new parameters are optional."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The build prompt reads settled answers beside the brief",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts"
+      ],
+      "brief": "## Problem\n\n`answersForTask()` in `apps/factory/src/build/prompt.ts` (around line 93) shows a task's build the answers of the detail questions that name it, beside the brief. It reads only `board.questions` and `board.answers`; once an answered question moves to `board.settled` (t01, t02), a detail answer recorded by a patch would no longer reach the build.\n\nRead first: `answersForTask()` and `answersSection()` in `apps/factory/src/build/prompt.ts`; `TaskAnswer`.\n\n## Change\n\nWalk `board.settled` as well: a settled detail question whose `tasks` name the task — absent `tasks` is every task, `[]` is none, as today — is shown beside the brief; a settled design question is not (its answer changed the task list itself). Keep the board's order: open questions first, then settled. A board with no settled behaves as before.\n\nNo signature change: the caller in `build/workflow.ts` passes the whole board, so it needs no edit.",
+      "done": [
+        "vp run ready passes.",
+        "build/prompt.test.ts: answersForTask() shows a settled detail question's answer for the task it names, and shows no settled design question's answer.",
+        "build/prompt.test.ts: a board with no settled list behaves as before."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "The status comment shows settled answers; the checks refuse a dropped one",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/fit.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/fit.test.ts"
+      ],
+      "brief": "## Problem\n\nTwo pieces must land with the settled list: the status comment must show settled answers, each quotable so a writer can reopen it, and the plan checks must bound the render and refuse a board that drops an answer — in the plan step, where the planner's fix round can correct the output (the direction's points 2 and 3).\n\nRead first: in `apps/factory/src/plan/report.ts` — `questionLines()`, `answeredLines()`, `questionsRevisionLines()`, `renderStatus()`; in `apps/factory/src/plan/fit.ts` — `worstStatusBytes()`, `worstQuestionsBytes()`, `planParts()`, `questionsParts()`, `checkPlan()`, `checkQuestions()`; the dropped-answer check t02 exported from `carry.ts`; `MAX_SETTLED` from t01.\n\n## Change\n\n- `report.ts`: a settled section in all three renders — a questions revision, a tasks board, an approved board. Each entry is one line starting `Question qN:` (what a quote-reply quotes, as `questionLine()` writes it), then its answer as `answeredLines()` shows one — the option letter and text, or the writer's text — and who gave it and when; per q2, whether the comment that gave a settled answer is linked. Settled questions get no boxes. Update the how-to text: a settled question is reopened by quote-replying its line.\n- `fit.ts`: the worst cases count the settled list a board carries, at most `MAX_SETTLED` entries at their longest, in both `worstStatusBytes()` and `worstQuestionsBytes()`. Clip the settled line in `report.ts` — a short bound per line, like the task state cells — so the caps fit `STATUS_BUDGET`; the whole question and answer stay in `board.json` and on the board page. Name the settled part in `planParts()`/`questionsParts()` as one the planner cannot cut.\n- `fit.ts`: `checkPlan()` and `checkQuestions()` take the previous board's questions, answers and settled, and the writers' comments, as optional parameters, and run t02's dropped-answer check, so its errors reach the fix round. Callers that pass none — the tests, and `workflow.ts` until t07 — keep working.",
+      "done": [
+        "vp run ready passes.",
+        "report.test.ts: every render (questions revision, tasks board, approved board) shows each settled answer with its Question qN: line, the answer, who gave it, and no boxes.",
+        "fit.test.ts: the worst case with MAX_SETTLED settled entries beside a plan at its caps stays within STATUS_BUDGET.",
+        "fit.test.ts: checkPlan() and checkQuestions() run the dropped-answer check and its errors name the question; callers that pass no previous board keep working."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Prompts and skill tell the settled list",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        ".agents/skills/plan/"
+      ],
+      "changes": [
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        ".agents/skills/plan/SKILL.md"
+      ],
+      "brief": "## Problem\n\nThe questions-round prompt says a settled design question is \"settled … do not ask it again\" (`apps/factory/src/plan/prompt.ts`, the previous-plan paragraph around line 182), which is why the planner dropped the answered q1 on #237: nothing told it the question still rides the board. The plan prompt's paragraph tells the same rule, and so does the plan skill's \"What a good plan is\" bullet on answered questions.\n\nRead first: `questionsPrompt()` and `planPrompt()` in `apps/factory/src/plan/prompt.ts`, their previous-plan paragraphs, and `previousPlanText()`; `.agents/skills/plan/SKILL.md`.\n\n## Change\n\n- Both prompts: an answered question rides the board's `settled` list with its answer — plan by it, do not ask it again, and do not return it in `questions`. `previousPlanText()` shows the settled list whole, as it drops `recommended` answers today. A new question takes a fresh id no settled entry uses, and ids may pass q9. A question may be reworded only when a writer's comment after the answer asked for that change; the factory's check refuses anything else.\n- The skill's bullet follows: an answered question is settled and rides the list; the planner plans by its answer.\n- Keep the prompts' plain-English style and their length close to today's. The factory builds the skill; a person merges it.",
+      "done": [
+        "vp run ready passes.",
+        "prompt.test.ts: the questions prompt says an answered question rides the settled list with its answer, and a new question takes a fresh id.",
+        "prompt.test.ts: previousPlanText() keeps the settled list with its answers.",
+        ".agents/skills/plan/SKILL.md's answered-question bullet tells the settled list, not that the planner must carry the question."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "The board page shows settled answers",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/website/src/plan-board.ts",
+        "apps/website/src/plan-board.test.ts",
+        "apps/website/src/routes/plans/"
+      ],
+      "changes": [
+        "apps/website/src/plan-board.ts",
+        "apps/website/src/plan-board.test.ts",
+        "apps/website/src/routes/plans/$issue.tsx"
+      ],
+      "brief": "## Problem\n\nThe board page reads `board.json` but not its new `settled` list (t01), so a reader cannot see the answers a direction settled — the very thing #237 lost.\n\nRead first: `QuestionView` and `boardView()` in `apps/website/src/plan-board.ts` (how it reads a board and tolerates fields a board planned before a feature lacks, as it does `outline`); the questions section of `apps/website/src/routes/plans/$issue.tsx`.\n\n## Change\n\n- Read `settled` (absent means empty) into the view: each entry's question and its answer — who gave it and when, and per q2 whether the comment that gave it is linked.\n- Show it on the page beside the questions: a settled list with its answers. A board without one shows nothing new.\n- The page keeps deciding nothing and reading without credentials, as `AGENTS.md`'s Website rules say.",
+      "done": [
+        "vp run ready passes.",
+        "plan-board.test.ts: a board with a settled list reads each entry and its answer, and a board without one reads as before with none shown.",
+        "The /plans/$issue page shows the settled answers under the questions."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "The plan workflow carries settled answers on every revision",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/workers-test/"
+      ],
+      "changes": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "brief": "## Problem\n\nThe workflow still writes boards without a settled list and runs the checks without the previous board's answers: `#publish()` composes only `questions` and `answers`, and the plan and questions steps call `checkPlan()`/`checkQuestions()` with no previous answers, so the dropped-answer check (t02, wired by t04) never runs and the carry never lands.\n\nRead first: in `apps/factory/src/plan/workflow.ts` — `#publish()` (around line 1017), `#questionsRound()` (around 948), the validate-plan step in `#planFrom()` (around 870), `#answer()` (around 1940) and its `resolveAnswers` call, the tasks run's `load-tasks` check, and `previousAnswers()`; t02's carry and dropped-answer check; t04's check parameters. No webhook change is needed: settled lines are quoted like question lines, and they have no boxes.\n\n## Change\n\n- `#publish()` writes `settled` on every revision, questions or tasks: t02's carry composed from the previous board. `questions` holds only open questions, so an answered question the planner returned in the same words rides `settled`, not `questions`.\n- The questions round and the plan step pass the previous board and the writers' comments (`direction.comments`) to `checkQuestions()`/`checkPlan()`, so the dropped-answer check runs where the fix round can correct the output, and a refusal ends the run with the plan-invalid comment as today.\n- The answer run records settled: `resolveAnswers()` gets the board's settled list; an answered open question moves into settled on the revision it records; a quote-reply of a settled line reopens it. The patch/re-plan decision (`answerEffect()`) and a questions revision's no-replan behaviour are unchanged; an approved board keeps refusing new answers with its note, as today.\n- The tasks run starts once every design question has a writer's answer, counting settled.\n- Tests in `apps/factory/src/workers-test/workflows/plan.test.ts` replay the #237 losses end to end: a questions round planned over a board with an answered question keeps the answer in settled while asking only a new one; a tasks board holds five answered questions and asks a sixth; a reword no writer comment asked for is refused with the plan-invalid comment; a quote-reply reopens a settled question. Extend the fakes only as far as the tests need.",
+      "done": [
+        "vp run ready passes.",
+        "workers-test/workflows/plan.test.ts: a questions revision planned over a board with an answered question carries the answer in settled, end to end.",
+        "workers-test/workflows/plan.test.ts: an answer run moves an answered open question into settled, and a quote-reply of a settled line reopens it.",
+        "workers-test/workflows/plan.test.ts: the plan step refuses a reword no writer comment asked for, with the plan-invalid comment.",
+        "A board.json written by the plan workflow on any revision names its settled list."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t08",
+      "title": "Approval settles the recommendations it takes, per q1",
+      "depends_on": [
+        "t07"
+      ],
+      "files": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/workers-test/"
+      ],
+      "changes": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "brief": "## Problem\n\n`plan: approved` approves a board with its questions' recommendations taken as they stand, and a later re-plan may drop or reword them freely — how #237 ended. Per q1's answer (a): approval records each recommendation still on as `accepted`, by whoever added `plan: approved`, so every question an approval binds rides the settled list and survives re-plans.\n\nRead first: `#approve()` and `#recordApproval()` in `apps/factory/src/plan/workflow.ts` (around lines 1239 and 1900); `approvedTreeProblem()` and `readApprovedBoard()` in `apps/factory/src/plan/branch.ts`; `checkApprovedBoard()` in `board.ts`; t01's settled shape and t02's carry.\n\n## Change\n\n- `board.json` cannot change in the approval commit (`approvedTreeProblem()`), so `#approve()` writes one more board revision before it records the approval: every `recommended` answer still on becomes `accepted`, with the approver's login and the label's time, and every answered question — the writer's and the approver's — moves into `settled`. The approval commit then lands on top of that revision, its `approval.json` naming the new revision as `approved_sha`. A retried step writes the same revision, as `writeRevision()`'s parent retry already does.\n- Record them in the approver's name, with their login — not in the board's name (that was q1's option c, not chosen).\n- The new revision passes `checkBoard()` before it is written; the branch's checks (`approvedTreeProblem()`, `readApprovedBoard()`) stay true unchanged; the status comment shows the settled answers through t04's render.\n- Tests in `apps/factory/src/workers-test/workflows/plan.test.ts`: approving a board with recommendations records them as the approver's accepted answers and keeps the branch's trees valid; a re-plan after approval keeps them, through the dropped-answer check.",
+      "done": [
+        "vp run ready passes.",
+        "workers-test/workflows/plan.test.ts: approving a board records each recommendation still on as an accepted answer by the approver, at the label's time, and the branch's trees still pass approvedTreeProblem().",
+        "workers-test/workflows/plan.test.ts: the approved board's answered questions all ride its settled list, and a re-plan after approval keeps them."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t09",
+      "title": "Docs and code map: the settled list and the approval rule",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05",
+        "t06",
+        "t07",
+        "t08"
+      ],
+      "files": [
+        "docs/agents/plan.md",
+        "AGENTS.md"
+      ],
+      "changes": [
+        "docs/agents/plan.md",
+        "AGENTS.md"
+      ],
+      "brief": "## Problem\n\n`docs/agents/plan.md` and `AGENTS.md` still tell the old story: answers live on `questions` and `answers`, approval takes recommendations silently, and a re-plan may drop them. This task brings the pages and the code map up to date after t01–t08; it builds last, so its clone holds their code.\n\nRead first: `docs/agents/plan.md` — the questions-round section, \"The plan\", \"Answering questions\", and the approval part of the plan pages; `AGENTS.md`'s `src/plan/` code map and the Website section's board-page line.\n\n## Change\n\n- `docs/agents/plan.md`: the settled list — what rides it, that it has no boxes, its cap; reopening by quote-reply; the dropped-answer check in the plan step and what a reword needs (a writer's comment after the answer); two-digit question ids; the approval recording the recommendations it takes, per q1, and that an approved board records no new answers.\n- `AGENTS.md`: the `src/plan/` code map entries for `answers.ts`, `board.ts`, `carry.ts`, `fit.ts`, `report.ts` and `workflow.ts`'s runs, naming the functions t01–t08 added; the Website line on the board page if the page changed.\n- Plain English, in the pages' own voice.",
+      "done": [
+        "vp run ready passes.",
+        "docs/agents/plan.md's questions-round, Answering questions and approval sections tell the settled list, reopening, the dropped-answer check and the approval rule.",
+        "AGENTS.md's src/plan/ code map names the functions t01–t08 added."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -48,6 +300,16 @@
       "text": null,
       "by": "Dunqing",
       "at": "2026-12-18T07:05:17Z",
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-18T07:18:16.661Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
       "comment": null
     }
   ],
