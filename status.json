@@ -1,7 +1,7 @@
 {
   "board_sha": "09ecce7ea22e7923f85d03e2c42057ad384f231b",
   "budget_ms": 43200000,
-  "handled_resume": 39522396904,
+  "handled_resume": 39830154613,
   "measures": {
     "findings": {
       "blocking": 0,
@@ -49,16 +49,16 @@
       "state": "merged"
     },
     {
-      "attempt": 2,
+      "attempt": 3,
       "conflict_rounds": 0,
-      "failures": 2,
+      "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
       "head": null,
       "id": "t03",
       "pr": null,
-      "reason": "build attempt 2 failed in a way a retry cannot change",
-      "state": "failed"
+      "reason": null,
+      "state": "building"
     },
     {
       "attempt": 0,
