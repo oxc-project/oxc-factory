@@ -373,7 +373,6 @@
       "merge": "person"
     }
   ],
-  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -416,6 +415,73 @@
       "comment": null
     }
   ],
-  "replan": false,
-  "answers_read_through": 7834668343
+  "replan": true,
+  "answers_read_through": 7835676944,
+  "questions_round": 1,
+  "feedback": [
+    {
+      "task": "t02",
+      "text": "- `steps.ts` imports `cloudflare:workflows` (line 6), so a Node unit test cannot import it. Put the listing and parsing in a pure module, `apps/factory/src/skills-read.ts`, with its test `skills-read.test.ts`, and keep `readSkillsAt()` in `steps.ts` as a thin wrapper. Add both files to the area.\n- Take the core skill's path as an argument (`readSkillsAt(github, ref, sha, agent, corePath)`), since the captain's core is `captain/answer`, not `captain`.\n- Walk to the `.agents/skills` subtree first (commit tree, then `.agents`, then `skills`), then one recursive `getTree` on that subtree. Treat `truncated: true` as an error, not a partial index.\n- Name the events: `skills-indexed` (run, agent, set, names, sizes) at info, and `extra-skill-invalid` (run, agent, path, reason) at warn. `skill-invalid` already means a missing core skill at error level (build/workflow.ts:484), so do not reuse it.\n- Escape `<skill>`, `</skill>`, `<skills>` and `</skills>` in bodies and descriptions with one small helper in the pure module, used by every agent.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:01:31Z",
+      "comment": 7835676944,
+      "revision": "dce08e7409a89cbde7f8f7e16843f9a480ddcabe"
+    },
+    {
+      "task": "t03",
+      "text": "- `Prepared` has only `headSha` and `baseSha`, and the run id is set only by `prepare()`, so `storeSkills(runId, set, bodies, attempt)` has no attempt to check. Drop `attempt`: store `{ runId, sets }` under one key, have `resetConversation()` clear it, and let a newer run's store replace the older one. `load_skill` reads only the entry whose `runId` matches `#currentRunId()`; anything else answers \"no skills for this run\".\n- Compaction: replace only the `load_skill` part's output in that message, by tool name. Do not route it through `isReportMessage()` or `isProtectedMessage()`, which blank the whole message.\n- Count loads per turn in `#turn`, and log `skill-loaded` with run, agent, skill, set and step.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:01:31Z",
+      "comment": 7835676944,
+      "revision": "dce08e7409a89cbde7f8f7e16843f9a480ddcabe"
+    },
+    {
+      "task": "t04",
+      "text": "- Say which set the self-review's `load_skill` answers from. Proposed: the self-review turn passes `set: \"review\"` to the tool, and every other build turn uses `\"build\"`; `load_skill` takes the set from the turn, not from the model.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:01:31Z",
+      "comment": 7835676944,
+      "revision": "dce08e7409a89cbde7f8f7e16843f9a480ddcabe"
+    },
+    {
+      "task": "t05",
+      "text": "- Add a rebase workflow test, `workers-test/workflows/rebase.test.ts` (none exists today), that checks the index reaches the rebase prompt, and add it to the area.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:01:31Z",
+      "comment": 7835676944,
+      "revision": "dce08e7409a89cbde7f8f7e16843f9a480ddcabe"
+    },
+    {
+      "task": "t06",
+      "text": "- Add `apps/factory/src/triage/context.ts` to the area: triage's `escapeWrapperTags()` lives there (line 41) and has to escape the skill tags too.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:01:31Z",
+      "comment": 7835676944,
+      "revision": "dce08e7409a89cbde7f8f7e16843f9a480ddcabe"
+    },
+    {
+      "task": "t07",
+      "text": "- The captain reads its skill before `prepare()`, so there is no run id yet when skills are stored. Say how the captain's run is identified at that point (the workflow instance id, passed to `storeSkills()` and set as the current run before the first turn), and test that a second captain run cannot load the first run's bodies.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:01:31Z",
+      "comment": 7835676944,
+      "revision": "dce08e7409a89cbde7f8f7e16843f9a480ddcabe"
+    },
+    {
+      "task": "t08",
+      "text": "- `skills-loaded` must compare the exact set: it passes when the loaded set equals `expected.loads` (before the first `write_file`, or before the report for a plan case). \"Every expected skill was loaded\" lets a run that loads everything pass the case where nothing applies.\n- Add `apps/factory/scripts/eval.ts` to the area if the runner or its report changes.\n- Narrow the area to `apps/factory/src/eval/` and the one new skill folder, `.agents/skills/build/<name>/`. It should not touch the core `build/SKILL.md`, `shared/` or `triage/`.\n- Cases need real merged history (a known merged PR and its merge commit, per eval/case.ts:169-180); name the two pull requests the cases use. When a case's skill has the same name as a skill at the clone, the case's skill wins; say so and test it.\n- Move \"a maintainer runs the eval on both models\" out of the done list into notes, since the build agent cannot do it.",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:01:31Z",
+      "comment": 7835676944,
+      "revision": "dce08e7409a89cbde7f8f7e16843f9a480ddcabe"
+    },
+    {
+      "task": "t09",
+      "text": "- Move \"a maintainer confirms a deployed run's page lists them\" from the done list into notes, since the build agent cannot check it.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
+      "by": "Dunqing",
+      "at": "2026-12-18T09:01:31Z",
+      "comment": 7835676944,
+      "revision": "dce08e7409a89cbde7f8f7e16843f9a480ddcabe"
+    }
+  ]
 }
