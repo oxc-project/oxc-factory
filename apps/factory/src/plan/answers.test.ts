@@ -36,8 +36,8 @@ const QUESTIONS: BoardQuestion[] = [
 ];
 const START = recommendedAnswers(QUESTIONS, ASKED);
 const TASKS = [
-  { id: "t01", title: "Add the thing" },
-  { id: "t02", title: "Do it" },
+  { id: "t01", title: "Add the thing", done: ["it works", "it is tested"] },
+  { id: "t02", title: "Do it", done: ["it runs"] },
 ];
 
 function edit(ticks: TickEdit["ticks"], revision: string | null = TIP): TickEdit {
@@ -351,6 +351,44 @@ describe("task feedback", () => {
     expect(quoteAnswers(body)).toEqual([{ question: "q1", text: "Neither." }]);
     expect(hasQuoteAnswer("> Task t03: x\ny")).toBe(true);
     expect(hasQuoteAnswer("Task t03: x")).toBe(false);
+  });
+
+  it("does not read a quoted line whose id runs on past one digit", () => {
+    // `q\d` stops at the first digit; the word boundary after it keeps `q12` from answering q1.
+    expect(quoteAnswers("> Question q12: not a question line\nMore.")).toEqual([]);
+  });
+
+  it("reads a done item's line as feedback on that item alone", () => {
+    const body = "> Task t01 done 2: it is tested\nMake it cover the plan too.";
+    expect(quoteFeedback(body)).toEqual([
+      { task: "t01", item: 2, title: " it is tested", text: "Make it cover the plan too." },
+    ]);
+    expect(hasQuoteAnswer(body)).toBe(true);
+    const result = resolve({ comments: [quote(20, body)] });
+    expect(result.changed).toBe(true);
+    expect(result.feedback).toEqual([
+      {
+        task: "t01",
+        item: 2,
+        text: "Make it cover the plan too.",
+        by: "carol",
+        at: "2026-12-04T02:00:00Z",
+        comment: 20,
+        revision: TIP,
+      },
+    ]);
+    // The quoted text is the item's, never the task's title: `sameTitle()` does not apply.
+    expect(quoteFeedback("> Task t02 done 1: anything at all\nMore.")).toEqual([
+      { task: "t02", item: 1, title: " anything at all", text: "More." },
+    ]);
+  });
+
+  it("ignores a done item the task does not have", () => {
+    const result = resolve({ comments: [quote(21, "> Task t02 done 2: it runs\nMore.")] });
+    expect(result.changed).toBe(false);
+    expect(result.notes.map((note) => note.text)).toEqual([
+      "t02 done 2 (comment 21 by carol): the task has no done item 2; quote one of its lines again",
+    ]);
   });
 
   it("ignores a quote of the whole status comment", () => {

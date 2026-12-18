@@ -281,10 +281,13 @@ export interface BoardAnswer {
  * A writer's feedback on a task: the text they wrote below a quote of its `Task tNN:` line
  * (comment `comment`, by `by` at `at`), on the board revision `revision`, whose task `task` it is
  * about. It waits on the board for the re-plan that the same run starts, which gets it with the
- * previous board; the new board starts with none.
+ * previous board; the new board starts with none. When the quote was of one done item's line
+ * (`Task tNN done M:`), `item` is that item's number: the feedback is about that item alone.
  */
 export interface BoardFeedback {
   task: string;
+  /** The done item's number, 1 to the task's `done` length, when the quote named one. */
+  item?: number;
   text: string;
   by: string;
   at: string;
@@ -1058,6 +1061,7 @@ const boardMeta = z.object({
       z
         .object({
           task: z.string(),
+          item: z.number().int().positive().optional(),
           text: z.string().trim().min(1).max(MAX_ANSWER_CHARS),
           by: z.string().min(1),
           at: z.string().refine((at) => !Number.isNaN(Date.parse(at)), "must be a time"),
@@ -1460,8 +1464,13 @@ export function checkBoard(
     errors.push(`${BOARD_FILE}: task feedback on a board that waits for no re-plan`);
   }
   for (const [index, item] of feedback.entries()) {
-    if (!checked.plan.tasks.some((task) => task.id === item.task)) {
+    const task = checked.plan.tasks.find((candidate) => candidate.id === item.task);
+    if (task === undefined) {
       errors.push(`${BOARD_FILE}: feedback.${index} is about ${item.task}, which is not a task`);
+    } else if (item.item !== undefined && item.item > task.done.length) {
+      errors.push(
+        `${BOARD_FILE}: feedback.${index} is about ${item.task} done item ${item.item}, which the task does not have`,
+      );
     }
   }
   if (errors.length > 0) return { ok: false, errors };

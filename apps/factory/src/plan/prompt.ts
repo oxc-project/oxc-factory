@@ -225,10 +225,12 @@ function boardObject(text: string): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-/** A task the previous board's recorded feedback names, as the carry prompt lists it. */
+/** A task, or one of its done items, the previous board's recorded feedback names. */
 export interface NamedFeedback {
   /** The task's id on the previous board. */
   id: string;
+  /** The done item's number when the feedback quotes one (`Task tNN done M:`). */
+  item?: number;
   /** The login that wrote the feedback, or "" when the board does not say. */
   by: string;
   /** What the writer asked to change. */
@@ -236,10 +238,11 @@ export interface NamedFeedback {
 }
 
 /**
- * The tasks the previous board's recorded `feedback` names, in the board's order and once each.
- * Only the recorded feedback counts: a comment that quotes a `Task tNN:` line the factory did not
- * record names nothing, so it cannot change a task and cannot make one a follow-on either. Text
- * that is not a board, or a board with no feedback, names no task.
+ * The tasks, and the done items, the previous board's recorded `feedback` names, in the board's
+ * order and once each. Only the recorded feedback counts: a comment that quotes a `Task tNN:` or
+ * `Task tNN done M:` line the factory did not record names nothing, so it cannot change a task or
+ * an item and cannot make one a follow-on either. Text that is not a board, or a board with no
+ * feedback, names nothing.
  */
 export function feedbackNames(text: string): NamedFeedback[] {
   const board = boardObject(text);
@@ -248,11 +251,13 @@ export function feedbackNames(text: string): NamedFeedback[] {
   const seen = new Set<string>();
   for (const item of board.feedback) {
     if (typeof item !== "object" || item === null) continue;
-    const { task, by, text: written } = item as Record<string, unknown>;
-    if (typeof task !== "string" || seen.has(task)) continue;
-    seen.add(task);
+    const { task, item: done, by, text: written } = item as Record<string, unknown>;
+    const number = typeof done === "number" && Number.isInteger(done) && done > 0 ? done : null;
+    if (typeof task !== "string" || seen.has(`${task}#${number ?? ""}`)) continue;
+    seen.add(`${task}#${number ?? ""}`);
     names.push({
       id: task,
+      ...(number === null ? {} : { item: number }),
       by: typeof by === "string" ? by : "",
       text: typeof written === "string" ? written : "",
     });
@@ -320,10 +325,10 @@ export function carryPrompt(input: CarryPromptInput): string {
           "The board records no task feedback, so no task is named: the only valid output declares the broader change.",
         ]
       : [
-          "The task feedback the board records names these tasks, and only these:",
+          "The task feedback the board records names these tasks and done items, and only these:",
           ...named.map(
             (item) =>
-              `- ${item.id}${item.by === "" ? "" : ` (from ${item.by})`}: ${oneLine(item.text)}`,
+              `- ${item.id}${item.item === undefined ? "" : ` done ${item.item}`}${item.by === "" ? "" : ` (from ${item.by})`}: ${oneLine(item.text)}`,
           ),
         ]),
     "",
@@ -333,7 +338,8 @@ export function carryPrompt(input: CarryPromptInput): string {
     "",
     "- Change a task the feedback names, or a **follow-on**: a task one hop from a named task on the previous board. It is one hop when it depends on the named task, the named task depends on it, or their `files` or `changes` may overlap. One hop only, and worked out from the previous board, never from the task you return: a widened area does not put a task in reach.",
     '- A follow-on goes in `tasks` with `by: "follow-on"` and its `reason`: one sentence on why the feedback needs it changed. A task the feedback names goes in `tasks` with `by: "feedback"`.',
-    "- A new task goes in `adds`, with a new id and its `reason`. A task that goes is a `drops` entry with its `reason`, and only a task the feedback names may be dropped.",
+    "- A new task goes in `adds`, with a new id and its `reason`. A task that goes is a `drops` entry with its `reason`, and only a task the feedback names as a whole may be dropped.",
+    "- Feedback that names a done item (`Task tNN done M:`) lets you change only that item in the task's `done` list: give the task back with every other field and every other done item as the previous board has them. A change beyond that, or a drop of that task, is a broader change.",
     "- A change beyond those — a task no feedback names, a question changed, a new direction — goes in the broader-change declaration: return `broader` alone, with one short reason, and change nothing else. The run then refuses and comments on the issue, naming the ways forward for a writer. Never return the whole board to make such a change.",
     "- Everything else on the previous board stays as it was: its questions, its answers, its out-of-scope list and every task this re-plan does not change.",
     "- Give a changed or added task every field the whole plan's tasks carry: `title`, `depends_on`, `files`, `changes`, `brief`, `done` and `size`. Give `summary` only when the feedback changes it; leave it out to keep the board's.",

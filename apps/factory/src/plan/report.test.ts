@@ -11,6 +11,7 @@ import {
 import { planOutputSchema, type Board } from "./board.ts";
 import type { PlannerCause, RefusalNote } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
+import { STATUS_BUDGET } from "./fit.ts";
 import { initialStatus } from "./status.ts";
 import { doneBoxes, doneLabel, shownStatus } from "./webhook.ts";
 import {
@@ -208,6 +209,48 @@ describe("renderStatus", () => {
         approval: { by: "carol", sha: SHA, commit: "c".repeat(40), at: "2026-12-04T01:02:03Z" },
       }),
     ).not.toContain("Task t01:");
+  });
+
+  it("lists each done item as its own quotable line, inside the collapsed section", () => {
+    const body = renderStatus({ repo: REPO, board: board(), sha: SHA, branch, approval: null });
+    expect(body).toContain("<summary>How to change the plan</summary>");
+    expect(body).toContain("\n\nTask t01 done 1: `vp run ready` passes\n\n");
+    expect(body).toContain("\n\nTask t02 done 1: it runs\n\n");
+    const line = body.split("\n").find((text) => text.startsWith("Task t01 done 1: "))!;
+    expect(quoteFeedback(`> ${line}\n\nDo this too.`)).toEqual([
+      { task: "t01", item: 1, title: " `vp run ready` passes", text: "Do this too." },
+    ]);
+  });
+
+  it("cuts a done item's text to the room left, down to the id alone", () => {
+    const tasks = Array.from({ length: 12 }, (_, index) => ({
+      ...board().tasks[0]!,
+      id: `t${String(index + 1).padStart(2, "0")}`,
+      title: "T".repeat(100),
+      depends_on: [],
+      done: Array.from({ length: 8 }, () => "x".repeat(300)),
+    }));
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ tasks, questions: [], out_of_scope: [] }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
+    // Every item keeps its line, and the text is cut where the room runs out.
+    expect(body).toContain("\n\nTask t01 done 1: x");
+    expect(body).toContain("\n\nTask t12 done 8: x");
+    expect(body).toMatch(/\n\nTask t\d{2} done \d: x+…\n\n/);
+    // A comment with no room left keeps the id alone, with nothing after it.
+    const full = renderStatus({
+      repo: REPO,
+      board: board({ summary: "s".repeat(40_000) }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    expect(full).toContain("\n\nTask t01 done 1:\n\n");
   });
 
   it("shows a `<` inside inline code as written, and escapes it elsewhere (#176)", () => {

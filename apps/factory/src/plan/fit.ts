@@ -27,29 +27,25 @@ import type { RepoPolicy } from "../policy.ts";
 import { answeredInSameWords } from "./answers.ts";
 import { carryBoardErrors, type CarryCheckInput } from "./carry.ts";
 import { MAX_WEBSITE_URL_CHARS } from "../build/progress.ts";
-import { renderStatus, type StatusLinks } from "./report.ts";
+import {
+  COMMENT_MARGIN,
+  MAX_STATUS_BYTES,
+  renderStatus,
+  STATUS_BUDGET,
+  type StatusLinks,
+} from "./report.ts";
 import type { BuildStatus } from "./status.ts";
+
+// The renderer cuts the status comment's done item lines to this budget, and the checks here bound
+// the longest render by it; it is defined beside the render, where the cut is made.
+export { COMMENT_MARGIN, MAX_STATUS_BYTES, STATUS_BUDGET };
 
 /** GitHub's cap on a comment's body, in characters. Counted here in UTF-16 code units, which is never fewer. */
 export const MAX_COMMENT_CHARS = 65_536;
 
-/**
- * The status comment's longest render in UTF-8 bytes, with `COMMENT_MARGIN`: half of GitHub's
- * limit, under the 33 KB comment whose ticks GitHub's UI did not save (#89; the size at which it
- * stops is not known). Counted in bytes, so text in a script of several bytes a character stays
- * under it too; a comment's bytes are never fewer than its UTF-16 code units.
- */
-export const MAX_STATUS_BYTES = 32_768;
-
 function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length;
 }
-
-/**
- * What the worst-case renders leave out: the close-out section, the stopped board's text, the
- * markers and notes the scheduler adds, and the escapes `neutralize()` puts into agent text.
- */
-export const COMMENT_MARGIN = 4_096;
 
 /** The longest names GitHub allows: a 39-character owner and a 100-character repository. */
 const REPO = `${"o".repeat(39)}/${"r".repeat(100)}`;
@@ -261,9 +257,6 @@ export function worstQuestionsBytes(revision: QuestionsRevision): number {
   );
 }
 
-/** The status comment's budget for `worstStatusBytes()` and `worstQuestionsBytes()`. */
-export const STATUS_BUDGET = MAX_STATUS_BYTES - COMMENT_MARGIN;
-
 /** One part of a status comment's size, in UTF-8 bytes, and how the cut advice names it. */
 interface Part {
   name: string;
@@ -336,7 +329,8 @@ function sizeErrors(input: {
 export function statusSizeErrors(plan: ValidPlan): string[] {
   return sizeErrors({
     what: "the plan",
-    shows: "the summary, the task titles, the questions and the out-of-scope list (not the briefs)",
+    shows:
+      "the summary, the task titles, the done items, the questions and the out-of-scope list (not the briefs)",
     bytes: worstStatusBytes(plan),
     parts: planParts(plan),
   });
