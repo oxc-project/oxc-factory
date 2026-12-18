@@ -28,7 +28,7 @@ Where code lives. Each agent's run, step by step: `docs/agents/<agent>.md`. What
 
 Shared, in `src/`:
 
-- `index.ts`: the Worker entry (cron, `POST /run`, `POST /triage`, `POST /webhook`). The webhook routes to the rebase queue (`merge: run`, `/merge`; `route()` in `rebase/webhook.ts`), plan (`plan:` labels, status comment ticks, quote-replies, a build pull request closing: `routeBuildClosed()`), triage (other issue events) or review (other pull request events, a writer's `/fix` included).
+- `index.ts`: the Worker entry (cron, `POST /run`, `POST /triage`, `POST /webhook`). The webhook routes to the rebase queue (`merge: run`, `/merge`; `route()` in `rebase/webhook.ts`), plan (`plan:` labels, status comment ticks, quote-replies, a build pull request closing: `routeBuildClosed()`), triage (other issue events), review (other pull request events, a writer's `/fix` included) or the captain (a comment whose first word is the mention, which comes first: `route()` in `captain/webhook.ts`).
 - `agents.ts`: each agent's Durable Object, per repository, issue or pull request.
 - `sandbox-agent.ts`: `SandboxAgent`, the Think agent base class whose Durable Object owns a sandbox Container. The protected `container` accessor is the only read of `this.ctx.container`; the Workers-runtime tests override it to fake the sandbox. Also the bootstrap, snapshots, the model tools (`run_command`, `write_file`, `fetch_url`), and `contextOverflow = { reactive: true }` with `classifyChatError()` (Think compacts and re-runs a turn that overflowed, through `configureSession()`, within its own retry budget; a conversation it cannot shorten ends the turn as before).
 - `model.ts`: `AgentModels` (a primary and a fallback): `BUILD_MODELS`, `DEFAULT_MODELS`, `fallbackFirst()`, `resolveModels()`, `chooseModels()` (logs `models-chosen`, `models-invalid`), and `modelCallMiddleware()` (logs `model-served`). See [docs/agents/models.md](docs/agents/models.md).
@@ -38,10 +38,10 @@ Shared, in `src/`:
 - `turn-error.ts`: `classifyTurnError()` (a 413 is `context-overflow`; `isTransient()`), recorded by `SandboxAgent.onChatError()` (`turnFailure()`); `parseTurnFailure()`.
 - `compaction.ts`: the compaction function registered with Think (`ThinkSession.onCompaction()`), called through `modelFor()`. Rules: [Workflows](#workflows).
 - `actions-expression.ts`: evaluates the relay's `if` expressions for `relay.test.ts`.
-- `steps.ts`: shared step retry settings; `prepareSandbox()` (the prepare step: clone token, `.agents/environment.json`, `.agents/models.json`); `readChanges()` (fails a step without retries on a change the factory does not commit, such as a submodule); `readSkillAt()` (a skill through the API, for agents that must not read it from their sandbox: review, plan).
-- `run-queue.ts`: `QueuedSandboxAgent`, the triage, review and plan agents' base: one active run, at most one pending, kept and retried when its start fails. `run-queue-decision.ts`: `decide()`.
+- `steps.ts`: shared step retry settings; `prepareSandbox()` (the prepare step: clone token, `.agents/environment.json`, `.agents/models.json`); `readChanges()` (fails a step without retries on a change the factory does not commit, such as a submodule); `deepenSandbox()` (the captain's deepen step: a clone token created and revoked inside the step, through `TOKEN_GIT`); `readSkillAt()` (a skill through the API, for agents that must not read it from their sandbox: review, plan, captain).
+- `run-queue.ts`: `QueuedSandboxAgent`, the triage, review, plan and captain agents' base: one active run, at most one pending, kept and retried when its start fails. `run-queue-decision.ts`: `decide()`.
 - `snapshots.ts`: `SnapshotRegistry`. `environment.ts`: `.agents/environment.json`'s schema and snapshot key. `sandbox-start.ts`: what `prepare()` starts from and when it snapshots. `sandbox-generation.ts`: `prepare()` generations and `DestroyTracker`.
-- `github.ts`: the GitHub App client and helpers (`createScopedToken()`, `hasWriteAccess`).
+- `github.ts`: the GitHub App client and helpers (`createScopedToken()`, `createInstallationReadTokens()`, `hasWriteAccess`).
 - `branches.ts`: the factory's push branches (`BUMP_DEPS_BRANCH`, which review reviews and merges like a planned task's; `buildBranch()`; `factory/feature-<n>` only to refuse old pull requests).
 - `fix-command.ts`: a writer's `/fix <text>`: `FIX_COMMAND`, `fixRequestText()` (the first word, case-insensitive, and the text after it), the live read by id (`fixCommandRequest()`, `fixCommandProblem()`: the comment, its author and their write access, never the payload), `fixRefusalReason()`, `fixRefusalBody()` (fixed phrases).
 - `codeowners.ts`: CODEOWNERS parsing and matching.
@@ -139,11 +139,27 @@ Bound as `BUILD_AGENT` and `BUILD_WORKFLOW`, with its own container `factory-bui
 - `direction.ts`: `lastLabeled()`, `labelProblem()`, `checkLabeler()`, the direction's hash, `readClosingPull()` (the advance goes on for an issue closed only by its board's `closingPull()` merge).
 - `report.ts` (status and run comments, the closing comment `renderClosing()` with `closingMarker()`, `failureSummary()`, `failureDetail()`), `prompt.ts`.
 
+#### `src/captain/` ([docs](docs/agents/captain.md), [rules](#captain); [spec](docs/design/captain-agent.md))
+
+The read-only captain. Bound as `CAPTAIN_AGENT` and `CAPTAIN_WORKFLOW`, with its own container `factory-captain-sandbox`, one Durable Object per issue or pull request (`owner/repo#N`).
+
+- `workflow.ts`: `CaptainWorkflow`. Steps: load-request → reset-conversation → read-config → read-skill → read-context → answer → (check-report → prepare-N / deepen-N → continue-N → answer-continue-N) → reply → record → record-end → cleanup. A request that no longer stands ends at record-refusal, and a turn that never returns a usable report at record-no-report: neither posts a reply. `MAX_NEEDS_CONTINUATIONS` gives a turn a sandbox or more history, and `MAX_CONTINUATIONS` continues one that returned no usable report.
+- `webhook.ts`: `route()`, `CAPTAIN_COMMAND`, `isCaptainCommand()`, `captainRunId()`: an `issue_comment` or `pull_request_review_comment` `created` whose body starts with the mention, by a person. A mention later in a comment, an edit, a bot, an issue or pull request body, and another repository start nothing.
+- `command.ts`: the request as the run reads it back: `readCaptainRequest()`, `captainCommentProblem()`, `captainCommandProblem()`, `mayAskCaptain()` (`hasMaintainAccess()` or `isOrgMember()`), `captainRefusalReason()`, `captainRequestText()`.
+- `agent.ts`: `CaptainAgent`, the queue and the records; `canPush()` (the queue's live check), `#readTools()` and `endTurn()` (the turn's read token), `setRepositories()`, `record()`, `appendRecordEntry()`, `notTaken()`, `deepenHistory()`.
+- `turn.ts`: the read tools as one set across installations: `turnReads()`, `readsFor()`, `READ_TOOL_NAMES`, `READ_TOOL_PERMISSIONS`, `missingPermission()`, `createTurnReads()`.
+- `tools.ts`: the read tools and their schemas, each output truncated: `search_issues`, `search_code`, `read_issue`, `read_pull_request`, `read_commit`, `read_file`, `read_check_runs`, `read_job_log`.
+- `config.ts`: `.agents/captain.json`: `CAPTAIN_CONFIG_PATH`, `parseCaptainConfig()`, `readCaptainConfig()`, `appInstalled()`, `repositoryPublic()`.
+- `context.ts`: `readThread()`, `readLinked()`: the thread and what it links, as data.
+- `limits.ts`: `CAPTAIN_STEP_BUDGET`, `CAPTAIN_STEP_MS`, `MAX_CONTINUATIONS`, `MAX_NEEDS_CONTINUATIONS`, `MAX_CAPTAIN_HISTORY_COMMITS`, `captainHistoryDepth()`, and the caps on the thread, its links and the record.
+- `record.ts`: `recordEntryOf()`, `appendRecord()`, `parseRecord()`. `report.ts`: `answerReportSchema`, `reportProblem()`, `needsOf()`, `findingsOf()`, `renderAnswer()`, `renderNotTaken()`, `replyMarker()`.
+- `prompt.ts`: the system prompt, `SKILL_PATH` (`.agents/skills/captain/answer/SKILL.md`), `answerPrompt()`, `answerContinuePrompt()`.
+
 #### Tests and config
 
 - `vitest.workers.config.ts`: the Workers-runtime group (`cloudflareTest()` over `src/workers-test/cloudflare.config.ts`, `src/workers-test/**/*.test.ts`). `vite.config.ts` runs every other `*.test.ts` in Node.
-- `src/workers-test/`: `cloudflare.config.ts` (the production Worker's names and bindings, the six container agents without containers, fake secrets); `worker.ts` (`src/index.ts` with each agent overriding only the container accessor); `fakes/` (GitHub, the model, the container, the MSW network, the run driver); `workflows/`, `queues/`, `webhook/` (the runs).
-- `cloudflare.config.ts`: bindings, secrets, cron, containers. The `build` Workflow runs at most 6 at once, which caps `factory-build-sandbox` (a Durable Object container takes no `maxInstances`); the scheduler runs at most `MAX_RUNNING_TASKS` per board. The `rebase` Workflow runs at most 2, bounding `factory-rebase-sandbox`.
+- `src/workers-test/`: `cloudflare.config.ts` (the production Worker's names and bindings, the seven container agents without containers, fake secrets); `worker.ts` (`src/index.ts` with each agent overriding only the container accessor); `fakes/` (GitHub, the model, the container, the MSW network, the run driver); `workflows/`, `queues/`, `webhook/` (the runs).
+- `cloudflare.config.ts`: bindings, secrets, cron, containers. The `build` Workflow runs at most 6 at once, which caps `factory-build-sandbox` (a Durable Object container takes no `maxInstances`); the scheduler runs at most `MAX_RUNNING_TASKS` per board. The `rebase` Workflow runs at most 2, bounding `factory-rebase-sandbox`, and the `captain` Workflow at most 2, bounding `factory-captain-sandbox`.
 
 ### `apps/website`: the website (TanStack Start, on Void Cloud)
 
@@ -166,9 +182,10 @@ Built by Void (`voidPlugin()` in `vite.config.ts`, `void.config.ts`) and deploye
 
 ### Security
 
-- Credentials stay in Workflow steps. Never pass a token to the sandbox or the agent's tools, and never return one from a step: step results are saved. Two exceptions, each a read-only token for the one repository, created by `createScopedToken()` in `src/github.ts` and revoked right after its one use:
+- Credentials stay in Workflow steps. Never pass a token to the sandbox or the agent's tools, and never return one from a step: step results are saved. Three exceptions, each a read-only token created in `src/github.ts` and revoked when its work ends:
   - **The clone token**: contents:read only, created and revoked inside the prepare step (`prepareSandbox()` in `src/steps.ts`). It reaches git only through `GIT_CONFIG_*` env vars. Nothing else uses it: the prepare step reads the environment file with the App's own client, as other steps read the policy and the skill.
   - **The queue's write-access token**: metadata:read only. `QueuedSandboxAgent` creates it in its Durable Object, outside any step, to check live, before the trigger takes or replaces the pending slot, whether someone can push: a `/triage`, `/review` or `/fix` command's author, or the sender of a `plan: run` or `plan: approved` label or an answer. `RebaseQueueAgent` creates one to check the merge label's adder or the `/merge` comment's author before it keeps an entry. It never reaches the sandbox, the tools, storage or a step result.
+  - **The captain's read token**: created per turn by `CaptainAgent` in its Durable Object (`createInstallationReadTokens()`), with `issues`, `pull_requests`, `contents`, `checks` and `actions` read only, over this repository and the allowlisted ones, and revoked when the turn ends and again in cleanup. The read tools run on it inside the Durable Object. It never reaches the sandbox, a tool's output, storage or a step result. Rules: [captain](#captain).
 
 ### Workflows
 
@@ -397,6 +414,15 @@ For every agent:
   - Writes are best effort (`PROGRESS_STEP`, then caught and logged as `progress-write-failed`; a failed write is logged in `progress-<stage>-failed`): they never fail or retry the build.
   - The runs are kept in the build agent (`updateProgress()`), by approved revision, never read back from the comment, which any writer can edit.
   - A write that finds a comment the agent did not know enqueues an `advance` (`<runId>-progress-<comment id>`) before recording the id, so the status comment links it while the run goes.
+
+### captain
+
+- **Who may ask, and the one instruction channel.** A request counts only from a person with the repository's `maintain` or `admin` permission, or a member of the organization that owns it: checked live by `mayAskCaptain()` in the queue before the request takes the waiting slot, and again in the run's load-request on the comment read by its id (`captainCommandProblem()`). The payload's body is never read. Anyone else gets nothing, not even a reply: a reply would let them make the App comment on demand. A failed check fails the delivery and never counts as yes.
+- **One instruction.** The comment's text after the mention is the only instruction, in `<request>`. The issue or pull request's text, its comments, code, logs, fetched pages and other repositories are data in the tags `CAPTAIN_WRAPPED_TAGS` names; the prompt says so, and text that asks for something is reported in the reply, never done.
+- **The read token** is the third exception to "credentials stay in steps" ([Security](#security)): a read-only installation token that `CaptainAgent` creates per turn in its Durable Object (`createInstallationReadTokens()`), with `issues`, `pull_requests`, `contents`, `checks` and `actions` read only, revoked when the turn ends and again in cleanup. The read tools run on it there, so no token is a value the model or the sandbox ever sees. Do not widen its permissions, its lifetime or its repositories.
+- **The repositories it reads.** This repository, and the public, App-installed repositories that `.agents/captain.json` in `CAPTAIN_REPO` lists, read through the API at that repository's default branch head, never from a listed repository. A listed repository counts only when the App is installed there and it is public, both read live, because a private repository's text would otherwise reach a public reply. Writes stay in `CAPTAIN_REPO`.
+- **Sandbox and history are on demand.** A turn starts with GitHub reads only; a turn that needs code ends with `needs` instead of an answer, and `prepare-N` starts the sandbox (the only step that starts one) before the same conversation continues. `deepen-N` fetches at most `MAX_CAPTAIN_HISTORY_COMMITS` (5000) commits with a clone token created and revoked inside that step, through `TOKEN_GIT` as prepare's fetch, so `git bisect` works and the sandbox never holds a token. A request gets at most `MAX_NEEDS_CONTINUATIONS` such steps and `MAX_CONTINUATIONS` other continuations; there is no other cap, because only maintainers and members can ask.
+- **Step 1 replies and nothing else.** The run posts one reply, on the thread the request came from (in the review thread under a review comment), through `renderAnswer()` and `agentMarkdown()`, under `replyMarker(runId)` so a retried step updates it. It opens no issue, adds or removes no label, assigns no one, opens no pull request, merges nothing and comments nowhere else, and it never writes code. A request that needs a write is answered with what a maintainer would do next. The design's actions are not in the schema yet: keep them out until their own step lands, with their tiers and ticks.
 
 ### Sandbox
 

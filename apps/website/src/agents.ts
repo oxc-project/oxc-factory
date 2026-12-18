@@ -57,6 +57,13 @@ export const AGENTS: readonly Agent[] = [
       "Rebases a pull request onto the default branch's head when a writer labels it merge: run, resolving its conflicts while keeping both sides' intent, and hands the rebased head to the review agent. The review agent merges it only on the writer's label or the author's own push or /review, and through GitHub's merge queue where the branch requires one.",
     workflow: "rebase",
   },
+  {
+    id: "captain",
+    name: "captain",
+    description:
+      "Answers one maintainer's request when their comment starts with @oxc-captain on an issue or pull request, read-only: it reads the thread, the code, the checks and the logs, and asks for a sandbox or git history only when it needs them. It posts one reply and opens no issue, adds no label and changes nothing else.",
+    workflow: "captain",
+  },
 ];
 
 export function findAgent(id: string): Agent | undefined {

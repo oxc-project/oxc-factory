@@ -15,7 +15,7 @@ A repository can choose the Workers AI models its runs use, agent by agent. Comm
 }
 ```
 
-- Each key is an agent's name: `build`, `bump-deps`, `plan`, `rebase`, `review` or `triage`. These are the `snapshotName`s of the agent classes, because the bump-deps class has no `agentName`. The factory refuses any other key.
+- Each key is an agent's name: `build`, `bump-deps`, `captain`, `plan`, `rebase`, `review` or `triage`. These are the `snapshotName`s of the agent classes, because the bump-deps class has no `agentName`. The factory refuses any other key.
 - `primary` is the model a call tries first. `fallback` is the model the call goes to when `primary` fails before it produces any output. Both are Workers AI model ids, `@cf/…`. Both are required, and the factory refuses other fields.
 - An agent that the file does not name keeps the factory's choice. So does a repository without the file.
 - The file is at most 4 KB.
