@@ -5,14 +5,12 @@
   "direction": {
     "title": "Captain step 2: safe writes, and `implement: run` / `plan: run` from a maintainer's request",
     "sha256": "45b8a81332f3290fcc32805bbd9f4c6669a820da38065858bfef85beeb5dfb76",
-    "updated_at": "2026-12-18T11:37:59Z"
+    "updated_at": "2026-12-18T13:08:41Z"
   },
-  "base_sha": "09b7dc726c049b0548a34342461cd23b109a391d",
-  "plan_run": "plan-265-actions-50287387021",
-  "planned_at": "2026-12-18T11:45:54.009Z",
-  "phase": "questions",
-  "questions_round": 1,
-  "summary": "Captain step 2: a maintainer's request makes the writes step 1 only described. The report gains actions from a fixed list — open_issue, triage, cross_reference, implement_run, plan_run — each write in its own checked step, and the reply says what was written. A captain proof (a live label record plus the re-checked request) lets the plan agent take the run's implement: run or plan: run as a maintainer's own, so one request can go from a report to an issue to a pull request. The request is still the only instruction, re-read live, and an edit to it refuses the run.",
+  "base_sha": "67c4c43bc124d1fb234afc13d9beb0becc2bcb31",
+  "plan_run": "tasks-265-answer-265-actions-50300350327-tasks",
+  "planned_at": "2026-12-18T13:23:53.061Z",
+  "summary": "Captain step 2: a maintainer's request makes the writes step 1 only described. The report gains actions from a fixed list — open_issue, triage, cross_reference, implement_run, plan_run — each write in its own checked step, and the reply lists what was written. Per q1: maintain or admin for every write. A captain proof (a live label record plus the re-checked request) lets the plan agent take the run's implement: run or plan: run as a maintainer's own: one request goes from a report to an issue to a pull request. The request is re-read live; an edit refuses the run.",
   "questions": [
     {
       "id": "q1",
@@ -26,18 +24,289 @@
       "kind": "design"
     }
   ],
-  "outline": [
-    "t01: Refuse an edited request: the trigger carries a SHA-256 of the delivered comment body, and the run refuses when the re-read body hashes differently (captain/webhook.ts, captain/command.ts, captain/workflow.ts). First, so it merges before any write. M",
-    "t02: The planner skips captain requests: writersComments() (plan/direction.ts) drops a writer's @oxc-captain comment; quoteReplies() (plan/answers.ts) skips one and still reads past it. S",
-    "t03: The captain proof: captainProof() (captain/command.ts), the record and its Durable Object RPC (captain/agent.ts, captain/record.ts), the trigger field and planAuthority() (plan/webhook.ts), checkLabeler() and the load steps (plan/direction.ts, plan/workflow.ts). Never for plan: approved. L",
-    "t04: The actions list: captain/actions.ts new — five actions, tiers fixed in code, caps per report (one approving, one open_issue, one triage, three cross_reference); the report gains actions; a schema failure continues the turn once; captain/prompt.ts and the answer skill describe the actions. M",
-    "t05: Safe writes: open_issue, triage and cross_reference, each in its own step, found again by marker on retry; checks read live; labels only via selectClassificationLabels(), now refusing merge:, review:, rebase: (triage/labels.ts); the reply, the record and a failed run's reply list the writes. L",
-    "t06: Approving writes: the verb gate after the mention, implement_run and plan_run checks, the label step that waits for the App's own event and never re-adds a label a person removed, the hand-on last, a dropped hand-on removes the label; workers-tests end to end. L",
-    "t07: Docs, last: AGENTS.md's captain rules and code map, docs/agents/captain.md, the spec's Status line and §11 row 2a, docs/agents/README.md, the website's captain description. S",
-    "Not this board: the red-main hold test (needs #237 t06) and board edits through the captain (plan_edit, needs #264)."
+  "out_of_scope": [
+    "Ticks, plan_answer, close, reopen, fix on another pull request, fix_this and the skill index: step 3, filed as \"Captain step 3\" once this step's proof merges.",
+    "A writer's own commands through the captain (/merge, plan: approved, plan: stop) stay the writer's own.",
+    "Writes to any repository but the one the request is on.",
+    "Board budgets (the spec's §11 row 4).",
+    "The red-main hold test for captain-started builds: it needs #237 t06's hold in nextActions(); add the test once that lands.",
+    "Board edits through the captain (plan_edit): the follow-up needs #264; once it lands, add one task here or file it with step 3.",
+    "The triage fast path's refusal of App-opened issues stays #253's work; fastPathAllowed() already refuses them once wired.",
+    "#225 t03's multi-repository rewrite of the captain: this board plans from the current clone, and whichever lands second rebases."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Refuse an edited request: hash the delivered body",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/index.ts",
+        "apps/factory/src/captain/webhook.ts",
+        "apps/factory/src/captain/webhook.test.ts",
+        "apps/factory/src/captain/command.ts",
+        "apps/factory/src/captain/command.test.ts",
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/index.ts",
+        "apps/factory/src/captain/webhook.ts",
+        "apps/factory/src/captain/webhook.test.ts",
+        "apps/factory/src/captain/command.ts",
+        "apps/factory/src/captain/command.test.ts",
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts"
+      ],
+      "brief": "Today a request stands while the mention stays the comment's first word and its author stays the original, so an edit that keeps both still steers the run. Constraint 1 wants the run to refuse a request whose body changed after the delivery, and the same hash to guard the captain proof later (t03).\n\nRead first: `apps/factory/src/captain/webhook.ts` (`Trigger`, `route()`, `isCaptainCommand()`), `captain/command.ts` (`readCaptainRequest()`, `captainCommandProblem()`, `CaptainRefusal` — the `edited` reason exists), `captain/workflow.ts`'s `load-request` step, `index.ts`'s captain route (line 157), `docs/design/captain-agent.md` §2.\n\nDo:\n- The webhook entry hashes the delivered comment body with SHA-256 and stores only the hash in the trigger. `route()` is pure and sync while `crypto.subtle.digest` is async, so either `index.ts` hashes before routing and passes the hash in, or the captain route becomes async — pick one. The trigger never carries comment text, so \"the payload's text is never read\" still holds.\n- `readCaptainRequest()` takes the delivered hash and refuses with `edited` when the re-read body hashes differently; the `load-request` step passes the trigger's hash. Cover both comment kinds (`issue` and `review`).\n- Keep the hashing in one pure helper: t03's proof re-uses it.\n- Tests: `captain/webhook.test.ts`, `captain/command.test.ts`, and a workers-test in `workers-test/workflows/captain.test.ts` — a delivery whose comment was edited after it refuses with no reply.\n\n`vp run ready` passes.",
+      "done": [
+        "`vp run ready` passes.",
+        "`captain/webhook.test.ts`: `route()` stores a SHA-256 of the delivered comment body in the trigger; the trigger still carries no comment text.",
+        "`captain/command.test.ts`: a re-read body whose hash differs from the delivered one refuses with the `edited` reason; the same hash stands.",
+        "An edited review-thread comment refuses the same way (unit test), since the check covers both comment kinds.",
+        "`workers-test/workflows/captain.test.ts`: a delivery whose comment was edited after it refuses: no reply, no record entry."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "The planner skips captain requests",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/direction.ts",
+        "apps/factory/src/plan/direction.test.ts",
+        "apps/factory/src/plan/answers.ts",
+        "apps/factory/src/plan/answers.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/direction.ts",
+        "apps/factory/src/plan/direction.test.ts",
+        "apps/factory/src/plan/answers.ts",
+        "apps/factory/src/plan/answers.test.ts"
+      ],
+      "brief": "On a direction issue, a writer's `@oxc-captain` request counts as an amendment (`writersComments()` in `plan/direction.ts`), and as a quote-reply when it quotes a `> Task` or `> Question` line (`quoteReplies()` in `plan/answers.ts`). So `plan: approved` can refuse with \"not all recorded\", and an answer run can record steered text as feedback. The plan webhook already ignores captain requests (`routeAnswer()`); constraint 3 wants the planner to skip them too.\n\nRead first: `plan/direction.ts` (`writersComments()`), `plan/answers.ts` (`quoteReplies()`; `carriesOnlyFeedback()` already skips `isCaptainCommand()` comments — copy that pattern), `captain/webhook.ts` (`isCaptainCommand`).\n\nDo:\n- `writersComments()` drops a comment whose body starts with the mention, whoever wrote it — the way bots are dropped.\n- `quoteReplies()` skips such a comment: no quote is taken from it, no author check is spent on it, and `readThrough` still advances past it, so a later run does not re-read it.\n- Tests: `plan/direction.test.ts`, `plan/answers.test.ts`.\n\n`vp run ready` passes.",
+      "done": [
+        "`vp run ready` passes.",
+        "`plan/direction.test.ts`: `writersComments()` drops a writer's comment whose body starts with the mention.",
+        "`plan/answers.test.ts`: `quoteReplies()` skips such a comment, takes no quote from it, and still advances `readThrough` past it."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The captain proof, and the plan agent's live checks",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/captain/command.ts",
+        "apps/factory/src/captain/command.test.ts",
+        "apps/factory/src/captain/record.ts",
+        "apps/factory/src/captain/record.test.ts",
+        "apps/factory/src/captain/agent.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/plan/direction.ts",
+        "apps/factory/src/plan/direction.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/captain/command.ts",
+        "apps/factory/src/captain/command.test.ts",
+        "apps/factory/src/captain/record.ts",
+        "apps/factory/src/captain/record.test.ts",
+        "apps/factory/src/captain/agent.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/plan/direction.ts",
+        "apps/factory/src/plan/direction.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "brief": "Today only a writer's label event starts an implement or plan run: `checkLabeler()` (`plan/direction.ts`) reads the issue's events and names the labeler. Direction item 4 and spec §4 want the captain to hand the plan agent a run in place of that event, with a live-checked **captain proof**. This task builds both sides; t06 later makes the captain send one.\n\nRead first: `plan/direction.ts` (`checkLabeler()`, `labelProblem()`, `readLabeled()`), `plan/workflow.ts`'s `#implement` (load-implement) and `#approve` (load-approval — the shared check a proof must not unlock), `plan/webhook.ts` (`PlanTrigger`, `planAuthority()`, the `bug` hand-off as the trigger pattern), `triage/workflow.ts` near line 422 (how a run enqueues a trigger on another agent), `captain/agent.ts` (the Durable Object's keys and RPCs), `captain/record.ts`, `captain/command.ts` (`readCaptainRequest()`, t01's body hash), `docs/design/captain-agent.md` §4.\n\nDo, captain side:\n- `captainProof()` in `captain/command.ts` builds what a hand-on trigger carries: `captain: { repo, request: { issue, kind, comment }, run }`, the delivered body's hash (t01's helper), and a `deliveryId` fixed by the captain run id and the action's index, so a retry is the same delivery. The maintainer's login, from the re-read request, is the trigger's `labeler`.\n- The `CaptainAgent` (`captain/agent.ts`, shapes in `captain/record.ts`) stores per run the proof record — the target issue, the label and the label's event id — with RPCs to write and read it. Also provide the run's writes record (each write step's result, appended as the step runs) with append and read RPCs: t05 uses it for the reply, the record entry and the failed-run reply. The record is read through a Durable Object call, never from a payload.\n\nDo, plan side:\n- `PlanTrigger` gains the `captain` field; `planAuthority()` treats the maintainer (the `labeler`) as a writer, so the queue checks their write access live as today.\n- `checkLabeler()`, for a `plan` or `implement` trigger with a captain field, accepts all of: `repo` equals the plan run's own repository; the request comment re-read by id still stands (`readCaptainRequest()`), its body's hash still matches, and its author — the trigger's labeler — passes `maintain` or `admin` live (per q1); the `CaptainAgent` record for the request's own thread names this issue, this label and the label's event id; the issue's events show that event, by the App, as the label's last adder; the label is still on the issue. Anything missing refuses as today: the run removes the label and says why.\n- A proof never stands in for `plan: approved`: an `approved`-kind trigger with a captain field refuses.\n- In `#implement`: under a proof, allow the captain run's own reply after the label (found by its marker) and nothing else; any other comment or label event after the label still refuses, and so does a title or body edit (`editedSinceLabel()`), as today. `approval.json` records the maintainer — from the re-read request — as `by`, with the App's label event id; the status comment and the implementing comment (`renderImplementing`) name the maintainer, and reword \"added by\" if it now reads wrong.\n- A `plan` run under a proof works as today: the board still waits for a writer's `plan: approved`. Every other check stays: the build's area, floors, policy, `implementForbidden()`, review's `mergeDecision()`, the planned-task merge rule.\n\nTests: `captain/command.test.ts`, `captain/record.test.ts`, `plan/webhook.test.ts`, `plan/direction.test.ts`; workers-tests in `workers-test/workflows/plan.test.ts`, seeding the Durable Object with `runInDurableObject` as the fakes' tests do. `vp run ready` passes.",
+      "done": [
+        "`vp run ready` passes.",
+        "`captain/command.test.ts` and `captain/record.test.ts`: `captainProof()` builds `captain: { repo, request, run }` with the delivered body's hash and the maintainer as labeler; the proof record names the issue, the label and the label's event id.",
+        "`plan/webhook.test.ts`: a `plan` or `implement` trigger may carry the captain field; `planAuthority()` returns the maintainer as a writer.",
+        "`plan/direction.test.ts`: the proof check refuses unless all five hold — the repo matches, the re-read request stands with the same hash and an author with maintain or admin, the Durable Object record names this issue, label and event id, the App is the label's last adder, the label is still on.",
+        "`plan/direction.test.ts`: an `approved`-kind trigger with a captain field refuses; a proof never stands in for `plan: approved`.",
+        "`workers-test/workflows/plan.test.ts`: an implement trigger with a standing proof runs and records the maintainer as approver in `approval.json`; a stale proof, an edited request and an author without `maintain` each refuse.",
+        "`workers-test/workflows/plan.test.ts`: under a proof, load-implement allows only the captain run's own reply after the label; any other comment or label event after the label, and a title or body edit, still refuse."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "The actions list: five actions, tiers, caps and verbs",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/captain/actions.ts",
+        "apps/factory/src/captain/actions.test.ts",
+        "apps/factory/src/captain/report.ts",
+        "apps/factory/src/captain/report.test.ts",
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts",
+        ".agents/skills/captain/answer/SKILL.md"
+      ],
+      "changes": [
+        "apps/factory/src/captain/actions.ts",
+        "apps/factory/src/captain/actions.test.ts",
+        "apps/factory/src/captain/report.ts",
+        "apps/factory/src/captain/report.test.ts",
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts",
+        ".agents/skills/captain/answer/SKILL.md"
+      ],
+      "brief": "The report has no actions, and the prompt and skill say the captain only replies. Direction items 1 and 2 and spec §3 want a fixed list of five actions with tiers and caps, so the model can propose a write and the Workflow (t05, t06) does it.\n\nRead first: `captain/report.ts` (`answerReportSchema`, `reportProblem()`), `captain/workflow.ts`'s `#turn` (a report the schema refuses ends the turn with the `invalid` shortfall, and the continuation loop continues the turn once with the schema error — the path this task rides), `captain/prompt.ts` (the \"You commit nothing, push nothing, open no issue and add no label\" line), `.agents/skills/captain/answer/SKILL.md`, `docs/design/captain-agent.md` §3.\n\nDo:\n- New `captain/actions.ts`: `captainActionSchema` holds the five actions — `open_issue`, `triage`, `cross_reference`, `implement_run`, `plan_run` — each with its tier fixed in code, and caps each report: at most one `open_issue`, one approving action, one `triage`, three `cross_reference` (decision 5). The schema is closed: a skill never adds an action or changes a tier.\n- The same file holds the verb gate (constraint 2): the request's first word after the mention, with an optional \"please\", maps `fix`/`implement` to `implement_run` and `plan`/`re-plan` to `plan_run`; every other first word allows no approving action. t06 enforces it in the run.\n- Compose the actions into `answerReportSchema` in `captain/report.ts`, so an action outside the schema or over a cap fails the report and the turn continues once with the schema error — no workflow change.\n- `captain/prompt.ts`: the read-only line becomes the actions — the request may ask for a listed write, the Workflow does every write, everything else stays data. Say too that on a direction issue the planner does not read a request as an amendment (t02), so feedback goes in a plain comment or a `> Task` quote-reply (decision 4).\n- The answer skill `.agents/skills/captain/answer/SKILL.md`: the \"What you may do\" section describes the actions, the caps and the verbs. The skill is under `.agents/`, so a person merges it; #262 also changes the captain's prompt and skills, so keep the edit small and coordinated.\n\nTests: new `captain/actions.test.ts`, plus `captain/report.test.ts` and `captain/prompt.test.ts`. `vp run ready` passes.",
+      "done": [
+        "`vp run ready` passes.",
+        "`captain/actions.ts` exists: `captainActionSchema` with the five actions, tiers fixed in code; the schema is closed, so a skill adds no action and changes no tier.",
+        "`captain/actions.test.ts`: the caps refuse a second `open_issue`, a second approving action, a second `triage` and a fourth `cross_reference`.",
+        "`captain/actions.test.ts`: the verb gate maps fix/implement to `implement_run` and plan/re-plan to `plan_run`, with an optional please; every other first word allows no approving action.",
+        "`captain/report.test.ts`: the report schema gains `actions`; an action outside the schema or over a cap fails the report and the turn continues once with the schema error.",
+        "`captain/prompt.test.ts`: the prompt describes the actions and no longer says the captain opens no issue and adds no label; the answer skill says the same."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Safe writes: open_issue, triage, cross_reference",
+      "depends_on": [
+        "t01",
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/captain/agent.ts",
+        "apps/factory/src/captain/record.ts",
+        "apps/factory/src/captain/record.test.ts",
+        "apps/factory/src/captain/report.ts",
+        "apps/factory/src/captain/report.test.ts",
+        "apps/factory/src/triage/labels.ts",
+        "apps/factory/src/triage/report.test.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/captain/agent.ts",
+        "apps/factory/src/captain/record.ts",
+        "apps/factory/src/captain/record.test.ts",
+        "apps/factory/src/captain/report.ts",
+        "apps/factory/src/captain/report.test.ts",
+        "apps/factory/src/triage/labels.ts",
+        "apps/factory/src/triage/report.test.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts"
+      ],
+      "brief": "t04's report can propose writes; the run still does nothing with them. Direction items 3 and 5 and spec §3 want the three safe writes, each in its own checked step, in the spec §7 order: answer, check-actions, each write in its own step, then reply, record, cleanup, and hand-on last.\n\nRead first: `captain/workflow.ts` (the answer flow: `check-report`, `reply`, `record`, `cleanup`), the RPCs t03 added on `captain/agent.ts`, `triage/labels.ts` (`selectClassificationLabels()`), `triage/issue.ts` (`loadIssue()`'s commenter check), `triage/webhook.ts` (the triage `Trigger`'s `commenter`), `markdown.ts` (`agentMarkdown()`), `docs/design/captain-agent.md` §3.\n\nDo — three write steps in `captain/workflow.ts`, each finding its own earlier write by marker on retry (a retried step writes nothing twice) and appending its result to the run's writes record as it happens:\n- `open_issue`: the title and body through `agentMarkdown()`; the `related` numbers re-read live in this repository; the labels only through `selectClassificationLabels()`, which now also refuses `merge:`, `review:` and `rebase:` labels, and never a `factory:` label (constraint 4). No triage-route change: an issue the App opens is triaged like any person's, and no automatic route to a build exists for it.\n- `triage`: an open issue in this repository. The step enqueues a `command` trigger on the triage agent, naming the maintainer from the re-read request as the commenter, with a `deliveryId` fixed by the captain run and the action's index, so a retry is the same delivery; `loadIssue()`'s write-access check accepts them.\n- `cross_reference`: one issue or pull request in this repository, and a one-line note through `agentMarkdown()` under a fixed prefix that links the run's reply.\n\nBefore any write, the run checks the request's author at the `maintain` or `admin` bar live (per q1): a member's request keeps its answer and gets no write. Each write step uses the run's own repository connection only (constraint 6). The reply lists every write (`captain/report.ts`); the record entry's `actions` hold them (`captain/record.ts`); a failure step posts a fixed-phrase reply listing the writes the record holds, so a run that fails after a write still says what it did.\n\nTests: `triage/report.test.ts`, `captain/record.test.ts`, `captain/report.test.ts`, and workers-tests in `workers-test/workflows/captain.test.ts`. `vp run ready` passes.",
+      "done": [
+        "`vp run ready` passes.",
+        "`triage/report.test.ts`: `selectClassificationLabels()` now refuses `merge:`, `review:` and `rebase:` labels as well.",
+        "A member's request (no maintain) keeps its answer and gets no write: every write step checks the request's author at the maintain-or-admin bar live (workers-test).",
+        "`open_issue`: title and body through `agentMarkdown()`, related numbers read live, labels only through `selectClassificationLabels()`, never a `factory:` label (workers-test).",
+        "`triage`: the step enqueues a triage `command` trigger naming the maintainer as commenter, with a `deliveryId` fixed by the run and the action's index, and the triage run accepts it (workers-test).",
+        "`cross_reference`: one issue or pull request in this repository, a one-line note under a fixed prefix that links the reply (workers-test).",
+        "The reply lists every write, the record entry holds them, a retried step writes nothing twice, and a run that fails after a write posts the fixed-phrase reply listing its writes (workers-test)."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Approving writes: the label step and the hand-on",
+      "depends_on": [
+        "t03",
+        "t05"
+      ],
+      "files": [
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/captain/command.ts",
+        "apps/factory/src/captain/command.test.ts",
+        "apps/factory/src/captain/actions.ts",
+        "apps/factory/src/captain/actions.test.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/captain/command.ts",
+        "apps/factory/src/captain/command.test.ts",
+        "apps/factory/src/captain/actions.ts",
+        "apps/factory/src/captain/actions.test.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "brief": "t03's proof exists, but nothing sends it. Direction items 3 to 5 and spec §4, §10 G want the captain to add the label itself and hand the plan agent the proof, so one request goes from a report to an issue to a pull request.\n\nRead first: `captain/workflow.ts` as t05 left it (the write steps, reply, record, cleanup), `captain/command.ts` (`captainProof()`, `readCaptainRequest()`), `captain/actions.ts` (t04's verb gate), `triage/workflow.ts` near line 422 (the enqueue pattern), `plan/direction.ts` (`readEditTimes()`), `agents.ts` (`servesRepository()`), `docs/design/captain-agent.md` §4 and §7.\n\nDo, in `captain/workflow.ts`:\n- The verb gate in the run: only a request whose first word (with an optional \"please\") is a listed verb may return an approving action; any other request gets a reply that names the label a maintainer would add, as today. An issue body that asks for `implement: run` is data, never a request.\n- The checks, read live: for `implement_run`, an open issue the captain opened in this run or the request is on, with no board branch and no `plan:` or `implement:` label, whose title and body were not edited after the request comment was created (`readEditTimes()`); for `plan_run`, an open issue without a board under build. Before any label, `servesRepository()` must hold for the plan agent on this repository; if the repository has agent switches when this task builds (#225 t08), check them too, and if they have not landed, the `servesRepository()` check alone ships and the switch check rides #225 t08.\n- The label step adds the label, then reads the issue's events and retries until the App's own event shows (events lag, and `addLabels` returns none), and stores the event id in the proof record (t03's RPC). A retry adds the label only if the record holds no event id for this run, so a label a person removed is not added again.\n- The hand-on, last, after cleanup: enqueue the plan trigger (kind `implement` or `plan`) on the plan agent with `captainProof()`'s field, the maintainer as `labeler`, and the `deliveryId` fixed by the run and the action's index. When the hand-on fails or the queue drops it, the captain removes the label it added and says so, so the issue is not left labeled with no run.\n\nTests: workers-tests in `workers-test/workflows/captain.test.ts` and `plan.test.ts`, driving a scripted turn report through the whole chain. `vp run ready` passes. A maintainer checks one live request end to end after the deploy.",
+      "done": [
+        "`vp run ready` passes.",
+        "The verb gate in the run: a request whose first word is not a listed verb but whose context asks for a build, and an issue body that asks for `implement: run`, each write nothing and get a reply naming the label (workers-test).",
+        "`implement_run` checks read live: an open issue the captain opened in this run or the request is on, no board branch, no `plan:` or `implement:` label, and no title or body edit after the request comment (workers-test).",
+        "The label step waits for the App's own label event and never re-adds a label a person removed on a retry (workers-test).",
+        "Before any label, `servesRepository()` holds for the plan agent on this repository.",
+        "The hand-on is last: `@oxc-captain fix` adds `implement: run`, the implement run accepts the proof, records the maintainer as approver, and the reconcile starts the build (workers-test).",
+        "`@oxc-captain plan` adds `plan: run`; the plan run accepts the proof and the board waits for a writer's `plan: approved` (workers-test).",
+        "A dropped or failed hand-on removes the label the captain added and says so; after the deploy a maintainer checks one live request end to end."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "Docs: the captain's writes and the write bar",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05",
+        "t06"
+      ],
+      "files": [
+        "AGENTS.md",
+        "README.md",
+        "docs/agents/captain.md",
+        "docs/agents/README.md",
+        "docs/design/captain-agent.md",
+        "apps/website/src/agents.ts"
+      ],
+      "changes": [
+        "AGENTS.md",
+        "README.md",
+        "docs/agents/captain.md",
+        "docs/agents/README.md",
+        "docs/design/captain-agent.md",
+        "apps/website/src/agents.ts"
+      ],
+      "brief": "The docs still say the captain is read-only. Direction item 6 and decision 2 want them to match what this board built. This is the board's last task: it builds after the others merged, so its clone holds their code.\n\nRead first: `AGENTS.md`'s `### captain` rules and the `src/captain/` code map, `docs/agents/captain.md`, `docs/agents/README.md`, `README.md`'s agent table and the mention line, `docs/design/captain-agent.md` (the Status line, §11 rows 2a and 2b), `apps/website/src/agents.ts`.\n\nDo:\n- AGENTS.md's captain rules: the q1 bar — a member of the organization may ask the answer-only captain, and every write needs `maintain` or `admin` — plus the writes, the proof and its checks, the edited-request refusal, and the verb rule.\n- AGENTS.md's code map: `captain/actions.ts`, and the new pieces of t01, t03, t05 and t06 — the body hash, `captainProof()`, the proof record and its RPCs, the write steps, the verb gate.\n- `docs/agents/captain.md`: \"This step is read-only\" goes; the page lists the writes and the checks each one passes.\n- `docs/agents/README.md`, `README.md`'s agent table and mention line, and the website's captain description: no longer \"read-only, changes nothing\".\n- `docs/design/captain-agent.md`: the Status line names this step built; §11 row 2a's \"Built by\" says the factory (decision 2: one factory board for both 2a and 2b, the proof first).\n\n`vp run ready` passes.",
+      "done": [
+        "`vp run ready` passes.",
+        "AGENTS.md's `### captain` rules state the q1 bar — members keep the answer-only captain, every write needs maintain or admin — and describe the writes, the proof and the checks.",
+        "AGENTS.md's `src/captain/` code map lists `captain/actions.ts` and the new functions of this board: the body hash, `captainProof()`, the proof record and its RPCs, the write steps, the verb gate.",
+        "`docs/agents/captain.md` no longer says \"This step is read-only\"; it lists the writes and their checks.",
+        "`docs/agents/README.md`, README.md's agent table and mention line, and the website's captain description no longer say the captain changes nothing.",
+        "`docs/design/captain-agent.md`'s Status line names this step built; §11 row 2a's \"Built by\" says the factory."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
