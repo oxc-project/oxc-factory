@@ -14,6 +14,7 @@ import {
   type BoardAnswer,
 } from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
+import { carryOutputSchema } from "./carry.ts";
 import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
 import type { Notice } from "./schedule.ts";
 import { STATUS_FILE, type BuildStatus, type TaskStatus } from "./status.ts";
@@ -650,14 +651,16 @@ export interface SchemaIssue {
 
 /**
  * The steps whose prompt is the planner's own turn, so that a failure in one is the planner's:
- * the plan and its fix round, and the questions round and its fix round. Their errors carry the
- * planner's own text, never the factory's.
+ * the plan and its fix round, the questions round and its fix round, and the carry re-plan and
+ * its fix round. Their errors carry the planner's own text, never the factory's.
  */
 export const PLANNER_STEPS: ReadonlySet<string> = new Set([
   "plan",
   "fix-plan",
   "questions",
   "fix-questions",
+  "carry",
+  "fix-carry",
 ]);
 
 /**
@@ -757,6 +760,8 @@ function schemaCause(error: object, step: string): PlannerCause {
 function stepSchema(step: string): z.ZodType | null {
   if (step === "plan" || step === "fix-plan") return planOutputSchema;
   if (step === "questions" || step === "fix-questions") return questionsOutputSchema;
+  // A carry re-plan answers the carry schema, so a broken one names its paths the same way.
+  if (step === "carry" || step === "fix-carry") return carryOutputSchema;
   return null;
 }
 
