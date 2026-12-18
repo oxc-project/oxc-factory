@@ -5,14 +5,12 @@
   "direction": {
     "title": "Builds know what merged since their board was planned",
     "sha256": "17ce70e8e0f02166dde76daded3678429a1605e90f1f4443d2c199b88b3372dc",
-    "updated_at": "2026-12-18T11:28:13Z"
+    "updated_at": "2026-12-18T12:04:18Z"
   },
-  "base_sha": "09b7dc726c049b0548a34342461cd23b109a391d",
-  "plan_run": "plan-263-actions-50285827301",
-  "planned_at": "2026-12-18T11:36:50.781Z",
-  "phase": "questions",
-  "questions_round": 1,
-  "summary": "Goal: a task built long after its board was planned should not redo merged work. Approach: before a first attempt or conflict round, one Workflow step compares the board's base with the cloned head and gives the prompt the changed paths in the task's area, wrapped as data; the builder can report `already_done`, a deterministic check closes a covered task as done with no pull request; a merged pull request marks unbuilt tasks stale on every open approved board, through each board's own queue, with a notice. No polling; approved boards change only by a writer.",
+  "base_sha": "67c4c43bc124d1fb234afc13d9beb0becc2bcb31",
+  "plan_run": "tasks-263-answer-263-actions-50290632412-tasks",
+  "planned_at": "2026-12-18T12:14:06.769Z",
+  "summary": "Goal: a task built long after its board was planned should not redo merged work. Before a first attempt or a conflict round, one Workflow step compares the board's base with the cloned head, and the prompt lists the changed paths in the task's area, wrapped as data. The builder can report already_done; a deterministic check closes a covered task as done with no pull request, and a failed check goes to a person with one tick. A merged pull request marks unbuilt tasks stale on every open approved board, with a notice. No polling; boards change only by a writer.",
   "questions": [
     {
       "id": "q1",
@@ -44,18 +42,246 @@
       },
       "recommended": "a",
       "kind": "design"
+    },
+    {
+      "id": "q4",
+      "text": "Should the base diff list paths in the task's area only, or across the repository?",
+      "options": {
+        "a": "The task's area only, renames included (recommended): a short list, and what the builder may change.",
+        "b": "The whole repository, capped: catches code moved out of the area, at the cost of a longer list for a weak model."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t01",
+        "t02"
+      ]
     }
   ],
-  "outline": [
-    "Base diff and `already_done`: a Workflow step compares the board's base with the cloned head; the prompt gets the task-area paths, renames, caps, completeness and sibling marks; `buildSchema` gains optional `already_done` (build/workflow.ts, prompt.ts, report.ts, a new module).",
-    "Deterministic check and run end: the new `already-on-main` BuildResult and end kind, the check of the cited paths, the exact-duplicate case, and the conflict round's pull request closed with the covering commits per q3 (build/workflow.ts, outcome.ts, progress.ts, changes.ts).",
-    "The scheduler closes a covered task: merged with no pull request, covering commits in `status.json`, dependents start, the status comment counts it apart, and a failed check goes to a person with a one-tick close (plan/schedule.ts, status.ts, report.ts).",
-    "Merge route and fan-out: a merged pull request into the default branch, from a fork or not, sends every open approved board an advance with its changed paths through the board's own plan agent queue (plan/webhook.ts, index.ts, github.ts, agents.ts).",
-    "The stale mark: unbuilt tasks whose area changed get `stale: { pr, paths }`; a revision only on change; `carryStatus()` clears it; the comment shows it with one notice; `implement: run` boards stay out (plan/workflow.ts, advance.ts, schedule.ts, status.ts, report.ts).",
-    "Docs, last: docs/agents/build.md and docs/agents/plan.md describe the base diff, `already_done` and its check, and the stale mark; the AGENTS.md code map follows the new modules and routes (docs/agents/build.md, docs/agents/plan.md, AGENTS.md)."
+  "out_of_scope": [
+    "No automatic re-plan of a stale task and no new hold on its build (q1): the factory only marks and posts a notice; a writer decides.",
+    "No polling and no new cron: the merge webhook drives the marks, the build's start drives the diff.",
+    "Review's and writer's fix rounds get no base diff; they work on the pull request's head, as today.",
+    "The website's board page is not changed: it reads the named status fields and tolerates the new ones, and the mark shows in the status comment.",
+    "No change to reviews, the merge queue or how fix rounds work, beyond closing a conflict round's covered pull request."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "The build prompt gets the base diff; the report can say already_done",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/build/",
+        "apps/factory/src/compaction.ts",
+        "apps/factory/src/compaction.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/base-diff.ts",
+        "apps/factory/src/build/base-diff.test.ts",
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts",
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/build/report.ts",
+        "apps/factory/src/build/report.test.ts",
+        "apps/factory/src/compaction.ts",
+        "apps/factory/src/compaction.test.ts"
+      ],
+      "brief": "Today `buildPrompt()` knows only the commit the run cloned, and the report has no way to say the task is already done. The builder cannot see what merged since the board's `base_sha`.\n\nRead first: `build/workflow.ts` — `#loadTask()` (it already reads the board, its `base_sha`, the status and the sibling tasks' pull requests) and the implement step that calls `buildPrompt()`; `build/prompt.ts` — `buildPrompt()`, `escapeWrapperTags()`; `build/report.ts` — `buildSchema`; `plan/board.ts` — `base_sha`, `BoardTask.files`; `src/changes.ts` — `changedPaths()` and the 300-file compare cut; `src/compaction.ts` — `WRAPPED_TAGS`.\n\nBuild: a new pure module `build/base-diff.ts`. One compare from the board's `base_sha` to the cloned head (`repos.compareCommitsWithBasehead`) keeps: the commit count and shas; the changed paths per q4 (recommended: inside the task's area only, renames included through `previous_filename`), at most 50; and which of those paths this board's own earlier tasks changed, from the pull requests `status.tasks[].pr` names (one `pulls.listFiles` each). The list is incomplete when the compare is cut (300 files, as `src/review/merge.ts` treats it), when its status is not `ahead`, or when the area holds more than 50 changed paths; then there is no list. `#loadTask()` must surface `base_sha` and the sibling pull requests on `LoadedTask`. One Workflow step before the implement turn — first attempts and conflict rounds only (`fix` null or `fix.cause === \"conflict\"`), never a review's or writer's round — makes the compare and logs `build-base-diff` (run, task, base, head, commits, paths, complete).\n\n`buildPrompt()` gains a section that names the board's base commit, the commit count, the paths or the incomplete wording, and the sibling marks. Paths are wrapped as data like the brief (a new wrapper tag must be added to `escapeWrapperTags()` and `WRAPPED_TAGS`); no pull request titles, no other pull request text. The prompt also tells the builder: read the list and the code first; report `already_done` with `implemented: false` when the done conditions already hold; when part is done, build the rest and say in the summary which part was already on the default branch. `buildSchema` gains an optional `already_done` (the cited paths and one line why), so older turns still parse. Nothing reads the field in this task.",
+      "done": [
+        "`vp run ready` passes.",
+        "A new unit test file beside the base-diff module covers the 50-path cap, a compare cut at 300 files, a non-`ahead` compare, renames (`previous_filename`) and the sibling marks.",
+        "`buildPrompt()` names the board's base commit and the changed paths in the task's area for a first attempt and a conflict round; a review's or writer's fix round prompt is unchanged.",
+        "When the list is incomplete (cut, not `ahead`, or over the cap) the prompt says so and gives no list.",
+        "`buildSchema` parses a report without `already_done` and one with it.",
+        "The path list is wrapped as data: no path can close the wrapper, and `escapeWrapperTags()` and `WRAPPED_TAGS` name the tag when a new one is used.",
+        "`build-base-diff` is logged with run, task, base, head, commits, paths and complete."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "The already_done check ends the run already-on-main and closes the duplicate PR",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/build/",
+        "apps/factory/src/plan/schedule.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/build/base-diff.ts",
+        "apps/factory/src/build/base-diff.test.ts",
+        "apps/factory/src/build/outcome.ts",
+        "apps/factory/src/build/outcome.test.ts",
+        "apps/factory/src/build/progress.ts",
+        "apps/factory/src/build/progress.test.ts",
+        "apps/factory/src/plan/schedule.ts"
+      ],
+      "brief": "t01 gives the run the base diff and the report's optional `already_done`, but nothing acts on them: a builder that reports the task done sees the run fail, and the exact-duplicate check fails the run as `already-on-default`, so the task never closes as done. Per q2 the deterministic check closes it; per q3 the factory closes a conflict round's open pull request with a comment naming the covering commits.\n\nRead first: t01's `build/base-diff.ts`; `build/workflow.ts` — the report handling after the implement turn (the `not-implemented` branch) and the pull-request step's `alreadyOnBranch` branch, `progressEnd()`; `build/outcome.ts` — `BuildResult`, `runOutcome()`; `build/progress.ts` — the end kinds, `failurePhrase()`; `plan/schedule.ts` — `RunOutcome` and the `drafted` flag; `build/builder.ts` — how the outcome is recorded and read.\n\nBuild: a pure check (in `build/base-diff.ts` or a new `build/` module): the list was complete; every path the builder cites is in the list (per q4) and was changed by someone other than this board's tasks; every path in the task's `changes` is in the list. After the implement turn, a report with `already_done` and `implemented: false` runs the check instead of failing `not-implemented`. When it passes, the run ends as the new `BuildResult` status `already-on-main` (by `reported`) with the cited paths and the covering commits from the base diff; `runOutcome()` maps it to a `RunOutcome` flag like `drafted` that carries the covering commits; `build/progress.ts` gains its own end kind, not a failure phrase. The `alreadyOnBranch` exact-duplicate branch ends `already-on-main` (by `exact`) too; when a conflict round found it and the task's pull request is open, close that pull request with a comment naming the covering commits. When the check fails, the run fails unretried with a new failure kind, keeping the claim and paths so the builds comment shows them wrapped as agent text. Log `build-already-on-main` (run, task, by, check result, paths).",
+      "done": [
+        "`vp run ready` passes.",
+        "A report with `already_done` whose check passes ends the run as the new `BuildResult` status `already-on-main` (by `reported`), recorded with the cited paths and covering commits, opening no pull request.",
+        "The exact-duplicate case (`alreadyOnBranch`) ends `already-on-main` (by `exact`) instead of failing `already-on-default`; when the task's pull request is open, the factory closes it with a comment naming the covering commits.",
+        "A check that fails (incomplete list, a cited path outside the list, a sibling's path, a `changes` path missing) fails the run unretried, and the builds comment shows the claim and the paths wrapped as agent text.",
+        "`runOutcome()` maps the new status to a `RunOutcome` flag like `drafted`, carrying the covering commits, and `build/progress.ts` renders its own end kind.",
+        "Unit tests cover the check's pass and each failure, the outcome mapping and the progress phrase.",
+        "`build-already-on-main` is logged with run, task, by, check result and paths."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The scheduler closes a covered task as merged with no pull request",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts"
+      ],
+      "brief": "A run that ends `already-on-main` still hands the task to a person: `nextActions()` reads only `pr-opened`, `drafted`, `failed` and `superseded`, and a run that opens no pull request sends the task to a person as \"its build opened no pull request\". Per q2 and q3, the covered task must close as done, and a failed check must wait for a person with one tick.\n\nRead first: `plan/schedule.ts` — `nextActions()` (the run-outcome branch, `toPerson()`, `unblocked()`, the board's done check) and `RunOutcome`; t02's `BuildResult` and its flag; `plan/status.ts` — `TaskStatus` and `parseStatus()`'s schema; `plan/report.ts` — `buildLines()` (the merged count), `stateCell()`, the close-out boxes for `needs-person` tasks; `plan/advance.ts` — how the outcome reaches `nextActions()`.\n\nBuild: in `nextActions()`, a run outcome with the new flag closes the task as `merged` with no pull request: `pr` stays null, a new `TaskStatus` field records the covering commits, the reason clears, and the board is done when every task is merged, these included. Its dependents start as after any merge (`unblocked()`), and the \"opened no pull request\" hand-off must not fire for it; check `closingPull()` and the review counting treat a task with no pull request correctly. The failed-check outcome (an unretried failure) leaves the task `needs-person` with the factory's own reason (never agent text), and the close-out box already shown for `needs-person` tasks gives one tick to close it as done — check the box shows. `parseStatus()` accepts the new field and old statuses still parse. In `plan/report.ts`, the status comment's count names these tasks apart from the merged ones, and the task line says the task merged with no pull request.",
+      "done": [
+        "`vp run ready` passes.",
+        "`nextActions()` closes a task whose run ended with the flag as `merged` with no pull request, records the covering commits in `status.json`, and its dependents start as after any merge; the \"opened no pull request\" hand-off does not fire.",
+        "A failed check leaves the task `needs-person` with the factory's own reason, and its close-out box gives one tick to close it as done.",
+        "The status comment's count names these tasks apart from the merged ones, and the task line says the task merged with no pull request.",
+        "`parseStatus()` accepts the new covering-commits field, and statuses written before it still parse.",
+        "Unit tests in `schedule.test.ts`, `status.test.ts` and `report.test.ts` cover each of these."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "A merged pull request fans a default-branch-merged advance out to open boards",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/plan/merged.ts",
+        "apps/factory/src/plan/merged.test.ts",
+        "apps/factory/src/index.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/plan/merged.ts",
+        "apps/factory/src/plan/merged.test.ts",
+        "apps/factory/src/index.ts"
+      ],
+      "brief": "A merged pull request reaches the plan route only when its head is a build branch in the plan repository (`routeBuildClosed()` drops fork heads), so nothing reaches approved boards when the default branch moves. Per q1 the factory only marks tasks and posts a notice; that needs a route and a fan-out.\n\nRead first: `plan/webhook.ts` — `routeBuildClosed()`, `AdvanceReason`, `PlanTrigger`, `planAuthority()` (an `advance` is unverified); `src/index.ts` — the webhook handler's routing and enqueue; `plan/branch.ts` — `planBranch()` and what a board branch holds; `src/webhook.ts` — the payload's `merged`, `base.ref` and `base.repo.default_branch`; `plan/board.ts` — the `source` field; `src/github.ts` — `connectApp`, `fileAt`.\n\nBuild: a pure route in `plan/webhook.ts`: a `pull_request`/`pull_request_target` `closed` event with `merged: true` whose base is the plan repository's default branch, whatever repository the head is in (a fork or a branch). It must not take over `routeBuildClosed()`: a build branch's own advance still fires, and both can fire for one delivery. `AdvanceReason` gains `default-branch-merged`, and the trigger carries the merged pull request's number and its changed paths, or a \"changed too much to tell\" marker when the list is cut.\n\nA new module, `plan/merged.ts`, does the GitHub reads: one `pulls.listFiles` for the merged pull request (renames included; the 300-file cap means cut), then the `factory/plan-*` refs (`git.listMatchingRefs`), and per tip a light read of `board.json`, `approval.json` and `status.json` (`fileAt`): boards with an approval whose status is not done qualify; boards with a `source` (`implement: run`, bug hand-offs) are left alone, so no advance is sent for them. The handler in `src/index.ts` enqueues one advance per qualifying board through that board's own plan agent queue (`planAgent(env, repo, issue).enqueue(...)`), so the write is serialised with the board's other runs. No polling and no new cron.",
+      "done": [
+        "`vp run ready` passes.",
+        "A closed merged pull request into the default branch of the plan repository, from a fork or a branch, routes; a closed unmerged one, or one into another branch or repository, does not.",
+        "The fan-out lists the open approved, unfinished boards from the `factory/plan-*` refs and enqueues each an advance with reason `default-branch-merged`, its pull request and changed paths, through that board's own plan agent queue; a build branch's own `pr-closed` advance still fires.",
+        "One `pulls.listFiles` call per merged pull request, renames included; a list cut at the cap carries \"changed too much to tell\" instead of paths.",
+        "`implement: run` and bug-handoff boards (a `source` on the board) are left alone: no advance, no mark.",
+        "Unit tests cover the route and the board selection: a fork merge routes, a cut file list carries the marker, a board with a `source` is skipped.",
+        "A maintainer checks after the deploy that a merged pull request enqueues the advances."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "The stale mark on unbuilt tasks whose area a merge touched",
+      "depends_on": [
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/advance.ts",
+        "apps/factory/src/plan/advance.test.ts",
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/count.ts",
+        "apps/factory/src/plan/count.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/advance.ts",
+        "apps/factory/src/plan/advance.test.ts",
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/count.ts",
+        "apps/factory/src/plan/count.test.ts"
+      ],
+      "brief": "t04 enqueues the advances, but nothing marks the tasks: `nextActions()` knows nothing of the merged paths. Per q1 the mark lives in `status.json`, the board file is never touched, and a writer decides what to do.\n\nRead first: t04's trigger and `plan/merged.ts`; `plan/workflow.ts` — `#advance()` (how facts are gathered and passed to `nextActions()`, and that `writeStatus` runs only when `schedule.changed`); `plan/advance.ts` — `BoardFacts`; `plan/schedule.ts` — `nextActions()`, the `Notice` and `Action` types; `plan/status.ts` — `TaskStatus`, `parseStatus()`, `carryStatus()`; `plan/report.ts` — `stateCell()`, `noticeLine()`, `renderNotices()`; `plan/count.ts` — matching a path against a task's `files` patterns.\n\nBuild: `BoardFacts` gains the merged pull request's number and its paths (or the cut marker), filled in `#advance()` when the reason is `default-branch-merged`. In `nextActions()`, for each task not yet started (state `waiting`), when a changed path is in its area — or the list is cut, which marks \"changed too much to tell\" — set `stale: { pr, paths }` on the task. Never touch the board file. Never mark a board with a `source`, and never a task that already started. The mark is deterministic (sorted, deduped paths, the newest pull request), so a repeated advance writes no revision: history is capped at `MAX_REVISIONS`, and a revision goes out only when a mark changes. `TaskStatus` gains the optional `stale` field, `parseStatus()` accepts it, and `carryStatus()` clears it for a re-planned task (a fresh task starts without one). `renderStatus()` shows the mark on the task's line with the pull request's number, and a new notice kind posts one short comment the first time a task is marked, with the run link, so it is not a silent edit. Log `board-stale-mark` (issue, task, pr, paths).",
+      "done": [
+        "`vp run ready` passes.",
+        "A `default-branch-merged` advance sets `stale: { pr, paths }` on each unbuilt task whose area a changed path is in, and never touches the approved board file.",
+        "A cut file list marks the same tasks with \"changed too much to tell\" instead of paths.",
+        "No revision is written when the marks change nothing (a repeated advance), and one notice per newly marked task is posted with the run link.",
+        "`carryStatus()` clears the mark for a re-planned task, and a task that already started is never marked.",
+        "`renderStatus()` shows the mark on the task's line with the pull request's number, and `board-stale-mark` is logged.",
+        "Unit tests cover a changed area, a cut list, a re-plan clearing the mark, and an `implement: run` board left alone.",
+        "A maintainer checks after the deploy that a merge marks an open board's unbuilt task."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Docs and the code map: the base diff, already_done and the stale mark",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05"
+      ],
+      "files": [
+        "docs/agents/build.md",
+        "docs/agents/plan.md",
+        "AGENTS.md"
+      ],
+      "changes": [
+        "docs/agents/build.md",
+        "docs/agents/plan.md",
+        "AGENTS.md"
+      ],
+      "brief": "Every behavior change has landed, but the docs still describe the old flow and the AGENTS.md code map names no new module. This task builds after the others merged, so its clone holds their code.\n\nRead first: the merged code from t01-t05; `docs/agents/build.md` (the prompt, the report, the run's ends); `docs/agents/plan.md` (the scheduler, the routes, the advance reasons); AGENTS.md's code map for `src/build/`, `src/plan/` and `src/index.ts`.\n\nBuild: `docs/agents/build.md` describes the base diff section of the build prompt (what it lists, when it says the list is incomplete, the sibling marks), the `already_done` report field, the deterministic check, the `already-on-main` end and the closed conflict pull request. `docs/agents/plan.md` describes the merged-pull-request route and its fan-out, the `default-branch-merged` advance, the close-as-merged outcome with no pull request, and the stale mark in `status.json`, the status comment and the notice. AGENTS.md's code map names the new build and plan modules and brings the changed entries up to date: `build/base-diff.ts` (or the module t01 chose), `build/outcome.ts`, `build/progress.ts`, `build/report.ts`, `plan/schedule.ts`, `plan/status.ts`, `plan/report.ts`, `plan/webhook.ts`, `plan/merged.ts` and `src/index.ts`'s webhook routing.",
+      "done": [
+        "`vp run ready` passes.",
+        "`docs/agents/build.md` describes the base diff in the prompt, `already_done`, the deterministic check, the `already-on-main` end and the closed conflict pull request.",
+        "`docs/agents/plan.md` describes the merged-pull-request route and fan-out, the `default-branch-merged` advance, the close-as-merged outcome and the stale mark.",
+        "AGENTS.md's code map names the new build and plan modules and the changed `schedule.ts`, `status.ts`, `report.ts`, `outcome.ts`, `progress.ts` and `index.ts` entries."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -85,6 +311,16 @@
       "text": null,
       "by": "Dunqing",
       "at": "2026-12-18T11:59:09Z",
+      "comment": null
+    },
+    {
+      "question": "q4",
+      "asked_at": "2026-12-18T12:14:06.769Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
       "comment": null
     }
   ],
