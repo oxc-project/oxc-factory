@@ -108,6 +108,11 @@ const COMMANDS = exported(/_COMMAND$/);
 const PERSON = { login: "alice", type: "User" };
 const AUTHOR = { login: "carol", type: "User" };
 const BOT = { login: "oxc-factory[bot]", type: "Bot" };
+/**
+ * The App the factory runs as, whose login is `connectApp()`'s `botLogin`: it files the
+ * factory's own issues.
+ */
+const APP = { login: "oxc-captain[bot]", type: "Bot" };
 const ISSUE_LABELS = [[], [PLAN_LABELS.ready.name], [STATE_LABELS.needsInfo.name], ["bug"]];
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -295,6 +300,64 @@ function* commentHappenings(): Generator<Happening> {
 }
 
 /**
+ * The App's own events: an issue it opened (one of the factory's self-filed reports), a label it
+ * adds and a comment it writes. No route acts on any of them, so none starts a run: each issue
+ * route refuses a bot's delivery before it reads anything else, and the fast path, the one thing
+ * that reads the author, is no route (`fastPathAllowed()`). The relay's `if` skips them too.
+ */
+function* appHappenings(): Generator<Happening> {
+  const issue = (labels: readonly string[]) => ({
+    number: 1,
+    state: "open",
+    user: APP,
+    labels: labels.map((name) => ({ name })),
+  });
+  for (const action of ["opened", "reopened"]) {
+    for (const labels of ISSUE_LABELS) {
+      yield {
+        name: `issues.${action} on the App's own issue [${labels.join(",")}] by ${APP.login}`,
+        events: ["issues"],
+        payload: { action, sender: APP, repository: { full_name: REPO }, issue: issue(labels) },
+      };
+    }
+  }
+  for (const label of LABELS) {
+    yield {
+      name: `issues.labeled ${label} on the App's own issue by ${APP.login}`,
+      events: ["issues"],
+      payload: {
+        action: "labeled",
+        sender: APP,
+        repository: { full_name: REPO },
+        issue: issue([label]),
+        label: { name: label },
+      },
+    };
+  }
+  const bodies = [
+    "/triage",
+    "hello",
+    `${CAPTAIN_COMMAND} is #1 solved?`,
+    "> Question q1: Which?\n\nb",
+  ];
+  for (const body of bodies) {
+    for (const labels of ISSUE_LABELS) {
+      yield {
+        name: `issue_comment.created on the App's own issue [${labels.join(",")}] by ${APP.login}: ${JSON.stringify(body.slice(0, 30))}`,
+        events: ["issue_comment"],
+        payload: {
+          action: "created",
+          sender: APP,
+          repository: { full_name: REPO },
+          issue: issue(labels),
+          comment: { id: 8, body, user: APP, updated_at: "2026-12-04T03:00:00Z" },
+        },
+      };
+    }
+  }
+}
+
+/**
  * A reply under a review thread: `pull_request_review_comment` `created`, which the captain
  * acts on when the first word is its mention and a person wrote it. The relay forwards every
  * review comment that holds the mention.
@@ -328,6 +391,7 @@ const HAPPENINGS = [
   ...pullHappenings(),
   ...personBuildHappenings(),
   ...commentHappenings(),
+  ...appHappenings(),
   ...reviewCommentHappenings(),
 ];
 
@@ -381,6 +445,19 @@ describe("relay.yml", () => {
     expect([...acted].sort()).toEqual(
       ["captain", "plan", "plan (build closed)", "rebase", "review", "triage"].sort(),
     );
+  });
+
+  it("starts nothing for an issue the App opened, nor its own labels and comments", () => {
+    const happenings = [...appHappenings()];
+    expect(happenings.length).toBeGreaterThan(0);
+    const acting = happenings.flatMap((happening) =>
+      happening.events.flatMap((event) =>
+        Object.entries(routes(event, happening.payload))
+          .filter(([, acts]) => acts)
+          .map(([agent]) => `${agent} acts on ${happening.name}`),
+      ),
+    );
+    expect(acting).toEqual([]);
   });
 
   it("finds every label and command the route modules export", () => {

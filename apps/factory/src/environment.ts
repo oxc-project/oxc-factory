@@ -397,7 +397,9 @@ const configFields = {
         .default(() => ({ commands: ["/triage"], author_reply: true, any_comment: false })),
       /**
        * Build an unassigned, reproduced, confidently diagnosed bug without waiting for a writer's
-       * `plan: approved`. A person still merges the pull request.
+       * `plan: approved`. A person still merges the pull request. It never builds an issue the
+       * App wrote, nor one carrying a `factory:` label (`fastPathAllowed()` in
+       * `src/triage/labels.ts`): the factory's own reports wait for a person, as any other does.
        */
       fast_path: z.boolean().default(false),
       /** Triage and record on the website, writing nothing to GitHub. */
