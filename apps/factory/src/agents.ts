@@ -79,10 +79,17 @@ export function rebaseAgent(env: Env, pr: number) {
   return getAgentByName<Env, RebaseAgent>(namespace, `${env.REBASE_REPO}#${pr}`);
 }
 
-/** The repository's rebase queue, which orders its entries and starts their runs. */
-export function rebaseQueueAgent(env: Env): DurableObjectStub<RebaseQueueAgent> {
+/**
+ * The rebase queue of `repository`, which orders its entries and starts their runs. Without one it
+ * is `REBASE_REPO`'s, the one repository rebase serves today; a caller that knows the repository it
+ * serves passes it, so the queue stays right once rebase serves several (#225 t03).
+ */
+export function rebaseQueueAgent(
+  env: Env,
+  repository: string = env.REBASE_REPO,
+): DurableObjectStub<RebaseQueueAgent> {
   const namespace = env.REBASE_QUEUE_AGENT as DurableObjectNamespace<RebaseQueueAgent>;
-  return namespace.getByName(env.REBASE_REPO);
+  return namespace.getByName(repository);
 }
 
 /** One plan agent (conversation, sandbox, and run queue) per direction issue of `repository`. */

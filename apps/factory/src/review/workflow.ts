@@ -851,7 +851,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       });
     }
     await step.do("queue-end", GITHUB_RETRY, async () => {
-      await rebaseQueueAgent(this.env).entryDone(pr, outcome, { workflow: "review", runId });
+      await rebaseQueueAgent(this.env, this.#repository).entryDone(pr, outcome, {
+        workflow: "review",
+        runId,
+      });
       log("rebase-queue-end", { runId, pr, outcome });
     });
   }
