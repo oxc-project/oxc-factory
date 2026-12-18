@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 265,
+  "direction": {
+    "title": "Captain step 2: safe writes, and `implement: run` / `plan: run` from a maintainer's request",
+    "sha256": "45b8a81332f3290fcc32805bbd9f4c6669a820da38065858bfef85beeb5dfb76",
+    "updated_at": "2026-12-18T11:37:59Z"
+  },
+  "base_sha": "09b7dc726c049b0548a34342461cd23b109a391d",
+  "plan_run": "plan-265-actions-50287387021",
+  "planned_at": "2026-12-18T11:45:54.009Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Captain step 2: a maintainer's request makes the writes step 1 only described. The report gains actions from a fixed list — open_issue, triage, cross_reference, implement_run, plan_run — each write in its own checked step, and the reply says what was written. A captain proof (a live label record plus the re-checked request) lets the plan agent take the run's implement: run or plan: run as a maintainer's own, so one request can go from a report to an issue to a pull request. The request is still the only instruction, re-read live, and an edit to it refuses the run.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Who may ask the captain for a write? Today any maintainer (maintain or admin) or organization member may ask the read-only captain. The spec accepts an approving request only from someone with maintain or admin, and says the safe writes' bar is decided before the actions ship.",
+      "options": {
+        "a": "Maintain or admin for every write, safe writes included; organization members keep the answer-only captain. One bar for all writes, and triage's own commenter check already accepts it.",
+        "b": "Organization members may ask for the safe writes (open_issue, triage, cross_reference); approving actions stay maintain or admin. Triage's own check must then accept a member's hand-off, which widens it.",
+        "c": "Maintain or admin to ask at all: members lose the read-only captain too. Stricter than today's spec decision of 2026-12-15."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "t01: Refuse an edited request: the trigger carries a SHA-256 of the delivered comment body, and the run refuses when the re-read body hashes differently (captain/webhook.ts, captain/command.ts, captain/workflow.ts). First, so it merges before any write. M",
+    "t02: The planner skips captain requests: writersComments() (plan/direction.ts) drops a writer's @oxc-captain comment; quoteReplies() (plan/answers.ts) skips one and still reads past it. S",
+    "t03: The captain proof: captainProof() (captain/command.ts), the record and its Durable Object RPC (captain/agent.ts, captain/record.ts), the trigger field and planAuthority() (plan/webhook.ts), checkLabeler() and the load steps (plan/direction.ts, plan/workflow.ts). Never for plan: approved. L",
+    "t04: The actions list: captain/actions.ts new — five actions, tiers fixed in code, caps per report (one approving, one open_issue, one triage, three cross_reference); the report gains actions; a schema failure continues the turn once; captain/prompt.ts and the answer skill describe the actions. M",
+    "t05: Safe writes: open_issue, triage and cross_reference, each in its own step, found again by marker on retry; checks read live; labels only via selectClassificationLabels(), now refusing merge:, review:, rebase: (triage/labels.ts); the reply, the record and a failed run's reply list the writes. L",
+    "t06: Approving writes: the verb gate after the mention, implement_run and plan_run checks, the label step that waits for the App's own event and never re-adds a label a person removed, the hand-on last, a dropped hand-on removes the label; workers-tests end to end. L",
+    "t07: Docs, last: AGENTS.md's captain rules and code map, docs/agents/captain.md, the spec's Status line and §11 row 2a, docs/agents/README.md, the website's captain description. S",
+    "Not this board: the red-main hold test (needs #237 t06) and board edits through the captain (plan_edit, needs #264)."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-18T11:45:54.009Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
