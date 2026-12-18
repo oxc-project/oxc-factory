@@ -429,6 +429,34 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
 }
 
 /**
+ * A refused re-plan's note in the status comment: the planner declared that the task feedback
+ * needs a broader change than a re-plan driven by feedback may make, so the board stands. `reason`
+ * is the planner's own text, shown as data; `url` links the refusal comment, which says what a
+ * writer can do.
+ */
+export interface RefusalNote {
+  reason: string;
+  url?: string | null;
+}
+
+/**
+ * The note that replaces the status comment's "the factory is planning again" lines once a
+ * re-plan was refused: the factory's own words, then the planner's reason in a code block, where
+ * nothing notifies or closes and no line is the factory's prose.
+ */
+function refusalLines(refusal: RefusalNote): string[] {
+  const link = refusal.url ? ` See [the refusal comment](${refusal.url}).` : "";
+  return [
+    `The re-plan was refused: the task feedback needs a broader change than a re-plan driven by feedback may make, so this board stands.${link}`,
+    "",
+    "The planner's reason:",
+    "",
+    fence(refusal.reason.trim() || "(none given)"),
+    "",
+  ];
+}
+
+/**
  * The status comment: the board at `sha`, with how to approve it, or the approval, and once the
  * scheduler tracks the approved board, its build status (`build`: `status.json` at the board
  * branch's tip `tip`). A questions revision, which plans no task yet, shows its outline and its
@@ -443,10 +471,13 @@ export function renderStatus(input: {
   approval: RecordedApproval | null;
   build?: { status: BuildStatus; tip: string } | null;
   links?: StatusLinks | null;
+  /** A refused re-plan's note, which replaces the "the factory is planning again" lines. */
+  refusal?: RefusalNote | null;
 }): string {
   const { repo, board, sha, branch, approval } = input;
   const build = input.build ?? null;
   const links = input.links ?? null;
+  const refusal = input.refusal ?? null;
   const lines = [statusMarker(board.issue), revisionMarker(sha)];
   if (build) lines.push(statusRevisionMarker(build.tip));
   lines.push("### Plan", "", prose(board.summary), "");
@@ -494,8 +525,12 @@ export function renderStatus(input: {
           `- ${cell(item.task)} (from ${inlineCode(item.by)} at ${item.at}): ${writerText(board, item.text, item.comment)}`,
       ),
       "",
-      "Feedback was recorded after these tasks were planned; the factory is planning again.",
-      "",
+      ...(refusal
+        ? refusalLines(refusal)
+        : [
+            "Feedback was recorded after these tasks were planned; the factory is planning again.",
+            "",
+          ]),
     );
   }
   if (board.questions.length > 0 && approval) {
@@ -505,8 +540,12 @@ export function renderStatus(input: {
     if (board.replan) {
       if (feedback.length === 0) {
         lines.push(
-          "Answers were recorded after these tasks were planned; the factory is planning again.",
-          "",
+          ...(refusal
+            ? refusalLines(refusal)
+            : [
+                "Answers were recorded after these tasks were planned; the factory is planning again.",
+                "",
+              ]),
         );
       }
     } else if (!approval) {
@@ -999,6 +1038,34 @@ export function renderRefused(input: {
   const lines = [runMarker(input.runId), `${input.what} refused: ${input.reason}.${link}`];
   if (input.details && input.details.length > 0) lines.push("", fence(input.details.join("\n")));
   return lines.join("\n");
+}
+
+/**
+ * The comment of a re-plan driven by task feedback that the planner declared needs a broader
+ * change than a re-plan may make (q2's answer): the run id, the planner's reason, which is its own
+ * text and goes in a code block, and the two ways forward, both the factory's words. The board
+ * stands as it is; nothing is merged.
+ */
+export function renderCarryRefused(input: {
+  runId: string;
+  /** The planner's reason for the broader change, shown as data. */
+  reason: string;
+  statusUrl?: string | null;
+}): string {
+  const link = input.statusUrl ? ` See [the plan](${input.statusUrl}).` : "";
+  return [
+    runMarker(input.runId),
+    `The re-plan was refused: the task feedback needs a broader change than a re-plan driven by feedback may make, so this board stands. See the run log (\`${input.runId}\`).${link}`,
+    "",
+    "The planner's reason:",
+    "",
+    fence(input.reason.trim() || "(none given)"),
+    "",
+    "To make the change, someone who can push can either:",
+    "",
+    "- quote-reply the `Task tNN:` line of each task the change needs beyond the feedback, below the board's status comment, and write what should change below the quote. The factory records that feedback and plans again with those tasks named;",
+    `- or comment what should change and add \`${PLAN_LABELS.run.name}\`, for a full re-plan of the board.`,
+  ].join("\n");
 }
 
 /** The comment of an implement run, which wrote the board from the issue and approved it. */
