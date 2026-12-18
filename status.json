@@ -6,8 +6,8 @@
     "findings": {
       "blocking": 1,
       "question": 0,
-      "reviews": 2,
-      "suggestion": 2,
+      "reviews": 3,
+      "suggestion": 5,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -33,8 +33,8 @@
       "id": "t01",
       "pr": 267,
       "reason": null,
-      "review_counted": "79747404f77ec1f39386dc1349945e302114dc90",
-      "state": "in-review"
+      "review_counted": "23da25fa713e6fe26c03b8bef33b433f3d341256",
+      "state": "ready"
     },
     {
       "attempt": 0,
