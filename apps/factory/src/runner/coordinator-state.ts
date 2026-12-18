@@ -49,6 +49,13 @@ export interface PendingRunInput {
   run_id: string;
   /** The repository's numeric id, as a string: the coordinator's own name. */
   repository_id: string;
+  /**
+   * The repository's full name, `owner/repo`, as the token's `repository` claim names it: the
+   * repository whose installation client is asked about this run's status and its cancel. The
+   * object is keyed by the numeric id, which names no owner, and one deployment serves several
+   * repositories, so each record carries the name its GitHub calls go to.
+   */
+  repository: string;
   /** The repository owner's numeric id, as a string. */
   repository_owner_id: string;
   /** The Agent Durable Object that owns the run. */

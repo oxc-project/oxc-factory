@@ -28,6 +28,7 @@ function run(runId: string, overrides: Partial<PendingRunInput> = {}): PendingRu
   return {
     run_id: runId,
     repository_id: REPOSITORY,
+    repository: "oxc-project/oxc-factory",
     repository_owner_id: "99",
     agent: { binding: "BUILD_AGENT", name: "oxc-project/oxc-factory#236/t05" },
     workflow_sha: "a".repeat(40),

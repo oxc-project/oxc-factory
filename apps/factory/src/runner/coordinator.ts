@@ -10,7 +10,10 @@
  *
  * GitHub is read here for three things, through the App's installation client: the bot's account
  * (its numeric id, which the token's claim is checked against), a run's state (a run GitHub
- * reports completed frees its slot), and cancelling a run the factory recorded as its own.
+ * reports completed frees its slot), and cancelling a run the factory recorded as its own. The
+ * object is keyed by the repository's numeric id, which names no owner, and one deployment serves
+ * several repositories, so every GitHub call is made on the full name `owner/repo` that the
+ * pending record, or the caller with the verified token's claims, names: never on a fixed one.
  */
 import { DurableObject } from "cloudflare:workers";
 import { appCredentials, connectApp, type Octokit, parseRepo } from "../github.ts";
@@ -175,18 +178,23 @@ export class RunnerCoordinator extends DurableObject<Env> {
    * The App bot's numeric `actor_id`, which the token's `actor_id` claim is checked against. It is
    * fetched once, through the installation client, from the login `connectApp()` reports, and
    * cached in storage, so neither the claim check nor the route ever reads it from the token.
+   *
+   * `repository` is the full name `owner/repo` the caller verified the token for: the installation
+   * client is asked about it. The bot's id is the App's own and is the same for every repository
+   * the App is installed on, so it is cached once for the object.
    */
-  async botActorId(): Promise<string> {
+  async botActorId(repository: string): Promise<string> {
     return await this.ctx.blockConcurrencyWhile(async () => {
       const state = await this.#state();
       if (state.actor_id !== null) return state.actor_id;
-      const { github, botLogin } = await this.#app();
+      const { github, botLogin } = await this.#app(repository);
       const { data } = await github.rest.users.getByUsername({ username: botLogin });
       const actorId = String(data.id);
       state.actor_id = actorId;
       await this.#put(state);
       log("runner-coordinator-actor", {
         repositoryId: this.#repositoryId(),
+        repository,
         botLogin,
         actorId,
       });
@@ -261,7 +269,24 @@ export class RunnerCoordinator extends DurableObject<Env> {
       const state = await this.#state();
       const released: string[] = [];
       const kept: string[] = [];
-      let github: Octokit | null = null;
+      // One installation client per repository named, since one deployment serves several.
+      const clients = new Map<string, Octokit | null>();
+      const clientFor = async (repository: string): Promise<Octokit | null> => {
+        if (!clients.has(repository)) {
+          try {
+            clients.set(repository, await this.#github(repository));
+          } catch (error) {
+            // A GitHub outage keeps the slot: the next look asks again.
+            log(
+              "runner-coordinator-client-failed",
+              { repository, ...describeError(error) },
+              "warn",
+            );
+            clients.set(repository, null);
+          }
+        }
+        return clients.get(repository) ?? null;
+      };
       for (const slot of dueSlots(state, now)) {
         if (slot.run_id === null) {
           // A dispatch that took the slot and never recorded a run: it crashed.
@@ -274,21 +299,20 @@ export class RunnerCoordinator extends DurableObject<Env> {
           continue;
         }
         const runId = slot.run_id;
-        if (github === null) {
-          try {
-            github = await this.#github();
-          } catch (error) {
-            // A GitHub outage keeps the slot: the next look asks again.
-            log("runner-coordinator-client-failed", { ...describeError(error) }, "warn");
-          }
+        // The run's own repository, as the dispatcher recorded it: never a fixed one.
+        const pending = state.pending.find((record) => record.run_id === runId);
+        let run: RunState = "unknown";
+        if (pending !== undefined) {
+          const github = await clientFor(pending.repository);
+          if (github !== null) run = await this.#runState(github, pending.repository, runId);
         }
-        const run = github === null ? "unknown" : await this.#runState(github, runId);
         const end = slotEnd(slot, run, now);
         if (end.action === "release") {
           this.#releaseRun(state, runId);
           released.push(runId);
           log("runner-coordinator-slot-freed", {
             repositoryId: this.#repositoryId(),
+            repository: pending?.repository,
             runId,
             run,
             reason: end.reason,
@@ -299,6 +323,7 @@ export class RunnerCoordinator extends DurableObject<Env> {
         kept.push(runId);
         log("runner-coordinator-slot-kept", {
           repositoryId: this.#repositoryId(),
+          repository: pending?.repository,
           runId,
           run,
           leaseUntil: end.lease_until,
@@ -317,21 +342,31 @@ export class RunnerCoordinator extends DurableObject<Env> {
    */
   async cancel(runIds: readonly string[]): Promise<string[]> {
     const state = await this.#state();
-    const own = [...new Set(runIds)].filter((runId) =>
-      state.pending.some((pending) => pending.run_id === runId),
-    );
+    const own = [...new Set(runIds)].flatMap((runId) => {
+      const pending = state.pending.find((record) => record.run_id === runId);
+      // Each run is cancelled on the repository the factory recorded it for, and no other.
+      return pending === undefined ? [] : [{ runId, repository: pending.repository }];
+    });
     if (own.length === 0) return [];
-    const github = await this.#github();
-    const ref = parseRepo(this.env.PLAN_REPO);
+    const clients = new Map<string, Octokit>();
     const cancelled: string[] = [];
-    for (const runId of own) {
+    for (const { runId, repository } of own) {
       const id = Number(runId);
       if (!Number.isSafeInteger(id) || id <= 0) continue;
       try {
-        await github.rest.actions.cancelWorkflowRun({ ...ref, run_id: id });
+        let github = clients.get(repository);
+        if (github === undefined) {
+          github = await this.#github(repository);
+          clients.set(repository, github);
+        }
+        await github.rest.actions.cancelWorkflowRun({ ...parseRepo(repository), run_id: id });
         cancelled.push(runId);
       } catch (error) {
-        log("runner-coordinator-cancel-failed", { runId, ...describeError(error) }, "warn");
+        log(
+          "runner-coordinator-cancel-failed",
+          { repository, runId, ...describeError(error) },
+          "warn",
+        );
       }
     }
     log("runner-coordinator-cancelled", {
@@ -379,29 +414,36 @@ export class RunnerCoordinator extends DurableObject<Env> {
     state.connections = state.connections.filter((connected) => connected !== runId);
   }
 
-  /** What GitHub says about a run, as the slot's check reads it; a failure keeps the slot. */
-  async #runState(github: Octokit, runId: string): Promise<RunState> {
+  /**
+   * What GitHub says about a run of `repository`, as the slot's check reads it; a failure keeps
+   * the slot.
+   */
+  async #runState(github: Octokit, repository: string, runId: string): Promise<RunState> {
     const id = Number(runId);
     if (!Number.isSafeInteger(id) || id <= 0) return "unknown";
     try {
       const { data } = await github.rest.actions.getWorkflowRun({
-        ...parseRepo(this.env.PLAN_REPO),
+        ...parseRepo(repository),
         run_id: id,
       });
       return runStateOf(data.status ?? "", data.conclusion ?? null);
     } catch (error) {
-      log("runner-coordinator-status-failed", { runId, ...describeError(error) }, "warn");
+      log(
+        "runner-coordinator-status-failed",
+        { repository, runId, ...describeError(error) },
+        "warn",
+      );
       return "unknown";
     }
   }
 
-  /** The App's installation client, and the login it writes as. */
-  async #app(): Promise<{ github: Octokit; botLogin: string }> {
-    return await connectApp(appCredentials(this.env), parseRepo(this.env.PLAN_REPO));
+  /** The App's installation client on `repository`, and the login it writes as. */
+  async #app(repository: string): Promise<{ github: Octokit; botLogin: string }> {
+    return await connectApp(appCredentials(this.env), parseRepo(repository));
   }
 
-  async #github(): Promise<Octokit> {
-    return (await this.#app()).github;
+  async #github(repository: string): Promise<Octokit> {
+    return (await this.#app(repository)).github;
   }
 
   async #state(): Promise<CoordinatorState> {

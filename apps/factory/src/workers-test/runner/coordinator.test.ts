@@ -32,7 +32,7 @@ import {
 } from "../../runner/coordinator-state.ts";
 import { network } from "../fakes/network.ts";
 import { reset, setupFakes, teardownFakes } from "../fakes/runs.ts";
-import { seedRepository } from "../queues/support.ts";
+import { REPO, seedRepository } from "../queues/support.ts";
 
 const API = "https://api.github.com";
 /** `src/runner/coordinator.ts`'s one storage key, which no answer alone shows. */
@@ -40,6 +40,12 @@ const STATE_KEY = "coordinator";
 
 /** The repository the coordinator serves: its numeric id, which is the object's name. */
 const REPOSITORY_ID = "1234";
+/**
+ * Another repository the deployment serves. `REPO` is what `PLAN_REPO` names in the workers-test
+ * config, so a run recorded for this one pins that the coordinator asks about the run's own
+ * repository and not the deployment's plan repository.
+ */
+const OTHER_REPOSITORY = "oxc-project/oxc";
 const OWNER_ID = "99";
 const WORKFLOW_SHA = "a".repeat(40);
 /** The App bot's numeric id the fake GitHub answers with. */
@@ -53,6 +59,12 @@ let actorLookups = 0;
 let actorLogins: string[] = [];
 /** The run ids the fake GitHub was asked to cancel. */
 let cancelled: number[] = [];
+/** The `owner/repo`s the coordinator asked about a run's state, in order. */
+let statusRepositories: string[] = [];
+/** The `owner/repo`s the coordinator asked to cancel a run on, in order. */
+let cancelRepositories: string[] = [];
+/** The `owner/repo`s the coordinator asked for the App's installation, in order. */
+let installationRepositories: string[] = [];
 
 /** The repository's coordinator, as the route reaches it. */
 function coordinator(repositoryId = REPOSITORY_ID): DurableObjectStub<RunnerCoordinator> {
@@ -64,6 +76,7 @@ function pendingRun(runId: string, overrides: Partial<PendingRunInput> = {}): Pe
   return {
     run_id: runId,
     repository_id: REPOSITORY_ID,
+    repository: REPO,
     repository_owner_id: OWNER_ID,
     agent: { binding: "BUILD_AGENT", name: "oxc-project/oxc-factory#236/t05" },
     workflow_sha: WORKFLOW_SHA,
@@ -118,8 +131,14 @@ async function slotIsHeld(
 describe("the runner coordinator in workerd", () => {
   beforeAll(async () => {
     await setupFakes();
-    // The three GitHub reads the coordinator makes, answered before the fake's own handlers.
+    // The GitHub calls the coordinator makes, answered before the fake's own handlers.
     network.use(
+      // The App's installation on the repository the caller names: the coordinator's calls to
+      // GitHub are made through it, so recording it pins which repository it asked about.
+      http.get(`${API}/repos/:owner/:repo/installation`, ({ params }) => {
+        installationRepositories.push(`${params.owner}/${params.repo}`);
+        return HttpResponse.json({ id: 1, app_slug: "oxc-factory", app_id: 1 });
+      }),
       http.get(`${API}/users/:username`, ({ params }) => {
         actorLookups++;
         actorLogins.push(decodeURIComponent(String(params.username)));
@@ -130,6 +149,7 @@ describe("the runner coordinator in workerd", () => {
         });
       }),
       http.get(`${API}/repos/:owner/:repo/actions/runs/:run_id`, ({ params }) => {
+        statusRepositories.push(`${params.owner}/${params.repo}`);
         const state = runStates.get(Number(params.run_id));
         if (state === undefined) return new HttpResponse(null, { status: 404 });
         return HttpResponse.json({
@@ -139,6 +159,7 @@ describe("the runner coordinator in workerd", () => {
         });
       }),
       http.post(`${API}/repos/:owner/:repo/actions/runs/:run_id/cancel`, ({ params }) => {
+        cancelRepositories.push(`${params.owner}/${params.repo}`);
         cancelled.push(Number(params.run_id));
         return new HttpResponse(null, { status: 202 });
       }),
@@ -152,6 +173,9 @@ describe("the runner coordinator in workerd", () => {
     actorLookups = 0;
     actorLogins = [];
     cancelled = [];
+    statusRepositories = [];
+    cancelRepositories = [];
+    installationRepositories = [];
     // One Durable Object per repository serves every test: each starts empty, as a repository
     // that never dispatched a run. `deleteAll()` takes the coordinator's alarm too.
     await runInDurableObject(coordinator(), async (_instance, state) => {
@@ -206,6 +230,7 @@ describe("the runner coordinator in workerd", () => {
       run: {
         run_id: "101",
         repository_id: REPOSITORY_ID,
+        repository: REPO,
         repository_owner_id: OWNER_ID,
         agent: { binding: "BUILD_AGENT", name: "oxc-project/oxc-factory#236/t05" },
         workflow_sha: WORKFLOW_SHA,
@@ -237,11 +262,26 @@ describe("the runner coordinator in workerd", () => {
 
   it("fetches the bot's numeric actor id once and caches it", async () => {
     const object = coordinator();
-    expect(await object.botActorId()).toBe(String(ACTOR_ID));
-    expect(await object.botActorId()).toBe(String(ACTOR_ID));
+    expect(await object.botActorId(OTHER_REPOSITORY)).toBe(String(ACTOR_ID));
+    expect(await object.botActorId(REPO)).toBe(String(ACTOR_ID));
     expect(actorLookups).toBe(1);
     expect(actorLogins).toEqual(["oxc-factory[bot]"]);
+    // The client was asked about the repository the caller verified the token for, once.
+    expect(installationRepositories).toEqual([OTHER_REPOSITORY]);
     expect((await coordinatorState(object)).actor_id).toBe(String(ACTOR_ID));
+  });
+
+  it("asks GitHub about a run in the repository the run's own record names", async () => {
+    const object = coordinator();
+    await dispatch(object, "77", 1, { repository: OTHER_REPOSITORY });
+    runStates.set(77, { status: "completed", conclusion: "success" });
+
+    expect(await object.settle(Date.now() + LEASE_MS + 60_000)).toMatchObject({
+      released: ["77"],
+    });
+    // Not the deployment's plan repository: the run's record names its own.
+    expect(statusRepositories).toEqual([OTHER_REPOSITORY]);
+    expect(installationRepositories).toEqual([OTHER_REPOSITORY]);
   });
 
   it("claims a pending run id once and a jti once", async () => {
@@ -345,12 +385,15 @@ describe("the runner coordinator in workerd", () => {
     expect(await slotIsHeld(object, 1)).toBe(false);
   });
 
-  it("cancels only the run ids the factory recorded as its own", async () => {
+  it("cancels only the run ids the factory recorded as its own, on their own repositories", async () => {
     const object = coordinator();
     await dispatch(object, "41", 2);
+    await dispatch(object, "42", 2, { repository: OTHER_REPOSITORY });
 
-    expect(await object.cancel(["41", "42"])).toEqual(["41"]);
-    expect(cancelled).toEqual([41]);
+    // A run id the coordinator never dispatched is not cancelled, so no other run is stopped.
+    expect(await object.cancel(["41", "42", "43"])).toEqual(["41", "42"]);
+    expect(cancelled).toEqual([41, 42]);
+    expect(cancelRepositories).toEqual([REPO, OTHER_REPOSITORY]);
   });
 
   it("records a relay upgrade and closes it, refusing a replayed or unknown token", async () => {
