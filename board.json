@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 260,
+  "direction": {
+    "title": "Every agent gets one command reference built from the code",
+    "sha256": "8f3362114015747c0ea4afc65a67a228dcfa07a10c964c1586ad789ebcb9ae27",
+    "updated_at": "2026-12-18T06:42:33Z"
+  },
+  "base_sha": "dc69d821b13e4ea7ddcc5f4e6af8745c95fac40d",
+  "plan_run": "plan-260-actions-50242147122",
+  "planned_at": "2026-12-18T06:46:56.091Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Every agent gets one command reference built from the code: a new `apps/factory/src/commands.ts` lists each comment command, writer label and board action from the exported constants — where it works, who may use it, what blocks it, what a refusal does — and a renderer puts each agent's share into its system prompt. A guard test then fails when prompts, skills or exported constants drift. The drift found is fixed in its own tasks: the verify wording, the unread `.agents/environment.json` keys, the triage hand-off sentence. Three decisions come first.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Nothing reads most of `.agents/environment.json`'s keys: `checks`, `triage.*`, `agents.*`, `self_filing`, `review.scope`, `instance`, `build_timeout_ms`, `sandbox.*`, `build_cache`, `pull_request.*`, `labels.*` and `self_filing_max_per_day` are parsed (`environment.ts:283-459`) but no code uses them, and `readRepositoryConfig()`, `sandboxLimits()`, `sandboxAllowed()` and `filedPerDay()` have no caller outside tests. A repo that sets one gets no error and no effect. Wire them now, reject them until each has a reader, or keep them and say they do nothing?",
+      "options": {
+        "a": "Reject at parse: a file that sets a key no code reads fails to parse, the run logs `environment-invalid` and goes on as if the file were absent — so the repo also loses its environment snapshot — until the key is wired.",
+        "b": "Wire them now: give every unread key a reader in this issue's tasks — runner backends, self-filing, shadow triage, review scope, pull-request shapes, label prefixes, caps. A large expansion that overlaps #225's later tasks.",
+        "c": "Keep and warn: keep parsing them, log one line per run naming each unread key, and document in `docs/agents/environments.md` that they do nothing yet."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "The build, rebase and bump-deps prompts tell the agent to run the skill's verification, `vp run ready` unless it names another command (`build/prompt.ts:454`, `rebase/prompt.ts:39,126`, `bump-deps/prompt.ts:32`), and `docs/agents/rebase.md:68` says the same. The gate hard-codes its check: `verify()` always runs `vp run ready`, or the repo's `ready:changed` in a fix round (`sandbox-agent.ts`). An agent that follows a skill's other command passes its own check and is still refused. Which end should move?",
+      "options": {
+        "a": "Prompts match the gate: the build, rebase and bump-deps prompts and `docs/agents/rebase.md` say the factory itself runs `vp run ready`, or `ready:changed` in a fix round, and stop promising a skill's own command; `checks` stays unread and is rejected with the other inert keys.",
+        "b": "The gate reads `checks`: `verify()` runs `checks.full` and, in a fix round, `checks.fix`, each with its `timeout_ms`; the defaults keep today's commands; the run passes them from the config it already reads, and the prompts name the command the gate will run."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q3",
+      "text": "Commands need push access, while any org member may ask the captain (`mayAskCaptain()` in `captain/command.ts`), so the captain can point someone to a command that will refuse them. Should the reference just state each command's access rule, or should the captain also check live whether the asker may use it? The live check costs one permission call per reply.",
+      "options": {
+        "a": "State the rules only: each reference entry names who may use it and how that is checked; the captain suggests a command and says who can use it, without claiming the asker can. No new permission calls.",
+        "b": "Check live: before the reply, the run also calls `hasWriteAccess` for the asker and passes the answer to the prompt, so the reply says what this person may use. One permission call per reply, and new code in the captain's command and workflow paths."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "New `apps/factory/src/commands.ts`: one entry per comment command, writer label and board action, built from the exported constants; each says where it works, who may use it, what blocks it and what a refusal does; a renderer picks each agent's entries. Unit tests beside it.",
+    "Render the reference into the captain, plan, review and triage system prompts, each told which entries it may suggest; fix the triage hand-off sentence and the hard-coded labels and limits in those files.",
+    "Render the reference into the build, bump-deps and rebase system prompts; fix the verify wording there per q2.",
+    "Add the guard test: it fails when a prompt or a skill under `.agents/skills/` names a command or label outside the reference, when a route module exports one the reference omits, or when a prompt hard-codes a label or limit that has a constant.",
+    "Reject unread `.agents/environment.json` keys at parse per q1, keeping `setup`, `env` and `cache_key_files` working; `environment.ts` and its tests.",
+    "Docs last, after the code tasks: README's agent table (the triage row), `docs/agents/captain.md`, `rebase.md` and `environments.md`, and AGENTS.md's code map for the new module."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-18T06:46:56.091Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-18T06:46:56.091Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-18T06:46:56.091Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
