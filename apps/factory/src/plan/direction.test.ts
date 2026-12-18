@@ -109,6 +109,36 @@ describe("writersComments", () => {
     expect(checked.sort()).toEqual(["bob", "eve"]);
   });
 
+  it("keeps each comment's id and edit time when the read has them", async () => {
+    const kept = await writersComments(
+      [
+        {
+          id: 41,
+          user: { login: "bob", type: "User" },
+          body: "Make it smaller.",
+          created_at: "2026-12-04T00:00:00Z",
+          updated_at: "2026-12-04T01:00:00Z",
+        },
+        {
+          user: { login: "bob", type: "User" },
+          body: "No id and no edit time.",
+          created_at: "2026-12-04T02:00:00Z",
+        },
+      ],
+      async () => true,
+    );
+    expect(kept).toEqual([
+      {
+        id: 41,
+        author: "bob",
+        createdAt: "2026-12-04T00:00:00Z",
+        updatedAt: "2026-12-04T01:00:00Z",
+        body: "Make it smaller.",
+      },
+      { author: "bob", createdAt: "2026-12-04T02:00:00Z", body: "No id and no edit time." },
+    ]);
+  });
+
   it("checks at most MAX_AUTHORS authors, the newest first", async () => {
     const comments = Array.from({ length: MAX_AUTHORS + 5 }, (_, i) => comment(`u${i}`, `c${i}`));
     let calls = 0;

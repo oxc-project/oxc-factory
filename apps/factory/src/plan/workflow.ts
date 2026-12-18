@@ -23,7 +23,7 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
-import { POLICY_PATH } from "../policy.ts";
+import { POLICY_PATH, type RepoPolicy } from "../policy.ts";
 import {
   CLEANUP_STEP,
   GITHUB_RETRY,
@@ -58,10 +58,14 @@ import {
   planOutputSchema,
   questionsOutputSchema,
   carriedQuestionsRound,
+  planFields,
   plannedFor,
   questionsRoundOf,
   type ApprovalRecord,
   type Board,
+  type BoardFeedback,
+  type BoardQuestion,
+  type BoardTask,
   type PlanOutput,
   type QuestionsOutput,
   type QuestionsRevision,
@@ -76,11 +80,15 @@ import {
   carryQuestionKinds,
   pendingAnswers,
   previousAnswers,
+  carriesOnlyFeedback,
   quoteReplies,
   resolveAnswers,
   shownRevision,
   type AnswerComment,
+  type CarryRun,
+  type Resolved,
 } from "./answers.ts";
+import { carryOutputSchema, checkCarry, mergeCarry, type CarryOutput } from "./carry.ts";
 import {
   blobText,
   isOwnRevision,
@@ -106,6 +114,8 @@ import {
 } from "./direction.ts";
 import {
   SKILL_PATH,
+  carryPrompt,
+  fixCarryPrompt,
   fixPlanPrompt,
   fixQuestionsPrompt,
   planPrompt,
@@ -114,6 +124,7 @@ import {
 import {
   closingMarker,
   renderAnswerNotes,
+  renderCarryRefused,
   renderTasksNotStarted,
   renderBugBuilding,
   renderBugReady,
@@ -413,6 +424,49 @@ function timedOut(error: unknown, step: string | null): boolean {
   if (/timeout/i.test(String(name))) return true;
   // A prompt's error carries the planner's own text, which may mention a timeout.
   return !PLANNER_STEPS.has(step ?? "") && /\btimed out\b/i.test(String(message));
+}
+
+/**
+ * What `#publish()` writes: a questions revision, a plan's tasks, or a carry re-plan's merged
+ * board, which is written as it is but for `planned_at`.
+ */
+type PublishContent =
+  | {
+      phase: "questions";
+      questions_round: 1 | 2;
+      summary: string;
+      questions: BoardQuestion[];
+      outline: string[];
+      out_of_scope: string[];
+      tasks: BoardTask[];
+    }
+  | { merged: Board }
+  | {
+      summary: string;
+      questions: BoardQuestion[];
+      out_of_scope: string[];
+      tasks: BoardTask[];
+      questions_round?: 1 | 2;
+    };
+
+/** What a carry re-plan reads and checks: the run's loads, and the board the feedback names. */
+interface CarryInput {
+  issue: number;
+  direction: Direction;
+  headSha: string;
+  skill: string;
+  /** The previous board as the run read it: the board the feedback was written on. */
+  previous: Board;
+  /** That board as the branch holds it, as JSON text, which the prompt shows. */
+  previousBoard: string;
+  /** The board branch's tip, which the run read. */
+  boardTip: string | null;
+  /** The task feedback the re-plan is driven by, which the carry record names. */
+  feedback: readonly BoardFeedback[];
+  /** The repository's policy at `headSha`, which gives a changed task its `build`. */
+  policy: RepoPolicy;
+  /** The repository's root names at `headSha`. */
+  root: readonly string[];
 }
 
 /**
@@ -795,6 +849,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       direction: loaded.direction,
       previousBoard: loaded.previousBoard,
       boardTip: loaded.boardTip,
+      // A label never carries: it re-plans the whole board (`carriesOnlyFeedback()`).
+      run: "label",
+      previous: null,
     });
   }
 
@@ -805,12 +862,26 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * and published as a new revision on top of `boardTip` (the tip read before), with the previous
    * board's people's answers carried to the questions it asks again in the same words
    * (`carryAnswers()`).
+   *
+   * An answer run whose only change is task feedback carries the board instead
+   * (`carriesOnlyFeedback()`): it asks no design question, and the planner returns just the tasks
+   * the feedback changes, which the factory merges into the previous board (`#carry()`).
    */
   async #planFrom(
     step: ThinkWorkflowStep,
     runId: string,
     issue: number,
-    loaded: { direction: Direction; previousBoard: string | null; boardTip: string | null },
+    loaded: {
+      direction: Direction;
+      previousBoard: string | null;
+      boardTip: string | null;
+      /** What started this re-plan; only an answer run may carry (`carriesOnlyFeedback()`). */
+      run: CarryRun;
+      /** The previous board as a board, when the run read one; null when it read none. */
+      previous: Board | null;
+      /** The answer run's resolved answers and feedback, when it recorded some. */
+      resolved?: Resolved | null;
+    },
   ): Promise<PlanResult> {
     const repo = this.#repository;
     const { direction, previousBoard } = loaded;
@@ -847,6 +918,36 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       log("skill", { runId, path: SKILL_PATH, at: headSha, content });
       return content;
     });
+
+    // A re-plan that only task feedback asks for carries the board: the planner returns just the
+    // tasks the feedback changes, and the factory merges them into the previous board. It asks no
+    // design question — a new one would publish a questions revision with no tasks, which plans
+    // the whole board again — so the carry path starts here, before the questions round.
+    const previous = loaded.previous;
+    if (
+      previous !== null &&
+      previousBoard !== null &&
+      carriesOnlyFeedback({
+        previous,
+        run: loaded.run,
+        headSha,
+        pin: direction.pin,
+        comments: direction.comments,
+      })
+    ) {
+      return this.#carry(step, runId, {
+        issue,
+        direction,
+        headSha,
+        skill,
+        previous,
+        previousBoard,
+        boardTip: loaded.boardTip,
+        feedback: loaded.resolved?.feedback ?? previous.feedback ?? [],
+        policy: policy.policy,
+        root,
+      });
+    }
 
     // The questions round: a plan that depends on a design decision asks it before it plans a
     // task, and publishes a questions revision instead.
@@ -937,6 +1038,210 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
+   * A re-plan driven only by task feedback (`carriesOnlyFeedback()`): the planner returns just the
+   * tasks the feedback changes, the tasks one hop from them, and the tasks it adds or drops, and
+   * the factory merges them into the previous board (`mergeCarry()`) instead of planning the whole
+   * board again. It asks no design question, so it skips the questions round. The merged board is
+   * checked as a whole (`checkPlan()`), with the previous board, its feedback and the carry
+   * record. One fix round, as a plan has; a second failure ends the run `plan-invalid`. A
+   * declaration that the feedback needs a broader change is refused with a comment, and the board
+   * stands (`#refuseCarry()`).
+   */
+  async #carry(step: ThinkWorkflowStep, runId: string, input: CarryInput): Promise<PlanResult> {
+    const output = await step.prompt("carry", {
+      prompt: carryPrompt({
+        repo: this.#repository,
+        headSha: input.headSha,
+        skill: input.skill,
+        direction: input.direction,
+        previousBoard: input.previousBoard,
+      }),
+      output: carryOutputSchema,
+      timeout: "60 minutes",
+    });
+    const first = await this.#carryResult(step, runId, input, output, 1);
+    if (first.kind === "refused") return this.#refuseCarry(step, runId, input, first.reason);
+    if (first.kind === "merged") return this.#publishCarry(step, runId, input, first.merged);
+    const fixed = await step.prompt("fix-carry", {
+      prompt: fixCarryPrompt(first.errors),
+      output: carryOutputSchema,
+      timeout: "20 minutes",
+    });
+    const second = await this.#carryResult(step, runId, input, fixed, 2);
+    if (second.kind === "refused") return this.#refuseCarry(step, runId, input, second.reason);
+    if (second.kind === "merged") return this.#publishCarry(step, runId, input, second.merged);
+    const comment = await this.#comment(
+      step,
+      runId,
+      input.issue,
+      renderPlanInvalid(runId, second.errors),
+    );
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "plan-invalid", errors: second.errors });
+    });
+    return { status: "plan-invalid", errors: second.errors, comment };
+  }
+
+  /** Publishes a carry re-plan's merged board, which `#publish()` writes as it is. */
+  async #publishCarry(
+    step: ThinkWorkflowStep,
+    runId: string,
+    input: CarryInput,
+    merged: Board,
+  ): Promise<PlanResult> {
+    return this.#publish(step, runId, {
+      issue: input.issue,
+      direction: input.direction,
+      headSha: input.headSha,
+      boardTip: input.boardTip,
+      previousBoard: input.previousBoard,
+      content: { merged },
+    });
+  }
+
+  /**
+   * One carry turn's output, checked and merged: `checkCarry()` against the previous board and its
+   * feedback, then `mergeCarry()`, the file counts of every merged task's area, and `checkPlan()`
+   * over the whole merged board with the carry record (`carryBoardErrors()`). `attempt` names the
+   * steps, so the fix round has steps of its own.
+   */
+  async #carryResult(
+    step: ThinkWorkflowStep,
+    runId: string,
+    input: CarryInput,
+    output: CarryOutput,
+    attempt: 1 | 2,
+  ): Promise<
+    | { kind: "merged"; merged: Board }
+    | { kind: "refused"; reason: string }
+    | { kind: "invalid"; errors: string[] }
+  > {
+    const first = attempt === 1;
+    const checked = await step.do(first ? "validate-carry" : "validate-fixed-carry", async () => {
+      const checked = checkCarry(output, input.previous, input.feedback);
+      log("carry", {
+        runId,
+        attempt,
+        valid: checked.ok,
+        ...(checked.ok ? { broader: checked.carry.broader !== null } : { errors: checked.errors }),
+      });
+      if (!checked.ok) log("carry-invalid", { runId, attempt, errors: checked.errors }, "warn");
+      return checked;
+    });
+    if (!checked.ok) return { kind: "invalid", errors: checked.errors };
+    if (checked.carry.broader !== null) {
+      return { kind: "refused", reason: checked.carry.broader.reason };
+    }
+    const merged = await step.do(first ? "merge-carry" : "merge-fixed-carry", async () =>
+      mergeCarry({
+        previous: input.previous,
+        feedback: input.feedback,
+        carry: checked.carry,
+        policy: input.policy,
+        run: {
+          plan_run: runId,
+          // `#publish()`'s `planned-at` step sets the board's own time; the merge needs one.
+          planned_at: new Date().toISOString(),
+          base_sha: input.headSha,
+          direction: input.direction.pin,
+        },
+      }),
+    );
+    // The size proxy and the tree a task's `changes` resolve against: the files every merged
+    // task's area matches at the commit the planner read, through the API, never the sandbox.
+    const counted = await step.do(
+      first ? "count-carry-files" : "count-fixed-carry-files",
+      GITHUB_RETRY,
+      async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        const read = await countFilesAt(github, this.#repo, input.headSha, merged.tasks);
+        log("carry-counts", { runId, attempt, counts: read.counts });
+        return read;
+      },
+    );
+    const board = await step.do(first ? "check-carry" : "check-fixed-carry", async () => {
+      // The merged board with the previous board, its feedback and the carry record: the checks a
+      // plan passes, and `carryBoardErrors()`, which refuses a change the feedback allows no one
+      // to make.
+      const carry =
+        merged.carry === undefined
+          ? undefined
+          : { previous: input.previous, feedback: input.feedback, record: merged.carry };
+      // A board stores a question's options as a lettered record, and `checkPlan()` reads an
+      // array: `planFields()` is the board's shape as a plan's (`checkBoard()`'s too).
+      const checked = checkPlan(
+        planFields(merged),
+        input.policy,
+        input.root,
+        counted.counts,
+        counted.paths,
+        carry,
+      );
+      log("carry-board", {
+        runId,
+        attempt,
+        valid: checked.ok,
+        ...(checked.ok ? {} : { errors: checked.errors }),
+      });
+      if (!checked.ok) log("carry-invalid", { runId, attempt, errors: checked.errors }, "warn");
+      return checked;
+    });
+    if (!board.ok) return { kind: "invalid", errors: board.errors };
+    return { kind: "merged", merged };
+  }
+
+  /**
+   * Ends a carry re-plan whose planner declared that the feedback needs a broader change than a
+   * re-plan driven by feedback may make: the refusal comment says what a writer can do, the status
+   * comment shows the board as it stands with the refusal note instead of "the factory is planning
+   * again", and no revision is written. `#refusePlan()` is not used: it says the branch cannot be
+   * written, and it can — the board simply stands. The run's end removes `plan: planning`.
+   */
+  async #refuseCarry(
+    step: ThinkWorkflowStep,
+    runId: string,
+    input: CarryInput,
+    reason: string,
+  ): Promise<PlanResult> {
+    const comment = await this.#comment(
+      step,
+      runId,
+      input.issue,
+      renderCarryRefused({ runId, reason }),
+    );
+    await step.do("status", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      // The tip the board stands at, read again: nothing here writes a revision.
+      const current = await readBoardBranch(github, this.#repo, input.issue, botLogin);
+      const sha = current.tip ?? input.boardTip;
+      if (sha === null) {
+        log("carry-refused-no-board", { runId, issue: input.issue }, "warn");
+        return null;
+      }
+      return upsertMarkedComment(
+        github,
+        this.#repo,
+        input.issue,
+        botLogin,
+        statusMarker(input.issue),
+        renderStatus({
+          repo: this.#repository,
+          board: input.previous,
+          sha,
+          branch: planBranch(input.issue),
+          approval: null,
+          links: this.#statusLinks(),
+          refusal: { reason, url: comment },
+        }),
+      );
+    });
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "refused", reason, carry: "broader" });
+    });
+    return { status: "refused", reason, comment };
+  }
+
+  /**
    * The questions round, before any task is planned: one planner turn that decides whether the
    * plan depends on a design decision, checked by `checkQuestions()` — `validateQuestions()`, and
    * the revision's status comment must fit — and fixed once, as a plan is. Returns the revision
@@ -1017,6 +1322,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * status comment, and labels the issue `plan: ready`, so a writer can answer its questions or
    * approve it. The previous board's people's answers are carried to the questions asked again in
    * the same words (`carryAnswers()`); nothing is approved, so `plan: approved` goes.
+   *
+   * A carry re-plan's board comes ready-made (`mergeCarry()`): it is written as it is, but for
+   * `planned_at`, which this run sets. Its questions, answers and questions round are the merge's,
+   * never carried again.
    */
   async #publish(
     step: ThinkWorkflowStep,
@@ -1027,14 +1336,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       headSha: string;
       boardTip: string | null;
       previousBoard: string | null;
-      content: { phase: "questions"; revision: QuestionsRevision } | { plan: ValidPlan };
+      content:
+        | { phase: "questions"; revision: QuestionsRevision }
+        | { plan: ValidPlan }
+        | { merged: Board };
     },
   ): Promise<PlanResult> {
     const repo = this.#repository;
     const branch = planBranch(input.issue);
     const { direction, headSha } = input;
     const previous = previousAnswers(input.previousBoard);
-    const content =
+    const content: PublishContent =
       "phase" in input.content
         ? {
             phase: "questions" as const,
@@ -1045,14 +1357,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             out_of_scope: [],
             tasks: [],
           }
-        : {
-            ...input.content.plan,
-            // A tasks revision carries the answered design questions in the same words, with
-            // their kind, so their answers stay, and the direction's questions rounds, so a
-            // re-plan counts them.
-            questions: carryQuestionKinds(previous, input.content.plan.questions),
-            ...carriedQuestionsRound(input.previousBoard, direction.pin.sha256),
-          };
+        : "merged" in input.content
+          ? { merged: input.content.merged }
+          : {
+              ...input.content.plan,
+              // A tasks revision carries the answered design questions in the same words, with
+              // their kind, so their answers stay, and the direction's questions rounds, so a
+              // re-plan counts them.
+              questions: carryQuestionKinds(previous, input.content.plan.questions),
+              ...carriedQuestionsRound(input.previousBoard, direction.pin.sha256),
+            };
     // Its own step, so a retried publish-board writes the very board it wrote before.
     const plannedAt = await step.do("planned-at", async () => new Date().toISOString());
     const published = await step.do("publish-board", GITHUB_RETRY, async () => {
@@ -1062,19 +1376,47 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if (current.tip !== null && current.problem !== null) {
         return { ok: false as const, refused: current.problem as string };
       }
-      const board: Board = {
-        version: 1,
-        repo,
-        issue: input.issue,
-        direction: direction.pin,
-        base_sha: headSha,
-        plan_run: runId,
-        planned_at: plannedAt,
-        ...content,
-        answers: carryAnswers(previous, content.questions, plannedAt),
-        replan: false,
-        answers_read_through: previous?.readThrough ?? 0,
-      };
+      // A carry re-plan's board is the merge itself: its questions, its answers and its questions
+      // round are the ones `mergeCarry()` kept, never carried again. Only `planned_at` is this
+      // run's, from the step above.
+      let board: Board;
+      if ("merged" in content) {
+        board = { ...content.merged, planned_at: plannedAt };
+      } else if ("phase" in content) {
+        board = {
+          version: 1,
+          repo,
+          issue: input.issue,
+          direction: direction.pin,
+          base_sha: headSha,
+          plan_run: runId,
+          planned_at: plannedAt,
+          phase: "questions",
+          questions_round: content.questions_round,
+          summary: content.summary,
+          questions: content.questions,
+          outline: content.outline,
+          out_of_scope: [],
+          tasks: [],
+          answers: carryAnswers(previous, content.questions, plannedAt),
+          replan: false,
+          answers_read_through: previous?.readThrough ?? 0,
+        };
+      } else {
+        board = {
+          version: 1,
+          repo,
+          issue: input.issue,
+          direction: direction.pin,
+          base_sha: headSha,
+          plan_run: runId,
+          planned_at: plannedAt,
+          ...content,
+          answers: carryAnswers(previous, content.questions, plannedAt),
+          replan: false,
+          answers_read_through: previous?.readThrough ?? 0,
+        };
+      }
       const { data: repository } = await github.rest.repos.get(this.#repo);
       const sha = await writeRevision(github, this.#repo, {
         repositoryId: repository.node_id,
@@ -2109,6 +2451,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         },
         patch: effect === "patch",
         notes,
+        // What the answers and the feedback resolved to, which a carry re-plan reads.
+        resolved,
         direction: await readDirection(github, this.#repo, issue),
       };
     });
@@ -2306,6 +2650,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       direction: loaded.direction,
       previousBoard: boardText,
       boardTip: recorded,
+      // Only an answer run may carry, and only when nothing but task feedback changed
+      // (`carriesOnlyFeedback()`).
+      run: "answer",
+      previous: loaded.board,
+      resolved: loaded.resolved,
     });
   }
 
@@ -2378,6 +2727,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       direction: loaded.direction,
       previousBoard: loaded.previousBoard,
       boardTip: loaded.tip,
+      // The tasks run never carries: it plans a questions revision in full.
+      run: "tasks",
+      previous: null,
     });
   }
 

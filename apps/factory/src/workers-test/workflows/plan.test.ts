@@ -25,7 +25,14 @@ import { planRunId, statusMarker, type BugTrigger, type PlanTrigger } from "../.
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub, type FakeComment } from "../fakes/github.ts";
 import { fakeModel } from "../fakes/model.ts";
-import { reset, setupFakes, startRun, teardownFakes, trackRun } from "../fakes/runs.ts";
+import {
+  reset,
+  setupFakes,
+  startRun,
+  teardownFakes,
+  trackRun,
+  type RunHandle,
+} from "../fakes/runs.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const ISSUE = 7;
@@ -133,6 +140,134 @@ const DETAIL_PLAN = {
   out_of_scope: [],
 };
 
+/**
+ * A plan `checkPlan()` accepts with three tasks: t02 depends on t01, and t03 shares no path with
+ * either, so a carry re-plan whose feedback names t01 reaches t02 and never t03. Its one question
+ * is a detail question, answered by the planner's recommendation.
+ */
+const CARRY_PLAN = {
+  summary: "Add the page, its test and its docs.",
+  tasks: [
+    {
+      id: "t01",
+      title: "Add the page",
+      depends_on: [],
+      files: ["apps/website/src/"],
+      brief: "Add the page.",
+      done: ["the page is served"],
+      size: "S" as const,
+    },
+    {
+      id: "t02",
+      title: "Test the page",
+      depends_on: ["t01"],
+      files: ["apps/website/test/"],
+      brief: "Test the page.",
+      done: ["the page's test passes"],
+      size: "S" as const,
+    },
+    {
+      id: "t03",
+      title: "Write the page's docs",
+      depends_on: [],
+      files: ["apps/website/docs/"],
+      brief: "Write the page's docs.",
+      done: ["the docs name the page"],
+      size: "S" as const,
+    },
+  ],
+  questions: [
+    {
+      id: "q1",
+      text: "Which route should the page use?",
+      options: ["/page", "/pages"],
+      recommended: "a" as const,
+      kind: "detail" as const,
+      tasks: ["t01"],
+    },
+  ],
+  out_of_scope: [],
+};
+
+/**
+ * The carry turn's answer to a writer's feedback on t01: t01 itself, and t02 as its one-hop
+ * follow-on (it depends on t01), with the reason a follow-on needs.
+ */
+const CARRY_CHANGES = {
+  tasks: [
+    {
+      id: "t01",
+      by: "feedback",
+      title: "Add the page",
+      depends_on: [],
+      files: ["apps/website/src/"],
+      brief: "Add the page, smaller.",
+      done: ["the page is served"],
+      size: "S" as const,
+    },
+    {
+      id: "t02",
+      by: "follow-on",
+      reason: "The page's test follows the page's brief.",
+      title: "Test the page",
+      depends_on: ["t01"],
+      files: ["apps/website/test/"],
+      brief: "Test the smaller page.",
+      done: ["the page's test passes"],
+      size: "S" as const,
+    },
+  ],
+  adds: [],
+  drops: [],
+};
+
+/** The carry turn's answer to a writer's feedback on t01, on a board whose only task it is. */
+const CARRY_T01 = {
+  tasks: [
+    {
+      id: "t01",
+      by: "feedback",
+      title: "Add the page",
+      depends_on: [],
+      files: ["apps/website/src/"],
+      brief: "Add the page, smaller.",
+      done: ["the page is served"],
+      size: "S" as const,
+    },
+  ],
+  adds: [],
+  drops: [],
+};
+
+/** The carry turn's answer when the feedback needs a broader change than a carry may make. */
+const CARRY_BROADER = {
+  tasks: [],
+  adds: [],
+  drops: [],
+  broader: { reason: "The feedback needs a design question the board never asked." },
+};
+
+/**
+ * The carry turn's answer that changes t03: no feedback names it, it is no follow-on of t01, and
+ * no broader change is declared, so `checkCarry()` refuses it.
+ */
+const CARRY_UNREACHABLE = {
+  tasks: [
+    {
+      id: "t03",
+      by: "feedback",
+      title: "Write the page's docs",
+      depends_on: [],
+      files: ["apps/website/docs/"],
+      brief: "Write shorter docs.",
+      done: ["the docs name the page"],
+      size: "S" as const,
+    },
+  ],
+  adds: [],
+  drops: [],
+};
+
 /** The status comment the factory renders on the issue, as GitHub has it now. */
 function statusComment(): FakeComment {
   const comment = fakeGitHub()
@@ -168,6 +303,7 @@ interface WrittenBoard {
   tasks: { id: string }[];
   questions: { id: string; text: string; kind?: string }[];
   answers: unknown[];
+  carry?: unknown;
 }
 
 /** Publishes a questions revision: one plan run, whose one planner turn asks q1. */
@@ -199,6 +335,82 @@ function scriptTasksRun(): void {
       toolCalls: [{ name: "think_final_answer", args: TASKS_PLAN }],
     },
   ]);
+}
+
+/** The carry turn's prompt, which the plan's and the questions round's prompts do not carry. */
+const CARRY_TEST = "A maintainer gave task feedback on the plan for the direction below";
+/** The carry fix round's prompt. */
+const CARRY_FIX_TEST = "The factory refused your re-plan";
+
+/** Starts a plan run of `trigger`, as the webhook or the queue starts it. */
+function startPlan(trigger: PlanTrigger): Promise<RunHandle> {
+  return startRun<PlanTrigger>({
+    workflow: "PLAN_WORKFLOW",
+    agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+    id: planRunId(trigger),
+    params: trigger,
+  });
+}
+
+/**
+ * Publishes `CARRY_PLAN`'s board: one plan run, whose questions round asks no design question, so
+ * it plans the tasks in the same conversation.
+ */
+async function publishCarryBoard(deliveryId: string): Promise<string> {
+  fakeModel().answers([
+    { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+    {
+      when: "Read the code you need, then return the plan.",
+      toolCalls: [{ name: "think_final_answer", args: CARRY_PLAN }],
+    },
+  ]);
+  const run = await startPlan(planTrigger(deliveryId));
+  await run.waitForStatus("complete");
+  const published = (await run.output()) as { sha: string };
+  await run.dispose();
+  return published.sha;
+}
+
+/** A writer's quote-reply of t01's line, made after the board was planned. */
+function seedFeedback(
+  body = "> Task t01: Add the page\nMake it smaller.",
+  at = "2030-01-01T00:00:00Z",
+): FakeComment {
+  return fakeGitHub().seedComment(ISSUE, { body, user: "maintainer", createdAt: at });
+}
+
+/** The answer trigger a writer's quote-reply comment makes. */
+function feedbackTrigger(deliveryId: string, comment: FakeComment): PlanTrigger {
+  return {
+    issue: ISSUE,
+    kind: "answer",
+    deliveryId,
+    sender: "maintainer",
+    comment: comment.id,
+  };
+}
+
+/** The carry turn, and nothing else: a carry asks no questions prompt. */
+function scriptCarry(answer: unknown = CARRY_CHANGES): void {
+  fakeModel().answers([
+    { when: CARRY_TEST, toolCalls: [{ name: "think_final_answer", args: answer }] },
+  ]);
+}
+
+/** The whole plan's two turns: the questions round asks nothing, then the plan itself. */
+function scriptFullPlan(): void {
+  fakeModel().answers([
+    { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+    {
+      when: "Read the code you need, then return the plan.",
+      toolCalls: [{ name: "think_final_answer", args: PLAN }],
+    },
+  ]);
+}
+
+/** `board.json` at `sha`, as a plain object: these tests read a few of its fields. */
+function boardAt(sha: string): Record<string, unknown> {
+  return JSON.parse(fakeGitHub().fileAt(BOARD_FILE, sha) ?? "{}") as Record<string, unknown>;
 }
 
 /** A plan run's trigger: one delivery per run, since a run id names its instance. */
@@ -966,7 +1178,7 @@ describe("the plan Workflow", () => {
     await tasksRun.dispose();
   }, 120_000);
 
-  it("keeps the questions round when an answer on the tasks revision plans again", async () => {
+  it("carries the questions round when an answer on the tasks revision re-plans task feedback", async () => {
     const { sha, comment } = await publishQuestions("delivery-12");
     scriptTasksRun();
     // A writer answers q1: the answer run records it and starts the tasks run, which publishes
@@ -1000,12 +1212,10 @@ describe("the plan Workflow", () => {
     ) as WrittenBoard;
     expect(tasksRevision.questions_round).toBe(1);
 
-    // A writer's feedback on t01: this answer run records it and plans again in the same run.
-    const feedback = fakeGitHub().seedComment(ISSUE, {
-      body: "> Task t01: Add the page\nMake it smaller.",
-      user: "maintainer",
-      createdAt: "2030-01-01T00:00:00Z",
-    });
+    // A writer's feedback on t01: this answer run records it and carries the board in the same
+    // run, so its only planner turn is the carry turn.
+    const feedback = seedFeedback();
+    scriptCarry(CARRY_T01);
     const second: PlanTrigger = {
       issue: ISSUE,
       kind: "answer",
@@ -1013,6 +1223,7 @@ describe("the plan Workflow", () => {
       sender: "maintainer",
       comment: feedback.id,
     };
+    const asked = fakeModel().requests.length;
     const secondRun = await startRun<PlanTrigger>({
       workflow: "PLAN_WORKFLOW",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
@@ -1020,10 +1231,11 @@ describe("the plan Workflow", () => {
       params: second,
     });
     const recorded = (await secondRun.step("record-answers")) as string;
+    expect(await secondRun.step("validate-carry")).toMatchObject({ ok: true });
     await secondRun.waitForStatus("complete");
 
     // The revision the answer run wrote keeps the round, so the cap is not reset by recording an
-    // answer on a tasks revision, and the re-plan's previous board carries it.
+    // answer on a tasks revision, and the merge keeps it.
     const recordedBoard = JSON.parse(
       fakeGitHub().fileAt(BOARD_FILE, recorded) ?? "",
     ) as WrittenBoard;
@@ -1045,7 +1257,212 @@ describe("the plan Workflow", () => {
         kind: "design",
       },
     ]);
+    // The carry turn is the run's only model call: no questions prompt, no whole plan.
+    const carryTurns = fakeModel().requests.slice(asked);
+    expect(carryTurns).toHaveLength(1);
+    expect(carryTurns[0]?.lastUserText).toContain(CARRY_TEST);
+    expect(carryTurns[0]?.lastUserText).not.toContain(DESIGN_TEST);
     await secondRun.dispose();
+  }, 180_000);
+
+  it("carries a feedback-only re-plan, keeping every unnamed task, question and answer as it was", async () => {
+    const before = await publishCarryBoard("delivery-40");
+    const previous = boardAt(before) as {
+      tasks: { id: string; brief: string }[];
+      questions: unknown[];
+      answers: unknown[];
+    };
+    expect(previous.tasks.map((task) => task.id)).toEqual(["t01", "t02", "t03"]);
+    const asked = fakeModel().requests.length;
+
+    const feedback = seedFeedback();
+    scriptCarry();
+    const run = await startPlan(feedbackTrigger("delivery-41", feedback));
+    expect(await run.step("load-answers")).toMatchObject({ kind: "record" });
+    const recorded = (await run.step("record-answers")) as string;
+    expect(await run.step("validate-carry")).toMatchObject({ ok: true });
+    expect(await run.step("check-carry")).toMatchObject({ ok: true });
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; sha: string; tasks: number };
+    expect(published).toMatchObject({ status: "published", tasks: 3 });
+    expect(published.sha).not.toBe(recorded);
+
+    // The carry turn is the run's only model call: it asks no design question at all.
+    const carryTurns = fakeModel().requests.slice(asked);
+    expect(carryTurns).toHaveLength(1);
+    expect(carryTurns[0]?.lastUserText).toContain(CARRY_TEST);
+    expect(carryTurns[0]?.lastUserText).toContain("Make it smaller.");
+
+    // Every task the feedback does not reach, and the board's questions and answers, land in the
+    // new board exactly as they were.
+    const board = boardAt(published.sha) as {
+      tasks: { id: string; brief: string }[];
+      questions: unknown[];
+      answers: unknown[];
+      replan: boolean;
+      feedback?: unknown;
+      carry?: unknown;
+    };
+    expect(board.tasks.find((task) => task.id === "t03")).toEqual(
+      previous.tasks.find((task) => task.id === "t03"),
+    );
+    expect(board.questions).toEqual(previous.questions);
+    expect(board.answers).toEqual(previous.answers);
+    // The feedback's task changed, and its one-hop follow-on with the reason the record keeps.
+    expect(board.tasks.find((task) => task.id === "t01")?.brief).toBe("Add the page, smaller.");
+    expect(board.tasks.find((task) => task.id === "t02")?.brief).toBe("Test the smaller page.");
+    expect(board.carry).toEqual({
+      named: ["t01"],
+      follow_ons: [{ id: "t02", reason: "The page's test follows the page's brief." }],
+      adds: [],
+      drops: [],
+    });
+    // The new board waits for no re-plan, and holds no feedback of its own.
+    expect(board.replan).toBe(false);
+    expect(board.feedback).toBeUndefined();
+    await run.dispose();
+  }, 120_000);
+
+  it("refuses a broader change with a comment, and leaves the board as it stands", async () => {
+    await publishCarryBoard("delivery-42");
+    const feedback = seedFeedback();
+    const commentsBefore = fakeGitHub().issue(ISSUE)?.comments.length ?? 0;
+    scriptCarry(CARRY_BROADER);
+    const run = await startPlan(feedbackTrigger("delivery-43", feedback));
+    const recorded = (await run.step("record-answers")) as string;
+    await run.waitForStatus("complete");
+    const output = (await run.output()) as { status: string; reason: string; comment: string };
+    expect(output.status).toBe("refused");
+    expect(output.reason).toBe("The feedback needs a design question the board never asked.");
+
+    // No revision was written: the board branch is still where the answers were recorded.
+    expect(fakeGitHub().branchTip(planBranch(ISSUE))).toBe(recorded);
+    const kept = boardAt(recorded) as { replan: boolean };
+    expect(kept.replan).toBe(true);
+
+    // The refusal comment is the only comment the run posts, and it names the ways forward.
+    const comments = fakeGitHub().issue(ISSUE)?.comments ?? [];
+    expect(comments).toHaveLength(commentsBefore + 1);
+    const refusal = comments.find((comment) =>
+      comment.body.includes("To make the change, someone who can push can either:"),
+    );
+    expect(refusal?.body).toContain("The feedback needs a design question the board never asked.");
+    expect(refusal?.body).toContain("quote-reply the `Task tNN:` line");
+    // The status comment shows the board as it stands, and no longer says the factory is planning
+    // again; the planning label is gone.
+    const status = statusComment().body;
+    expect(status).not.toContain("the factory is planning again");
+    expect(status).toContain(
+      "The re-plan was refused: the task feedback needs a broader change than a re-plan driven by feedback may make",
+    );
+    const labels =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.labels.map((label) => label.name) ?? [];
+    expect(labels).not.toContain("plan: planning");
+    await run.dispose();
+  }, 120_000);
+
+  it("refuses a change to an unnamed task through the carry fix round, and publishes nothing", async () => {
+    await publishCarryBoard("delivery-44");
+    const feedback = seedFeedback();
+    fakeModel().answers([
+      { when: CARRY_TEST, toolCalls: [{ name: "think_final_answer", args: CARRY_UNREACHABLE }] },
+      {
+        when: CARRY_FIX_TEST,
+        toolCalls: [{ name: "think_final_answer", args: CARRY_UNREACHABLE }],
+      },
+    ]);
+    const run = await startPlan(feedbackTrigger("delivery-45", feedback));
+    const recorded = (await run.step("record-answers")) as string;
+    expect(await run.step("validate-carry")).toMatchObject({ ok: false });
+    expect(await run.step("validate-fixed-carry")).toMatchObject({ ok: false });
+    await run.waitForStatus("complete");
+    const output = (await run.output()) as { status: string; errors: string[]; comment: string };
+    expect(output.status).toBe("plan-invalid");
+    const errors = output.errors.join("\n");
+    expect(errors).toContain("t03");
+    expect(errors).toContain("broader change");
+    // Nothing was published, and the run says why on the issue.
+    expect(fakeGitHub().branchTip(planBranch(ISSUE))).toBe(recorded);
+    expect(
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.some((comment) => comment.body.includes("failed the factory's checks twice")),
+    ).toBe(true);
+    await run.dispose();
+  }, 120_000);
+
+  it("plans the whole board when a writer edited an older comment since it was planned", async () => {
+    await publishCarryBoard("delivery-46");
+    // An older comment, edited after the board was planned: it may say something else than the
+    // planner read, so the re-plan may not carry, and plans the whole board.
+    const older = fakeGitHub().seedComment(ISSUE, {
+      body: "Please keep the docs short.",
+      user: "maintainer",
+      createdAt: "2020-01-01T00:00:00Z",
+    });
+    older.updatedAt = "2030-06-01T00:00:00Z";
+    const feedback = seedFeedback();
+    scriptFullPlan();
+    const asked = fakeModel().requests.length;
+    const run = await startPlan(feedbackTrigger("delivery-47", feedback));
+    expect(await run.step("questions:submit")).toEqual({ submissionId: expect.any(String) });
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+
+    // The questions round and the plan ran, and no carry did.
+    const turns = fakeModel().requests.slice(asked);
+    expect(turns).toHaveLength(2);
+    expect(turns[0]?.lastUserText).toContain(DESIGN_TEST);
+    expect(turns[1]?.lastUserText).toContain("Read the code you need, then return the plan.");
+    const board = boardAt(published.sha) as { tasks: { id: string }[]; carry?: unknown };
+    expect(board.carry).toBeUndefined();
+    expect(board.tasks.map((task) => task.id)).toEqual(["t01"]);
+    await run.dispose();
+  }, 120_000);
+
+  it("plans the whole board when plan: run is added after a writer's feedback", async () => {
+    await publishCarryBoard("delivery-48");
+    // Feedback no run has recorded: the label plans the whole board, as it always has.
+    seedFeedback();
+    fakeGitHub().labelIssue(ISSUE, "plan: run", { actor: "maintainer" });
+    scriptFullPlan();
+    const asked = fakeModel().requests.length;
+    const run = await startPlan(planTrigger("delivery-49"));
+    expect(await run.step("questions:submit")).toEqual({ submissionId: expect.any(String) });
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+    const turns = fakeModel().requests.slice(asked);
+    expect(turns).toHaveLength(2);
+    expect(turns[0]?.lastUserText).toContain(DESIGN_TEST);
+    const board = boardAt(published.sha) as { tasks: { id: string }[]; carry?: unknown };
+    expect(board.carry).toBeUndefined();
+    expect(board.tasks.map((task) => task.id)).toEqual(["t01"]);
+    const labels =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.labels.map((label) => label.name) ?? [];
+    expect(labels).not.toContain("plan: run");
+    await run.dispose();
+  }, 120_000);
+
+  it("names the planner's cause when a carry turn's output does not fit the carry schema", async () => {
+    await publishCarryBoard("delivery-50");
+    const feedback = seedFeedback();
+    // `broader` is not the object the carry schema takes, so the turn fails its schema.
+    scriptCarry({ tasks: [], adds: [], drops: [], broader: "no" });
+    const run = await startPlan(feedbackTrigger("delivery-51", feedback));
+    await run.waitForStatus("errored");
+    const notice = fakeGitHub()
+      .issue(ISSUE)
+      ?.comments.find((comment) => comment.body.includes("failed at step `carry`"));
+    expect(notice?.body).toContain("the planner did not finish");
+    expect(notice?.body).toContain("the plan did not match its schema");
+    expect(notice?.body).toContain("`broader`");
+    await run.dispose();
   }, 120_000);
 
   it("refuses a tasks run unless its questions revision is the tip and fully answered", async () => {

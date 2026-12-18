@@ -17,8 +17,16 @@ export const MAX_COMMENTS = 50;
 export const MAX_AUTHORS = 20;
 
 export interface DirectionComment {
+  /** The comment's GitHub id, when the read had one. */
+  id?: number;
   author: string;
   createdAt: string;
+  /**
+   * When the comment was last edited (`updated_at`), when the read had one. The carry decision
+   * reads it: a comment edited after the board was planned may say something else than the
+   * planner read, so a re-plan that cannot place it plans the whole board again.
+   */
+  updatedAt?: string;
   body: string;
 }
 
@@ -145,9 +153,11 @@ export async function checkLabeler(
 
 /** A comment as `listComments` returns it, reduced to what `writersComments` reads. */
 export interface ListedComment {
+  id?: number;
   user?: { login: string; type?: string } | null;
   body?: string;
   created_at: string;
+  updated_at?: string;
 }
 
 /**
@@ -173,8 +183,10 @@ export async function writersComments(
     }
     if (!writer) continue;
     kept.push({
+      ...(comment.id === undefined ? {} : { id: comment.id }),
       author: login,
       createdAt: comment.created_at,
+      ...(comment.updated_at === undefined ? {} : { updatedAt: comment.updated_at }),
       body: truncateHead(comment.body ?? "", MAX_COMMENT_CHARS),
     });
   }
