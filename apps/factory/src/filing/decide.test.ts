@@ -204,6 +204,28 @@ describe("filingDecision: the pending open", () => {
     const answer = filingDecision(ask({ keyed: keyed("open"), pending }));
     expect(answer.decision?.action).toBe("comment");
   });
+
+  it("guards an open that replaces the key's closed issue, so two callers never both create", () => {
+    const ledger = emptyLedger();
+    const replacing = filingDecision(ask({ keyed: keyed("not-planned"), ledger }));
+    expect(replacing.decision?.action).toBe("open");
+    expect(replacing.decision?.ledger.normal).toBe(1);
+    const replacingPending: PendingOpen = {
+      key,
+      caller: CALLER,
+      leaseUntil: NOW + PENDING_OPEN_LEASE_MS,
+    };
+    expect(replacing.pending).toEqual(replacingPending);
+    const other = { run: "build-2-bbbbbbbb", step: "file-failure" };
+    const spent = replacing.decision?.ledger ?? emptyLedger();
+    const second = filingDecision(
+      ask({ keyed: keyed("not-planned"), ledger: spent, pending: replacingPending, caller: other }),
+    );
+    expect(second.decision?.action).toBe("wait");
+    expect(second.decision?.action === "wait" && second.decision.reason).toBe("pending");
+    expect(second.decision?.ledger.normal).toBe(1);
+    expect(second.pending).toEqual(replacingPending);
+  });
 });
 
 describe("filingDecision: commenting and reopening", () => {
@@ -214,13 +236,26 @@ describe("filingDecision: commenting and reopening", () => {
     expect(answer.decision?.action === "comment" && answer.decision.issue).toBe(12);
     expect(answer.decision?.action === "comment" && answer.decision.repo).toBe(REPO);
     expect(answer.decision?.ledger.normal).toBe(3);
-    expect(answer.decision?.ledger.noted).toEqual({ "12": ledgerDay(NOW) });
+    // The day's note waits for the write: the step records it through `filing.filed()`.
+    expect(answer.decision?.ledger.noted).toEqual({});
     expect(answer.pending).toBeNull();
+  });
+
+  it("comments again after a write that failed, because no note was recorded yet", () => {
+    const first = filingDecision(ask({ keyed: keyed("open") }));
+    const ledger = first.decision?.ledger ?? emptyLedger();
+    const retry = filingDecision(ask({ keyed: keyed("open"), ledger, now: NOW + 60_000 }));
+    expect(retry.decision?.action).toBe("comment");
+    expect(retry.decision?.action === "comment" && retry.decision.issue).toBe(12);
   });
 
   it("comments at most once a day per issue, and keeps the next repeat as a record", () => {
     const first = filingDecision(ask({ keyed: keyed("open") }));
-    const ledger = first.decision?.ledger ?? emptyLedger();
+    const ledger = noteIssue(
+      first.decision?.ledger ?? emptyLedger(),
+      { repo: REPO, issue: 12 },
+      NOW,
+    );
     const second = filingDecision(ask({ keyed: keyed("open"), ledger, now: NOW + 60_000 }));
     expect(second.decision?.action).toBe("record");
     expect(second.decision?.action === "record" && second.decision.reason).toBe("noted");
@@ -230,10 +265,10 @@ describe("filingDecision: commenting and reopening", () => {
   });
 
   it("comments again the next UTC day", () => {
-    const ledger = noteIssue(emptyLedger(), 12, NOW);
+    const ledger = noteIssue(emptyLedger(), { repo: REPO, issue: 12 }, NOW);
     const answer = filingDecision(ask({ keyed: keyed("open"), ledger, now: TOMORROW }));
     expect(answer.decision?.action).toBe("comment");
-    expect(answer.decision?.ledger.noted).toEqual({ "12": "2026-01-03" });
+    expect(answer.decision?.ledger.noted).toEqual({});
   });
 
   it("reopens an issue closed as completed within 24 hours, with the comment", () => {
@@ -241,12 +276,16 @@ describe("filingDecision: commenting and reopening", () => {
     expect(answer.decision?.action).toBe("reopen");
     expect(answer.decision?.action === "reopen" && answer.decision.issue).toBe(12);
     expect(answer.decision?.ledger.normal).toBe(0);
-    expect(answer.decision?.ledger.noted).toEqual({ "12": ledgerDay(NOW) });
+    expect(answer.decision?.ledger.noted).toEqual({});
   });
 
   it("reopens at most once a day, like a comment", () => {
     const first = filingDecision(ask({ keyed: keyed("completed") }));
-    const ledger = first.decision?.ledger ?? emptyLedger();
+    const ledger = noteIssue(
+      first.decision?.ledger ?? emptyLedger(),
+      { repo: REPO, issue: 12 },
+      NOW,
+    );
     const second = filingDecision(ask({ keyed: keyed("completed"), ledger, now: NOW + 60_000 }));
     expect(second.decision?.action).toBe("record");
   });

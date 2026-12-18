@@ -18,7 +18,7 @@
  */
 import { DurableObject } from "cloudflare:workers";
 import { repositories } from "../agents.ts";
-import { emptyLedger, type FilingLedger } from "./budget.ts";
+import { emptyLedger, noteIssue, type FilingLedger } from "./budget.ts";
 import { filingDecision, type FilingAnswer, type FilingAsk, type PendingOpen } from "./decide.ts";
 import { reportKey, type FilingRepos, type Report } from "./report.ts";
 
@@ -105,11 +105,26 @@ export class FilingAgent extends DurableObject<Env> {
   /**
    * Writes the issue `key` is on into the map, and clears the key's pending open: the step calls it
    * with the issue it opened, or with the one it adopted by its marker after a lost record.
+   *
+   * `noted` is when a comment or a reopen of that issue succeeded: only then does the day's ledger
+   * record it, so a write that fails is tried again rather than counted as done.
    */
-  async filed(input: { key: string; repo: string; issue: number }): Promise<void> {
+  async filed(input: {
+    key: string;
+    repo: string;
+    issue: number;
+    noted?: number | undefined;
+  }): Promise<void> {
     const record: KeyedIssueRecord = { repo: input.repo, issue: input.issue };
     await this.ctx.storage.put(`${KEYED_PREFIX}${input.key}`, record);
     await this.ctx.storage.delete(`${PENDING_PREFIX}${input.key}`);
+    if (input.noted !== undefined) {
+      const ledger = await this.ledger();
+      await this.ctx.storage.put(
+        LEDGER_KEY,
+        noteIssue(ledger, { repo: input.repo, issue: input.issue }, input.noted),
+      );
+    }
   }
 
   /** The boards the sweep watches, by direction issue, oldest issue number first. */

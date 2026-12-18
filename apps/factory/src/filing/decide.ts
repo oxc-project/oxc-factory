@@ -7,12 +7,14 @@
  * writes.
  *
  * The budget is the repository's own, cut to the deployment's (`filedPerDay()`); a comment or a
- * reopen spends nothing, and happens at most once a day per issue. A repository that does not ask
- * the factory to file (`agents.self_filing`, off by default) gets no decision at all.
+ * reopen spends nothing, and happens at most once a day per issue. That day's note is not part of
+ * the decision: the step records it through `filing.filed()` once its write succeeded, so a write
+ * that fails is tried again rather than counted as done. A repository that does not ask the
+ * factory to file (`agents.self_filing`, off by default) gets no decision at all.
  */
 import type { DeploymentCaps, RepositoryConfig } from "../environment.ts";
 import { filedPerDay } from "../environment.ts";
-import { admitReport, noteIssue, notedToday, rollLedger, type FilingLedger } from "./budget.ts";
+import { admitReport, notedToday, rollLedger, type FilingLedger } from "./budget.ts";
 import {
   chainIssue,
   filingRepo,
@@ -134,8 +136,10 @@ export function reopens(issue: KeyedIssue, now: number): boolean {
  * - nothing at all, when the repository has `agents.self_filing` off;
  * - the open it already handed this caller, without spending the budget again, when the key's
  *   pending open is this caller's; a `wait` when the pending open is another caller's and its
- *   lease holds; a caller whose lease has passed takes the open;
- * - a comment on the key's issue, when it is open and has not taken a comment or a reopen today;
+ *   lease holds; a caller whose lease has passed takes the open. This holds for every open, also
+ *   one that replaces the key's closed issue, so two callers never both create;
+ * - a comment on the key's issue, when it is open and has not taken a comment or a reopen today
+ *   (its ledger's `noted`, which the step writes after its own write succeeded);
  * - a reopen of the key's issue, when it closed as completed within `REOPEN_WINDOW_MS`;
  * - else the issue the report came from, when the App wrote it and it is factory-filed
  *   (`chainIssue()`): a comment there, in the report's own repository;
@@ -160,8 +164,11 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
     pending,
   });
 
-  // The map is the truth: once the key's issue is recorded, a pending open is only a leftover.
-  const pending = ask.keyed === null && ask.pending?.key === key ? ask.pending : null;
+  // The map is the truth: while the key's issue still takes a comment or a reopen, a pending open
+  // is only a leftover. An open that replaces a closed issue is guarded like any other, so two
+  // callers of the same key never both create.
+  const mayOpen = ask.keyed === null || !(ask.keyed.open || reopens(ask.keyed, now));
+  const pending = mayOpen && ask.pending?.key === key ? ask.pending : null;
   if (pending !== null) {
     if (pending.leaseUntil <= now) {
       // The lease passed: this caller takes the open over, without spending the budget again.
@@ -176,36 +183,25 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
   const recorded = ask.keyed;
   if (recorded !== null) {
     const { repo, issue } = recorded;
-    const onceToday = notedToday(ledger, issue, now);
     if (recorded.open || reopens(recorded, now)) {
-      if (onceToday) {
+      if (notedToday(ledger, recorded, now)) {
         return { decision: { action: "record", key, reason: "noted", ledger }, pending: null };
       }
+      // The day's note waits for the write: the step records it through `filing.filed()`.
       return {
-        decision: {
-          action: recorded.open ? "comment" : "reopen",
-          key,
-          repo,
-          issue,
-          ledger: noteIssue(ledger, issue, now),
-        },
+        decision: { action: recorded.open ? "comment" : "reopen", key, repo, issue, ledger },
         pending: null,
       };
     }
   } else {
     const chained = chainIssue(ask.report, ask.own);
     if (chained !== null) {
-      if (notedToday(ledger, chained, now)) {
+      const own = { repo: ask.report.repo, issue: chained };
+      if (notedToday(ledger, own, now)) {
         return { decision: { action: "record", key, reason: "noted", ledger }, pending: null };
       }
       return {
-        decision: {
-          action: "comment",
-          key,
-          repo: ask.report.repo,
-          issue: chained,
-          ledger: noteIssue(ledger, chained, now),
-        },
+        decision: { action: "comment", key, repo: own.repo, issue: chained, ledger },
         pending: null,
       };
     }

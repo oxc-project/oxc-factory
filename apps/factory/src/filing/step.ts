@@ -9,11 +9,15 @@
  * (t08) and the queue's commands (t12). The credentials are the step's: this module never creates
  * a token, and the object it asks holds none.
  *
- * Before every create it lists the App's own `factory: self-filed` issues (state `all`, by
- * `creator`) and adopts one whose hashed marker matches the report's key: that is how a lost
- * record, or a step that died after the create, finds the issue it made instead of filing a
- * second one. A match counts only when its author is the App and it carries the label; the search
- * is never a full-text one.
+ * Before every create it lists the App's own open `factory: self-filed` issues (by `creator`)
+ * and adopts one whose hashed marker matches the report's key: that is how a lost record, or a
+ * step that died after the create, finds the issue it made instead of filing a second one. Only
+ * open issues count, so the key's closed issue — the one this open replaces — is never adopted
+ * again. A match counts only when its author is the App and it carries the label; the search is
+ * never a full-text one.
+ *
+ * The day's note of a comment or a reopen is recorded through `filing.filed()` once the write
+ * succeeded, so a write that fails is tried again rather than counted as done.
  */
 import { filingAgent } from "../agents.ts";
 import type { DeploymentCaps, RepositoryConfig } from "../environment.ts";
@@ -110,7 +114,7 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
     }
     case "comment":
       await writeRepeat(github, botLogin, decision.repo, decision.issue, key, now);
-      await filing.filed({ key, repo: decision.repo, issue: decision.issue });
+      await filing.filed({ key, repo: decision.repo, issue: decision.issue, noted: now });
       return { decision, issue: decision.issue };
     case "reopen":
       await github.rest.issues.update({
@@ -120,7 +124,7 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
         state_reason: "reopened",
       });
       await writeRepeat(github, botLogin, decision.repo, decision.issue, key, now);
-      await filing.filed({ key, repo: decision.repo, issue: decision.issue });
+      await filing.filed({ key, repo: decision.repo, issue: decision.issue, noted: now });
       return { decision, issue: decision.issue };
     case "record":
     case "wait":
@@ -137,7 +141,11 @@ async function repositoryLabels(github: Octokit, ref: RepoRef): Promise<string[]
   return labels.map((label) => label.name);
 }
 
-/** The issue `key` already filed: the App's own, labelled, holding the key's marker; else null. */
+/**
+ * The open issue `key` already filed: the App's own, labelled, holding the key's marker; else
+ * null. Only open issues count: the key's recorded issue, when the decision replaced it, is closed
+ * and must not be adopted in place of the new one.
+ */
 async function adoptedIssue(
   github: Octokit,
   ref: RepoRef,
@@ -146,7 +154,7 @@ async function adoptedIssue(
 ): Promise<number | null> {
   const issues = await github.paginate(github.rest.issues.listForRepo, {
     ...ref,
-    state: "all",
+    state: "open",
     labels: SELF_FILED_LABEL,
     creator: botLogin,
     per_page: 100,

@@ -6,8 +6,9 @@
  * The pure decisions are unit-tested in Node (`src/filing/decide.test.ts`); what is tested here is
  * the live object: the day's ledger and its cap, the key → issue map, the pending open that makes
  * an open safe on a step retry and with two callers, and the helper's writes — the adoption of a
- * marker match before every create, one `main:red` issue for several boards, the one marked
- * comment a repeat edits, and the reopen of an issue closed as completed within a day.
+ * marker match before every create, the new issue a closed key's issue is replaced with, one
+ * `main:red` issue for several boards, the one marked comment a repeat edits, the reopen of an
+ * issue closed as completed within a day, and the day's note that waits for its write.
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -21,7 +22,7 @@ import {
   type RepositoryConfig,
 } from "../../environment.ts";
 import type { FilingAgent, FilingAskInput } from "../../filing/agent.ts";
-import { emptyLedger } from "../../filing/budget.ts";
+import { emptyLedger, ledgerDay } from "../../filing/budget.ts";
 import { PENDING_OPEN_LEASE_MS, type FilingCaller } from "../../filing/decide.ts";
 import { SELF_FILED_LABEL } from "../../filing/labels.ts";
 import {
@@ -170,6 +171,10 @@ describe("the filing object", () => {
     expect(first.decision?.action).toBe("comment");
     expect(first.decision?.action === "comment" && first.decision.issue).toBe(12);
     expect(first.decision?.ledger.normal).toBe(0);
+    // The day's note waits for the step's write: `filed()` records it.
+    expect((await filing().ledger()).noted).toEqual({});
+    await filing().filed({ key, repo: REPO, issue: 12, noted: NOW });
+    expect((await filing().ledger()).noted).toEqual({ [`${REPO}#12`]: ledgerDay(NOW) });
     const second = await filing().decide(ask(report, { keyed, now: NOW + 60_000 }));
     expect(second.decision?.action).toBe("record");
     expect(second.decision?.action === "record" && second.decision.reason).toBe("noted");
@@ -265,6 +270,28 @@ describe("the filing object", () => {
     expect((await filing().ledger()).normal).toBe(1);
   });
 
+  it("gives one caller the open that replaces a closed issue, and tells the other to wait", async () => {
+    const report = failure(225);
+    const key = reportKey(report);
+    await filing().filed({ key, repo: REPO, issue: 12 });
+    const keyed = {
+      repo: REPO,
+      issue: 12,
+      open: false,
+      closedReason: "not-planned" as const,
+      closedAt: NOW - 1000,
+    };
+    const first = await filing().decide(ask(report, { keyed }));
+    expect(first.decision?.action).toBe("open");
+    expect(first.pending?.caller).toEqual(CALLER);
+    const other = caller("build-2-bbbbbbbb");
+    const second = await filing().decide(ask(report, { keyed, caller: other }));
+    expect(second.decision?.action).toBe("wait");
+    expect(second.decision?.action === "wait" && second.decision.reason).toBe("pending");
+    expect(second.pending?.caller).toEqual(CALLER);
+    expect((await filing().ledger()).normal).toBe(1);
+  });
+
   it("records nothing and decides nothing with agents.self_filing off", async () => {
     const answer = await filing().decide(ask(failure(225), { config: DEFAULT_CONFIG }));
     expect(answer.decision).toBeNull();
@@ -322,6 +349,52 @@ describe("the filing step", () => {
           request.url.includes("creator="),
       ),
     ).toBe(true);
+  });
+
+  it("files a new issue when the key's issue closed as not planned, and maps the new one", async () => {
+    const report = failure(225);
+    const key = reportKey(report);
+    fakeGitHub().seedIssue({
+      number: 43,
+      title: "Factory: #225 t01 build failed (error)",
+      body: filedMarker(key),
+      labels: [SELF_FILED_LABEL],
+      user: BOT,
+      state: "closed",
+      stateReason: "not_planned",
+      closedAt: new Date(NOW - 60 * 60 * 1000).toISOString(),
+    });
+    await filing().filed({ key, repo: REPO, issue: 43 });
+    const result = await file({ report });
+    expect(result.decision?.action).toBe("open");
+    expect(result.issue).not.toBe(43);
+    expect(created()).toHaveLength(1);
+    // The closed issue stays as it was, and the map points at the new one.
+    expect(fakeGitHub().issue(43)?.state).toBe("closed");
+    expect(fakeGitHub().issue(43)?.comments).toHaveLength(0);
+    expect((await filing().keyed(key))?.issue).toBe(result.issue);
+  });
+
+  it("files a new issue when the key's issue closed more than 24 hours ago", async () => {
+    const report = failure(225);
+    const key = reportKey(report);
+    fakeGitHub().seedIssue({
+      number: 44,
+      title: "Factory: #225 t01 build failed (error)",
+      body: filedMarker(key),
+      labels: [SELF_FILED_LABEL],
+      user: BOT,
+      state: "closed",
+      stateReason: "completed",
+      closedAt: new Date(NOW - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    await filing().filed({ key, repo: REPO, issue: 44 });
+    const result = await file({ report });
+    expect(result.decision?.action).toBe("open");
+    expect(result.issue).not.toBe(44);
+    expect(created()).toHaveLength(1);
+    expect(fakeGitHub().issue(44)?.state).toBe("closed");
+    expect((await filing().keyed(key))?.issue).toBe(result.issue);
   });
 
   it("matches nothing on an issue a person wrote, even with the label and the marker", async () => {
@@ -392,6 +465,30 @@ describe("the filing step", () => {
     const issue = fakeGitHub().issue(42);
     expect(issue?.state).toBe("open");
     expect(issue?.comments).toHaveLength(1);
+    expect(created()).toHaveLength(0);
+  });
+
+  it("notes a comment only after its write, and comments again when that write failed", async () => {
+    const report = failure(225);
+    const key = reportKey(report);
+    fakeGitHub().seedIssue({
+      number: 45,
+      title: "Factory: #225 t01 build failed (error)",
+      body: filedMarker(key),
+      labels: [SELF_FILED_LABEL],
+      user: BOT,
+    });
+    await filing().filed({ key, repo: REPO, issue: 45 });
+    // The first comment write fails, as a step whose write failed leaves it.
+    fakeGitHub().failNext("POST", `/${REPO}/issues/45/comments`);
+    await expect(file({ report })).rejects.toThrow();
+    expect((await filing().ledger()).noted).toEqual({});
+    expect(fakeGitHub().issue(45)?.comments).toHaveLength(0);
+    const retry = await file({ report });
+    expect(retry.decision?.action).toBe("comment");
+    expect(retry.issue).toBe(45);
+    expect(fakeGitHub().issue(45)?.comments).toHaveLength(1);
+    expect((await filing().ledger()).noted).toEqual({ [`${REPO}#45`]: ledgerDay(NOW) });
     expect(created()).toHaveLength(0);
   });
 

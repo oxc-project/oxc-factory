@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { DEFAULT_CAPS, DEFAULT_CONFIG, filedPerDay } from "../environment.ts";
 import {
+  MAX_KEPT_REPORTS,
   RESERVED_ISSUE_BUDGET,
   admitReport,
   emptyLedger,
   ledgerDay,
   noteIssue,
+  notedKey,
   notedToday,
   rollLedger,
   type FilingLedger,
@@ -153,25 +155,56 @@ describe("rollLedger", () => {
   });
 
   it("starts the day's noted issues over too", () => {
-    const noted = noteIssue(run([failure(1)]).ledger, 12, NOW);
-    expect(notedToday(noted, 12, NOW)).toBe(true);
+    const noted = noteIssue(run([failure(1)]).ledger, { repo: REPO, issue: 12 }, NOW);
+    expect(notedToday(noted, { repo: REPO, issue: 12 }, NOW)).toBe(true);
     expect(rollLedger(noted, TOMORROW).noted).toEqual({});
+  });
+});
+
+describe("the kept records", () => {
+  it("keeps one entry per key, the newest, so a repeat takes no second entry", () => {
+    const spent = run(Array.from({ length: BUDGET }, (_, index) => failure(index + 1))).ledger;
+    const first = admitReport(spent, failure(300), NOW, BUDGET);
+    expect(first.ledger.kept.map((one) => one.key)).toEqual([`build:error:${REPO}#300/t01@${REV}`]);
+    const again = admitReport(first.ledger, failure(300), NOW + 60_000, BUDGET);
+    expect(again.ledger.kept).toHaveLength(1);
+    expect(again.ledger.kept[0]?.at).toBe(NOW + 60_000);
+  });
+
+  it("drops the oldest past the cap, so the stored value cannot grow without limit", () => {
+    const spent = run(Array.from({ length: BUDGET }, (_, index) => failure(index + 1))).ledger;
+    let ledger = spent;
+    for (let index = 0; index < MAX_KEPT_REPORTS + 5; index++) {
+      ledger = admitReport(ledger, failure(400 + index), NOW, BUDGET).ledger;
+    }
+    expect(ledger.kept).toHaveLength(MAX_KEPT_REPORTS);
+    expect(ledger.kept[0]?.key).toBe(`build:error:${REPO}#405/t01@${REV}`);
+    expect(ledger.kept.at(-1)?.key).toBe(
+      `build:error:${REPO}#${400 + MAX_KEPT_REPORTS + 4}/t01@${REV}`,
+    );
   });
 });
 
 describe("notedToday", () => {
   it("notes an issue once, for the UTC day it took a comment or a reopen", () => {
-    const ledger = noteIssue(emptyLedger(), 12, NOW);
-    expect(notedToday(ledger, 12, NOW)).toBe(true);
-    expect(notedToday(ledger, 13, NOW)).toBe(false);
-    expect(notedToday(ledger, 12, TOMORROW)).toBe(false);
+    const ledger = noteIssue(emptyLedger(), { repo: REPO, issue: 12 }, NOW);
+    expect(notedToday(ledger, { repo: REPO, issue: 12 }, NOW)).toBe(true);
+    expect(notedToday(ledger, { repo: REPO, issue: 13 }, NOW)).toBe(false);
+    expect(notedToday(ledger, { repo: REPO, issue: 12 }, TOMORROW)).toBe(false);
+  });
+
+  it("names an issue by its repository and number, so two repositories' #12 differ", () => {
+    const ledger = noteIssue(emptyLedger(), { repo: REPO, issue: 12 }, NOW);
+    expect(notedKey({ repo: REPO, issue: 12 })).toBe(`${REPO}#12`);
+    expect(notedToday(ledger, { repo: "oxc-project/oxc", issue: 12 }, NOW)).toBe(false);
+    expect(ledger.noted).toEqual({ [`${REPO}#12`]: ledgerDay(NOW) });
   });
 
   it("counts the day in UTC: 23:59 and 00:00 are two days", () => {
     const late = Date.UTC(2026, 0, 2, 23, 59, 59);
     const early = Date.UTC(2026, 0, 3, 0, 0, 0);
-    const ledger = noteIssue(emptyLedger(), 12, late);
-    expect(notedToday(ledger, 12, late)).toBe(true);
-    expect(notedToday(ledger, 12, early)).toBe(false);
+    const ledger = noteIssue(emptyLedger(), { repo: REPO, issue: 12 }, late);
+    expect(notedToday(ledger, { repo: REPO, issue: 12 }, late)).toBe(true);
+    expect(notedToday(ledger, { repo: REPO, issue: 12 }, early)).toBe(false);
   });
 });

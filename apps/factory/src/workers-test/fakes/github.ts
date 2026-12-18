@@ -251,6 +251,8 @@ export interface SeedIssueOptions {
   title: string;
   body?: string;
   state?: "open" | "closed";
+  /** Why a closed issue closed, as GitHub's `state_reason` names it; `completed` by default. */
+  stateReason?: "completed" | "not_planned" | "reopened" | null;
   labels?: readonly string[];
   user?: string;
   assignees?: readonly string[];
@@ -373,6 +375,8 @@ export class FakeGitHub {
   #installed = new Map<string, { private: boolean }>();
   #appSlug = "oxc-factory";
   #requests: { method: string; url: string }[] = [];
+  /** The requests the fake answers with an error once, by method and the path's end. */
+  #failures: { method: string; path: string }[] = [];
 
   /** Every request the factory made through the fake, oldest first, for assertions. */
   get requests(): readonly { method: string; url: string }[] {
@@ -418,6 +422,17 @@ export class FakeGitHub {
     this.#tokenRequests = [];
     this.#installed.clear();
     this.#requests = [];
+    this.#failures = [];
+  }
+
+  /**
+   * Makes the next request to `method` whose path ends with `path` fail once with GitHub's 422, as
+   * a write GitHub refused does: a retry after it is answered as usual. A 5xx would be retried by
+   * Octokit itself, which no test wants.
+   */
+  failNext(method: string, path: string): this {
+    this.#failures.push({ method, path });
+    return this;
   }
 
   /** Seeds the repository itself: its owner and name, and its default branch. */
@@ -519,7 +534,7 @@ export class FakeGitHub {
       createdAt: created,
       updatedAt: options.updatedAt ?? created,
       closedAt: options.closedAt ?? null,
-      stateReason: options.state === "closed" ? "completed" : null,
+      stateReason: options.state === "closed" ? (options.stateReason ?? "completed") : null,
       closedBy: options.closedBy ?? null,
       lastEditedAt: options.lastEditedAt ?? null,
       titleRenamedAt: options.titleRenamedAt ?? null,
@@ -796,9 +811,17 @@ export class FakeGitHub {
   /** The handlers that answer the factory's GitHub calls from this repository. */
   handlers(): HttpHandler[] {
     return [
-      // Every call is recorded, then falls through to the handler that answers it.
+      // Every call is recorded, then falls through to the handler that answers it, unless a test
+      // asked for this one to fail once.
       http.all(`${API}/*`, ({ request }) => {
         this.#requests.push({ method: request.method, url: request.url });
+        const { pathname } = new URL(request.url);
+        const index = this.#failures.findIndex(
+          (failure) => failure.method === request.method && pathname.endsWith(failure.path),
+        );
+        if (index === -1) return undefined;
+        this.#failures.splice(index, 1);
+        return HttpResponse.json({ message: "Validation Failed" }, { status: 422 });
       }),
       http.post(`${API}/graphql`, async ({ request }) => await this.#graphql(request)),
       http.get(`${API}/repos/:owner/:repo/installation`, ({ params }) =>
