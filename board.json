@@ -5,14 +5,12 @@
   "direction": {
     "title": "Every agent gets one command reference built from the code",
     "sha256": "8f3362114015747c0ea4afc65a67a228dcfa07a10c964c1586ad789ebcb9ae27",
-    "updated_at": "2026-12-18T06:42:33Z"
+    "updated_at": "2026-12-18T07:11:04Z"
   },
   "base_sha": "dc69d821b13e4ea7ddcc5f4e6af8745c95fac40d",
-  "plan_run": "plan-260-actions-50242147122",
-  "planned_at": "2026-12-18T06:46:56.091Z",
-  "phase": "questions",
-  "questions_round": 1,
-  "summary": "Every agent gets one command reference built from the code: a new `apps/factory/src/commands.ts` lists each comment command, writer label and board action from the exported constants — where it works, who may use it, what blocks it, what a refusal does — and a renderer puts each agent's share into its system prompt. A guard test then fails when prompts, skills or exported constants drift. The drift found is fixed in its own tasks: the verify wording, the unread `.agents/environment.json` keys, the triage hand-off sentence. Three decisions come first.",
+  "plan_run": "tasks-260-answer-260-actions-50245905570-tasks",
+  "planned_at": "2026-12-18T07:22:05.267Z",
+  "summary": "Every agent gets one command reference built from the code: `apps/factory/src/commands.ts` lists each command, writer label and board action from the constants — where it works, who may use it, what blocks it, what a refusal does — and a renderer puts each agent's share into its system prompt, so an agent asked for a write points to one that works. A guard test keeps prompts and skills in step. The drift is fixed too: prompts match the gate (`vp run ready`), unread `environment.json` keys stay parsed with one warn line per run, and the triage hand-off sentence matches what the factory posts.",
   "questions": [
     {
       "id": "q1",
@@ -46,16 +44,186 @@
       "kind": "design"
     }
   ],
-  "outline": [
-    "New `apps/factory/src/commands.ts`: one entry per comment command, writer label and board action, built from the exported constants; each says where it works, who may use it, what blocks it and what a refusal does; a renderer picks each agent's entries. Unit tests beside it.",
-    "Render the reference into the captain, plan, review and triage system prompts, each told which entries it may suggest; fix the triage hand-off sentence and the hard-coded labels and limits in those files.",
-    "Render the reference into the build, bump-deps and rebase system prompts; fix the verify wording there per q2.",
-    "Add the guard test: it fails when a prompt or a skill under `.agents/skills/` names a command or label outside the reference, when a route module exports one the reference omits, or when a prompt hard-codes a label or limit that has a constant.",
-    "Reject unread `.agents/environment.json` keys at parse per q1, keeping `setup`, `env` and `cache_key_files` working; `environment.ts` and its tests.",
-    "Docs last, after the code tasks: README's agent table (the triage row), `docs/agents/captain.md`, `rebase.md` and `environments.md`, and AGENTS.md's code map for the new module."
+  "out_of_scope": [
+    "Wiring the unread `.agents/environment.json` keys — runner backends, self-filing, shadow triage, review scope, pull-request shapes, label prefixes, caps: kept parsed with a warn line instead (q1), left for #225's later tasks.",
+    "The gate reading `checks`: `verify()` keeps hard-coding `vp run ready`, or the repo's `ready:changed` in a fix round (q2).",
+    "Live permission checks in the captain's reply path: no new `hasWriteAccess` call there (q3).",
+    "What agents post — run status, re-asking a review that never started — is #256; this issue covers only what agents are told.",
+    "A target repository's own skills: the guard checks only this repo's `.agents/skills/`.",
+    "The relay's own hard-coded label names in `.github/workflows/relay.yml`'s `if`: `relay.test.ts` already checks its routing; no `.github/` change here.",
+    "This repo's captain answer skill (`.agents/skills/captain/answer/SKILL.md`): it stays as it is; the reference rides in the prompt, so a repo without the skill gets the guidance too."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "One command reference module built from the route constants",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/commands.ts",
+        "apps/factory/src/commands.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/commands.ts",
+        "apps/factory/src/commands.test.ts"
+      ],
+      "brief": "Every prompt hand-writes its own description of the factory's commands and labels, and several have drifted. Nothing holds, in one place, what a person can write to the factory and what each text does.\n\nBuild `apps/factory/src/commands.ts`, the one reference every agent's prompt renders (the direction's proposal 1). Read first the exported constants: `CAPTAIN_COMMAND` (`captain/webhook.ts`), `PLAN_LABELS` and `IMPLEMENT_LABEL` (`plan/webhook.ts`), `REVIEW_COMMAND` and `SKIP_LABEL` plus the re-exported `FIX_COMMAND` (`review/webhook.ts`, `fix-command.ts`), `MERGE_LABEL`, `MERGE_COMMAND`, `REBASE_SKIP_LABEL` (`rebase/webhook.ts`), `TRIAGE_COMMAND` (`triage/webhook.ts`), `SKIP_LABEL` and `STATE_LABELS` (`triage/labels.ts`).\n\nThen the conditions each text gets, from the code that enforces them:\n- whole-comment commands (`/review`, `/merge`, `/triage`: any extra text breaks them) — `review/webhook.ts`, `rebase/webhook.ts`, `triage/webhook.ts`;\n- `/fix <text>`: needs text after the word, is not blocked by `review: skip`, and only acts on the factory's own open build pull request with a board task; elsewhere it is skipped with no reply, and a bad request gets a fixed-phrase reply (`fix-command.ts`, `#fixCommand()` in `review/workflow.ts`);\n- `merge: run` and `/merge` ignore build-branch and bump-deps pull requests (`rebase/webhook.ts`, `rebase/workflow.ts`);\n- `plan: run` refuses an issue that already has a board (`plan/workflow.ts`); `implement: run` builds a scoped issue without a plan;\n- board actions: a writer ticks an option box in the board's status comment, or quote-replies a `Question qN:` or `Task tNN:` line (`plan/answers.ts`);\n- who may use what: commands need push access, checked live (`hasWriteAccess` in `github.ts`); any org member may mention the captain (`mayAskCaptain()` in `captain/command.ts`); nothing a bot writes triggers anything (the relay skips bot senders and each route checks again).\n\nEntries hold person-written texts only: the mention, the four commands, the writer labels (`plan: run`, `plan: approved`, `plan: stop`, `implement: run`, `merge: run`) and the three skip labels. The factory's own label names (`plan: ready`, `plan: planning`, `plan: building`, triage's state labels) get a short second list, \"labels the factory sets itself\", so the guard's coverage rule (t04) is uniform. Build every text from the exported constants, never a literal. Per q3, each entry states: the exact text; where it works (issue or pull request; anyone's or the factory's own); who may use it and how that is checked; what blocks it (a skip label, a bot author, extra text, a closed pull request); and what a refusal does (a fixed-phrase reply, or silence).\n\nExport a renderer that returns one agent's share as prompt-ready Markdown (`captain`, `plan`, `review`, `triage`, `build`, `rebase`, `bump-deps`). Pure module, no I/O. Unit-test beside it: the entries' fields, and each agent's non-empty share (the captain holds every person-written entry).",
+      "done": [
+        "`apps/factory/src/commands.ts` imports every exported command and label constant from the route modules and holds no literal command or label text.",
+        "Every person-written text has an entry stating where it works, who may use it and how that is checked, what blocks it, and what a refusal does; the factory's own label names are covered on a separate list.",
+        "A renderer picks one agent's entries as prompt-ready Markdown, and `apps/factory/src/commands.test.ts` unit-tests the entries' fields and the per-agent shares.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Render the reference into the captain, plan, review and triage prompts",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts",
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        "apps/factory/src/review/prompt.ts",
+        "apps/factory/src/review/prompt.test.ts",
+        "apps/factory/src/triage/prompt.ts"
+      ],
+      "changes": [
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts",
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        "apps/factory/src/review/prompt.ts",
+        "apps/factory/src/review/prompt.test.ts",
+        "apps/factory/src/triage/prompt.ts"
+      ],
+      "brief": "The captain's prompt names no command: a repository without `.agents/skills/captain/answer/SKILL.md` gives it no guidance at all. The plan prompt hard-codes its limits, the triage prompt's hand-off sentence contradicts what the factory itself posts, and none of these four prompts says when a command works or who may use it.\n\nDepends on t01 for the renderer. In each of the four system prompts — `captain/prompt.ts`, `plan/prompt.ts`, `review/prompt.ts`, `triage/prompt.ts` — render the reference section and name the entries that agent may suggest to a person. Per q3, the section states each entry's access rule; the agent suggests a command and says who can use it, without claiming the asker can. No new permission calls: `captain/command.ts`, `captain/webhook.ts` and the workflows stay unchanged.\n\nReasonable shares, yours to tune: the captain holds every entry; the plan agent the plan labels and the board actions; review the `/fix` hand-over, `merge: run` / `/merge` and `review: skip`; triage `implement: run`, `plan: run`, `/triage` and `plan: approved`.\n\nFix the drift in these files:\n- `triage/prompt.ts` says the factory hands a confirmed bug to its plan agent, \"which builds the fix\". Triage always sends `approved: false` (`bugHandOff()` in `triage/report.ts`), and its own comment (`renderHandOff()`) says the board waits for a writer's `plan: approved`. Make the prompt say what the comment says.\n- `triage/prompt.ts:32` hard-codes `implement: run` and `plan: run`: take the texts from the reference module.\n- `plan/prompt.ts:41` hard-codes \"At most 12 tasks and 5 questions\": interpolate `MAX_TASKS` and `MAX_QUESTIONS` from `plan/board.ts`, as the line above already interpolates `STEP_BUDGETS`.\n\nKeep each prompt's rules as they are (the captain only replies, and never writes): the reference is data about the factory, not a new permission. Update `captain/prompt.test.ts`, `plan/prompt.test.ts` and `review/prompt.test.ts` for the new section and sentences.",
+      "done": [
+        "The captain, plan, review and triage system prompts each contain a reference section from `commands.ts` naming the entries that agent may suggest, each entry stating its access rule (q3); `captain/command.ts` and the captain workflow are unchanged.",
+        "The triage prompt's hand-off sentence matches `bugHandOff()` in `triage/report.ts`: the plan agent writes a one-task board that waits for a writer's `plan: approved`.",
+        "`triage/prompt.ts` takes `implement: run` and `plan: run` from the reference module, and `plan/prompt.ts` interpolates `MAX_TASKS` and `MAX_QUESTIONS` from `plan/board.ts`; no label or limit text is hard-coded in the four prompts.",
+        "`captain/prompt.test.ts`, `plan/prompt.test.ts` and `review/prompt.test.ts` cover the new section and the fixed sentences; `vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Build, bump-deps and rebase prompts: reference section, verify wording",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts",
+        "apps/factory/src/bump-deps/prompt.ts",
+        "apps/factory/src/rebase/prompt.ts",
+        "apps/factory/src/rebase/prompt.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts",
+        "apps/factory/src/bump-deps/prompt.ts",
+        "apps/factory/src/rebase/prompt.ts",
+        "apps/factory/src/rebase/prompt.test.ts"
+      ],
+      "brief": "The build, rebase and bump-deps prompts tell the agent to run \"the skill's verification, `vp run ready` unless it names another command\" (`build/prompt.ts:454`, `rebase/prompt.ts:39,126`; `bump-deps/prompt.ts:32` says \"the skill's verification command\"). But the gate hard-codes its check: `verify()` in `sandbox-agent.ts` always runs `vp run ready`, or the repo's own `ready:changed` in a fix round when the root `package.json` defines that script. An agent that follows a skill's other command passes its own check and is still refused.\n\nPer q2, the prompts match the gate, not the other way round:\n- the build fix-round prompt (`:454`) says the factory runs `vp run ready`, or the repo's `ready:changed` in a fix round when `package.json` defines it, and that the agent runs the same;\n- the rebase prompt (`:39` in the rules, `:126` in the rebase instructions) and the bump-deps prompt (`:32`) name `vp run ready` as the check the factory runs, with no \"unless the skill names another\".\nThe other verify mentions in `build/prompt.ts` (`:418`, `:529`, `:538`) already match the gate; leave them.\n\nAlso render the reference section from t01 into the three system prompts, naming the entries each may suggest (build: its pull request's `/fix` and review; rebase: `merge: run`, `/merge`, `rebase: skip`; bump-deps: the smallest share — for example knowing that `/fix` does not work on its own pull request). And take label texts from the reference module instead of literals: `build/prompt.ts:40,160,401` hard-code `implement: run`.\n\nUpdate `build/prompt.test.ts` and `rebase/prompt.test.ts` (bump-deps has no prompt test).",
+      "done": [
+        "The \"skill's verification\" spots (`build/prompt.ts:454`, `rebase/prompt.ts:39,126`, `bump-deps/prompt.ts:32`) are gone: each names `vp run ready`, and the build fix-round prompt the repo's `ready:changed` rule, as the gate runs it (q2).",
+        "The build, bump-deps and rebase system prompts each contain the reference section naming the entries that agent may suggest.",
+        "`build/prompt.ts` takes `implement: run` from the reference module, not a literal (lines 40, 160, 401).",
+        "`build/prompt.test.ts` and `rebase/prompt.test.ts` cover the changes; `vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "The guard test that keeps prompts, skills and constants in step",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/commands-drift.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/commands-drift.test.ts"
+      ],
+      "brief": "Nothing checks that prompts, skills and the exported constants stay in step; each prompt hand-writes its own description, and they drift.\n\nDepends on t01–t03: the guard can only pass once the renders have landed. Build `apps/factory/src/commands-drift.test.ts`. Read first `relay.test.ts`, which shows both halves of the pattern in this repo: it imports every route module (`* as planWebhook`, ...) and reads repository files as text with Vite's `?raw` (`import RELAY_TEXT from \"../../../.github/workflows/relay.yml?raw\"`). Take the covered texts from `commands.ts`.\n\nThe guard fails when:\n1. any prompt (the seven `prompt.ts` files) or any skill under this repo's `.agents/skills/` names a slash command or label the reference does not hold — a target repository's own skills stay unchecked;\n2. a route module (`captain/`, `plan/`, `review/`, `rebase/`, `triage/` `webhook.ts`, plus `triage/labels.ts` and `fix-command.ts`, which `relay.test.ts` also treats as route modules) exports a command or label constant the reference leaves out;\n3. a prompt hard-codes a label or a limit that has a constant: the reference's label texts must come from the module, and the plan limits (`MAX_TASKS`, `MAX_QUESTIONS` in `plan/board.ts`, `STEP_BUDGETS` in `build/budget.ts`) from their constants.\n\n\"Prompts\" means the exported prompt strings or their sources; say in the test which, and keep doc comments out of the scan if that is cleaner. Prove the guard detects: the test's own cases feed it a bad prompt text, a bad skill text and a left-out constant, and assert each is flagged. It must pass on the repo as merged from t01–t03.",
+      "done": [
+        "The guard test fails on each of the three failure modes when its own cases feed it a fixture with that drift: a prompt or skill text naming a command or label outside the reference, a route module exporting one the reference leaves out, and a prompt hard-coding a label or limit that has a constant.",
+        "The guard test passes on the prompts, `.agents/skills/` and exported constants as merged from t01–t03.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Warn on the unread `.agents/environment.json` config keys",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/environment.ts",
+        "apps/factory/src/environment.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/environment.ts",
+        "apps/factory/src/environment.test.ts"
+      ],
+      "brief": "Only `setup`, `env` and `cache_key_files` of `.agents/environment.json` are read. The config keys parsed in `configFields` (`environment.ts:283-459`: `instance`, `build_timeout_ms`, `sandbox`, `checks`, `build_cache`, `pull_request`, `labels`, `triage`, `agents`, `self_filing_max_per_day`, `review`) go nowhere — `readRepositoryConfig()`, `sandboxLimits()`, `sandboxAllowed()` and `filedPerDay()` have no caller outside tests — and the comment on `checks` claims they are \"the checks `verify()` runs\" while `verify()` hard-codes its own. A repository that sets one gets no error and no effect.\n\nPer q1, keep and warn; nothing is rejected. Keep the schema exactly as it is: every key still parses, and `setup`, `env` and `cache_key_files` keep working untouched. Add one warn line per run naming each unread key the repository's file actually sets:\n- a pure helper that takes the file's JSON and returns the config keys it names — the unread set is every `configFields` key, since nothing reads any of them; a file that names none yields an empty list;\n- the `log(..., \"warn\")` call in `readConfigFile()`, which each run reaches once through `readEnvironment()` from `prepare()` in `steps.ts`; name the event in the file's existing style (`environment-invalid`, `environment-read`).\n\nAlso fix the `checks` comment: it must say that nothing reads the key yet, the way AGENTS.md's code map notes that `auto_merge[\"triage-fix\"]` still parses and nothing reads it.\n\nUnit tests in `environment.test.ts`: a file setting config keys parses unchanged and names them; a file holding only the environment's own keys logs nothing; the helper's list matches `configFields`.",
+      "done": [
+        "A `.agents/environment.json` that sets `checks` or any other config key still parses and loses nothing; `setup`, `env` and `cache_key_files` behave exactly as before.",
+        "A run that reads an environment file holding config keys logs one warn line naming each key the file sets; a file without config keys logs none (q1).",
+        "The `checks` comment in `environment.ts` no longer says `verify()` runs them.",
+        "`environment.test.ts` covers the helper and the log; `vp run ready` passes."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Docs: triage row, rebase's check, environments' keys, the code map",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05"
+      ],
+      "files": [
+        "README.md",
+        "AGENTS.md",
+        "docs/agents/"
+      ],
+      "changes": [
+        "README.md",
+        "AGENTS.md",
+        "docs/agents/environments.md",
+        "docs/agents/rebase.md"
+      ],
+      "brief": "The board's last task, after t01–t05 merged, so the clone holds their code; read their changes first.\n\n- README.md: the agent table's triage row repeats the triage prompt's old claim (\"hands it to the plan agent, which builds the fix\"). Say the plan agent writes a one-task board that waits for a writer's `plan: approved` — `docs/agents/triage.md` already says it right. In the \"Each agent follows a skill...\" paragraph, add one sentence: every agent's prompt also carries the factory's command reference, so it can point a person to the command that works even where a repository commits no skill.\n- AGENTS.md code map: add `commands.ts` to the `src/` list — the reference every agent's prompt renders, built from the route modules' exported constants, with `commands-drift.test.ts` keeping prompts, skills and constants in step. Extend the `environment.ts` entry with the unread-config-keys warn line from t05.\n- docs/agents/environments.md: after the `cache_key_files` bullet, note the config keys (`instance`, `build_timeout_ms`, `sandbox`, `checks`, `build_cache`, `pull_request`, `labels`, `triage`, `agents`, `self_filing_max_per_day`, `review`): they parse, nothing reads them yet, and each run logs one warn line naming the ones the file sets (q1).\n- docs/agents/rebase.md: the Checks section (`:68`) says \"`vp run ready`. This is the skill's verification command, `vp run ready` unless the skill names another one\", and step 4 (`:50`) says \"It runs the skill's verification\". Per q2, say the factory itself runs `vp run ready` on the rebased workspace, and the agent runs it too.",
+      "done": [
+        "README's triage row says the plan agent writes a one-task board that waits for a writer's `plan: approved`.",
+        "AGENTS.md's code map lists `commands.ts` with its guard test, and the `environment.ts` entry mentions the unread-config-keys warn line.",
+        "`docs/agents/environments.md` documents the parsed-but-unread config keys and the warn line (q1); `docs/agents/rebase.md`'s Checks section names `vp run ready` as the factory's own check, with no skill-named alternative (q2).",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
