@@ -5,14 +5,12 @@
   "direction": {
     "title": "Agents load extra skills on demand, from an index in their prompt",
     "sha256": "032dbef93513644411d2bff8350f2259df7a14310cac90dfeac25e24712f3c60",
-    "updated_at": "2026-12-18T08:10:59Z"
+    "updated_at": "2026-12-18T08:40:47Z"
   },
   "base_sha": "dc69d821b13e4ea7ddcc5f4e6af8745c95fac40d",
-  "plan_run": "plan-262-actions-50254430320",
-  "planned_at": "2026-12-18T08:16:19.094Z",
-  "phase": "questions",
-  "questions_round": 1,
-  "summary": "Extra skills on demand: beside the core skill (unchanged, still whole in the prompt), a repository may commit optional skills. One read step per run lists `.agents/skills/` at the commit it already trusts, stores the bodies in the agent's Durable Object, and puts a one-line index in each prompt; a new `load_skill` tool returns a skill's text, with no GitHub call and no sandbox read. Loads are logged and shown on the run page, compaction drops loaded text, the eval gains a `skills-loaded` criterion, and this repository gets its first extra skill. #260's command reference stays in the system prompt.",
+  "plan_run": "tasks-262-answer-262-actions-50258902224-tasks",
+  "planned_at": "2026-12-18T08:56:27.054Z",
+  "summary": "Extra skills on demand: beside the core skill (unchanged, still whole in the prompt), a repository may commit optional skills. One read step per run lists `.agents/skills/` at the commit it already trusts, stores the bodies in the agent's Durable Object, and puts a one-line index in each prompt; a new `load_skill` tool returns a skill's text, with no GitHub call and no sandbox read. Loads are logged and shown on the run page, compaction drops loaded text, the eval gains a `skills-loaded` criterion, and this repository commits its first extra skill. #260's reference stays in the prompt.",
   "questions": [
     {
       "id": "q1",
@@ -43,22 +41,339 @@
       },
       "recommended": "a",
       "kind": "design"
+    },
+    {
+      "id": "q4",
+      "text": "Which extra skill does this repository commit first, for the eval's first two cases? It lands in the folders q1 chose, and the two cases measure loading it.",
+      "options": {
+        "a": "A build skill for adding a `docs/agents/` page, in `.agents/skills/build/<name>/SKILL.md` (the direction's example). It reaches only the build agent; both cases are build cases.",
+        "b": "A shared skill on writing repository docs, in `.agents/skills/shared/<name>/SKILL.md`: every agent may load it, and the two cases can be a plan case and a build case.",
+        "c": "A triage skill for reproducing a bug before a hand-off, in `.agents/skills/triage/<name>/SKILL.md`; the cases are triage cases."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t08"
+      ]
     }
   ],
-  "outline": [
-    "Skills module (new): parse SKILL.md front matter, check name against the folder, enforce the limits (30 skills, 300-char description, 32 KB body, 256 KB total), hold the factory's own skills, drop name clashes; unit tests.",
-    "Read step in steps.ts: one recursive git trees call over .agents/skills/ at the trusted commit, read each extra SKILL.md blob, build the index, log names, sizes and skill-invalid reasons; unit tests.",
-    "Storage and the load_skill tool in sandbox-agent.ts: bodies keyed by run behind the generation check, answers from storage, unknown name lists names, a repeat load gets a short note, 8 loads a turn; skill-loaded log and turn-end.skillsLoaded.",
-    "Turn every workflow's read-skill step into read-skills and pass the index into each prompt: plan, build (keeping the review agent's set for the self-review), review and rebase at baseSha, captain; triage and bump-deps move to the API read at headSha.",
-    "Prompts: a <skills> index under the core skill in all eight prompts, the new tag in each escapeWrapperTags list, in CAPTAIN_WRAPPED_TAGS and in WRAPPED_TAGS, and the load rules in the system prompt.",
-    "Compaction: renderMessage() replaces a load_skill result with 'skill <name> was loaded'; the summarize prompt says the next turn can load it again.",
-    "Run page on the website (apps/website/src/): the index the run got, the skills it loaded, and the skills left out with their reasons.",
-    "Eval: load_skill in the eval's tool loop with the same name, description and answers; a case may carry skills and expected.loads; the skills-loaded criterion passes when the expected loads come before the first write_file (or the plan's report).",
-    "This repository's first extra skill (per q1) and two cases that use it, one where it applies and one where it does not; both models run and the report is posted on the issue.",
-    "Docs, last: docs/adding-agents.md part A, the AGENTS.md code map and the agent pages that change; a maintainer checks the eval report after the deploy."
+  "out_of_scope": [
+    "#260's command reference stays in every agent's system prompt, as #260 plans; moving it into a factory skill is out of this direction (its Q3, option a).",
+    "No files beside `SKILL.md` in a skill: no `references/` and no `scripts/` (q2, option a); `load_skill` takes a name only.",
+    "No new key in `.agents/environment.json` (q3, option a): committing an extra skill is the opt-in.",
+    "Factory-shipped skills: the module holds the empty list and the clash rule; shipping a real factory skill is later work.",
+    "Core skills stay as they are: whole in the prompt, required, and read at the commit each agent reads them at today.",
+    "The eval measures and never gates; no run is ever blocked on a skill load."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Skills module: front matter, folder rule, limits, index lines, load answers",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/skills.ts",
+        "apps/factory/src/skills.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/skills.ts",
+        "apps/factory/src/skills.test.ts"
+      ],
+      "brief": "Today each agent reads exactly one skill, its `SKILL_PATH`, pasted whole into its prompt; there is nowhere for a new ability's instructions to live. This task adds the pure, shared module every other task builds on.\n\nRead first: `readSkillAt()` in `apps/factory/src/steps.ts` (what fails a read today), `WRAPPED_TAGS` in `apps/factory/src/compaction.ts`, part A of `docs/adding-agents.md`, and one skill in `.agents/skills/` for the Agent Skills format (front matter with `name` and `description`).\n\nCreate `apps/factory/src/skills.ts` with `apps/factory/src/skills.test.ts` beside it:\n- Types: one index entry (name, description, characters, blob sha) and the stored set (name to body).\n- `parseSkillFrontMatter()`: `name` and `description` only; the `name` must match the folder the `SKILL.md` sits in; the description is capped at 300 characters.\n- The folder rule the answer to q1 chose: `.agents/skills/<agent>/<name>/SKILL.md` reaches that agent, `.agents/skills/shared/<name>/SKILL.md` reaches every agent, and today's core skills (`.agents/skills/<agent>/SKILL.md`, the captain's `captain/answer`) are never extras.\n- Limits: at most 30 extras in one index, a body at most 32 KB, all extras together at most 256 KB, at most 8 loads in one turn.\n- Factory skills: the list starts empty, but the rule is tested: a repository skill with the same name as a factory one is left out, and the factory's wins.\n- `buildSkills()`: from (path, text) pairs to the index, the bodies, and the skills left out, each with its reason (a limit, bad front matter, a name that does not match the folder, a name clash).\n- Prompt pieces every agent reuses: the `<skills>` index lines (name and description only, never a path; an empty index renders no lines, so a caller that passes nothing changes nothing), the `load_skill` tool's name and description, the load-rules sentence for system prompts (direction section 4, word for word), and `loadSkillAnswer()`: the body wrapped in `<skill name=\"…\">`, an unknown name answered with the list of names, a repeat load in a turn answered with a short note, and a note past the load cap instead of an error.\n\nKeep the module pure: no GitHub client, no Durable Object, no import from a prompt file.",
+      "done": [
+        "`apps/factory/src/skills.test.ts` exists and passes (vite-plus/test): front matter, name vs folder, the folder rule from q1, every limit, the factory-wins clash, the index lines, and the four load answers.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Read-skills helper in steps.ts: one trees call, blobs, index, skill-invalid",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/steps.ts",
+        "apps/factory/src/steps.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/steps.ts",
+        "apps/factory/src/steps.test.ts"
+      ],
+      "brief": "The workflows read one skill through `readSkillAt()` at a commit they already trust. This task adds the one-call listing of every skill at that same commit, so later tasks can store the extra bodies and put an index in each prompt.\n\nRead first: `readSkillAt()` in `apps/factory/src/steps.ts` and the `fileAt()`/`entryAt()` helpers in `apps/factory/src/github.ts`. `workers-test/fakes/github.ts` (`#listTree()`) already serves a recursive tree listing and blob reads, so the fake needs no change.\n\nIn `steps.ts`, add `readSkillsAt(github, ref, sha, agent)`:\n- The core skill exactly as today, still through `readSkillAt()`.\n- One recursive `git.getTree` at the commit for `.agents/skills/` (a single call that filters the prefix, or a short walk from the commit's tree; never one call per skill).\n- Every extra `SKILL.md` the t01 folder rule picks for `agent`, read as a blob through the Git Data API (base64 to text with `decodeBase64Utf8`), then parsed by t01's `buildSkills()`.\n- The return: the core text, the index (names, descriptions, sizes, hashes) and the bodies; the caller stores the bodies and passes on only the index.\n- Logs: names and sizes, never bodies - one event for the index the agent got, and one `skill-invalid` event per skill left out, with the reason.\n\nNothing is read from a sandbox and nothing from a pull request's head: the caller passes the commit it already trusts. Add `apps/factory/src/steps.test.ts` with a stub GitHub client: extras found per the folder rule, the core excluded, an invalid skill dropped with a reason, and a repository with no `.agents/skills/` giving an empty index.",
+      "done": [
+        "`readSkillsAt()` in `steps.ts` returns the core skill text, the index (names, descriptions, sizes, hashes) and the bodies, after one recursive trees call at the commit the caller passes.",
+        "`apps/factory/src/steps.test.ts` exists and passes with a stub GitHub client: extras per the folder rule, the core excluded, an invalid skill dropped with a reason, no `.agents/skills/` gives an empty index.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "load_skill tool, skill storage, compaction, and the plan agent's index",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/sandbox-agent.ts",
+        "apps/factory/src/turn-metrics.ts",
+        "apps/factory/src/turn-metrics.test.ts",
+        "apps/factory/src/compaction.ts",
+        "apps/factory/src/compaction.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts",
+        "apps/factory/src/workers-test/workflows/models.test.ts",
+        "apps/factory/src/workers-test/workflows/compaction.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/sandbox-agent.ts",
+        "apps/factory/src/turn-metrics.ts",
+        "apps/factory/src/turn-metrics.test.ts",
+        "apps/factory/src/compaction.ts",
+        "apps/factory/src/compaction.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts",
+        "apps/factory/src/workers-test/workflows/compaction.test.ts"
+      ],
+      "brief": "This task delivers the first working slice: the `load_skill` tool, where its text is kept, what a load does to a long conversation, and the plan agent using all of it end to end.\n\nRead first: in `apps/factory/src/sandbox-agent.ts` - `getTools()`, `beforeTurn()` (the `activeTools` list), `#generations` with `#sandboxTool()` (the generation check to copy), `#currentRunId()`, `resetConversation()`; then `turn-metrics.ts` (`turnEndFields`), `compaction.ts` (`renderMessage()`, `isProtectedMessage()`, `summaryPrompt()`, `WRAPPED_TAGS`), `plan/workflow.ts` (the `read-skill` step and `#questionsRound`) and `plan/prompt.ts` (`SYSTEM_PROMPT`, `questionsPrompt()`, `planPrompt()`, `escapeWrapperTags()`).\n\nIn `SandboxAgent`:\n- `storeSkills(runId, set, bodies, attempt)`: the extra skills' bodies in Durable Object storage, keyed by run and by set name (the build agent keeps a second set), replaced on each run, and checked against the current generation as the sandbox operations are, so a stale attempt cannot leave or overwrite a set. Clear the previous run's entry when a new run stores its own.\n- `load_skill({ name })` in `getTools()` and in `beforeTurn()`'s `activeTools`: it answers from that storage only - never GitHub, never `/workspace`. An unknown name answers with the list of names, a repeat load in the same turn with the short note, a load past the 8-load cap with a note; none is an error that ends the turn.\n- Log `skill-loaded` (run, skill, set) on each load, and let `turn-end` carry `skillsLoaded` through `turn-metrics.ts`.\n\nIn `compaction.ts`: `renderMessage()` replaces a `load_skill` part's output with a short \"skill `<name>` was loaded\", by tool name the way the report tool is treated, and keeps the message's other tool calls; `WRAPPED_TAGS` gains `skills`; `summaryPrompt()` tells the next turn it can call `load_skill` again.\n\nThe plan agent, the first consumer: the `read-skill` step becomes `read-skills` at `headSha` - t02's helper, `storeSkills` to the agent's Durable Object inside the step, and a step result that carries the core text and the index only. `questionsPrompt()` and `planPrompt()` take the index as an optional field of the input object they already take (so the eval and any other caller compile unchanged) and list it in `<skills>` below the skill; `escapeWrapperTags()` gains the tag; `SYSTEM_PROMPT` gains the load-rules sentence from t01.\n\nWorkers tests: in `plan.test.ts`, seed an extra skill in the fake repository, assert the index in the prompt, and script a `load_skill` call (the text comes back; a second call gets the note). In `compaction.test.ts`, prove a load's text never reaches a summary while the other tool calls of the same message do. Keep `models.test.ts` passing.",
+      "done": [
+        "`load_skill` is in `SandboxAgent.getTools()` and `activeTools`, and answers from Durable Object storage keyed by run (generation-checked): no GitHub call, no `/workspace` read.",
+        "An unknown name answers with the list of names; a repeat load in a turn gets the short note; the 8-load cap holds; `skill-loaded` is logged and `turn-end` carries `skillsLoaded` (`turn-metrics.test.ts`).",
+        "`renderMessage()` keeps a loaded skill's text out of summaries and keeps the other tool calls of the same message; `skills` is in `WRAPPED_TAGS`; the summarize prompt says a load can happen again (`compaction.test.ts`).",
+        "The plan workflow's step is `read-skills` at `headSha`; `questionsPrompt()` and `planPrompt()` take an optional index and list it in `<skills>` below the skill.",
+        "`workers-test/workflows/plan.test.ts` scripts a `load_skill` call end to end (text returned, repeat note); `compaction.test.ts` proves a load never reaches a summary; `models.test.ts` passes.",
+        "`vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Build agent: read-skills, the review set for the self-review, index in prompts",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts",
+        "apps/factory/src/workers-test/workflows/build.test.ts",
+        "apps/factory/src/workers-test/workflows/fix-retry.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts",
+        "apps/factory/src/workers-test/workflows/build.test.ts",
+        "apps/factory/src/workers-test/workflows/fix-retry.test.ts"
+      ],
+      "brief": "The same change as the plan agent's (t03), on the build agent, plus the second skill set.\n\nRead first: `build/workflow.ts` - the `read-skill` step (a missing core skill still fails the task with `kind: \"skill\"`) and `read-review-skill` (reads the review skill for the self-review turn, tolerating a missing one); `build/prompt.ts` - `buildPrompt()` (the `<skill>` block), the self-review prompt, `escapeWrapperTags()`, `SYSTEM_PROMPT`. `build/agent.ts`'s `beforeTurn()` spreads the base config, so the base `activeTools` already carries `load_skill`.\n\n- The `read-skill` step becomes `read-skills` at `headSha`: t02's helper for the build agent's own skills, `storeSkills` into the \"own\" set, the step returns the core text and the index only. A missing core skill still fails the task; a bad extra skill still just logs.\n- `read-review-skill` reads the review agent's extra skills too (t02's helper with the review agent's name) and stores them in the second set; the self-review prompt lists that index below the review skill.\n- `buildPrompt()` and the self-review prompt take an optional index and list it in `<skills>` below the skill; `escapeWrapperTags()` gains the tag; `SYSTEM_PROMPT` gains the load rules. The fix-round and gate prompts need no change.\n\nTests: `build.test.ts` seeds an extra build skill and a review extra, and shows the build extra in the implement prompt's index and the review extras in the self-review prompt; the `read-review-skill` result carries the index, not bodies. `fix-retry.test.ts` keeps passing.",
+      "done": [
+        "`read-skills` at `headSha` stores the build agent's own set; `read-review-skill` also reads the review agent's extra skills into the second set; step results carry the index, not bodies.",
+        "The implement and self-review prompts list the index in `<skills>` below the skill; `<skills>` is in `escapeWrapperTags()`; the load rules are in the system prompt.",
+        "`build.test.ts` shows a build extra in the implement index and the review extras in the self-review prompt; `fix-retry.test.ts` passes.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Review and rebase agents: read-skills at baseSha, index in prompts",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/review/prompt.ts",
+        "apps/factory/src/review/prompt.test.ts",
+        "apps/factory/src/rebase/workflow.ts",
+        "apps/factory/src/rebase/prompt.ts",
+        "apps/factory/src/rebase/prompt.test.ts",
+        "apps/factory/src/workers-test/workflows/re-review.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/review/prompt.ts",
+        "apps/factory/src/review/prompt.test.ts",
+        "apps/factory/src/rebase/workflow.ts",
+        "apps/factory/src/rebase/prompt.ts",
+        "apps/factory/src/rebase/prompt.test.ts",
+        "apps/factory/src/workers-test/workflows/re-review.test.ts"
+      ],
+      "brief": "Review and rebase read their skill at `baseSha`, the commit they work on top of, so a pull request cannot change how it is reviewed or rebased. Keep exactly that, and add the extras at the same commit.\n\nRead first: `review/workflow.ts` and `rebase/workflow.ts` (both `read-skill` steps at `prepared.baseSha`), `review/prompt.ts` and `rebase/prompt.ts` (`reviewPrompt()`, `rebasePrompt()`, `escapeWrapperTags()`, both `SYSTEM_PROMPT`s), and `workers-test/workflows/re-review.test.ts` (how the fake repository is seeded).\n\n- Both steps become `read-skills` at `baseSha`: t02's helper, `storeSkills` inside the step, the step returns the core text and the index.\n- Both prompts take an optional index and list it in `<skills>` below the skill; both `escapeWrapperTags()` gain the tag; both system prompts gain the load rules.\n- In `re-review.test.ts`, seed an extra skill on the default branch and a different one on the pull request's head: the index comes from `baseSha` only. That is the direction's done condition - a pull request that adds or changes a skill changes no index - made into a test.",
+      "done": [
+        "Both workflows' step is `read-skills` at `prepared.baseSha`, storing the set and returning the index.",
+        "Both prompts list the index in `<skills>` below the skill, with the tag escaped and the load rules in each system prompt.",
+        "`re-review.test.ts` shows an extra skill seeded on the pull request's head in no index, and one on the base branch in it and loadable.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Triage and bump-deps: move to the API read at headSha, index in prompts",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/triage/workflow.ts",
+        "apps/factory/src/triage/prompt.ts",
+        "apps/factory/src/bump-deps/workflow.ts",
+        "apps/factory/src/bump-deps/prompt.ts",
+        "apps/factory/src/sandbox-agent.ts",
+        "apps/factory/src/workers-test/workflows/triage.test.ts",
+        "apps/factory/src/workers-test/workflows/second.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/triage/workflow.ts",
+        "apps/factory/src/triage/prompt.ts",
+        "apps/factory/src/bump-deps/workflow.ts",
+        "apps/factory/src/bump-deps/prompt.ts",
+        "apps/factory/src/sandbox-agent.ts",
+        "apps/factory/src/workers-test/workflows/triage.test.ts",
+        "apps/factory/src/workers-test/workflows/second.test.ts"
+      ],
+      "brief": "Triage and bump-deps still read their skill from the sandbox with `cat` (`SandboxAgent.readSkill()`), after the default branch's install ran there. They move to the API read at their `headSha`, so every agent reads skills the same way.\n\nRead first: `triage/workflow.ts` (`read-skill` after `prepare`), `bump-deps/workflow.ts` (`read-skill` and the user message that pastes the skill), `triage/prompt.ts` (`investigatePrompt()`), `bump-deps/prompt.ts` (`SYSTEM_PROMPT`), `workers-test/workflows/triage.test.ts` (the fake sandbox scripts `cat -- .agents/skills/triage/SKILL.md`) and `second.test.ts` (bump-deps).\n\n- Both steps become `read-skills` through t02's helper at `headSha`, with a `connectApp` client in the step as the other steps there already do; `storeSkills` inside the step; the step returns the core text and the index.\n- Both prompts list the index in `<skills>` below the skill; the tags and the load rules go where t03 put the plan agent's.\n- Remove `SandboxAgent.readSkill()` from `sandbox-agent.ts`: after this, nothing calls it (triage and bump-deps were the only callers; check with a search).\n\nTests: seed the skill as repository files instead of scripting `cat`; `triage.test.ts` shows an extra triage skill in the investigate prompt's index; `second.test.ts` keeps passing.",
+      "done": [
+        "Triage and bump-deps read the core skill and the extras through the API at their `headSha`; `SandboxAgent.readSkill()` is removed and nothing references it.",
+        "Both prompts list the index in `<skills>` below the skill, tag escaped, load rules in the system prompt.",
+        "`triage.test.ts` seeds the skill as repository files (no `cat` script) and shows an extra in the index; `second.test.ts` passes.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "Captain: read-skills, load_skill before the sandbox, index in the answer prompt",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts",
+        "apps/factory/src/captain/agent.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts",
+        "apps/factory/src/captain/agent.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts"
+      ],
+      "brief": "The captain reads its core skill from `captain/answer` at the default branch's head. Its `beforeTurn()` replaces the active tool list, so the base's new `load_skill` entry does not reach a captain turn by itself.\n\nRead first: `captain/workflow.ts` (the `read-skill` step at `config.headSha`), `captain/prompt.ts` (`CAPTAIN_WRAPPED_TAGS`, the `<skill>` block, `escapeWrapperTags()`), `captain/agent.ts` (`SANDBOX_TOOLS`, `getTools()`, `beforeTurn()`), `workers-test/workflows/captain.test.ts`.\n\n- The step becomes `read-skills` at `headSha`: t02's helper (the t01 folder rule gives the captain every skill under `.agents/skills/captain/<name>/` and `.agents/skills/shared/<name>/`, with `captain/answer` as the core), `storeSkills` inside the step, the index returned.\n- The answer prompt lists the index in `<skills>` below the skill; `CAPTAIN_WRAPPED_TAGS` gains `skills`; the system prompt gains the load rules.\n- `load_skill` must be active on every captain turn, before a sandbox exists: add it to the `beforeTurn()` active list in `captain/agent.ts`, not to `SANDBOX_TOOLS` (those switch on only when a sandbox runs).\n\nTest: `captain.test.ts` seeds an extra skill and proves a turn with no sandbox can load it.",
+      "done": [
+        "The captain's step is `read-skills` at `headSha`; the answer prompt lists the index in `<skills>`; `CAPTAIN_WRAPPED_TAGS` names `skills`.",
+        "`load_skill` answers on a captain turn with no sandbox (`captain.test.ts` proves the load), because `beforeTurn()` keeps it active.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t08",
+      "title": "Eval: load_skill, skills-loaded criterion, the first extra skill and its cases",
+      "depends_on": [
+        "t01",
+        "t03",
+        "t04",
+        "t05"
+      ],
+      "files": [
+        "apps/factory/src/eval/",
+        ".agents/skills/build/",
+        ".agents/skills/shared/",
+        ".agents/skills/triage/"
+      ],
+      "brief": "The eval has its own tool loop, so it must offer `load_skill` itself, with the same name, description and answers as production, and measure whether a run loads a skill when it should.\n\nRead first: `eval/gateway.ts` (`TOOL_DEFINITIONS`, `gatewayTools()`), `eval/harness.ts` (`TURN_TOOLS`, `CHANGE_TOOLS`, the loop, the `planPrompt()` call), `eval/change.ts` (the `buildPrompt()` and `reviewPrompt()` calls), `eval/tools.ts`, `eval/case.ts` (the case schema and `expected`), `eval/score.ts` (`CRITERIA`, `scoreCase()`), `eval/report.ts`, one case file in `eval/cases/`, and `docs/agents/eval.md`.\n\n- Offer `load_skill` in the plan and change turns, with the name and description t01 exports; it answers from the case's skills through t01's `loadSkillAnswer()`, so an unknown name lists names and a repeat gets the note.\n- A case may carry `skills` (name, description, body) and `expected.loads`. The harness builds the turn's index from the case's skills - plus the skills at the case's clone when that is cheap to read from the clone - and passes it to the prompt functions through the optional index field t03, t04 and t05 added.\n- A new criterion `skills-loaded`: it passes when every expected skill was loaded before the turn's first `write_file`, or for a plan case before its report. It measures and never gates, like the rest of the eval. `score.ts` and `report.ts` list it; unit tests beside each pure change.\n- Commit this repository's first extra skill per q4, with `name` and `description` front matter and its `name` matching its folder, and at least two new cases around it: one whose work fits the skill (a good run loads it) and one that does not (loading everything scores no better than loading nothing). A case carries its skills, so the cases run against any clone.\n\nThe eval needs AI Gateway credentials the sandbox has none of: after this merges, a maintainer runs both models and posts the report on the issue.",
+      "done": [
+        "The eval offers `load_skill` with the production name and description, answered from the case's skills; a case may carry `skills` and `expected.loads` (`case.test.ts`, `gateway.test.ts`, `harness.test.ts`).",
+        "The `skills-loaded` criterion passes only when every expected load precedes the turn's first `write_file` (a plan case: its report); `score.test.ts` covers it, and `report.ts` lists it.",
+        "This repository's first extra skill is committed per q4, its `name` matching its folder, and two new cases use it: one where it applies, one where it does not.",
+        "A maintainer runs the eval on `GLM_5_3` and `DEEPSEEK_V4_1_FLASH` and posts the report on the issue (the sandbox has no AI Gateway credentials).",
+        "`vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t09",
+      "title": "Run page: the index, the loads, and skills left out with reasons",
+      "depends_on": [
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "apps/website/src/"
+      ],
+      "brief": "The run page shows a run's steps and its log lines. t02 and t03 already log the index and the loads; this task makes them readable on the page.\n\nRead first: `apps/website/src/run-log.ts` (`toRunView()`, `summarize()` - how an event's fields become one line), `run-view.ts` (`LogEntry`), `run-text.ts`, `components/log-view.tsx`, the run route `routes/agents/$agent/runs/$runId.tsx`, and the log calls the factory side added: the index and `skill-invalid` events in `steps.ts` (t02), `skill-loaded` and `turn-end.skillsLoaded` (t03).\n\n- Render, from those events: the index the run got (skill names, sizes), the skills it loaded, and the skills left out with their reasons - readable lines, not raw JSON, in the run page's log view.\n- Keep the page deciding nothing: it reads only. Put the rendering in the pure modules (`run-log.ts`, `run-text.ts`) with unit tests, using the exact field shapes t02 and t03 log.\n- The sandbox cannot reach the deployed Workers, so a maintainer checks a real run's page after the deploy.",
+      "done": [
+        "The run page renders, from the log events, the index a run got, the skills it loaded and the skills left out with their reasons; unit tests cover the rendering with the field shapes t02 and t03 log.",
+        "A maintainer confirms a deployed run's page lists them.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t10",
+      "title": "Docs: adding-agents part A, the code map, and the agent pages",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05",
+        "t06",
+        "t07",
+        "t08",
+        "t09"
+      ],
+      "files": [
+        "docs/adding-agents.md",
+        "docs/agents/",
+        "AGENTS.md"
+      ],
+      "brief": "The last task: the docs, after every behavior change merged, so the clone holds the code it documents.\n\nRead first: part A of `docs/adding-agents.md` (today: one skill per agent, and where each agent reads it), the `AGENTS.md` code map entries for `steps.ts`, `sandbox-agent.ts`, `compaction.ts` and `src/eval/`, every agent's step list in `AGENTS.md` (each names `read-skill`), `docs/agents/rebase.md` (its read-skill step), `docs/agents/eval.md`, and each agent's page in `docs/agents/`.\n\n- `docs/adding-agents.md` part A: core skills (required, whole in the prompt, a missing one fails the run) and extra skills - the folders the answer to q1 chose, the front matter, the limits (30 skills, 300-character description, 32 KB body, 256 KB total, 8 loads a turn), the factory's name winning a clash, a bad skill left out and logged - where each is read (the same commit as the core skill, never a sandbox, never a pull request's head), and that committing a skill is the opt-in.\n- `AGENTS.md` code map: a new entry for `skills.ts`; `steps.ts` names `readSkillsAt()`; `sandbox-agent.ts` names `load_skill` and the stored sets; `compaction.ts`'s `WRAPPED_TAGS` note names `skills`; every agent's step list says `read-skills`; the eval entry names the `skills-loaded` criterion.\n- `docs/agents/`: the pages whose steps or prompts changed, and `eval.md`'s criterion. No page may still say an agent reads exactly one skill.",
+      "done": [
+        "`docs/adding-agents.md` part A explains core and extra skills: the folders from q1, the front matter, where each is read, every limit, and that committing a skill is the opt-in.",
+        "The `AGENTS.md` code map has a `skills.ts` entry and names `readSkillsAt()`, `load_skill`, the stored sets and the `skills` wrapper tag; every agent's step list says `read-skills`.",
+        "The `docs/agents/` pages match the new steps and the eval criterion; none still says an agent reads exactly one skill.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -88,6 +403,16 @@
       "text": null,
       "by": "Dunqing",
       "at": "2026-12-18T08:40:21Z",
+      "comment": null
+    },
+    {
+      "question": "q4",
+      "asked_at": "2026-12-18T08:56:27.054Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
       "comment": null
     }
   ],
