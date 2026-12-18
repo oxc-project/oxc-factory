@@ -551,6 +551,36 @@ export class FakeGitHub {
     issue.updatedAt = at;
   }
 
+  /**
+   * Creates an issue as the App did, for `POST /issues`: the factory's own write, kept in the fake
+   * as GitHub keeps it, with the labels it asked for and the App as its author.
+   */
+  #createIssue(options: { title: string; body: string; labels: readonly string[] }): FakeIssue {
+    const number = [...this.#issues.keys()].reduce((most, one) => Math.max(most, one), 0) + 1;
+    const now = iso(new Date());
+    const issue: FakeIssue = {
+      number,
+      title: options.title,
+      body: options.body,
+      state: "open",
+      labels: options.labels.map((name) => this.#label(name)),
+      user: this.#user(`${this.#appSlug}[bot]`),
+      assignees: [],
+      comments: [],
+      events: [],
+      createdAt: now,
+      updatedAt: now,
+      closedAt: null,
+      lastEditedAt: null,
+      titleRenamedAt: null,
+      pullRequest: false,
+      stateReason: null,
+      closedBy: null,
+    };
+    this.#issues.set(issue.number, issue);
+    return issue;
+  }
+
   /** Seeds a pull request, with the issue GitHub gives it. */
   seedPullRequest(options: SeedPullOptions): FakePull {
     const created = at(options.number * 2000);
@@ -858,6 +888,19 @@ export class FakeGitHub {
       http.get(`${API}/repos/:owner/:repo/issues`, ({ request }) =>
         HttpResponse.json(this.#listIssues(new URL(request.url).searchParams)),
       ),
+      http.post(`${API}/repos/:owner/:repo/issues`, async ({ request }) => {
+        const body = (await request.json()) as {
+          title?: string;
+          body?: string;
+          labels?: string[];
+        };
+        const issue = this.#createIssue({
+          title: body.title ?? "",
+          body: body.body ?? "",
+          labels: body.labels ?? [],
+        });
+        return HttpResponse.json(this.#issueJson(issue), { status: 201 });
+      }),
       http.get(`${API}/search/issues`, ({ request }) =>
         HttpResponse.json(this.#searchIssues(new URL(request.url).searchParams.get("q") ?? "")),
       ),
@@ -1809,8 +1852,11 @@ export class FakeGitHub {
       .split(",")
       .map((label) => label.trim())
       .filter((label) => label !== "");
+    // Who opened it, as GitHub's `creator` filter names it: the App's own login, or a person's.
+    const creator = search.get("creator");
     return [...this.#issues.values()]
       .filter((issue) => state === "all" || issue.state === state)
+      .filter((issue) => creator === null || issue.user.login === creator)
       .filter((issue) => labels.every((name) => issue.labels.some((label) => label.name === name)))
       .sort((a, b) => b.number - a.number)
       .map((issue) => this.#issueJson(issue));
