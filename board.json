@@ -5,14 +5,12 @@
   "direction": {
     "title": "Edit one task on an approved board: `/plan add`, `/plan edit tNN`, `/plan drop tNN`",
     "sha256": "4ff8acad0da8f2d9df141e10b554f29558682d6f78890b633e6a3c1975d8c5b4",
-    "updated_at": "2026-12-18T11:28:16Z"
+    "updated_at": "2026-12-18T13:08:56Z"
   },
-  "base_sha": "09b7dc726c049b0548a34342461cd23b109a391d",
-  "plan_run": "plan-264-actions-50285832016",
-  "planned_at": "2026-12-18T11:33:15.590Z",
-  "phase": "questions",
-  "questions_round": 1,
-  "summary": "Today a small change to an approved board needs `plan: run`: a full re-plan that resets every unmerged task, can lose answers, and drops the approval. Plan: a writer comments `/plan add <text>`, `/plan edit tNN <text>` or `/plan drop tNN` on an approved board. A new amend run changes only the named task and the follow-ons it forces (reusing #243's carry merge), keeps every other task, answer and status, and the board stays approved and keeps building. The relay forwards the comments; the status comment shows each amend.",
+  "base_sha": "67c4c43bc124d1fb234afc13d9beb0becc2bcb31",
+  "plan_run": "tasks-264-answer-264-actions-50300349622-tasks",
+  "planned_at": "2026-12-18T13:33:19.261Z",
+  "summary": "A small change to an approved board today needs `plan: run`: a full re-plan that resets every unmerged task, can drop answers, and takes away the approval. Plan: a writer comments `/plan add`, `/plan edit tNN` or `/plan drop tNN` on an approved board. A new amend run changes only the named task and the follow-ons it forces, reusing the carry merge; every other task, answer and status stays, and the board stays approved and keeps building. Added or edited tasks wait for `/plan confirm` (q1); no follow-on reaches a task building or in review (q2).",
   "questions": [
     {
       "id": "q1",
@@ -35,17 +33,284 @@
       "kind": "design"
     }
   ],
-  "outline": [
-    "t01: Relay forwards a created comment starting with `/plan` on a `plan:` issue (`.github/workflows/relay.yml`; drafted as a diff, a person builds it).",
-    "t02: Parse the `/plan add|edit|drop|confirm` commands and route them as an `amend` trigger (amend-command.ts, webhook.ts), and skip them in writersComments() and quoteReplies().",
-    "t03: Pure rules: amendStatus() keeps every untouched task's status, the approval check accepts a revision whose untouched tasks match (status.ts, branch.ts, board.ts, carry.ts add-reach).",
-    "t04: Amend run, part 1: re-read the comment (hash), check the writer, refuse every wrong state with the fixed note, and apply `/plan drop` in code, no planner (workflow.ts, report.ts).",
-    "t05: Amend run, part 2: `/plan add` and `/plan edit` take one planner turn (prompt.ts, workflow.ts), check follow-ons and file counts, merge, checkPlan the whole board.",
-    "t06: Per q1: the waiting-for-confirm state, the `/plan confirm tNN` path, and the scheduler starting nothing before it (status.ts, schedule.ts, workflow.ts, report.ts).",
-    "t07: Docs and code map: AGENTS.md and docs/agents/plan.md describe the commands, the amend run and the status comment lines (last task)."
+  "out_of_scope": [
+    "Changing a task that is running, in review or merged; whole-board actions stay `plan: run`, `plan: approved` and `plan: stop`.",
+    "Re-plans before approval (#243): the carry run still needs a board that waits for a re-plan.",
+    "The captain taking `/plan` comments as requests (captain step 2, with its own proof).",
+    "Task holds (#256 Part C), which are not on main: the amend never rewrites `approval.json`, so a hold read after the original approval time survives it once #256 lands; matching holds by task id is #256's work.",
+    "Website work beyond `taskRuns()` naming an amended task's runs; the board page keeps reading the files as they are."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Relay forwards a created `/plan` comment on a `plan:` issue",
+      "depends_on": [],
+      "files": [
+        ".github/workflows/relay.yml"
+      ],
+      "changes": [
+        ".github/workflows/relay.yml"
+      ],
+      "brief": "The relay is the only way a comment on a `plan:` issue reaches the factory: `.github/workflows/relay.yml` forwards a created comment only when its body contains `Question q` or `Task t` (bot senders are skipped globally). Add to the `issue_comment` clause: a created comment whose body starts with `/plan` is forwarded too. Nothing else changes: no pull request, no edited comment, no bot. Update the file's header comment to name the new case — a writer's `/plan add`, `/plan edit tNN`, `/plan drop tNN` or `/plan confirm tNN` on a `plan:` issue reaches the plan agent. The factory drafts this file as a diff on the issue and a person applies it; keep the task's files under `.github/` only. Tell the person to apply it after t05-t07 merged and the factory deployed: the deployed factory must know the `amend` trigger (t02) before any `/plan` comment reaches it.",
+      "done": [
+        "The `if` in `.github/workflows/relay.yml` forwards a created comment on a `plan:` issue whose body starts with `/plan`, and changes no other case.",
+        "The workflow's header comment names the `/plan` case.",
+        "The change is drafted as a diff on the issue for a person to apply.",
+        "After a person applies it and the factory deploys, a maintainer checks that a writer's `/plan add …` comment reaches the plan agent's queue."
+      ],
+      "size": "S",
+      "build": "draft",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Parse the `/plan` commands and route them as an `amend` trigger",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/amend-command.ts",
+        "apps/factory/src/plan/amend-command.test.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/plan/direction.ts",
+        "apps/factory/src/plan/direction.test.ts",
+        "apps/factory/src/plan/answers.ts",
+        "apps/factory/src/plan/answers.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/amend-command.ts",
+        "apps/factory/src/plan/amend-command.test.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/plan/direction.ts",
+        "apps/factory/src/plan/direction.test.ts",
+        "apps/factory/src/plan/answers.ts",
+        "apps/factory/src/plan/answers.test.ts"
+      ],
+      "brief": "Read `apps/factory/src/fix-command.ts` first: the `/fix` command's parse, fixed refusal phrases and live re-read are the model. Build a new pure module `apps/factory/src/plan/amend-command.ts`: parse a comment whose first line, trimmed, is exactly `/plan add <text>`, `/plan edit tNN <text>`, `/plan drop tNN` or `/plan confirm tNN` (case-insensitive command word; `add` and `edit` need text after it; `drop` and `confirm` name one `tNN`), and the fixed refusal phrase for every wrong case, never echoing the comment's words: no approved board, the board stopped or on hold, the comment deleted or edited after delivery, the author a bot or unable to push, the task not on the board, the wrong state (`building`/`fixing`: wait; `in-review`/`ready`/`needs-person`: use `/fix` on its pull request; `merged`: open a new issue), a `drop` other tasks depend on (name them), an `add` on a 12-task board (`MAX_TASKS`), an `add` whose id names an existing `factory/build-<issue>-<id>` branch or pull request. In `routeAnswer()` (`plan/webhook.ts`): a created comment on an open `plan:` issue, by a person, that parses as a command routes as a new `amend` trigger before the quote check, carrying the comment id, the sha256 of the delivered body (the run re-reads the comment and compares hashes) and the command; a captain request stays the captain's, a bot is ignored. Add `amend` to `PlanTriggerKind`, keep it out of `LabelKind`, and give `planAuthority()` the sender as a writer. `writersComments()` (`plan/direction.ts`) and `quoteReplies()` (`plan/answers.ts`) skip `/plan` comments, so a later `plan: run` reads them as no direction and the feedback-only check (`carriesOnlyFeedback()`, fed by `writersComments`) does not count them.",
+      "done": [
+        "`amend-command.test.ts` covers every parse case and every fixed refusal phrase; a comment that only quotes a task line is not a command.",
+        "`webhook.test.ts`: a created `/plan` comment routes as an `amend` trigger carrying the comment id, the delivered body's sha256 and the command; bots, captain requests, closed issues and non-`plan:` issues do not.",
+        "`direction.test.ts` and `answers.test.ts` show `writersComments()` and `quoteReplies()` skipping `/plan` comments.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Untouched tasks keep their status and their runs across an amend",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/build/trigger.ts",
+        "apps/factory/src/build/trigger.test.ts",
+        "apps/website/src/plan-board.ts",
+        "apps/website/src/plan-board.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/build/trigger.ts",
+        "apps/factory/src/build/trigger.test.ts",
+        "apps/website/src/plan-board.ts",
+        "apps/website/src/plan-board.test.ts"
+      ],
+      "brief": "Read `carryStatus()` and `freshTask()` in `plan/status.ts`, `dispatch()` in `plan/schedule.ts`, and `currentRunId()`/`namesRun()` in `build/trigger.ts`. Today every run of a task is named by the one board revision (`buildRunId()`), so a changed `board_sha` would make the scheduler lose the running attempts of untouched tasks, and an edited task restarting at attempt 0 would collide with its old run id. Build, pure and unit-tested:\n- `amendStatus()` in `plan/status.ts`, beside `carryStatus()`: keeps `board_sha` (still the approved sha, so `parseStatus()` and in-flight runs keep working), the sandbox time, the budget, `handled_resume` and the measures (`measureBoard(status, {})` keeps the counted findings); a task the amend does not touch keeps its entry byte for byte (state, attempts, failures, rounds, pull request, head, any waiting `/fix`); a dropped task's entry goes; a changed or added task gets a fresh entry — attempt 0, no pull request, no rounds, so an edited `failed` task starts again at attempt 0 — that also names, in a new optional field, the amend commit: the revision its runs are keyed by. Extend the strict `statusSchema` and `taskErrors()` for the field.\n- Run identity: `dispatch()` in `plan/schedule.ts` uses the task's own revision when it has one, else the board's; `currentRunId()` and `namesRun()` in `build/trigger.ts` prefer the task's field over the passed `board` (keep the signatures, so `build/builder.ts` and `build/workflow.ts` change nothing). Untouched tasks name no revision, so their runs keep their ids.\n- `taskRuns()` in `apps/website/src/plan-board.ts` names an amended task's runs by its own revision key, as the factory does.\nNo workflow code here: the run that writes these statuses is t05.",
+      "done": [
+        "`status.test.ts`: `amendStatus()` keeps an untouched entry byte for byte, drops a dropped task, restarts a changed `failed` task at attempt 0, keeps `board_sha` and the measures.",
+        "`schedule.test.ts` and `build/trigger.test.ts`: `dispatch()`, `currentRunId()` and `namesRun()` use a task's own revision key when it has one and the board's when it does not.",
+        "`apps/website/src/plan-board.test.ts`: `taskRuns()` names an amended task's runs by its own revision key.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "The approval accepts an amend; the merge and its record",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/branch.ts",
+        "apps/factory/src/plan/branch.test.ts",
+        "apps/factory/src/plan/board.ts",
+        "apps/factory/src/plan/board.test.ts",
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/branch.ts",
+        "apps/factory/src/plan/branch.test.ts",
+        "apps/factory/src/plan/board.ts",
+        "apps/factory/src/plan/board.test.ts",
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts"
+      ],
+      "brief": "Read `approvedTreeProblem()`, `readApprovedBoard()` and `writeStatus()` in `plan/branch.ts`, `checkApprovedBoard()` in `plan/board.ts`, and `plan/carry.ts` whole. Today any change to `board.json` after the approval makes the branch unreadable for the scheduler, so an amend needs a checked way to publish a new revision of an approved board. Build, pure and unit-tested:\n- `approvedTreeProblem()` accepts a tip whose `board.json` differs from the approved commit's blob only when the tip also holds a `status.json` (an amend writes both in one commit) and its `approval.json` blob is unchanged. `readApprovedBoard()` also reads the approved commit's `board.json` text and returns it.\n- A new pure check beside `checkApprovedBoard()` in `plan/board.ts`: a tip board is a legal amend of the approved board when every question and answer matches and every task the amend record does not name has plan fields identical to the approved board's task of the same id (title, depends_on, files, changes, brief, done, size, build, merge); the summary may change. Every read of an amended tip runs it, so nothing else on the branch can change.\n- `writeAmend()` in `plan/branch.ts`, beside `writeStatus()`: one commit with the new `board.json` and `status.json` texts, keeping the `approval.json` blob, compare-and-swap on the tip read just before, and both files checked before anything is written. `approval.json` is never rewritten: its `approved_sha`, `by`, `event_id` and `at` stand, so the original approval time is what #256's holds will read.\n- The merge and the record: the amend drives `mergeCarry()` — `edit` names one task, `add` adds one, `drop` drops one with no planner. Widen the reach (`plan/carry.ts`) so a follow-on is also a task one hop from an added task (its area or `changes` overlapping the added task's, `mayOverlap()`), on top of `followOnReach()` from the edited task; anything wider is refused as `checkCarry()` refuses it today. The merged board records the amend for the renders: the comment's author, the comment id, the run, and what changed, reusing `CarryRecord`'s shape; `checkBoard()` checks the record.",
+      "done": [
+        "`branch.test.ts`: `approvedTreeProblem()` accepts a legal amend tip; refuses a changed `approval.json`, a changed board with no `status.json`, or any other file.",
+        "`branch.test.ts`: `writeAmend()` commits `board.json` and `status.json` in one commit, keeping the `approval.json` blob, and refuses beside a board that fails the checks.",
+        "`board.test.ts`: the untouched-task check accepts a legal amend and refuses a reworded question, a changed answer, or an untouched task whose plan fields changed; `checkBoard()` checks the amend record.",
+        "`carry.test.ts`: the add's one-hop reach, the code drop's merged board, and the record's contents.",
+        "`vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "The amend run: live checks, fixed notes, and `/plan drop`",
+      "depends_on": [
+        "t02",
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/workers-test/workflows/amend.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/workers-test/workflows/amend.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts"
+      ],
+      "brief": "Read `#answer()` in `plan/workflow.ts` (its `load-answers` step is the model for the live reads), `run()`'s dispatch and finally block, and `#refuseCarry()` for a refusal that leaves the board standing. Add the `amend` branch of `PlanWorkflow`, no sandbox:\n- Load: the issue is open; the branch holds an approved board that passes `checkApprovedBoard()`; the board is not stopped (read `plan: stop` from the issue's events as the advance does) and not on hold; a `status.json` is there and parses.\n- Re-read the comment by id and compare the body's sha256 with the delivered one (t02's trigger); refuse with the fixed phrase one that is gone or edited. Check the author live (`hasWriteAccess()`): someone who cannot push, or a bot, gets no reply at all.\n- Check the command against the board and the task's state with t02's phrases; a refusal posts one short note (`plan/report.ts`), never the comment's words, and changes nothing.\n- `/plan drop`: remove the task in code with t04's merge (no planner), write the new `board.json` and `status.json` with t04's `writeAmend()` in one commit, re-render the status comment from the new board and tip — the amend section from t04's record: author, task, what changed, run link — and end with the reconcile advance, so the other tasks go on building. No label changes; the board keeps `plan: approved`.\n- For `add`, `edit` and `confirm`, refuse with one fixed note saying the factory does not run them yet; t06 and t07 replace those with the real paths.\n- Add `amend` to the finally block's cleanup and failure-notice paths. Charge the amend lines in `worstStatusBytes()` (`plan/fit.ts`).\nTests: a new `apps/factory/src/workers-test/workflows/amend.test.ts`, following `plan.test.ts`'s scenarios over the fake GitHub (seed an approved board with a status, drive the delivery through the queue); extend the fake where a case needs it.",
+      "done": [
+        "`amend.test.ts`: `/plan drop` of a waiting task with no dependants removes it with no planner; every other task's status is unchanged, the board stays approved and the others keep building; the status comment shows the amend.",
+        "`amend.test.ts`: a drop with dependants is refused naming them; a task in review gets the `/fix` note; a comment edited after delivery, a stopped or unapproved board is refused; a non-writer's or bot's comment posts nothing.",
+        "`report.test.ts` and `fit.test.ts`: the refusal note, the amend lines and the worst case.",
+        "`vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Per q1: the confirm-waiting state and `/plan confirm tNN`",
+      "depends_on": [
+        "t03",
+        "t05"
+      ],
+      "files": [
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/plan/amend-command.ts",
+        "apps/factory/src/plan/amend-command.test.ts",
+        "apps/factory/src/workers-test/workflows/amend.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/status.ts",
+        "apps/factory/src/plan/status.test.ts",
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/plan/amend-command.ts",
+        "apps/factory/src/plan/amend-command.test.ts",
+        "apps/factory/src/workers-test/workflows/amend.test.ts"
+      ],
+      "brief": "q1's answer: a task an amend added or edited waits until a writer comments `/plan confirm tNN`; the `/plan` comment is not its approval. Read `TASK_STATES` and `taskErrors()` in `plan/status.ts` and `nextActions()` in `plan/schedule.ts`.\n- A new state in `TASK_STATES`: waiting for its brief to be confirmed. `taskErrors()` allows it with no pull request and no running attempt. `amendStatus()` (t03) gives it to every changed and added task — only those wait — and never to a dropped one. Add it to the state sets t02's `amend-command.ts` allows for `edit` and `drop` (a task waiting for its confirm has not started, so a writer may still edit or drop it).\n- `nextActions()` starts no build and no fix round for it; it is in neither `RUNNING_STATES`, `ACTIVE_STATES` nor `PR_STATES`, so it never blocks `plan: run`.\n- `/plan confirm tNN` in the amend run (`plan/workflow.ts`), on t05's checks: re-read the comment, check the writer live, the task must be in the confirm-waiting state and still on the board; the run writes only a `status.json` that moves the task to its fresh state (`freshTask()`'s: `person-builds` for a person's task, else `waiting`) and keeps its revision key, re-renders the status comment and ends with the advance. A confirm of a task not waiting for one is refused with a fixed note.\n- The status comment shows the state and how to confirm (`plan/report.ts`); charge it in `worstStatusBytes()` (`plan/fit.ts`).\nTests in `amend.test.ts` and the unit tests named below.",
+      "done": [
+        "`status.test.ts` and `schedule.test.ts`: the confirm-waiting state's rules; `nextActions()` starts no build or fix round for it; it never blocks `plan: run`.",
+        "`amend.test.ts`: an added or edited task waits; after `/plan confirm tNN` by a writer it builds; a confirm of a task not waiting, or by someone who cannot push, is refused with a fixed note.",
+        "`report.test.ts` and `fit.test.ts`: the state's cell and the worst case.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "`/plan add` and `/plan edit`: one planner turn, follow-ons one hop",
+      "depends_on": [
+        "t06"
+      ],
+      "files": [
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/workers-test/workflows/amend.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/workers-test/workflows/amend.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts"
+      ],
+      "brief": "Read `#carry()`, `#carryResult()` and `#publishCarry()` in `plan/workflow.ts` and `carryPrompt()` in `plan/prompt.ts`: the carry re-plan is the template. Build the `add` and `edit` paths of the amend run:\n- `amendPrompt()` and `fixAmendPrompt()` in `plan/prompt.ts`: the skill, the direction, the approved board and the one instruction (the writer's text wrapped as data, like a direction comment); the planner returns only the changed task and its follow-ons (each with a reason), the added task for `add`, or the broader-change declaration — the same `carryOutputSchema`, so `checkCarry()` checks it with a synthetic feedback entry naming the edited task, and t04's reach (`followOnReach()` for `edit`, the added task's overlaps for `add`).\n- The steps, modeled on `#carry()`: set and remove `plan: planning` around the turn as a plan run does; prepare the sandbox, read the policy, the root and the skill; one planner turn (60 minutes) and one fix round (20); `checkCarry()`; per q2 refuse before merging when a returned follow-on is `building`, `fixing`, `in-review`, `ready` or `needs-person`, naming that task; `mergeCarry()`; the file counts of the changed and added tasks (`countFilesAt()`); `checkPlan()` over the whole merged board; publish with t04's `writeAmend()`, the status comment and the ending advance. A broader-change declaration refuses the amend with a note, as `#refuseCarry()` does.\n- `add`'s id rules, read live: refuse on a 12-task board (`MAX_TASKS`), on an id the board has used, and on an id naming an existing `factory/build-<issue>-<id>` branch or pull request.\n- Changed and added tasks enter t06's confirm-waiting state and wait for `/plan confirm`.\nTests in `amend.test.ts`; the fake model answers the planner turn as the plan run's tests do.",
+      "done": [
+        "`amend.test.ts`: `/plan add` adds one task with a new id and keeps every other task, answer and status; `/plan edit` of a waiting task changes only it and its follow-ons; an edit of a task in review is refused with the `/fix` note.",
+        "`amend.test.ts`: a planner change beyond one hop is refused; an add on a 12-task board is refused; a follow-on that is building or in review is refused naming it (q2).",
+        "`prompt.test.ts`: `amendPrompt()` wraps the writer's instruction as data and names the reach's rules.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t08",
+      "title": "Docs and code map: the amend commands",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05",
+        "t06",
+        "t07"
+      ],
+      "files": [
+        "AGENTS.md",
+        "docs/agents/plan.md"
+      ],
+      "changes": [
+        "AGENTS.md",
+        "docs/agents/plan.md"
+      ],
+      "brief": "The only task that edits AGENTS.md and `docs/agents/*.md`; it builds after the others merged, so its clone holds their code. Bring up to date:\n- AGENTS.md's code map `#### src/plan/`: `amend-command.ts`, the amend run in `workflow.ts`'s runs list, `amendStatus()` and the confirm-waiting state and the per-task revision key in `status.ts`, `writeAmend()` and the relaxed `approvedTreeProblem()` in `branch.ts`, the untouched-task check and the amend record in `board.ts`, the add's reach in `carry.ts`, `dispatch()` in `schedule.ts`, and `currentRunId()`/`namesRun()` in `build/trigger.ts` with `taskRuns()` in the website.\n- AGENTS.md's `### plan` rules: an amend run starts from a writer's `/plan add|edit|drop|confirm` comment on an approved, not-stopped board — the live re-read and hash, `hasWriteAccess()`, silence for anyone else; what each command may touch and its fixed refusals; the one-hop follow-on rule and q2's refusal; the board staying approved (`writeAmend()`, `approval.json` unchanged, untouched tasks keep status and runs); q1's confirm wait; the status comment's amend lines. Update the `### Relay` rules and the Repository files bullet for `relay.yml`.\n- The `### plan` Untrusted text bullet that says a writer applies a later comment with `plan: run` or a task quote-reply: a small change on an approved board is now a `/plan` comment, which `writersComments()` skips.\n- `docs/agents/plan.md`: the four commands with examples, the run step by step, the states, the confirm flow, and what the status comment shows.",
+      "done": [
+        "AGENTS.md's `src/plan/` code map names `amend-command.ts`, `amendStatus()`, the confirm-waiting state, `writeAmend()`, the relaxed `approvedTreeProblem()`, the untouched-task check and the add's reach.",
+        "AGENTS.md's plan and relay rules and `docs/agents/plan.md` describe the four commands, the live checks, q1's confirm wait, q2's refusal and the status comment's amend lines.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
