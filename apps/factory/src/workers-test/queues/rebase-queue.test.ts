@@ -25,6 +25,7 @@ import { reset, setupFakes, teardownFakes } from "../fakes/runs.ts";
 import {
   REPO,
   runIsActive,
+  SECOND_REPO,
   runStatus,
   seedRepository,
   terminateRun,
@@ -50,10 +51,12 @@ interface EndRecord {
   outcome: string;
 }
 
-/** The repository's rebase queue, as the webhook reaches it. */
-async function rebaseQueue(): Promise<DurableObjectStub<RebaseQueueAgent>> {
+/** `repository`'s rebase queue, as the webhook reaches it: one Durable Object per repository. */
+async function rebaseQueue(
+  repository: string = REPO,
+): Promise<DurableObjectStub<RebaseQueueAgent>> {
   const namespace = env.REBASE_QUEUE_AGENT as DurableObjectNamespace<RebaseQueueAgent>;
-  return namespace.getByName(REPO);
+  return namespace.getByName(repository);
 }
 
 /** A merge label's trigger, as `src/rebase/webhook.ts` builds it. */
@@ -182,5 +185,36 @@ describe("the rebase queue in workerd", () => {
       wait: null,
       ends: [{ pr: 106, outcome: "merged" }],
     });
+  });
+
+  it("checks and starts on the repository its queue is named for", async () => {
+    // The fake serves one repository at a time: this is the second repository the bindings list,
+    // whose own queue is a Durable Object of its own.
+    const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
+    github.seedPermission("maintainer", "admin");
+    const queue = await rebaseQueue(SECOND_REPO);
+    await runInDurableObject(queue, async (_agent, state) => {
+      await state.storage.deleteAll();
+    });
+    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-201-d1" });
+
+    // The labeler is checked against the second repository, not the first the binding lists.
+    expect(await queue.add(mergeLabel(201, "d1", "maintainer"))).toEqual({
+      disposition: "started",
+      id: "rebase-201-d1",
+    });
+    expect(github.requests).toContainEqual({
+      method: "GET",
+      url: `${API}/repos/${SECOND_REPO}/collaborators/maintainer/permission`,
+    });
+    expect(await queueStorage(queue)).toMatchObject({
+      entries: [{ pr: 201, deliveryId: "d1" }],
+      wait: { pr: 201, workflow: "rebase", runId: "rebase-201-d1" },
+    });
+    // The run it started works on the second repository: its first step read the pull request
+    // there, and the first repository's queue holds nothing of this entry.
+    await waitForGitHub(`${API}/repos/${SECOND_REPO}/pulls/201`);
+    expect(await runIsActive("REBASE_WORKFLOW", "rebase-201-d1")).toBe(true);
+    expect(await queueStorage(await rebaseQueue())).toMatchObject({ entries: [], wait: null });
   });
 });

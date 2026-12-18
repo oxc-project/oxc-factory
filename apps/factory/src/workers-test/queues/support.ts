@@ -10,10 +10,17 @@ import { env } from "cloudflare:workers";
 import { fakeGitHub } from "../fakes/github.ts";
 
 /**
- * The first repository the test Worker's bindings name (`PLAN_REPO`, `REBASE_REPO`, ...): the
- * ones that list repositories may list more (`TRIAGE_REPO` lists a second one).
+ * The first repository the test Worker's list bindings name (`TARGET_REPO`, `TRIAGE_REPO`,
+ * `REBASE_REPO`, ...): every one of them lists it first, and the factory's own is the first
+ * `TARGET_REPO` lists.
  */
 export const REPO = "oxc-project/oxc-factory";
+
+/**
+ * The second repository those bindings list. The fake GitHub serves one repository at a time, so
+ * a test that works on it re-seeds the fake with it first (`seedRepository()`).
+ */
+export const SECOND_REPO = "oxc-project/oxc";
 
 /** The statuses a Workflow instance has while it may still report, as `run-queue.ts` reads them. */
 const ACTIVE_STATUSES = ["queued", "running", "paused", "waiting", "waitingForPause"];
