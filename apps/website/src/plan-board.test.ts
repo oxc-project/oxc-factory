@@ -12,7 +12,7 @@ import {
   planRepo,
   taskRuns,
 } from "./plan-board.ts";
-import { Measures, TaskDetails } from "./routes/plans/$owner/$name/$issue.tsx";
+import { Measures, SettledQuestions, TaskDetails } from "./routes/plans/$owner/$name/$issue.tsx";
 
 /** The first repository the factory plans: the one every fixture board below belongs to. */
 const REPO = PLAN_REPOS[0];
@@ -392,6 +392,28 @@ function answer(question: string, kind: string, fields: Record<string, unknown> 
   };
 }
 
+/**
+ * A settled entry as the factory writes one (`SettledEntry` in its `plan/board.ts`): a writer's
+ * quote-reply is an `other` answer, the only kind that carries a comment, and a reopen writes one
+ * too; a box tick carries none.
+ */
+function settledEntry(id: string, fields: Record<string, unknown> = {}) {
+  return {
+    id,
+    text: `Settled ${id}?`,
+    options: { a: "This", b: "That" },
+    recommended: "a",
+    kind: "design",
+    answer: answer(id, "other", {
+      text: "Neither, do this instead.",
+      by: "writer",
+      at: "2026-12-02T00:00:00Z",
+      comment: 77,
+      ...fields,
+    }),
+  };
+}
+
 function questionsBoard(overrides: Record<string, unknown> = {}) {
   return {
     ...board(),
@@ -540,6 +562,7 @@ describe("boardView with the questions-first fields", () => {
           },
         },
       ],
+      settled: [],
       tasks: [
         {
           id: "t01",
@@ -623,6 +646,138 @@ describe("boardView with the questions-first fields", () => {
         approval: { approvedSha: B, by: "maintainer", at: "x" },
       }),
     ).toBe("questions");
+  });
+});
+
+describe("boardView with settled answers", () => {
+  test("a settled list reads each entry with its answer and the comment that gave it", () => {
+    const view = boardView(REPO, 43, {
+      tip: C,
+      board: JSON.stringify(
+        board({
+          settled: [
+            settledEntry("q2"),
+            settledEntry("q3", {
+              kind: "accepted",
+              option: "a",
+              text: null,
+              by: "maintainer",
+              at: "2026-12-03T00:00:00Z",
+              comment: null,
+            }),
+          ],
+        }),
+      ),
+      status: null,
+      approval: null,
+    });
+    expect(view.settled.map((entry) => [entry.question.id, entry.comment])).toEqual([
+      ["q2", 77],
+      ["q3", null],
+    ]);
+    expect(view.settled[0]?.question).toEqual({
+      id: "q2",
+      text: "Settled q2?",
+      options: [
+        { letter: "a", text: "This" },
+        { letter: "b", text: "That" },
+      ],
+      recommended: "a",
+      kind: "design",
+      tasks: [],
+      answer: {
+        kind: "other",
+        option: null,
+        text: "Neither, do this instead.",
+        by: "writer",
+        at: "2026-12-02T00:00:00Z",
+      },
+    });
+    // A box tick answered q3, so its answer names who and when, and no comment to link.
+    expect(view.settled[1]?.question.answer).toEqual({
+      kind: "accepted",
+      option: "a",
+      text: null,
+      by: "maintainer",
+      at: "2026-12-03T00:00:00Z",
+    });
+    // A settled question is not asked again: the open questions read as they did.
+    expect(view.questions.map((question) => question.id)).toEqual(["q1"]);
+  });
+
+  test("a board without a settled list reads as before, with none shown", () => {
+    const view = boardView(REPO, 43, {
+      tip: C,
+      board: JSON.stringify(board()),
+      status: null,
+      approval: null,
+    });
+    expect(view.settled).toEqual([]);
+    expect(view.questions.map((question) => question.id)).toEqual(["q1"]);
+  });
+
+  test("a settled list of the wrong shape is refused, never guessed", () => {
+    const refuse = (settled: unknown) =>
+      expect(() =>
+        boardView(REPO, 43, {
+          tip: C,
+          board: JSON.stringify(board({ settled })),
+          status: null,
+          approval: null,
+        }),
+      ).toThrow(/board\.json/);
+    refuse("q2");
+    refuse([{ ...settledEntry("q2"), answer: null }]);
+    refuse([{ ...settledEntry("q2"), answer: undefined }]);
+    refuse([{ ...settledEntry("q2"), options: "a" }]);
+    refuse([{ ...settledEntry("q2"), kind: "maybe" }]);
+    refuse([settledEntry("q2", { comment: "77" })]);
+  });
+});
+
+describe("SettledQuestions", () => {
+  test("the page shows a settled question with its answer and the comment that gave it", () => {
+    const view = boardView(REPO, 43, {
+      tip: C,
+      board: JSON.stringify(
+        board({
+          settled: [
+            settledEntry("q2"),
+            settledEntry("q3", { kind: "option", option: "b", text: null, comment: null }),
+          ],
+        }),
+      ),
+      status: null,
+      approval: null,
+    });
+    const html = renderToStaticMarkup(createElement(SettledQuestions, { view }));
+    expect(html).toContain("<h2>Settled</h2>");
+    expect(html).toContain("Settled q2?");
+    // An Other answer, or a reopen, carries the writer's words and a link to the comment.
+    expect(html).toContain("<strong>Answer:</strong> Neither, do this instead.");
+    expect(html).toContain(
+      'Answered by writer, 2026-12-02 00:00 UTC in <a href="https://github.com/oxc-project/oxc-factory/issues/43#issuecomment-77">this comment</a>',
+    );
+    // The chosen option is marked, as on an open question.
+    expect(html).toContain('<span class="mono">b</span> That<strong> ← answer</strong>');
+  });
+
+  test("a box tick gave its answer with no comment to link", () => {
+    const view = boardView(REPO, 43, {
+      tip: C,
+      board: JSON.stringify(
+        board({
+          settled: [
+            settledEntry("q2", { kind: "accepted", option: "a", text: null, comment: null }),
+          ],
+        }),
+      ),
+      status: null,
+      approval: null,
+    });
+    const html = renderToStaticMarkup(createElement(SettledQuestions, { view }));
+    expect(html).toContain("Accepted by writer, 2026-12-02 00:00 UTC, who ticked the plan box");
+    expect(html).not.toContain("issuecomment");
   });
 });
 

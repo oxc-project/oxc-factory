@@ -146,6 +146,19 @@ export interface QuestionView {
 }
 
 /**
+ * One question a direction settled, as `board.json`'s `settled` list holds it (`SettledEntry`
+ * in `apps/factory/src/plan/board.ts`): the question as it was asked, with the answer a writer
+ * gave it, and the comment that gave it. A settled question is asked before any task it would
+ * change, so it names no task. A box tick gave its answer with no comment to link.
+ */
+export interface SettledView {
+  /** The question as it was asked, with its answer; its `tasks` are always empty. */
+  question: QuestionView;
+  /** The issue comment that gave the answer (`answer.comment`); null when a box tick gave it. */
+  comment: number | null;
+}
+
+/**
  * The board's measures, as the factory writes them in `status.json` (`BoardMeasures` in
  * `apps/factory/src/plan/status.ts`): each pair is a numerator and the count it is a share of, so
  * the page divides them, and a board with nothing to divide shows why it has no number yet. Null
@@ -195,6 +208,8 @@ export interface BoardView {
   outline: string[];
   outOfScope: string[];
   questions: QuestionView[];
+  /** The questions this direction settled, with their answers; empty on a board that settled none. */
+  settled: SettledView[];
   tasks: TaskView[];
   approval: { approvedSha: string; by: string; at: string } | null;
   build: {
@@ -309,6 +324,37 @@ function boardPhase(record: Json): "questions" | null {
     throw new ShapeError(`phase is ${JSON.stringify(value)}, not "questions"`);
   }
   return value;
+}
+
+/**
+ * The question `record` holds, with `answer` when someone answered it, as the page shows it. A
+ * board's `questions` entries and its `settled` entries read the same way: a settled entry is a
+ * question whole, with its answer.
+ */
+function questionView(record: Json, answer: Json | null): QuestionView {
+  const id = str(record, "id");
+  const options = record.options;
+  if (!isRecord(options)) throw new ShapeError(`question ${id}'s options are not an object`);
+  return {
+    id,
+    text: str(record, "text"),
+    options: ["a", "b", "c", "d"].flatMap((letter) =>
+      options[letter] === undefined ? [] : [{ letter, text: str(options, letter) }],
+    ),
+    recommended: str(record, "recommended"),
+    kind: questionKind(record, id),
+    tasks: record.tasks === undefined ? [] : strings(record, "tasks"),
+    answer:
+      answer === null
+        ? null
+        : {
+            kind: str(answer, "kind"),
+            option: nullableStr(answer, "option"),
+            text: nullableStr(answer, "text"),
+            by: nullableStr(answer, "by"),
+            at: nullableStr(answer, "at"),
+          },
+  };
 }
 
 /** A question's `kind`, or null when the board does not carry it (planned before kinds). */
@@ -488,31 +534,18 @@ function readBoard(repository: string, issue: number, tip: string, board: Json):
     const answers = new Map(
       records(board, "answers").map((answer) => [str(answer, "question"), answer] as const),
     );
-    const questions = records(board, "questions").map((question): QuestionView => {
-      const id = str(question, "id");
-      const options = question.options;
-      if (!isRecord(options)) throw new ShapeError(`question ${id}'s options are not an object`);
-      const answer = answers.get(id);
-      return {
-        id,
-        text: str(question, "text"),
-        options: ["a", "b", "c", "d"].flatMap((letter) =>
-          options[letter] === undefined ? [] : [{ letter, text: str(options, letter) }],
-        ),
-        recommended: str(question, "recommended"),
-        kind: questionKind(question, id),
-        tasks: question.tasks === undefined ? [] : strings(question, "tasks"),
-        answer: answer
-          ? {
-              kind: str(answer, "kind"),
-              option: nullableStr(answer, "option"),
-              text: nullableStr(answer, "text"),
-              by: nullableStr(answer, "by"),
-              at: nullableStr(answer, "at"),
-            }
-          : null,
-      };
-    });
+    const questions = records(board, "questions").map((question) =>
+      questionView(question, answers.get(str(question, "id")) ?? null),
+    );
+    // A settled question is not asked again, so it is off `questions` and out of `answers`: the
+    // page reads its answer from this list, which is absent on a board that has settled none.
+    const settled = (board.settled === undefined ? [] : records(board, "settled")).map(
+      (entry): SettledView => {
+        const id = str(entry, "id");
+        const answer = block(entry, "answer", `settled ${id}'s answer`);
+        return { question: questionView(entry, answer), comment: nullableInt(answer, "comment") };
+      },
+    );
 
     const phase = boardPhase(board);
     const questionsRound =
@@ -555,6 +588,7 @@ function readBoard(repository: string, issue: number, tip: string, board: Json):
       outline,
       outOfScope: strings(board, "out_of_scope"),
       questions,
+      settled,
       tasks,
       approval: null,
       build: null,

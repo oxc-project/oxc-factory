@@ -170,6 +170,8 @@ function BoardPage() {
         </>
       ) : null}
 
+      {view.settled.length > 0 ? <SettledQuestions view={view} /> : null}
+
       {view.outOfScope.length > 0 ? (
         <>
           <h2>Out of scope</h2>
@@ -196,6 +198,34 @@ export function Measures({ measures }: { measures: MeasuresView }) {
           <dt>{fact.label}</dt>
           <dd>{fact.value}</dd>
         </div>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The questions a direction settled, under the open ones: each question as it was asked, with the
+ * answer it got, who gave it and when, and the comment that gave it when one did. A settled
+ * question is never asked again, so the page shows it here rather than among the open questions.
+ */
+export function SettledQuestions({ view }: { view: BoardView }) {
+  return (
+    <>
+      <h2>Settled</h2>
+      <p className="muted">
+        Questions an earlier round settled: the direction follows these answers, and they are not
+        asked again.
+      </p>
+      {view.settled.map((entry) => (
+        <Question
+          key={entry.question.id}
+          question={entry.question}
+          comment={
+            entry.comment === null
+              ? null
+              : `${github(view, `issues/${view.issue}`)}#issuecomment-${entry.comment}`
+          }
+        />
       ))}
     </>
   );
@@ -315,7 +345,14 @@ export function TaskDetails({ task }: { task: TaskView }) {
   );
 }
 
-function Question({ question }: { question: QuestionView }) {
+function Question({
+  question,
+  comment = null,
+}: {
+  question: QuestionView;
+  /** The comment that gave the answer, linked where there is one; a box tick gave none. */
+  comment?: string | null;
+}) {
   const { answer } = question;
   const chosen =
     answer?.kind === "other" ? null : (answer?.option ?? (answer ? question.recommended : null));
@@ -368,11 +405,21 @@ function Question({ question }: { question: QuestionView }) {
           <strong>Answer:</strong> the recommendation was taken, by ticking the plan box.
         </p>
       ) : null}
-      {answer?.by ? (
+      {answer && (answer.by !== null || comment !== null) ? (
         <p className="muted">
-          {answer.kind === "accepted" ? "Accepted by" : "Answered by"} {answer.by},{" "}
-          {formatDateTime(answer.at)}
-          {answer.kind === "accepted" ? ", who ticked the plan box" : ""}
+          {answer.by ? (
+            <>
+              {answer.kind === "accepted" ? "Accepted by" : "Answered by"} {answer.by},{" "}
+              {formatDateTime(answer.at)}
+              {answer.kind === "accepted" ? ", who ticked the plan box" : ""}
+            </>
+          ) : null}
+          {comment ? (
+            <>
+              {answer.by ? " in " : "Answered in "}
+              <a href={comment}>this comment</a>
+            </>
+          ) : null}
         </p>
       ) : null}
     </section>
