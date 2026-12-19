@@ -112,8 +112,15 @@ async function disableAutoMerge(
 }
 
 export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
+  /**
+   * The repository this run bumps, `owner/repo`: the agent's own, since one agent serves one
+   * repository. Read at the start of `run()`, before any step, from the agent that started the
+   * run; a read, so a replay reads the same.
+   */
+  #repository = "";
+
   get #repo(): RepoRef {
-    return parseRepo(this.env.TARGET_REPO);
+    return parseRepo(this.#repository);
   }
 
   /** Connects inside the step that uses it, so tokens are never returned from a step. */
@@ -128,7 +135,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
 
   /** Whether this run hands its pull request to review: only when review reviews this repository. */
   get #reviewRepo(): boolean {
-    return servesRepository(this.env.REVIEW_REPO, this.env.TARGET_REPO);
+    return servesRepository(this.env.REVIEW_REPO, this.#repository);
   }
 
   /**
@@ -151,9 +158,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           kind: "bump-deps",
           deliveryId: handOverId("bump-deps", headSha),
         };
-        const result = await (
-          await reviewAgent(this.env, this.env.TARGET_REPO, pr)
-        ).enqueue(trigger);
+        const result = await (await reviewAgent(this.env, this.#repository, pr)).enqueue(trigger);
         log("review-requested", { runId, trigger, ...result });
       })
       .catch(() => {
@@ -242,7 +247,8 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
     event: AgentWorkflowEvent<BumpParams>,
     step: ThinkWorkflowStep,
   ): Promise<BumpResult> {
-    const repo = this.env.TARGET_REPO;
+    this.#repository = await this.agent.repository();
+    const repo = this.#repository;
     const runId = event.instanceId;
     try {
       // Each weekly run starts a fresh conversation rather than carrying every earlier run's

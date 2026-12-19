@@ -2,11 +2,12 @@
  * The agents' Durable Objects, by what each one is for. The bindings refer to this Worker by
  * name, so their generated types are untyped.
  *
- * One deployment may serve several repositories: `TRIAGE_REPO`, `PLAN_REPO` and `REVIEW_REPO`
- * list them (see `repositories()`), and every instance is named after the repository it serves
- * (`${repository}#${issue}`), so two repositories' issues with the same number never share a
- * conversation, a sandbox or a run queue. The lookups below take the repository their run works
- * on, and each agent answers its own (`repositoryOf()` of its name).
+ * One deployment may serve several repositories: `TARGET_REPO`, `TRIAGE_REPO`, `REVIEW_REPO`,
+ * `PLAN_REPO`, `REBASE_REPO` and `CAPTAIN_REPO` list them (see `repositories()`), and every
+ * instance is named after the repository it serves (`${repository}#${issue}`), so two
+ * repositories' issues with the same number never share a conversation, a sandbox or a run
+ * queue. The lookups below take the repository their run works on, and each agent answers its
+ * own (`repositoryOf()` of its name).
  */
 import { getAgentByName } from "agents";
 import type { BuildAgent } from "./build/agent.ts";
@@ -49,10 +50,10 @@ export function repositoryOf(name: string): string {
   return name.slice(0, hash);
 }
 
-/** One bump-deps agent (and sandbox) per target repository. */
-export function bumpAgent(env: Env) {
+/** One bump-deps agent (and sandbox) per repository of `TARGET_REPO`. */
+export function bumpAgent(env: Env, repository: string) {
   const namespace = env.BUMP_AGENT as DurableObjectNamespace<BumpAgent>;
-  return getAgentByName<Env, BumpAgent>(namespace, env.TARGET_REPO);
+  return getAgentByName<Env, BumpAgent>(namespace, repository);
 }
 
 /** One triage agent (conversation, sandbox, and run queue) per issue of `repository`. */
@@ -61,10 +62,10 @@ export function triageAgent(env: Env, repository: string, issue: number) {
   return getAgentByName<Env, TriageAgent>(namespace, `${repository}#${issue}`);
 }
 
-/** One captain agent (conversation, record, and run queue) per issue or pull request. */
-export function captainAgent(env: Env, issue: number) {
+/** One captain agent (conversation, record, and run queue) per issue or pull request of `repository`. */
+export function captainAgent(env: Env, repository: string, issue: number) {
   const namespace = env.CAPTAIN_AGENT as DurableObjectNamespace<CaptainAgent>;
-  return getAgentByName<Env, CaptainAgent>(namespace, `${env.CAPTAIN_REPO}#${issue}`);
+  return getAgentByName<Env, CaptainAgent>(namespace, `${repository}#${issue}`);
 }
 
 /** One review agent (conversation, sandbox, and run queue) per pull request of `repository`. */
@@ -73,20 +74,19 @@ export function reviewAgent(env: Env, repository: string, pr: number) {
   return getAgentByName<Env, ReviewAgent>(namespace, `${repository}#${pr}`);
 }
 
-/** One rebase agent (conversation, sandbox, and run queue) per pull request. */
-export function rebaseAgent(env: Env, pr: number) {
+/** One rebase agent (conversation, sandbox, and run queue) per pull request of `repository`. */
+export function rebaseAgent(env: Env, repository: string, pr: number) {
   const namespace = env.REBASE_AGENT as DurableObjectNamespace<RebaseAgent>;
-  return getAgentByName<Env, RebaseAgent>(namespace, `${env.REBASE_REPO}#${pr}`);
+  return getAgentByName<Env, RebaseAgent>(namespace, `${repository}#${pr}`);
 }
 
 /**
- * The rebase queue of `repository`, which orders its entries and starts their runs. Without one it
- * is `REBASE_REPO`'s, the one repository rebase serves today; a caller that knows the repository it
- * serves passes it, so the queue stays right once rebase serves several (#225 t03).
+ * The rebase queue of `repository`, which orders its entries and starts their runs: one Durable
+ * Object per repository, named after it, so two repositories' queues never wait on each other.
  */
 export function rebaseQueueAgent(
   env: Env,
-  repository: string = env.REBASE_REPO,
+  repository: string,
 ): DurableObjectStub<RebaseQueueAgent> {
   const namespace = env.REBASE_QUEUE_AGENT as DurableObjectNamespace<RebaseQueueAgent>;
   return namespace.getByName(repository);

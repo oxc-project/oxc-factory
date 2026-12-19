@@ -11,6 +11,7 @@ import type { TurnConfig, TurnContext } from "@cloudflare/think";
 import type { ToolSet } from "ai";
 import { tool } from "ai";
 import type { z } from "zod";
+import { repositoryOf } from "../agents.ts";
 import {
   Octokit,
   appCredentials,
@@ -110,8 +111,13 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
     return SYSTEM_PROMPT;
   }
 
-  protected repository(): string {
-    return this.env.CAPTAIN_REPO;
+  /**
+   * The repository this thread's runs answer on: its instance's own, since the agent is named
+   * `${repository}#${issue}` (`captainAgent()`). Public, so the run it started reads it from
+   * the agent, which is the only place a deployment of several repositories keeps it.
+   */
+  override repository(): string {
+    return repositoryOf(this.name);
   }
 
   protected runId(trigger: Trigger): string {

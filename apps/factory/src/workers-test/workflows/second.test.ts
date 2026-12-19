@@ -76,7 +76,7 @@ describe("a second agent's Workflow: bump-deps", () => {
     const run = await trackRun("BUMP_WORKFLOW", ID, async (m) => {
       await m.mockStepResult({ name: "request-review" }, "mocked");
     });
-    const agent = await bumpAgent(env);
+    const agent = await bumpAgent(env, REPO);
     expect(await agent.startRun(DATE, ID)).toBe(ID);
 
     expect(await run.step("reset-conversation")).toBeUndefined();

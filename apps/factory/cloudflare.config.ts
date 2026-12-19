@@ -167,7 +167,12 @@ export default defineConfig({
         worker: WORKER,
         exportName: "RebaseWorkflow",
       }),
-      /** The repository bump-deps keeps up to date. */
+      /**
+       * The repositories whose dependencies bump-deps keeps up to date, as a list separated by
+       * commas; the cron starts one run per repository. The first one is the factory's own,
+       * which holds the captain's allowlist (`.agents/captain.json`) and gets `POST /run`'s
+       * manual run.
+       */
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
        * The repositories whose issues triage handles, as a list separated by commas; deliveries
@@ -181,14 +186,16 @@ export default defineConfig({
        */
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
-       * The repository whose pull requests the rebase queue rebases onto its default branch and
-       * hands to review; webhooks from other repositories are ignored.
+       * The repositories whose pull requests the rebase queue rebases onto their default branch
+       * and hands to review, as a list separated by commas; webhooks from other repositories are
+       * ignored, and each repository has its own queue.
        */
       REBASE_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
-       * The repository whose issues and pull requests the captain answers on, and whose
-       * `.agents/captain.json` lists the other public repositories it may read; webhooks from
-       * other repositories are ignored.
+       * The repositories whose issues and pull requests the captain answers on, as a list
+       * separated by commas; webhooks from other repositories are ignored. The allowlist of the
+       * other public repositories it may read is always the factory's own, the first
+       * `TARGET_REPO` lists, never one of these.
        */
       CAPTAIN_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
@@ -256,7 +263,10 @@ export default defineConfig({
        * models (`src/model.ts`), paid by that account.
        */
       AI_GATEWAY_API_TOKEN: bindings.secret(),
-      /** The GitHub App installed on TARGET_REPO, TRIAGE_REPO, REVIEW_REPO, PLAN_REPO and REBASE_REPO. */
+      /**
+       * The GitHub App installed on every repository TARGET_REPO, TRIAGE_REPO, REVIEW_REPO,
+       * PLAN_REPO, REBASE_REPO and CAPTAIN_REPO list.
+       */
       FACTORY_APP_ID: bindings.secret(),
       /** The App's key as PKCS#8 PEM; the Deploy workflow converts GitHub's PKCS#1 `.pem`. */
       FACTORY_APP_PRIVATE_KEY: bindings.secret(),
