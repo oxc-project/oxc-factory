@@ -456,3 +456,4 @@
 - 12-18 12:48Z: user merged #252 #253 #254 #258 (+#266 #268). #191 (captain step 1) all 9 tasks merged. #225 t03 retried (attempt 4 building). #260 #261 approved+building. Approved open: #271 (#261 t01). Unreviewed: #259 #267; #255 in review again. #262 plan: ready.
 - 12-18 16:48Z: user merged #271. Ready (approved): #255 #259 #273 #274 #275 #277 (+#267 per board). #272 (#225 t03 attempt 4) in review. User filed #276 (triage: accept).
 - 12-18 20:48Z: no change.
+- 12-19 00:48Z: user merged #274 #275; #225 t03 done, t04 building. #262 re-planning. Approved open: #255 #259 #267 #273 #277.
