@@ -27,14 +27,15 @@
       "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 1,
+      "fix_cause": "writer",
+      "fix_comment": 7862288864,
+      "fix_rounds": 2,
       "head": "23da25fa713e6fe26c03b8bef33b433f3d341256",
       "id": "t01",
       "pr": 267,
       "reason": null,
       "review_counted": "23da25fa713e6fe26c03b8bef33b433f3d341256",
-      "state": "ready"
+      "state": "fixing"
     },
     {
       "attempt": 0,
