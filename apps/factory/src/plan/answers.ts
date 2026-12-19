@@ -25,6 +25,7 @@ import {
   type BoardQuestion,
   type DirectionPin,
   type OptionLetter,
+  type SettledEntry,
 } from "./board.ts";
 import { isBot } from "../webhook.ts";
 import { isCaptainCommand } from "../captain/webhook.ts";
@@ -60,7 +61,7 @@ export function taskLine(id: string): string {
   return `Task ${id}:`;
 }
 
-const BOX = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\*\*(q\d) ([a-d]|other)\.\*\*/;
+const BOX = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\*\*(q\d{1,2}) ([a-d]|other)\.\*\*/;
 
 /**
  * The bold text of the plan box, as a questions revision's status comment shows it. The line
@@ -121,7 +122,7 @@ export function tickChanges(from: string, to: string): Tick[] {
 }
 
 const QUOTED_LINE =
-  /^[ \t]*>[ \t>]*(?:\*\*)?(?:Question (q\d)\b|Task (t\d{2})\b(?: done (\d{1,2}):)?)(.*)$/;
+  /^[ \t]*>[ \t>]*(?:\*\*)?(?:Question (q\d{1,2})\b|Task (t\d{2})\b(?: done (\d{1,2}):)?)(.*)$/;
 
 /**
  * A quoted line only a quote of the whole status comment holds, in the factory's own words: its
@@ -308,55 +309,101 @@ export function allAnswered(answers: readonly BoardAnswer[]): boolean {
   return answers.length > 0 && answers.every((answer) => answer.kind !== "recommended");
 }
 
-/** Whether two questions are asked in the same words: same id, text and options. */
-function sameWords(a: BoardQuestion, b: BoardQuestion): boolean {
+/**
+ * Whether two questions are asked in the same words: same id, text and options. A settled entry
+ * reads as the question it asks, so a re-plan keeps an answer by it (`carry.ts`).
+ */
+export function sameWords(a: BoardQuestion, b: BoardQuestion): boolean {
   return (
     a.id === b.id && a.text === b.text && JSON.stringify(a.options) === JSON.stringify(b.options)
   );
+}
+
+/** A settled entry as the question it asks, for the comparisons that read a board's questions. */
+function settledQuestion(entry: SettledEntry): BoardQuestion {
+  return {
+    id: entry.id,
+    text: entry.text,
+    options: entry.options,
+    recommended: entry.recommended,
+    ...(entry.kind === undefined ? {} : { kind: entry.kind }),
+  };
+}
+
+/**
+ * The question `id` was asked as on `previous`, and the answer it holds: its open question and
+ * answer, or else its settled entry, whose answer a writer gave. Null when the previous board
+ * asked it nowhere. An open question nobody answered comes back with no answer.
+ */
+function askedBefore(
+  previous: {
+    questions: readonly BoardQuestion[];
+    answers: readonly BoardAnswer[];
+    settled?: readonly SettledEntry[];
+  },
+  id: string,
+): { question: BoardQuestion; answer: BoardAnswer | undefined } | null {
+  const question = previous.questions.find((old) => old.id === id);
+  if (question !== undefined) {
+    return { question, answer: previous.answers.find((old) => old.question === id) };
+  }
+  const entry = previous.settled?.find((old) => old.id === id);
+  return entry === undefined ? null : { question: settledQuestion(entry), answer: entry.answer };
 }
 
 /**
  * Whether the previous board settled `question`: it asked it as a design question in the same
  * words (id, text and options, as `carryAnswers()` carries an answer) and a writer answered it
  * (`option`, `accepted` or `other`). A detail question's answer is a patch for its tasks, never a
- * design decision. The caller passes only a board planned for the same direction (`plannedFor()`). A questions round that asks only such questions asks nothing new
- * (`validateQuestions()`), so the run goes on to plan the tasks.
+ * design decision. A question the previous board moved onto its settled list counts the same way:
+ * its entry is the question as it was asked, with its answer. The caller passes only a board
+ * planned for the same direction (`plannedFor()`). A questions round that asks only such questions
+ * asks nothing new (`validateQuestions()`), so the run goes on to plan the tasks.
  */
 export function answeredInSameWords(
-  previous: { questions: readonly BoardQuestion[]; answers: readonly BoardAnswer[] } | null,
+  previous: {
+    questions: readonly BoardQuestion[];
+    answers: readonly BoardAnswer[];
+    settled?: readonly SettledEntry[];
+  } | null,
   question: BoardQuestion,
 ): boolean {
   if (!previous) return false;
-  const before = previous.questions.find((old) => old.id === question.id);
-  const answer = previous.answers.find((old) => old.question === question.id);
+  const before = askedBefore(previous, question.id);
+  if (before === null || before.answer === undefined) return false;
+  const { question: asked, answer } = before;
   return (
-    before !== undefined &&
-    before.kind === "design" &&
-    answer !== undefined &&
+    asked.kind === "design" &&
     (answer.kind === "option" || answer.kind === "accepted" || answer.kind === "other") &&
-    sameWords(before, question)
+    sameWords(asked, question)
   );
 }
 
 /**
  * The answers of a new plan's questions. A question the previous board asked in the same words
- * (id, text and options) keeps when it was asked, so a quote-reply of its line still counts, and a
- * person's answer (`option` or `other`), whatever the new recommendation: only a question whose
- * id, text or options changed is asked again. A \`recommended\` answer
+ * (id, text and options), open or settled, keeps when it was asked, so a quote-reply of its line
+ * still counts, and a person's answer (`option` or `other`), whatever the new recommendation: only
+ * a question whose id, text or options changed is asked again. A \`recommended\` answer
  * is the previous planner's suggestion, which no one chose, so it is never carried: the question
  * starts from the new plan's recommendation. Any other question is asked at `at`.
  */
 export function carryAnswers(
-  previous: { questions: readonly BoardQuestion[]; answers: readonly BoardAnswer[] } | null,
+  previous: {
+    questions: readonly BoardQuestion[];
+    answers: readonly BoardAnswer[];
+    settled?: readonly SettledEntry[];
+  } | null,
   questions: readonly BoardQuestion[],
   at: string,
 ): BoardAnswer[] {
   const fresh = recommendedAnswers(questions, at);
   if (!previous) return fresh;
   return questions.map((question, index) => {
-    const before = previous.questions.find((old) => old.id === question.id);
-    const answer = previous.answers.find((old) => old.question === question.id);
-    if (!before || !answer || !sameWords(before, question)) return fresh[index]!;
+    const before = askedBefore(previous, question.id);
+    const answer = before?.answer;
+    if (before === null || answer === undefined || !sameWords(before.question, question)) {
+      return fresh[index]!;
+    }
     if (answer.kind !== "recommended") return answer;
     return { ...fresh[index]!, asked_at: answer.asked_at };
   });
@@ -461,6 +508,12 @@ export interface Resolved {
   answers: BoardAnswer[];
   /** The board's feedback, with what the comments add. */
   feedback: BoardFeedback[];
+  /**
+   * The board's settled list with a reopen applied: a quote-reply of a settled question's
+   * `Question qN:` line replaces that entry's answer in place, with its comment recorded. Absent
+   * when the caller gave the board no settled list, which reads as no change (`answerEffect()`).
+   */
+  settled?: SettledEntry[];
   /** Whether any answer changed or any feedback was added. */
   changed: boolean;
   /**
@@ -490,8 +543,11 @@ export interface Resolved {
  *   the task's `done` list, its quoted text does not start that item's text now (`sameTitle()`: a
  *   quote copied from an old comment can name an item a re-plan has renumbered), or its line is
  *   written before the board was planned, has no text, is too long, or comes past `MAX_FEEDBACK`.
- * A later answer to the same question wins. Feedback adds up: each quote of a task or a done item
- * is kept, with the revision `tip` it was given on, and the re-plan gets them all.
+ * A quote of a settled question's line reopens it in place (`settled`): the entry keeps the
+ * question and takes the writer's `other` answer, with its comment recorded, so the run that
+ * reads it plans again. A later answer to the same question wins. Feedback adds up: each quote
+ * of a task or a done item is kept, with the revision `tip` it was given on, and the re-plan
+ * gets them all.
  */
 export function resolveAnswers(input: {
   tip: string;
@@ -505,12 +561,15 @@ export function resolveAnswers(input: {
    * as accepted by the writer who ticked it. Absent on a tasks revision, which plans already.
    */
   phase?: "questions";
+  /** The board's settled list, whose entries a quote-reply of their line reopens in place. */
+  settled?: readonly SettledEntry[];
   edit: TickEdit | null;
   comments: readonly AnswerComment[];
 }): Resolved {
   const { tip, questions, edit, comments } = input;
   const answers = input.answers.map((answer) => ({ ...answer }));
   const feedback = input.feedback.map((item) => ({ ...item }));
+  const settled = input.settled?.map((entry) => ({ ...entry }));
   const notes: Resolved["notes"] = [];
   const note = (text: string, comment: number | null = null) => notes.push({ comment, text });
   let changed = false;
@@ -668,13 +727,24 @@ export function resolveAnswers(input: {
     for (const quote of quoteAnswers(comment.body)) {
       const where = `${quote.question} (comment ${comment.id} by ${comment.author})`;
       const index = indexOf(quote.question);
-      if (index === -1) {
+      const settledIndex =
+        index === -1 ? (settled?.findIndex((entry) => entry.id === quote.question) ?? -1) : -1;
+      if (index === -1 && settledIndex === -1) {
         note(`${where}: the board asks no such question`, comment.id);
         continue;
       }
-      const current = answers[index]!;
-      if (!(Date.parse(comment.createdAt) > Date.parse(current.asked_at))) {
-        note(`${where}: the question was asked again since; answer it again`, comment.id);
+      // A settled question's line reopens it: its answer is replaced in place, and the run that
+      // reads it plans again (`answerEffect()`).
+      const entry = settledIndex === -1 ? null : settled![settledIndex]!;
+      const current = entry === null ? answers[index]! : entry.answer;
+      const given = entry === null ? current.asked_at : (current.at ?? current.asked_at);
+      if (!(Date.parse(comment.createdAt) > Date.parse(given))) {
+        note(
+          entry === null
+            ? `${where}: the question was asked again since; answer it again`
+            : `${where}: the question's answer changed since; answer it again`,
+          comment.id,
+        );
         continue;
       }
       if (quote.text === "") {
@@ -685,7 +755,7 @@ export function resolveAnswers(input: {
         note(`${where}: the answer is over ${MAX_ANSWER_CHARS} characters`, comment.id);
         continue;
       }
-      answers[index] = {
+      const reopened: BoardAnswer = {
         question: quote.question,
         asked_at: current.asked_at,
         kind: "other",
@@ -695,10 +765,18 @@ export function resolveAnswers(input: {
         at: comment.createdAt,
         comment: comment.id,
       };
+      if (entry === null) answers[index] = reopened;
+      else settled![settledIndex] = { ...entry, answer: reopened };
       changed = true;
     }
   }
-  return { answers, feedback, changed, notes };
+  return {
+    answers,
+    feedback,
+    ...(settled === undefined ? {} : { settled }),
+    changed,
+    notes,
+  };
 }
 
 /** Whether two recorded answers say the same thing. */
@@ -715,6 +793,24 @@ function sameAnswer(a: BoardAnswer, b: BoardAnswer): boolean {
   );
 }
 
+/** Whether two settled lists hold the same questions, in the same order, with the same answers. */
+function sameSettled(a: readonly SettledEntry[], b: readonly SettledEntry[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((entry, index) => {
+      const other = b[index]!;
+      return (
+        entry.id === other.id &&
+        entry.text === other.text &&
+        JSON.stringify(entry.options) === JSON.stringify(other.options) &&
+        entry.recommended === other.recommended &&
+        (entry.kind ?? null) === (other.kind ?? null) &&
+        sameAnswer(entry.answer, other.answer)
+      );
+    })
+  );
+}
+
 /**
  * What an answer run does with the answers it resolved on a tasks revision:
  * - `patch`: the run changed only option ticks on detail questions, so it records them in a
@@ -726,13 +822,21 @@ function sameAnswer(a: BoardAnswer, b: BoardAnswer): boolean {
  * A question with no `kind` is a detail question, as on every board planned before questions had
  * one. A board that already waits for a re-plan keeps waiting for it: a patch would drop the
  * feedback it holds, which `checkBoard()` refuses beside `replan: false`. A questions revision
- * never patches: its answers start the tasks run (`allAnswered()`).
+ * never patches: its answers start the tasks run (`allAnswered()`). A reopen of a settled
+ * question plans again too, even beside a detail tick that would patch on its own: the answer it
+ * changed is one the tasks were planned from. A caller that passes no settled list, as every
+ * caller did before the list, reads as no change.
  */
 export function answerEffect(
-  board: Pick<Board, "phase" | "replan" | "questions" | "answers" | "feedback">,
-  resolved: Pick<Resolved, "answers" | "feedback">,
+  board: Pick<Board, "phase" | "replan" | "questions" | "answers" | "feedback"> & {
+    settled?: readonly SettledEntry[];
+  },
+  resolved: Pick<Resolved, "answers" | "feedback" | "settled">,
 ): "patch" | "replan" {
   if (board.phase === "questions" || board.replan) return "replan";
+  if (resolved.settled !== undefined && !sameSettled(board.settled ?? [], resolved.settled)) {
+    return "replan";
+  }
   if (resolved.answers.length !== board.answers.length) return "replan";
   if (resolved.feedback.length !== (board.feedback?.length ?? 0)) return "replan";
   let changed = false;
@@ -881,17 +985,35 @@ const previousShape = z.object({
   ),
   answers: z.array(z.custom<BoardAnswer>((value) => typeof value === "object" && value !== null)),
   answers_read_through: z.number().int().nonnegative(),
+  // A settled entry is a question whole with its answer. Read too, so a question the board settled
+  // is seen where an open one is (`answeredInSameWords()`, `carryAnswers()`), and so a re-plan can
+  // carry the list on (`carrySettled()`).
+  settled: z
+    .array(
+      z.object({
+        id: z.string(),
+        text: z.string(),
+        options: z.record(z.string(), z.string()),
+        recommended: z.enum(OPTION_LETTERS),
+        kind: z.enum(["design", "detail"]).optional(),
+        answer: z.custom<BoardAnswer>((value) => typeof value === "object" && value !== null),
+      }),
+    )
+    .optional(),
 });
 
 /**
- * The questions, answers and comment mark of the previous board's text, for `carryAnswers()`
- * and `carryQuestionKinds()`, or null if it has none in this shape (an answer is checked with the
- * board when approved). Each question keeps its kind.
+ * The questions, answers, settled list and comment mark of the previous board's text, for
+ * `carryAnswers()`, `carryQuestionKinds()` and the carry of a re-plan (`carrySettled()` in
+ * `carry.ts`), or null if it has none in this shape (an answer is checked with the board when
+ * approved). Each question keeps its kind, and `settled` is absent on a board that has settled
+ * none.
  */
 export function previousAnswers(text: string | null): {
   questions: BoardQuestion[];
   answers: BoardAnswer[];
   readThrough: number;
+  settled?: SettledEntry[];
 } | null {
   if (text === null) return null;
   let json: unknown;
@@ -906,6 +1028,9 @@ export function previousAnswers(text: string | null): {
     questions: parsed.data.questions as BoardQuestion[],
     answers: parsed.data.answers,
     readThrough: parsed.data.answers_read_through,
+    ...(parsed.data.settled === undefined
+      ? {}
+      : { settled: parsed.data.settled as SettledEntry[] }),
   };
 }
 
@@ -917,8 +1042,9 @@ export function previousAnswers(text: string | null): {
  * or a tick by someone who cannot push that no run has undone yet. A writer's quote-reply after
  * the board's `answers_read_through` (`quotes`) that would change an answer (`resolveAnswers()`)
  * is one no run has recorded yet, as is one that gives a task feedback the board does not hold;
- * so is any quote-reply whose author was left unchecked (`unchecked`). Each reason names only
- * question ids, letters, comment ids and logins.
+ * so is a quote-reply that would reopen a settled question (`settled`), and any quote-reply whose
+ * author was left unchecked (`unchecked`). Each reason names only question ids, letters, comment
+ * ids and logins.
  */
 export function pendingAnswers(input: {
   tip: string;
@@ -927,6 +1053,8 @@ export function pendingAnswers(input: {
   tasks: readonly { id: string; title: string; done: readonly string[] }[];
   plannedAt: string;
   feedback: readonly BoardFeedback[];
+  /** The board's settled list, whose entries a quote-reply may reopen in place. */
+  settled?: readonly SettledEntry[];
   expected: string;
   live: string | null;
   quotes: readonly AnswerComment[];
@@ -969,6 +1097,7 @@ export function pendingAnswers(input: {
       tasks: input.tasks,
       plannedAt: input.plannedAt,
       feedback: input.feedback,
+      ...(input.settled === undefined ? {} : { settled: input.settled }),
       edit: null,
       comments: input.quotes,
     });
