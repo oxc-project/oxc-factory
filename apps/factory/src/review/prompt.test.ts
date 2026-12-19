@@ -1,8 +1,23 @@
 import { describe, expect, it } from "vite-plus/test";
+import { personTextsFor, renderCommands } from "../commands.ts";
 import { WRAPPED_TAGS } from "../compaction.ts";
+import { FIX_COMMAND } from "../fix-command.ts";
+import { MERGE_COMMAND, MERGE_LABEL } from "../rebase/webhook.ts";
+import { SKIP_LABEL as REVIEW_SKIP_LABEL } from "../review/webhook.ts";
 import type { PullRequestContext } from "./pr.ts";
-import { SKILL_PATH, escapeWrapperTags, renderPreviousReview, reviewPrompt } from "./prompt.ts";
+import {
+  SKILL_PATH,
+  SYSTEM_PROMPT,
+  escapeWrapperTags,
+  renderPreviousReview,
+  reviewPrompt,
+} from "./prompt.ts";
 import type { PreviousReview } from "./report.ts";
+
+/** How many times `part` appears in `text`, for a test that the reference is the only place. */
+function occurrences(text: string, part: string): number {
+  return text.split(part).length - 1;
+}
 
 const HEAD = "c".repeat(40);
 const ROUND_HEAD = "b".repeat(40);
@@ -221,5 +236,37 @@ describe("the tags the review prompt wraps", () => {
         expect(wrapped.has(tag)).toBe(true);
       }
     }
+  });
+});
+
+describe("SYSTEM_PROMPT", () => {
+  it("renders the review agent's share, each entry with its access rule", () => {
+    expect(SYSTEM_PROMPT).toContain(renderCommands("review"));
+    for (const entry of personTextsFor("review")) {
+      expect(SYSTEM_PROMPT).toContain(`\`${entry.text}\``);
+      expect(SYSTEM_PROMPT).toContain(`Where: ${entry.where}.`);
+      expect(SYSTEM_PROMPT).toContain(`Who: ${entry.who}.`);
+    }
+  });
+
+  it("names the texts a person writes on the pull request, from the reference's own entries", () => {
+    // What a finding may point at: a fix round, the merge, and keeping the factory off the pull
+    // request. The texts come from the reference, never from a copy in the prompt.
+    const texts = personTextsFor("review").map((entry) => entry.text);
+    for (const text of [FIX_COMMAND, MERGE_COMMAND, MERGE_LABEL, REVIEW_SKIP_LABEL]) {
+      expect(texts).toContain(text);
+    }
+  });
+
+  it("names a text nowhere but the reference, and promises the author no access", () => {
+    const reference = renderCommands("review");
+    for (const entry of personTextsFor("review")) {
+      expect(occurrences(SYSTEM_PROMPT, `\`${entry.text}\``)).toBe(
+        occurrences(reference, `\`${entry.text}\``),
+      );
+    }
+    expect(SYSTEM_PROMPT).toContain("not a new permission");
+    expect(SYSTEM_PROMPT).toContain("you still return a verdict");
+    expect(SYSTEM_PROMPT).toContain("never claim the pull request's author can");
   });
 });

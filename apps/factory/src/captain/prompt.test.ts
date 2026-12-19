@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { PERSON_TEXTS, personTextsFor, renderCommands } from "../commands.ts";
 import { WRAPPED_TAGS } from "../compaction.ts";
 import {
   CAPTAIN_DATA_TAGS,
@@ -58,6 +59,11 @@ function input(overrides: Partial<AnswerInput> = {}): AnswerInput {
     steps: 60,
     ...overrides,
   };
+}
+
+/** How many times `part` appears in `text`, for a test that the reference is the only place. */
+function occurrences(text: string, part: string): number {
+  return text.split(part).length - 1;
 }
 
 /** The tags a prompt opens or closes, in the order they appear, without repeats. */
@@ -279,6 +285,30 @@ describe("SYSTEM_PROMPT", () => {
     expect(SYSTEM_PROMPT).toContain("You never see a credential");
     expect(SYSTEM_PROMPT).toContain("`needs: { sandbox: true }`");
     expect(SYSTEM_PROMPT).toContain("`needs: { history: <commits> }`");
+  });
+
+  it("renders the reference: every text a person can write, each with its access rule", () => {
+    // The captain's share is every person-written entry, since a request may be about any of them.
+    expect(SYSTEM_PROMPT).toContain(renderCommands("captain"));
+    expect(personTextsFor("captain")).toHaveLength(PERSON_TEXTS.length);
+    for (const entry of personTextsFor("captain")) {
+      expect(SYSTEM_PROMPT).toContain(`\`${entry.text}\``);
+      expect(SYSTEM_PROMPT).toContain(`Where: ${entry.where}.`);
+      expect(SYSTEM_PROMPT).toContain(`Who: ${entry.who}.`);
+      expect(SYSTEM_PROMPT).toContain(`Blocked by: ${entry.blocks.join("; ")}.`);
+    }
+  });
+
+  it("names a text nowhere but the reference, and promises the asker no access", () => {
+    const reference = renderCommands("captain");
+    for (const entry of personTextsFor("captain")) {
+      expect(occurrences(SYSTEM_PROMPT, `\`${entry.text}\``)).toBe(
+        occurrences(reference, `\`${entry.text}\``),
+      );
+    }
+    expect(SYSTEM_PROMPT).toContain("not a new permission");
+    expect(SYSTEM_PROMPT).toContain("you still only reply");
+    expect(SYSTEM_PROMPT).toContain("never claim the asker can");
   });
 });
 
