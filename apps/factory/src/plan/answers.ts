@@ -257,10 +257,10 @@ function titleKey(text: string): string | null {
 }
 
 /**
- * Whether a quoted task line's rest (`quoted`) may show the task titled `title`: empty (the
- * quote stops at the id), or, compared by letters and digits only, so the escapes and zero-width
- * spaces the comment's rendering adds do not count, a start of it. A title with an entity
- * `titleKey()` cannot decode is not compared; the feedback's time still is.
+ * Whether a quoted line's rest (`quoted`) may show `text`, a task's title or a done item's own
+ * text: empty (the quote stops at the id), or, compared by letters and digits only, so the escapes
+ * and zero-width spaces the comment's rendering adds do not count, a start of it. Text with an
+ * entity `titleKey()` cannot decode is not compared; the feedback's time still is.
  */
 export function sameTitle(quoted: string, title: string): boolean {
   const key = titleKey(title);
@@ -475,9 +475,9 @@ export interface Resolved {
  *   planned (`plannedAt`: its task may since have changed), with no text, with more than
  *   `MAX_ANSWER_CHARS`, or past `MAX_FEEDBACK` on the board;
  * - a quote of a done item the task does not have (`Task tNN done M:`): the item's number is past
- *   the task's `done` list, or its line is written before the board was planned, has no text, is
- *   too long, or comes past `MAX_FEEDBACK`. Its quoted text is the item's own, so `sameTitle()`
- *   does not apply.
+ *   the task's `done` list, its quoted text does not start that item's text now (`sameTitle()`: a
+ *   quote copied from an old comment can name an item a re-plan has renumbered), or its line is
+ *   written before the board was planned, has no text, is too long, or comes past `MAX_FEEDBACK`.
  * A later answer to the same question wins. Feedback adds up: each quote of a task or a done item
  * is kept, with the revision `tip` it was given on, and the re-plan gets them all.
  */
@@ -600,7 +600,7 @@ export function resolveAnswers(input: {
       }
       // Recorded by an earlier run whose re-plan has not published.
       if (input.feedback.some((item) => item.comment === comment.id)) continue;
-      // A task line's rest is its title; a done item's line quotes the item's own text instead.
+      // A task line's rest is its title; a done item's line quotes that item's own text instead.
       if (quote.item === undefined) {
         if (!sameTitle(quote.title, task.title)) {
           note(
@@ -612,6 +612,13 @@ export function resolveAnswers(input: {
       } else if (quote.item < 1 || quote.item > task.done.length) {
         note(
           `${where}: the task has no done item ${quote.item}; quote one of its lines again`,
+          comment.id,
+        );
+        continue;
+      } else if (!sameTitle(quote.title, task.done[quote.item - 1]!)) {
+        // A quote copied from an older comment can name an item a re-plan has since renumbered.
+        note(
+          `${where}: the quoted done item is not that item's text now; quote the item's line again`,
           comment.id,
         );
         continue;

@@ -253,6 +253,28 @@ describe("renderStatus", () => {
     expect(full).toContain("\n\nTask t01 done 1:\n\n");
   });
 
+  it("cuts a done item inside a code span without letting the tag it holds through", () => {
+    const tasks = Array.from({ length: 12 }, (_, index) => ({
+      ...board().tasks[0]!,
+      id: `t${String(index + 1).padStart(2, "0")}`,
+      title: "T".repeat(100),
+      depends_on: [],
+      done: Array.from({ length: 8 }, () => "`<details>" + "y".repeat(400) + "`"),
+    }));
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ tasks, questions: [], out_of_scope: [] }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
+    // The cut lands inside the span, so the closing backtick is gone and the tag it held is
+    // escaped: a stray `<details>` would swallow the rest of the comment.
+    expect(body).toContain("&lt;details>");
+    expect(body).not.toContain("<details>y");
+  });
+
   it("shows a `<` inside inline code as written, and escapes it elsewhere (#176)", () => {
     const body = renderStatus({
       repo: REPO,
@@ -383,6 +405,7 @@ describe("the questions", () => {
       expect(hasQuoteAnswer(`> Task ${task.id}: x`)).toBe(true);
     }
     expect(body).toContain("quote-replies its line `Task tNN:`");
+    expect(body).toContain("quote-reply that item's own line `Task tNN done M:`");
     expect(render({ replan: true })).not.toContain("quote-replies its line `Task tNN:`");
   });
 

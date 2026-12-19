@@ -367,6 +367,8 @@ describe("carryPrompt", () => {
     expect(prompt).toContain("One hop only, and worked out from the previous board");
     expect(prompt).toContain('`by: "follow-on"` and its `reason`');
     expect(prompt).toContain("only a task the feedback names as a whole may be dropped");
+    // A done-item quote names one item, not a task broad enough to reach its neighbours.
+    expect(prompt).toContain("a task the feedback names only by a done item does not");
     expect(prompt).toContain("A new task goes in `adds`, with a new id and its `reason`");
   });
 

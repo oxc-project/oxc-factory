@@ -259,23 +259,25 @@ export function doneItemLine(id: string, item: number): string {
 }
 
 /**
- * `shown` cut to at most `max` UTF-8 bytes, at a code point boundary, with `…` when it was cut;
- * empty when not even the ellipsis fits. A `&lt;` or a `\|` the cut splits is dropped whole, so
- * the cut never leaves half an escape.
+ * `raw` escaped (`cell()`), cut to at most `max` UTF-8 bytes with `…` when it was cut; empty when
+ * not even the ellipsis fits. The cut runs on the raw text and the result is escaped after it, so
+ * a cut that lands inside a code span loses the closing run, and `cell()` then escapes the `<` the
+ * span kept: the cut shows neither half a span nor an HTML tag the span held. The longest cut whose
+ * escaped form fits is kept, since escaping a longer prefix can take fewer bytes than a shorter one
+ * (a `<` a code span keeps is one byte, `&lt;` outside one four).
  */
-function cutBytes(shown: string, max: number): string {
-  if (utf8Bytes(shown) <= max) return shown;
+function cutBytes(raw: string, max: number): string {
+  const whole = cell(raw);
+  if (utf8Bytes(whole) <= max) return whole;
   if (max <= 3) return "";
-  let out = "";
-  let bytes = 0;
-  for (const char of shown) {
-    const size = utf8Bytes(char);
-    if (bytes + size > max - 3) break;
-    out += char;
-    bytes += size;
+  let best = "";
+  let prefix = "";
+  for (const char of raw) {
+    prefix += char;
+    const shown = cell(prefix);
+    if (utf8Bytes(shown) <= max - 3) best = shown;
   }
-  const cut = out.replace(/&(?:lt?)?$|\\$/, "").trimEnd();
-  return cut === "" ? "" : `${cut}…`;
+  return best === "" ? "" : `${best}…`;
 }
 
 /**
@@ -287,13 +289,14 @@ function cutBytes(shown: string, max: number): string {
  */
 function doneItemLines(board: Board, room: number): Map<string, string[]> {
   const items = board.tasks.flatMap((task) =>
-    task.done.map((text, index) => ({ id: task.id, item: index + 1, shown: cell(text) })),
+    task.done.map((text, index) => ({ id: task.id, item: index + 1, text })),
   );
   const lines = new Map<string, string[]>();
   let remaining = room;
   let left = items.length;
-  for (const { id, item, shown } of items) {
+  for (const { id, item, text } of items) {
     const prefix = doneItemLine(cell(id), item);
+    const shown = cell(text);
     const full = 1 + utf8Bytes(shown);
     const share = left > 0 ? Math.floor(remaining / left) : 0;
     let line: string;
@@ -301,9 +304,9 @@ function doneItemLines(board: Board, room: number): Map<string, string[]> {
       line = `${prefix} ${shown}`;
       remaining -= full;
     } else {
-      const text = share > 1 ? cutBytes(shown, share - 1) : "";
-      line = text === "" ? prefix : `${prefix} ${text}`;
-      if (text !== "") remaining -= 1 + utf8Bytes(text);
+      const cut = share > 1 ? cutBytes(text, share - 1) : "";
+      line = cut === "" ? prefix : `${prefix} ${cut}`;
+      if (cut !== "") remaining -= 1 + utf8Bytes(cut);
     }
     left--;
     const task = lines.get(id);
@@ -683,7 +686,7 @@ export function renderStatus(input: {
       ...(board.replan
         ? []
         : [
-            `To change a task, someone who can push quote-replies its line \`Task tNN:\` below (select the line, then Quote reply) and writes the change below the quote. One comment can cover several tasks. The factory records it and plans again; no label is needed.`,
+            `To change a task, someone who can push quote-replies its line \`Task tNN:\` below (select the line, then Quote reply) and writes the change below the quote. One comment can cover several tasks. For one of a task's done items, they quote-reply that item's own line \`Task tNN done M:\`: the re-plan may then change only that item. The factory records it and plans again; no label is needed.`,
             "",
           ]),
       ...board.tasks.flatMap((task) => [

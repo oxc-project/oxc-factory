@@ -336,7 +336,7 @@ export function carryPrompt(input: CarryPromptInput): string {
     "",
     "What you may return:",
     "",
-    "- Change a task the feedback names, or a **follow-on**: a task one hop from a named task on the previous board. It is one hop when it depends on the named task, the named task depends on it, or their `files` or `changes` may overlap. One hop only, and worked out from the previous board, never from the task you return: a widened area does not put a task in reach.",
+    "- Change a task the feedback names, or a **follow-on**: a task one hop from a named task on the previous board. It is one hop when it depends on the named task, the named task depends on it, or their `files` or `changes` may overlap. One hop only, and worked out from the previous board, never from the task you return: a widened area does not put a task in reach. Only a task the feedback names as a whole puts its neighbours in reach: a task the feedback names only by a done item does not.",
     '- A follow-on goes in `tasks` with `by: "follow-on"` and its `reason`: one sentence on why the feedback needs it changed. A task the feedback names goes in `tasks` with `by: "feedback"`.',
     "- A new task goes in `adds`, with a new id and its `reason`. A task that goes is a `drops` entry with its `reason`, and only a task the feedback names as a whole may be dropped.",
     "- Feedback that names a done item (`Task tNN done M:`) lets you change only that item in the task's `done` list: give the task back with every other field and every other done item as the previous board has them. A change beyond that, or a drop of that task, is a broader change.",

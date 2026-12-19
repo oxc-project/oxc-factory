@@ -377,9 +377,19 @@ describe("task feedback", () => {
         revision: TIP,
       },
     ]);
-    // The quoted text is the item's, never the task's title: `sameTitle()` does not apply.
-    expect(quoteFeedback("> Task t02 done 1: anything at all\nMore.")).toEqual([
-      { task: "t02", item: 1, title: " anything at all", text: "More." },
+    // The quoted text is the item's own: a quote that stops part way, as a cut line does, counts.
+    expect(quoteFeedback("> Task t02 done 1: it run\nMore.")).toEqual([
+      { task: "t02", item: 1, title: " it run", text: "More." },
+    ]);
+  });
+
+  it("ignores a done item quote whose text is not that item's now", () => {
+    // A quote copied from an older comment can name an item a re-plan has renumbered.
+    const result = resolve({ comments: [quote(22, "> Task t02 done 1: anything at all\nMore.")] });
+    expect(result.changed).toBe(false);
+    expect(result.feedback).toEqual([]);
+    expect(result.notes.map((note) => note.text)).toEqual([
+      "t02 done 1 (comment 22 by carol): the quoted done item is not that item's text now; quote the item's line again",
     ]);
   });
 
