@@ -6,7 +6,7 @@
     "findings": {
       "blocking": 0,
       "question": 0,
-      "reviews": 4,
+      "reviews": 5,
       "suggestion": 2,
       "unknown": 0
     },
@@ -38,16 +38,16 @@
     },
     {
       "attempt": 1,
-      "conflict_rounds": 0,
+      "conflict_rounds": 1,
       "failures": 0,
-      "fix_cause": null,
+      "fix_cause": "conflict",
       "fix_rounds": 1,
       "head": "f53413b7632d69dad9fd666544fff4d1893f076f",
       "id": "t02",
       "pr": 277,
       "reason": null,
-      "review_counted": "3f0a8c659c8175cc8a7032ed4a189229524c5f79",
-      "state": "in-review"
+      "review_counted": "f53413b7632d69dad9fd666544fff4d1893f076f",
+      "state": "fixing"
     },
     {
       "attempt": 1,
