@@ -5,7 +5,8 @@
  * the production wrapper over the fake directly, one sandbox operation at a time.
  */
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { DEFAULT_CONFIG } from "../../environment.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
 import { ContainerSandbox, NO_CONTAINER_REASON } from "../../sandbox.ts";
 import { fakeSandbox } from "./container.ts";
@@ -28,7 +29,8 @@ describe("the fake sandbox", () => {
   it("runs prepare()'s bootstrap and returns the scripted git answer", async () => {
     const sandbox = fakeSandbox().scriptPrepare({ headSha: HEAD });
 
-    const prepared = await planAgent("fake-container-prepare").prepare(REPO, "run-1");
+    const agent = planAgent("fake-container-prepare");
+    const prepared = await agent.prepare(REPO, "run-1");
 
     // The sandbox started from the managed image, as production does, and stayed up.
     expect(sandbox.starts).toHaveLength(1);
@@ -56,8 +58,59 @@ describe("the fake sandbox", () => {
     expect(bootstrapped).toBeGreaterThanOrEqual(0);
     expect(bootstrapped).toBeLessThan(cloned);
 
-    // The scripted answer is what prepare() returned.
+    // The scripted answer is what prepare() returned, with the defaults a repository without a
+    // config keeps.
     expect(prepared).toEqual({ headSha: HEAD, baseSha: HEAD });
+    expect(await agent.repositoryConfig()).toEqual(DEFAULT_CONFIG);
+    // A repository without a config starts the instance the factory has always used.
+    expect(sandbox.starts[0]?.options.instance).toBe("standard-2");
+  });
+
+  it("starts the configured instance and builds within the configured limit", async () => {
+    const sandbox = fakeSandbox().scriptPrepare({ headSha: HEAD });
+    const entries: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((entry?: unknown) => {
+      const fields = entry as Record<string, unknown> | undefined;
+      if (fields?.event !== undefined) entries.push(fields);
+    });
+    const environment = {
+      ...DEFAULT_CONFIG,
+      setup: "vp install --frozen-lockfile # configured instance test",
+      instance: "standard-4" as const,
+      build_timeout_ms: 20 * 60 * 1000,
+      checks: {
+        full: { command: "just lint", timeout_ms: 60 * 1000 },
+        fix: { command: "just fmt", timeout_ms: 60 * 1000 },
+      },
+    };
+    try {
+      const agent = planAgent("fake-container-configured");
+      await agent.prepare(REPO, "run-configured", undefined, {
+        environment: {
+          environment,
+          defaultBranch: "main",
+          commit: HEAD,
+          cacheFiles: {},
+        },
+      });
+
+      // Every start, the tools build's and the environment's, asks for the configured size.
+      expect(sandbox.starts.length).toBeGreaterThan(0);
+      for (const start of sandbox.starts) expect(start.options.instance).toBe("standard-4");
+      expect(await agent.repositoryConfig()).toMatchObject({ instance: "standard-4" });
+      // The build's own limit is the configured one, inside the deployment's cap.
+      expect(entries.find((entry) => entry.event === "sandbox-limits")).toMatchObject({
+        instance: "standard-4",
+        buildMs: 20 * 60 * 1000,
+        requestedInstance: "standard-4",
+        requestedBuildMs: 20 * 60 * 1000,
+      });
+      // verify() runs the check the config names, read back from what prepare stored.
+      expect(await agent.verify()).toMatchObject({ ok: true, command: "just lint" });
+      expect(sandbox.ran("just lint")).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("answers a scripted command per command, and records what ran", async () => {

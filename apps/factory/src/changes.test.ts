@@ -158,6 +158,27 @@ describe("change pipeline", () => {
     expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
   });
 
+  it("tolerates a configured formatter bot's commits, but not a person's", () => {
+    const bot = "factory[bot]";
+    const formatter = "autofix-ci[bot]";
+    const commit = (sha: string, login: string, committer = "web-flow", verified = true) => ({
+      sha,
+      author: { login },
+      committer: { login: committer },
+      commit: { verification: { verified } },
+    });
+    const mine = commit("a", bot);
+    const formatted = commit("b", formatter);
+    const person = commit("c", "maintainer", "maintainer", false);
+    // Forged as the formatter's, but committed by the person: still theirs.
+    const forged = commit("d", formatter, "maintainer", false);
+    expect(foreignCommits([mine, formatted], 2, bot, [formatter])).toEqual([]);
+    expect(foreignCommits([mine, person], 2, bot, [formatter])).toEqual(["c"]);
+    expect(foreignCommits([mine, forged], 2, bot, [formatter])).toEqual(["d"]);
+    // Without the config, the formatter bot is as foreign as anyone else.
+    expect(foreignCommits([mine, formatted], 2, bot)).toEqual(["b"]);
+  });
+
   it("does not count a merge of the default branch that GitHub made with nothing of its own", () => {
     const bot = "factory[bot]";
     const mine = {
@@ -174,7 +195,7 @@ describe("change pipeline", () => {
       parents: [{ sha: "a" }, { sha: "main" }],
     };
     expect(baseMergeCandidates([mine, update])).toEqual([["m", "a", "main"]]);
-    expect(foreignCommits([mine, update], 2, bot, new Set(["m"]))).toEqual([]);
+    expect(foreignCommits([mine, update], 2, bot, [], new Set(["m"]))).toEqual([]);
     // Not proven content-free: the conflict editor makes the same commit.
     expect(foreignCommits([mine, update], 2, bot)).toEqual(["m"]);
     // A merge of another branch, one made outside GitHub, or an octopus merge still counts.
@@ -187,7 +208,7 @@ describe("change pipeline", () => {
       { ...update, sha: "q", parents: [{ sha: "a" }, { sha: "main" }, { sha: "dev" }] },
     ];
     expect(baseMergeCandidates(others)).toEqual([]);
-    expect(foreignCommits(others, 6, bot, new Set(["n", "o", "p", "q"]))).toEqual([
+    expect(foreignCommits(others, 6, bot, [], new Set(["n", "o", "p", "q"]))).toEqual([
       "x",
       "n",
       "o",
@@ -225,6 +246,37 @@ describe("change pipeline", () => {
       ({
         rest: { git: { getRef }, repos: { compareCommitsWithBasehead: compare }, pulls: { list } },
       }) as unknown as Octokit;
+
+    it("tolerates a configured formatter bot's commit, but not a person's", async () => {
+      const formatter = "autofix-ci[bot]";
+      const formatted = "e".repeat(40);
+      const person = "f".repeat(40);
+      const commit = (sha: string, login: string, committer: string, verified: boolean) => ({
+        sha,
+        author: { login },
+        committer: { login: committer },
+        commit: { verification: { verified } },
+      });
+      const getRef = () => Promise.resolve({ data: { object: { sha: formatted } } });
+      const compare = (commits: unknown[]) => () =>
+        Promise.resolve({ data: { commits, total_commits: commits.length } });
+      const none = () => Promise.resolve({ data: [] });
+      const withBot = { ...options, formatterBots: [formatter] };
+      expect(
+        await branchState(
+          github(getRef, compare([commit(formatted, formatter, "web-flow", true)]), none),
+          repo,
+          withBot,
+        ),
+      ).toEqual({ tip: formatted, foreign: [] });
+      expect(
+        await branchState(
+          github(getRef, compare([commit(person, "maintainer", "maintainer", false)]), none),
+          repo,
+          withBot,
+        ),
+      ).toEqual({ tip: formatted, foreign: [person] });
+    });
 
     it("finds no commits on a branch that does not exist", async () => {
       const compare = () => Promise.reject(new Error("compare called"));

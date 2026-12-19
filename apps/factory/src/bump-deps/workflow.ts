@@ -60,7 +60,7 @@ export interface BumpParams {
 
 export type BumpResult =
   | { status: "no-changes" }
-  | { status: "verify-failed"; log: string }
+  | { status: "verify-failed"; log: string; command: string }
   | { status: "pr-opened"; url: string }
   | { status: "human-pr"; url: string };
 
@@ -261,6 +261,8 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
       const { headSha } = await step.do("prepare", PREPARE_STEP, () =>
         prepareSandbox(this.agent, appCredentials(this.env), repo, runId),
       );
+      // The repository's config, stored with the environment file prepare read.
+      const config = await step.do("read-config", async () => this.agent.repositoryConfig());
 
       // From GitHub at the cloned commit, before the agent runs; see readPolicy().
       const policy = await step.do("read-policy", GITHUB_RETRY, async () =>
@@ -292,7 +294,9 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
       });
 
       // Do not take the agent's word for it.
-      const verify = await step.do("verify", { timeout: "40 minutes" }, async () => {
+      // The step outlasts the largest check (`MAX_CHECK_MS`, 60 minutes), so a configured
+      // check's own time limit is the one that ends it.
+      const verify = await step.do("verify", { timeout: "65 minutes" }, async () => {
         log("agent-report", {
           runId,
           upgraded: report.upgraded,
@@ -302,13 +306,21 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
         // Fail before the long verification if the changes break the policy.
         const files = await readChanges(this.agent, headSha);
         await this.#assertChangesAllowed(files, policy, await this.#github(), headSha, runId);
-        const result = await this.agent.verify();
-        log("verify", { runId, ok: result.ok }, result.ok ? "info" : "error");
+        const result = await this.agent.verify({ checks: config.checks });
+        log(
+          "verify",
+          { runId, ok: result.ok, command: result.command },
+          result.ok ? "info" : "error",
+        );
         if (!result.ok)
-          log("run-end", { runId, status: "verify-failed", log: result.log }, "error");
+          log(
+            "run-end",
+            { runId, status: "verify-failed", command: result.command, log: result.log },
+            "error",
+          );
         return result;
       });
-      if (!verify.ok) return { status: "verify-failed", log: verify.log };
+      if (!verify.ok) return { status: "verify-failed", log: verify.log, command: verify.command };
 
       const pr = await step.do("pull-request", GITHUB_RETRY, async () => {
         // Read and commit in one step so file contents never land in persisted step output.
@@ -338,6 +350,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
           branch: BUMP_DEPS_BRANCH,
           base,
           botLogin,
+          formatterBots: config.formatter_bots,
         });
         if (foreign.length > 0) {
           // The pull request open from the branch, else the branch itself: a closed or merged
@@ -407,6 +420,7 @@ export class BumpDepsWorkflow extends ThinkWorkflow<BumpAgent, BumpParams> {
             branch: BUMP_DEPS_BRANCH,
             base: repository.default_branch,
             botLogin,
+            formatterBots: config.formatter_bots,
           });
           const { data: open } = await github.rest.pulls.list({
             ...ref,

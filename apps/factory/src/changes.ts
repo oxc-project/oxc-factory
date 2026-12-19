@@ -267,22 +267,36 @@ export function baseMergeCandidates(listed: readonly ListedCommit[]): [string, s
 }
 
 /**
- * The commits on a branch that the App did not make (`isAppCommit`), given the commits it holds
- * that the default branch does not (`listed`, of `total`). A merge of the default branch into it
- * does not count if it is in `contentFree` (from `contentFreeMerges`). Commits GitHub did not
- * list count as foreign, so a branch too long to read is never overwritten.
+ * Whether `commit` is one the App or a tolerated bot made through the API: `isAppCommit()` for
+ * each login. A formatter bot's commit on a build or bump-deps branch is not someone else's.
+ */
+function isToleratedCommit(
+  commit: ListedCommit,
+  botLogin: string,
+  formatterBots: readonly string[],
+): boolean {
+  return [botLogin, ...formatterBots].some((login) => isAppCommit(commit, login));
+}
+
+/**
+ * The commits on a branch that neither the App nor a tolerated bot (`formatterBots`) made, given
+ * the commits it holds that the default branch does not (`listed`, of `total`). A merge of the
+ * default branch into it does not count if it is in `contentFree` (from
+ * `contentFreeMerges`). Commits GitHub did not list count as foreign, so a branch too long to
+ * read is never overwritten.
  */
 export function foreignCommits(
   listed: readonly ListedCommit[],
   total: number,
   botLogin: string,
+  formatterBots: readonly string[] = [],
   contentFree: ReadonlySet<string> = new Set(),
 ): string[] {
   const shas = new Set(listed.map((commit) => commit.sha));
   const foreign = listed
     .filter(
       (commit) =>
-        !isAppCommit(commit, botLogin) &&
+        !isToleratedCommit(commit, botLogin, formatterBots) &&
         !(isBaseMergeCandidate(commit, shas) && contentFree.has(commit.sha)),
     )
     .map((commit) => commit.sha);
@@ -375,20 +389,26 @@ export async function contentFreeMerges(
 export interface BranchState {
   /** The commit the branch points at, or null if there is no such branch. */
   tip: string | null;
-  /** Its commits that are not on the base branch, that the App did not make, and that no merged
-   * pull request took. */
+  /** Its commits that are not on the base branch, that neither the App nor a tolerated bot made,
+   * and that no merged pull request took. */
   foreign: string[];
 }
 
 /**
- * Reads `branch`: where it points, and its commits that are not on `base`, that the App
- * (`botLogin`) did not make, and that no merged pull request from it took (`unmergedSince`).
- * Check this before moving the branch (`moveBranch`, from `tip`).
+ * Reads `branch`: where it points, and its commits that are not on `base`, that neither the App
+ * (`botLogin`) nor a tolerated bot (`formatterBots`) made, and that no merged pull request from
+ * it took (`unmergedSince`). Check this before moving the branch (`moveBranch`, from `tip`).
  */
 export async function branchState(
   github: Octokit,
   ref: RepoRef,
-  options: { branch: string; base: string; botLogin: string },
+  options: {
+    branch: string;
+    base: string;
+    botLogin: string;
+    /** Bots whose commits the branch tolerates beside the App's, such as a formatter bot's. */
+    formatterBots?: readonly string[];
+  },
 ): Promise<BranchState> {
   let tip: string;
   try {
@@ -407,7 +427,13 @@ export async function branchState(
       per_page: 100,
     });
     const contentFree = await contentFreeMerges(github, ref, baseMergeCandidates(data.commits));
-    foreign = foreignCommits(data.commits, data.total_commits, options.botLogin, contentFree);
+    foreign = foreignCommits(
+      data.commits,
+      data.total_commits,
+      options.botLogin,
+      options.formatterBots ?? [],
+      contentFree,
+    );
   } catch (error) {
     // The branch exists, so a 404 means it shares no history with `base`: nothing on it is
     // known to be the App's.
@@ -429,7 +455,14 @@ export async function branchState(
 async function unmergedSince(
   github: Octokit,
   ref: RepoRef,
-  options: { branch: string; base: string; botLogin: string; tip: string; foreign: string[] },
+  options: {
+    branch: string;
+    base: string;
+    botLogin: string;
+    formatterBots?: readonly string[];
+    tip: string;
+    foreign: string[];
+  },
 ): Promise<string[]> {
   const { data: closed } = await github.rest.pulls.list({
     ...ref,
@@ -451,7 +484,13 @@ async function unmergedSince(
       basehead: `${merged.head.sha}...${options.tip}`,
       per_page: 100,
     });
-    return withoutMerged(options.foreign, data.commits, data.total_commits, options.botLogin);
+    return withoutMerged(
+      options.foreign,
+      data.commits,
+      data.total_commits,
+      options.botLogin,
+      options.formatterBots ?? [],
+    );
   } catch (error) {
     // 404: the merged head is gone (garbage-collected after a force-push); nothing is known.
     if (httpStatus(error) === 404) return options.foreign;
@@ -464,21 +503,25 @@ const COMMIT_SHA = /^[0-9a-f]{40}$/;
 /**
  * What remains of `foreign` (from `branchState`) once a merged pull request took its head's
  * commits: the commits of `sinceMerge`, those the branch holds that the merged head did not
- * (`total` in all), that the App did not make and that `foreign` lists. When `foreign` also
- * counts unlisted commits, every commit of `sinceMerge` the App did not make stays, listed or
- * not. When GitHub did not list every commit since the merge, nothing is dropped.
+ * (`total` in all), that neither the App nor a tolerated bot made and that `foreign` lists.
+ * When `foreign` also counts unlisted commits, every commit of `sinceMerge` they did not make
+ * stays, listed or not. When GitHub did not list every commit since the merge, nothing is dropped.
  */
 export function withoutMerged(
   foreign: readonly string[],
   sinceMerge: readonly ListedCommit[],
   total: number,
   botLogin: string,
+  formatterBots: readonly string[] = [],
 ): string[] {
   if (total > sinceMerge.length) return [...foreign];
   const partial = foreign.some((entry) => !COMMIT_SHA.test(entry));
   const listed = new Set(foreign);
   return sinceMerge
-    .filter((commit) => !isAppCommit(commit, botLogin) && (partial || listed.has(commit.sha)))
+    .filter(
+      (commit) =>
+        !isToleratedCommit(commit, botLogin, formatterBots) && (partial || listed.has(commit.sha)),
+    )
     .map((commit) => commit.sha);
 }
 
