@@ -64,14 +64,15 @@
       "attempt": 1,
       "conflict_rounds": 1,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 1,
+      "fix_cause": "writer",
+      "fix_comment": 7862288370,
+      "fix_rounds": 2,
       "head": "883fbec3717ccfa421bb87d1abb9e878ea8b161d",
       "id": "t03",
       "pr": 255,
       "reason": null,
       "review_counted": "883fbec3717ccfa421bb87d1abb9e878ea8b161d",
-      "state": "ready"
+      "state": "fixing"
     },
     {
       "attempt": 0,
