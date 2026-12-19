@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { buildBranch } from "./branches.ts";
 import { CAPTAIN_COMMAND } from "./captain/webhook.ts";
 import {
   AUTHOR_REPLY_TEXT,
@@ -11,6 +12,7 @@ import {
 import { SELF_FILED_LABEL } from "./filing/labels.ts";
 import { FIX_COMMAND } from "./fix-command.ts";
 import { PLAN_BOX_TEXT, questionLine, taskLine } from "./plan/answers.ts";
+import { renderAnswerNotes, renderCarryRefused } from "./plan/report.ts";
 import { IMPLEMENT_LABEL, PLAN_LABELS, doneLabel, personBuildLineText } from "./plan/webhook.ts";
 import { MERGE_COMMAND, MERGE_LABEL, REBASE_SKIP_LABEL } from "./rebase/webhook.ts";
 import { REVIEW_COMMAND, SKIP_LABEL as REVIEW_SKIP_LABEL } from "./review/webhook.ts";
@@ -199,6 +201,57 @@ describe("PERSON_TEXTS", () => {
     expect(entry(IMPLEMENT_LABEL.name).blocks.join(" ")).toContain(
       "a pull request, or a closed issue: the route drops the delivery in silence",
     );
+  });
+
+  it("names a skip label in backticks in a `Blocked by` line", () => {
+    for (const label of [REVIEW_SKIP_LABEL, REBASE_SKIP_LABEL, TRIAGE_SKIP_LABEL]) {
+      for (const found of PERSON_TEXTS) {
+        for (const block of found.blocks) {
+          if (!block.includes(label)) continue;
+          expect(block).toContain(`\`${label}\``);
+        }
+      }
+    }
+  });
+
+  it("builds the fix request's build branch from `buildBranch()`", () => {
+    const where = entry(FIX_COMMAND).where;
+    expect(where).toContain(buildBranch(42, "tNN"));
+    expect(where).toContain("buildBranch()");
+    expect(where).not.toContain("factory/build-<");
+  });
+
+  it("says a refused answer or feedback gets a notes comment, never silence", () => {
+    for (const text of [PLAN_BOX_TEXT, questionLine("qN"), taskLine("tNN")]) {
+      const refusal = entry(text).refusal;
+      expect(refusal).not.toContain("silence");
+      expect(refusal).toContain("a notes comment in the factory's own words");
+      expect(refusal).toContain(`\`${renderAnswerNotes.name}()\``);
+      expect(refusal).toContain("not record");
+    }
+    // A tick is undone by the next render, and the answer run posts the notes comment itself.
+    for (const text of [PLAN_BOX_TEXT, questionLine("qN"), taskLine("tNN")]) {
+      expect(entry(text).refusal).toContain(
+        "a tick that is not recorded is also undone on the next render",
+      );
+    }
+    const notes = renderAnswerNotes("<!-- marker -->", ["no answer below the quote"]);
+    expect(notes).toContain("Some answers or task feedback were not recorded");
+    expect(notes).toContain("no answer below the quote");
+  });
+
+  it("says feedback alone re-plans only the tasks it names, and a broader change is refused", () => {
+    const found = entry(taskLine("tNN"));
+    const said = [found.where, ...found.blocks, found.refusal].join(" ");
+    expect(said).toContain("only the tasks it names");
+    expect(said).toContain("broader change");
+    expect(said).toContain(`\`${renderCarryRefused.name}()\``);
+    expect(said).toContain("the board stands as it was");
+    // The carry run's refusal comment says the same, with the planner's reason as data.
+    const refused = renderCarryRefused({ runId: "run-1", reason: "It needs a new task" });
+    expect(refused).toContain("broader change");
+    expect(refused).toContain("this board stands");
+    expect(refused).toContain("It needs a new task");
   });
 
   it("gives every entry at least one agent, from the agents' list", () => {

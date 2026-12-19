@@ -17,6 +17,7 @@
  * holds every person-written entry, since a request to the captain may be about any of them. Pure,
  * no I/O, so `commands.test.ts` holds the entries and the shares in step.
  */
+import { buildBranch } from "./branches.ts";
 import { CAPTAIN_COMMAND } from "./captain/webhook.ts";
 import { SELF_FILED_LABEL } from "./filing/labels.ts";
 import { FIX_COMMAND } from "./fix-command.ts";
@@ -116,7 +117,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     checked: "`loadPullRequest()` calls `hasWriteAccess()` live for a command, never the payload",
     blocks: [
       "extra text: the comment must be exactly the command",
-      `a pull request labeled ${REVIEW_SKIP_LABEL}`,
+      `a pull request labeled \`${REVIEW_SKIP_LABEL}\``,
       "a draft or closed pull request, or one that targets another branch than the default",
       "a bot's comment",
     ],
@@ -127,8 +128,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     name: "ask for a fix round, with the request after the command",
     text: FIX_COMMAND,
     written: "comment-with-text",
-    where:
-      "a comment on the factory's own open build pull request (`factory/build-<issue>-<task>`), for a task on the approved board",
+    where: `a comment on the factory's own open build pull request (\`${buildBranch(42, "tNN")}\`, the branch \`buildBranch()\` names for issue 42's task tNN), for a task on the approved board`,
     who: "anyone who can push to the repository",
     checked:
       "the run reads the comment, its author and their write access live by id (`fixCommandProblem()`), and the plan run reads the comment again before it grants a round",
@@ -152,7 +152,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "the repository's queue calls `hasWriteAccess()` live before it keeps an entry, and the run reads the comment again (`mergeCommandProblem()`)",
     blocks: [
       "extra text: the route takes only a comment that is exactly the command, and drops any other in silence",
-      `a pull request labeled ${REBASE_SKIP_LABEL}, or a bot's comment: the route drops the delivery in silence`,
+      `a pull request labeled \`${REBASE_SKIP_LABEL}\`, or a bot's comment: the route drops the delivery in silence`,
       "a closed pull request: the route drops the comment in silence",
       "a change the run re-reads before it rebases (the comment deleted or edited, its author no longer able to push, a draft, a head outside this repository, a base other than the default branch, a build branch's or bump-deps' pull request, or the skip label added since): the run ends with a comment in the factory's own words, and the merge label comes off",
     ],
@@ -170,7 +170,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "the issue's queue calls `hasWriteAccess()` live, and `loadIssue()` checks the commenter again",
     blocks: [
       "extra text: the comment must be exactly the command",
-      `an issue labeled ${TRIAGE_SKIP_LABEL}, or one with a plan or implement label, which the plan agent handles`,
+      `an issue labeled \`${TRIAGE_SKIP_LABEL}\`, or one with a plan or implement label, which the plan agent handles`,
       "a closed issue, a pull request, or a bot's comment",
     ],
     refusal: "silence: the run logs why it does nothing and posts nothing",
@@ -260,7 +260,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     checked:
       "the repository's queue calls `hasWriteAccess()` live for the labeler, and the run reads the pull request's own label events again",
     blocks: [
-      `a draft or closed pull request, a head outside this repository, a base other than the default branch, a pull request labeled ${REBASE_SKIP_LABEL}, a build branch's or bump-deps' pull request, or a bot's label event: the route drops the delivery in silence, and the label stays`,
+      `a draft or closed pull request, a head outside this repository, a base other than the default branch, a pull request labeled \`${REBASE_SKIP_LABEL}\`, a build branch's or bump-deps' pull request, or a bot's label event: the route drops the delivery in silence, and the label stays`,
       "a label added by someone who cannot push: the queue drops it in silence before it keeps an entry, and the label stays",
       "a change the run re-reads before it rebases (the label gone, added by someone who cannot push, a draft, a closed pull request, a head or base that changed, a build branch's or bump-deps' pull request, or the skip label added since): the run ends with a comment in the factory's own words, and the merge label comes off",
     ],
@@ -321,7 +321,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "a tick by someone who cannot push, which the next render of the status comment undoes",
     ],
     refusal:
-      "silence: an ignored tick is undone the next time the factory renders the status comment",
+      "a notes comment in the factory's own words (`renderAnswerNotes()`), never the writer's, naming an answer it does not record; a tick that is not recorded is also undone on the next render, and a tick by someone who cannot push is undone with no note of its own",
     agents: ["captain", "plan"],
   },
   {
@@ -375,7 +375,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "a board that is already approved, whose answers are no longer recorded",
     ],
     refusal:
-      "silence: an answer that does not count is left out, and the status comment keeps the recorded one",
+      "a notes comment in the factory's own words (`renderAnswerNotes()`), never the writer's, naming an answer it does not record, and the status comment keeps the recorded one; a tick that is not recorded is also undone on the next render",
     agents: ["captain", "plan"],
   },
   {
@@ -383,7 +383,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     text: taskLine("tNN"),
     written: "quote-reply",
     where:
-      "the task's line in the plan's status comment on the direction's issue, quote-replied with the feedback below the quote",
+      "the task's line in the plan's status comment on the direction's issue, quote-replied with the feedback below the quote; feedback alone re-plans only the tasks it names, with their one-hop follow-ons and the tasks it adds or drops, and leaves the board's other tasks as they were",
     who: "anyone who can push to the repository",
     checked: "the answer run calls `hasWriteAccess()` live for every quote-reply's author",
     blocks: [
@@ -391,8 +391,10 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "a quote-reply with nothing below the quote",
       "an issue with no plan label, a closed issue, or a bot's comment",
       "a board that is already approved, whose feedback is no longer recorded",
+      "feedback the planner finds needs a broader change than a re-plan driven by feedback may make: the run refuses it with a comment (`renderCarryRefused()`), and the board stands as it was",
     ],
-    refusal: "silence: feedback that does not count is left out, and the run records none of it",
+    refusal:
+      "a notes comment in the factory's own words (`renderAnswerNotes()`), never the writer's, naming feedback it does not record, and the board keeps the feedback it recorded; a tick that is not recorded is also undone on the next render; feedback that needs a broader change gets a refusal comment (`renderCarryRefused()`) with the planner's reason as data, and the board stands as it was",
     agents: ["captain", "plan"],
   },
   {
@@ -406,7 +408,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
     blocks: [
       "a comment by anyone but the issue's author",
       "the label gone by the time the run reads the issue",
-      `an issue labeled ${TRIAGE_SKIP_LABEL}, or one with a plan or implement label, which the plan agent handles`,
+      `an issue labeled \`${TRIAGE_SKIP_LABEL}\`, or one with a plan or implement label, which the plan agent handles`,
       "a closed issue, a pull request, or a bot's comment",
     ],
     refusal: "silence: the comment starts no run and gets no reply",
