@@ -79,14 +79,15 @@
       "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 0,
+      "fix_cause": "writer",
+      "fix_comment": 7862288680,
+      "fix_rounds": 1,
       "head": "54f9d5059eba858542761e7a0dd63c345b78a39d",
       "id": "t05",
       "pr": 273,
       "reason": null,
       "review_counted": "54f9d5059eba858542761e7a0dd63c345b78a39d",
-      "state": "ready"
+      "state": "fixing"
     },
     {
       "attempt": 0,
