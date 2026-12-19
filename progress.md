@@ -457,3 +457,4 @@
 - 12-18 16:48Z: user merged #271. Ready (approved): #255 #259 #273 #274 #275 #277 (+#267 per board). #272 (#225 t03 attempt 4) in review. User filed #276 (triage: accept).
 - 12-18 20:48Z: no change.
 - 12-19 00:48Z: user merged #274 #275; #225 t03 done, t04 building. #262 re-planning. Approved open: #255 #259 #267 #273 #277.
+- 12-19 04:48Z: #278 (#225 t04) approved; #262 re-plan published (plan: ready). Approved open: #255 #259 #267 #273 #277 #278.
