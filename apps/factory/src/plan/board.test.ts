@@ -887,6 +887,18 @@ describe("checkBoard", () => {
     });
     const extra = { ...waiting, feedback: [{ ...item, note: "x" }] };
     expect(checkBoard(JSON.stringify(extra), expected, NO_POLICY).ok).toBe(false);
+    // A done item the task has, and one past its `done` list.
+    const first = { ...item, item: 1 };
+    expect(
+      checkBoard(JSON.stringify({ ...waiting, feedback: [first] }), expected, NO_POLICY),
+    ).toEqual({ ok: true, board: { ...waiting, feedback: [first] } });
+    const missing = { ...item, item: 2 };
+    expect(
+      checkBoard(JSON.stringify({ ...waiting, feedback: [missing] }), expected, NO_POLICY),
+    ).toEqual({
+      ok: false,
+      errors: ["board.json: feedback.0 is about t02 done item 2, which the task does not have"],
+    });
   });
 
   it("refuses a board the policy has since changed", () => {

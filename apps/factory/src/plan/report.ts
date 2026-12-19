@@ -28,6 +28,32 @@ import {
 
 export { statusMarker };
 
+/**
+ * The status comment's longest render in UTF-8 bytes, with `COMMENT_MARGIN`: half of GitHub's
+ * limit, under the 33 KB comment whose ticks GitHub's UI did not save (#89; the size at which it
+ * stops is not known). Counted in bytes, so text in a script of several bytes a character stays
+ * under it too; a comment's bytes are never fewer than its UTF-16 code units.
+ */
+export const MAX_STATUS_BYTES = 32_768;
+
+/**
+ * What the worst-case renders leave out: the close-out section, the stopped board's text, the
+ * markers and notes the scheduler adds, and the escapes `neutralize()` puts into agent text.
+ */
+export const COMMENT_MARGIN = 4_096;
+
+/**
+ * The status comment's budget, in UTF-8 bytes. The renderer cuts the done item lines to the room
+ * it leaves (`doneItemLines()`), and `fit.ts` checks the longest render against the same number
+ * (`worstStatusBytes()`).
+ */
+export const STATUS_BUDGET = MAX_STATUS_BYTES - COMMENT_MARGIN;
+
+/** `text` in UTF-8 bytes. */
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
 /** Marks a run's own short comment, so a retried step updates it instead of posting again. */
 export function runMarker(runId: string): string {
   return `<!-- oxc-factory:plan run=${runId} -->`;
@@ -221,6 +247,72 @@ function answeredLines(board: Board): string[] {
     lines.push(`- **${question.id}** ${inline(question.text)} → ${chosen}${by}`);
   }
   lines.push("");
+  return lines;
+}
+
+/**
+ * One done item's line start in the status comment, which a quote-reply quotes to give feedback on
+ * that item alone: `Task tNN done M:`. `quotedItems()` reads it back.
+ */
+export function doneItemLine(id: string, item: number): string {
+  return `Task ${id} done ${item}:`;
+}
+
+/**
+ * `raw` escaped (`cell()`), cut to at most `max` UTF-8 bytes with `…` when it was cut; empty when
+ * not even the ellipsis fits. The cut runs on the raw text and the result is escaped after it, so
+ * a cut that lands inside a code span loses the closing run, and `cell()` then escapes the `<` the
+ * span kept: the cut shows neither half a span nor an HTML tag the span held. The longest cut whose
+ * escaped form fits is kept, since escaping a longer prefix can take fewer bytes than a shorter one
+ * (a `<` a code span keeps is one byte, `&lt;` outside one four).
+ */
+function cutBytes(raw: string, max: number): string {
+  const whole = cell(raw);
+  if (utf8Bytes(whole) <= max) return whole;
+  if (max <= 3) return "";
+  let best = "";
+  let prefix = "";
+  for (const char of raw) {
+    prefix += char;
+    const shown = cell(prefix);
+    if (utf8Bytes(shown) <= max - 3) best = shown;
+  }
+  return best === "" ? "" : `${best}…`;
+}
+
+/**
+ * Each task's done item lines, in the board's order, one per item, their text cut so that all of
+ * them fit `room` UTF-8 bytes in the comment. The room is shared between the lines that are still
+ * to come, so a short item leaves more for the others; when it runs out, a line keeps its id
+ * alone, `Task tNN done M:`, with nothing after it. A line costs one byte for the space before
+ * its text, as well as the text itself.
+ */
+function doneItemLines(board: Board, room: number): Map<string, string[]> {
+  const items = board.tasks.flatMap((task) =>
+    task.done.map((text, index) => ({ id: task.id, item: index + 1, text })),
+  );
+  const lines = new Map<string, string[]>();
+  let remaining = room;
+  let left = items.length;
+  for (const { id, item, text } of items) {
+    const prefix = doneItemLine(cell(id), item);
+    const shown = cell(text);
+    const full = 1 + utf8Bytes(shown);
+    const share = left > 0 ? Math.floor(remaining / left) : 0;
+    let line: string;
+    if (full <= share) {
+      line = `${prefix} ${shown}`;
+      remaining -= full;
+    } else {
+      const cut = share > 1 ? cutBytes(text, share - 1) : "";
+      line = cut === "" ? prefix : `${prefix} ${cut}`;
+      if (cut !== "") remaining -= 1 + utf8Bytes(cut);
+    }
+    left--;
+    const task = lines.get(id);
+    if (task) task.push(line);
+    else lines.set(id, [line]);
+  }
   return lines;
 }
 
@@ -585,23 +677,40 @@ export function renderStatus(input: {
       `To approve this revision, someone who can push adds the \`${PLAN_LABELS.approved.name}\` label.`,
       "",
     );
-    // `taskLine()`, which a quote-reply of the line quotes to give feedback on the task. Each on
-    // its own paragraph, ending with the title, which `sameTitle()` compares. Collapsed, with the
-    // rest of how to change the plan: a writer opens it to quote a line.
-    const change = [
+    // `taskLine()` and `doneItemLine()`, which a quote-reply of the line quotes to give feedback
+    // on the task, or on one of its done items alone. Each on its own paragraph; a task line ends
+    // with the title, which `sameTitle()` compares. Collapsed, with the rest of how to change the
+    // plan: a writer opens it to quote a line.
+    const tail = `To change more than a task, comment what should change, then add \`${PLAN_LABELS.run.name}\`. \`${PLAN_LABELS.approved.name}\` approves the newest revision from before the label was added. It is refused if there is a newer revision, or a plan run is going on.`;
+    const change = (done: (id: string, item: number) => string): string[] => [
       ...(board.replan
         ? []
         : [
-            `To change a task, someone who can push quote-replies its line \`Task tNN:\` below (select the line, then Quote reply) and writes the change below the quote. One comment can cover several tasks. The factory records it and plans again; no label is needed.`,
+            `To change a task, someone who can push quote-replies its line \`Task tNN:\` below (select the line, then Quote reply) and writes the change below the quote. One comment can cover several tasks. For one of a task's done items, they quote-reply that item's own line \`Task tNN done M:\`: the re-plan may then change only that item. The factory records it and plans again; no label is needed.`,
             "",
           ]),
-      ...board.tasks.flatMap((task) => [`${taskLine(cell(task.id))} ${cell(task.title)}`, ""]),
-    ];
-    lines.push(
-      ...collapsed("How to change the plan", [
-        ...change,
-        `To change more than a task, comment what should change, then add \`${PLAN_LABELS.run.name}\`. \`${PLAN_LABELS.approved.name}\` approves the newest revision from before the label was added. It is refused if there is a newer revision, or a plan run is going on.`,
+      ...board.tasks.flatMap((task) => [
+        `${taskLine(cell(task.id))} ${cell(task.title)}`,
+        "",
+        ...task.done.flatMap((_, index) => [done(task.id, index + 1), ""]),
       ]),
+      tail,
+    ];
+    // The done item lines are cut to the room the rest of the comment leaves, so a board at the
+    // planner's caps still fits `STATUS_BUDGET`; the prefix-only render measures that room.
+    const base = [
+      ...lines,
+      ...collapsed(
+        "How to change the plan",
+        change((id, item) => doneItemLine(cell(id), item)),
+      ),
+    ].join("\n");
+    const shown = doneItemLines(board, STATUS_BUDGET - utf8Bytes(base));
+    lines.push(
+      ...collapsed(
+        "How to change the plan",
+        change((id, item) => shown.get(id)![item - 1]!),
+      ),
     );
   }
   return lines.join("\n");

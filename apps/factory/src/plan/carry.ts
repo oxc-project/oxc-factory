@@ -219,16 +219,42 @@ function carryTask(task: CarryTask): CarryTask {
 }
 
 /**
+ * The fields of a changed task other than `done`, and its `done` items the feedback does not
+ * name, as `itemChangeError()` compares them with the previous board's task.
+ */
+function itemOnlyProblem(
+  before: BoardTask,
+  change: CarryTask,
+  items: ReadonlySet<number>,
+): boolean {
+  const changes = change.changes ?? [];
+  const was = before.changes ?? [];
+  return (
+    change.title !== before.title ||
+    JSON.stringify(change.depends_on) !== JSON.stringify(before.depends_on) ||
+    JSON.stringify(change.files) !== JSON.stringify(before.files) ||
+    JSON.stringify(changes) !== JSON.stringify(was) ||
+    change.brief !== before.brief ||
+    change.size !== before.size ||
+    change.done.length !== before.done.length ||
+    change.done.some((text, index) => !items.has(index + 1) && text !== before.done[index])
+  );
+}
+
+/**
  * Checks a carry re-plan's output against the board its feedback was written on. Fails closed,
  * listing every error it finds (up to a cap):
  * - the shape and limits of `strictCarry`, which shares a task's shape with `validatePlan()`;
  * - every reason is at most `MAX_CARRY_REASON_CHARS` characters: checked here, not in the shape,
  *   so a long one reaches the fix round;
  * - a changed task is on the previous board, and either the feedback names it or it is one hop
- *   from a named task (`followOnReach()`) and listed as a follow-on with its reason. An unnamed
- *   task outside the reach may change nothing at all, whatever reason the output gives: that is a
- *   broader change, which the error says needs `plan: run`;
- * - only a task the feedback names may be dropped: a follow-on may change, never drop;
+ *   from a task the feedback names as a whole (`followOnReach()`) and listed as a follow-on with
+ *   its reason. An unnamed task outside the reach may change nothing at all, whatever reason the
+ *   output gives: that is a broader change, which the error says needs `plan: run`;
+ * - a task whose feedback quotes only done items (`Task tNN done M:`) may change only those items:
+ *   every other field, and every other item, stays as the previous board has it;
+ * - only a task the feedback names as a whole may be dropped: a follow-on may change, never drop,
+ *   and a done item is changed in its task, never dropped;
  * - an added task has a new id and a reason;
  * - the output either declares a broader change alone, with its reason, or changes something: it
  *   may not do both, and an output that does neither changes nothing.
@@ -251,7 +277,20 @@ export function checkCarry(
   const errors: string[] = [];
   const onBoard = new Map(previous.tasks.map((task) => [task.id, task]));
   const named = new Set(feedback.map((item) => item.task));
-  const reach = followOnReach(previous, [...named]);
+  // The tasks the feedback names as a whole, and each task's done items its feedback names.
+  const whole = new Set(
+    feedback.filter((item) => item.item === undefined).map((item) => item.task),
+  );
+  const items = new Map<string, Set<number>>();
+  for (const item of feedback) {
+    if (item.item === undefined) continue;
+    const set = items.get(item.task) ?? new Set<number>();
+    set.add(item.item);
+    items.set(item.task, set);
+  }
+  // Only a task the feedback names as a whole puts its neighbours in reach: a quote of a done item
+  // names one item of a task, not a change broad enough to reach another task.
+  const reach = followOnReach(previous, [...whole]);
 
   const changed = new Set<string>();
   for (const change of changes) {
@@ -267,10 +306,21 @@ export function checkCarry(
     const length =
       change.reason === undefined ? null : reasonLengthError(`${id}'s reason`, change.reason);
     if (length !== null) errors.push(length);
-    if (named.has(id)) continue;
+    if (named.has(id)) {
+      if (whole.has(id)) continue;
+      const allowed = items.get(id) ?? new Set<number>();
+      const before = onBoard.get(id)!;
+      if (itemOnlyProblem(before, change, allowed)) {
+        const which = [...allowed].sort((a, b) => a - b).join(", ");
+        errors.push(
+          `${id}: the feedback on it names only done item${allowed.size === 1 ? "" : "s"} ${which}, so this re-plan may change only ${allowed.size === 1 ? "that item" : "those items"}; every other field and done item stays as it was, and a change beyond that needs plan: run on the issue`,
+        );
+      }
+      continue;
+    }
     if (!reach.has(id)) {
       errors.push(
-        `${id}: is not named by any task feedback on the previous board and is not one hop from a task the feedback names, so a re-plan driven by feedback cannot change it; that is a broader change, which needs plan: run on the issue, whatever reason the output gives`,
+        `${id}: is not named by any task feedback on the previous board and is not one hop from a task the feedback names as a whole, so a re-plan driven by feedback cannot change it; that is a broader change, which needs plan: run on the issue, whatever reason the output gives`,
       );
       continue;
     }
@@ -298,6 +348,10 @@ export function checkCarry(
     if (!named.has(id)) {
       errors.push(
         `${id}: is dropped, but no task feedback on the previous board names it; only a task the feedback names may be dropped, so this is a broader change, which needs plan: run on the issue`,
+      );
+    } else if (!whole.has(id)) {
+      errors.push(
+        `${id}: is dropped, but the feedback on it names only a done item; a done item is changed in its task, never dropped, so this is a broader change, which needs plan: run on the issue`,
       );
     }
     if (changed.has(id)) {

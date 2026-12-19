@@ -120,7 +120,8 @@ export function tickChanges(from: string, to: string): Tick[] {
   return ticks;
 }
 
-const QUOTED_LINE = /^[ \t]*>[ \t>]*(?:\*\*)?(?:Question (q\d)|Task (t\d{2}))\b(.*)$/;
+const QUOTED_LINE =
+  /^[ \t]*>[ \t>]*(?:\*\*)?(?:Question (q\d)\b|Task (t\d{2})\b(?: done (\d{1,2}):)?)(.*)$/;
 
 /**
  * A quoted line only a quote of the whole status comment holds, in the factory's own words: its
@@ -133,18 +134,24 @@ const QUOTED_STATUS =
 
 /** What a comment says below one quoted line: an answer to a question, or a task's feedback. */
 interface QuotedItem {
-  kind: "question" | "task";
+  /** `done` for a quote of one done item's line, `Task tNN done M: ...`. */
+  kind: "question" | "task" | "done";
   id: string;
-  /** The rest of the quoted line, after the id: for a task, its title as the comment showed it. */
+  /** The done item's number when the quote names one (`Task tNN done M:`), else null. */
+  item: number | null;
+  /**
+   * The rest of the quoted line, after the id: a task's title, or a done item's text, as the
+   * comment showed it.
+   */
   quoted: string;
   text: string;
 }
 
 /**
- * For each quoted question or task line (`> Question qN: ...`, `> Task tNN: ...`) in a comment,
- * the comment's own lines after it, up to the next quoted question or task line. The rest of the
- * quote is left out. A comment that quotes the status comment's own structure
- * (`quotesWholeStatus()`) quotes the whole comment, not one line, and answers nothing.
+ * For each quoted question, task or done item line (`> Question qN: ...`, `> Task tNN: ...`,
+ * `> Task tNN done M: ...`) in a comment, the comment's own lines after it, up to the next quoted
+ * line. The rest of the quote is left out. A comment that quotes the status comment's own
+ * structure (`quotesWholeStatus()`) quotes the whole comment, not one line, and answers nothing.
  */
 function quotedItems(body: string): QuotedItem[] {
   if (quotesWholeStatus(body)) return [];
@@ -152,20 +159,29 @@ function quotedItems(body: string): QuotedItem[] {
   for (const line of body.split(/\r?\n/)) {
     const quoted = QUOTED_LINE.exec(line);
     if (quoted) {
-      const quotedText = quoted[3]!.replace(/^:/, "");
+      const quotedText = quoted[4]!.replace(/^:/, "");
       items.push(
         quoted[1] !== undefined
-          ? { kind: "question", id: quoted[1], quoted: quotedText, lines: [] }
-          : { kind: "task", id: quoted[2]!, quoted: quotedText, lines: [] },
+          ? { kind: "question", id: quoted[1], item: null, quoted: quotedText, lines: [] }
+          : quoted[3] !== undefined
+            ? {
+                kind: "done",
+                id: quoted[2]!,
+                item: Number(quoted[3]),
+                quoted: quotedText,
+                lines: [],
+              }
+            : { kind: "task", id: quoted[2]!, item: null, quoted: quotedText, lines: [] },
       );
       continue;
     }
     if (/^[ \t]*>/.test(line)) continue;
     items.at(-1)?.lines.push(line);
   }
-  return items.map(({ kind, id, quoted, lines }) => ({
+  return items.map(({ kind, id, item, quoted, lines }) => ({
     kind,
     id,
+    item,
     quoted,
     text: lines.join("\n").trim(),
   }));
@@ -197,22 +213,36 @@ export function quoteAnswers(body: string): QuoteAnswer[] {
     .map((item) => ({ question: item.id, text: item.text }));
 }
 
-/** A comment's feedback on one task: the text after the quoted task line. */
+/** A comment's feedback on one task, or on one of its done items. */
 export interface QuoteFeedback {
   task: string;
-  /** The rest of the quoted task line: the task's title as the comment showed it, or part of it. */
+  /**
+   * The done item's number when the quote names one (`> Task tNN done M: ...`): the feedback is
+   * about that item alone. Absent when it is about the task as a whole.
+   */
+  item?: number;
+  /**
+   * The rest of the quoted line: the task's title as the comment showed it, or part of it, or a
+   * done item's text.
+   */
   title: string;
   text: string;
 }
 
 /**
- * The feedback in a comment that quote-replies task lines (`> Task tNN: ...`), as
- * `quoteAnswers()` reads answers. Several tasks can get feedback in one comment.
+ * The feedback in a comment that quote-replies task lines (`> Task tNN: ...`) or one done item's
+ * line (`> Task tNN done M: ...`), as `quoteAnswers()` reads answers. Several tasks can get
+ * feedback in one comment.
  */
 export function quoteFeedback(body: string): QuoteFeedback[] {
   return quotedItems(body)
-    .filter((item) => item.kind === "task")
-    .map((item) => ({ task: item.id, title: item.quoted, text: item.text }));
+    .filter((item) => item.kind === "task" || item.kind === "done")
+    .map((item) => ({
+      task: item.id,
+      ...(item.item === null ? {} : { item: item.item }),
+      title: item.quoted,
+      text: item.text,
+    }));
 }
 
 /** The named HTML entities `titleKey()` decodes; the summary shows each as its character. */
@@ -239,10 +269,10 @@ function titleKey(text: string): string | null {
 }
 
 /**
- * Whether a quoted task line's rest (`quoted`) may show the task titled `title`: empty (the
- * quote stops at the id), or, compared by letters and digits only, so the escapes and zero-width
- * spaces the comment's rendering adds do not count, a start of it. A title with an entity
- * `titleKey()` cannot decode is not compared; the feedback's time still is.
+ * Whether a quoted line's rest (`quoted`) may show `text`, a task's title or a done item's own
+ * text: empty (the quote stops at the id), or, compared by letters and digits only, so the escapes
+ * and zero-width spaces the comment's rendering adds do not count, a start of it. Text with an
+ * entity `titleKey()` cannot decode is not compared; the feedback's time still is.
  */
 export function sameTitle(quoted: string, title: string): boolean {
   const key = titleKey(title);
@@ -455,15 +485,19 @@ export interface Resolved {
  * - a quote of a task the board does not have, one whose quoted title is not the task's
  *   (`sameTitle()`: a re-plan gave the id to another task), one written before the board was
  *   planned (`plannedAt`: its task may since have changed), with no text, with more than
- *   `MAX_ANSWER_CHARS`, or past `MAX_FEEDBACK` on the board.
- * A later answer to the same question wins. Feedback adds up: each quote of a task is kept, with
- * the revision `tip` it was given on, and the re-plan gets them all.
+ *   `MAX_ANSWER_CHARS`, or past `MAX_FEEDBACK` on the board;
+ * - a quote of a done item the task does not have (`Task tNN done M:`): the item's number is past
+ *   the task's `done` list, its quoted text does not start that item's text now (`sameTitle()`: a
+ *   quote copied from an old comment can name an item a re-plan has renumbered), or its line is
+ *   written before the board was planned, has no text, is too long, or comes past `MAX_FEEDBACK`.
+ * A later answer to the same question wins. Feedback adds up: each quote of a task or a done item
+ * is kept, with the revision `tip` it was given on, and the re-plan gets them all.
  */
 export function resolveAnswers(input: {
   tip: string;
   questions: readonly BoardQuestion[];
   answers: readonly BoardAnswer[];
-  tasks: readonly { id: string; title: string }[];
+  tasks: readonly { id: string; title: string; done: readonly string[] }[];
   plannedAt: string;
   feedback: readonly BoardFeedback[];
   /**
@@ -570,7 +604,7 @@ export function resolveAnswers(input: {
       continue;
     }
     for (const quote of quoteFeedback(comment.body)) {
-      const where = `${quote.task} (comment ${comment.id} by ${comment.author})`;
+      const where = `${quote.task}${quote.item === undefined ? "" : ` done ${quote.item}`} (comment ${comment.id} by ${comment.author})`;
       const task = input.tasks.find((candidate) => candidate.id === quote.task);
       if (!task) {
         note(`${where}: the board has no such task`, comment.id);
@@ -578,8 +612,27 @@ export function resolveAnswers(input: {
       }
       // Recorded by an earlier run whose re-plan has not published.
       if (input.feedback.some((item) => item.comment === comment.id)) continue;
-      if (!sameTitle(quote.title, task.title)) {
-        note(`${where}: the quoted title is not the task's now; quote the task again`, comment.id);
+      // A task line's rest is its title; a done item's line quotes that item's own text instead.
+      if (quote.item === undefined) {
+        if (!sameTitle(quote.title, task.title)) {
+          note(
+            `${where}: the quoted title is not the task's now; quote the task again`,
+            comment.id,
+          );
+          continue;
+        }
+      } else if (quote.item < 1 || quote.item > task.done.length) {
+        note(
+          `${where}: the task has no done item ${quote.item}; quote one of its lines again`,
+          comment.id,
+        );
+        continue;
+      } else if (!sameTitle(quote.title, task.done[quote.item - 1]!)) {
+        // A quote copied from an older comment can name an item a re-plan has since renumbered.
+        note(
+          `${where}: the quoted done item is not that item's text now; quote the item's line again`,
+          comment.id,
+        );
         continue;
       }
       if (!(Date.parse(comment.createdAt) > Date.parse(input.plannedAt))) {
@@ -603,6 +656,7 @@ export function resolveAnswers(input: {
       }
       feedback.push({
         task: quote.task,
+        ...(quote.item === undefined ? {} : { item: quote.item }),
         text: quote.text,
         by: comment.author,
         at: comment.createdAt,
@@ -870,7 +924,7 @@ export function pendingAnswers(input: {
   tip: string;
   questions: readonly BoardQuestion[];
   answers: readonly BoardAnswer[];
-  tasks: readonly { id: string; title: string }[];
+  tasks: readonly { id: string; title: string; done: readonly string[] }[];
   plannedAt: string;
   feedback: readonly BoardFeedback[];
   expected: string;

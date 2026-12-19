@@ -95,7 +95,7 @@ describe("checkPlan", () => {
     expect(result.ok).toBe(false);
     const [error] = result.ok ? [] : result.errors;
     expect(error).toMatch(
-      /^the plan is too long for its status comment, which shows the summary, the task titles, the questions and the out-of-scope list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
+      /^the plan is too long for its status comment, which shows the summary, the task titles, the done items, the questions and the out-of-scope list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
     );
   });
 
@@ -112,6 +112,28 @@ describe("checkPlan", () => {
     if (!checked.ok) return;
     // Five 2,000-character answers and twelve 500-character reasons.
     expect(worstStatusBytes(checked.plan)).toBeGreaterThan(5 * 2_000 + 12 * 500);
+  });
+
+  it("counts the done item lines, and a board at the caps still fits the budget", () => {
+    const atCaps = plan([], {
+      tasks: Array.from({ length: 12 }, (_, index) => ({
+        ...task(`t${String(index + 1).padStart(2, "0")}`, "brief"),
+        title: "T".repeat(100),
+        done: Array.from({ length: 8 }, () => "x".repeat(300)),
+      })),
+    });
+    const checked = checkPlan(atCaps, NO_POLICY);
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    expect(worstStatusBytes(checked.plan)).toBeLessThanOrEqual(STATUS_BUDGET);
+    // The lines are counted: the cut fills the room they leave, and short items use less of it.
+    const short = checkPlan(
+      { ...atCaps, tasks: atCaps.tasks.map((item) => ({ ...item, done: ["x"] })) },
+      NO_POLICY,
+    );
+    expect(short.ok).toBe(true);
+    if (!short.ok) return;
+    expect(worstStatusBytes(checked.plan)).toBeGreaterThan(worstStatusBytes(short.plan));
   });
 
   it("counts the longest task feedback a re-plan can show", () => {

@@ -210,15 +210,75 @@ describe("checkCarry", () => {
     ]);
   });
 
+  it("lets a quoted done item change, and nothing else in its task", () => {
+    const done = ["it works", "it is tested"];
+    const previous = board([
+      task("t01", ["apps/factory/src/plan/board.ts"], { done }),
+      ...TASKS.slice(1),
+    ]);
+    const item: BoardFeedback = { ...FEEDBACK, item: 2 };
+    const changed = change("t01", "feedback", { done: ["it works", "it is tested twice"] });
+    expect(checkCarry(output({ tasks: [changed] }), previous, [item]).ok).toBe(true);
+    // Another item, a title or any other field is beyond what the quote asked for.
+    for (const beyond of [
+      change("t01", "feedback", { done: ["it works twice", "it is tested"] }),
+      change("t01", "feedback", { title: "Task t01, fixed" }),
+      change("t01", "feedback", { brief: "Do t01 differently." }),
+    ]) {
+      expect(errors(output({ tasks: [beyond] }), previous, [item])).toEqual([
+        expect.stringContaining(
+          "t01: the feedback on it names only done item 2, so this re-plan may change only that item",
+        ),
+      ]);
+    }
+    // A quote of the task's own line, beside the item's, still lets the whole task change.
+    expect(
+      errors(
+        output({ tasks: [change("t01", "feedback", { title: "Task t01, fixed" })] }),
+        previous,
+        [FEEDBACK, item],
+      ),
+    ).toEqual([]);
+    // A done item is changed in its task, never dropped.
+    expect(
+      errors(output({ drops: [{ id: "t01", reason: "The feedback says it goes" }] }), previous, [
+        item,
+      ]),
+    ).toEqual([
+      expect.stringContaining("t01: is dropped, but the feedback on it names only a done item"),
+    ]);
+  });
+
   it("refuses a task no feedback names and no one-hop follow-on reaches, whatever reason it gives", () => {
     const refused = errors(
       output({ tasks: [change("t03", "follow-on", { reason: "The areas touch, I think" })] }),
     );
     expect(refused).toEqual([
       expect.stringContaining(
-        "t03: is not named by any task feedback on the previous board and is not one hop from a task the feedback names, so a re-plan driven by feedback cannot change it; that is a broader change, which needs plan: run on the issue, whatever reason the output gives",
+        "t03: is not named by any task feedback on the previous board and is not one hop from a task the feedback names as a whole, so a re-plan driven by feedback cannot change it; that is a broader change, which needs plan: run on the issue, whatever reason the output gives",
       ),
     ]);
+  });
+
+  it("does not reach a done-item quote's neighbours as follow-ons", () => {
+    // A quote of one done item asks for that item alone. It names no task as a whole, so the tasks
+    // one hop from its task are not in reach.
+    const previous = board([
+      task("t01", ["apps/factory/src/plan/board.ts"], { done: ["it works", "it is tested"] }),
+      ...TASKS.slice(1),
+    ]);
+    const item: BoardFeedback = { ...FEEDBACK, item: 2 };
+    const followOn = output({
+      tasks: [change("t02", "follow-on", { reason: "It depends on t01's brief" })],
+    });
+    expect(errors(followOn, previous, [item])).toEqual([
+      expect.stringContaining(
+        "t02: is not named by any task feedback on the previous board and is not one hop from a task the feedback names as a whole",
+      ),
+    ]);
+    // The task the item belongs to still changes, as its own quote asks.
+    const changed = change("t01", "feedback", { done: ["it works", "it is tested twice"] });
+    expect(checkCarry(output({ tasks: [changed] }), previous, [item]).ok).toBe(true);
   });
 
   it("refuses a widened area as the way to reach a task further away", () => {
