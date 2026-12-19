@@ -18,19 +18,38 @@ import { reportKey, reportSource, type Report } from "./report.ts";
 /** The most repeat lines the one repeat comment holds; later repeats stay in the record alone. */
 export const MAX_REPEAT_LINES = 10;
 
-/** `text` as an HTML comment's value: only letters, digits and `. _ ~ : / @ # -` stay. */
-function markerValue(text: string): string {
-  return text.replaceAll(/[^A-Za-z0-9._~:/@#-]/g, "_");
+/**
+ * A report key's hash, as 16 hex digits (FNV-1a, 64-bit): the marker holds this, never the key, so
+ * a person reading a filed issue learns nothing of the run, the revision or the comment behind it.
+ * A key holds only letters, digits and `. _ ~ : / @ # -`, so its hash is stable across runtimes.
+ */
+export function keyHash(key: string): string {
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  let hash = 0xcbf29ce484222325n;
+  for (const character of key) {
+    hash = ((hash ^ BigInt(character.codePointAt(0) ?? 0)) * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, "0");
 }
 
 /** The marker of a filed issue's body, by which a repeat of its key finds it again. */
 export function filedMarker(key: string): string {
-  return `<!-- oxc-factory:self-filed key=${markerValue(key)} -->`;
+  return `<!-- oxc-factory:self-filed key-hash=${keyHash(key)} -->`;
+}
+
+/**
+ * Whether `body` is the body of the issue `key` filed: the one place a marker is matched. A step
+ * reads it only on an issue the App authored that carries `SELF_FILED_LABEL`, so a person's issue
+ * that copies a marker matches nothing.
+ */
+export function hasFiledMarker(body: string | null | undefined, key: string): boolean {
+  return body !== null && body !== undefined && body.includes(filedMarker(key));
 }
 
 /** The marker of the one comment a key's repeats go in. */
 export function repeatMarker(key: string): string {
-  return `<!-- oxc-factory:self-filed-comment key=${markerValue(key)} -->`;
+  return `<!-- oxc-factory:self-filed-comment key-hash=${keyHash(key)} -->`;
 }
 
 /** `#225` for a positive whole number, `#?` for anything else: a title and body hold no other text. */
@@ -59,8 +78,6 @@ export function reportPhrase(report: Report): string {
       return "the review found its sandbox gone on every retry, so it posted no review";
     case "main":
       return "the default branch's own checks are red, so every build would fail the same way";
-    case "env":
-      return "the factory's own check is red on a base whose checks are green, so the factory's environment is broken, not the change";
     case "stuck":
       return "the run has not moved for longer than the factory allows, so nothing will finish it";
     case "idle":
@@ -85,8 +102,6 @@ export function reportTitle(report: Report): string {
       return `Factory: ${issueLabel(report.pr)} review posted nothing (${reportSource(report)})`;
     case "main":
       return "Factory: the default branch is red";
-    case "env":
-      return "Factory: the factory's own check is red";
     case "stuck":
       return `Factory: ${issueLabel(report.issue)} ${taskId(report.task) ?? "a task"} run is stuck`;
     case "idle":
@@ -109,8 +124,6 @@ function headline(report: Report): string {
       return `**Review failure** (${kind}): pull request ${issueLabel(report.pr)} at ${inlineCode(report.rev)}, run ${inlineCode(report.run)} in ${repo}.`;
     case "main":
       return `**Red default branch**: ${repo}.`;
-    case "env":
-      return `**Broken environment**: ${repo}.`;
     case "stuck":
       return `**Stuck run** (${kind}): ${issueLabel(report.issue)} ${taskLabel(report.task)}, run ${inlineCode(report.run)} in ${repo}.`;
     case "idle":
@@ -137,7 +150,6 @@ function websiteLink(report: Report, website: string | null): string | null {
     case "command":
       return `[The plan on the website](${website}/plans/${report.issue})`;
     case "main":
-    case "env":
       return `[The build agent on the website](${website}/agents/build)`;
   }
 }

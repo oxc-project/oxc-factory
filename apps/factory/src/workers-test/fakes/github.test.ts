@@ -279,6 +279,69 @@ describe("the fake GitHub", () => {
     expect(pull.base.repo.default_branch).toBe("main");
   });
 
+  it("creates an issue as the App, and lists by creator and label", async () => {
+    fakeGitHub().seedIssue({ number: 5, title: "A person's", user: "maintainer" });
+    const result = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github, botLogin } = await connectApp(appCredentials(env), ref);
+      const { data } = await github.rest.issues.create({
+        ...ref,
+        title: "Factory: the default branch is red",
+        body: "<!-- oxc-factory:self-filed key-hash=0000000000000000 -->",
+        labels: ["factory: self-filed"],
+      });
+      const appIssues = await github.paginate(github.rest.issues.listForRepo, {
+        ...ref,
+        state: "all",
+        labels: "factory: self-filed",
+        creator: botLogin,
+      });
+      const personIssues = await github.paginate(github.rest.issues.listForRepo, {
+        ...ref,
+        state: "all",
+        creator: "maintainer",
+      });
+      return { created: data, appIssues, personIssues };
+    });
+
+    expect(result.created.user?.login).toBe("oxc-factory[bot]");
+    expect(
+      result.created.labels.map((label) => (typeof label === "string" ? label : label.name)),
+    ).toEqual(["factory: self-filed"]);
+    expect(result.appIssues.map((issue) => issue.number)).toEqual([result.created.number]);
+    expect(result.personIssues.map((issue) => issue.number)).toEqual([5]);
+    expect(fakeGitHub().issue(result.created.number)?.body).toContain("key-hash=");
+  });
+
+  it("fails one request when a test asks it to, and answers the retry as usual", async () => {
+    fakeGitHub().seedIssue({ number: 7, title: "The factory's", user: "oxc-factory[bot]" });
+    fakeGitHub().failNext("POST", `/${REPO}/issues/7/comments`);
+    const result = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const failed = await github.rest.issues
+        .createComment({ ...ref, issue_number: 7, body: "the first" })
+        .then(
+          () => null,
+          (error: { status?: number }) => error.status ?? 0,
+        );
+      const { data } = await github.rest.issues.createComment({
+        ...ref,
+        issue_number: 7,
+        body: "the retry",
+      });
+      return { failed, retry: data.body };
+    });
+
+    expect(result.failed).toBe(422);
+    expect(result.retry).toBe("the retry");
+    expect(
+      fakeGitHub()
+        .issue(7)
+        ?.comments.map((comment) => comment.body),
+    ).toEqual(["the retry"]);
+  });
+
   it("answers a null mergeable while it computes it, then the computed one", async () => {
     fakeGitHub().seedPullRequest({
       number: 9,

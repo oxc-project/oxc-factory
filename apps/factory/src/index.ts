@@ -31,6 +31,7 @@ export { BumpAgent } from "./bump-deps/agent.ts";
 export { BumpDepsWorkflow } from "./bump-deps/workflow.ts";
 export { CaptainAgent } from "./captain/agent.ts";
 export { CaptainWorkflow } from "./captain/workflow.ts";
+export { FilingAgent } from "./filing/agent.ts";
 export { PlanAgent } from "./plan/agent.ts";
 export { PlanWorkflow } from "./plan/workflow.ts";
 export { RebaseAgent } from "./rebase/agent.ts";

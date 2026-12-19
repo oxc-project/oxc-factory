@@ -13,6 +13,7 @@ import { getAgentByName } from "agents";
 import type { BuildAgent } from "./build/agent.ts";
 import type { BumpAgent } from "./bump-deps/agent.ts";
 import type { CaptainAgent } from "./captain/agent.ts";
+import type { FilingAgent } from "./filing/agent.ts";
 import type { PlanAgent } from "./plan/agent.ts";
 import type { RebaseAgent } from "./rebase/agent.ts";
 import type { RebaseQueueAgent } from "./rebase/queue.ts";
@@ -89,6 +90,16 @@ export function rebaseQueueAgent(
   repository: string,
 ): DurableObjectStub<RebaseQueueAgent> {
   const namespace = env.REBASE_QUEUE_AGENT as DurableObjectNamespace<RebaseQueueAgent>;
+  return namespace.getByName(repository);
+}
+
+/**
+ * The repository's filing records: one plain Durable Object per repository (no container, no
+ * sandbox), which holds its key → issue map, its day's ledger, its boards and its pending opens
+ * (`src/filing/agent.ts`).
+ */
+export function filingAgent(env: Env, repository: string): DurableObjectStub<FilingAgent> {
+  const namespace = env.FILING_AGENT as DurableObjectNamespace<FilingAgent>;
   return namespace.getByName(repository);
 }
 
