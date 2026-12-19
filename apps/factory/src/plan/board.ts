@@ -338,6 +338,49 @@ export interface CarryRecord {
   drops: { id: string; reason: string }[];
 }
 
+/**
+ * The plan fields of a task that the what-changed list compares, in the order it names them. A
+ * task is paired with the previous board's by its id, so an id that changed shows as one task
+ * dropped and another added.
+ */
+export const TASK_CHANGE_FIELDS = [
+  "title",
+  "size",
+  "files",
+  "changes",
+  "brief",
+  "done",
+  "depends_on",
+] as const;
+export type TaskChangeField = (typeof TASK_CHANGE_FIELDS)[number];
+
+/**
+ * What a tasks re-plan changed since the board it read, field by field, for the status comment's
+ * list: `boardChanges()` works it out in the run that has both boards, and every later render
+ * shows it as stored (`Board.what_changed`), so an approval or an answer run shows the same list.
+ * A plain text compare of the two boards would show a whole brief as changed, which is no use.
+ */
+export interface BoardChanges {
+  /** The board revision the re-plan read: the previous side of the compare link. */
+  previous_sha: string;
+  /** Whether the plan's summary changed. */
+  summary: boolean;
+  /** Each task that changed, by id, with the fields that differ, in `TASK_CHANGE_FIELDS` order. */
+  tasks: { id: string; fields: TaskChangeField[] }[];
+  /** The tasks the re-plan added, by id and title, in the new board's order. */
+  added: { id: string; title: string }[];
+  /** The tasks the re-plan dropped, by id and title, in the previous board's order. */
+  dropped: { id: string; title: string }[];
+  /**
+   * On a carry, the dropped task ids `mergeCarry()` removed from the carried questions'
+   * `tasks`, by question. A full re-plan writes its questions itself, so its question changes are
+   * not this list's.
+   */
+  questions: { id: string; removed: string[] }[];
+  /** On a carry, the follow-ons the re-plan changed, and the planner's reason for each. */
+  follow_ons: { id: string; reason: string }[];
+}
+
 /** The direction issue a plan was made from, pinned by a hash of its title and body. */
 export interface DirectionPin {
   title: string;
@@ -400,6 +443,13 @@ export interface Board extends ValidPlan {
    * by task feedback merged (`mergeCarry()`), absent on one a plan run planned.
    */
   carry?: CarryRecord;
+  /**
+   * What the re-plan that published this board changed since the board it read
+   * (`boardChanges()`), which every later render shows. Absent on a board no re-plan published,
+   * and on a re-plan whose previous board was not a tasks revision (a questions revision plans no
+   * tasks to compare, and the first plan has no previous board).
+   */
+  what_changed?: BoardChanges;
   /**
    * Which shortcut wrote the board without a planner run: `implement` for a board the factory
    * wrote straight from the issue when a writer added `implement: run` (`implementBoard()`), and
@@ -1119,6 +1169,20 @@ const boardMeta = z.object({
     })
     .strict()
     .optional(),
+  what_changed: z
+    .object({
+      previous_sha: z.string().regex(/^[0-9a-f]{40}$/),
+      summary: z.boolean(),
+      tasks: z.array(
+        z.object({ id: z.string(), fields: z.array(z.enum(TASK_CHANGE_FIELDS)) }).strict(),
+      ),
+      added: z.array(z.object({ id: z.string(), title: z.string() }).strict()),
+      dropped: z.array(z.object({ id: z.string(), title: z.string() }).strict()),
+      questions: z.array(z.object({ id: z.string(), removed: z.array(z.string()) }).strict()),
+      follow_ons: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
+    })
+    .strict()
+    .optional(),
   source: z.enum(["implement", "bug"]).optional(),
 });
 
@@ -1537,7 +1601,8 @@ export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: strin
  * one: an answer run writes the checked board as its new revision, so the round the design
  * questions were asked in must survive it and reach the re-plan's previous board. It keeps its
  * `settled` list too, checked by `checkSettled()`, so the answered questions a plan carries stay
- * on the board.
+ * on the board. It keeps the `what_changed` list a re-plan stored as it is, so an approval or an
+ * answer run, which writes the checked board as its next revision, shows the same list.
  */
 export function checkBoard(
   text: string,
@@ -1645,6 +1710,7 @@ export function checkBoard(
       ...(round === 1 || round === 2 ? { questions_round: round } : {}),
       ...(board.feedback !== undefined ? { feedback: board.feedback } : {}),
       ...(board.carry !== undefined ? { carry: board.carry } : {}),
+      ...(board.what_changed !== undefined ? { what_changed: board.what_changed } : {}),
       ...(source === null ? {} : { source }),
     },
   };

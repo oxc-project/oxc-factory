@@ -1273,6 +1273,8 @@ describe("the plan Workflow", () => {
       answers: unknown[];
     };
     expect(previous.tasks.map((task) => task.id)).toEqual(["t01", "t02", "t03"]);
+    // The first plan had no previous tasks board to compare with, so it stores no list.
+    expect((previous as { what_changed?: unknown }).what_changed).toBeUndefined();
     const asked = fakeModel().requests.length;
 
     const feedback = seedFeedback();
@@ -1302,6 +1304,7 @@ describe("the plan Workflow", () => {
       replan: boolean;
       feedback?: unknown;
       carry?: unknown;
+      what_changed?: unknown;
     };
     expect(board.tasks.find((task) => task.id === "t03")).toEqual(
       previous.tasks.find((task) => task.id === "t03"),
@@ -1320,6 +1323,44 @@ describe("the plan Workflow", () => {
     // The new board waits for no re-plan, and holds no feedback of its own.
     expect(board.replan).toBe(false);
     expect(board.feedback).toBeUndefined();
+    // It stores what the re-plan changed, field by field, against the board the run read: t01's
+    // brief, and t02's as its follow-on with the reason. Neither a summary nor a task was added
+    // or dropped.
+    const changes = board.what_changed as {
+      previous_sha: string;
+      summary: boolean;
+      tasks: { id: string; fields: string[] }[];
+      added: unknown[];
+      dropped: unknown[];
+      questions: unknown[];
+      follow_ons: { id: string; reason: string }[];
+    };
+    expect(changes.previous_sha).toBe(recorded);
+    expect(changes).toMatchObject({
+      summary: false,
+      tasks: [
+        { id: "t01", fields: ["brief"] },
+        { id: "t02", fields: ["brief"] },
+      ],
+      added: [],
+      dropped: [],
+      questions: [],
+      follow_ons: [{ id: "t02", reason: "The page's test follows the page's brief." }],
+    });
+    // The status comment shows the same list, with a compare link between the two revisions.
+    const status = statusComment().body;
+    expect(status).toContain("#### What changed");
+    expect(status).toContain(`https://github.com/${REPO}/compare/${recorded}...${published.sha}`);
+    expect(status).toContain("- t01: brief.");
+    expect(status).toContain("- t02: brief. Follow-on: The page's test follows the page's brief.");
+    // A later run, an approval or an answer, reads the same list back through `checkBoard()`, and
+    // renders it as it was.
+    const reread = checkBoard(
+      fakeGitHub().fileAt(BOARD_FILE, published.sha) ?? "",
+      { repo: REPO, issue: ISSUE },
+      NO_POLICY,
+    );
+    expect(reread.ok && reread.board.what_changed).toEqual(changes);
     await run.dispose();
   }, 120_000);
 
@@ -1417,9 +1458,39 @@ describe("the plan Workflow", () => {
     expect(turns).toHaveLength(2);
     expect(turns[0]?.lastUserText).toContain(DESIGN_TEST);
     expect(turns[1]?.lastUserText).toContain("Read the code you need, then return the plan.");
-    const board = boardAt(published.sha) as { tasks: { id: string }[]; carry?: unknown };
+    const board = boardAt(published.sha) as {
+      tasks: { id: string }[];
+      carry?: unknown;
+      what_changed?: {
+        previous_sha: string;
+        summary: boolean;
+        tasks: unknown[];
+        added: unknown[];
+        dropped: { id: string; title: string }[];
+        follow_ons: unknown[];
+      };
+    };
     expect(board.carry).toBeUndefined();
     expect(board.tasks.map((task) => task.id)).toEqual(["t01"]);
+    // The whole re-plan's board stores what it changed against the tasks board before it: the
+    // summary, and the two tasks it dropped, by id and title.
+    expect(board.what_changed).toMatchObject({
+      summary: true,
+      tasks: [],
+      added: [],
+      dropped: [
+        { id: "t02", title: "Test the page" },
+        { id: "t03", title: "Write the page's docs" },
+      ],
+      follow_ons: [],
+    });
+    expect(board.what_changed?.previous_sha).toMatch(/^[0-9a-f]{40}$/);
+    const status = statusComment().body;
+    expect(status).toContain("- The summary changed.");
+    expect(status).toContain("- t02 dropped: Test the page");
+    expect(status).toContain(
+      `https://github.com/${REPO}/compare/${board.what_changed?.previous_sha}...${published.sha}`,
+    );
     await run.dispose();
   }, 120_000);
 
