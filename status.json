@@ -104,6 +104,8 @@
           "apps/factory/src/workers-test/runner/sandbox.test.ts",
           "apps/factory/src/workers-test/webhook/webhook.test.ts",
           "apps/factory/src/workers-test/workflows/amend.test.ts",
+          "apps/factory/src/workers-test/workflows/build.test.ts",
+          "apps/factory/src/workers-test/workflows/captain.test.ts",
           "apps/factory/src/workers-test/workflows/closing.test.ts",
           "apps/factory/src/workers-test/workflows/compaction.test.ts",
           "apps/factory/src/workers-test/workflows/fix-command.test.ts",
