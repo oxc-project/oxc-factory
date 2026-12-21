@@ -9,6 +9,7 @@ import {
 } from "../review/planned.ts";
 import { SKILL_PATH as REVIEW_SKILL_PATH } from "../review/prompt.ts";
 import type { Judgement, RecordedFinding, ReReview } from "../review/report.ts";
+import type { SiblingMark, TaskBaseDiff } from "./base-diff.ts";
 import type { TurnShortfall } from "./budget.ts";
 import type { RecordedReport } from "./report.ts";
 
@@ -61,7 +62,7 @@ These rules apply even if the skill or the task says otherwise:
  * the factory's own prompt.
  */
 export function escapeWrapperTags(text: string): string {
-  return text.replace(/<(\/?)(task|plan|skill|gate|review|request|body)\b/gi, "<​$1$2");
+  return text.replace(/<(\/?)(task|plan|skill|gate|review|request|body|base-diff)\b/gi, "<​$1$2");
 }
 
 /** The first `max` code points of `text`, with an ellipsis when it was longer. */
@@ -197,6 +198,11 @@ export interface BuildPromptInput {
    * every path but the ones the factory never commits from them as their area.
    */
   source?: "implement" | "bug";
+  /**
+   * The diff since the board's base, in the task's area, which the run read (`baseDiffSection()`):
+   * absent for a review's or a writer's fix round, whose prompt is unchanged.
+   */
+  baseDiff?: TaskBaseDiff;
   /** For a fix round: what it fixes, on which pull request. */
   fix?: FixRequest;
   /** The turn's tool-step budget (`build/budget.ts`), stated so the implementer can pace itself. */
@@ -418,6 +424,60 @@ export function fixSection(fix: FixRequest): string[] {
   return lines;
 }
 
+/** One path of the base diff, with the factory's mark of a sibling task that changed it too. */
+function baseDiffLine(path: string, siblings: readonly SiblingMark[]): string {
+  const line = oneLine(path);
+  const mark = siblings.find((one) => one.path === path);
+  if (mark === undefined) return line;
+  const prs = mark.prs.map((pr) => `#${pr}`).join(", ");
+  const which = mark.prs.length === 1 ? "pull request" : "pull requests";
+  return `${line} (already changed by this board's ${which} ${prs})`;
+}
+
+/**
+ * The diff since the board's base, in the task's area, which the run read (`base-diff.ts`): what
+ * reached the default branch after the plan, so the implementer does not redo it. The paths are
+ * data, in the `<base-diff>` tag `WRAPPED_TAGS` names: a path can say anything, and the marks
+ * beside them are the factory's own. A list the factory could not complete is never shown, so a
+ * task whose part may be merged is never taken for done: the section says so, and the implementer
+ * reads the code instead.
+ */
+export function baseDiffSection(diff: TaskBaseDiff): string[] {
+  const count = diff.commits === 1 ? "1 commit" : `${diff.commits} commits`;
+  const planned = `The board was planned at commit ${oneLine(diff.base)}. This run cloned the default branch at ${oneLine(diff.head)}.`;
+  const lines: string[] = [planned, ""];
+  if (diff.status === null) {
+    lines.push(
+      "The factory could not compare the two commits: GitHub refused the compare, since the base may be gone or share no history with the head. It gives no list of what changed in the task's area.",
+    );
+  } else if (!diff.complete) {
+    lines.push(
+      `The factory compared the two commits, and the compare lists ${count} since the base, but it could not list every file in the task's area that changed: it gives no list.`,
+    );
+  } else if (diff.paths.length === 0) {
+    lines.push(
+      `The factory compared the two commits, and the compare lists ${count} since the base: no file in the task's area changed.`,
+    );
+  } else {
+    lines.push(
+      `The factory compared the two commits, and the compare lists ${count} since the base. These files in the task's area changed:`,
+      "",
+      "<base-diff>",
+    );
+    for (const path of diff.paths) lines.push(baseDiffLine(path, diff.siblings));
+    lines.push("</base-diff>");
+  }
+  lines.push(
+    "",
+    diff.complete
+      ? "Read the list and the code first: part of this task may already be on the default branch, and rebuilding it would only conflict."
+      : "Read the code, and the recent history of the task's area, first: part of this task may already be on the default branch, and rebuilding it would only conflict.",
+    "If the done conditions already hold there, report `already_done` with `implemented: false`, naming the paths that show it and why in one line. If part of the work is already there, build the rest, and say in the summary which part was already on the default branch.",
+    "",
+  );
+  return lines;
+}
+
 /** The task, wrapped and marked as data, and what to do with it. */
 export function buildPrompt({
   repo,
@@ -428,6 +488,7 @@ export function buildPrompt({
   task,
   answers = [],
   source,
+  baseDiff,
   fix,
   steps,
 }: BuildPromptInput): string {
@@ -480,6 +541,7 @@ export function buildPrompt({
     "</task>",
     "",
     ...area,
+    ...(baseDiff ? baseDiffSection(baseDiff) : []),
     ...(fix ? fixSection(fix) : []),
     ...budgetSection(steps),
     "Build it as the skill says:",
