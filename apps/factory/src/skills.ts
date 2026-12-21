@@ -21,12 +21,11 @@ export const SKILLS_DIR = ".agents/skills";
 export const SHARED_SKILL_FOLDER = "shared";
 
 /**
- * The seven core skills, one per agent: the skill each agent pastes whole into its prompt, at its
+ * The six core skills, one per agent: the skill each agent pastes whole into its prompt, at its
  * `SKILL_PATH`. The folder rule and `factory-skills.ts` both read this list, so it is written once.
  */
 export const CORE_SKILL_PATHS = [
   ".agents/skills/build/SKILL.md",
-  ".agents/skills/bump-deps/SKILL.md",
   ".agents/skills/captain/answer/SKILL.md",
   ".agents/skills/plan/SKILL.md",
   ".agents/skills/rebase/SKILL.md",
@@ -35,15 +34,7 @@ export const CORE_SKILL_PATHS = [
 ] as const;
 
 /** The agents a repository's skills can target: one for each core path's first folder. */
-export const SKILL_AGENTS = [
-  "build",
-  "bump-deps",
-  "captain",
-  "plan",
-  "rebase",
-  "review",
-  "triage",
-] as const;
+export const SKILL_AGENTS = ["build", "captain", "plan", "rebase", "review", "triage"] as const;
 
 /** The name of an agent a skill can target. */
 export type SkillAgent = (typeof SKILL_AGENTS)[number];
@@ -159,7 +150,7 @@ export function isSkillAgent(folder: string): folder is SkillAgent {
   return (SKILL_AGENTS as readonly string[]).includes(folder);
 }
 
-/** Whether `path` is one of the seven core skills, which is never an extra. */
+/** Whether `path` is one of the six core skills, which is never an extra. */
 export function isCoreSkillPath(path: string): boolean {
   return (CORE_SKILL_PATHS as readonly string[]).includes(path);
 }

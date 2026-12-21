@@ -283,7 +283,7 @@ const TURN_SKILLS_KEY = "turnSkills";
 
 /**
  * The skills one run may load, by set name: `plan`, `build`, `review`, `rebase`, `triage`,
- * `bump-deps`, `captain`, each agent's `snapshotName` and never a core skill's path such as
+ * `captain`, each agent's `snapshotName` and never a core skill's path such as
  * `captain/answer`. One entry per run: a newer run's store replaces it.
  */
 export interface StoredSkills {

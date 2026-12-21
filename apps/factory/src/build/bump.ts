@@ -1,7 +1,7 @@
 /**
  * A bump task's checks: the weekly dependency upgrade (`Board["source"]: "bump"`) is built by the
  * build agent under bump-deps' own rules, and the factory checks the change itself before it
- * commits anything. The rules are the ones the bump-deps workflow made (`src/bump-deps/`), moved
+ * commits anything. The rules are the ones the old bump-deps workflow ran (removed in #208), moved
  * here, where the build runs them, and made pure: the workflow reads each checked file's content
  * on both sides and resolves each re-pinned tag through GitHub, and passes both in.
  *

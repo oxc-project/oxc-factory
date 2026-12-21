@@ -16,7 +16,6 @@
  */
 import { describe, expect, it } from "vite-plus/test";
 import BUILD_PROMPT from "./build/prompt.ts?raw";
-import BUMP_DEPS_PROMPT from "./bump-deps/prompt.ts?raw";
 import * as captainWebhook from "./captain/webhook.ts";
 import CAPTAIN_PROMPT from "./captain/prompt.ts?raw";
 import { FACTORY_SET_LABELS, PERSON_TEXTS } from "./commands.ts";
@@ -101,10 +100,9 @@ const EXPORTED = [
   ...exportedNames(ROUTE_MODULES, /_COMMAND$/),
 ];
 
-/** The seven prompts, whose sources rules 1 and 3 read. */
+/** The six prompts, whose sources rules 1 and 3 read. */
 const PROMPTS = [
   { agent: "build", source: BUILD_PROMPT },
-  { agent: "bump-deps", source: BUMP_DEPS_PROMPT },
   { agent: "captain", source: CAPTAIN_PROMPT },
   { agent: "plan", source: PLAN_PROMPT },
   { agent: "rebase", source: REBASE_PROMPT },
@@ -115,6 +113,7 @@ const PROMPTS = [
 /** This repository's own skills; a target repository's skills are read at run time, unchecked. */
 const SKILLS = [
   { agent: "build", source: BUILD_SKILL },
+  // The build agent reads the bump-deps skill beside its own for the weekly upgrade's task.
   { agent: "bump-deps", source: BUMP_DEPS_SKILL },
   { agent: "captain", source: CAPTAIN_SKILL },
   { agent: "plan", source: PLAN_SKILL },

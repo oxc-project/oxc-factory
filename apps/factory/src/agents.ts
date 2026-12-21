@@ -11,7 +11,6 @@
  */
 import { getAgentByName } from "agents";
 import type { BuildAgent } from "./build/agent.ts";
-import type { BumpAgent } from "./bump-deps/agent.ts";
 import type { CaptainAgent } from "./captain/agent.ts";
 import type { FilingAgent } from "./filing/agent.ts";
 import type { PlanAgent } from "./plan/agent.ts";
@@ -50,12 +49,6 @@ export function repositoryOf(name: string): string {
   const hash = name.indexOf("#");
   if (hash <= 0) throw new Error(`The agent's name ${name} names no repository`);
   return name.slice(0, hash);
-}
-
-/** One bump-deps agent (and sandbox) per repository of `TARGET_REPO`. */
-export function bumpAgent(env: Env, repository: string) {
-  const namespace = env.BUMP_AGENT as DurableObjectNamespace<BumpAgent>;
-  return getAgentByName<Env, BumpAgent>(namespace, repository);
 }
 
 /** One triage agent (conversation, sandbox, and run queue) per issue of `repository`. */

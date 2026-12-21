@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
 import { SKILL_PATH as BUILD_SKILL_PATH } from "./build/prompt.ts";
-import { SKILL_PATH as BUMP_DEPS_SKILL_PATH } from "./bump-deps/prompt.ts";
 import { SKILL_PATH as CAPTAIN_SKILL_PATH } from "./captain/prompt.ts";
 import { SKILL_PATH as PLAN_SKILL_PATH } from "./plan/prompt.ts";
 import { SKILL_PATH as REBASE_SKILL_PATH } from "./rebase/prompt.ts";
@@ -64,11 +63,10 @@ function build(factory: readonly SkillFile[], repo: readonly SkillFile[]): Built
 }
 
 describe("the core skill paths", () => {
-  it("names the seven agents' own SKILL_PATH constants", () => {
+  it("names the six agents' own SKILL_PATH constants", () => {
     expect([...CORE_SKILL_PATHS].sort()).toEqual(
       [
         BUILD_SKILL_PATH,
-        BUMP_DEPS_SKILL_PATH,
         CAPTAIN_SKILL_PATH,
         PLAN_SKILL_PATH,
         REBASE_SKILL_PATH,

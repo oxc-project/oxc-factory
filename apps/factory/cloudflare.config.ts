@@ -8,10 +8,6 @@ const WORKER = "factory";
  * Object picks the image when it starts its container (the Cloudflare-managed
  * `cloudflare/debian-trixie`), so nothing is built here and Docker is not needed to deploy.
  */
-const bumpSandbox = defineContainer({
-  name: "factory-bump-deps-sandbox",
-  schedulingPolicy: "durable-object",
-});
 const triageSandbox = defineContainer({
   name: "factory-triage-sandbox",
   schedulingPolicy: "durable-object",
@@ -55,12 +51,18 @@ export default defineConfig({
     compatibilityDate: "2026-11-23",
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
-    // bump-deps: Mondays at 02:00 UTC. Manual runs and the GitHub webhook: see src/index.ts.
+    // The weekly dependency upgrade (`WeeklyWorkflow`): Mondays at 02:00 UTC. Manual runs and the GitHub webhook: see src/index.ts.
     triggers: [triggers.scheduled({ schedule: "0 2 * * 1" })],
     // Persist Worker logs so runs can be inspected after the fact (dashboard or `cf logs`).
     observability: { enabled: true },
     exports: {
-      BumpAgent: exports.durableObject({ storage: "sqlite", container: bumpSandbox }),
+      /**
+       * The old bump-deps agent, gone with its Workflow (#208): the weekly upgrade is a board task
+       * now. A class the deployed Worker had cannot just disappear from its exports; this deletes
+       * its namespace and every object's storage on deploy. Keep the entry: a later deploy without
+       * it would ask for the class again.
+       */
+      BumpAgent: exports.durableObject({ state: "deleted" }),
       TriageAgent: exports.durableObject({ storage: "sqlite", container: triageSandbox }),
       ReviewAgent: exports.durableObject({ storage: "sqlite", container: reviewSandbox }),
       CaptainAgent: exports.durableObject({ storage: "sqlite", container: captainSandbox }),
@@ -75,11 +77,6 @@ export default defineConfig({
       // A plain Durable Object (no container): the repository's runner slots and pending runs.
       RunnerCoordinator: exports.durableObject({ storage: "sqlite" }),
       // The Workflow names are what the website and `scripts/logs.ts` look runs up by.
-      BumpDepsWorkflow: exports.workflow({
-        name: "bump-deps",
-        concurrency: { limit: 1 },
-        defaultRetention: RETENTION,
-      }),
       // Each run holds a sandbox; at most this many run at once, the rest wait their turn. Two
       // repositories get two runs each.
       TriageWorkflow: exports.workflow({
@@ -129,9 +126,8 @@ export default defineConfig({
       }),
     },
     env: {
-      // Agent bindings are named after their class (BumpAgent → BUMP_AGENT): the Agents SDK
+      // Agent bindings are named after their class (TriageAgent → TRIAGE_AGENT): the Agents SDK
       // finds a workflow's agent by that name.
-      BUMP_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BumpAgent" }),
       TRIAGE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "TriageAgent" }),
       REVIEW_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ReviewAgent" }),
       CAPTAIN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "CaptainAgent" }),
@@ -161,11 +157,6 @@ export default defineConfig({
       SANDBOX_RATE_LIMIT: bindings.rateLimit({
         namespace: "1001",
         simple: { limit: 300, period: 60 },
-      }),
-      BUMP_WORKFLOW: bindings.workflow({
-        name: "bump-deps",
-        worker: WORKER,
-        exportName: "BumpDepsWorkflow",
       }),
       TRIAGE_WORKFLOW: bindings.workflow({
         name: "triage",
@@ -326,7 +317,6 @@ export default defineConfig({
     },
   },
   containers: [
-    bumpSandbox,
     triageSandbox,
     reviewSandbox,
     captainSandbox,

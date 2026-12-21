@@ -14,25 +14,19 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const WORKFLOWS = [
-  "bump-deps",
-  "weekly",
-  "triage",
-  "captain",
-  "review",
-  "rebase",
-  "plan",
-  "build",
-] as const;
-/** The prefixes of each workflow's run ids: a plan run's id starts with its trigger's kind. */
+const WORKFLOWS = ["weekly", "triage", "captain", "review", "rebase", "plan", "build"] as const;
+/**
+ * The prefixes of each workflow's run ids: a plan run's id starts with its trigger's kind
+ * (`planRunId()`), so the weekly upgrade's plan run is `bump-<issue>-…` and its `weekly` run, which
+ * files the issue, is `weekly-<repo>-…`. A tasks run's id is its answer run's with `-tasks` after it.
+ */
 const RUN_ID_PREFIXES: Record<(typeof WORKFLOWS)[number], string[]> = {
-  "bump-deps": ["bump-"],
   weekly: ["weekly-"],
   triage: ["triage-"],
   captain: ["captain-"],
   review: ["review-"],
   rebase: ["rebase-"],
-  plan: ["plan-", "approve-", "implement-", "answer-", "advance-"],
+  plan: ["plan-", "approve-", "implement-", "answer-", "advance-", "bug-", "amend-", "bump-"],
   build: ["build-"],
 };
 /** Margin around the run's start and end when querying logs. */

@@ -1866,8 +1866,8 @@ function answerSkipReason(error: unknown): string {
 /**
  * `text` as base64, the way the contents API sends a file and `BumpFile` holds it, so the bump
  * checks decode it with `decodeManifest()` exactly as they do what the API sends. `fileAt()`
- * decodes the text, so a byte order mark is already gone here; bump-deps' own check refuses one
- * before it opens the pull request (`#assertChangesAllowed()` in `src/bump-deps/workflow.ts`).
+ * decodes the text, so a byte order mark is already gone here; the build's own bump check refuses
+ * one before it opens the pull request (`bumpChangeRefusal()` in `src/build/bump.ts`).
  */
 function encodeContent(text: string | null): string | null {
   if (text === null) return null;

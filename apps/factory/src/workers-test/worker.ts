@@ -7,7 +7,6 @@
  * which reads `this.ctx.container`: here that is undefined, so the accessor returns the fake
  * sandbox (`./fakes/container.ts`) the tests script.
  */
-import { BumpAgent as ProductionBumpAgent } from "../bump-deps/agent.ts";
 import { BuildAgent as ProductionBuildAgent } from "../build/agent.ts";
 import { CaptainAgent as ProductionCaptainAgent } from "../captain/agent.ts";
 import { PlanAgent as ProductionPlanAgent } from "../plan/agent.ts";
@@ -21,7 +20,6 @@ export { default } from "../index.ts";
 // Durable Objects `FilingAgent`, `RebaseQueueAgent`, `SnapshotRegistry` and `RunnerCoordinator`.
 export {
   BuildWorkflow,
-  BumpDepsWorkflow,
   CaptainWorkflow,
   FilingAgent,
   PlanWorkflow,
@@ -36,12 +34,6 @@ export {
 
 // Each of the six is its production class with only the container accessor overridden: the fake
 // sandbox stands in for the container the production class would own.
-class BumpAgent extends ProductionBumpAgent {
-  protected override get container(): Container | undefined {
-    return fakeSandbox();
-  }
-}
-
 class TriageAgent extends ProductionTriageAgent {
   protected override get container(): Container | undefined {
     return fakeSandbox();
@@ -78,4 +70,4 @@ class RebaseAgent extends ProductionRebaseAgent {
   }
 }
 
-export { BumpAgent, BuildAgent, CaptainAgent, PlanAgent, RebaseAgent, ReviewAgent, TriageAgent };
+export { BuildAgent, CaptainAgent, PlanAgent, RebaseAgent, ReviewAgent, TriageAgent };

@@ -31,15 +31,7 @@ import { SKIP_LABEL as TRIAGE_SKIP_LABEL, STATE_LABELS } from "./triage/labels.t
 import { TRIAGE_COMMAND } from "./triage/webhook.ts";
 
 /** The agents whose prompts render the reference. */
-export const COMMAND_AGENTS = [
-  "captain",
-  "plan",
-  "review",
-  "triage",
-  "build",
-  "rebase",
-  "bump-deps",
-] as const;
+export const COMMAND_AGENTS = ["captain", "plan", "review", "triage", "build", "rebase"] as const;
 
 export type CommandAgent = (typeof COMMAND_AGENTS)[number];
 
@@ -321,7 +313,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "no check of its own: the routes read the label as it is, and the factory never adds it",
     blocks: ["nothing else: the label is itself the block, and only a person takes it off"],
     refusal: "silence: a skipped delivery starts no run and gets no reply",
-    agents: ["captain", "review", "build", "bump-deps"],
+    agents: ["captain", "review", "build"],
   },
   {
     name: "keep the factory off the pull request's merge queue",

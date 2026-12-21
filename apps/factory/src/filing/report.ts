@@ -73,7 +73,7 @@ export type ReportSource =
   | "unanswered";
 
 /** The agents whose runs have a page on the website (`apps/website/src/agents.ts`). */
-export const RUN_AGENTS = ["build", "plan", "review", "rebase", "bump-deps", "triage"] as const;
+export const RUN_AGENTS = ["build", "plan", "review", "rebase", "triage"] as const;
 export type RunAgent = (typeof RUN_AGENTS)[number];
 
 /** The two repositories the filing step knows: the factory's own, and the one a run worked on. */

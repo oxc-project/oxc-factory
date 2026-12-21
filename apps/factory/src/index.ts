@@ -43,8 +43,6 @@ import { isValidDeliveryId, verifySignature, type WebhookPayload } from "./webho
 
 export { BuildAgent } from "./build/agent.ts";
 export { BuildWorkflow } from "./build/workflow.ts";
-export { BumpAgent } from "./bump-deps/agent.ts";
-export { BumpDepsWorkflow } from "./bump-deps/workflow.ts";
 export { CaptainAgent } from "./captain/agent.ts";
 export { CaptainWorkflow } from "./captain/workflow.ts";
 export { FilingAgent } from "./filing/agent.ts";

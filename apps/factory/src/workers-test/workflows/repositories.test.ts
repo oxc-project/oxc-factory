@@ -13,15 +13,16 @@
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import {
-  bumpAgent,
   captainAgent,
   matchRepository,
   rebaseAgent,
   rebaseQueueAgent,
   repositories,
   servesRepository,
+  triageAgent,
 } from "../../agents.ts";
 import { ownRepository } from "../../captain/config.ts";
+import { weeklyRunId } from "../../filing/weekly.ts";
 import { setupFakes, teardownFakes } from "../fakes/runs.ts";
 import { REPO, SECOND_REPO } from "../queues/support.ts";
 
@@ -52,12 +53,12 @@ describe("the repositories one deployment serves", () => {
   it("gives each agent its own repository, whichever the deployment lists", async () => {
     // A repository no binding lists: the agent still serves it, named after it.
     const repository = "someone/else";
-    expect(await (await bumpAgent(env, repository)).repository()).toBe(repository);
+    expect(await (await triageAgent(env, repository, 7)).repository()).toBe(repository);
     expect(await (await captainAgent(env, repository, 7)).repository()).toBe(repository);
     expect(await (await rebaseAgent(env, repository, 7)).repository()).toBe(repository);
-    // A bump-deps agent is named after its repository alone, and still answers its own.
-    expect(await (await bumpAgent(env, REPO)).repository()).toBe(REPO);
-    expect(await (await bumpAgent(env, SECOND_REPO)).repository()).toBe(SECOND_REPO);
+    // Two repositories' agents for the same issue number each answer their own.
+    expect(await (await triageAgent(env, REPO, 7)).repository()).toBe(REPO);
+    expect(await (await triageAgent(env, SECOND_REPO, 7)).repository()).toBe(SECOND_REPO);
   });
 
   it("gives each repository its own rebase queue", () => {
@@ -70,15 +71,13 @@ describe("the repositories one deployment serves", () => {
     expect(rebaseQueueAgent(env, REPO).id.equals(first.id)).toBe(true);
   });
 
-  it("names each repository in the id its cron run gets", async () => {
-    // The cron passes the date alone. Two repositories' runs of that day must not share one
+  it("names each repository in the id its weekly run gets", () => {
+    // The cron passes the date alone. Two repositories' weekly runs of that day must not share one
     // Workflows instance: the second would join the first, and its dependencies never bump.
     const date = "2026-01-01";
-    const first = await bumpAgent(env, REPO);
-    const second = await bumpAgent(env, SECOND_REPO);
-    expect(await first.runId(date)).toBe("bump-oxc-project-oxc-factory-2026-01-01");
-    expect(await second.runId(date)).toBe("bump-oxc-project-oxc-2026-01-01");
+    expect(weeklyRunId(REPO, date)).toBe("weekly-oxc-project-oxc-factory-2026-01-01");
+    expect(weeklyRunId(SECOND_REPO, date)).toBe("weekly-oxc-project-oxc-2026-01-01");
     // A re-delivered cron of one repository and day joins that day's run: the id repeats.
-    expect(await (await bumpAgent(env, REPO)).runId(date)).toBe(await first.runId(date));
+    expect(weeklyRunId(REPO, date)).toBe(weeklyRunId(REPO, date));
   });
 });
