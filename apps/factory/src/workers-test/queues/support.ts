@@ -87,26 +87,6 @@ export async function waitForRunStatus(
   throw new Error(`Run ${id} of ${workflow} is ${seen ?? "gone"}, not ${status}.`);
 }
 
-/**
- * Waits until the fake GitHub has been asked for `url`, then lets that call settle: a run the
- * queue started makes its own GitHub calls, and in this isolate the runtime refuses I/O an object
- * created in another request's context, so a call the test or the queue makes must not overlap
- * one of the run's. A step that fails waits out its retry (`GITHUB_RETRY`: 10 seconds), so the
- * run is then quiet for the rest of the test.
- */
-export async function waitForGitHub(url: string): Promise<void> {
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    if (fakeGitHub().requests.some((request) => request.url === url)) {
-      // The step's failure and the retry the engine schedules for it are the same turn.
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(`Nothing asked the fake GitHub for ${url}.`);
-}
-
 /** Stops run `id` of `workflow`, unless it already ended: a test must not leave one running. */
 export async function terminateRun(workflow: string, id: string): Promise<void> {
   const status = await runStatus(workflow, id);

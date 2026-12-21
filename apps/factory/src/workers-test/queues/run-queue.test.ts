@@ -6,16 +6,16 @@
  * here is the live object: which run the Workflows API says is active, what the queue keeps in
  * its Durable Object's storage, and the run it starts when a trigger's turn comes.
  *
- * A run is held active the way production holds one: its first step reads the direction issue,
- * which the fake GitHub has not been given, so the step fails and retries on `GITHUB_RETRY`'s
- * backoff (5 tries, 10 seconds apart) and the run stays in flight for minutes. Nothing here mocks
- * a step or gates a request. A test that wants the run to end seeds the issue instead: the retry
- * reads it and the run finishes.
+ * A run is held active the way a slow GitHub holds one: its first step reads the direction issue,
+ * and the fake GitHub holds that read (`hold()`), so the run is parked mid-step, in flight, until
+ * the test releases it. Nothing waits on a clock or a retry's backoff, and nothing mocks a step: a
+ * test that wants the run to end seeds the issue and releases the read, which then finds it, and
+ * the run finishes.
  *
- * The Workflow's steps and the queue's Durable Object run in one isolate here, and the runtime
- * refuses I/O an object created in another request's context: a GitHub call the queue makes while
- * the run's own call is in flight hangs. So a test that makes the queue check a sender's access
- * live first waits for the run's first attempt to be answered (`waitForGitHub()`).
+ * The run's held call and the queue's own live calls overlap, as they do in production, where the
+ * steps and the Durable Objects share an isolate too. The last test checks that one run's call in
+ * flight never stalls another's: the factory's GitHub clients share no state across requests
+ * (`connectApp()` in `src/github.ts`).
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -31,15 +31,23 @@ import {
   runStatus,
   seedRepository,
   terminateRun,
-  waitForGitHub,
   waitForRunStatus,
 } from "./support.ts";
 
 const API = "https://api.github.com";
+
 /** `src/run-queue.ts`'s storage keys, which `enqueue()`'s answer alone does not show. */
 const PENDING_KEY = "pendingTrigger";
 const FAILURES_KEY = "pendingStartFailures";
 const PENDING_ORDER_KEY = "pendingOrder";
+
+/**
+ * Holds the direction read of `issue`'s plan run, the first GitHub read of its first step: once
+ * `reached()` resolves, the run is parked mid-step until `release()`.
+ */
+function holdDirection(issue: number): { reached: () => Promise<void>; release: () => void } {
+  return fakeGitHub().hold("GET", `/repos/${REPO}/issues/${issue}`);
+}
 
 /** The plan agent of `issue`, as the webhook's queue reaches it. */
 async function planAgent(issue: number): Promise<DurableObjectStub<PlanAgent>> {
@@ -118,12 +126,15 @@ describe("the run queue in workerd", () => {
     ]) {
       started.push({ workflow: "PLAN_WORKFLOW", id: planRunId(trigger) });
     }
+    const direction = holdDirection(issue);
 
-    // Nothing is running: the first trigger starts, through the real Workflow binding.
+    // Nothing is running: the first trigger starts, through the real Workflow binding, and its
+    // run is parked on its direction read.
     expect(await stub.enqueue(planTrigger(issue, "d1", "maintainer"))).toEqual({
       disposition: "started",
       id: "plan-41-d1",
     });
+    await direction.reached();
     expect(await runIsActive("PLAN_WORKFLOW", "plan-41-d1")).toBe(true);
 
     // The second waits for it: one active run, one pending trigger, and nothing started beside it.
@@ -159,12 +170,14 @@ describe("the run queue in workerd", () => {
     ]) {
       started.push({ workflow: "PLAN_WORKFLOW", id: planRunId(trigger) });
     }
+    const direction = holdDirection(issue);
     expect((await stub.enqueue(planTrigger(issue, "d1", "maintainer"))).disposition).toBe(
       "started",
     );
-    await waitForGitHub(`${API}/repos/${REPO}/issues/${issue}`);
+    await direction.reached();
 
-    // A maintainer's trigger queues: the queue asked GitHub for their permission, live.
+    // A maintainer's trigger queues: the queue asked GitHub for their permission, live, while the
+    // active run's own call is still in flight.
     expect(await stub.enqueue(planTrigger(issue, "d2", "maintainer"))).toEqual({
       disposition: "queued",
       id: "plan-42-d2",
@@ -216,19 +229,42 @@ describe("the run queue in workerd", () => {
     for (const trigger of [planTrigger(issue, "d1"), advanceTrigger(issue, "d2")]) {
       started.push({ workflow: "PLAN_WORKFLOW", id: planRunId(trigger) });
     }
+    const direction = holdDirection(issue);
     expect((await stub.enqueue(planTrigger(issue, "d1", "maintainer"))).disposition).toBe(
       "started",
     );
+    await direction.reached();
     expect((await stub.enqueue(advanceTrigger(issue, "d2"))).disposition).toBe("queued");
 
-    // GitHub starts answering the direction read: the active run's retry loads the issue, finds
-    // that no one the issue's events name added the label, and ends — reporting its completion to
-    // the queue, which starts the trigger it kept.
+    // GitHub answers the direction read: the active run loads the issue, finds that no one the
+    // issue's events name added the label, and ends — reporting its completion to the queue,
+    // which starts the trigger it kept.
     fakeGitHub().seedIssue({ number: issue, title: "A direction" });
+    direction.release();
     await waitForRunStatus("PLAN_WORKFLOW", "plan-44-d1", "complete");
 
     // The pending trigger's run is a real one: it starts, and runs to its own end.
     await waitForRunStatus("PLAN_WORKFLOW", "advance-44-d2", "complete");
     expect(await queueStorage(stub)).toMatchObject({ pending: undefined, failures: undefined });
+  });
+
+  it("lets another agent's run reach GitHub while one run's token request hangs", async () => {
+    started.push({ workflow: "PLAN_WORKFLOW", id: "plan-45-d1" });
+    started.push({ workflow: "PLAN_WORKFLOW", id: "plan-46-d1" });
+    // The first run's installation token request gets no answer: a request torn down mid-call
+    // (a run terminated mid-step) never gets one either.
+    const token = fakeGitHub().hold("POST", "/app/installations/1/access_tokens");
+    const first = await planAgent(45);
+    expect((await first.enqueue(planTrigger(45, "d1", "maintainer"))).disposition).toBe("started");
+    await token.reached();
+
+    // Another issue's run, in the same isolate and the same installation, mints its own token and
+    // runs to its end. A client state shared across requests (an isolate-wide rate limiter, an
+    // isolate-wide in-flight token promise) would park it behind the first run's call, for good.
+    fakeGitHub().seedIssue({ number: 46, title: "A direction" });
+    const second = await planAgent(46);
+    expect((await second.enqueue(planTrigger(46, "d1", "maintainer"))).disposition).toBe("started");
+    await waitForRunStatus("PLAN_WORKFLOW", "plan-46-d1", "complete");
+    expect(await runIsActive("PLAN_WORKFLOW", "plan-45-d1")).toBe(true);
   });
 });

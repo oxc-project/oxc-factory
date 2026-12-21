@@ -18,7 +18,7 @@ import {
   parseRepo,
   upsertMarkedComment,
   type AppCredentials,
-  type Octokit,
+  Octokit,
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
@@ -327,7 +327,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
           "warn",
         );
       }
-      const app = new App(this.#creds);
+      const app = new App({ ...this.#creds, Octokit });
       const readable: string[] = [];
       for (const fullName of parsed.ok ? parsed.repositories : []) {
         if (fullName.toLowerCase() === repo.toLowerCase()) continue;

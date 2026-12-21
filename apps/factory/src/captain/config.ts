@@ -117,8 +117,9 @@ export async function readCaptainConfig(
 }
 
 /**
- * The App's own client: `new App({ appId, privateKey }).octokit`, which `getRepoInstallation`
- * takes, since it needs a JWT rather than an installation token. A test's fake fits it too.
+ * The App's own client: `new App({ appId, privateKey, Octokit }).octokit`, with the unthrottled
+ * `Octokit` from `../github.ts`, which `getRepoInstallation` takes, since it needs a JWT rather
+ * than an installation token. A test's fake fits it too.
  */
 export interface AppClient {
   rest: {
