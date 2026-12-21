@@ -48,6 +48,10 @@ name: Factory relay
 # request, conflicted ones included, as it does for `/review`, and for a writer's `/fix` on a
 # build pull request, which review routes to the plan agent as a fix request.
 #
+# Every person's new comment on an issue is forwarded: which ones re-run triage is the repository's
+# own config (`triage.rerun` in `.agents/environment.json`: its commands, the author's reply to
+# `triage: needs info`, or any comment), which only triage's route reads.
+#
 # A mention of `@oxc-captain` reaches the factory the same way: `issue_comment` `created` on an
 # issue or a pull request, and `pull_request_review_comment` `created` for a reply under a review
 # thread. The `if` only looks for the mention; the captain's route decides which comments start a
@@ -94,10 +98,8 @@ jobs:
       (contains(github.event.comment.body, '/review') ||
       contains(github.event.comment.body, '/merge') ||
       contains(github.event.comment.body, '/fix'))) ||
-      (github.event.action != 'edited' && !github.event.issue.pull_request &&
-      (contains(github.event.comment.body, '/triage') ||
-      (github.event.comment.user.login == github.event.issue.user.login &&
-      contains(github.event.issue.labels.*.name, 'triage: needs info')))) ||
+      (github.event_name == 'issue_comment' && github.event.action == 'created' &&
+      !github.event.issue.pull_request) ||
       (github.event_name == 'issue_comment' && github.event.action == 'created' &&
       contains(github.event.comment.body, '@oxc-captain')) ||
       (github.event_name == 'pull_request_review_comment' && github.event.action == 'created' &&

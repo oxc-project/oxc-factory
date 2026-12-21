@@ -2,7 +2,10 @@ import { repositoryOf } from "../agents.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
-import { triageRunId, triggerAuthority, type Trigger } from "./webhook.ts";
+import { failedRunsAfter, triageRunId, triggerAuthority, type Trigger } from "./webhook.ts";
+
+/** The issue's runs that failed in a row, newest last (`failedRunsAfter()`). */
+const FAILED_RUNS_KEY = "failedRuns";
 
 /**
  * The triage agent: one instance per issue (`owner/repo#N`). Its Durable Object holds the
@@ -25,6 +28,20 @@ export class TriageAgent extends QueuedSandboxAgent<Trigger> {
    */
   override repository(): string {
     return repositoryOf(this.name);
+  }
+
+  /** How many of the issue's runs failed in a row, which caps `comment` triggers (`MAX_FAILED_RUNS`). */
+  async failedRuns(): Promise<number> {
+    return ((await this.ctx.storage.get<string[]>(FAILED_RUNS_KEY)) ?? []).length;
+  }
+
+  /**
+   * Records how run `runId` ended: a failure adds it to the issue's failed runs in a row, and any
+   * other end clears them. Idempotent, so a retried step records it once.
+   */
+  async recordRunEnd(runId: string, failed: boolean): Promise<void> {
+    const previous = (await this.ctx.storage.get<string[]>(FAILED_RUNS_KEY)) ?? [];
+    await this.ctx.storage.put(FAILED_RUNS_KEY, failedRunsAfter(previous, runId, failed));
   }
 
   protected runId(trigger: Trigger): string {
