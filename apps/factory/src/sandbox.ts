@@ -35,6 +35,12 @@ export interface SandboxExecOptions {
   stdin?: string;
   /** The time limit, in seconds, after which the sandbox stops the command. */
   timeoutSeconds: number;
+  /**
+   * The exact strings to mask in this command's output, such as the clone token the command
+   * carries. A backend that sends the command elsewhere sends these strings, never key names, so
+   * the far side never parses what the string is for.
+   */
+  mask?: readonly string[];
 }
 
 /** What a command in a sandbox printed, and the code it exited with. */
@@ -86,6 +92,13 @@ export interface Sandbox {
    */
   snapshot(options: { name: string }): Promise<SandboxSnapshot>;
 }
+
+/**
+ * A sandbox operation found the sandbox stopped since `prepare()`: its workspace is gone, and
+ * starting a new one would silently run later steps without the clone and the agent's changes.
+ * A backend that learns of the stop later than the operation (`RunnerSandbox`) throws it too.
+ */
+export class SandboxStopped extends Error {}
 
 /**
  * The reason a `ContainerSandbox` gives when its Durable Object has no container binding: the

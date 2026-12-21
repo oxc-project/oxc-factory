@@ -6,7 +6,11 @@
  * released, the tokens connections spent, the App bot's numeric id, and the connection budget.
  *
  * It is where the relay's socket ends: the route t06 builds forwards a verified upgrade here, and
- * this task records the connection and closes it. t07 fills the real protocol.
+ * this object speaks the relay's protocol on it (`RunnerRelay` in `runner/sandbox.ts`). The agent
+ * never holds the socket: it asks this object, over RPC, to run a command, to stop the run, or to
+ * note an idle deadline, and this object tells the agent when the relay connected or stopped. The
+ * socket is tagged (`serializeAttachment`) and is never accepted through the Agents SDK, so no
+ * SDK connection list or broadcast ever sees it.
  *
  * GitHub is read here for three things, through the App's installation client: the bot's account
  * (its numeric id, which the token's claim is checked against), a run's state (a run GitHub
@@ -19,6 +23,13 @@ import { DurableObject } from "cloudflare:workers";
 import { appCredentials, connectApp, type Octokit, parseRepo } from "../github.ts";
 import { describeError, log } from "../log.ts";
 import {
+  NO_SOCKET_REASON,
+  RunnerRelay,
+  STOP_TIMEOUT_MS,
+  type RelayAnswer,
+  type RunnerExecRequest,
+} from "./sandbox.ts";
+import {
   claimDecision,
   dueSlots,
   emptyState,
@@ -30,6 +41,7 @@ import {
   reserveDecision,
   runStateOf,
   slotEnd,
+  type AgentRef,
   type CoordinatorState,
   type PendingRun,
   type PendingRunInput,
@@ -48,6 +60,53 @@ export const RELAY_JTI_HEADER = "x-factory-jti";
 /** The one storage key: the whole state, written under `blockConcurrencyWhile`. */
 const STATE_KEY = "coordinator";
 
+/**
+ * The storage key holding the notifications the agents have not acknowledged yet. They are apart
+ * from the coordinator's own state, so a notification that is still owed survives a restart and
+ * is retried from the alarm until the agent takes it.
+ */
+export const NOTIFICATIONS_KEY = "notifications";
+
+/** The storage key holding the runs' idle deadlines, which `setInactivityTimeout` sets. */
+const IDLE_KEY = "idle";
+
+/** How long the alarm waits before it retries a notification no agent has acknowledged. */
+export const NOTIFY_RETRY_MS = 60_000;
+
+/** How long past a command's own limit the coordinator waits for its answer before closing. */
+const EXEC_GRACE_MS = 30_000;
+
+/** A notification the agent has not acknowledged: the run connected, or it stopped. */
+interface Notification {
+  run_id: string;
+  agent: AgentRef;
+  connected: boolean;
+  /** How many times the alarm tried, for the log. */
+  attempts: number;
+  /** When the alarm tries again: ms since the epoch. */
+  next_at: number;
+}
+
+/** A run's idle deadline: past it the coordinator closes the socket. */
+interface IdleDeadline {
+  run_id: string;
+  until: number;
+}
+
+/**
+ * What the coordinator calls on an agent Durable Object: the notification that a run's relay
+ * connected or stopped. `true` acknowledges it; `false` means the run is not that agent's now (a
+ * stale `prepare()` attempt), which refuses the relay and cancels its run.
+ */
+interface AgentNotifications {
+  runnerNotify(runId: string, connected: boolean): Promise<boolean>;
+}
+
+/** What the coordinator's `env` holds for an agent binding name. */
+type AgentNamespace = {
+  getByName(name: string): AgentNotifications;
+};
+
 /** What taking a slot answers. */
 export type ReserveAnswer =
   | { ok: true; slot: string; reserved_until: number }
@@ -63,6 +122,12 @@ export type ClaimAnswer = { ok: true; run: PendingRun } | { ok: false; reason: s
 export type PendingAnswer = { ok: true; run: PendingRun } | { ok: false; reason: string };
 
 export class RunnerCoordinator extends DurableObject<Env> {
+  /**
+   * The relays this object holds now, one per connected run. A Durable Object restart loses every
+   * socket with them, so the map is never stored: a run whose socket is gone reads as stopped.
+   */
+  readonly #relays = new Map<string, RunnerRelay>();
+
   /** The repository this object serves: its numeric id, the name it is keyed by. */
   #repositoryId(): string {
     return this.ctx.id.name ?? "";
@@ -377,16 +442,25 @@ export class RunnerCoordinator extends DurableObject<Env> {
     return cancelled;
   }
 
-  /** The alarm settles the slots whose lease ran out, as `RebaseQueueAgent`'s settles its run. */
+  /**
+   * The alarm settles the slots whose lease ran out (as `RebaseQueueAgent`'s settles its run),
+   * closes the runs past their idle deadline, and retries the notifications no agent has
+   * acknowledged yet.
+   */
   override async alarm(): Promise<void> {
     await this.settle();
+    await this.#expireIdle();
+    await this.#retryNotifications();
   }
 
   /**
    * Where the relay's socket ends. The route forwards the upgrade only after the token verified,
    * naming the run id and the token's `jti` in headers; the atomic claim decides whether this
-   * connection is the run's. This task records the connection and closes it; t07 fills the real
-   * protocol.
+   * connection is the run's.
+   *
+   * The socket is tagged with `serializeAttachment`, never accepted through the Agents SDK, so the
+   * SDK's connection list never picks it up. Once it is held, the run's agent is told the relay
+   * connected: a stale `prepare()` attempt refuses it, and its run is cancelled here.
    */
   override async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
@@ -403,8 +477,213 @@ export class RunnerCoordinator extends DurableObject<Env> {
     if (!claimed.ok) return new Response(claimed.reason, { status: 403 });
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
-    server.close(1000, "the relay protocol is not built yet");
+    // A tag, so nothing ever reads this socket as an agent connection.
+    server.serializeAttachment({ relay: runId });
+    const relay = new RunnerRelay();
+    relay.attach({
+      send: (data) => server.send(data),
+      close: (code, reason) => server.close(code, reason),
+    });
+    this.#relays.set(runId, relay);
+    server.addEventListener("message", (event) => relay.message(String(event.data)));
+    server.addEventListener("close", () => this.#relayClosed(runId));
+    const verdict = await this.#notify(claimed.run, true);
+    if (verdict !== "accepted") {
+      this.#relays.delete(runId);
+      relay.closed();
+      // 1000 for a relay the agent refused (a stale attempt), 1011 for one it could not be told
+      // about: either way nothing here can use the socket.
+      server.close(verdict === "refused" ? 1000 : 1011, "the run is not this agent's now");
+      if (verdict === "refused") await this.cancel([runId]);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    log("runner-coordinator-relay", {
+      repositoryId: this.#repositoryId(),
+      runId,
+      connections: this.#relays.size,
+    });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * Runs one command on a run's relay. The socket lives here, so the agent reaches it through this
+   * call and never holds it: no socket for the run answers `NO_SOCKET_REASON`, which the agent
+   * reads as a stopped sandbox.
+   */
+  async exec(runId: string, request: RunnerExecRequest): Promise<RelayAnswer> {
+    const relay = this.#relays.get(runId);
+    if (relay === undefined || !relay.connected) return { ok: false, reason: NO_SOCKET_REASON };
+    return await relay.exec(request, Math.max(1, request.timeout_ms) + EXEC_GRACE_MS);
+  }
+
+  /** Tells a run's relay to clean up and exit, and answers with what it exited with. */
+  async stop(runId: string): Promise<RelayAnswer> {
+    const relay = this.#relays.get(runId);
+    if (relay === undefined || !relay.connected) return { ok: false, reason: NO_SOCKET_REASON };
+    return await relay.stop(STOP_TIMEOUT_MS);
+  }
+
+  /**
+   * Sets a run's idle deadline. Each command resets it (`Sandbox.setInactivityTimeout`), so a run
+   * with no command for `durationMs` is closed here, besides the relay's own 30-minute idle exit.
+   */
+  async idle(runId: string, durationMs: number): Promise<boolean> {
+    return await this.ctx.blockConcurrencyWhile(async () => {
+      const state = await this.#state();
+      if (!state.pending.some((pending) => pending.run_id === runId)) return false;
+      const now = Date.now();
+      const idles = (await this.#idles()).filter((idle) => idle.run_id !== runId);
+      idles.push({ run_id: runId, until: now + Math.max(0, durationMs) });
+      await this.ctx.storage.put(IDLE_KEY, idles);
+      await this.#arm(state, now);
+      return true;
+    });
+  }
+
+  /**
+   * The socket ended. The run's slot is marked disconnected and the run's agent is told the sandbox
+   * stopped, which is what a tool's lost-sandbox retry reads; a notification the agent does not
+   * take is kept for the alarm.
+   */
+  #relayClosed(runId: string): void {
+    const relay = this.#relays.get(runId);
+    this.#relays.delete(runId);
+    relay?.closed();
+    this.ctx.waitUntil(this.#markStopped(runId));
+  }
+
+  /** Marks a run's slot disconnected, and tells its agent the run stopped. */
+  async #markStopped(runId: string): Promise<void> {
+    const run = await this.ctx.blockConcurrencyWhile(async () => {
+      const state = await this.#state();
+      const slot = state.slots.find((held) => held.run_id === runId);
+      const changed = slot?.connected === true;
+      if (slot !== undefined) slot.connected = false;
+      // The connection stays counted until the slot is released (`#releaseRun()`), so a socket
+      // that closed cannot free the budget for a run whose job still holds the runner.
+      await this.#put(state);
+      await this.#arm(state, Date.now());
+      if (!changed) return null;
+      return state.pending.find((pending) => pending.run_id === runId) ?? null;
+    });
+    if (run === null) return;
+    const verdict = await this.#notify(run, false);
+    if (verdict === "failed") await this.#queueNotification(run, false);
+  }
+
+  /**
+   * Tells a run's agent whether its relay connected or stopped, over RPC. `refused` is the
+   * agent's answer that the run is not its own now, which a stale attempt gives; `failed` is a
+   * notification that could not be delivered, which the alarm retries.
+   */
+  async #notify(run: PendingRun, connected: boolean): Promise<"accepted" | "refused" | "failed"> {
+    const bindings = this.env as unknown as Record<string, AgentNamespace | undefined>;
+    const namespace = bindings[run.agent.binding];
+    if (namespace === undefined || typeof namespace.getByName !== "function") {
+      log(
+        "runner-coordinator-notify-failed",
+        { repositoryId: this.#repositoryId(), runId: run.run_id, binding: run.agent.binding },
+        "warn",
+      );
+      return "failed";
+    }
+    try {
+      const taken = await namespace.getByName(run.agent.name).runnerNotify(run.run_id, connected);
+      if (!taken) {
+        log(
+          "runner-coordinator-notify-refused",
+          { repositoryId: this.#repositoryId(), runId: run.run_id, agent: run.agent.name },
+          "warn",
+        );
+        return "refused";
+      }
+      return "accepted";
+    } catch (error) {
+      log(
+        "runner-coordinator-notify-failed",
+        { repositoryId: this.#repositoryId(), runId: run.run_id, ...describeError(error) },
+        "warn",
+      );
+      return "failed";
+    }
+  }
+
+  /** Keeps a notification for the alarm to retry, unless one for the run is already kept. */
+  async #queueNotification(run: PendingRun, connected: boolean): Promise<void> {
+    const notifications = await this.#notifications();
+    if (notifications.some((kept) => kept.run_id === run.run_id)) return;
+    const now = Date.now();
+    notifications.push({
+      run_id: run.run_id,
+      agent: run.agent,
+      connected,
+      attempts: 1,
+      next_at: now + NOTIFY_RETRY_MS,
+    });
+    await this.ctx.storage.put(NOTIFICATIONS_KEY, notifications);
+    const state = await this.#state();
+    await this.#arm(state, now);
+  }
+
+  /**
+   * Retries the notifications no agent has acknowledged, from the alarm: each one is dropped once
+   * the agent takes it, and kept with a later time when it cannot be delivered.
+   */
+  async #retryNotifications(): Promise<void> {
+    const notifications = await this.#notifications();
+    if (notifications.length === 0) return;
+    const now = Date.now();
+    const kept: Notification[] = [];
+    for (const notification of notifications) {
+      if (notification.next_at > now) {
+        kept.push(notification);
+        continue;
+      }
+      const state = await this.#state();
+      const run = state.pending.find((pending) => pending.run_id === notification.run_id);
+      // A run the coordinator no longer holds has nothing left to tell the agent.
+      if (run === undefined) continue;
+      const verdict = await this.#notify(run, notification.connected);
+      if (verdict === "failed") {
+        kept.push({
+          ...notification,
+          attempts: notification.attempts + 1,
+          next_at: now + NOTIFY_RETRY_MS,
+        });
+      }
+    }
+    await this.ctx.storage.put(NOTIFICATIONS_KEY, kept);
+    const state = await this.#state();
+    await this.#arm(state, now);
+  }
+
+  /** Closes the runs past their idle deadline, as a relay that idled out would. */
+  async #expireIdle(): Promise<void> {
+    const now = Date.now();
+    const idles = await this.#idles();
+    const due = idles.filter((idle) => idle.until <= now);
+    if (due.length === 0) return;
+    await this.ctx.storage.put(
+      IDLE_KEY,
+      idles.filter((idle) => idle.until > now),
+    );
+    for (const idle of due) {
+      const relay = this.#relays.get(idle.run_id);
+      this.#relays.delete(idle.run_id);
+      relay?.end("the run was idle");
+      log("runner-coordinator-idle", {
+        repositoryId: this.#repositoryId(),
+        runId: idle.run_id,
+      });
+    }
+  }
+
+  async #notifications(): Promise<Notification[]> {
+    return (await this.ctx.storage.get<Notification[]>(NOTIFICATIONS_KEY)) ?? [];
+  }
+
+  async #idles(): Promise<IdleDeadline[]> {
+    return (await this.ctx.storage.get<IdleDeadline[]>(IDLE_KEY)) ?? [];
   }
 
   /** Frees a run's slot: its slot, its pending record and its connection, all at once. */
@@ -454,15 +733,36 @@ export class RunnerCoordinator extends DurableObject<Env> {
     await this.ctx.storage.put(STATE_KEY, state);
   }
 
-  /** Arms the alarm for the next slot that needs looking at, or clears it when none does. */
+  /**
+   * Arms the alarm for the next thing that needs looking at: a slot whose lease ran out, a
+   * notification to retry, or an idle deadline, whichever is first. Clears it when none does.
+   */
   async #arm(state: CoordinatorState, now: number): Promise<void> {
-    const at = nextCheck(state, now);
+    const at = Math.min(
+      nextCheck(state, now) ?? Number.POSITIVE_INFINITY,
+      await this.#nextNotification(now),
+      await this.#nextIdle(now),
+    );
     try {
-      if (at === null) await this.ctx.storage.deleteAlarm();
+      if (at === Number.POSITIVE_INFINITY) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(at);
     } catch (error) {
       // Logged, not thrown: the next call or the next alarm arms it again.
       log("runner-coordinator-alarm-failed", { ...describeError(error) }, "error");
     }
+  }
+
+  /** When the alarm retries a kept notification next, or `Infinity` when none is kept. */
+  async #nextNotification(now: number): Promise<number> {
+    const notifications = await this.#notifications();
+    if (notifications.length === 0) return Number.POSITIVE_INFINITY;
+    return Math.max(Math.min(...notifications.map((notification) => notification.next_at)), now);
+  }
+
+  /** When the alarm closes the next idle run, or `Infinity` when no run has a deadline. */
+  async #nextIdle(now: number): Promise<number> {
+    const idles = await this.#idles();
+    if (idles.length === 0) return Number.POSITIVE_INFINITY;
+    return Math.max(Math.min(...idles.map((idle) => idle.until)), now);
   }
 }

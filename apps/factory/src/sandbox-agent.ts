@@ -25,7 +25,31 @@ import {
   withTimeout,
 } from "./tools.ts";
 import { fileMode, unsupportedPaths } from "./changes.ts";
-import type { FileChange } from "./github.ts";
+import { runnerCoordinator } from "./agents.ts";
+import {
+  appCredentials,
+  cancelSandboxRun,
+  connectApp,
+  dispatchSandboxWorkflow,
+  parseRepo,
+  repositoryIds,
+  type FileChange,
+  type Octokit,
+  type RepoRef,
+} from "./github.ts";
+import type { AgentRef } from "./runner/coordinator-state.ts";
+import {
+  RunnerSandbox,
+  RunnerWaiters,
+  relayAccepted,
+  type RunnerCoordinatorPort,
+  type RunnerGitHub,
+  type RunnerHost,
+  type RunnerRepositoryIds,
+  type RunnerSandboxConfig,
+  type RunnerStoredState,
+} from "./runner/sandbox.ts";
+import { checkSandboxWorkflow, githubReads } from "./runner/workflow-check.ts";
 import type { HistoryCommit, HistoryFile } from "./rebase/commits.ts";
 import { LOG_OUTPUT_CHARS, describeError, log } from "./log.ts";
 import {
@@ -54,7 +78,12 @@ import {
   SandboxGenerations,
   StaleAttempt,
 } from "./sandbox-generation.ts";
-import { ContainerSandbox, type Sandbox, type SandboxStartOptions } from "./sandbox.ts";
+import {
+  ContainerSandbox,
+  SandboxStopped,
+  type Sandbox,
+  type SandboxStartOptions,
+} from "./sandbox.ts";
 import {
   CACHE_RESTORE_MS,
   cacheBudget,
@@ -71,6 +100,7 @@ import {
   environmentSnapshotName,
   recordBuildFailure,
   sandboxLimits,
+  sandboxRefusal,
   unexpectedGitConfig,
   type EnvironmentRequest,
   type Instance,
@@ -185,9 +215,20 @@ const SANDBOX_LOST_KEY = "sandboxLost";
 const PREPARED_KEY = "preparedGeneration";
 /** The storage key holding when the running sandbox started (ms), for `sandbox-exit`'s uptime. */
 const SANDBOX_STARTED_KEY = "sandboxStartedAt";
-
-/** A sandbox operation found the sandbox stopped since `prepare()` (`#runningSandbox()`). */
-class SandboxStopped extends Error {}
+/**
+ * The storage key holding the backend `prepare()` chose (`sandbox.backend` in the repository's
+ * config). The `sandbox` getter reads it synchronously, so a rebuilt Durable Object reaches the
+ * same backend, and a deployment that runs only runners needs no container at all.
+ */
+const SANDBOX_BACKEND_KEY = "sandboxBackend";
+/** The storage key holding the repository `prepare()` clones, which the runner's calls name. */
+const SANDBOX_REPO_KEY = "sandboxRepo";
+/**
+ * The storage key holding the runner's state: the run id, whether its relay is connected, and the
+ * `prepare()` attempt the run belongs to. Written by the runner and by the coordinator's
+ * notifications, read synchronously by `running`.
+ */
+const RUNNER_KEY = "runnerRun";
 
 /** A time budget, which the environment build spends across its phases. */
 class Deadline {
@@ -386,6 +427,18 @@ export abstract class SandboxAgent extends Think<Env> {
   #watched = 0;
   /** The watch tokens of sandboxes this Durable Object asked to destroy (`sandbox-exit`). */
   readonly #destroyedWatches = new Set<number>();
+  /** The repository `prepare()` clones, from memory or storage: the runner's calls name it. */
+  #repo: string | undefined;
+  /** The repository's numeric ids, read once for the coordinator's key and the run's record. */
+  #runnerRepository: RunnerRepositoryIds | undefined;
+  /** This Durable Object's own binding name, found once in `env` (`#agentBinding()`). */
+  #agentBindingName: string | undefined;
+  /**
+   * The runner's waiters, one per run id: the coordinator's notify RPC resolves them, so
+   * `monitor()` settles when the runner stops even though the sandbox object is rebuilt on every
+   * `sandbox` read.
+   */
+  readonly #runnerWaiters = new RunnerWaiters();
 
   /**
    * The sandbox container this Durable Object owns, or undefined when it is declared without one.
@@ -398,11 +451,18 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   /**
-   * The sandbox this agent runs in: the container accessor's container, behind `Sandbox`, so that
+   * The sandbox this agent runs in: the backend `prepare()` stored behind `Sandbox`, so that
    * `SandboxAgent` touches a container only through these seven operations. The Workers-runtime
    * tests override `container`, not this, so their fake sandbox is what production code reaches.
+   *
+   * A runner deployment rebuilds `RunnerSandbox` here from the stored run id and connected flag,
+   * which is what makes a Durable Object that was evicted mid-run reach the same runner: its
+   * storage outlives it, and `running` is read synchronously from there.
    */
   protected get sandbox(): Sandbox {
+    if (this.ctx.storage.kv.get<string>(SANDBOX_BACKEND_KEY) === "runner") {
+      return this.#runnerSandbox();
+    }
     return new ContainerSandbox(this.container);
   }
 
@@ -741,6 +801,176 @@ export abstract class SandboxAgent extends Think<Env> {
   // Sandbox helpers. Public methods are called over RPC by the Workflows.
 
   /**
+   * The coordinator's notification about a run's relay: it connected, or it stopped. The agent
+   * keeps the connected flag in its storage, so `running` reads it after an eviction, and settles
+   * the run's waiter, which settles a `monitor()` call a rebuilt sandbox could not have kept.
+   *
+   * `false` means the run is not this agent's now — a stale `prepare()` attempt — so the
+   * coordinator refuses that relay and cancels its run.
+   */
+  async runnerNotify(runId: string, connected: boolean): Promise<boolean> {
+    const mine = relayAccepted(this.#storedRunner(), runId, this.#generations.current());
+    if (connected && !mine) return false;
+    this.#runnerWaiters.notify(runId, connected);
+    const stored = this.#storedRunner();
+    if (stored.runId === runId && stored.connected !== connected) {
+      this.ctx.storage.kv.put(RUNNER_KEY, { ...stored, connected });
+    }
+    return true;
+  }
+
+  /** The runner's state, read synchronously: `running` is read that way. */
+  #storedRunner(): RunnerStoredState {
+    return (
+      this.ctx.storage.kv.get<RunnerStoredState>(RUNNER_KEY) ?? {
+        runId: null,
+        connected: false,
+        attempt: null,
+      }
+    );
+  }
+
+  /**
+   * The runner's `Sandbox`, rebuilt from the stored run id and connected flag on every read, so a
+   * Durable Object that was evicted reaches the same run.
+   */
+  #runnerSandbox(attempt?: number): RunnerSandbox {
+    return new RunnerSandbox({
+      config: this.#sandboxConfig(),
+      caps: deploymentCaps(this.env),
+      agent: this.#agentRef(),
+      ...(attempt === undefined ? {} : { attempt }),
+      github: this.#runnerGitHub(),
+      coordinator: this.#runnerCoordinator(),
+      host: this.#runnerHost(),
+    });
+  }
+
+  /** The repository's sandbox config, read synchronously for the `sandbox` getter. */
+  #sandboxConfig(): RunnerSandboxConfig {
+    const config =
+      this.#config ?? this.ctx.storage.kv.get<RepositoryConfig>(CONFIG_KEY) ?? DEFAULT_CONFIG;
+    return config.sandbox;
+  }
+
+  /** What the runner keeps in this Durable Object's storage, and what it waits on. */
+  #runnerHost(): RunnerHost {
+    return {
+      stored: () => this.#storedRunner(),
+      update: (patch) => {
+        this.ctx.storage.kv.put(RUNNER_KEY, { ...this.#storedRunner(), ...patch });
+      },
+      signals: (runId) => this.#runnerWaiters.signals(runId),
+      stopped: (runId) => this.#runnerWaiters.notify(runId, false),
+      accept: (runId) => relayAccepted(this.#storedRunner(), runId, this.#generations.current()),
+      assertCurrent: (attempt, action) => this.#generations.assertCurrent(attempt, action),
+    };
+  }
+
+  /** The run's record names this agent's Durable Object, which the coordinator notifies. */
+  #agentRef(): AgentRef {
+    return {
+      binding: this.#agentBinding(),
+      name: this.ctx.id.name ?? this.ctx.id.toString(),
+    };
+  }
+
+  /**
+   * This Durable Object's own binding name, found by asking each namespace in `env` for the object
+   * with this object's name and comparing ids. Read from `env` rather than from the class name,
+   * which a production build may rename.
+   */
+  #agentBinding(): string {
+    if (this.#agentBindingName !== undefined) return this.#agentBindingName;
+    const name = this.ctx.id.name;
+    if (name === undefined) throw new Error("This agent's Durable Object has no name.");
+    const bindings = this.env as unknown as Record<string, unknown>;
+    const own = this.ctx.id.toString();
+    for (const [binding, value] of Object.entries(bindings)) {
+      // Only the agent bindings are looked at (`BUILD_AGENT`, `PLAN_AGENT`, ...): a Workflow, a
+      // queue or a service binding is reached through RPC, so touching one would call it.
+      if (!binding.endsWith("_AGENT")) continue;
+      if (value === null || typeof value !== "object") continue;
+      const namespace = value as {
+        idFromName?: unknown;
+        getByName?: (name: string) => { id: { toString(): string } };
+      };
+      // A Durable Object namespace has both; anything else is not one.
+      if (typeof namespace.idFromName !== "function" || typeof namespace.getByName !== "function") {
+        continue;
+      }
+      let id: string;
+      try {
+        id = namespace.getByName(name).id.toString();
+      } catch {
+        continue;
+      }
+      if (id === own) {
+        this.#agentBindingName = binding;
+        return binding;
+      }
+    }
+    throw new Error("This agent's binding is not in env.");
+  }
+
+  /** The GitHub reads and writes a runner start and destroy make, on the installation client. */
+  #runnerGitHub(): RunnerGitHub {
+    return {
+      check: async () => {
+        const { github, ref } = await this.#runnerClient();
+        return await checkSandboxWorkflow(githubReads(github), ref);
+      },
+      ids: async () => await this.#runnerRepositoryIds(),
+      dispatch: async () => {
+        const { github, ref } = await this.#runnerClient();
+        return await dispatchSandboxWorkflow(github, ref);
+      },
+      cancel: async (runId) => {
+        const { github, ref } = await this.#runnerClient();
+        await cancelSandboxRun(github, ref, runId);
+      },
+    };
+  }
+
+  /** The App's installation client on the repository this run prepares, and its ref. */
+  async #runnerClient(): Promise<{ github: Octokit; ref: RepoRef }> {
+    const ref = parseRepo(await this.#currentRepo());
+    const { github } = await connectApp(appCredentials(this.env), ref);
+    return { github, ref };
+  }
+
+  /** The repository's and its owner's numeric ids, read once and kept for this object. */
+  async #runnerRepositoryIds(): Promise<RunnerRepositoryIds> {
+    if (this.#runnerRepository !== undefined) return this.#runnerRepository;
+    const { github, ref } = await this.#runnerClient();
+    this.#runnerRepository = await repositoryIds(github, ref);
+    return this.#runnerRepository;
+  }
+
+  /** The repository this run prepares, which the runner's GitHub calls name. */
+  async #currentRepo(): Promise<string> {
+    this.#repo ??= await this.ctx.storage.get<string>(SANDBOX_REPO_KEY);
+    if (this.#repo === undefined) {
+      throw new Error("The sandbox's repository is unknown: prepare() has not run.");
+    }
+    return this.#repo;
+  }
+
+  /** The repository's coordinator, keyed by the repository's numeric id, reached over RPC. */
+  #runnerCoordinator(): RunnerCoordinatorPort {
+    const stub = async () =>
+      runnerCoordinator(this.env, (await this.#runnerRepositoryIds()).repositoryId);
+    return {
+      reserve: async (maxJobs) => await (await stub()).reserve(maxJobs),
+      record: async (slot, run) => await (await stub()).record(slot, run),
+      release: async (slot) => await (await stub()).release(slot),
+      exec: async (runId, request) => await (await stub()).exec(runId, request),
+      stop: async (runId) => await (await stub()).stop(runId),
+      idle: async (runId, durationMs) => await (await stub()).idle(runId, durationMs),
+    };
+  }
+
+  /**
    * Starts a fresh sandbox for a new run from `source`. A sandbox still running from an earlier
    * run or attempt is destroyed first, never reused: processes it left running (a pull request's
    * install script, say) could read the clone token from the next clone, and could end up in a
@@ -752,54 +982,83 @@ export abstract class SandboxAgent extends Think<Env> {
     kind: "tools" | "environment",
     attempt: number,
   ): Promise<void> {
-    const sandbox = this.sandbox;
+    // The backend the repository's config chose, and whether this deployment allows it. A
+    // deployment that allows only runners needs no container binding at all, so the container is
+    // never touched on that path; a container ask where none is declared fails with
+    // `NO_CONTAINER_REASON` from `ContainerSandbox`.
+    const config = await this.#currentConfig();
     this.#generations.assertCurrent(attempt, "sandbox start");
-    if (sandbox.running) {
-      log(
-        "sandbox-discarded",
-        { runId: await this.#currentRunId(), previousRunId: this.#previousRunId },
-        "warn",
-      );
-      this.#generations.assertCurrent(attempt, "sandbox start");
-      await withTimeout(
-        this.#destroySandbox(sandbox),
-        DESTROY_TIMEOUT_MS,
-        "Destroying the previous sandbox",
-      );
-      // destroy() stops the container immediately, but `running` may lag behind it; monitor()
-      // settles once it has exited (rejecting if it exited with an error, which is expected).
-      // Bound the wait, so a container that never exits fails here fast, not at the step timeout.
-      if (sandbox.running) {
-        await Promise.race([sandbox.monitor().catch(() => {}), scheduler.wait(DESTROY_WAIT_MS)]);
-      }
-      if (sandbox.running) throw new Error("The previous sandbox is still running.");
-    }
+    const backend = config.sandbox.backend;
+    const refusal = sandboxRefusal(backend, deploymentCaps(this.env));
+    if (refusal !== null) throw new Error(`The sandbox cannot start: ${refusal}.`);
+    // Whatever an earlier run left, in whichever backend it ran.
+    await this.#discardSandbox(attempt);
     // A destroy that a stale attempt started before this attempt claimed its generation could
     // still tear down the container started below; let it finish first.
     await this.#destroys.settled(DESTROY_TIMEOUT_MS);
+    // The getter reads this synchronously, so it builds the backend asked for from here on.
+    this.ctx.storage.kv.put(SANDBOX_BACKEND_KEY, backend);
+    const sandbox = backend === "runner" ? this.#runnerSandbox(attempt) : this.sandbox;
     if (sandbox.running) throw new Error("The previous sandbox is still running.");
     // `ContainerSandbox.start()` is synchronous, so nothing can claim a newer generation or
-    // start a destroy between this check and it. A backend that dispatches first resolves later.
+    // start a destroy between this check and it. A backend that dispatches first resolves later,
+    // and the start checks the generation again after each of its awaits.
     this.#generations.assertCurrent(attempt, "sandbox start");
     const snapshot = source.from === "snapshot" ? source.snapshot : undefined;
-    // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
-    await sandbox.start({
-      ...(snapshot ? { snapshot: snapshot.id } : { image: SANDBOX_IMAGE }),
-      instance: containerInstance(this.#sandboxInstance ?? DEFAULT_CONFIG.instance),
-      // The image's default command exits immediately, which stops the container and kills
-      // every exec (exit 137). Keep it alive; commands run through `exec`.
-      entrypoint: ["sleep", "infinity"],
-      enableInternet: true,
-    });
+    if (backend === "runner") {
+      // A runner starts no container and restores no snapshot: it checks the workflow, takes a
+      // slot and dispatches, and the relay dials back.
+      await sandbox.start({ enableInternet: true });
+    } else {
+      // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
+      await sandbox.start({
+        ...(snapshot ? { snapshot: snapshot.id } : { image: SANDBOX_IMAGE }),
+        instance: containerInstance(this.#sandboxInstance ?? DEFAULT_CONFIG.instance),
+        // The image's default command exits immediately, which stops the container and kills
+        // every exec (exit 137). Keep it alive; commands run through `exec`.
+        entrypoint: ["sleep", "infinity"],
+        enableInternet: true,
+      });
+    }
     const startedAt = Date.now();
     this.ctx.storage.kv.put(SANDBOX_STARTED_KEY, startedAt);
     this.#watchSandbox(sandbox, startedAt);
     log("sandbox-start", {
       runId: await this.#currentRunId(),
-      source: snapshot ? `${kind}-snapshot` : "image",
+      backend,
+      source: backend === "runner" ? "runner" : snapshot ? `${kind}-snapshot` : "image",
       snapshotId: snapshot?.id,
       snapshotAgeMs: snapshot ? Date.now() - snapshot.createdAt : undefined,
     });
+  }
+
+  /**
+   * Destroys the sandbox an earlier run left, in whichever backend it ran, and waits for it to
+   * exit. A destroy the container cannot take back is bounded, so one that never settles fails
+   * here fast, not at the step timeout. A stale `attempt` destroys nothing.
+   */
+  async #discardSandbox(attempt: number): Promise<void> {
+    const sandbox = this.sandbox;
+    this.#generations.assertCurrent(attempt, "sandbox start");
+    if (!sandbox.running) return;
+    log(
+      "sandbox-discarded",
+      { runId: await this.#currentRunId(), previousRunId: this.#previousRunId },
+      "warn",
+    );
+    this.#generations.assertCurrent(attempt, "sandbox start");
+    await withTimeout(
+      this.#destroySandbox(sandbox),
+      DESTROY_TIMEOUT_MS,
+      "Destroying the previous sandbox",
+    );
+    // destroy() stops the container immediately, but `running` may lag behind it; monitor()
+    // settles once it has exited (rejecting if it exited with an error, which is expected).
+    // Bound the wait, so a container that never exits fails here fast, not at the step timeout.
+    if (sandbox.running) {
+      await Promise.race([sandbox.monitor().catch(() => {}), scheduler.wait(DESTROY_WAIT_MS)]);
+    }
+    if (sandbox.running) throw new Error("The previous sandbox is still running.");
   }
 
   /**
@@ -992,6 +1251,12 @@ export abstract class SandboxAgent extends Think<Env> {
       withoutRepoEnv?: boolean;
       stdin?: string;
       timeoutSeconds?: number;
+      /**
+       * The exact strings to mask in this command's output, such as the clone token a fetch
+       * carries. A backend that runs the command elsewhere (`RunnerSandbox`) sends these
+       * strings, never key names.
+       */
+      mask?: string[];
       /** Who ran the command, for the log: a factory step or one of the agent's tools. */
       source?: string;
       /** Leave stdout out of the log, for commands whose output is file contents. */
@@ -1013,7 +1278,13 @@ export abstract class SandboxAgent extends Think<Env> {
     const timeoutSeconds = options.timeoutSeconds ?? COMMAND_TIMEOUT_S;
     // Checked again right before the `exec()` call, after the last await.
     this.#generations.assertCurrent(options.attempt, action);
-    const result = await sandbox.exec(argv, { cwd, env, stdin: options.stdin, timeoutSeconds });
+    const result = await sandbox.exec(argv, {
+      cwd,
+      env,
+      stdin: options.stdin,
+      timeoutSeconds,
+      ...(options.mask === undefined ? {} : { mask: options.mask }),
+    });
     log(
       "exec",
       {
@@ -1137,6 +1408,10 @@ export abstract class SandboxAgent extends Think<Env> {
     this.#previousRunId = await this.#currentRunId();
     this.#runId = runId;
     await this.ctx.storage.put("runId", runId);
+    // The repository this run's sandbox holds: the runner's GitHub calls name it, and a Durable
+    // Object that restarts mid-run still knows it.
+    this.#repo = repo;
+    await this.ctx.storage.put(SANDBOX_REPO_KEY, repo);
     // The models this run's turns call, resolved once from the factory's `FACTORY_MODELS` and the
     // repository's `.agents/models.json`, and logged as `models-chosen`.
     await this.#setModels(
