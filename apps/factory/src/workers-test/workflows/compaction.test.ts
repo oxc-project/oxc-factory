@@ -26,6 +26,9 @@ const REFUSED = "The factory refused your plan";
 /** The issue's body, which the plan prompt wraps in `<body>`: text no summary may repeat. */
 const SECRET_BODY = "The issue's own body, which the planner read as data.";
 
+/** The body of the extra skill the planner loads, which a summary must not repeat either. */
+const SECRET_SKILL = "The skill's own body, which the planner loaded as data.";
+
 /** A plan `validatePlan()` refuses: it depends on a task that is not there. */
 const INVALID_PLAN = {
   summary: "Add a page to the website.",
@@ -77,6 +80,7 @@ describe("a turn that overflows its context window", () => {
       files: {
         "AGENTS.md": "# Agents\n",
         ".agents/skills/plan/SKILL.md": "---\nname: plan\ndescription: plan\n---\nPlan it.\n",
+        ".agents/skills/plan/lint/SKILL.md": `---\nname: lint\ndescription: Run the linter.\n---\n${SECRET_SKILL}\n`,
         "apps/website/src/index.ts": "export {};\n",
       },
     });
@@ -105,7 +109,12 @@ describe("a turn that overflows its context window", () => {
         times: 1,
         toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }],
       },
-      // The planner's turn: five file reads, then a plan the factory refuses.
+      // The planner's turn: a skill load, five file reads, then a plan the factory refuses.
+      {
+        when: "A direction",
+        times: 1,
+        toolCalls: [{ name: "load_skill", args: { name: "lint" } }],
+      },
       {
         when: "A direction",
         times: 5,
@@ -163,5 +172,9 @@ describe("a turn that overflows its context window", () => {
     // summarize prompt records that a direction was there, and nothing of what it said.
     expect(prompt).toMatch(/\[wrapped data omitted: [^\]]*\bdirection\b[^\]]*\]/);
     expect(prompt).not.toContain(SECRET_BODY);
+    // The skill the planner loaded is a note, not its text, and the turn's other tool calls stay.
+    expect(prompt).toContain("skill `lint` was loaded");
+    expect(prompt).not.toContain(SECRET_SKILL);
+    expect(prompt).toContain("[Tool: run_command]");
   });
 });

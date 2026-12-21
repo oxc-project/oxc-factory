@@ -333,6 +333,65 @@ describe("createCompaction", () => {
   });
 });
 
+describe("a loaded skill", () => {
+  /**
+   * A message that called `load_skill` for `name` and read `body`, beside a second tool call: the
+   * sessions library keeps each tool call and its answer as one part of the message.
+   */
+  function loadedSkill(id: string, name: string, body: string): SessionMessage {
+    return {
+      id,
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-load_skill",
+          toolCallId: `call-${id}`,
+          state: "output-available",
+          input: { name },
+          output: `<skill name="${name}">\n${body}\n</skill>`,
+        },
+        {
+          type: "tool-run_command",
+          toolCallId: `call-${id}-read`,
+          state: "output-available",
+          input: { command: "ls" },
+          output: "a.ts\nb.ts",
+        },
+      ],
+    };
+  }
+
+  it("replaces a load's text with a note, and keeps the message's other tool calls", () => {
+    const prompt = summaryPrompt([
+      said("m0", "user", "Do the work."),
+      loadedSkill("m1", "lint", "SECRET SKILL BODY"),
+    ]);
+    expect(prompt).toContain("skill `lint` was loaded");
+    expect(prompt).not.toContain("SECRET SKILL BODY");
+    expect(prompt).not.toContain("<skill");
+    // The other tool call of the same message is still there, with its output.
+    expect(prompt).toContain("[Tool: run_command]");
+    expect(prompt).toContain("a.ts");
+  });
+
+  it("does not protect the message that read it, since the answer is a tool's output", () => {
+    expect(isProtectedMessage(loadedSkill("m1", "lint", "SECRET SKILL BODY"))).toBe(false);
+  });
+
+  it("registers the index's own tag, so a summary names it and never repeats it", () => {
+    expect(WRAPPED_TAGS).toContain("skills");
+    expect(wrappedTags(said("m", "user", "<skills>\n- lint: Run it.\n</skills>"))).toEqual([
+      "skills",
+    ]);
+  });
+
+  it("tells the summarizer that a skill can be loaded again", () => {
+    expect(summaryPrompt([said("m", "user", "Do the work.")])).toContain(
+      "can call `load_skill` again",
+    );
+  });
+});
+
 describe("the captain's prompt", () => {
   it("is data a summary never repeats, whatever the turn read", () => {
     const prompt = said(

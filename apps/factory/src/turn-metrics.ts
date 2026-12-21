@@ -1,9 +1,9 @@
 /**
  * What each agent turn did, for its `turn-end` log: how long it took, how many model calls it
  * made and how they ended, the tokens in and out, the largest prompt (the context size at its
- * peak), the models that answered, and its tool calls and those that threw. Pure, so it is
- * unit-tested; `SandboxAgent` feeds it from its model middleware (`modelCallMiddleware()`) and
- * Think's tool hook, and logs it when the turn ends.
+ * peak), the models that answered, its tool calls and those that threw, and the skills it loaded.
+ * Pure, so it is unit-tested; `SandboxAgent` feeds it from its model middleware
+ * (`modelCallMiddleware()`) and Think's tool hook, and logs it when the turn ends.
  */
 import type { TurnFailure } from "./turn-error.ts";
 
@@ -40,6 +40,8 @@ export interface TurnMetrics {
   /** Tool calls that threw. A tool's own failure it returns as output (a command's exit code, a
    * fetch's HTTP status) is not one. */
   toolCallsThrown: number;
+  /** The skills this turn loaded with `load_skill`, by name, oldest first. */
+  skillsLoaded: string[];
 }
 
 /** How many failed calls a turn's log names one by one. */
@@ -59,6 +61,7 @@ export function startTurn(now: number): TurnMetrics {
     models: [],
     toolCalls: 0,
     toolCallsThrown: 0,
+    skillsLoaded: [],
   };
 }
 
@@ -93,6 +96,11 @@ export function addCall(metrics: TurnMetrics, call: ModelCall): void {
 export function addToolCall(metrics: TurnMetrics, succeeded: boolean): void {
   metrics.toolCalls += 1;
   if (!succeeded) metrics.toolCallsThrown += 1;
+}
+
+/** Adds a skill the turn loaded with `load_skill`, for `skillsLoaded`. */
+export function addSkillLoad(metrics: TurnMetrics, name: string): void {
+  if (!metrics.skillsLoaded.includes(name)) metrics.skillsLoaded.push(name);
 }
 
 /** How a turn ended, as Think reports it to `onChatResponse()`. */
