@@ -34,6 +34,7 @@ export default defineConfig({
       RebaseAgent: exports.durableObject({ storage: "sqlite" }),
       RebaseQueueAgent: exports.durableObject({ storage: "sqlite" }),
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
+      RunnerCoordinator: exports.durableObject({ storage: "sqlite" }),
       // The Workflow names are what the Worker looks runs up by; they match the production ones.
       BumpDepsWorkflow: exports.workflow({
         name: "bump-deps",
@@ -85,6 +86,10 @@ export default defineConfig({
         exportName: "RebaseQueueAgent",
       }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
+      RUNNER_COORDINATOR: bindings.durableObject({
+        worker: WORKER,
+        exportName: "RunnerCoordinator",
+      }),
       BUMP_WORKFLOW: bindings.workflow({
         name: "bump-deps",
         worker: WORKER,

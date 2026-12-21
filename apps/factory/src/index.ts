@@ -38,6 +38,7 @@ export { RebaseQueueAgent } from "./rebase/queue.ts";
 export { RebaseWorkflow } from "./rebase/workflow.ts";
 export { ReviewAgent } from "./review/agent.ts";
 export { ReviewWorkflow } from "./review/workflow.ts";
+export { RunnerCoordinator } from "./runner/coordinator.ts";
 export { SnapshotRegistry } from "./snapshots.ts";
 export { TriageAgent } from "./triage/agent.ts";
 export { TriageWorkflow } from "./triage/workflow.ts";

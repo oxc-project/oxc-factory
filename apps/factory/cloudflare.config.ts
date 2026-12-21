@@ -70,6 +70,8 @@ export default defineConfig({
       // A plain Durable Object (no container): it holds the repository's queue, not a sandbox.
       RebaseQueueAgent: exports.durableObject({ storage: "sqlite" }),
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
+      // A plain Durable Object (no container): the repository's runner slots and pending runs.
+      RunnerCoordinator: exports.durableObject({ storage: "sqlite" }),
       // The Workflow names are what the website and `scripts/logs.ts` look runs up by.
       BumpDepsWorkflow: exports.workflow({
         name: "bump-deps",
@@ -132,6 +134,10 @@ export default defineConfig({
         exportName: "RebaseQueueAgent",
       }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
+      RUNNER_COORDINATOR: bindings.durableObject({
+        worker: WORKER,
+        exportName: "RunnerCoordinator",
+      }),
       BUMP_WORKFLOW: bindings.workflow({
         name: "bump-deps",
         worker: WORKER,
