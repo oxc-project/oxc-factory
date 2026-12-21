@@ -132,10 +132,10 @@
     },
     {
       "attempt": 1,
-      "conflict_rounds": 0,
+      "conflict_rounds": 1,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": null,
+      "fix_cause": "conflict",
       "fix_rounds": 1,
       "fix_rounds_given_back": 0,
       "head": "688a28a6ec29fdb334197306afd23030aafbb4ce",
@@ -143,7 +143,7 @@
       "pr": 329,
       "reason": null,
       "review_counted": "c4db038a8137e55be55b65f4a9856b17d074bdc8",
-      "state": "in-review"
+      "state": "fixing"
     },
     {
       "attempt": 0,
