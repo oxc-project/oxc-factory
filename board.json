@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 276,
+  "direction": {
+    "title": "The planner asks, or shows on the board, when it picks a value a writer left open",
+    "sha256": "7e16b07786ab1e2a77ac543e60925e22fa16dfa8d4c9f824205cdaae796f94e1",
+    "updated_at": "2026-12-21T02:43:08Z"
+  },
+  "base_sha": "8c11511a9dcc1ad8f52cb67bb51c2c4aa9e0125b",
+  "plan_run": "plan-276-actions-50716190030",
+  "planned_at": "2026-12-21T02:50:55.406Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Today the planner can bury in a task brief a value it picked for an ask a writer left open. The plan adds a `picks` record to the planner's output and `board.json`: the task, the value, what it follows from in the direction, and the reason. The plan prompt and the skill tell the planner to ask a detail question for such a value when it can, and to record a pick when it cannot. The status comment lists the picks under the board, `worstStatusBytes()` counts them, a writer answers one by quote-reply (q1 says what that does), and a pick no comment touched is decided again on the next re-plan.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "A writer answers a pick by quote-replying its line with their own value. What does the factory do with that answer? A detail question's ticked option is recorded today as a patch: no re-plan, and the build gets the answer beside the brief, where it wins. Free text (an Other answer) plans the whole board again, because it may change the brief and the done conditions too. A pick's answer is always free text.",
+      "options": {
+        "a": "Plan again, as an Other answer does. The answer run records the pick's answer and starts a re-plan; the new brief and done conditions carry the writer's value, and no pick is recorded for a value a writer gave. The work stays in the plan agent's own code.",
+        "b": "Patch, as a detail tick does. Record the answer in a revision with `replan: false`, no sandbox and no planner, and give it to the build beside the brief (`answersForTask()`), where it wins; the board can be approved at once. This adds `apps/factory/src/build/prompt.ts` and its test to the plan."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "t01 M — the `picks` record on the planner's output and `board.json`: the entry's shape and caps, `checkBoard()`'s pass-through, in `apps/factory/src/plan/board.ts` with `board.test.ts`.",
+    "t02 M — the `Pick pN:` line, quote-reply answers, `resolveAnswers()` and `answerEffect()` in `apps/factory/src/plan/answers.ts` with `answers.test.ts`.",
+    "t03 M — the picks section under the board in `report.ts`, counted by `worstStatusBytes()` in `fit.ts`, with `report.test.ts` and `fit.test.ts`.",
+    "t04 L — publish and the answer run per q1 in `workflow.ts`, the carry of picks in `carry.ts` with `carry.test.ts`, and an end-to-end case in `apps/factory/src/workers-test/workflows/plan.test.ts`.",
+    "t05 M — the prompts and the plan skill: ask a detail question for an open value, record a pick when the planner cannot ask; `apps/factory/src/plan/prompt.ts`, `prompt.test.ts`, `.agents/skills/plan/SKILL.md`.",
+    "t06 S — docs, last: the plan rules and code map in `AGENTS.md`, and the record, the checks and the status comment in `docs/agents/plan.md`."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-21T02:50:55.406Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
