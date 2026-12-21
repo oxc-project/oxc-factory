@@ -1,7 +1,7 @@
 {
   "board_sha": "20dbe82bf0b170f9cdb75a215758270ce2d9e49b",
   "budget_ms": 43200000,
-  "handled_resume": 40067193591,
+  "handled_resume": 40113731746,
   "measures": {
     "findings": {
       "blocking": 1,
@@ -15,7 +15,7 @@
       "tasks": 2
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 11
     }
   },
@@ -37,16 +37,16 @@
       "state": "merged"
     },
     {
-      "attempt": 2,
+      "attempt": 3,
       "conflict_rounds": 0,
-      "failures": 2,
+      "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
       "head": null,
       "id": "t02",
       "pr": null,
-      "reason": "build attempt 2 failed, with no retries left",
-      "state": "failed"
+      "reason": null,
+      "state": "building"
     },
     {
       "attempt": 1,
@@ -70,9 +70,9 @@
       "head": "05e0d30e8e5f11bcd564cbac67cf7c4d671b6cd2",
       "id": "t04",
       "pr": 302,
-      "reason": null,
+      "reason": "someone else committed to its branch",
       "review_counted": "05e0d30e8e5f11bcd564cbac67cf7c4d671b6cd2",
-      "state": "ready"
+      "state": "needs-person"
     },
     {
       "attempt": 0,
