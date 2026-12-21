@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 4,
-      "tasks": 8
+      "tasks": 9
     },
     "needs_person": {
       "tasks": 0,
@@ -26,9 +26,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "e0b7efd172807db433f148e26c977c248da25d7c",
       "id": "t01",
       "pr": 245,
@@ -39,9 +41,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 1,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "896837a35e33a441cea7f99e160f06e42bb1a263",
       "id": "t02",
       "pr": 246,
@@ -52,9 +56,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "23bc444774314ad48803a1f82c23175bdd1a72a1",
       "id": "t03",
       "pr": 244,
@@ -65,9 +71,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 1,
+      "fix_rounds_given_back": 0,
       "head": "c2c9e0f6065f3131c14ba358a192137455ee09f1",
       "id": "t04",
       "pr": 247,
@@ -78,9 +86,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 1,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 2,
+      "fix_rounds_given_back": 0,
       "head": "d6c3f89ed7dd55742323ad11606884cfc2e9f3f0",
       "id": "t05",
       "pr": 259,
@@ -91,9 +101,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "975bcf3e1cbb38dc54cb477cbbfe3c9f3047af66",
       "id": "t06",
       "pr": 304,
@@ -104,9 +116,11 @@
     {
       "attempt": 4,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 1,
       "fix_cause": null,
       "fix_rounds": 1,
+      "fix_rounds_given_back": 0,
       "head": "b310a08e78c274921c48507d7ff3d068abfc5da7",
       "id": "t07",
       "pr": 301,
@@ -117,9 +131,11 @@
     {
       "attempt": 4,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "9da53fbff12f4fab5a21168684a3ccc42605a83c",
       "id": "t08",
       "pr": 314,
@@ -130,35 +146,30 @@
     {
       "attempt": 0,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
-      "head": null,
+      "fix_rounds_given_back": 0,
+      "head": "c98f1922d404017d8f333ff1c233b6617c082f01",
       "id": "t09",
-      "pr": null,
+      "pr": 319,
       "reason": null,
-      "state": "person-builds"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": null,
       "id": "t10",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "AGENTS.md",
-          "README.md",
-          "docs/agents/environments.md",
-          "docs/design/captain-agent.md"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     }
   ],
   "version": 1
