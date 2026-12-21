@@ -96,6 +96,6 @@ You do not fix bugs. When you reproduce a bug and are confident about its cause,
 
 In `bug.files`, list the files the fix would change, the most central first. Include the file of the regression test. Find them in the code. Do not guess.
 
-A writer reads the board that the plan agent writes, and adds `plan: approved` to have it built.
+Usually a writer reads the board that the plan agent writes, and adds `plan: approved` to have it built. Where the repository's config opts in to building such a bug (`triage.fast_path`), the hand-off approves the board itself: the build starts with no writer in between, and a person still merges the pull request.
 
 A bug that someone is assigned to is theirs to fix. The factory hands it to no one, and its comment says the fix stays with the assignees. Investigate it as fully as any other bug, so they can use your findings.

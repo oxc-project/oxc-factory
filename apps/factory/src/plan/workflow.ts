@@ -255,7 +255,7 @@ export type PlanResult =
   | { status: "implementing"; sha: string; by: string; commit: string; comment: string }
   /** A bug hand-off published its board, which waits for a writer's `plan: approved`. */
   | { status: "bug-ready"; sha: string; comment: string }
-  /** A bug hand-off approved its own board (q2) and the factory builds it. */
+  /** A bug hand-off approved its own board, as its repository's config opts in, and the factory builds it. */
   | { status: "bug-building"; sha: string; by: string; commit: string; comment: string }
   | { status: "advanced"; tip: string; actions: number }
   | { status: "on-hold"; reason: string; comment: string }
@@ -2163,10 +2163,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * the run loads the issue live, refuses one that already has a board branch or whose
    * default-branch policy is invalid (with a comment and no board), and writes the one-task board
    * `bugBoard()` makes from the investigation the trigger carries. When the hand-off approves the
-   * board (`BugHandOff.approved`, which triage never sets today), the run adds `plan: approved`, records it
-   * as the approval — naming the hand-off, not a person, with the event of the label it added —
-   * and its reconcile starts the build. Otherwise it publishes the board with `plan: ready`, and
-   * a writer's `plan: approved` starts it. Either way the issue ends with a `plan:` label, so
+   * board (`BugHandOff.approved`: the repository's config opts in, `triage.fast_path`), the run
+   * adds `plan: approved`, records it as the approval — naming the hand-off, not a person, with
+   * the event of the label it added — and its reconcile starts the build. Otherwise it publishes
+   * the board with `plan: ready`, and a writer's `plan: approved` starts it. Either way the issue ends with a `plan:` label, so
    * triage stays off it (`isPlanLabel()`).
    */
   async #bug(trigger: BugTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
@@ -2299,8 +2299,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return { status: "bug-ready", sha, comment };
     }
 
-    // q2: the hand-off approves the board it wrote. The approval names it, not a person, and
-    // carries the event of the `plan: approved` this run adds: a resume is measured from it.
+    // The hand-off approves the board it wrote, as its repository's config opts in. The approval
+    // names it, not a person, and carries the event of the `plan: approved` this run adds: a
+    // resume is measured from it.
     const labeled = await step.do("approve-bug", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
       // Removed first, so the label's newest event is this run's even when a writer's stale

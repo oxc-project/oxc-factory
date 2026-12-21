@@ -77,10 +77,14 @@ export type Investigation = z.infer<typeof investigationSchema>;
 
 /**
  * What happened to a confirmed bug, as the comment reports it: handed to the issue's plan agent,
- * which writes a one-task board for it (`BugTrigger`), or not, and why.
- * The board always waits for a writer's `plan: approved` (`bugHandOff()`).
+ * which writes a one-task board for it (`BugTrigger`), or not, and why. A hand-off whose
+ * repository's config opts in to building such a bug (`triage.fast_path`) approves the board it
+ * writes (`bugHandOff()`), and carries `approved: true`; otherwise the board waits for a
+ * writer's `plan: approved`.
  */
-export type HandOff = { status: "handed-off" } | { status: "not-handed-off"; reason: string };
+export type HandOff =
+  | { status: "handed-off"; approved?: boolean }
+  | { status: "not-handed-off"; reason: string };
 
 /** Who decides a feature request, as the comment reports it. */
 export type OwnerOutcome =
@@ -135,13 +139,16 @@ const MAX_HAND_OFF_PATH = 300;
 
 /**
  * What the hand-off carries to the plan agent (`BugHandOff`): the investigation's summary,
- * reproduction, root cause and files, each capped. It never approves the board: the brief is the
- * investigation, which text from outside the issue's writers can steer (the issue's comments, any
- * page the agent fetched), so a writer reads the board and adds `plan: approved` to build it. q2
- * of #137 had a small bug whose author can push approve its own board; that is deferred. The text
- * is the agent's, so the plan run treats it as data and writes it through `src/markdown.ts`.
+ * reproduction, root cause and files, each capped. `approved` is whether it approves the board it
+ * writes, so the factory builds it with no person in between: only where the repository's config
+ * opts in (`triage.fast_path`), which the run decides after reading the issue's author and labels
+ * (`fastPathAllowed()`), and only for an unassigned bug it reproduced and diagnosed confidently
+ * (the run reads the assignees live). Elsewhere the brief is the investigation, which text from
+ * outside the issue's writers can steer (the issue's comments, any page the agent fetched), so a
+ * writer reads the board and adds `plan: approved` to build it. Either way the text is the
+ * agent's, so the plan run treats it as data and writes it through `src/markdown.ts`.
  */
-export function bugHandOff(investigation: Investigation): BugHandOff {
+export function bugHandOff(investigation: Investigation, approved = false): BugHandOff {
   const text = (value: string) => truncate(value.trim(), MAX_HAND_OFF_CHARS);
   const files = handOffFiles(investigation);
   return {
@@ -150,7 +157,7 @@ export function bugHandOff(investigation: Investigation): BugHandOff {
     evidence: text(investigation.reproduction.evidence),
     rootCause: text(investigation.rootCause),
     files,
-    approved: false,
+    approved,
   };
 }
 
@@ -360,6 +367,9 @@ function isFeature(investigation: Investigation): boolean {
 export function renderHandOff(handOff: HandOff): string {
   if (handOff.status === "not-handed-off") {
     return `I did not hand it to the plan agent: ${handOff.reason}.`;
+  }
+  if (handOff.approved) {
+    return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue. This repository's config builds such a bug without waiting for a writer's approval, so the hand-off approves the board it writes: the build agent builds it, the review agent reviews its pull request, and a person still merges it.";
   }
   return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue. The board waits for a writer: adding `plan: approved` to this issue has the build agent build it, and the review agent reviews its pull request.";
 }

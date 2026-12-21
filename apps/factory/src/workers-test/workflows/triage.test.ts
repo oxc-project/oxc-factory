@@ -3,7 +3,8 @@
  * cleanup, started the way production starts it (through the triage agent, on the real
  * `TRIAGE_WORKFLOW` binding). The fake model scripts the investigation; the run confirms the bug
  * and hands it to the issue's plan agent (#78), whose bug run writes the one-task board, which
- * waits for a writer's `plan: approved` whoever filed the bug. Triage
+ * waits for a writer's `plan: approved` unless the repository opts in (`triage.fast_path`): then
+ * the hand-off approves the board and the factory builds it. Triage
  * writes no fix: no `factory/triage-<n>` branch, no pull request, no second model turn. A run
  * whose issue gains a `plan:` label mid-run stands down instead, posting nothing (#107), and a
  * run that fails posts one short comment, or nothing when the issue has gone to the plan agent.
@@ -15,7 +16,8 @@ import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { filingAgent } from "../../agents.ts";
-import { BOARD_FILE } from "../../plan/board.ts";
+import { APPROVAL_FILE, BOARD_FILE } from "../../plan/board.ts";
+import { BUG_HAND_OFF } from "../../plan/implement.ts";
 import { planBranch } from "../../plan/branch.ts";
 import { planRunId, statusMarker } from "../../plan/webhook.ts";
 import type { TriageAgent } from "../../triage/agent.ts";
@@ -144,7 +146,7 @@ describe("the triage Workflow", () => {
       params: trigger,
     });
     try {
-      expect(await run.step("hand-off")).toEqual({ status: "handed-off" });
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
       await run.waitForStatus("complete");
       expect(await run.output()).toMatchObject({
         status: "triaged",
@@ -401,9 +403,9 @@ describe("the triage Workflow", () => {
     }
   }, 120_000);
 
-  it("leaves even a writer's bug for a writer's plan: approved", async () => {
-    // q2's approval by the hand-off is deferred: the brief is the investigation, which text from
-    // outside the issue's writers can steer, so every bug board waits for a writer.
+  it("leaves a bug for a writer's plan: approved where the repository does not opt in", async () => {
+    // Without the opt-in the brief is the investigation, which text from outside the issue's
+    // writers can steer, so the board waits for a writer, whoever filed the bug.
     fakeGitHub().seedPermission("alice", "write");
     fakeGitHub().seedIssue({
       number: ISSUE,
@@ -424,7 +426,7 @@ describe("the triage Workflow", () => {
       params: trigger,
     });
     try {
-      expect(await run.step("hand-off")).toEqual({ status: "handed-off" });
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
       await run.waitForStatus("complete");
       await planRun.waitForStatus("complete");
       expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
@@ -436,6 +438,114 @@ describe("the triage Workflow", () => {
       expect(labels).toContain("plan: ready");
       expect(labels).not.toContain("plan: approved");
       expect(fakeGitHub().branchTip(`factory/triage-${ISSUE}`)).toBeNull();
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("approves the bug's board where the repository opts in, and the build starts", async () => {
+    // q2's answer: with `triage.fast_path` on, an unassigned, reproduced, confidently diagnosed
+    // bug needs no writer in between. The hand-off approves the board it writes, the plan run
+    // records that approval and starts the build, and a person still merges the pull request
+    // after the gate, self-review and review checks.
+    await configure({ triage: { fast_path: true } });
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    const trigger = opened("delivery-12");
+    const runId = triageRunId(trigger);
+    // The build itself is the build agent's run, which this test does not drive.
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+      async (m) => {
+        await m.mockStepResult({ name: "advance-dispatch" }, "mocked");
+      },
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: true });
+      await run.waitForStatus("complete");
+      const bodies =
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.comments.map((comment) => comment.body)
+          .join("\n") ?? "";
+      expect(bodies).toContain("This repository's config builds such a bug");
+
+      // The plan run recorded the hand-off's own approval, and its reconcile started the build.
+      await planRun.waitForStatus("complete");
+      const built = (await planRun.output()) as { status: string; by: string; sha: string };
+      expect(built).toMatchObject({ status: "bug-building", by: BUG_HAND_OFF });
+      // The approval is the hand-off's, of the board it wrote, not a person's.
+      const approval = JSON.parse(fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE) ?? "") as {
+        approved_sha: string;
+        by: string;
+      };
+      expect(approval).toMatchObject({ approved_sha: built.sha, by: BUG_HAND_OFF });
+      const labels =
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.labels.map((label) => label.name) ?? [];
+      expect(labels).toContain("triage: confirmed");
+      expect(labels).toContain("plan: approved");
+      expect(labels).toContain("plan: building");
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("leaves the factory's own bug waiting, even where the repository opts in", async () => {
+    // A maintainer's `/triage` on an issue the factory filed: its own report is for a person to
+    // decide, so the hand-off approves no board of it, opt-in or not (`fastPathAllowed()`).
+    await configure({ triage: { fast_path: true } });
+    fakeGitHub().seedPermission("maintainer", "admin");
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "The build run failed.",
+      user: "oxc-factory[bot]",
+      labels: ["factory: self-filed"],
+    });
+    const trigger: Trigger = {
+      issue: ISSUE,
+      kind: "command",
+      deliveryId: "delivery-13",
+      commenter: "maintainer",
+    };
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
+      const labels =
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.labels.map((label) => label.name) ?? [];
+      expect(labels).toContain("plan: ready");
+      expect(labels).not.toContain("plan: approved");
+      expect(fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE)).toBeNull();
     } finally {
       await run.dispose();
       await planRun.dispose();
@@ -657,7 +767,10 @@ describe("the triage Workflow", () => {
       id: triageRunId(trigger),
       params: trigger,
       modify: async (m) => {
-        await m.mockStepResult({ name: "decide-hand-off" }, { status: "handed-off" });
+        await m.mockStepResult(
+          { name: "decide-hand-off" },
+          { status: "handed-off", approved: false },
+        );
       },
     });
     try {

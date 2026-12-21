@@ -1653,13 +1653,13 @@ export function renderBugReady(runId: string, repo: string, sha: string, statusU
 }
 
 /**
- * The comment of a bug hand-off whose board it approved itself (`BugHandOff.approved`, which
- * triage never sets today), and which the factory builds.
+ * The comment of a bug hand-off whose board it approved itself (`BugHandOff.approved`, where the
+ * repository's config opts in to building such a bug), and which the factory builds.
  */
 export function renderBugBuilding(runId: string, repo: string, sha: string, statusUrl: string) {
   return [
     runMarker(runId),
-    `The triage agent confirmed and reproduced this bug, so the factory wrote it as a one-task board, ${commitLink(repo, sha)}, and approved it as the hand-off's own: a small bug its author can push a fix for. It builds it; a person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["planned-task"]\`. See [the plan](${statusUrl}).`,
+    `The triage agent confirmed and reproduced this bug, so the factory wrote it as a one-task board, ${commitLink(repo, sha)}, and approved it as the hand-off's own: this repository's config builds a reproduced, unassigned bug without waiting for a writer's approval. It builds it; a person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["planned-task"]\`. See [the plan](${statusUrl}).`,
   ].join("\n");
 }
 

@@ -472,8 +472,8 @@ function approveTrigger(deliveryId: string): PlanTrigger {
 
 /**
  * A bug hand-off's trigger, as the triage run enqueues it: the triage run's id as the delivery,
- * the capped investigation, and whether the hand-off approves the board (`BugHandOff.approved`;
- * triage itself never sets it today, so the approved path is the plan run's own support).
+ * the capped investigation, and whether the hand-off approves the board (`BugHandOff.approved`,
+ * which triage sets where the repository's config opts in: `triage.fast_path`).
  */
 function bugTrigger(deliveryId: string, approved: boolean): BugTrigger {
   return {
@@ -871,6 +871,7 @@ describe("the plan Workflow", () => {
     expect(labels).toContain("plan: building");
     const bodies = issue?.comments.map((comment) => comment.body).join("\n") ?? "";
     expect(bodies).toContain("approved it as the hand-off's own");
+    expect(bodies).toContain("this repository's config builds a reproduced, unassigned bug");
     expect(fakeSandbox().starts).toHaveLength(0);
     expect(fakeModel().requests).toHaveLength(0);
 
