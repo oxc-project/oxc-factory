@@ -3,11 +3,12 @@ name: Factory relay
 # Forwards issue and pull request events to the factory's `POST /webhook`, signed with the
 # webhook secret the way a GitHub App delivery is: `plan: run`, `plan: approved`, `plan: stop` and
 # `implement: run` added to an issue, a tick in a plan's status comment, a quote-reply of a
-# plan's question or task, a build branch's pull request closing and a merged pull request's
-# closing (the close-out of the person task its body names) go to the plan agent, other issue
-# events to triage, `merge: run` added to a pull request or a `/merge` comment on one to
-# the rebase queue, a writer's `/fix` comment on a build pull request to review, which hands it to
-# the plan agent, other pull requests to review.
+# plan's question or task, a writer's `/plan add`, `/plan edit tNN`, `/plan drop tNN` or
+# `/plan confirm tNN` on a `plan:` issue, a build branch's pull request closing and a merged
+# pull request's closing (the close-out of the person task its body names) go to the plan agent,
+# other issue events to triage, `merge: run` added to a pull request or a `/merge` comment on one
+# to the rebase queue, a writer's `/fix` comment on a build pull request to review, which hands
+# it to the plan agent, other pull requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
@@ -15,6 +16,11 @@ name: Factory relay
 # So it never checks out code and never puts event text into a command: the payload reaches
 # curl as a file. The factory's route() functions (plan, triage, review and rebase) decide what
 # starts a run; the `if` below only skips events every one of them always ignores.
+#
+# A writer's `/plan` comment is matched with `contains()`, not `startsWith()`: GitHub expressions
+# have no trim, so leading whitespace or a quote marker must not hide the command. A comment that
+# only mentions `/plan` is forwarded too, and the plan agent's route drops it: it reads the first
+# line alone.
 #
 # Pull request events come through `pull_request`. Under it a fork's run gets no secrets, so the
 # `if` skips pull requests whose head is in another repository: they get no automatic review,
@@ -86,7 +92,8 @@ jobs:
       contains(join(github.event.issue.labels.*.name, ','), 'plan:') &&
       ((github.event.action == 'edited' && github.event.comment.user.type == 'Bot') ||
       (github.event.action == 'created' && (contains(github.event.comment.body, 'Question q') ||
-      contains(github.event.comment.body, 'Task t'))))) ||
+      contains(github.event.comment.body, 'Task t') ||
+      contains(github.event.comment.body, '/plan'))))) ||
       (github.event.action != 'edited' && github.event.issue.pull_request &&
       (contains(github.event.comment.body, '/review') ||
       contains(github.event.comment.body, '/merge') ||
