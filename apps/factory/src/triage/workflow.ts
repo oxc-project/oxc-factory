@@ -2,6 +2,7 @@ import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflo
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { planAgent, servesRepository } from "../agents.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
+import { readRepositoryConfig } from "../environment.ts";
 import {
   appCredentials,
   connectApp,
@@ -10,27 +11,34 @@ import {
   parseRepo,
   upsertMarkedComment,
   type AppCredentials,
+  type Octokit,
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
 import { inlineCode } from "../markdown.ts";
+import { labelNames } from "../webhook.ts";
 import type { BugTrigger } from "../plan/webhook.ts";
 import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
 import {
+  NO_LABEL_RULES,
   STATE_LABELS,
   finalState,
+  keptState,
+  labelRules,
   selectClassificationLabels,
   type TriageState,
 } from "./labels.ts";
 import { SKILL_PATH, investigatePrompt } from "./prompt.ts";
 import {
+  assignedReason,
   bugHandOff,
   commentMarker,
   failureComment,
   failureMarker,
   investigationSchema,
+  lastReportAt,
   noHandOffReason,
   renderComment,
   shouldHandOff,
@@ -38,7 +46,7 @@ import {
   type Investigation,
   type OwnerOutcome,
 } from "./report.ts";
-import type { Trigger } from "./webhook.ts";
+import { rerunRefusal, type Trigger } from "./webhook.ts";
 
 export type TriageResult =
   | { status: "skipped"; reason: string }
@@ -98,6 +106,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       await step
         .do("record-failure", async () => {
           log("run-end", { runId, status: "error", ...describeError(error) }, "error");
+          // Counted for the cap on comment-started runs (`MAX_FAILED_RUNS`).
+          await this.agent.recordRunEnd(runId, true);
         })
         .catch(() => {
           // Best effort; the run's own error is the one to report.
@@ -145,22 +155,40 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
       log("run-start", { runId, repo, trigger });
       const { github } = await connectApp(this.#creds, this.#repo);
+      // The repository's own rules, read live: its label families, and whether the comment that
+      // started the run still re-runs triage, as the route read it when the run was queued.
+      const config = await readRepositoryConfig(github, repo, runId);
+      const refusal = rerunRefusal(
+        trigger,
+        config.triage.rerun,
+        trigger.kind === "comment" ? await this.agent.failedRuns() : 0,
+      );
+      if (refusal !== null) {
+        log("run-end", { runId, status: "skipped", reason: refusal });
+        return { skip: refusal };
+      }
       const loaded = await loadIssue(github, this.#repo, trigger, new Date().toISOString());
       if ("skip" in loaded) {
         log("run-end", { runId, status: "skipped", reason: loaded.skip });
         return loaded;
       }
+      // Read before `triage: in progress` replaces it: what a comment that changes nothing keeps.
+      const kept = trigger.kind === "comment" ? keptState(loaded.issue.labels) : null;
       await setState(github, this.#repo, trigger.issue, "inProgress");
       log("issue-loaded", {
         runId,
         issue: loaded.issue.url,
         comments: loaded.issue.comments.length,
         labels: loaded.issue.labels,
+        kept,
       });
-      return loaded;
+      return { ...loaded, rules: labelRules(config.labels), kept };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     const { issue } = loaded;
+    // A run whose load-issue ran before the repository's rules were read replays without them.
+    const rules = loaded.rules ?? NO_LABEL_RULES;
+    const kept: TriageState | null = loaded.kept ?? null;
     // A run whose load-issue ran before `since` existed replays without it.
     const since: string | null = loaded.since ?? null;
     loadedAt.since = since;
@@ -180,7 +208,17 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     });
 
     const investigation = await step.prompt("investigate", {
-      prompt: investigatePrompt({ repo, headSha, skill, issue }),
+      prompt: investigatePrompt({
+        repo,
+        headSha,
+        skill,
+        issue,
+        rules,
+        rerun:
+          kept !== null
+            ? { commenter: trigger.commenter ?? "", reportedAt: lastReportAt(issue.comments) }
+            : null,
+      }),
       output: investigationSchema,
       timeout: "90 minutes",
     });
@@ -198,6 +236,19 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     );
     if (handedOff) return handedOff;
 
+    // A comment the model judged to change nothing leaves the earlier triage as it was: its state
+    // label back, no comment, no labels, no hand-off.
+    if (kept !== null && !investigation.newInformation) {
+      const reason = "the comment changes nothing in the earlier triage";
+      await step.do("keep-triage", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        await setState(github, this.#repo, issue.number, kept);
+        await this.agent.recordRunEnd(runId, false);
+        log("run-end", { runId, status: "skipped", reason, kept: STATE_LABELS[kept].name });
+      });
+      return { status: "skipped", reason };
+    }
+
     // Whether a bug is handed over is decided before the report, which says it; the hand-off
     // itself is the run's last write, after the report, so the plan run it starts never races it.
     const handOff: HandOff | null =
@@ -207,7 +258,15 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
           ? { status: "not-handed-off", reason: noHandOffReason(investigation) }
           : // In a step, so a replay reads the decision the comment was posted with, never the
             // bindings as a later deploy has them.
-            await step.do("decide-hand-off", async (): Promise<HandOff> => {
+            await step.do("decide-hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
+              // An assigned bug's fix is its assignees', as an assigned feature request is left
+              // to them (`#assignOwners()`): read live, never from the agent or the issue's text.
+              const { github } = await connectApp(this.#creds, this.#repo);
+              const assignees = await this.#assignees(github, issue.number);
+              if (assignees.length > 0) {
+                log("bug-not-handed-off", { runId, reason: "assigned", assignees });
+                return { status: "not-handed-off", reason: assignedReason(assignees) };
+              }
               // The hand-off reaches only a plan agent that serves this issue's repository.
               if (servesRepository(this.env.PLAN_REPO, this.#repository)) {
                 return { status: "handed-off" };
@@ -260,9 +319,17 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     await step.do("labels", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
       await setState(github, this.#repo, issue.number, state);
+      const current = labelNames(
+        await github.paginate(github.rest.issues.listLabelsOnIssue, {
+          ...this.#repo,
+          issue_number: issue.number,
+          per_page: 100,
+        }),
+      );
       const added = selectClassificationLabels(
         investigation.labels,
         issue.repoLabels.map((label) => label.name),
+        { rules, current },
       );
       if (added.length > 0) {
         await github.rest.issues.addLabels({
@@ -292,6 +359,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       if (outcome.status !== "handed-off") await postComment("comment-not-handed-off", outcome);
     }
     await step.do("record-end", async () => {
+      await this.agent.recordRunEnd(runId, false);
       log("run-end", {
         runId,
         status: state,
@@ -330,6 +398,12 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     return label ? { status: "skipped", reason: `the issue was labeled ${label}` } : null;
   }
 
+  /** The issue's assignees, read live. */
+  async #assignees(github: Octokit, issue: number): Promise<string[]> {
+    const { data } = await github.rest.issues.get({ ...this.#repo, issue_number: issue });
+    return (data.assignees ?? []).map((user) => user.login);
+  }
+
   /**
    * Assigns a feature request to its code owners, who decide whether to take it: the users the
    * CODEOWNERS file names, at the commit the agent read, for the files the agent says the
@@ -345,8 +419,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   ): Promise<OwnerOutcome> {
     const owners = await step.do("find-owners", GITHUB_RETRY, async (): Promise<OwnerOutcome> => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      const { data } = await github.rest.issues.get({ ...this.#repo, issue_number: issue });
-      if ((data.assignees ?? []).length > 0) {
+      if ((await this.#assignees(github, issue)).length > 0) {
         log("owners", { runId, skipped: "the issue already has an assignee" });
         return { status: "already-assigned" };
       }
@@ -388,8 +461,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
    * step finds the run it started instead of starting another. Directly, not through a webhook:
    * the plan run reads the issue and the policy live and refuses an issue that already has a
    * board. A `plan:` or `implement:` label added since the run loaded the issue (checked in a step
-   * of its own just before) hands it to the plan agent already, so nothing is enqueued then. A
-   * trigger the queue drops fails the step, so it is tried again.
+   * of its own just before) hands it to the plan agent already, so nothing is enqueued then; nor
+   * is anything when the issue has an assignee, read live in each attempt of the step. A trigger
+   * the queue drops fails the step, so it is tried again.
    */
   async #handOff(
     issue: number,
@@ -413,6 +487,16 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       };
     }
     return step.do("hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
+      // Someone may have taken the bug since decide-hand-off, or since an attempt of this step
+      // that failed: read live on every attempt, before the enqueue, so an assigned bug's fix stays
+      // theirs. The trigger stays named after this run, so an attempt after one that enqueued finds
+      // that plan run instead of starting another.
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const assignees = await this.#assignees(github, issue);
+      if (assignees.length > 0) {
+        log("bug-not-handed-off", { runId, reason: "assigned", assignees });
+        return { status: "not-handed-off", reason: assignedReason(assignees) };
+      }
       const trigger: BugTrigger = {
         issue,
         kind: "bug",

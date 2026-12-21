@@ -417,6 +417,54 @@ describe("the build agent's run", () => {
     }
   }, 60_000);
 
+  it("runs the repository's configured check", async () => {
+    // A default branch whose environment file sets the check verify runs.
+    const github = fakeGitHub();
+    const configured = await github.seedCommit({
+      message: "Configure the repository",
+      parents: [head],
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/skills/build/SKILL.md": "---\nname: build\ndescription: build\n---\nBuild.\n",
+        ".agents/skills/review/SKILL.md":
+          "---\nname: review\ndescription: review\n---\nReview the diff.\n",
+        ".agents/environment.json": JSON.stringify({
+          setup: "vp install # configured check test",
+          checks: { full: { command: "just lint", timeout_ms: 60 * 1000 } },
+        }),
+      },
+    });
+    github.seedBranch("main", configured);
+    fakeSandbox().scriptPrepare({ headSha: configured });
+    scriptChange();
+    fakeModel().answer(
+      {
+        toolCalls: [{ name: "think_final_answer", args: REPORT }],
+        when: "Build it as the skill says",
+      },
+      { toolCalls: [{ name: "think_final_answer", args: REPORT }], when: SELF_REVIEW },
+    );
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-configured",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockSelfReview(m, loaded());
+      },
+    });
+    try {
+      await run.step("prepare");
+      // Both the build's check and the self-review's run the repository's command.
+      expect(await run.step("verify")).toEqual({ ok: true, command: "just lint" });
+      expect(await run.step("self-review-verify")).toEqual({ ok: true, command: "just lint" });
+      expect(fakeSandbox().ran("just lint")).toHaveLength(2);
+      await run.waitForStatus("complete");
+    } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
   it("keeps the verified change when the self-review's fix fails verification, and logs it", async () => {
     const warnings: Record<string, unknown>[] = [];
     vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {

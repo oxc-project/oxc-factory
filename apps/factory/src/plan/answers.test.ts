@@ -29,6 +29,7 @@ import {
   type TickEdit,
 } from "./answers.ts";
 import type { BoardFeedback, BoardQuestion, DirectionPin, SettledEntry } from "./board.ts";
+import { writersComments } from "./direction.ts";
 
 const TIP = "a".repeat(40);
 const ASKED = "2026-12-04T00:00:00Z";
@@ -806,6 +807,22 @@ describe("quoteReplies", () => {
     expect(result.unchecked).toBe(false);
   });
 
+  it("skips a /plan command, even one that quotes a line, without checking its author", async () => {
+    const result = await run(
+      [
+        quote(2, "w"),
+        quote(3, "x", "/plan edit t02 Split it\n> Task t02: Add it\n\nas above"),
+        quote(4, "x", "  /plan add Split it\n\n> Question q1: Which way?\n\nthis"),
+      ],
+      () => true,
+    );
+    expect(result.quotes.map((q) => q.id)).toEqual([2]);
+    expect(result.checked).toEqual(["w"]);
+    // Read and skipped: a later run never reads it again.
+    expect(result.readThrough).toBe(4);
+    expect(result.unchecked).toBe(false);
+  });
+
   it("skips bots without checking them", async () => {
     const bot = { ...quote(2, "app[bot]"), user: { login: "app[bot]", type: "Bot" } };
     const result = await run([bot], () => true);
@@ -1028,6 +1045,34 @@ describe("carriesOnlyFeedback", () => {
   it("carries a re-plan that only task feedback asks for", () => {
     expect(carries()).toBe(true);
     expect(carries({ comments: [] })).toBe(true);
+  });
+
+  it("does not count a /plan command, which writersComments() leaves out", async () => {
+    // A writer's command after the board was planned is no amendment of the direction: the
+    // comments the carry decision reads come from `writersComments()`, which skips it.
+    const read = await writersComments(
+      [
+        { id: 10, user: { login: "carol" }, body: reply().body, created_at: reply().createdAt },
+        {
+          id: 11,
+          user: { login: "carol" },
+          body: "/plan drop t02",
+          created_at: "2026-12-05T01:30:00Z",
+        },
+      ],
+      async () => true,
+    );
+    const comments = read.map((comment) => ({
+      body: comment.body,
+      createdAt: comment.createdAt,
+      updatedAt: comment.createdAt,
+    }));
+    expect(comments.map((comment) => comment.body)).toEqual([reply().body]);
+    expect(carries({ comments })).toBe(true);
+    // Had it been read, it would block the carry as any other new comment does.
+    expect(carries({ comments: [reply(), said("/plan drop t02", "2026-12-05T01:30:00Z")] })).toBe(
+      false,
+    );
   });
 
   it("carries a tick on a detail question, whose options change how a task works", () => {

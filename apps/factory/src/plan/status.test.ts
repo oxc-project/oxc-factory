@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { Board, BoardTask } from "./board.ts";
 import { BOARD_BUDGET_MS, STATUS_CAPS } from "./schedule.ts";
 import {
+  amendStatus,
   carryStatus,
   initialStatus,
   measureBoard,
@@ -12,6 +13,10 @@ import {
 
 const SHA = "c".repeat(40);
 const SHA2 = "d".repeat(40);
+/** The commit an amend writes its status on top of, which keys the runs it restarts. */
+const TIP = "e".repeat(40);
+/** The tip an earlier amend wrote, which an untouched task keeps naming. */
+const TIP0 = "f".repeat(40);
 const HEAD = "a".repeat(40);
 const HEAD2 = "b".repeat(40);
 
@@ -173,5 +178,105 @@ describe("the board's measures", () => {
       needs_person: { tasks: 0, total: 1 },
       findings: NO_FINDINGS,
     });
+  });
+});
+
+describe("amendStatus", () => {
+  it("keeps an untouched entry byte for byte, drops a dropped task and restarts a changed one", () => {
+    const before = board([task("t01"), task("t02"), task("t03")]);
+    const status = statusOf(before, [
+      // Started by an earlier amend, and untouched by this one.
+      { state: "building", attempt: 2, failures: 1, run_key: TIP0 },
+      { state: "failed", attempt: 2, failures: 2, reason: "its build opened no pull request" },
+      {
+        state: "in-review",
+        attempt: 1,
+        pr: 7,
+        head: HEAD,
+        fix_request: { comment: 9, pr: 7, head: HEAD },
+      },
+    ]);
+    const nextBoard = board([task("t01"), task("t02", { brief: "Do it better." }), task("t04")]);
+    const next = amendStatus({ board: before, status }, nextBoard, TIP);
+    // Still the approved board, which parseStatus() and the runs in flight name.
+    expect(next.board_sha).toBe(SHA);
+    expect(next.tasks.map((t) => t.id)).toEqual(["t01", "t02", "t04"]);
+    // The untouched task's entry is the one it had, byte for byte, its run key and all.
+    expect(next.tasks[0]).toBe(status.tasks[0]);
+    expect(JSON.stringify(next.tasks[0])).toBe(JSON.stringify(status.tasks[0]));
+    // The changed failed task starts again at attempt 0, keyed by the amend's tip.
+    expect(next.tasks[1]).toMatchObject({
+      id: "t02",
+      state: "waiting",
+      attempt: 0,
+      pr: null,
+      head: null,
+      run_key: TIP,
+    });
+    // The added task starts fresh under the same tip.
+    expect(next.tasks[2]).toMatchObject({ id: "t04", state: "waiting", attempt: 0, run_key: TIP });
+    expect(check(nextBoard, next)).toMatchObject({ ok: true });
+  });
+
+  it("keeps the time, the budget, the resume and the counted findings", () => {
+    const before = board([task("t01"), task("t02")]);
+    const status = statusOf(before, [
+      { state: "merged", attempt: 1, fix_rounds: 2, pr: 7, head: HEAD },
+      { state: "needs-person", attempt: 1, reason: "its pull request was closed without merging" },
+    ]);
+    Object.assign(status, { sandbox_ms: 1234, budget_ms: 9999, handled_resume: 5 });
+    measureBoard(status, review(HEAD, { blocking: 2, suggestion: 1, question: 0 }));
+    const nextBoard = board([task("t01"), task("t03")]);
+    const next = amendStatus({ board: before, status }, nextBoard, TIP);
+    expect(next).toMatchObject({
+      board_sha: SHA,
+      state: "building",
+      sandbox_ms: 1234,
+      budget_ms: 9999,
+      handled_resume: 5,
+    });
+    // The counted findings carry over; the rest is counted over the board as it now is.
+    expect(next.measures).toEqual({
+      merged_fix_rounds: { rounds: 2, tasks: 1 },
+      needs_person: { tasks: 0, total: 2 },
+      findings: { blocking: 2, suggestion: 1, question: 0, reviews: 1, unknown: 0 },
+    });
+    expect(next.tasks[0]).toBe(status.tasks[0]);
+    expect(check(nextBoard, next)).toMatchObject({ ok: true });
+  });
+
+  it("is done exactly when every task has merged", () => {
+    const doneBoard = board([task("t01")]);
+    const doneStatus = statusOf(doneBoard, [{ state: "merged", attempt: 1, pr: 7, head: HEAD }]);
+    doneStatus.state = "done";
+    expect(check(doneBoard, doneStatus)).toMatchObject({ ok: true });
+    // An add on a done board builds again.
+    const addedBoard = board([task("t01"), task("t02")]);
+    const added = amendStatus({ board: doneBoard, status: doneStatus }, addedBoard, TIP);
+    expect(added).toMatchObject({ state: "building", stopped: null });
+    expect(check(addedBoard, added)).toMatchObject({ ok: true });
+
+    // A drop of the last unmerged task makes the board done.
+    const openBoard = board([task("t01"), task("t02")]);
+    const openStatus = statusOf(openBoard, [
+      { state: "merged", attempt: 1, pr: 7, head: HEAD },
+      { state: "in-review", attempt: 1, pr: 8, head: HEAD },
+    ]);
+    const droppedBoard = board([task("t01")]);
+    const dropped = amendStatus({ board: openBoard, status: openStatus }, droppedBoard, TIP);
+    expect(dropped).toMatchObject({ state: "done", stopped: null });
+    expect(dropped.tasks.map((t) => t.id)).toEqual(["t01"]);
+    expect(check(droppedBoard, dropped)).toMatchObject({ ok: true });
+  });
+
+  it("gives a person's task no run revision, and refuses one", () => {
+    const before = board([task("p", { build: "person" })]);
+    const status = statusOf(before);
+    const nextBoard = board([task("p", { build: "person", brief: "Do it better." })]);
+    const next = amendStatus({ board: before, status }, nextBoard, TIP);
+    expect(next.tasks[0]!.run_key).toBeUndefined();
+    expect(check(nextBoard, next)).toMatchObject({ ok: true });
+    next.tasks[0]!.run_key = TIP;
+    expect(check(nextBoard, next)).toMatchObject({ ok: false });
   });
 });

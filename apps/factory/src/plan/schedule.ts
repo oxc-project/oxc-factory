@@ -60,13 +60,35 @@ export const STATUS_CAPS = {
  * have been lost); `ms` is the sandbox time its build or fix step took. A failure with
  * `retry: false` is one a retry cannot change: an area or policy violation, or an invalid policy.
  * `drafted`: the run of a draft task posted its diff on the issue, instead of opening a pull
- * request.
+ * request. `alreadyOnMain`: the run found the task's change already on the default branch, and
+ * opened none. `uncheckedDone`: the implementer claimed the task was already done, and the
+ * factory's check of that claim failed, which no retry changes.
  */
 export type RunOutcome =
   | { kind: "none" }
   | { kind: "running" }
-  | { kind: "succeeded"; ms: number; drafted?: boolean }
-  | { kind: "failed"; ms: number; retry: boolean };
+  | {
+      kind: "succeeded";
+      ms: number;
+      drafted?: boolean;
+      /**
+       * The run found the task's change already on the default branch (`already-on-main`), so it
+       * opened no pull request: `commits` are the commits since the board's base that cover it.
+       * The scheduler closes the task as done, with no pull request to review.
+       */
+      alreadyOnMain?: { commits: string[] };
+    }
+  | {
+      kind: "failed";
+      ms: number;
+      retry: boolean;
+      /**
+       * The implementer claimed the task was already done, and the factory's check of that claim
+       * failed: a person reads the claim and its paths, so the scheduler sends the task to them
+       * with one tick rather than retrying it.
+       */
+      uncheckedDone?: boolean;
+    };
 
 /** The task's pull request from `factory/build-<n>-<id>`, read live. */
 export interface PullFacts {
@@ -178,13 +200,15 @@ export type Notice =
 
 export type Action =
   /**
-   * Start build attempt `attempt` of board revision `board`, from the default branch's head;
-   * a repeat starts nothing new.
+   * Start build attempt `attempt` of run revision `board`, from the default branch's head; a
+   * repeat starts nothing new. `board` is the task's own run key when it has one
+   * (`TaskStatus.run_key`), else the board revision.
    */
   | { kind: "build"; task: string; attempt: number; board: string }
   /**
-   * Start fix round `round` (`fix_rounds + conflict_rounds`, so each round has its own) of board
-   * revision `board`, on the task's pull request, at `head`.
+   * Start fix round `round` (`fix_rounds + conflict_rounds`, so each round has its own) of run
+   * revision `board` (the task's own key when it has one, else the board revision), on the task's
+   * pull request, at `head`.
    * `comment` is the writer's `/fix` comment id (`cause: "writer"`, `TaskStatus.fix_comment`),
    * which the round reads again, a resent trigger included; absent on a review's or a conflict's
    * round, and on a writer's round dispatched before the status recorded it.
@@ -734,11 +758,14 @@ export function nextActions(
 }
 
 /**
- * The trigger that starts (or restarts) the task's current run, of board revision `board`: the
- * run is named by the revision (`buildRunId()`), so a re-plan never reuses the replaced board's.
- * A writer's round names its `/fix` comment (`TaskStatus.fix_comment`).
+ * The trigger that starts (or restarts) the task's current run: the run is named by the task's own
+ * revision (`TaskStatus.run_key`, the tip an amend wrote on top of) when it has one, else by the
+ * board revision `board` (`buildRunId()`). So a re-plan never reuses the replaced board's runs,
+ * an amended task's restart never reuses the runs its old entry had, and an untouched task's runs
+ * keep their ids. A writer's round names its `/fix` comment (`TaskStatus.fix_comment`).
  */
 function dispatch(task: TaskStatus, board: string): Action {
+  const revision = task.run_key ?? board;
   if (task.state === "fixing") {
     const fix = {
       kind: "fix" as const,
@@ -748,10 +775,10 @@ function dispatch(task: TaskStatus, board: string): Action {
       cause: task.fix_cause!,
       pr: task.pr!,
       head: task.head!,
-      board,
+      board: revision,
     };
     const comment = task.fix_comment;
     return comment === undefined ? fix : { ...fix, comment };
   }
-  return { kind: "build", task: task.id, attempt: task.attempt, board };
+  return { kind: "build", task: task.id, attempt: task.attempt, board: revision };
 }

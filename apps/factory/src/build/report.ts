@@ -20,6 +20,23 @@ export const buildSchema = z.object({
     .describe(
       "Markdown, a few short lines: Why (the problem), Behavior (before and after, in user terms), Risk (what could break and what you could not check in the sandbox). No file or test lists, no per-file walk-through, no restated task, no headings",
     ),
+  /**
+   * Set when the task's done conditions already hold on the default branch, with
+   * `implemented: false`: the paths that show it, and one line why. The builder reads the diff
+   * since the board's base before it builds (`base-diff.ts`), which is what tells it so. Optional,
+   * so a turn written against the older schema still parses.
+   */
+  already_done: z
+    .object({
+      paths: z
+        .array(z.string())
+        .describe("The paths on the default branch that show the task is done"),
+      why: z.string().describe("One line: why the done conditions already hold"),
+    })
+    .optional()
+    .describe(
+      "Set when the done conditions already hold on the default branch, with implemented false; leave out otherwise",
+    ),
   // Optional and unused, so a turn written against the old schema still validates.
   tests: z.array(z.string()).optional().describe("Unused; leave out"),
 });
@@ -59,12 +76,98 @@ export function recordedReport(report: BuildReport): RecordedReport {
 }
 
 /**
- * The pull request title of a task: the approved task's own title, defused. Cut before defusing,
- * as triage's titles are, so a keyword kept because text followed it never ends up at the cut.
+ * The literal text a title pattern asks for before its subject, so the task's title can be fitted
+ * into it: an alternation uses its first branch, an optional group is left out, an escaped
+ * character is its own, and the walk stops at the pattern's wildcard (a `.*` or `.+`) or at
+ * anything it cannot write out (a character class, a lookaround, a word boundary).
  */
-export function buildPrTitle(task: Pick<BoardTask, "id" | "title">, issue: number): string {
-  const title = neutralizeTitle(truncate(oneLine(task.title), 200));
-  return title || `Build ${task.id} of the plan for #${issue}`;
+function literalPrefix(pattern: string): string {
+  /** The index just past the group that opens at `start`, or -1 when it never closes. */
+  const groupEnd = (start: number): number => {
+    let depth = 0;
+    for (let index = start; index < pattern.length; index++) {
+      const char = pattern[index];
+      if (char === "\\") index++;
+      else if (char === "(") depth++;
+      else if (char === ")" && --depth === 0) return index + 1;
+    }
+    return -1;
+  };
+  /** The text before the first top-level `|` of a group's body. */
+  const firstBranch = (body: string): string => {
+    let depth = 0;
+    for (let index = 0; index < body.length; index++) {
+      const char = body[index];
+      if (char === "\\") index++;
+      else if (char === "(") depth++;
+      else if (char === ")") depth--;
+      else if (char === "|" && depth === 0) return body.slice(0, index);
+    }
+    return body;
+  };
+  let prefix = "";
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index]!;
+    if (index === 0 && char === "^") continue;
+    if (char === "$" || char === "[" || char === "|") break;
+    if (char === "*" || char === "+" || char === "?" || char === "{" || char === "}") break;
+    if (char === "." && (pattern[index + 1] === "*" || pattern[index + 1] === "+")) break;
+    if (char === "\\") {
+      const next = pattern[index + 1];
+      // A word or class escape (`\d`, `\w`, ...) is not a character to write out.
+      if (next === undefined || /[A-Za-z0-9]/.test(next)) break;
+      prefix += next;
+      index++;
+      continue;
+    }
+    if (char === "(") {
+      const end = groupEnd(index);
+      if (end < 0) break;
+      const body = pattern.slice(index + 1, end - 1);
+      const optional = pattern[end] === "?";
+      const lookaround = body.startsWith("?");
+      if (lookaround && !body.startsWith("?:")) break;
+      if (optional) {
+        // The group and its `?` are both left out.
+        index = end;
+        continue;
+      }
+      prefix += literalPrefix(firstBranch(lookaround ? body.slice(2) : body));
+      index = end - 1;
+      continue;
+    }
+    if (char === ")") break;
+    prefix += char;
+  }
+  return prefix;
+}
+
+/**
+ * `title` fitted into `pattern`, the repository's `pull_request.title_pattern`: a title that
+ * already matches is used as it is, else the pattern's literal prefix goes before the neutralized
+ * task title. A pattern the title cannot be fitted into leaves the title as it is.
+ */
+function fitTitle(pattern: string, title: string): string {
+  if (new RegExp(pattern).test(title)) return title;
+  const prefix = literalPrefix(pattern);
+  const fitted = `${prefix}${title}`;
+  return prefix !== "" && new RegExp(pattern).test(fitted) ? fitted : title;
+}
+
+/**
+ * The pull request title of a task: the approved task's own title, defused, fitted into the
+ * repository's title pattern when it sets one. Cut before defusing, as triage's titles are, so a
+ * keyword kept because text followed it never ends up at the cut.
+ */
+export function buildPrTitle(
+  task: Pick<BoardTask, "id" | "title">,
+  issue: number,
+  pattern: string | null = null,
+): string {
+  const title =
+    neutralizeTitle(truncate(oneLine(task.title), 200)) ||
+    `Build ${task.id} of the plan for #${issue}`;
+  return pattern === null ? title : fitTitle(pattern, title);
 }
 
 export interface BuildPrBodyInput {
@@ -88,6 +191,8 @@ export interface BuildPrBodyInput {
   website?: string | null;
   /** The gate verify ran (`SandboxAgent.verify()`); `vp run ready` when absent. */
   gate?: string;
+  /** Lines the repository's `pull_request.body_lines` requires, as written. */
+  bodyLines?: readonly string[];
 }
 
 /**
@@ -117,6 +222,7 @@ export function renderBuildPrBody(input: BuildPrBodyInput): string {
       `> This changes files that run in CI or at deploy time: ${input.sensitive.map((path) => inlineCode(path)).join(", ")}. Check them closely.`,
     );
   }
+  if (input.bodyLines && input.bodyLines.length > 0) lines.push("", ...input.bodyLines);
   lines.push(
     "",
     `Verified: \`${input.gate ?? "vp run ready"}\` passed in the factory sandbox.`,

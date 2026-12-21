@@ -122,6 +122,7 @@ import {
   questionsPrompt,
 } from "./prompt.ts";
 import {
+  boardChanges,
   closingMarker,
   renderAnswerNotes,
   renderCarryRefused,
@@ -544,7 +545,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                   ? await this.#implement(trigger as LabelTrigger, runId, tracked)
                   : trigger.kind === "bug"
                     ? await this.#bug(trigger as BugTrigger, runId, tracked)
-                    : await this.#plan(trigger as LabelTrigger, runId, tracked);
+                    : trigger.kind === "amend"
+                      ? await this.#amend(trigger, runId, tracked)
+                      : await this.#plan(trigger as LabelTrigger, runId, tracked);
     } catch (error) {
       const failedStep = rejectedStep(rejections, error);
       const late = timedOut(error, failedStep);
@@ -1417,6 +1420,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           answers_read_through: previous?.readThrough ?? 0,
         };
       }
+      // What the re-plan changed since the board it read, worked out here, where both boards
+      // exist: field by field, never as a text compare, which would show a whole brief as changed.
+      // Every later render shows it as stored, so an approval or an answer run shows the same
+      // list. It is null on a first plan, and on a re-plan of a questions revision.
+      const changes = boardChanges(input.previousBoard, input.boardTip, board);
+      if (changes !== null) board = { ...board, what_changed: changes };
       const { data: repository } = await github.rest.repos.get(this.#repo);
       const sha = await writeRevision(github, this.#repo, {
         repositoryId: repository.node_id,
@@ -2656,6 +2665,22 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       previous: loaded.board,
       resolved: loaded.resolved,
     });
+  }
+
+  /**
+   * An amend run (`amend`, a writer's `/plan` command, `plan/amend-command.ts`). The run that
+   * re-reads the comment and changes the board is later work of #264 (t05 to t07); until then the
+   * trigger is logged and the run does nothing else, so a `/plan` comment can never start a plan
+   * run in its place. It posts nothing, touches no label and starts no sandbox, and ends, as every
+   * run does, by advancing the board (the reconcile step). Only the comment's id is logged, never
+   * its body or its hash.
+   */
+  async #amend(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
+    const reason = "the factory does not run /plan commands yet";
+    await step.do("amend-not-run", async () => {
+      log("amend-not-run", { runId, comment: trigger.comment, sender: trigger.sender, reason });
+    });
+    return { status: "skipped", reason };
   }
 
   /**

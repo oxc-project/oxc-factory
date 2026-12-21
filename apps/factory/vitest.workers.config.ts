@@ -15,8 +15,10 @@ export default defineConfig({
     testTimeout: 30_000,
     // These tests load the Worker through its entry, which `--changed` does not follow, so it
     // would leave out the tests that run a change. With `--changed` (`test:changed`, a fix round's
-    // gate), any change but Markdown runs the whole group instead. No Workers test may read a
-    // Markdown file, or a docs-only round would skip it.
+    // gate), any change but Markdown runs the whole group instead. Markdown is bundled into the
+    // Worker now (`import.meta.glob` in `src/factory-skills.ts`), but no Workers test asserts the
+    // text of a default skill: the Node group's `factory-skills.test.ts` checks every bundled
+    // skill's rules, so a Markdown-only change still skips this group.
     forceRerunTriggers: ["**/!(*.md)"],
   },
 });

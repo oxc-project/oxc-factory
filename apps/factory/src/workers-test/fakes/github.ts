@@ -2,10 +2,11 @@
  * The fake GitHub API the Workers-runtime tests answer the factory's Octokit calls from.
  *
  * It is an in-memory repository: refs, commits, trees and blobs, issues with labels and comments,
- * pull requests with files and reviews, and the App's installations. A test seeds it
- * (`seedRepository`, `seedCommit`, `seedBranch`, `seedIssue`, `seedPullRequest`, ...) and the
- * factory's own writes — comments, labels, blobs, trees, commits, ref moves, merges — land in it,
- * so a later step or a later run reads what an earlier one wrote.
+ * pull requests with files and reviews, the App's installations, and the checks on a commit — its
+ * check runs, its commit statuses, the branch's classic protection and the rulesets that apply to
+ * it. A test seeds it (`seedRepository`, `seedCommit`, `seedBranch`, `seedIssue`,
+ * `seedPullRequest`, ...) and the factory's own writes — comments, labels, blobs, trees, commits,
+ * ref moves, merges — land in it, so a later step or a later run reads what an earlier one wrote.
  *
  * The handlers cover the Octokit surface the factory uses: `apps.*` (the App's installation and
  * installation tokens), `repos.*`, `issues.*`, `pulls.*`, `git.*`, `checks.*`, and the GraphQL
@@ -251,6 +252,8 @@ export interface SeedIssueOptions {
   title: string;
   body?: string;
   state?: "open" | "closed";
+  /** Why a closed issue closed, as GitHub's `state_reason` names it; `completed` by default. */
+  stateReason?: "completed" | "not_planned" | "reopened" | null;
   labels?: readonly string[];
   user?: string;
   assignees?: readonly string[];
@@ -306,6 +309,25 @@ export interface SeedPullOptions {
   autoMerge?: boolean;
   /** The pull request's issue events, as `SeedIssueOptions.events`. */
   events?: SeedIssueOptions["events"];
+}
+
+/** A check run on a commit, as `checks.listForRef` returns it. */
+export interface FakeCheckRun {
+  /** The commit it is on. */
+  sha: string;
+  name: string;
+  /** `queued`, `in_progress` or `completed`; a run that has not completed has no conclusion. */
+  status: string;
+  conclusion: string | null;
+}
+
+/** A commit status on a commit, as the combined status returns it. */
+export interface FakeCommitStatus {
+  /** The commit it is on. */
+  sha: string;
+  context: string;
+  /** `error`, `failure`, `pending` or `success`. */
+  state: string;
 }
 
 /** A collaborator's role on the repository, as GitHub's `role_name` names it. */
@@ -373,6 +395,22 @@ export class FakeGitHub {
   #installed = new Map<string, { private: boolean }>();
   #appSlug = "oxc-factory";
   #requests: { method: string; url: string }[] = [];
+  /** The check runs on each commit, oldest first, as `checks.listForRef` lists them. */
+  #checkRuns: FakeCheckRun[] = [];
+  /** The commit statuses on each commit, oldest first. */
+  #statuses: FakeCommitStatus[] = [];
+  /** The classic branch protection of each branch, by name, as `getBranch()` returns it. */
+  #protections = new Map<string, unknown>();
+  /** The rules that apply to each branch, by name, as the branch-rules API returns them. */
+  #rules = new Map<string, { type: string; parameters?: unknown }[]>();
+  /** The requests the fake answers with an error once, by method and the path's end. */
+  #failures: {
+    method: string;
+    path: string;
+    status: number;
+    headers?: Record<string, string>;
+    message?: string;
+  }[] = [];
 
   /** Every request the factory made through the fake, oldest first, for assertions. */
   get requests(): readonly { method: string; url: string }[] {
@@ -418,6 +456,28 @@ export class FakeGitHub {
     this.#tokenRequests = [];
     this.#installed.clear();
     this.#requests = [];
+    this.#checkRuns = [];
+    this.#statuses = [];
+    this.#protections.clear();
+    this.#rules.clear();
+    this.#failures = [];
+  }
+
+  /**
+   * Makes the next request to `method` whose path ends with `path` fail once with GitHub's 422, as
+   * a write GitHub refused does: a retry after it is answered as usual. A 5xx would be retried by
+   * Octokit itself, which no test wants. `status` answers another 4xx instead, such as the 410
+   * GitHub answers for a deleted issue, or a 403 with the rate limit's headers for a rate-limited
+   * read: Octokit's throttling retries that once, so a test seeds it twice to see the error.
+   */
+  failNext(
+    method: string,
+    path: string,
+    status = 422,
+    options: { headers?: Record<string, string>; message?: string } = {},
+  ): this {
+    this.#failures.push({ method, path, status, ...options });
+    return this;
   }
 
   /** Seeds the repository itself: its owner and name, and its default branch. */
@@ -471,6 +531,61 @@ export class FakeGitHub {
     return this;
   }
 
+  /**
+   * Seeds a check run on `sha`, as the checks API lists it: `status` defaults to `completed`,
+   * and `conclusion` to `success` when the run has completed.
+   */
+  seedCheckRun(options: {
+    sha: string;
+    name: string;
+    status?: string;
+    conclusion?: string | null;
+  }): this {
+    const status = options.status ?? "completed";
+    const conclusion =
+      options.conclusion === undefined
+        ? status === "completed"
+          ? "success"
+          : null
+        : options.conclusion;
+    this.#checkRuns.push({ sha: options.sha, name: options.name, status, conclusion });
+    return this;
+  }
+
+  /** Seeds a commit status on `sha`, as the combined status lists it: `success` by default. */
+  seedCommitStatus(options: { sha: string; context: string; state?: string }): this {
+    this.#statuses.push({
+      sha: options.sha,
+      context: options.context,
+      state: options.state ?? "success",
+    });
+    return this;
+  }
+
+  /**
+   * Seeds the classic branch protection of `branch`, as the branch API's `protection` returns
+   * it, e.g. `{ required_status_checks: { enforcement_level: "everyone", contexts: ["ci"] } }`.
+   */
+  seedBranchProtection(
+    branch: string,
+    protection: {
+      required_status_checks?: {
+        enforcement_level?: string;
+        contexts?: readonly string[];
+        checks?: readonly { context: string; app_id?: number | null }[];
+      };
+    },
+  ): this {
+    this.#protections.set(branch, protection);
+    return this;
+  }
+
+  /** Seeds the rules that apply to `branch`, as the branch-rules API returns them. */
+  seedBranchRules(branch: string, rules: readonly { type: string; parameters?: unknown }[]): this {
+    this.#rules.set(branch, [...rules]);
+    return this;
+  }
+
   /** Seeds an annotated tag `name` pointing at `sha`. */
   async seedTag(name: string, sha: string): Promise<string> {
     const tagSha = await objectId(`tag:${name}:${sha}`);
@@ -519,7 +634,7 @@ export class FakeGitHub {
       createdAt: created,
       updatedAt: options.updatedAt ?? created,
       closedAt: options.closedAt ?? null,
-      stateReason: options.state === "closed" ? "completed" : null,
+      stateReason: options.state === "closed" ? (options.stateReason ?? "completed") : null,
       closedBy: options.closedBy ?? null,
       lastEditedAt: options.lastEditedAt ?? null,
       titleRenamedAt: options.titleRenamedAt ?? null,
@@ -549,6 +664,36 @@ export class FakeGitHub {
       label,
     });
     issue.updatedAt = at;
+  }
+
+  /**
+   * Creates an issue as the App did, for `POST /issues`: the factory's own write, kept in the fake
+   * as GitHub keeps it, with the labels it asked for and the App as its author.
+   */
+  #createIssue(options: { title: string; body: string; labels: readonly string[] }): FakeIssue {
+    const number = [...this.#issues.keys()].reduce((most, one) => Math.max(most, one), 0) + 1;
+    const now = iso(new Date());
+    const issue: FakeIssue = {
+      number,
+      title: options.title,
+      body: options.body,
+      state: "open",
+      labels: options.labels.map((name) => this.#label(name)),
+      user: this.#user(`${this.#appSlug}[bot]`),
+      assignees: [],
+      comments: [],
+      events: [],
+      createdAt: now,
+      updatedAt: now,
+      closedAt: null,
+      lastEditedAt: null,
+      titleRenamedAt: null,
+      pullRequest: false,
+      stateReason: null,
+      closedBy: null,
+    };
+    this.#issues.set(issue.number, issue);
+    return issue;
   }
 
   /** Seeds a pull request, with the issue GitHub gives it. */
@@ -766,9 +911,21 @@ export class FakeGitHub {
   /** The handlers that answer the factory's GitHub calls from this repository. */
   handlers(): HttpHandler[] {
     return [
-      // Every call is recorded, then falls through to the handler that answers it.
+      // Every call is recorded, then falls through to the handler that answers it, unless a test
+      // asked for this one to fail once.
       http.all(`${API}/*`, ({ request }) => {
         this.#requests.push({ method: request.method, url: request.url });
+        const { pathname } = new URL(request.url);
+        const index = this.#failures.findIndex(
+          (failure) => failure.method === request.method && pathname.endsWith(failure.path),
+        );
+        if (index === -1) return undefined;
+        const [failure] = this.#failures.splice(index, 1);
+        const status = failure?.status ?? 422;
+        const message =
+          failure?.message ??
+          (status === 422 ? "Validation Failed" : status === 410 ? "Gone" : "Failed");
+        return HttpResponse.json({ message }, { status, headers: failure?.headers });
       }),
       http.post(`${API}/graphql`, async ({ request }) => await this.#graphql(request)),
       http.get(`${API}/repos/:owner/:repo/installation`, ({ params }) =>
@@ -801,10 +958,15 @@ export class FakeGitHub {
           ? notFound("branch")
           : HttpResponse.json(this.#branchJson(String(params.branch), sha));
       }),
-      http.get(`${API}/repos/:owner/:repo/branches/:branch/protection`, () =>
-        HttpResponse.json({ message: "Branch not protected" }, { status: 404 }),
+      http.get(`${API}/repos/:owner/:repo/branches/:branch/protection`, ({ params }) => {
+        const protection = this.#protections.get(String(params.branch));
+        return protection === undefined
+          ? HttpResponse.json({ message: "Branch not protected" }, { status: 404 })
+          : HttpResponse.json(protection);
+      }),
+      http.get(`${API}/repos/:owner/:repo/rules/branches/:branch`, ({ params }) =>
+        HttpResponse.json(this.#rules.get(String(params.branch)) ?? []),
       ),
-      http.get(`${API}/repos/:owner/:repo/rules/branches/:branch`, () => HttpResponse.json([])),
       http.get(`${API}/repos/:owner/:repo/collaborators/:username/permission`, ({ params }) => {
         const role = this.#permissions.get(String(params.username));
         if (role === undefined) return notFound("collaborator");
@@ -848,16 +1010,30 @@ export class FakeGitHub {
       ),
       http.get(`${API}/repos/:owner/:repo/commits/:ref/status`, ({ params }) => {
         const sha = this.#resolve(String(params.ref));
-        return sha === null
-          ? notFound("commit")
-          : HttpResponse.json({ state: "success", statuses: [], total_count: 0, sha });
+        return sha === null ? notFound("commit") : HttpResponse.json(this.#combinedStatus(sha));
       }),
-      http.get(`${API}/repos/:owner/:repo/commits/:ref/check-runs`, () =>
-        HttpResponse.json({ total_count: 0, check_runs: [] }),
-      ),
+      http.get(`${API}/repos/:owner/:repo/commits/:ref/check-runs`, ({ params, request }) => {
+        const sha = this.#resolve(String(params.ref));
+        if (sha === null) return notFound("commit");
+        const latest = new URL(request.url).searchParams.get("filter") === "latest";
+        return HttpResponse.json(this.#checkRunsJson(sha, latest));
+      }),
       http.get(`${API}/repos/:owner/:repo/issues`, ({ request }) =>
         HttpResponse.json(this.#listIssues(new URL(request.url).searchParams)),
       ),
+      http.post(`${API}/repos/:owner/:repo/issues`, async ({ request }) => {
+        const body = (await request.json()) as {
+          title?: string;
+          body?: string;
+          labels?: string[];
+        };
+        const issue = this.#createIssue({
+          title: body.title ?? "",
+          body: body.body ?? "",
+          labels: body.labels ?? [],
+        });
+        return HttpResponse.json(this.#issueJson(issue), { status: 201 });
+      }),
       http.get(`${API}/search/issues`, ({ request }) =>
         HttpResponse.json(this.#searchIssues(new URL(request.url).searchParams.get("q") ?? "")),
       ),
@@ -1492,11 +1668,59 @@ export class FakeGitHub {
     };
   }
 
+  /**
+   * The statuses on `sha`, newest first, and the combined status over them: one status per
+   * context, the latest, as GitHub's combined status holds them.
+   */
+  #combinedStatus(sha: string) {
+    const latest = new Map<string, FakeCommitStatus>();
+    for (const status of this.#statuses) {
+      if (status.sha === sha) latest.set(status.context, status);
+    }
+    const statuses = [...latest.values()].reverse().map((status, index) => ({
+      id: index + 1,
+      node_id: nodeId(`status-${sha}-${status.context}`),
+      context: status.context,
+      state: status.state,
+      sha,
+    }));
+    const states = statuses.map((status) => status.state);
+    const state =
+      states.includes("error") || states.includes("failure")
+        ? "failure"
+        : states.includes("pending") || states.length === 0
+          ? "pending"
+          : "success";
+    return { state, statuses, total_count: statuses.length, sha };
+  }
+
+  /**
+   * The check runs on `sha`, oldest first; with `latest`, only the newest run of each name, as
+   * the checks API's `filter=latest` answers.
+   */
+  #checkRunsJson(sha: string, latest: boolean) {
+    const runs = this.#checkRuns.filter((run) => run.sha === sha);
+    const kept = latest ? [...new Map(runs.map((run) => [run.name, run])).values()] : runs;
+    return {
+      total_count: kept.length,
+      check_runs: kept.map((run, index) => ({
+        id: index + 1,
+        node_id: nodeId(`check-run-${sha}-${run.name}-${index}`),
+        head_sha: sha,
+        name: run.name,
+        status: run.status,
+        conclusion: run.conclusion,
+      })),
+    };
+  }
+
   #branchJson(branch: string, sha: string) {
     const commit = this.#commits.get(sha);
+    const protection = this.#protections.get(branch);
     return {
       name: branch,
-      protected: false,
+      protected: protection !== undefined,
+      ...(protection === undefined ? {} : { protection }),
       commit: {
         sha,
         node_id: nodeId(sha),
@@ -1809,8 +2033,11 @@ export class FakeGitHub {
       .split(",")
       .map((label) => label.trim())
       .filter((label) => label !== "");
+    // Who opened it, as GitHub's `creator` filter names it: the App's own login, or a person's.
+    const creator = search.get("creator");
     return [...this.#issues.values()]
       .filter((issue) => state === "all" || issue.state === state)
+      .filter((issue) => creator === null || issue.user.login === creator)
       .filter((issue) => labels.every((name) => issue.labels.some((label) => label.name === name)))
       .sort((a, b) => b.number - a.number)
       .map((issue) => this.#issueJson(issue));

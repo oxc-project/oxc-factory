@@ -10,8 +10,17 @@ import {
 } from "./agents.ts";
 import { ownRepository } from "./captain/config.ts";
 import { route as routeCaptain } from "./captain/webhook.ts";
+import { readRepositoryConfig } from "./environment.ts";
+import { appCredentials, connectApp, createScopedToken, Octokit, parseRepo } from "./github.ts";
 import { describeError, log } from "./log.ts";
-import { routeBuildClosed, route as routePlan, type PlanTrigger } from "./plan/webhook.ts";
+import { fanOutMerged } from "./plan/merged.ts";
+import {
+  routeBuildClosed,
+  routeDefaultBranchMerged,
+  route as routePlan,
+  type MergedPull,
+  type PlanTrigger,
+} from "./plan/webhook.ts";
 import {
   isMergeCommand,
   route as routeRebase,
@@ -22,7 +31,12 @@ import {
   route as routeReview,
   type Trigger as ReviewTrigger,
 } from "./review/webhook.ts";
-import { route as routeTriage, type Trigger } from "./triage/webhook.ts";
+import {
+  readsRerunRules,
+  route as routeTriage,
+  type RerunRules,
+  type Trigger,
+} from "./triage/webhook.ts";
 import { isValidDeliveryId, verifySignature, type WebhookPayload } from "./webhook.ts";
 
 export { BuildAgent } from "./build/agent.ts";
@@ -31,6 +45,7 @@ export { BumpAgent } from "./bump-deps/agent.ts";
 export { BumpDepsWorkflow } from "./bump-deps/workflow.ts";
 export { CaptainAgent } from "./captain/agent.ts";
 export { CaptainWorkflow } from "./captain/workflow.ts";
+export { FilingAgent } from "./filing/agent.ts";
 export { PlanAgent } from "./plan/agent.ts";
 export { PlanWorkflow } from "./plan/workflow.ts";
 export { RebaseAgent } from "./rebase/agent.ts";
@@ -115,6 +130,73 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
   const result = await (await triageAgent(env, repository, requested.issue)).enqueue(trigger);
   log("triage-requested", { repo: repository, trigger, ...result });
   return Response.json(result, { status: 202 });
+}
+
+/**
+ * The re-run rules (`triage.rerun`) of the repository a triage delivery names, read live from its
+ * config at the default branch's head (`readRepositoryConfig()`), never from the delivery: only for
+ * a person's new comment on an open issue of a repository `TRIAGE_REPO` lists, the one delivery
+ * they decide, on a contents:read token for that repository alone, revoked after the read. A
+ * failed read fails the delivery; it never reads as some other rules.
+ */
+async function triageRerun(
+  env: Env,
+  repository: string | null,
+  event: string,
+  payload: WebhookPayload,
+  deliveryId: string,
+): Promise<RerunRules | undefined> {
+  if (repository === null || !readsRerunRules(event, payload)) return undefined;
+  // Only this handler holds the token, for this one read, and revokes it after: contents:read on
+  // this repository alone, which reads its config and default branch and nothing else.
+  const token = await createScopedToken(appCredentials(env), parseRepo(repository), {
+    contents: "read",
+  });
+  try {
+    const github = new Octokit({ auth: token.token });
+    return (await readRepositoryConfig(github, repository, deliveryId)).triage.rerun;
+  } finally {
+    await token.revoke().catch((error: unknown) => {
+      log("triage-rerun-token-revoke-failed", { deliveryId, ...describeError(error) }, "warn");
+    });
+  }
+}
+
+/**
+ * Wakes every open approved board after a pull request merged into the plan repository's default
+ * branch, whatever the delivery's primary route decided (`routeDefaultBranchMerged()`): most
+ * merges wake no board otherwise, since the relay forwards no merge the App made. Best effort: its
+ * errors are logged, and the delivery's response keeps the primary route's result and its 202.
+ */
+async function wakeBoards(
+  env: Env,
+  event: string,
+  payload: WebhookPayload,
+  planRepo: string | null,
+  deliveryId: string,
+): Promise<void> {
+  if (planRepo === null) return;
+  const route = routeDefaultBranchMerged(event, payload, planRepo);
+  if ("ignore" in route) return;
+  const merged: MergedPull = route.merged;
+  try {
+    const { github } = await connectApp(appCredentials(env), parseRepo(planRepo));
+    const result = await fanOutMerged({
+      github,
+      repo: planRepo,
+      merged,
+      deliveryId,
+      wake: async (trigger) =>
+        (await planAgent(env, planRepo, trigger.issue)).enqueueIfIdle(trigger),
+    });
+    log("plan-fan-out", { repo: planRepo, pr: merged.number, deliveryId, ...result });
+  } catch (error) {
+    log(
+      "plan-fan-out-failed",
+      { repo: planRepo, pr: merged.number, ...describeError(error) },
+      "error",
+    );
+  }
 }
 
 /**
@@ -214,7 +296,13 @@ async function webhook(request: Request, env: Env): Promise<Response> {
         ? plan!
         : agent === "review"
           ? routeReview(event, payload, reviewRepo ?? "", deliveryId)
-          : routeTriage(event, payload, triageRepo ?? "", deliveryId);
+          : routeTriage(
+              event,
+              payload,
+              triageRepo ?? "",
+              deliveryId,
+              await triageRerun(env, triageRepo, event, payload, deliveryId),
+            );
   if ("ignore" in routed) {
     log("webhook-ignored", {
       event,
@@ -223,6 +311,9 @@ async function webhook(request: Request, env: Env): Promise<Response> {
       agent,
       reason: routed.ignore,
     });
+    // A merge into the plan repository's default branch wakes the boards even when the primary
+    // route ignores it, as review's route ignores a closed pull request.
+    await wakeBoards(env, event, payload, planRepo, deliveryId);
     return Response.json({ disposition: "ignored", reason: routed.ignore }, { status: 202 });
   }
   const trigger = routed.trigger;
@@ -243,6 +334,9 @@ async function webhook(request: Request, env: Env): Promise<Response> {
               await triageAgent(env, triageRepo!, (trigger as Trigger).issue)
             ).enqueue(trigger as Trigger);
   log("webhook-routed", { event, action: payload.action, agent, trigger, ...result });
+  // After the primary enqueue, so the board whose own pull request merged is not started beside
+  // its own advance.
+  await wakeBoards(env, event, payload, planRepo, deliveryId);
   return Response.json(result, { status: 202 });
 }
 

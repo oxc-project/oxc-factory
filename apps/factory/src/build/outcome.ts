@@ -11,8 +11,26 @@ export type BuildResult =
   | { status: "pr-opened"; pr: number; url: string; ms: number }
   /** A draft task's diff, posted as comment `comment` on the issue; nothing was committed. */
   | { status: "drafted"; comment: number; url: string; ms: number }
-  /** `retry`: whether another attempt from a newer head could change it. */
-  | { status: "failed"; retry: boolean; reason: string; ms: number }
+  /**
+   * The task's change is already on the default branch, so the run opened no pull request.
+   * `by` is how the factory found it: `exact`, when the run's own change leaves the default
+   * branch's tree as it is, or `reported`, when the implementer said so (`already_done`) and the
+   * factory's check of that claim passed (`checkAlreadyDone()`). `paths` are the paths that show
+   * it, and `commits` the commits since the board's base that touched them.
+   */
+  | {
+      status: "already-on-main";
+      by: "exact" | "reported";
+      paths: string[];
+      commits: string[];
+      ms: number;
+    }
+  /**
+   * `retry`: whether another attempt from a newer head could change it. `unchecked_done`: the
+   * implementer claimed the task was already done, and the factory's check of the claim failed, so
+   * the scheduler sends the task to a person rather than retry it.
+   */
+  | { status: "failed"; retry: boolean; reason: string; ms: number; unchecked_done?: true }
   /** The status no longer names this attempt or round, or names no approved board now. */
   | { status: "superseded"; reason: string; ms: number };
 
@@ -36,8 +54,8 @@ const ACTIVE = new Set(["queued", "running", "paused", "waiting", "waitingForPau
  * Workflow shows. A recorded `superseded` run counts as a failure a retry may change, so the
  * scheduler never waits on it. A run that ended without a record failed in a way a retry may
  * change; one that completed without a record is read the same way, since only a recorded pull
- * request counts as built. `none` makes the scheduler send the trigger again; a repeat of one
- * that is queued starts nothing new.
+ * request or a task the default branch already covers counts as built. `none` makes the scheduler
+ * send the trigger again; a repeat of one that is queued starts nothing new.
  */
 export function runOutcome(recorded: BuildResult | null, live: LiveRun): RunOutcome {
   if (recorded) {
@@ -45,10 +63,22 @@ export function runOutcome(recorded: BuildResult | null, live: LiveRun): RunOutc
     if (recorded.status === "drafted") {
       return { kind: "succeeded", ms: recorded.ms, drafted: true };
     }
+    if (recorded.status === "already-on-main") {
+      // A task the default branch already covers is done: the scheduler closes it, no pull
+      // request and no retry.
+      return {
+        kind: "succeeded",
+        ms: recorded.ms,
+        alreadyOnMain: { commits: recorded.commits },
+      };
+    }
     return {
       kind: "failed",
       ms: recorded.ms,
       retry: recorded.status === "superseded" || recorded.retry,
+      ...(recorded.status === "failed" && recorded.unchecked_done === true
+        ? { uncheckedDone: true }
+        : {}),
     };
   }
   if (live.status === "missing") return { kind: "none" };

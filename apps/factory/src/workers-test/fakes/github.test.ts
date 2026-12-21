@@ -279,6 +279,69 @@ describe("the fake GitHub", () => {
     expect(pull.base.repo.default_branch).toBe("main");
   });
 
+  it("creates an issue as the App, and lists by creator and label", async () => {
+    fakeGitHub().seedIssue({ number: 5, title: "A person's", user: "maintainer" });
+    const result = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github, botLogin } = await connectApp(appCredentials(env), ref);
+      const { data } = await github.rest.issues.create({
+        ...ref,
+        title: "Factory: the default branch is red",
+        body: "<!-- oxc-factory:self-filed key-hash=0000000000000000 -->",
+        labels: ["factory: self-filed"],
+      });
+      const appIssues = await github.paginate(github.rest.issues.listForRepo, {
+        ...ref,
+        state: "all",
+        labels: "factory: self-filed",
+        creator: botLogin,
+      });
+      const personIssues = await github.paginate(github.rest.issues.listForRepo, {
+        ...ref,
+        state: "all",
+        creator: "maintainer",
+      });
+      return { created: data, appIssues, personIssues };
+    });
+
+    expect(result.created.user?.login).toBe("oxc-factory[bot]");
+    expect(
+      result.created.labels.map((label) => (typeof label === "string" ? label : label.name)),
+    ).toEqual(["factory: self-filed"]);
+    expect(result.appIssues.map((issue) => issue.number)).toEqual([result.created.number]);
+    expect(result.personIssues.map((issue) => issue.number)).toEqual([5]);
+    expect(fakeGitHub().issue(result.created.number)?.body).toContain("key-hash=");
+  });
+
+  it("fails one request when a test asks it to, and answers the retry as usual", async () => {
+    fakeGitHub().seedIssue({ number: 7, title: "The factory's", user: "oxc-factory[bot]" });
+    fakeGitHub().failNext("POST", `/${REPO}/issues/7/comments`);
+    const result = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const failed = await github.rest.issues
+        .createComment({ ...ref, issue_number: 7, body: "the first" })
+        .then(
+          () => null,
+          (error: { status?: number }) => error.status ?? 0,
+        );
+      const { data } = await github.rest.issues.createComment({
+        ...ref,
+        issue_number: 7,
+        body: "the retry",
+      });
+      return { failed, retry: data.body };
+    });
+
+    expect(result.failed).toBe(422);
+    expect(result.retry).toBe("the retry");
+    expect(
+      fakeGitHub()
+        .issue(7)
+        ?.comments.map((comment) => comment.body),
+    ).toEqual(["the retry"]);
+  });
+
   it("answers a null mergeable while it computes it, then the computed one", async () => {
     fakeGitHub().seedPullRequest({
       number: 9,
@@ -302,5 +365,75 @@ describe("the fake GitHub", () => {
     // GitHub computes a pull request's mergeable right after a merge: the first reads answer null,
     // then the computed one.
     expect(mergeable).toEqual([null, null, false]);
+  });
+
+  it("answers the seeded branch protection and rulesets", async () => {
+    fakeGitHub()
+      .seedBranchProtection("main", {
+        required_status_checks: { enforcement_level: "everyone", contexts: ["ci"] },
+      })
+      .seedBranchRules("main", [
+        { type: "merge_queue" },
+        {
+          type: "required_status_checks",
+          parameters: { required_status_checks: [{ context: "docs" }] },
+        },
+      ]);
+    const read = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const { data: branch } = await github.rest.repos.getBranch({ ...ref, branch: "main" });
+      const rules = await github.paginate(github.rest.repos.getBranchRules, {
+        ...ref,
+        branch: "main",
+        per_page: 100,
+      });
+      return {
+        protected: branch.protected,
+        contexts: branch.protection?.required_status_checks?.contexts ?? null,
+        rules: rules.map((rule) => rule.type),
+      };
+    });
+
+    expect(read).toEqual({
+      protected: true,
+      contexts: ["ci"],
+      rules: ["merge_queue", "required_status_checks"],
+    });
+  });
+
+  it("answers the seeded check runs, the newest of each name, and the seeded commit statuses", async () => {
+    const github = fakeGitHub();
+    github
+      .seedCheckRun({ sha: head, name: "ci", status: "in_progress", conclusion: null })
+      .seedCheckRun({ sha: head, name: "ci", conclusion: "failure" })
+      .seedCheckRun({ sha: head, name: "docs", conclusion: "neutral" })
+      .seedCommitStatus({ sha: head, context: "deploy", state: "pending" })
+      .seedCommitStatus({ sha: head, context: "deploy", state: "failure" });
+    const read = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const runs = await github.paginate(github.rest.checks.listForRef, {
+        ...ref,
+        ref: head,
+        filter: "latest",
+        per_page: 100,
+      });
+      const { data: status } = await github.rest.repos.getCombinedStatusForRef({
+        ...ref,
+        ref: head,
+      });
+      return {
+        runs: runs.map((run) => `${run.name}:${run.status}:${run.conclusion}`),
+        statuses: status.statuses.map((one) => `${one.context}:${one.state}`),
+        total: status.total_count,
+      };
+    });
+
+    // The checks API's latest filter answers one run per name, the newest.
+    expect(read.runs).toEqual(["ci:completed:failure", "docs:completed:neutral"]);
+    // The combined status holds the latest status of each context.
+    expect(read.statuses).toEqual(["deploy:failure"]);
+    expect(read.total).toBe(1);
   });
 });

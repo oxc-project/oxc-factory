@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { STEP_BUDGETS } from "../build/budget.ts";
-import { MAX_TASK_FILES } from "./board.ts";
+import { personTextsFor, renderCommands } from "../commands.ts";
+import { questionLine, taskLine } from "./answers.ts";
+import { MAX_QUESTIONS, MAX_TASKS, MAX_TASK_FILES } from "./board.ts";
 import {
   carryBoardText,
   carryPrompt,
@@ -12,6 +14,11 @@ import {
   questionsPrompt,
   SYSTEM_PROMPT,
 } from "./prompt.ts";
+
+/** How many times `part` appears in `text`, for a test that the reference is the only place. */
+function occurrences(text: string, part: string): number {
+  return text.split(part).length - 1;
+}
 
 const UNANSWERED = {
   question: "q1",
@@ -195,6 +202,37 @@ describe("the system prompt's size and dependency rules", () => {
     );
     expect(SYSTEM_PROMPT).toContain("search the clone for the files that read it");
     expect(SYSTEM_PROMPT).toContain("merge the two tasks or make one depend on the other");
+  });
+
+  it("takes the task and question caps from the board's own constants", () => {
+    expect(SYSTEM_PROMPT).toContain(`At most ${MAX_TASKS} tasks and ${MAX_QUESTIONS} questions.`);
+  });
+});
+
+describe("the system prompt's reference", () => {
+  it("renders the plan agent's share, each entry with its access rule", () => {
+    expect(SYSTEM_PROMPT).toContain(renderCommands("plan"));
+    for (const entry of personTextsFor("plan")) {
+      expect(SYSTEM_PROMPT).toContain(`\`${entry.text}\``);
+      expect(SYSTEM_PROMPT).toContain(`Where: ${entry.where}.`);
+      expect(SYSTEM_PROMPT).toContain(`Who: ${entry.who}.`);
+    }
+  });
+
+  it("names a text nowhere but the reference, and does not widen the plan", () => {
+    const reference = renderCommands("plan");
+    // The two quote-line patterns a comment quotes (`Question qN:` and `Task tNN:`) have no
+    // constant of their own, so the direction rule names them beside the reference.
+    const patterns: ReadonlySet<string> = new Set([questionLine("qN"), taskLine("tNN")]);
+    for (const entry of personTextsFor("plan")) {
+      const named = patterns.has(entry.text) ? 1 : 0;
+      expect(occurrences(SYSTEM_PROMPT, `\`${entry.text}\``)).toBe(
+        occurrences(reference, `\`${entry.text}\``) + named,
+      );
+    }
+    expect(SYSTEM_PROMPT).toContain("not a new permission");
+    expect(SYSTEM_PROMPT).toContain("you still return a plan and nothing else");
+    expect(SYSTEM_PROMPT).toContain("never claim the asker can");
   });
 });
 

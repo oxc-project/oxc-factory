@@ -12,6 +12,7 @@
  */
 import { inlineCode, neutralize } from "../markdown.ts";
 import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
+import type { DoneProblem } from "./base-diff.ts";
 import type { LegacyBuildTrigger } from "./trigger.ts";
 
 /** Where a run is, in the order a run goes through them. */
@@ -39,6 +40,13 @@ export type FailureWhy =
    * link, image or HTML in it renders. Runs recorded before the reason was kept have none.
    */
   | { kind: "not-implemented"; reason?: string }
+  /**
+   * The implementer claimed the task's done conditions already hold on the default branch
+   * (`already_done`), and the factory's check of the claim failed (`checkAlreadyDone()`).
+   * `problem` names the check it failed, `reason` is the claim's why-line (agent text: shown in an
+   * inline code span, one line, cut to `MAX_REASON_CHARS`), and `paths` the paths it cited.
+   */
+  | { kind: "already-done-unchecked"; problem: DoneProblem; reason: string; paths: PathList }
   /** Every implement turn, the first and each continuation, ran out of steps (`afterImplementTurn()`). */
   | { kind: "too-big"; turns: number; outOfTime?: boolean }
   /** The last implement turn, and each before it, ended without a report (`afterImplementTurn()`). */
@@ -150,7 +158,13 @@ export type ProgressEnd =
   /** A draft task's diff, posted as the issue's comment `comment`. */
   | { kind: "drafted"; comment: number }
   | { kind: "superseded" }
-  | { kind: "failed"; retry: boolean; why: FailureWhy };
+  | { kind: "failed"; retry: boolean; why: FailureWhy }
+  /**
+   * The default branch already holds the task's change, so the run opened no pull request: `by`
+   * is how the factory found it (`BuildResult`), and `commits` the commits since the board's base
+   * that cover it.
+   */
+  | { kind: "already-on-main"; by: "exact" | "reported"; commits: string[] };
 
 /** One run of the task, as the build agent keeps it. Times are epoch milliseconds. */
 export interface RunProgress {
@@ -454,6 +468,26 @@ export function noReportPhrase(
   return `the model ended ${ended} without returning its report${left}`;
 }
 
+/** The fixed phrase for the check an `already_done` claim failed. */
+export function doneProblemPhrase(problem: DoneProblem): string {
+  switch (problem) {
+    case "incomplete":
+      return "the list of what changed since the board's base is not complete";
+    case "source":
+      return "the board was written by a shortcut, with no planner's file list";
+    case "empty-changes":
+      return "the task names no changed file";
+    case "uncited":
+      return "the claim cites no path";
+    case "unlisted":
+      return "a cited path is not in the list";
+    case "sibling":
+      return "a cited path was changed by this board's own task";
+    case "uncovered":
+      return "the task's changed files are not all in the list";
+  }
+}
+
 /** The fixed phrase for `why`. */
 export function failurePhrase(why: FailureWhy): string {
   switch (why.kind) {
@@ -470,6 +504,12 @@ export function failurePhrase(why: FailureWhy): string {
       return reason
         ? `the implementer said the task cannot be built as approved: ${inlineCode(reason, { comment: true })}`
         : "the implementer said the task cannot be built as approved";
+    }
+    case "already-done-unchecked": {
+      const reason = why.reason ? implementerReason(why.reason) : "";
+      const said = reason ? `: ${inlineCode(reason, { comment: true })}` : "";
+      const cited = why.paths.total > 0 ? `; it cited ${paths(why.paths)}` : "";
+      return `the implementer said the task is already done on the default branch, and the factory's check failed (${doneProblemPhrase(why.problem)})${said}${cited}`;
     }
     case "too-big":
       return tooBigPhrase(why.turns, why.outOfTime);
@@ -555,6 +595,17 @@ function endPhrase(repo: string, issue: number, run: RunProgress, end: ProgressE
     }
     case "superseded":
       return `**Superseded** ${took}: the board no longer names this run.`;
+    case "already-on-main": {
+      const commits = end.commits
+        .map((sha) => inlineCode(sha.slice(0, 7), { comment: true }))
+        .join(", ");
+      const named = commits === "" ? "" : ` (commits ${commits})`;
+      const how =
+        end.by === "exact"
+          ? "the run's own change is already on the default branch"
+          : "the implementer showed the task's done conditions already hold on the default branch";
+      return `**Already on main** ${took}: ${how}${named}. The factory opened no pull request; the task is done.`;
+    }
     case "failed": {
       // The scheduler retries an attempt only while it has retries left, and follows a review's
       // or a conflict's round with another only while it has rounds left and its pull request

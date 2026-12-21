@@ -1,0 +1,281 @@
+/**
+ * The one place a Workflow step files a report, end to end: it asks the repository's filing object
+ * (`./agent.ts`) for a decision, reads the live state that decision needs, writes what it says,
+ * and reports the issue number back — all inside the caller's own `step.do`, so a retry repeats
+ * the whole of it and adds nothing.
+ *
+ * Every later step calls this helper and adds no GitHub write of its own: the advance's
+ * mark-failed and the review's post-incomplete (t04), the sweep's finds (t06, t07), the plan's
+ * (t08) and the queue's commands (t12). The credentials are the step's: this module never creates
+ * a token, and the object it asks holds none.
+ *
+ * Before every create it lists the App's own open `factory: self-filed` issues (by `creator`)
+ * and adopts one whose hashed marker matches the report's key: that is how a lost record, or a
+ * step that died after the create, finds the issue it made instead of filing a second one. Only
+ * open issues count, so the key's closed issue — the one this open replaces — is never adopted
+ * again. A match counts only when its author is the App and it carries the label; the search is
+ * never a full-text one.
+ *
+ * The day's note of a comment or a reopen is recorded through `filing.filed()` once the write
+ * succeeded, so a write that fails is tried again rather than counted as done.
+ */
+import { filingAgent } from "../agents.ts";
+import type { DeploymentCaps, RepositoryConfig } from "../environment.ts";
+import { ensureLabels, httpStatus, parseRepo, type Octokit, type RepoRef } from "../github.ts";
+import { log } from "../log.ts";
+import {
+  filingEnabled,
+  type FilingCaller,
+  type FilingDecision,
+  type KeyedIssue,
+} from "./decide.ts";
+import { hasSelfFiledLabel, SELF_FILED, SELF_FILED_LABEL } from "./labels.ts";
+import { reportKey, type IssueFacts, type Report } from "./report.ts";
+import { hasFiledMarker, repeatComment, repeatMarker } from "./text.ts";
+
+/** What a step gives the helper: its own client, the report, and what the repository asks for. */
+export interface FilingStepInput {
+  env: Env;
+  /** The App's client, connected in the step that calls this (`connectApp()`). */
+  github: Octokit;
+  /** The App's login (`<slug>[bot]`), for telling the App's own issues and comments from people's. */
+  botLogin: string;
+  report: Report;
+  /** The repository's config (`readRepositoryConfig()`): whether it asks for self filing, and its cap. */
+  config: RepositoryConfig;
+  /** The deployment's caps (`deploymentCaps()`), which cut the repository's cap. */
+  caps: DeploymentCaps;
+  /** The caller: its run and the step's name. */
+  caller: FilingCaller;
+  /** The step's clock, in epoch milliseconds; now by default. */
+  now?: number;
+  /** The website's URL (`WEBSITE_URL`), for the body's link. */
+  website?: string | null;
+}
+
+/** What the helper did: the decision (null with self filing off), and the issue the report is on. */
+export interface FilingStepResult {
+  decision: FilingDecision | null;
+  /** The issue the report is filed or commented on, once it is known; null for a record or a wait. */
+  issue: number | null;
+}
+
+/**
+ * Files `input.report` as the repository's config allows, and answers the decision and the issue.
+ * A repository with `agents.self_filing` off (`RepositoryConfig.agents.self_filing`, off by
+ * default) reads nothing and writes nothing.
+ */
+export async function fileReport(input: FilingStepInput): Promise<FilingStepResult> {
+  if (!filingEnabled(input.config)) return { decision: null, issue: null };
+  const { report, github, botLogin } = input;
+  const now = input.now ?? Date.now();
+  const key = reportKey(report);
+  const filing = filingAgent(input.env, report.repo);
+  const recorded = await filing.keyed(key);
+  const keyed = recorded === null ? null : await readKeyed(github, recorded.repo, recorded.issue);
+  const own = await readOwnIssue(github, report, botLogin);
+  const answer = await filing.decide({
+    report,
+    config: input.config,
+    caps: input.caps,
+    keyed,
+    own,
+    caller: input.caller,
+    now,
+    website: input.website ?? undefined,
+  });
+  const decision = answer.decision;
+  if (decision === null) return { decision: null, issue: null };
+  log("self-filed", {
+    runId: input.caller.run,
+    step: input.caller.step,
+    repo: report.repo,
+    kind: report.kind,
+    action: decision.action,
+  });
+  switch (decision.action) {
+    case "open": {
+      const ref = parseRepo(decision.repo);
+      const adopted = await adoptedIssue(github, ref, botLogin, key);
+      if (adopted !== null) {
+        // The issue already holds this report: a lost record, or a step that died after the create.
+        await filing.filed({ key, repo: decision.repo, issue: adopted });
+        return { decision, issue: adopted };
+      }
+      await ensureLabels(github, ref, await repositoryLabels(github, ref), [SELF_FILED]);
+      const { data } = await github.rest.issues.create({
+        ...ref,
+        title: decision.title,
+        body: decision.body,
+        labels: [SELF_FILED_LABEL],
+      });
+      await filing.filed({ key, repo: decision.repo, issue: data.number });
+      return { decision, issue: data.number };
+    }
+    case "comment":
+      await writeRepeat(github, botLogin, decision.repo, decision.issue, key, now);
+      await filing.filed({ key, repo: decision.repo, issue: decision.issue, noted: now });
+      return { decision, issue: decision.issue };
+    case "reopen":
+      await github.rest.issues.update({
+        ...parseRepo(decision.repo),
+        issue_number: decision.issue,
+        state: "open",
+        state_reason: "reopened",
+      });
+      await writeRepeat(github, botLogin, decision.repo, decision.issue, key, now);
+      await filing.filed({ key, repo: decision.repo, issue: decision.issue, noted: now });
+      return { decision, issue: decision.issue };
+    case "record":
+    case "wait":
+      return { decision, issue: null };
+  }
+}
+
+/** The repository's label names, as `ensureLabels()` takes them. */
+async function repositoryLabels(github: Octokit, ref: RepoRef): Promise<string[]> {
+  const labels = await github.paginate(github.rest.issues.listLabelsForRepo, {
+    ...ref,
+    per_page: 100,
+  });
+  return labels.map((label) => label.name);
+}
+
+/**
+ * The open issue `key` already filed: the App's own, labelled, holding the key's marker; else
+ * null. Only open issues count: the key's recorded issue, when the decision replaced it, is closed
+ * and must not be adopted in place of the new one.
+ */
+async function adoptedIssue(
+  github: Octokit,
+  ref: RepoRef,
+  botLogin: string,
+  key: string,
+): Promise<number | null> {
+  const issues = await github.paginate(github.rest.issues.listForRepo, {
+    ...ref,
+    state: "open",
+    labels: SELF_FILED_LABEL,
+    creator: botLogin,
+    per_page: 100,
+  });
+  const match = issues.find(
+    (issue) =>
+      issue.user?.login === botLogin &&
+      hasSelfFiledLabel(
+        issue.labels.map((label) => (typeof label === "string" ? label : (label.name ?? ""))),
+      ) &&
+      hasFiledMarker(issue.body, key),
+  );
+  return match?.number ?? null;
+}
+
+/** The key's recorded issue as GitHub has it now, or null when it is gone (404 or 410). */
+async function readKeyed(github: Octokit, repo: string, issue: number): Promise<KeyedIssue | null> {
+  try {
+    const { data } = await github.rest.issues.get({
+      ...parseRepo(repo),
+      issue_number: issue,
+    });
+    const open = data.state === "open";
+    const closedAt = data.closed_at === null ? null : Date.parse(data.closed_at);
+    return {
+      repo,
+      issue,
+      open,
+      closedReason: open ? null : closedReasonOf(data.state_reason),
+      closedAt: closedAt !== null && Number.isNaN(closedAt) ? null : closedAt,
+    };
+  } catch (error) {
+    if (isGone(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Whether GitHub answered that the issue is not there: 404 for one that never was (or that the App
+ * cannot see), 410 for one that was deleted. Either way the step goes on without it, rather than
+ * failing every later filing of the key.
+ */
+function isGone(error: unknown): boolean {
+  const status = httpStatus(error);
+  return status === 404 || status === 410;
+}
+
+/** GitHub's `state_reason`, as a decision reads it. */
+function closedReasonOf(reason: string | null | undefined): KeyedIssue["closedReason"] {
+  if (reason === "completed") return "completed";
+  if (reason === "not_planned") return "not-planned";
+  return reason === null || reason === undefined ? null : "other";
+}
+
+/** The issue a report came from, or null for a report with none of its own. */
+function ownIssueNumber(report: Report): number | null {
+  switch (report.kind) {
+    case "build":
+    case "plan":
+    case "stuck":
+    case "command":
+      return report.issue;
+    case "review":
+    case "main":
+    case "idle":
+    case "env":
+      return null;
+  }
+}
+
+/** The report's own issue, as the no-chains rule reads it: its labels, and whether the App wrote it. */
+async function readOwnIssue(
+  github: Octokit,
+  report: Report,
+  botLogin: string,
+): Promise<IssueFacts | null> {
+  const number = ownIssueNumber(report);
+  if (number === null) return null;
+  try {
+    const { data } = await github.rest.issues.get({
+      ...parseRepo(report.repo),
+      issue_number: number,
+    });
+    return {
+      labels: data.labels.map((label) => (typeof label === "string" ? label : (label.name ?? ""))),
+      app: data.user?.login === botLogin,
+    };
+  } catch (error) {
+    if (isGone(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Adds `at` to the one comment a repeat of `key` goes in, creating it the first time: an edit of
+ * the comment the App already marked, so a retry writes nothing twice. A repeat past
+ * `MAX_REPEAT_LINES` leaves the comment as it is: only the day's note records it.
+ */
+async function writeRepeat(
+  github: Octokit,
+  botLogin: string,
+  repo: string,
+  issue: number,
+  key: string,
+  at: number,
+): Promise<void> {
+  const ref = parseRepo(repo);
+  const marker = repeatMarker(key);
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...ref,
+    issue_number: issue,
+    per_page: 100,
+  });
+  const existing = comments.find(
+    (comment) => comment.user?.login === botLogin && comment.body?.startsWith(marker),
+  );
+  const body = repeatComment({ key, current: existing?.body ?? null, at });
+  if (body === null || body === existing?.body) return;
+  if (existing === undefined) {
+    await github.rest.issues.createComment({ ...ref, issue_number: issue, body });
+    return;
+  }
+  await github.rest.issues.updateComment({ ...ref, comment_id: existing.id, body });
+}

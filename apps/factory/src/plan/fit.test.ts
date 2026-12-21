@@ -2,19 +2,23 @@ import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
 import {
   MAX_ANSWER_CHARS,
+  MAX_QUESTIONS,
   MAX_SETTLED,
+  MAX_TASKS,
+  TASK_CHANGE_FIELDS,
   checkBoard,
   planFields,
   validatePlan,
   type Board,
   type BoardAnswer,
+  type BoardChanges,
   type BoardFeedback,
   type BoardQuestion,
   type PlanOutput,
   type QuestionsOutput,
   type SettledEntry,
 } from "./board.ts";
-import { checkCarry, mergeCarry } from "./carry.ts";
+import { MAX_CARRY_REASON_CHARS, checkCarry, mergeCarry } from "./carry.ts";
 import { recommendedAnswers } from "./answers.ts";
 import {
   MAX_COMMENT_CHARS,
@@ -26,7 +30,7 @@ import {
   worstQuestionsBytes,
   worstStatusBytes,
 } from "./fit.ts";
-import { renderStatus } from "./report.ts";
+import { MAX_CHANGED_ROWS, renderStatus } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
 
@@ -98,7 +102,7 @@ describe("checkPlan", () => {
     expect(result.ok).toBe(false);
     const [error] = result.ok ? [] : result.errors;
     expect(error).toMatch(
-      /^the plan is too long for its status comment, which shows the summary, the task titles, the done items, the questions, the settled answers and the out-of-scope list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
+      /^the plan is too long for its status comment, which shows the summary, the task titles, the done items, the questions, the settled answers, the out-of-scope list and a re-plan's what-changed list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
     );
   });
 
@@ -139,6 +143,51 @@ describe("checkPlan", () => {
     expect(worstStatusBytes(checked.plan)).toBeGreaterThan(worstStatusBytes(short.plan));
   });
 
+  it("counts the what-changed list a re-plan stores, and caps its rows", () => {
+    const checked = checkPlan(plan(["brief", "brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const valid = checked.plan;
+    /** A stored list as long as a re-plan can make it, with `added` tasks added. */
+    const record = (added: number): BoardChanges => ({
+      previous_sha: SHA,
+      summary: true,
+      tasks: valid.tasks.map((task) => ({ id: task.id, fields: [...TASK_CHANGE_FIELDS] })),
+      added: Array.from({ length: added }, (_, index) => ({
+        id: `t${index + 1}`,
+        title: "T".repeat(100),
+      })),
+      dropped: Array.from({ length: MAX_TASKS }, (_, index) => ({
+        id: `t${index + 1}`,
+        title: "T".repeat(100),
+      })),
+      questions: Array.from({ length: MAX_QUESTIONS }, (_, index) => ({
+        id: `q${index + 1}`,
+        removed: ["t01"],
+      })),
+      follow_ons: valid.tasks.map((task) => ({
+        id: task.id,
+        reason: "r".repeat(MAX_CARRY_REASON_CHARS),
+      })),
+    });
+    const render = (changes: BoardChanges) =>
+      renderStatus({
+        repo: "o/r",
+        board: { ...boardOf(valid), what_changed: changes },
+        sha: SHA,
+        branch: "factory/plan-1",
+        approval: null,
+      });
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    // The longest list a re-plan can store is shown, and inside the bound `worstStatusBytes()` counts.
+    const worst = render(record(MAX_TASKS));
+    expect(bytes(worst)).toBeGreaterThan(bytes(render({ ...record(0), dropped: [] })));
+    expect(bytes(worst)).toBeLessThanOrEqual(worstStatusBytes(valid));
+    // The rows are capped: a longer list, which no factory check writes, renders the cap's rows.
+    expect(bytes(render(record(MAX_CHANGED_ROWS + 100)))).toBe(
+      bytes(render(record(MAX_CHANGED_ROWS + 200))),
+    );
+  });
+
   it("counts the longest task feedback a re-plan can show", () => {
     const checked = checkPlan(plan(["brief"]), NO_POLICY);
     expect(checked.ok && worstStatusBytes(checked.plan)).toBeGreaterThan(20 * 300);
@@ -148,12 +197,12 @@ describe("checkPlan", () => {
     const questions = (char: string) =>
       Array.from({ length: 5 }, (_, i) => ({
         id: `q${i + 1}`,
-        text: char.repeat(1_000),
-        options: [char.repeat(300), char.repeat(300)],
+        text: char.repeat(500),
+        options: [char.repeat(150), char.repeat(150)],
         recommended: "a" as const,
       }));
-    const wide = plan(["a"], { summary: "漢".repeat(2_000), questions: questions("字") });
-    const narrow = plan(["a"], { summary: "x".repeat(2_000), questions: questions("y") });
+    const wide = plan(["a"], { summary: "漢".repeat(1_000), questions: questions("字") });
+    const narrow = plan(["a"], { summary: "x".repeat(1_000), questions: questions("y") });
     // The same number of characters: within the budget in ASCII, over it in UTF-8 bytes.
     expect(checkPlan(narrow, NO_POLICY).ok).toBe(true);
     expect(checkPlan(wide, NO_POLICY).ok).toBe(false);

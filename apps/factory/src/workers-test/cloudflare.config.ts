@@ -33,6 +33,7 @@ export default defineConfig({
       BuildAgent: exports.durableObject({ storage: "sqlite" }),
       RebaseAgent: exports.durableObject({ storage: "sqlite" }),
       RebaseQueueAgent: exports.durableObject({ storage: "sqlite" }),
+      FilingAgent: exports.durableObject({ storage: "sqlite" }),
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
       RunnerCoordinator: exports.durableObject({ storage: "sqlite" }),
       // The Workflow names are what the Worker looks runs up by; they match the production ones.
@@ -85,7 +86,10 @@ export default defineConfig({
         worker: WORKER,
         exportName: "RebaseQueueAgent",
       }),
+      FILING_AGENT: bindings.durableObject({ worker: WORKER, exportName: "FilingAgent" }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
+      /** The build cache's bucket, as in production: the tests' own bucket, local to the run. */
+      BUILD_CACHE: bindings.r2({ name: "factory-build-cache" }),
       RUNNER_COORDINATOR: bindings.durableObject({
         worker: WORKER,
         exportName: "RunnerCoordinator",
@@ -167,6 +171,8 @@ export default defineConfig({
        */
       FACTORY_MAX_INSTANCE: bindings.text("standard-4"),
       FACTORY_MAX_BUILD_MS: bindings.text(String(30 * 60 * 1000)),
+      // The filing cap, as in production: a test's repository asks for no more than this a day.
+      FACTORY_MAX_FILED_PER_DAY: bindings.text("5"),
       FACTORY_MAX_CACHE_BYTES: bindings.text(String(20 * 1024 ** 3)),
       /**
        * The sandbox backends a repository may ask for, as in production: both here, so the tests

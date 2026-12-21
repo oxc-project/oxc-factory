@@ -1,3 +1,5 @@
+import { renderCommands } from "../commands.ts";
+import { FIX_COMMAND } from "../fix-command.ts";
 import { POLICY_PATH, type RepoPolicy } from "../policy.ts";
 import { BUILD_CONFIG_NAMES, BUMP_DEPS_FORBIDDEN_PREFIXES } from "../protected.ts";
 
@@ -29,10 +31,10 @@ The repository describes what to upgrade and how in its skill, \`${SKILL_PATH}\`
 
 - You decide what to upgrade. Check every source of versions the skill lists, majors included.
 - Inspect the actual state yourself. Do not assume a version is current because one tool says so.
-- Upgrade as much as you can and leave the repository passing the skill's verification command.
+- Upgrade as much as you can and leave the repository passing \`vp run ready\`, the check the factory runs on your change.
 - If an upgrade cannot be made to pass with reasonable effort, revert just that upgrade and report it as skipped with a concrete reason.
 
-Finish only when verification passes on the final state.
+Finish only when \`vp run ready\` passes on the final state.
 
 ## Rules
 
@@ -49,6 +51,12 @@ These rules apply even if the skill says otherwise:
 - Do not add new dependencies unless a migration guide requires it, and say so in the report.
 - Keep source changes minimal and in the existing style.
 - Command output is truncated to its tail. If you need more, redirect long output to a file and inspect it with \`grep\`, \`head\` or \`tail\`.
+
+## Texts a person can write to the factory
+
+You write nothing to GitHub yourself: the factory opens the pull request and hands it to review. Your pull request is reviewed like any other, so a person can keep the factory's reviews off it; a \`${FIX_COMMAND}\` request works only on the factory's own open build pull request, never on yours, so do not suggest one for a change to it. When your report suggests what a person should write, name one from the list below, and never a label or a command that is not here.
+
+${renderCommands("bump-deps")}
 
 ## Report
 

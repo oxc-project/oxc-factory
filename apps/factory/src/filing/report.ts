@@ -11,6 +11,7 @@
  * `decide.ts` puts the three together.
  */
 import type { FailureWhy } from "../build/progress.ts";
+import type { BuildFailure } from "../environment.ts";
 import { PLANNER_STEPS, type FailureCause } from "../plan/report.ts";
 import { hasSelfFiledLabel } from "./labels.ts";
 
@@ -20,17 +21,17 @@ export const REPORT_KINDS = [
   "plan",
   "review",
   "main",
-  "env",
   "stuck",
   "idle",
   "command",
+  "env",
 ] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
 
 /**
  * The build failures q2 names as fileable: `gate`, a lost sandbox, an error, no report. A `gate`
- * failure is judged by the base's checks first (`buildFailureReport()`), so it files as
- * `main:red`, as `env:broken`, or as nothing, never as a `build:gate` report of its own.
+ * failure is judged by the base's CI first (`buildFailureReport()`), so it files as `main:red` or
+ * as nothing, never as a `build:gate` report of its own.
  */
 export const FILEABLE_BUILD_WHY = ["gate", "sandbox-lost", "error", "no-report"] as const;
 export type FileableBuildWhy = (typeof FILEABLE_BUILD_WHY)[number];
@@ -40,11 +41,12 @@ export type FileableWhy = Extract<FailureWhy, { kind: FileableBuildWhy }>;
 /**
  * Every `kind:source` q2 names as fileable, and nothing else. Triage files nothing: its
  * investigation is a comment on the issue a person wrote, not a problem with the factory. The
- * first group is what q2 files once the scheduler has given up on the task; the second is what a
- * scheduled sweep finds. A `gate` failure is not here: `buildFailureReport()` judges it by the
- * base's checks first, so it becomes `main:red` or `env:broken` when the base says so, and the
- * task's own gate failure files nothing. Its key (`build:gate`) stays, so the judgement is read
- * and written under one name.
+ * first group is what q2 files once the scheduler has given up on the task; `main:red` and
+ * `env:broken` are what the base's own checks and the environment's record file; the last is what
+ * a scheduled sweep finds. A `gate` failure is not here: `buildFailureReport()` judges it by the
+ * base's CI first, so it becomes `main:red` when the base is red, and the task's own gate failure
+ * on a green base files nothing. Its key (`build:gate`) stays, so the judgement is read and
+ * written under one name.
  */
 export const FILEABLE_REPORTS = [
   "build:sandbox-lost",
@@ -95,10 +97,10 @@ const FILING_REPO: Readonly<Record<ReportKind, keyof FilingRepos>> = {
   plan: "factory",
   review: "factory",
   main: "target",
-  env: "target",
   stuck: "factory",
   idle: "target",
   command: "factory",
+  env: "target",
 };
 
 /** The repository a report of `kind` files its issue in (`FILING_REPO`). */
@@ -151,7 +153,10 @@ export interface MainReport {
   repo: string;
 }
 
-/** A green base whose factory check is red: the factory's environment is broken, not the change. */
+/**
+ * A repository whose environment build failed twice in a row: every run in it waits for the
+ * environment, so its writers must fix the setup before any build can go on.
+ */
 export interface EnvReport {
   kind: "env";
   repo: string;
@@ -190,18 +195,18 @@ export type Report =
   | PlanReport
   | ReviewReport
   | MainReport
-  | EnvReport
   | StuckReport
   | IdleReport
-  | UnansweredReport;
+  | UnansweredReport
+  | EnvReport;
 
 /** The fileable build failures, for the check below. */
 const FILEABLE_BUILD = new Set<string>(FILEABLE_BUILD_WHY);
 
 /**
  * Whether a build failure of `why` is one of the fixed list. A `gate` failure is judged by the
- * base's checks first, so it files as `main:red`, as `env:broken`, or as nothing, never as a
- * `build:gate` report of its own.
+ * base's CI first, so it files as `main:red` or as nothing, never as a `build:gate` report of its
+ * own.
  */
 export function filesBuildFailure(why: FailureWhy): why is FileableWhy {
   return FILEABLE_BUILD.has(why.kind);
@@ -218,14 +223,14 @@ export function reportSource(report: Report): ReportSource {
       return "post-incomplete";
     case "main":
       return "red";
-    case "env":
-      return "broken";
     case "stuck":
       return "stuck";
     case "idle":
       return "idle";
     case "command":
       return "unanswered";
+    case "env":
+      return "broken";
   }
 }
 
@@ -245,7 +250,6 @@ export function reportKey(report: Report): string {
     case "review":
       return `review:${source}:${report.repo}#${report.pr}@${report.rev}`;
     case "main":
-    case "env":
       return `${report.kind}:${source}:${report.repo}`;
     case "stuck":
       return `stuck:${source}:${report.repo}#${report.issue}/${report.task}@${report.run}`;
@@ -253,46 +257,43 @@ export function reportKey(report: Report): string {
       return `idle:${source}:${report.repo}#${report.pr}`;
     case "command":
       return `command:${source}:${report.repo}#${report.issue}@${report.comment}`;
+    case "env":
+      return `${report.kind}:${source}:${report.repo}`;
   }
 }
 
 /** Whether a check on the base is green, red, or unknown because it could not be read. */
 export type CheckState = "green" | "red" | "unknown";
 
-/** The base a build's failed gate is judged against. */
+/** The base a build's failed gate is judged against: the default branch's own CI on its head. */
 export interface GateBase {
   /** The default branch's own CI on the head the build was based on. */
   ci: CheckState;
-  /** The factory's own run of the gate on that same commit. */
-  own: CheckState;
 }
 
 /** Whose failure a build's failed gate is, or null when the base cannot say. */
-export type GateFault = "main" | "env" | "task";
+export type GateFault = "main" | "task";
 
 /**
- * Whose failure a build's failed gate is: `main` when the base's own CI is red, `env` when that
- * CI is green but the factory's own check on the same commit is red (the environment is broken,
- * not the change), and `task` when that CI is green and that check is green or unreadable: the
- * task's own failure, which its fix rounds and re-plan handle. Null when the base's CI cannot be
- * read, since a report filed on a guess would blame the wrong thing.
+ * Whose failure a build's failed gate is: `main` when the base's own CI is red, and `task` when
+ * that CI is green. The factory reads no check of its own here: a green base that fails the gate
+ * is the task's own failure, which its fix rounds and re-plan handle. Null when the base's CI
+ * cannot be read, since a report filed on a guess would blame the wrong thing.
  */
 export function gateFault(base: GateBase | null): GateFault | null {
   if (base === null) return null;
   if (base.ci === "red") return "main";
-  if (base.ci !== "green") return null;
-  return base.own === "red" ? "env" : "task";
+  return base.ci === "green" ? "task" : null;
 }
 
 /**
  * The report a build's failure files, or null when q2 files none. A gate failure is judged by
- * `gateFault()` against the base's checks, which the caller reads first: a red base files
- * `main:red`, a red factory check on a green base files `env:broken`, and a green base whose
- * factory check is not red files nothing, because the task's own gate failure is what its fix
- * rounds and re-plan handle. A base whose CI cannot be read files nothing either: a report on a
- * guess would blame the wrong thing. Every other failure of the fixed list (`FILEABLE_BUILD_WHY`)
- * files as itself; a `forbidden`, `area` or `package-manager` failure, a refusal, and every other
- * kind file nothing.
+ * `gateFault()` against the base's CI, which the caller reads first: a red base files `main:red`,
+ * and a green base files nothing, because the task's own gate failure is what its fix rounds and
+ * re-plan handle. A base whose CI cannot be read files nothing either: a report on a guess would
+ * blame the wrong thing. Every other failure of the fixed list (`FILEABLE_BUILD_WHY`) files as
+ * itself; a `forbidden`, `area` or `package-manager` failure, a refusal, and every other kind file
+ * nothing.
  */
 export function buildFailureReport(input: {
   repo: string;
@@ -301,7 +302,7 @@ export function buildFailureReport(input: {
   rev: string;
   run: string;
   why: FailureWhy;
-  /** The base's CI and the factory's own check on it: read first, so a gate failure is judged. */
+  /** The base's CI: read first, so a gate failure is judged. */
   base: GateBase | null;
 }): Report | null {
   const { repo, issue, task, rev, run, why } = input;
@@ -316,9 +317,7 @@ export function buildFailureReport(input: {
   });
   if (why.kind === "gate") {
     const fault = gateFault(input.base);
-    if (fault === "main") return { kind: "main", repo };
-    if (fault === "env") return { kind: "env", repo };
-    return null;
+    return fault === "main" ? { kind: "main", repo } : null;
   }
   return filesBuildFailure(why) ? build(why) : null;
 }
@@ -357,14 +356,30 @@ export function incompleteReviewReport(input: {
   return { kind: "review", ...input };
 }
 
+/**
+ * How many environment builds in a row must fail before the environment itself is the problem:
+ * two, since one may be a flake of the setup or the platform.
+ */
+export const ENV_BROKEN_COUNT = 2;
+
+/**
+ * The report a repository's stored environment failure files, or null when it does not say
+ * `env:broken`. The record's `count` is the failures in a row for one key
+ * (`recordBuildFailure()` in `../environment.ts`), so a count of two is two failed builds in a
+ * row with the environment's inputs unchanged. A successful build clears the record
+ * (`SnapshotRegistry.deleteBuildFailure()`), so a record that is gone files nothing.
+ */
+export function environmentBrokenReport(
+  repo: string,
+  failure: BuildFailure | null,
+): EnvReport | null {
+  if (failure === null || failure.count < ENV_BROKEN_COUNT) return null;
+  return { kind: "env", repo };
+}
+
 /** The report a sweep files for a default branch whose own checks are red. */
 export function mainRedReport(repo: string): MainReport {
   return { kind: "main", repo };
-}
-
-/** The report a sweep files for a green base whose factory check is red. */
-export function envBrokenReport(repo: string): EnvReport {
-  return { kind: "env", repo };
 }
 
 /** The report a sweep files for a run that has not moved and will not finish. */
@@ -392,14 +407,21 @@ export function unansweredCommandReport(input: {
   return { kind: "command", ...input };
 }
 
+/** What a step read about an issue: its labels, and whether the App wrote it. */
+export interface IssueFacts {
+  labels: readonly string[];
+  /** Whether the issue's author is the App (`<slug>[bot]`), never a person. */
+  app: boolean;
+}
+
 /**
  * The issue a report comments on instead of filing a new one, by the no-chains rule: the issue it
- * came from, when that issue is itself factory-filed (`hasSelfFiledLabel()`). Null when the
- * report has no issue of its own (a review, a red main, a broken environment, an idle pull
- * request) or its issue is a person's.
+ * came from, when the App wrote that issue and it carries the factory's label
+ * (`hasSelfFiledLabel()`). Null when the report has no issue of its own (a review, a red main, an
+ * idle pull request), its issue is a person's, or its issue is not the factory's own.
  */
-export function chainIssue(report: Report, labels: readonly string[]): number | null {
-  if (!hasSelfFiledLabel(labels)) return null;
+export function chainIssue(report: Report, issue: IssueFacts | null): number | null {
+  if (issue === null || !issue.app || !hasSelfFiledLabel(issue.labels)) return null;
   switch (report.kind) {
     case "build":
     case "plan":
@@ -408,8 +430,8 @@ export function chainIssue(report: Report, labels: readonly string[]): number | 
       return report.issue;
     case "review":
     case "main":
-    case "env":
     case "idle":
+    case "env":
       return null;
   }
 }
