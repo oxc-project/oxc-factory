@@ -77,10 +77,13 @@ The status comment shows these things:
 - a line for each task to quote-reply, and one line for each of its done items;
 - what a re-plan changed, with a link that compares it with the board it read;
 - the questions;
+- the settled questions, each with its answer, newest first;
 - the out-of-scope list;
 - a refused re-plan's note, when one was refused.
 
 The brief, files, changes and done conditions of each task are on the board page of the website, which the id of each task links to. They are also in `board.json` at the revision shown. GitHub's UI did not save ticks on a status comment of about 33 KB, which showed every brief whole. So the comment stays well under that size.
+
+Two parts of the comment take only the room the rest leaves, so they never make a plan too long. The done items come first: their lines are cut, and at the least each keeps its `Task tNN done M:` start. The settled questions then show as many as fit, newest first, each whole. When some do not fit, one line after them says how many more are settled and links the board page, which shows every settled answer (or `board.json` when there is no website). So a re-plan at every cap, with the most settled questions a board holds, still fits.
 
 The factory checks the fit against the longest comment that the board can get. That means one of these two cases:
 

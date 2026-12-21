@@ -51,9 +51,10 @@ export const MAX_FEEDBACK = 20;
  * Most settled questions a board holds. Per q1 = a, each approval settles up to `MAX_QUESTIONS`
  * recommendations, and #237 was at six already. 16 covers a direction that settles two rounds of
  * design questions (`MAX_DESIGN_QUESTIONS` + `MAX_DESIGN_QUESTIONS`), a tasks board's five open
- * questions and one approval's five recommendations (6 + 5 + 5). The status comment's bound clips
- * each settled line so 16 fit, and the plan step refuses a plan whose carried settled list plus
- * its open questions pass it: the cap is a stop with a clear error, never a silent drop.
+ * questions and one approval's five recommendations (6 + 5 + 5). The status comment shows as many
+ * as the room it has left holds and links the board page for the rest (`settledLines()`), and the
+ * plan step refuses a plan whose carried settled list plus its open questions pass the cap: the
+ * cap is a stop with a clear error, never a silent drop.
  */
 export const MAX_SETTLED = 16;
 
