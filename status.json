@@ -11,8 +11,8 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 0,
-      "tasks": 6
+      "rounds": 1,
+      "tasks": 7
     },
     "needs_person": {
       "tasks": 0,
@@ -143,10 +143,10 @@
       "pr": 329,
       "reason": null,
       "review_counted": "f2c63531448b316695439fee4ddc30c36e9fab38",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -157,15 +157,7 @@
       "id": "t08",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "AGENTS.md",
-          "apps/factory/src/commands.ts",
-          "docs/agents/plan.md"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     }
   ],
   "version": 1
