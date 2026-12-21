@@ -939,3 +939,80 @@ describe("TaskDetails", () => {
     }
   });
 });
+
+describe("a bump board", () => {
+  /**
+   * The week's board as the plan agent writes it (`bumpBoard()` in the factory's
+   * `plan/implement.ts`): one task, the whole repository as its area, and the factory's own
+   * hand-off as the approver. Its `source` says `bump`, which the page does not read: it shows
+   * every board the same way.
+   */
+  function bumpBoard(overrides: Record<string, unknown> = {}) {
+    return board({
+      summary:
+        "The factory's weekly dependency upgrade, filed as issue #43: one task, built without a planner run and approved as the hand-off's own.",
+      questions: [],
+      answers: [],
+      out_of_scope: [],
+      tasks: [
+        {
+          ...task("t01"),
+          title: "Upgrade dependencies: week of 2026-12-07",
+          files: ["**"],
+          brief:
+            "The factory's weekly dependency upgrade, filed as issue #43: follow `.agents/skills/bump-deps/SKILL.md`.",
+          done: [
+            "Every version `.agents/skills/bump-deps/SKILL.md` lists is at its newest allowed version, or the pull request says why it is left alone.",
+            "`vp run ready` passes on the final state.",
+          ],
+        },
+      ],
+      source: "bump",
+      ...overrides,
+    });
+  }
+
+  const HAND_OFF = "the factory's weekly upgrade hand-off";
+
+  test("the board page renders the week's task and the hand-off's approval", () => {
+    const view = boardView(REPO, 43, {
+      tip: C,
+      board: JSON.stringify(bumpBoard()),
+      status: JSON.stringify(status([entry("t01", { state: "building", attempt: 1 })])),
+      approval: JSON.stringify({
+        approved_sha: C,
+        by: HAND_OFF,
+        event_id: 9,
+        at: "2026-12-07T02:00:00Z",
+      }),
+    });
+    expect(view.warnings).toEqual([]);
+    expect(view.tasks.map((shown) => [shown.id, shown.title, shown.files])).toEqual([
+      ["t01", "Upgrade dependencies: week of 2026-12-07", ["**"]],
+    ]);
+    expect(view.tasks[0]?.done).toHaveLength(2);
+    expect(view.tasks[0]?.status).toMatchObject({ state: "building", attempt: 1 });
+    expect(view.approval).toEqual({
+      approvedSha: C,
+      by: HAND_OFF,
+      at: "2026-12-07T02:00:00Z",
+    });
+    expect(boardState(view)).toBe("building");
+    const shown = view.tasks[0];
+    if (!shown) throw new Error("t01 is not on the board");
+    const html = renderToStaticMarkup(createElement(TaskDetails, { task: shown }));
+    expect(html).toContain("Upgrade dependencies: week of 2026-12-07");
+    expect(html).toContain("<h4>Done when</h4>");
+  });
+
+  test("the week's board before the build starts reads as approved, not planned", () => {
+    // A re-delivered cron joins the board; the approval is what starts its one task.
+    const view = boardView(REPO, 43, {
+      tip: C,
+      board: JSON.stringify(bumpBoard()),
+      status: null,
+      approval: JSON.stringify({ approved_sha: C, by: HAND_OFF, event_id: 9, at: "x" }),
+    });
+    expect(boardState(view)).toBe("approved");
+  });
+});

@@ -31,7 +31,7 @@ The agent gets these as its task:
 - the task's brief, done conditions and file area, with the plan's summary for context;
 - the recorded answers of the detail questions whose `tasks` name the task (`answersForTask()`), and of any detail question that names no tasks at all (one planned before questions named tasks). That one is shown to every task, because its answer is recorded as a patch that no other build would see. They come after the brief, as data, with the rule that an answer wins over the brief where they differ. A fix round shows them too. A writer ticked them after the plan, and the factory recorded them in a patch with no re-plan (see [plan](plan.md)). So the planner writes a brief that follows the question as `per qN`, and does not bake its recommendation in.
 
-On an `implement: run` board ([plan](plan.md#implement-run)), the task is the issue's own title and body, and its area is every path. On a bug hand-off's board ([plan](plan.md#bugs)), the brief is the bug's title and the triage agent's investigation, and the area is every path too. The one task of either board gets the largest step budget, since no planner sized it.
+On an `implement: run` board ([plan](plan.md#implement-run)), the task is the issue's own title and body, and its area is every path. On a bug hand-off's board ([plan](plan.md#bugs)), the brief is the bug's title and the triage agent's investigation, and the area is every path too. On a bump board ([plan](plan.md#the-weekly-dependency-upgrade)), the task is the week's dependency upgrade, and its area is every path as well. The one task of any of these boards gets the largest step budget, since no planner sized it.
 
 **What merged since the board was planned.** A task built long after its board was planned must not redo work that already landed. So the prompt shows the diff since the board's base, in the task's area, before the task:
 
@@ -50,7 +50,7 @@ The prompt then asks the implementer to read the code and the area's recent hist
 
 A first attempt and a conflict's round read the diff, since both build on the default branch's head. A review's or a writer's fix round works on the pull request, so its prompt is unchanged. An implementer that finds the work already there reports `already_done` (see [Already on the default branch](#already-on-the-default-branch)).
 
-**Time and steps.** The agent has two hours. It has a budget of tool steps by the task's size: 100 for S, 175 for M, 250 for L and for an `implement: run` task, 80 for the turn that fixes `vp run ready`, and 60 for the self-review turn. A fix round for review findings or a writer's `/fix` changes a change already built, so its budget is smaller: 50, 80 and 120. A conflict's round rebuilds the task on the new default branch, so it keeps the build's budget. The prompt states the budget.
+**Time and steps.** The agent has two hours. It has a budget of tool steps by the task's size: 100 for S, 175 for M, 250 for L and for a shortcut's task (an `implement: run`, a bug's or the week's upgrade), 80 for the turn that fixes `vp run ready`, and 60 for the self-review turn. A bump task's first turn gets three hours instead, and the largest budget (`BUMP_STEP_BUDGET` in `src/build/budget.ts`). A fix round for review findings or a writer's `/fix` changes a change already built, so its budget is smaller: 50, 80 and 120. A conflict's round rebuilds the task on the new default branch, so it keeps the build's budget. The prompt states the budget.
 
 **Continuations.** When the agent runs out of steps, it can only return its report. There are two cases that lead to a continuation:
 
@@ -155,6 +155,19 @@ Each write reads the runs of every task from their build agents. It reads them a
 ## Bugs
 
 A bug board's task comes from the triage agent's investigation of a bug it confirmed and reproduced. The brief is the bug's title, and its summary, reproduction, root cause and the files it names ([plan](plan.md#bugs)). The area is every path. So the build checks it as it checks an `implement: run` board. It refuses the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time. A bug board waits for a writer's `plan: approved`, unless the repository opts into the [bug fast path](triage.md#the-bug-fast-path): then the hand-off approves the board it writes, and this agent starts with no writer in between. A person merges the pull request, unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
+
+## Bump tasks
+
+A bump board's task is the weekly dependency upgrade ([bump-deps](bump-deps.md)). Its `source` is `bump`, its brief sends the builder to the repository's [bump-deps skill](../../.agents/skills/bump-deps/SKILL.md), and its area is every path.
+
+The task builds as any other, with these differences:
+
+- The prompt pastes the bump-deps skill beside the build skill, read at the cloned head through the API as the build skill is.
+- Its first implement turn gets the largest step budget and three hours (`BUMP_STEP_BUDGET`, `BUMP_STEP_MS`), since the upgrade moves many versions and fixes what breaks.
+- The factory checks the change against the upgrade's own rules instead of a planned task's (`bumpChangeRefusal()` in `src/build/bump.ts`). It refuses the floor (`bumpDepsForbidden()`: `.agents/`, `.vite-hooks/`, `.npmrc`, `.pnpmfile.*`, patch files, the YAML and JSON5 project manifests, and every path `patchedDependencies` names), a manifest change that is not a registry version, and anything under `.github/` but an existing action's re-pin whose tag resolves to its commit. A refused change ends the task as `needs-person` (`bump-change-rejected`), and the attempt is not retried.
+- Its pull request shows the upgrade report the implement turn wrote (`upgraded`, `skipped`, `codeChanges`) beside the summary, and a fix round keeps it current.
+
+The board has one task, `t01`, and its approval is the factory's own hand-off, so it starts as soon as the approval is recorded. Its pull request merges under the policy's `auto_merge["bump-deps"]` list rather than `auto_merge["planned-task"]` (see [review](review.md#when-the-factory-merges)).
 
 ## Drafts
 
