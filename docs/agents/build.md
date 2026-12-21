@@ -6,7 +6,7 @@ For each attempt:
 
 1. It reads the board from its branch and checks it again. These must all hold. The board is still approved at the same commit. It passes its checks against the default branch's [policy](policy.md). The factory builds the task, not a person. The board's build status (`status.json`) names this attempt as the task's current one. If any of these fails, the attempt stops, and the scheduler decides what happens next.
 2. It clones the head of the default branch. It reads the policy and the skill, [`.agents/skills/build/SKILL.md`](../../.agents/skills/build/SKILL.md), from the default branch through the GitHub API. An invalid policy, or no skill, fails the attempt.
-3. The agent builds the task. See [The build turn](#the-build-turn).
+3. The factory compares the board's base with the cloned head, so the prompt can list what merged since the plan. The agent builds the task. See [The build turn](#the-build-turn).
 4. The factory checks the change. See [The factory's checks](#the-factorys-checks).
 5. The agent reviews its own change and fixes what a reviewer would block on. See [The self-review turn](#the-self-review-turn).
 6. It commits the change on the cloned commit, to `factory/build-<issue>-<task id>`. It opens or updates a pull request from it, after it checks the approval again. Someone else's commit or pull request on the branch fails the attempt. The factory never moves the branch over it. The pull request's description has these parts, in this order:
@@ -31,6 +31,22 @@ The agent gets these as its task:
 - the recorded answers of the detail questions whose `tasks` name the task (`answersForTask()`), and of any detail question that names no tasks at all (one planned before questions named tasks). That one is shown to every task, because its answer is recorded as a patch that no other build would see. They come after the brief, as data, with the rule that an answer wins over the brief where they differ. A fix round shows them too. A writer ticked them after the plan, and the factory recorded them in a patch with no re-plan (see [plan](plan.md)). So the planner writes a brief that follows the question as `per qN`, and does not bake its recommendation in.
 
 On an `implement: run` board ([plan](plan.md#implement-run)), the task is the issue's own title and body, and its area is every path. On a bug hand-off's board ([plan](plan.md#bugs)), the brief is the bug's title and the triage agent's investigation, and the area is every path too. The one task of either board gets the largest step budget, since no planner sized it.
+
+**What merged since the board was planned.** A task built long after its board was planned must not redo work that already landed. So the prompt shows the diff since the board's base, in the task's area, before the task:
+
+- the two commit shas: the commit the board was planned at (`base_sha`), and the commit this run cloned, so the implementer can read the range itself;
+- how many commits the compare lists between them, and the changed paths in the task's area, at most 50 of them, in a `<base-diff>` block. The paths are data, wrapped as the rest of the board's text is, so none of them can widen the area or add a done condition;
+- beside a path that one of this board's own pull requests changed, the factory's mark of which: `(already changed by this board's pull request #12)`. A sibling's work is not this task's.
+
+The list is shown only when the factory knows it is whole. It is incomplete, and the prompt then shows no list and says so, in these cases:
+
+- GitHub refused the compare (404 or 422: the base is gone, or shares no history with the head);
+- GitHub cut the file list at its cap, or the compare's status is not `ahead` or `identical`;
+- a sibling pull request's own file list was cut at GitHub's limit, so a path of the board's own may be missing from the marks.
+
+The prompt then asks the implementer to read the code and the area's recent history instead. So a task whose part may already be merged is never taken for done from a list that misses it.
+
+A first attempt and a conflict's round read the diff, since both build on the default branch's head. A review's or a writer's fix round works on the pull request, so its prompt is unchanged. An implementer that finds the work already there reports `already_done` (see [Already on the default branch](#already-on-the-default-branch)).
 
 **Time and steps.** The agent has two hours. It has a budget of tool steps by the task's size: 100 for S, 175 for M, 250 for L and for an `implement: run` task, 80 for the turn that fixes `vp run ready`, and 60 for the self-review turn. A fix round for review findings or a writer's `/fix` changes a change already built, so its budget is smaller: 50, 80 and 120. A conflict's round rebuilds the task on the new default branch, so it keeps the build's budget. The prompt states the budget.
 
@@ -93,6 +109,23 @@ The turn records no verdict. Only the review agent's verdict on the head of the 
 
 Its cost is the turn's steps, its sandbox time, the `vp run ready` after it, and the verified change read into the run's own state before the turn, so the run can keep it. The builds comment shows the step as reviewing its own change.
 
+## Already on the default branch
+
+The default branch may already hold the task's work: a sibling task's merge can do it, or a person's own pull request. A run then ends `already-on-main`, in one of two ways:
+
+- **Its own change is already there.** The run commits its change on the cloned commit. When that tree leaves the default branch's tree as it is, the default branch holds exactly that change, and the run opens no pull request. A run that read no list since the board's base cannot name the commits that cover the task, so it fails as it did before this check existed.
+- **The implementer reported it.** The implementer ends its turn with `implemented: false` and `already_done`, which holds the paths on the default branch that show the done conditions hold, and one line why. The claim alone is never trusted: the factory checks it, and every one of these must hold.
+  - The list since the board's base is complete, so it misses no merged part of the task.
+  - The board is a planned one. An `implement: run` board and a bug board are a shortcut's (`source`), and no planner named what their task changes.
+  - The task's `changes` is not empty, and each entry matches a path in the list, as written or as a path ending `/<entry>`. A file the task creates is not on the default branch, so the task is not done.
+  - The claim cites at least one path, each is in the list, and none is a path this board's own tasks changed. A sibling's work is not this task's.
+
+A claim that passes ends the run `already-on-main`, and the run opens no pull request. A claim that fails ends the run as a failure that no retry can change. The builds comment shows the check it failed in a fixed phrase, with the claim's why-line and the paths it cited, both as data.
+
+**What happens next.** The scheduler closes a task that ended `already-on-main` as merged, with no pull request, and records the commits since the board's base that touched the paths which show it (at most ten). Its dependencies start as after any merge (see [plan](plan.md#what-the-advance-reads-of-the-default-branch)). A claim that failed sends the task to a person instead: the status comment shows one close-out box for it, `already on the default branch`, and one tick from someone who can push closes the task out as merged, with no pull request. A writer's `/fix` restarts the task on its pull request instead, and the claim goes.
+
+**A conflict's round.** A round that rebuilds a task on the default branch after a conflict can end this way too. Its pull request is then no longer needed, so the factory closes it: one comment names the commits since the board's base that cover the task, then the close follows. The comment carries a marker, so a retried step writes it once. The pull request is read again first, so one that merged or closed since is left alone. This is best effort: the task is done either way, and a person can close the pull request.
+
 ## Progress on the issue
 
 The direction issue has one builds comment. Every run of every task edits it as it goes. It has a section for each task that has run. In a section, there is a line for each attempt and fix round. It shows the newest five. It shows fewer when the comment would pass GitHub's size limit, and it counts the older ones. A line shows:
@@ -101,9 +134,10 @@ The direction issue has one builds comment. Every run of every task edits it as 
 - the step it is in (preparing the sandbox, implementing, verifying, fixing what `vp run ready` reported, reviewing its own change, opening the pull request), and since when;
 - the time so far.
 
-When a run ends, its line shows the pull request it opened or pushed to, or why it failed. These are the reasons it can show:
+When a run ends, its line shows the pull request it opened or pushed to, that the default branch already holds the change (with the commits that cover it), or why it failed. These are the reasons it can show:
 
 - the agent's own reason, when it said the task cannot be built. It is on one line, cut to 300 characters, as inline code so nothing in it renders;
+- that its `already_done` claim did not hold: the check it failed, its why-line and the paths it cited;
 - that it kept running out of steps;
 - that the model kept ending its turns without a report;
 - that the model kept refusing the task without enough work or a real reason;
@@ -153,7 +187,7 @@ A `/fix` is a request, not a start. The [review](review.md) agent hands it to th
   - From the second round on, it also gets the earlier round's findings, with how the review judged each one (resolved or still open) and why.
   - Every piece is capped as the review's findings are, and wrapped as data in a tag that the factory's compaction already names (`<review>` for the review and the earlier round, `<body>` for the implementer's report). So none of it can close its wrapper, widen the task's area or add a done condition.
   - The suggestions come after the blocking findings, marked optional. A round whose review blocks still sees what the review only suggested, and says in its summary what it left.
-- **After a conflict,** the agent rebuilds the task on the head of the default branch. It fetches the old head, to read its change from.
+- **After a conflict,** the agent rebuilds the task on the head of the default branch. It fetches the old head, to read its change from. A round that finds the default branch already holds the task ends `already-on-main`, and the factory closes its pull request (see [Already on the default branch](#already-on-the-default-branch)).
 - **After a `/fix`,** the agent gets the comment's request, read again by its id. It commits on top of the head of the pull request. The text is the writer's own words. It is wrapped as data in the prompt, like a review's findings, and is never instructions. It cannot widen the task's area or change the rules the agent works by. When a review's or a conflict's round and a `/fix` both want the same round, the review's or conflict's round wins.
 
 A round checks its change like a build. It checks the area and policy again on every path that the pull request then changes. The branch moves only from the head that the round started from.
