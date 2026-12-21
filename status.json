@@ -1,7 +1,7 @@
 {
   "board_sha": "805ac8c1f6f664e3a1df3d756322757a7f9a8582",
-  "budget_ms": 43200000,
-  "handled_resume": 39812767865,
+  "budget_ms": 89268568,
+  "handled_resume": 40070089736,
   "measures": {
     "findings": {
       "blocking": 0,
@@ -20,8 +20,8 @@
     }
   },
   "sandbox_ms": 46068568,
-  "state": "stopped",
-  "stopped": "budget",
+  "state": "building",
+  "stopped": null,
   "tasks": [
     {
       "attempt": 0,
@@ -74,7 +74,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -83,10 +83,10 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -95,7 +95,7 @@
       "id": "t05",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
