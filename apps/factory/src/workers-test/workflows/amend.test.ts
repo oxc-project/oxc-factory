@@ -9,10 +9,12 @@
  * that ends every run changes no state, and what a test reads is what the amend did.
  *
  * A `/plan drop` removes its task with no planner and no sandbox, keeps every other task's status
- * and the approval, and shows the amend in the status comment. Every `/plan` comment above the
- * board's mark is handled once, in id order, by the amend run or by the reconcile step that ends
- * any other run, so a delivery the queue dropped loses nothing. Refusals post one fixed note; a
- * bot or someone who cannot push gets none.
+ * and the approval, and shows the amend in the status comment. A task an amend added or edited
+ * waits in `needs-confirm`, and a writer's `/plan confirm tNN` moves it to the state a fresh task
+ * has, so the reconcile's advance starts the factory's task and leaves a person's to them. Every
+ * `/plan` comment above the board's mark is handled once, in id order, by the amend run or by the
+ * reconcile step that ends any other run, so a delivery the queue dropped loses nothing. Refusals
+ * post one fixed note; a bot or someone who cannot push gets none.
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -40,6 +42,7 @@ import {
   teardownFakes,
   trackRun,
   type RunHandle,
+  type RunModifier,
 } from "../fakes/runs.ts";
 import { terminateRun, waitForRunStatus } from "../queues/support.ts";
 
@@ -271,12 +274,16 @@ describe("the amend run", () => {
   });
 
   /** Starts the amend run of `trigger` as the queue starts it, kept for the test's end. */
-  async function amend(trigger: PlanTrigger): Promise<RunHandle> {
+  async function amend(
+    trigger: PlanTrigger,
+    modify?: (m: RunModifier) => Promise<void>,
+  ): Promise<RunHandle> {
     const run = await startRun<PlanTrigger>({
       workflow: "PLAN_WORKFLOW",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(trigger),
       params: trigger,
+      modify,
     });
     opened.push(run);
     return run;
@@ -360,6 +367,115 @@ describe("the amend run", () => {
     expect(fakeModel().requests).toHaveLength(0);
     expect(fakeSandbox().starts).toHaveLength(0);
     expect(notes()).toEqual([]);
+  }, 90_000);
+
+  /**
+   * Seeds the board with the state an amend leaves: `t01`, a person's task, and `t05`, the
+   * factory's, wait for a writer's confirm, the factory's keyed by the revision the amend named.
+   */
+  async function seedConfirming(): Promise<Seeded & { runKey: string }> {
+    const runKey = fakeGitHub().branchTip("main")!;
+    const seeded = await seedBoard({
+      patch: (status) => {
+        Object.assign(status.tasks[0]!, { state: "needs-confirm" });
+        Object.assign(status.tasks[4]!, {
+          state: "needs-confirm",
+          attempt: 0,
+          pr: null,
+          head: null,
+          run_key: runKey,
+        });
+      },
+    });
+    return { ...seeded, runKey };
+  }
+
+  it("starts nothing for a task an amend added or edited until a writer confirms it", async () => {
+    await seedConfirming();
+    // The task this comment names does not wait for a confirm: the drain answers it and writes no
+    // status, so the board still waits for the two confirms.
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan confirm t02",
+      user: "maintainer",
+    });
+    const run = await amend(amendTrigger("amend-confirm-0", comment));
+    await run.waitForStatus("complete");
+
+    const advanced = (await run.step("advance")) as {
+      kind: string;
+      status: BuildStatus;
+      actions: { kind: string }[];
+    };
+    expect(advanced.kind).toBe("ok");
+    // The advance starts neither task, and leaves both waiting for their confirm.
+    expect(advanced.status.tasks.map((task) => task.state)).toEqual([
+      "needs-confirm",
+      "waiting",
+      "waiting",
+      "waiting",
+      "needs-confirm",
+    ]);
+    expect(advanced.actions.filter((action) => action.kind === "build")).toEqual([]);
+    expect(advanced.actions.filter((action) => action.kind === "fix")).toEqual([]);
+    expect(fakeSandbox().starts).toHaveLength(0);
+    // A confirm of a task that does not wait for one is refused in fixed words.
+    expect(noteOn(comment)?.body).toContain("the task does not wait for a confirm");
+  }, 90_000);
+
+  it("confirms a task a writer names: a person's goes to person-builds and the factory's builds", async () => {
+    const seeded = await seedConfirming();
+    const github = fakeGitHub();
+    const person = github.seedComment(ISSUE, { body: "/plan confirm t01", user: "maintainer" });
+    const factory = github.seedComment(ISSUE, { body: "/plan confirm t05", user: "maintainer" });
+    const notWaiting = github.seedComment(ISSUE, {
+      body: "/plan confirm t02",
+      user: "maintainer",
+    });
+
+    // The build itself is the build agent's run, which this test does not drive.
+    const run = await amend(amendTrigger("amend-confirm-1", person), async (m) => {
+      await m.mockStepResult({ name: "advance-dispatch" }, "mocked");
+    });
+    const drained = (await run.step("amend-drain")) as {
+      outcomes: { kind: string; comment: number; task?: string; tip?: string }[];
+    };
+    await run.waitForStatus("complete");
+
+    // Both confirms ran, in id order, and the third comment was refused.
+    expect(drained.outcomes.map((outcome) => [outcome.kind, outcome.task ?? null])).toEqual([
+      ["confirmed", "t01"],
+      ["confirmed", "t05"],
+      ["refused", null],
+    ]);
+    // The run's result is its own comment's: the first confirm's revision.
+    expect(await run.output()).toEqual({
+      status: "confirmed",
+      tip: drained.outcomes[0]!.tip,
+      task: "t01",
+      comment: person.id,
+    });
+    // The confirm writes only the status: the task moves to the state a fresh task has, and keeps
+    // the revision the amend named, so its runs are still keyed by it.
+    const confirmed = JSON.parse(
+      github.fileAt(STATUS_FILE, drained.outcomes[1]!.tip!) ?? "null",
+    ) as BuildStatus;
+    expect(confirmed.tasks[0]).toMatchObject({ state: "person-builds" });
+    expect(confirmed.tasks[4]).toMatchObject({ state: "waiting", run_key: seeded.runKey });
+    // The reconcile's advance starts the factory's task; the person's is theirs to build.
+    expect(await run.step("advance-dispatch")).toBe("mocked");
+    const built = onBranch<BuildStatus>(STATUS_FILE);
+    expect(built.tasks[0]).toMatchObject({ state: "person-builds" });
+    expect(built.tasks[4]).toMatchObject({ state: "building", attempt: 1, run_key: seeded.runKey });
+    // The mark passed every comment, the refused one too, and no planner ran.
+    expect(onBranch<{ plans_read_through: number }>(BOARD_FILE).plans_read_through).toBe(
+      notWaiting.id,
+    );
+    expect(noteOn(notWaiting)?.body).toContain("the task does not wait for a confirm");
+    // A confirmed comment is answered by the board it changed, never by a note.
+    expect(noteOn(person)).toBeUndefined();
+    expect(noteOn(factory)).toBeUndefined();
+    expect(fakeSandbox().starts).toHaveLength(0);
+    expect(fakeModel().requests).toHaveLength(0);
   }, 90_000);
 
   it("refuses what it cannot run with one fixed note each, and answers no bot or outsider", async () => {

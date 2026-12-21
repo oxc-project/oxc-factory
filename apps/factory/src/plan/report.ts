@@ -589,8 +589,9 @@ function questionLines(board: Board): string[] {
 /**
  * A task's state cell: the state, its pull request, why it needs a person, its drafted diff, a
  * writer's `/fix` waiting for a free slot (`TaskStatus.fix_request`, a fixed phrase linking the
- * comment), and its progress comment. A task the default branch already covers merged with no
- * pull request (`TaskStatus.covered_by`), and says so.
+ * comment), how a task waits for its brief to be confirmed (the fixed command, so the cell never
+ * reads as a close-out tick and carries no box), and its progress comment. A task the default
+ * branch already covers merged with no pull request (`TaskStatus.covered_by`), and says so.
  */
 function stateCell(
   repo: string,
@@ -618,7 +619,13 @@ function stateCell(
         ? " · stale: the default branch changed too much to tell which of its files"
         : ` · stale: [#${task.stale.pr}](https://github.com/${repo}/pull/${task.stale.pr}) merged files in its area`;
   const state = covered ? "merged with no pull request" : task.state;
-  return `${state}${attempt}${pr}${reason}${diff}${waiting}${stale}${link}`;
+  // A task an amend added or edited waits for a writer's confirm: the cell names the command, so a
+  // reader knows how to start it, and shows no box, so it never reads as a close-out tick.
+  const confirm =
+    task.state === "needs-confirm"
+      ? ` · comment \`${PLAN_COMMAND} confirm ${task.id}\` to confirm its brief`
+      : "";
+  return `${state}${attempt}${pr}${reason}${diff}${waiting}${confirm}${stale}${link}`;
 }
 
 /**
@@ -751,7 +758,8 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
   }
   // A person's task shows its box once its dependencies are merged, a draft once it is drafted,
   // and a task whose already-done claim failed while it needs a person: the only boxes the
-  // scheduler honors (`nextActions()`).
+  // scheduler honors (`nextActions()`). A task waiting for its confirm has no box: its state cell
+  // says which `/plan confirm` starts it.
   const boxes = board.tasks.filter((task, index) => {
     const state = status.tasks[index];
     if (state?.state === "drafted") return true;
@@ -1753,14 +1761,15 @@ export function renderAmendRefused(input: {
 }
 
 /**
- * The note an amend run posts for a `/plan add`, `/plan edit` or `/plan confirm` it does not run
- * yet (#264 t06 and t07 build them): one fixed sentence naming the command, and the board stands.
+ * The note an amend run posts for a `/plan add` or `/plan edit` it does not run yet (#264 t07
+ * builds them): one fixed sentence naming the command, and the board stands. A `/plan drop` and a
+ * `/plan confirm tNN` are run, and answer with their own words.
  */
 export function renderAmendNotRun(input: {
   repo: string;
   issue: number;
   comment: number;
-  command: Exclude<PlanSubcommand, "drop">;
+  command: Exclude<PlanSubcommand, "drop" | "confirm">;
 }): string {
   return [
     amendMarker(input.issue, input.comment),

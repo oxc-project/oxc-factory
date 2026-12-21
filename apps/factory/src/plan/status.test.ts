@@ -3,8 +3,10 @@ import type { Board, BoardTask } from "./board.ts";
 import { worstTask } from "./fit.ts";
 import { BOARD_BUDGET_MS, MAX_CONFLICT_ROUNDS, MAX_FIX_ROUNDS, STATUS_CAPS } from "./schedule.ts";
 import {
+  STATUS_FILE,
   amendStatus,
   carryStatus,
+  confirmStatus,
   initialStatus,
   measureBoard,
   parseStatus,
@@ -250,7 +252,7 @@ describe("a task the default branch already covers", () => {
 });
 
 describe("amendStatus", () => {
-  it("keeps an untouched entry byte for byte, drops a dropped task and restarts a changed one", () => {
+  it("keeps an untouched entry byte for byte, drops a dropped task and waits a changed one", () => {
     const before = board([task("t01"), task("t02"), task("t03")]);
     const status = statusOf(before, [
       // Started by an earlier amend, and untouched by this one.
@@ -272,17 +274,22 @@ describe("amendStatus", () => {
     // The untouched task's entry is the one it had, byte for byte, its run key and all.
     expect(next.tasks[0]).toBe(status.tasks[0]);
     expect(JSON.stringify(next.tasks[0])).toBe(JSON.stringify(status.tasks[0]));
-    // The changed failed task starts again at attempt 0, keyed by the amend's tip.
+    // The changed failed task waits for its confirm, at attempt 0 and keyed by the amend's tip.
     expect(next.tasks[1]).toMatchObject({
       id: "t02",
-      state: "waiting",
+      state: "needs-confirm",
       attempt: 0,
       pr: null,
       head: null,
       run_key: TIP,
     });
-    // The added task starts fresh under the same tip.
-    expect(next.tasks[2]).toMatchObject({ id: "t04", state: "waiting", attempt: 0, run_key: TIP });
+    // The added task waits the same way, under the same tip.
+    expect(next.tasks[2]).toMatchObject({
+      id: "t04",
+      state: "needs-confirm",
+      attempt: 0,
+      run_key: TIP,
+    });
     expect(check(nextBoard, next)).toMatchObject({ ok: true });
   });
 
@@ -342,10 +349,78 @@ describe("amendStatus", () => {
     const status = statusOf(before);
     const nextBoard = board([task("p", { build: "person", brief: "Do it better." })]);
     const next = amendStatus({ board: before, status }, nextBoard, TIP);
+    // It waits for its confirm as a factory task does, and names no revision for runs to key.
+    expect(next.tasks[0]!.state).toBe("needs-confirm");
     expect(next.tasks[0]!.run_key).toBeUndefined();
     expect(check(nextBoard, next)).toMatchObject({ ok: true });
     next.tasks[0]!.run_key = TIP;
     expect(check(nextBoard, next)).toMatchObject({ ok: false });
+  });
+});
+
+describe("a task waiting for its brief to be confirmed", () => {
+  it("is a state of the board, for the factory's tasks, a person's and a draft's", () => {
+    const b = board([task("t01"), task("p", { build: "person" }), task("d", { build: "draft" })]);
+    const status = statusOf(b, [
+      { state: "needs-confirm" },
+      { state: "needs-confirm" },
+      { state: "needs-confirm" },
+    ]);
+    expect(check(b, status)).toMatchObject({ ok: true });
+  });
+
+  it("has run nothing: a person's task in it records no attempt, pull request or run revision", () => {
+    const b = board([task("p", { build: "person" })]);
+    const started = check(b, statusOf(b, [{ state: "needs-confirm", attempt: 1 }]));
+    expect(started.ok).toBe(false);
+    if (started.ok) return;
+    expect(started.errors).toContain(
+      `${STATUS_FILE}: p: a person builds it, but it records a factory build`,
+    );
+    expect(check(b, statusOf(b, [{ state: "needs-confirm", pr: 7, head: HEAD }]))).toMatchObject({
+      ok: false,
+    });
+    expect(check(b, statusOf(b, [{ state: "needs-confirm", run_key: TIP }]))).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it("is a draft task's state too, though a draft task still opens no pull request", () => {
+    const b = board([task("d", { build: "draft" })]);
+    const status = statusOf(b, [{ state: "needs-confirm" }]);
+    expect(check(b, status)).toMatchObject({ ok: true });
+    // A draft task's states are the factory's, `drafted` and the confirm-waiting one: in review, it
+    // would name a pull request no draft build opens.
+    const review = statusOf(b, [{ state: "in-review", attempt: 1, pr: 7, head: HEAD }]);
+    expect(check(b, review)).toMatchObject({ ok: false });
+  });
+
+  it("moves to the fresh state a confirm gives it, keeping its revision key", () => {
+    const b = board([task("t01"), task("t02"), task("p", { build: "person" })]);
+    const status = statusOf(b, [
+      { state: "needs-confirm", run_key: TIP },
+      { state: "needs-confirm", run_key: TIP },
+      { state: "needs-confirm" },
+    ]);
+    expect(check(b, status)).toMatchObject({ ok: true });
+
+    const factory = confirmStatus(status, b.tasks[0]!);
+    expect(factory.tasks[0]).toMatchObject({
+      id: "t01",
+      state: "waiting",
+      attempt: 0,
+      run_key: TIP,
+    });
+    // Every other entry is the one it had, and the status it was given is unchanged.
+    expect(factory.tasks[1]).toEqual(status.tasks[1]);
+    expect(factory.tasks[2]).toEqual(status.tasks[2]);
+    expect(status.tasks[0]!.state).toBe("needs-confirm");
+    expect(factory.state).toBe(status.state);
+    expect(check(b, factory)).toMatchObject({ ok: true });
+
+    const person = confirmStatus(status, b.tasks[2]!);
+    expect(person.tasks[2]).toMatchObject({ id: "p", state: "person-builds", attempt: 0 });
+    expect(check(b, person)).toMatchObject({ ok: true });
   });
 });
 

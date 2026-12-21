@@ -14,6 +14,8 @@ export const STATUS_FILE = "status.json";
 /**
  * A task's state:
  * - `waiting`: not started; it starts once every task it depends on is `merged`.
+ * - `needs-confirm`: an amend added or changed it, and it waits for a writer's `/plan confirm tNN`
+ *   before it starts (`amendStatus()`); a person's and a draft task wait the same way.
  * - `building`: a build attempt is running; `fixing`: a fix round is running on its pull request.
  * - `in-review`: its pull request waits for the review agent; `ready`: approved, waiting for a merge.
  * - `merged`: done, by its merged pull request or, with `covered_by` and no pull request, because
@@ -26,6 +28,7 @@ export const STATUS_FILE = "status.json";
  */
 export const TASK_STATES = [
   "waiting",
+  "needs-confirm",
   "building",
   "in-review",
   "fixing",
@@ -43,7 +46,14 @@ export const RUNNING_STATES: readonly TaskState[] = ["building", "fixing"];
 /** The states in which `plan: run` is refused (`replanRefusal()`). */
 export const ACTIVE_STATES: readonly TaskState[] = ["building", "in-review", "fixing"];
 /** The states a `build: "draft"` task can be in: it never has a pull request. */
-const DRAFT_STATES: readonly TaskState[] = ["waiting", "building", "drafted", "failed", "merged"];
+const DRAFT_STATES: readonly TaskState[] = [
+  "waiting",
+  "needs-confirm",
+  "building",
+  "drafted",
+  "failed",
+  "merged",
+];
 /** The states in which a task has a pull request. */
 export const PR_STATES: readonly TaskState[] = ["in-review", "fixing", "ready"];
 /** The states in which a writer's `/fix` can wait for a slot (`TaskStatus.fix_request`). */
@@ -291,10 +301,12 @@ const statusSchema = z
 export type StatusCheck = { ok: true; status: BuildStatus } | { ok: false; errors: string[] };
 
 /**
- * Why `task`'s status cannot be right for its board task: a person's task only waits for one or
- * is closed out, a draft task is the only one `drafted`, and each records a pull request only once
- * merged (the one a writer merged, `personMergeFact()`); a task with a pull request names it and
- * its head, a task that never had one names neither, and the counts fit the caps.
+ * Why `task`'s status cannot be right for its board task: a person's task only waits for its
+ * confirm, for one, or is closed out, a draft task is the only one `drafted`, and each records a
+ * pull request only once merged (the one a writer merged, `personMergeFact()`); a task with a pull
+ * request names it and its head, a task that never had one names neither, and the counts fit the
+ * caps. A task waiting for its confirm (`needs-confirm`) has run nothing, whichever builder it
+ * has, so a person's one records no attempt, no pull request and no run revision.
  */
 function taskErrors(
   status: TaskStatus,
@@ -304,7 +316,11 @@ function taskErrors(
   const errors: string[] = [];
   const at = `${STATUS_FILE}: ${status.id}`;
   if (task.build === "person") {
-    if (status.state !== "person-builds" && status.state !== "merged") {
+    if (
+      status.state !== "person-builds" &&
+      status.state !== "needs-confirm" &&
+      status.state !== "merged"
+    ) {
       errors.push(`${at}: a person builds it, but it is ${status.state}`);
     }
     if (status.attempt !== 0 || status.fix_rounds !== 0 || status.conflict_rounds !== 0) {
@@ -617,9 +633,12 @@ export function carryStatus(
  * (`board_sha`, so `parseStatus()` and the runs in flight keep working) gains or loses a task. A
  * task the amend leaves as it was keeps its entry byte for byte — state, attempts, failures,
  * rounds, pull request, head and any waiting `/fix` — so its runs go on under the ids they had. A
- * task the amend changes or adds starts again from `freshTask()`, and, when the factory builds it,
- * names `tip` as the revision its runs are keyed by (`TaskStatus.run_key`): the commit the amend
- * writes on top of, since a `status.json` cannot hold the sha of the commit it is written in. The
+ * task the amend changes or adds starts again from `freshTask()`, in the confirm-waiting state
+ * (`needs-confirm`): it starts nothing until a writer comments `/plan confirm tNN`, and
+ * `confirmStatus()` then moves it to the state a fresh task has. When the factory builds it, it
+ * also names `tip` as the revision its runs are keyed by (`TaskStatus.run_key`): the commit the
+ * amend writes on top of, since a `status.json` cannot hold the sha of the commit it is written
+ * in. The
  * sandbox time, the budget and the handled resume carry over, and so do the measures' counted
  * findings (`measureBoard(status, {})`), which are recomputed over the board as it now is. The
  * board is `done` exactly when every task is merged, so an add on a done board makes it `building`
@@ -644,7 +663,8 @@ export function amendStatus(
       const old = previous.board.tasks[index];
       const oldStatus = previous.status.tasks[index];
       if (old && oldStatus && sameWork(old, task)) return oldStatus;
-      const fresh = freshTask(task);
+      // A changed or added task waits for a writer's confirm, whichever builder it has.
+      const fresh = { ...freshTask(task), state: "needs-confirm" as const };
       // A person's task runs nothing, so it names no revision for runs to be keyed by.
       return task.build === "person" ? fresh : { ...fresh, run_key: tip };
     }),
@@ -654,6 +674,22 @@ export function amendStatus(
   const allMerged = next.tasks.every((task) => task.state === "merged");
   next.state = allMerged ? "done" : state === "stopped" ? "stopped" : "building";
   if (allMerged) next.stopped = null;
+  return next;
+}
+
+/**
+ * The status of an approved board after a writer confirms `task` (`/plan confirm tNN`): the task
+ * leaves the confirm-waiting state for the one a fresh task has (`freshTask()`), `person-builds`
+ * for a person's task and `waiting` for the factory's, so the next advance starts it when its
+ * dependencies are merged. It keeps its revision key, so its runs are still keyed by the revision
+ * the amend named, and every other entry is the one it had. The caller checks that the task waits
+ * for a confirm and is still on the board (`commandRefusal()` in `plan/amend-command.ts`); a task
+ * that is not on the board changes nothing.
+ */
+export function confirmStatus(status: BuildStatus, task: BoardTask): BuildStatus {
+  const next = structuredClone(status);
+  const entry = next.tasks.find((candidate) => candidate.id === task.id);
+  if (entry) entry.state = task.build === "person" ? "person-builds" : "waiting";
   return next;
 }
 

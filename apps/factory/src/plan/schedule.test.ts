@@ -22,6 +22,7 @@ import {
 import {
   amendStatus,
   carryStatus,
+  confirmStatus,
   MAX_STALE_PATHS,
   initialStatus,
   measureBoard,
@@ -1653,7 +1654,11 @@ describe("an amended board's runs", () => {
     const nextBoard = board([task("t01"), task("t02", [], { brief: "Do it better." })]);
     const amended = amendStatus({ board: before, status }, nextBoard, HEAD2);
     expect(check(nextBoard, amended)).toMatchObject({ ok: true });
-    const advance = nextActions(nextBoard, amended, QUIET, SHA);
+    // The changed task waits for a writer's confirm, and starts nothing until one comes.
+    const waiting = nextActions(nextBoard, amended, QUIET, SHA);
+    expect(kinds(waiting.actions)).toEqual(["build t01#1"]);
+    expect(waiting.status.tasks[1]).toMatchObject({ state: "needs-confirm", run_key: HEAD2 });
+    const advance = nextActions(nextBoard, confirmStatus(amended, nextBoard.tasks[1]!), QUIET, SHA);
     expect(kinds(advance.actions)).toEqual(["build t01#1", "build t02#1"]);
     const builds = advance.actions.filter(
       (a): a is Extract<Action, { kind: "build" }> => a.kind === "build",
@@ -1678,7 +1683,11 @@ describe("an amended board's runs", () => {
       reason: "x",
     });
     const nextBoard = board([task("t01", [], { brief: "Do it better." })]);
-    const amended = amendStatus({ board: before, status }, nextBoard, HEAD2);
+    // A writer confirms the changed brief, and its build opens a pull request.
+    const amended = confirmStatus(
+      amendStatus({ board: before, status }, nextBoard, HEAD2),
+      nextBoard.tasks[0]!,
+    );
     // The restarted task built, and a review asked for a fix round on the head it opened.
     amended.tasks[0] = {
       ...amended.tasks[0]!,
@@ -1706,6 +1715,26 @@ describe("replanRefusal", () => {
     expect(replanRefusal(null)).toEqual([]);
     expect(replanRefusal(status)).toEqual(["t01", "t02"]);
     expect(replanRefusal({ ...status, state: "stopped", stopped: "person" })).toEqual(["t02"]);
+  });
+});
+
+describe("a task waiting for its brief to be confirmed", () => {
+  it("starts no build and no fix round, and never blocks a re-plan", () => {
+    const b = board([task("t01"), task("t02")]);
+    // `t01` is merged, so nothing blocks `t02`, which waits for its confirm.
+    const status = withTask(b, "t01", { state: "merged", attempt: 1, pr: 1, head: HEAD });
+    Object.assign(status.tasks[1]!, { state: "needs-confirm", run_key: HEAD2 });
+    status.state = "building";
+    const advance = nextActions(b, status, QUIET, SHA);
+    expect(kinds(advance.actions)).toEqual([]);
+    expect(advance.status.tasks[1]).toMatchObject({
+      state: "needs-confirm",
+      attempt: 0,
+      run_key: HEAD2,
+    });
+    // A writer may still edit or drop it, and a re-plan is never refused for it.
+    expect(replanRefusal(advance.status)).toEqual([]);
+    expect(replanRefusal({ ...advance.status, state: "stopped", stopped: "person" })).toEqual([]);
   });
 });
 

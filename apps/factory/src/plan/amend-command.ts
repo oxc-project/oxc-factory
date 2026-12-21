@@ -174,16 +174,23 @@ function sha256Hex(bytes: Uint8Array): string {
 /**
  * The task states each command may act on. A task that started building is no longer the plan's
  * to change: it is waited for, fixed on its pull request with `/fix`, or followed by a new issue.
- * - `edit`: a task that has not started (`waiting`) or whose attempts failed (`failed`). A task a
- *   person builds or applies the diff of (`person-builds`, `drafted`) is not edited: a board fix
- *   asks the writer to drop it and add a new one.
+ * - `edit`: a task that has not started (`waiting`), whose attempts failed (`failed`), or that
+ *   waits for its brief to be confirmed (`needs-confirm`), which has started nothing either. A
+ *   task a person builds or applies the diff of (`person-builds`, `drafted`) is not edited: a
+ *   board fix asks the writer to drop it and add a new one.
  * - `drop`: those, and a person's or a draft task's, which no run holds.
- * - `confirm`: a task waiting for its brief to be confirmed. That state is the next task's (#264
- *   t06), so no state is confirmable yet and every confirm is refused (`not-confirmable`).
+ * - `confirm`: a task waiting for its brief to be confirmed (`needs-confirm`), which an amend gave
+ *   every task it added or changed. Any other state is refused (`not-confirmable`).
  */
-export const EDIT_STATES: readonly TaskState[] = ["waiting", "failed"];
-export const DROP_STATES: readonly TaskState[] = ["waiting", "failed", "person-builds", "drafted"];
-export const CONFIRM_STATES: readonly TaskState[] = [];
+export const EDIT_STATES: readonly TaskState[] = ["waiting", "failed", "needs-confirm"];
+export const DROP_STATES: readonly TaskState[] = [
+  "waiting",
+  "failed",
+  "needs-confirm",
+  "person-builds",
+  "drafted",
+];
+export const CONFIRM_STATES: readonly TaskState[] = ["needs-confirm"];
 
 /**
  * Why the factory does not run a writer's `/plan` command: a fixed phrase each, never the

@@ -288,8 +288,8 @@ describe("amendCommentProblem", () => {
 
 describe("stateRefusal", () => {
   it("lets edit act on a task not started or failed, and drop on a person's or draft task too", () => {
-    expect(EDIT_STATES).toEqual(["waiting", "failed"]);
-    expect(DROP_STATES).toEqual(["waiting", "failed", "person-builds", "drafted"]);
+    expect(EDIT_STATES).toEqual(["waiting", "failed", "needs-confirm"]);
+    expect(DROP_STATES).toEqual(["waiting", "failed", "needs-confirm", "person-builds", "drafted"]);
     for (const state of EDIT_STATES) expect(stateRefusal("edit", state)).toBeNull();
     for (const state of DROP_STATES) expect(stateRefusal("drop", state)).toBeNull();
   });
@@ -310,9 +310,16 @@ describe("stateRefusal", () => {
     expect(stateRefusal("edit", "drafted")).toEqual({ kind: "not-editable" });
   });
 
-  it("confirms no state yet: the confirm-waiting state is a later task's", () => {
-    expect(CONFIRM_STATES).toEqual([]);
+  it("edits and drops a task waiting for its confirm, which has started nothing", () => {
+    expect(stateRefusal("edit", "needs-confirm")).toBeNull();
+    expect(stateRefusal("drop", "needs-confirm")).toBeNull();
+  });
+
+  it("confirms only the state an amend leaves a changed or added task in", () => {
+    expect(CONFIRM_STATES).toEqual(["needs-confirm"]);
+    expect(stateRefusal("confirm", "needs-confirm")).toBeNull();
     for (const state of TASK_STATES) {
+      if (state === "needs-confirm") continue;
       expect(stateRefusal("confirm", state)).toEqual({ kind: "not-confirmable" });
     }
   });

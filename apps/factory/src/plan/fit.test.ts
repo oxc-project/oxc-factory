@@ -278,6 +278,28 @@ describe("checkPlan", () => {
     expect(new TextEncoder().encode(drafted).length).toBeLessThan(worstStatusBytes(valid));
   });
 
+  it("counts a board whose tasks all wait for a writer's confirm", () => {
+    const checked = checkPlan(plan(Array.from({ length: 12 }, () => "b".repeat(100))), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const valid = checked.plan;
+    const status = initialStatus(boardOf(valid), SHA, BOARD_BUDGET_MS);
+    for (const t of status.tasks) Object.assign(t, { state: "needs-confirm" });
+    const confirming = renderStatus({
+      repo: "o".repeat(39) + "/" + "r".repeat(100),
+      board: boardOf(valid),
+      sha: SHA,
+      branch: "factory/plan-999999999",
+      approval: { by: "l".repeat(39), at: "2026-12-04T00:00:00Z", sha: SHA, commit: SHA },
+      build: { status, tip: SHA },
+      links: worstLinks(valid),
+    });
+    // The cell names the command a writer comments to start each task.
+    expect(confirming).toContain("/plan confirm t01");
+    expect(new TextEncoder().encode(confirming).length).toBeLessThanOrEqual(
+      worstStatusBytes(valid),
+    );
+  });
+
   it("stays well under GitHub's limit and the size whose ticks GitHub did not save", () => {
     expect(MAX_STATUS_BYTES).toBeLessThan(MAX_COMMENT_CHARS);
     expect(MAX_STATUS_BYTES).toBeLessThan(33_000);
