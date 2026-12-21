@@ -6,6 +6,7 @@
 import { ensureLabels, hasWriteAccess, type Octokit, type RepoRef } from "../github.ts";
 import { truncateHead } from "../tools.ts";
 import { isBot, labelNames } from "../webhook.ts";
+import { isCaptainCommand } from "../captain/webhook.ts";
 import { isPlanCommand } from "./amend-command.ts";
 import { directionText, type DirectionPin } from "./board.ts";
 import { PLAN_LABELS, triggerLabel, type LabelTrigger } from "./webhook.ts";
@@ -166,7 +167,9 @@ export interface ListedComment {
  * author, for at most `MAX_AUTHORS` authors, newest first; later authors are left out), not
  * bots. The newest `MAX_COMMENTS`, oldest first, bodies truncated. A `/plan` command
  * (`isPlanCommand()`) is no direction: an amend run acts on it, so a later `plan: run` does not
- * read it, and it counts toward no cap.
+ * read it, and it counts toward no cap. A captain request (`isCaptainCommand()`) is no
+ * direction either, whoever wrote it: the captain acts on it, never the planner
+ * (`routeAnswer()` ignores it too), so it counts toward no cap and spends no author check.
  */
 export async function writersComments(
   comments: readonly ListedComment[],
@@ -178,6 +181,8 @@ export async function writersComments(
     if (kept.length >= MAX_COMMENTS) break;
     const login = comment.user?.login;
     if (!login || isBot(comment.user ?? undefined)) continue;
+    // The mention is the captain's alone: a request is no direction, whoever wrote it.
+    if (isCaptainCommand(comment.body)) continue;
     if (isPlanCommand(comment.body)) continue;
     let writer = checked.get(login);
     if (writer === undefined) {
