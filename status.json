@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 3,
-      "tasks": 5
+      "tasks": 6
     },
     "needs_person": {
       "tasks": 0,
@@ -96,10 +96,10 @@
       "pr": 334,
       "reason": null,
       "review_counted": "12883bfed6da98970f0cb35977dd3227ee52919d",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -110,23 +110,7 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          ".agents/skills/build/workers-test/SKILL.md",
-          "apps/website/src/agents.test.ts",
-          "apps/website/src/agents.ts",
-          "apps/website/src/components/log-view.tsx",
-          "apps/website/src/run-log.test.ts",
-          "apps/website/src/run-log.ts",
-          "apps/website/src/run-text.test.ts",
-          "apps/website/src/run-text.ts",
-          "apps/website/src/run-view.ts",
-          "apps/website/src/styles.css",
-          "docs/agents/build.md"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 2,
