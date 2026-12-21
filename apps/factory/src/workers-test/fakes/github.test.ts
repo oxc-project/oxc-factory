@@ -366,4 +366,74 @@ describe("the fake GitHub", () => {
     // then the computed one.
     expect(mergeable).toEqual([null, null, false]);
   });
+
+  it("answers the seeded branch protection and rulesets", async () => {
+    fakeGitHub()
+      .seedBranchProtection("main", {
+        required_status_checks: { enforcement_level: "everyone", contexts: ["ci"] },
+      })
+      .seedBranchRules("main", [
+        { type: "merge_queue" },
+        {
+          type: "required_status_checks",
+          parameters: { required_status_checks: [{ context: "docs" }] },
+        },
+      ]);
+    const read = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const { data: branch } = await github.rest.repos.getBranch({ ...ref, branch: "main" });
+      const rules = await github.paginate(github.rest.repos.getBranchRules, {
+        ...ref,
+        branch: "main",
+        per_page: 100,
+      });
+      return {
+        protected: branch.protected,
+        contexts: branch.protection?.required_status_checks?.contexts ?? null,
+        rules: rules.map((rule) => rule.type),
+      };
+    });
+
+    expect(read).toEqual({
+      protected: true,
+      contexts: ["ci"],
+      rules: ["merge_queue", "required_status_checks"],
+    });
+  });
+
+  it("answers the seeded check runs, the newest of each name, and the seeded commit statuses", async () => {
+    const github = fakeGitHub();
+    github
+      .seedCheckRun({ sha: head, name: "ci", status: "in_progress", conclusion: null })
+      .seedCheckRun({ sha: head, name: "ci", conclusion: "failure" })
+      .seedCheckRun({ sha: head, name: "docs", conclusion: "neutral" })
+      .seedCommitStatus({ sha: head, context: "deploy", state: "pending" })
+      .seedCommitStatus({ sha: head, context: "deploy", state: "failure" });
+    const read = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const runs = await github.paginate(github.rest.checks.listForRef, {
+        ...ref,
+        ref: head,
+        filter: "latest",
+        per_page: 100,
+      });
+      const { data: status } = await github.rest.repos.getCombinedStatusForRef({
+        ...ref,
+        ref: head,
+      });
+      return {
+        runs: runs.map((run) => `${run.name}:${run.status}:${run.conclusion}`),
+        statuses: status.statuses.map((one) => `${one.context}:${one.state}`),
+        total: status.total_count,
+      };
+    });
+
+    // The checks API's latest filter answers one run per name, the newest.
+    expect(read.runs).toEqual(["ci:completed:failure", "docs:completed:neutral"]);
+    // The combined status holds the latest status of each context.
+    expect(read.statuses).toEqual(["deploy:failure"]);
+    expect(read.total).toBe(1);
+  });
 });

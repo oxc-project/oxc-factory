@@ -84,6 +84,8 @@ export function reportPhrase(report: Report): string {
       return "the factory's own pull request has waited for a person to merge it longer than the factory allows";
     case "command":
       return "a writer's command has had no answer from the factory";
+    case "env":
+      return "the environment's build failed twice in a row, so every run in this repository waits for it to be fixed";
   }
 }
 
@@ -108,6 +110,8 @@ export function reportTitle(report: Report): string {
       return `Factory: ${issueLabel(report.pr)} App pull request is idle`;
     case "command":
       return `Factory: ${issueLabel(report.issue)} a command has no answer`;
+    case "env":
+      return "Factory: the environment is broken";
   }
 }
 
@@ -130,6 +134,8 @@ function headline(report: Report): string {
       return `**Idle App pull request** (${kind}): pull request ${issueLabel(report.pr)} in ${repo}.`;
     case "command":
       return `**Unanswered command** (${kind}): ${issueLabel(report.issue)}, comment ${inlineCode(String(report.comment))} in ${repo}.`;
+    case "env":
+      return `**Broken environment** (${kind}): ${repo}.`;
   }
 }
 
@@ -150,6 +156,8 @@ function websiteLink(report: Report, website: string | null): string | null {
     case "command":
       return `[The plan on the website](${website}/plans/${report.issue})`;
     case "main":
+      return `[The build agent on the website](${website}/agents/build)`;
+    case "env":
       return `[The build agent on the website](${website}/agents/build)`;
   }
 }

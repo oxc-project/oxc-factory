@@ -11,6 +11,7 @@
  * `decide.ts` puts the three together.
  */
 import type { FailureWhy } from "../build/progress.ts";
+import type { BuildFailure } from "../environment.ts";
 import { PLANNER_STEPS, type FailureCause } from "../plan/report.ts";
 import { hasSelfFiledLabel } from "./labels.ts";
 
@@ -23,6 +24,7 @@ export const REPORT_KINDS = [
   "stuck",
   "idle",
   "command",
+  "env",
 ] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
 
@@ -39,8 +41,9 @@ export type FileableWhy = Extract<FailureWhy, { kind: FileableBuildWhy }>;
 /**
  * Every `kind:source` q2 names as fileable, and nothing else. Triage files nothing: its
  * investigation is a comment on the issue a person wrote, not a problem with the factory. The
- * first group is what q2 files once the scheduler has given up on the task; the second is what a
- * scheduled sweep finds. A `gate` failure is not here: `buildFailureReport()` judges it by the
+ * first group is what q2 files once the scheduler has given up on the task; `main:red` and
+ * `env:broken` are what the base's own checks and the environment's record file; the last is what
+ * a scheduled sweep finds. A `gate` failure is not here: `buildFailureReport()` judges it by the
  * base's CI first, so it becomes `main:red` when the base is red, and the task's own gate failure
  * on a green base files nothing. Its key (`build:gate`) stays, so the judgement is read and
  * written under one name.
@@ -52,6 +55,7 @@ export const FILEABLE_REPORTS = [
   "plan:planner",
   "review:post-incomplete",
   "main:red",
+  "env:broken",
   "stuck:stuck",
   "idle:idle",
   "command:unanswered",
@@ -63,6 +67,7 @@ export type ReportSource =
   | "planner"
   | "post-incomplete"
   | "red"
+  | "broken"
   | "stuck"
   | "idle"
   | "unanswered";
@@ -80,8 +85,8 @@ export interface FilingRepos {
 }
 
 /**
- * The repository each kind files in. A problem in the target repository (a red main, an idle App
- * pull request) files there, where that repository's writers see it. A
+ * The repository each kind files in. A problem in the target repository (a red main, a broken
+ * environment, an idle App pull request) files there, where that repository's writers see it. A
  * problem in the factory itself (a build's own failure, a planner failure, a review that posted
  * nothing, a stuck run, a command with no answer) files in the factory's own repository, which
  * holds only the factory's own facts about it. The two are the same repository until #225 routes
@@ -95,6 +100,7 @@ const FILING_REPO: Readonly<Record<ReportKind, keyof FilingRepos>> = {
   stuck: "factory",
   idle: "target",
   command: "factory",
+  env: "target",
 };
 
 /** The repository a report of `kind` files its issue in (`FILING_REPO`). */
@@ -147,6 +153,15 @@ export interface MainReport {
   repo: string;
 }
 
+/**
+ * A repository whose environment build failed twice in a row: every run in it waits for the
+ * environment, so its writers must fix the setup before any build can go on.
+ */
+export interface EnvReport {
+  kind: "env";
+  repo: string;
+}
+
 /** A run the scheduler has given up on that is still where it was: nothing will finish it. */
 export interface StuckReport {
   kind: "stuck";
@@ -182,7 +197,8 @@ export type Report =
   | MainReport
   | StuckReport
   | IdleReport
-  | UnansweredReport;
+  | UnansweredReport
+  | EnvReport;
 
 /** The fileable build failures, for the check below. */
 const FILEABLE_BUILD = new Set<string>(FILEABLE_BUILD_WHY);
@@ -213,6 +229,8 @@ export function reportSource(report: Report): ReportSource {
       return "idle";
     case "command":
       return "unanswered";
+    case "env":
+      return "broken";
   }
 }
 
@@ -239,6 +257,8 @@ export function reportKey(report: Report): string {
       return `idle:${source}:${report.repo}#${report.pr}`;
     case "command":
       return `command:${source}:${report.repo}#${report.issue}@${report.comment}`;
+    case "env":
+      return `${report.kind}:${source}:${report.repo}`;
   }
 }
 
@@ -336,6 +356,27 @@ export function incompleteReviewReport(input: {
   return { kind: "review", ...input };
 }
 
+/**
+ * How many environment builds in a row must fail before the environment itself is the problem:
+ * two, since one may be a flake of the setup or the platform.
+ */
+export const ENV_BROKEN_COUNT = 2;
+
+/**
+ * The report a repository's stored environment failure files, or null when it does not say
+ * `env:broken`. The record's `count` is the failures in a row for one key
+ * (`recordBuildFailure()` in `../environment.ts`), so a count of two is two failed builds in a
+ * row with the environment's inputs unchanged. A successful build clears the record
+ * (`SnapshotRegistry.deleteBuildFailure()`), so a record that is gone files nothing.
+ */
+export function environmentBrokenReport(
+  repo: string,
+  failure: BuildFailure | null,
+): EnvReport | null {
+  if (failure === null || failure.count < ENV_BROKEN_COUNT) return null;
+  return { kind: "env", repo };
+}
+
 /** The report a sweep files for a default branch whose own checks are red. */
 export function mainRedReport(repo: string): MainReport {
   return { kind: "main", repo };
@@ -390,6 +431,7 @@ export function chainIssue(report: Report, issue: IssueFacts | null): number | n
     case "review":
     case "main":
     case "idle":
+    case "env":
       return null;
   }
 }

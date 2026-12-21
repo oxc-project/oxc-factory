@@ -220,6 +220,7 @@ function ownIssueNumber(report: Report): number | null {
     case "review":
     case "main":
     case "idle":
+    case "env":
       return null;
   }
 }
