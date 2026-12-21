@@ -12,14 +12,14 @@
     },
     "merged_fix_rounds": {
       "rounds": 2,
-      "tasks": 5
+      "tasks": 6
     },
     "needs_person": {
       "tasks": 0,
       "total": 12
     }
   },
-  "sandbox_ms": 52156654,
+  "sandbox_ms": 52507045,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -76,6 +76,18 @@
     {
       "attempt": 2,
       "conflict_rounds": 0,
+      "covered_by": [
+        "2c7f4bdf1ed1d1fc578e477c2a3a497edb97c334",
+        "6ad163ff2536aa568c5c3987ca92af80111dfbe8",
+        "7af8e977461b96de196874ce050e9a56a05695e0",
+        "97699df44ec231f69da47b472f47a724b80ce61d",
+        "c640c1763a89082208af3438d09e3170eb104321",
+        "ee134bd73ed07dc0ff7c989dde65e8f15845b431",
+        "81957f8dd7eec13a2a1666e5e9498a7303a71fe5",
+        "8d51f9f0fb5e83f31fe4d203e8e444752e5ecaa3",
+        "67c4c43bc124d1fb234afc13d9beb0becc2bcb31",
+        "e642a616c74806652f4a45eaa5e8cf6ec1cb5cbc"
+      ],
       "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -83,7 +95,7 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "state": "building"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -99,7 +111,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -108,32 +120,7 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/build/progress.test.ts",
-          "apps/factory/src/build/progress.ts",
-          "apps/factory/src/build/trigger.test.ts",
-          "apps/factory/src/build/workflow.ts",
-          "apps/factory/src/plan/advance.test.ts",
-          "apps/factory/src/plan/advance.ts",
-          "apps/factory/src/plan/branch.test.ts",
-          "apps/factory/src/plan/fit.ts",
-          "apps/factory/src/plan/schedule.test.ts",
-          "apps/factory/src/plan/schedule.ts",
-          "apps/factory/src/plan/status.test.ts",
-          "apps/factory/src/plan/status.ts",
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/workflows/build.test.ts",
-          "apps/factory/src/workers-test/workflows/compaction.test.ts",
-          "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts",
-          "apps/factory/src/workers-test/workflows/re-review.test.ts",
-          "apps/factory/src/workers-test/workflows/rebase.test.ts",
-          "apps/factory/src/workers-test/workflows/repositories.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
