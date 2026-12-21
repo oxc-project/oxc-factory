@@ -459,10 +459,13 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     }
 
     // The pull request's own head, as the resolution check compares against: each path the
-    // rebased branch changes, read through the API, so nothing the sandbox wrote decides it.
+    // rebased branch changes, read through the API, so nothing the sandbox wrote decides it. A
+    // fresh client: the check above can run for up to `MAX_CHECK_MS`, longer than the first
+    // client's installation token lives, and a client never refreshes its token.
+    const { github: reader } = await connectApp(this.#creds, this.#repo);
     const original = new Map<string, string | null>();
     for (const file of files) {
-      original.set(file.path, await fileAt(github, this.#repo, file.path, pr.headSha));
+      original.set(file.path, await fileAt(reader, this.#repo, file.path, pr.headSha));
     }
     const forbidden = forbiddenResolution(policy, resolutionChanged(original, rebased));
     if (forbidden.length > 0) {
