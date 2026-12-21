@@ -3,7 +3,7 @@ import { STEP_BUDGETS } from "../build/budget.ts";
 import { personTextsFor, renderCommands } from "../commands.ts";
 import { LOAD_SKILL_RULES } from "../skills.ts";
 import { questionLine, taskLine } from "./answers.ts";
-import { MAX_QUESTIONS, MAX_TASKS, MAX_TASK_FILES } from "./board.ts";
+import { MAX_QUESTIONS, MAX_SETTLED, MAX_TASKS, MAX_TASK_FILES } from "./board.ts";
 import {
   carryBoardText,
   carryPrompt,
@@ -41,6 +41,27 @@ const TICKED = {
   at: "2026-12-08T04:00:00Z",
   comment: 7,
 };
+// A question the direction settled, whole, with the answer a writer gave it.
+const SETTLED = {
+  id: "q0",
+  text: "Which agent owns the scan?",
+  options: { a: "The rebase agent", b: "The review agent" },
+  recommended: "a",
+  kind: "detail",
+  answer: {
+    question: "q0",
+    asked_at: "2026-12-08T03:00:00Z",
+    kind: "accepted",
+    option: "a",
+    text: null,
+    by: "alice",
+    at: "2026-12-08T03:10:00Z",
+    comment: null,
+  },
+};
+// The approval a previous board got, as `approval.json` records it.
+const APPROVAL = { by: "carol", at: "2026-12-09T00:00:00Z" };
+
 // #43's shape: q1 recommends the body's automatic scan, and no one has answered it.
 const BOARD = {
   issue: 43,
@@ -54,6 +75,7 @@ const BOARD = {
     { id: "q2", text: "Rebase build branches?", options: { a: "No", b: "Yes" }, recommended: "a" },
   ],
   answers: [UNANSWERED, TICKED],
+  settled: [SETTLED],
   replan: false,
 };
 
@@ -80,12 +102,37 @@ describe("previousPlanText", () => {
     expect(shown.questions).toEqual(BOARD.questions);
   });
 
+  it("keeps the settled list whole, each entry with its answer", () => {
+    const shown = JSON.parse(previousPlanText(JSON.stringify(BOARD)));
+    expect(shown.settled).toEqual([SETTLED]);
+  });
+
+  it("shows an approved board's remaining recommendations as the approver's accepted answers", () => {
+    const shown = JSON.parse(previousPlanText(JSON.stringify(BOARD), APPROVAL));
+    expect(shown.answers).toEqual([{ ...UNANSWERED, kind: "accepted", ...APPROVAL }, TICKED]);
+    // The settled list rides as it is, whether or not the board was approved.
+    expect(shown.settled).toEqual([SETTLED]);
+  });
+
+  it("drops a recommendation no approval took, as before", () => {
+    expect(JSON.parse(previousPlanText(JSON.stringify(BOARD), null)).answers).toEqual([TICKED]);
+  });
+
   it("passes text that is not a board as is", () => {
     expect(previousPlanText("not json")).toBe("not json");
     expect(previousPlanText("[1]")).toBe("[1]");
     expect(previousPlanText('{"answers":3}')).toBe('{"answers":3}');
   });
 });
+
+/** The plan prompt's input, over #43's board: q1 unanswered, q2 answered, q0 settled. */
+const PROMPT_INPUT = {
+  repo: "o/r",
+  headSha: "b".repeat(40),
+  skill: "Plan well.",
+  direction: DIRECTION,
+  previousBoard: JSON.stringify(BOARD),
+};
 
 describe("planPrompt", () => {
   it("does not show an unchosen recommendation as an answer", () => {
@@ -113,6 +160,31 @@ describe("planPrompt", () => {
     expect(prompt).toContain("Use a merge label and a merge queue instead of the scan.");
     expect(prompt).not.toContain('"kind": "recommended"');
     expect(prompt).toContain('"kind": "option"');
+  });
+
+  it("says an answered question rides the settled list and a new one takes a fresh id", () => {
+    const prompt = planPrompt(PROMPT_INPUT);
+    expect(prompt).toContain(
+      "An answered question rides its `settled` list, whole, with its answer",
+    );
+    expect(prompt).toContain("do not return it in `questions`");
+    expect(prompt).toContain("a new question takes a fresh id no settled entry uses");
+    // The settled entries ride whole, with the answers they hold.
+    expect(prompt).toContain('"text": "Which agent owns the scan?"');
+    expect(prompt).toContain('"by": "alice"');
+  });
+
+  it("shows an approved board's recommendations as accepted by the approver, and settled", () => {
+    const prompt = planPrompt({ ...PROMPT_INPUT, approval: APPROVAL });
+    expect(prompt).toContain("approved by carol at 2026-12-09T00:00:00Z");
+    expect(prompt).toContain("They are settled too: plan by them");
+    expect(prompt).toContain('"by": "carol"');
+  });
+
+  it("reads as before when the board was not approved", () => {
+    const prompt = planPrompt(PROMPT_INPUT);
+    expect(prompt).not.toContain("approved by");
+    expect(prompt).not.toContain('"by": "carol"');
   });
 
   it("tells the planner to decide an unanswered question again", () => {
@@ -151,12 +223,26 @@ describe("questionsPrompt", () => {
     expect(prompt).toContain("at most two rounds of design questions");
     expect(prompt).toContain('"kind": "option"');
     expect(prompt).not.toContain('"kind": "recommended"');
-    // An answered design question is carried unchanged into the tasks revision; a new question
-    // is a detail one, with the tasks it changes.
-    expect(prompt).toContain("must carry it in the same words");
-    expect(prompt).toContain('with `kind: "design"`');
+    // An answered question rides the settled list; a new question is a detail one, with a fresh
+    // id and the tasks it changes.
+    expect(prompt).toContain(
+      "An answered question rides its `settled` list, whole, with its answer",
+    );
+    expect(prompt).toContain("do not return it in `questions`");
+    expect(prompt).toContain("a new question takes a fresh id no settled entry uses");
     expect(prompt).toContain("A new question is a detail question");
     expect(prompt).toContain('with `kind: "detail"`');
+  });
+
+  it("says an approved board's recommendations are settled answers", () => {
+    const prompt = questionsPrompt({
+      ...input,
+      previousBoard: JSON.stringify(BOARD),
+      approval: APPROVAL,
+    });
+    expect(prompt).toContain("approved by carol");
+    expect(prompt).toContain("They are settled too: plan by them");
+    expect(prompt).toContain('"by": "carol"');
   });
 
   it("gives the fix turn every error, and allows a round with no design question", () => {
@@ -168,9 +254,11 @@ describe("questionsPrompt", () => {
   it("tells the planner in the system prompt which question is which", () => {
     expect(SYSTEM_PROMPT).toContain("would change the task list");
     expect(SYSTEM_PROMPT).toContain("Lean toward detail when you are unsure");
-    // An answered question keeps its kind, and a new one is a detail question naming its tasks.
-    expect(SYSTEM_PROMPT).toContain("a design question keeps");
-    expect(SYSTEM_PROMPT).toContain('a design question keeps `kind: "design"`');
+    // An answered question is settled, and a new one is a detail question naming its tasks.
+    expect(SYSTEM_PROMPT).toContain("An answered question is settled: plan by its answer");
+    expect(SYSTEM_PROMPT).toContain("do not return it in `questions`");
+    expect(SYSTEM_PROMPT).toContain("a new question takes a fresh id no settled entry uses");
+    expect(SYSTEM_PROMPT).toContain("the factory refuses any other reword");
     expect(SYSTEM_PROMPT).toContain("A new question is a detail question");
   });
 });
@@ -207,7 +295,13 @@ describe("the system prompt's size and dependency rules", () => {
   });
 
   it("takes the task and question caps from the board's own constants", () => {
-    expect(SYSTEM_PROMPT).toContain(`At most ${MAX_TASKS} tasks and ${MAX_QUESTIONS} questions.`);
+    expect(SYSTEM_PROMPT).toContain(
+      `At most ${MAX_TASKS} tasks and ${MAX_QUESTIONS} open questions`,
+    );
+    // The cap counts only what is still open: the settled questions sit beside it.
+    expect(SYSTEM_PROMPT).toContain(
+      `beside the settled ones a board already holds (at most ${MAX_SETTLED})`,
+    );
   });
 });
 
