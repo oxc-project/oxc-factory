@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 5
+      "tasks": 6
     },
     "needs_person": {
       "tasks": 0,
@@ -128,10 +128,10 @@
       "pr": 324,
       "reason": null,
       "review_counted": "f1a81571752140e9952043f4ea3abb62afa688ef",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -142,15 +142,7 @@
       "id": "t07",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/prompt.test.ts",
-          "apps/factory/src/plan/prompt.ts",
-          "apps/factory/src/workers-test/fakes/github.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
