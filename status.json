@@ -12,10 +12,10 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 0
+      "tasks": 1
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 9
     }
   },
@@ -24,7 +24,6 @@
   "stopped": null,
   "tasks": [
     {
-      "already_done_claim": true,
       "attempt": 2,
       "conflict_rounds": 0,
       "failures": 1,
@@ -33,11 +32,11 @@
       "head": null,
       "id": "t01",
       "pr": null,
-      "reason": "its claim that the task is already done failed the factory's check",
-      "state": "needs-person"
+      "reason": null,
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -46,10 +45,10 @@
       "id": "t02",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -58,14 +57,7 @@
       "id": "t03",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/build/prompt.test.ts",
-          "apps/factory/src/build/prompt.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
@@ -92,7 +84,7 @@
       "state": "waiting"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -101,7 +93,7 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
