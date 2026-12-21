@@ -21,6 +21,12 @@
  * issues once the runs have ended (§6): a run that will not finish is one a writer must see, and
  * no other reader notices it (./stuck.ts).
  *
+ * Two more of its finds need a clock (§10): a writer's command a queue recorded and no run
+ * answered, past that run's own timeouts (../filing/command.ts), and one of the factory's own
+ * pull requests that has sat a day with no push, review or comment by a person and waits on no
+ * person (./idle.ts). A command whose run ended is dropped instead, and a pull request that waits
+ * for a person's merge is never judged: it is idle by design.
+ *
  * Every GitHub read and write is a step's, as AGENTS.md's Security rule says, and every report
  * goes through the one filing helper (`fileReport()`): the object decides, the step writes. The
  * run reads the repository's config, so with `agents.self_filing` off (the default) nothing is
@@ -28,6 +34,7 @@
  * losing them.
  */
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import { buildAgent, filingAgent, planAgent, repositories } from "../agents.ts";
 import { websiteUrl } from "../build/progress.ts";
 import {
@@ -38,12 +45,15 @@ import {
   type RepositoryConfig,
 } from "../environment.ts";
 import { readBaseChecks } from "../filing/checks.ts";
+import { type CommandRecord, overdueCommand } from "../filing/command.ts";
 import { filingEnabled } from "../filing/decide.ts";
 import type { MainRead } from "../filing/main.ts";
 import {
+  idlePullRequestReport,
   mainRedReport,
   reportKey,
   stuckRunReport,
+  unansweredCommandReport,
   type CheckState,
   type Report,
 } from "../filing/report.ts";
@@ -63,8 +73,15 @@ import { planBranch } from "../plan/branch.ts";
 import { STATUS_FILE } from "../plan/status.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { snapshotRegistry } from "../snapshots.ts";
-import { GITHUB_RETRY } from "../steps.ts";
+import { GITHUB_RETRY, readPolicyFile } from "../steps.ts";
 import { brokenEnvironmentReport, environmentFailureNames } from "./env.ts";
+import {
+  bumpPathsForPerson,
+  idlePullRequest,
+  lastHumanActivity,
+  type PullActivity,
+  reviewPullRequests,
+} from "./idle.ts";
 import { sweepMainRead } from "./record.ts";
 import {
   bumpBoard,
@@ -107,6 +124,10 @@ export interface SweptRepo {
   envIssue: number | null;
   /** The stuck runs this sweep filed an issue for, and those whose issue it closed. */
   stuck: StuckFiling;
+  /** The writer's commands this sweep filed as unanswered, one issue each. */
+  commands: CommandFiling;
+  /** The factory's own pull requests this sweep filed as idle, one issue each. */
+  idle: IdleFiling;
   /** The boards the release woke, and those it left to their own next advance. */
   boards: Boards;
   /** How many of the ledger's kept reports this sweep logged. */
@@ -124,6 +145,28 @@ export interface StuckFiling {
 /** A sweep that filed and closed no stuck run, for a repository that files nothing. */
 function noStuck(): StuckFiling {
   return { filed: [], closed: [] };
+}
+
+/** What the command steps of one repository did. */
+export interface CommandFiling {
+  /** The `command` issues this sweep filed or commented on, one per command with no answer. */
+  filed: number[];
+}
+
+/** What the idle-pull-request steps of one repository did. */
+export interface IdleFiling {
+  /** The `idle` issues this sweep filed or commented on, one per idle pull request. */
+  filed: number[];
+}
+
+/** A sweep that filed no command, for a repository that files nothing. */
+function noCommands(): CommandFiling {
+  return { filed: [] };
+}
+
+/** A sweep that found no idle pull request, for a repository that files nothing. */
+function noIdle(): IdleFiling {
+  return { filed: [] };
 }
 
 /** The filing object's record of the stuck runs the sweep filed and has not closed yet. */
@@ -220,6 +263,8 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
     const mainIssue = red ? await this.#fileMainRed(repo, runId, step) : null;
     const envIssue = main.filing ? await this.#fileEnvironment(repo, runId, step) : null;
     const stuck = main.filing ? await this.#stuck(repo, runId, tick, step) : noStuck();
+    const commands = main.filing ? await this.#commands(repo, runId, tick, step) : noCommands();
+    const idle = main.filing ? await this.#idle(repo, runId, tick, step) : noIdle();
     const closedIssue = main.released ? await this.#closeMainRed(repo, runId, step) : null;
     const boards = main.released ? await this.#release(repo, runId, step) : noBoards();
     const kept = await this.#logKept(repo, runId, step);
@@ -234,6 +279,8 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
       closedIssue,
       envIssue,
       stuck,
+      commands,
+      idle,
       boards,
       kept,
     };
@@ -544,6 +591,278 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
         });
         return [] as number[];
       });
+  }
+
+  /**
+   * The writer's commands no run has answered (§10): each record a review, captain or rebase
+   * queue kept in the object (`../filing/command.ts`), judged by its run's own limits. A command
+   * whose run has ended is dropped, since it was answered or the queue settled it; one still
+   * recorded past its limits is filed once and dropped, so a later sweep adds nothing. The read is
+   * a step of its own, and so is each issue's write, as every filing step is.
+   */
+  async #commands(
+    repo: string,
+    runId: string,
+    tick: number,
+    step: WorkflowStep,
+  ): Promise<CommandFiling> {
+    const name = `sweep-commands:${repo}`;
+    const found = await step
+      .do(name, () => this.#readCommands(repo, runId, tick))
+      .catch(async (error: unknown) => {
+        await this.#failed(step, `${name}-failed`, "sweep-commands-failed", {
+          runId,
+          repo,
+          ...describeError(error),
+        });
+        return [] as CommandRecord[];
+      });
+    const filed: number[] = [];
+    for (const command of found) {
+      const issue = await this.#file(
+        repo,
+        runId,
+        step,
+        `sweep-command:${repo}:${command.run}`,
+        unansweredCommandReport({
+          repo,
+          issue: command.issue,
+          comment: command.comment,
+          run: command.run,
+        }),
+      );
+      if (issue === null) continue;
+      filed.push(issue);
+      await this.#dropCommand(repo, runId, step, command);
+    }
+    return { filed };
+  }
+
+  /**
+   * The recorded commands whose run has not ended and whose limits have passed, and it drops the
+   * ones whose run ended: nothing answers those now, and the queue that took them may have died
+   * before it could clear them.
+   */
+  async #readCommands(repo: string, runId: string, tick: number): Promise<CommandRecord[]> {
+    const filing = filingAgent(this.env, repo);
+    const recorded = await filing.commands();
+    const overdue: CommandRecord[] = [];
+    for (const command of recorded) {
+      if (await this.#runHasEnded(command.workflow, command.run)) {
+        await filing.clearCommand({ run: command.run });
+        continue;
+      }
+      if (overdueCommand(command, tick, false)) overdue.push(command);
+    }
+    log("sweep-commands", { runId, repo, recorded: recorded.length, overdue: overdue.length });
+    return overdue;
+  }
+
+  /**
+   * Whether run `run` of `workflow` has ended: its Workflow status is one a run ends in, or no
+   * instance answers by its id (it never started, or its instance is past retention), so nothing
+   * answers its command. A record naming a Workflow this deployment does not bind is kept, not
+   * guessed at.
+   */
+  async #runHasEnded(workflow: string, run: string): Promise<boolean> {
+    const binding = (this.env as unknown as Record<string, Workflow<unknown> | undefined>)[
+      workflow
+    ];
+    if (binding === undefined) return false;
+    try {
+      const { status } = await (await binding.get(run)).status();
+      return endedStatus(status);
+    } catch (error) {
+      if (error instanceof Error && /not.?found/i.test(error.message)) return true;
+      throw error;
+    }
+  }
+
+  /** Drops the record of `command`, whose report this sweep filed. */
+  async #dropCommand(
+    repo: string,
+    runId: string,
+    step: WorkflowStep,
+    command: CommandRecord,
+  ): Promise<void> {
+    const name = `sweep-command-drop:${repo}:${command.run}`;
+    await step
+      .do(name, async () => {
+        await filingAgent(this.env, repo).clearCommand({ run: command.run });
+      })
+      .catch(async (error: unknown) => {
+        await this.#failed(step, `${name}-failed`, "sweep-command-drop-failed", {
+          runId,
+          repo,
+          run: command.run,
+          ...describeError(error),
+        });
+      });
+  }
+
+  /**
+   * The factory's own pull requests that have gone idle (§10): each one filed as `idle`, in a
+   * step of its own, through the one filing helper. The report's key is the pull request, so two
+   * sweeps that see one idle pull request file one issue.
+   */
+  async #idle(repo: string, runId: string, tick: number, step: WorkflowStep): Promise<IdleFiling> {
+    const name = `sweep-idle:${repo}`;
+    const found = await step
+      .do(name, GITHUB_RETRY, () => this.#readIdle(repo, runId, tick))
+      .catch(async (error: unknown) => {
+        await this.#failed(step, `${name}-failed`, "sweep-idle-failed", {
+          runId,
+          repo,
+          ...describeError(error),
+        });
+        return [] as number[];
+      });
+    const filed: number[] = [];
+    for (const pr of found) {
+      const issue = await this.#file(
+        repo,
+        runId,
+        step,
+        `sweep-idle:${repo}:${pr}`,
+        idlePullRequestReport({ repo, pr }),
+      );
+      if (issue !== null) filed.push(issue);
+    }
+    return { filed };
+  }
+
+  /**
+   * The pull requests the sweep judges, and the ones that have gone idle among them: a planned
+   * task's pull request in review, from its board's `status.json`, and the App's open bump-deps
+   * pull requests that touch no path a person merges. A task waiting for a person's merge is
+   * never judged: it is idle by design, as a bump-deps pull request a person must merge is.
+   */
+  async #readIdle(repo: string, runId: string, tick: number): Promise<number[]> {
+    const ref = parseRepo(repo);
+    const { github, botLogin } = await connectApp(appCredentials(this.env), ref);
+    const candidates = new Set<number>();
+    for (const board of await filingAgent(this.env, repo).boards()) {
+      const tip = await boardTip(github, ref, board.issue);
+      if (tip === null) continue;
+      for (const waiting of reviewPullRequests(await fileAt(github, ref, STATUS_FILE, tip))) {
+        candidates.add(waiting.pr);
+      }
+    }
+    for (const pr of await this.#bumpPullRequests(github, ref, botLogin, runId)) candidates.add(pr);
+    const idle: number[] = [];
+    for (const pr of candidates) {
+      if (await this.#pullIsIdle(github, ref, botLogin, pr, tick)) idle.push(pr);
+    }
+    log("sweep-idle", { runId, repo, candidates: candidates.size, idle: idle.length });
+    return idle;
+  }
+
+  /**
+   * The App's open bump-deps pull requests that no path a person merges holds back. A planned
+   * task's pull request comes from its board, never from this list. A policy the factory cannot
+   * read leaves every bump-deps pull request to a person: the sweep files nothing rather than
+   * guess what may merge without one.
+   */
+  async #bumpPullRequests(
+    github: Octokit,
+    ref: RepoRef,
+    botLogin: string,
+    runId: string,
+  ): Promise<number[]> {
+    const { commit } = await defaultBranchHead(github, ref);
+    const parsed = await readPolicyFile(github, ref, commit, runId);
+    if (!parsed.ok) {
+      log(
+        "sweep-idle-policy",
+        { runId, repo: `${ref.owner}/${ref.repo}`, error: parsed.error },
+        "warn",
+      );
+      return [];
+    }
+    const pulls = await github.paginate(github.rest.pulls.list, {
+      ...ref,
+      state: "open",
+      per_page: 100,
+    });
+    const bump: number[] = [];
+    for (const pull of pulls) {
+      if (pull.user?.login !== botLogin) continue;
+      if (!pull.head.ref.startsWith(BUMP_DEPS_BRANCH)) continue;
+      const files = await github.paginate(github.rest.pulls.listFiles, {
+        ...ref,
+        pull_number: pull.number,
+        per_page: 100,
+      });
+      const paths = files.map((file) => file.filename);
+      if (bumpPathsForPerson(paths, parsed.policy)) continue;
+      bump.push(pull.number);
+    }
+    return bump;
+  }
+
+  /**
+   * Whether pull request `pr` is idle at `tick`: the App's own, still open, and a day past the
+   * last push, review or comment by a person (`idlePullRequest()`). Its clock starts at the App's
+   * open when no person has touched it.
+   */
+  async #pullIsIdle(
+    github: Octokit,
+    ref: RepoRef,
+    botLogin: string,
+    pr: number,
+    tick: number,
+  ): Promise<boolean> {
+    const { data: pull } = await github.rest.pulls.get({ ...ref, pull_number: pr });
+    if (pull.state !== "open" || pull.user?.login !== botLogin) return false;
+    const activity = await this.#pullActivity(github, ref, pr);
+    return idlePullRequest({
+      opened: Date.parse(pull.created_at),
+      last: lastHumanActivity(activity, botLogin),
+      now: tick,
+    });
+  }
+
+  /**
+   * Every push, review and comment on pull request `pr`, as `PullActivity` reads it: a commit's
+   * author and committer, a review's author, and a comment's author, each with its time. A time
+   * GitHub could not give is left out rather than guessed at.
+   */
+  async #pullActivity(github: Octokit, ref: RepoRef, pr: number): Promise<PullActivity[]> {
+    const activity: PullActivity[] = [];
+    const commits = await github.paginate(github.rest.pulls.listCommits, {
+      ...ref,
+      pull_number: pr,
+      per_page: 100,
+    });
+    for (const commit of commits) {
+      const author = commit.author?.login ?? null;
+      const committer = commit.committer?.login ?? null;
+      if (author !== null) {
+        activity.push({ login: author, at: Date.parse(commit.commit.author?.date ?? "") });
+      }
+      if (committer !== null && committer !== author) {
+        activity.push({ login: committer, at: Date.parse(commit.commit.committer?.date ?? "") });
+      }
+    }
+    const reviews = await github.paginate(github.rest.pulls.listReviews, {
+      ...ref,
+      pull_number: pr,
+      per_page: 100,
+    });
+    for (const review of reviews) {
+      const login = review.user?.login;
+      if (login) activity.push({ login, at: Date.parse(review.submitted_at ?? "") });
+    }
+    const comments = await github.paginate(github.rest.issues.listComments, {
+      ...ref,
+      issue_number: pr,
+      per_page: 100,
+    });
+    for (const comment of comments) {
+      const login = comment.user?.login;
+      if (login) activity.push({ login, at: Date.parse(comment.created_at) });
+    }
+    return activity.filter((one) => Number.isFinite(one.at));
   }
 
   /**

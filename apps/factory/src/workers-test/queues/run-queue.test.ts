@@ -21,8 +21,16 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { filingAgent } from "../../agents.ts";
+import type { CaptainAgent } from "../../captain/agent.ts";
+import type { Trigger as CaptainTrigger } from "../../captain/webhook.ts";
+import type { FilingAgent } from "../../filing/agent.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
 import { planRunId, type PlanTrigger } from "../../plan/webhook.ts";
+import type { ReviewAgent } from "../../review/agent.ts";
+import type { Trigger as ReviewTrigger } from "../../review/webhook.ts";
+import type { TriageAgent } from "../../triage/agent.ts";
+import { triageRunId, type Trigger as TriageTrigger } from "../../triage/webhook.ts";
 import { fakeGitHub } from "../fakes/github.ts";
 import { reset, setupFakes, teardownFakes } from "../fakes/runs.ts";
 import {
@@ -52,6 +60,36 @@ function holdDirection(issue: number): { reached: () => Promise<void>; release: 
 /** The plan agent of `issue`, as the webhook's queue reaches it. */
 async function planAgent(issue: number): Promise<DurableObjectStub<PlanAgent>> {
   const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return await getAgentByName(namespace, `${REPO}#${issue}`);
+}
+
+/** The repository's filing records, as the queues reach them. */
+function filing(): DurableObjectStub<FilingAgent> {
+  return filingAgent(env, REPO);
+}
+
+/** Forgets the filing records: each test starts with no recorded command. */
+async function wipeFiling(): Promise<void> {
+  await runInDurableObject(filing(), async (_agent, state) => {
+    await state.storage.deleteAll();
+  });
+}
+
+/** The review agent of `pr`, as the review webhook reaches it. */
+async function reviewAgent(pr: number): Promise<DurableObjectStub<ReviewAgent>> {
+  const namespace = env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>;
+  return await getAgentByName(namespace, `${REPO}#${pr}`);
+}
+
+/** The captain agent of `issue`, as the captain webhook reaches it. */
+async function captainAgent(issue: number): Promise<DurableObjectStub<CaptainAgent>> {
+  const namespace = env.CAPTAIN_AGENT as DurableObjectNamespace<CaptainAgent>;
+  return await getAgentByName(namespace, `${REPO}#${issue}`);
+}
+
+/** The triage agent of `issue`, as the triage webhook reaches it. */
+async function triageAgent(issue: number): Promise<DurableObjectStub<TriageAgent>> {
+  const namespace = env.TRIAGE_AGENT as DurableObjectNamespace<TriageAgent>;
   return await getAgentByName(namespace, `${REPO}#${issue}`);
 }
 
@@ -111,6 +149,7 @@ describe("the run queue in workerd", () => {
   beforeEach(async () => {
     reset();
     await seedRepository();
+    await wipeFiling();
   });
   afterEach(async () => {
     for (const run of started.splice(0)) await terminateRun(run.workflow, run.id);
@@ -266,5 +305,135 @@ describe("the run queue in workerd", () => {
     expect((await second.enqueue(planTrigger(46, "d1", "maintainer"))).disposition).toBe("started");
     await waitForRunStatus("PLAN_WORKFLOW", "plan-46-d1", "complete");
     expect(await runIsActive("PLAN_WORKFLOW", "plan-45-d1")).toBe(true);
+  });
+
+  it("records the review queue's accepted /fix and /review, and clears each when its run ends", async () => {
+    const fix = 51;
+    const command = 52;
+    const fixStub = await reviewAgent(fix);
+    const commandStub = await reviewAgent(command);
+    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-51-d1" });
+    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-52-d1" });
+    const fixPull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${fix}`);
+    const commandPull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${command}`);
+
+    // A writer's /fix, and a /review that names no comment: each is recorded, with the run the
+    // queue started for it.
+    const fixTrigger: ReviewTrigger = {
+      pr: fix,
+      kind: "fix-command",
+      deliveryId: "d1",
+      commenter: "maintainer",
+      comment: 7001,
+    };
+    expect(await fixStub.enqueue(fixTrigger)).toEqual({
+      disposition: "started",
+      id: "review-51-d1",
+    });
+    await fixPull.reached();
+    const commandTrigger: ReviewTrigger = {
+      pr: command,
+      kind: "command",
+      deliveryId: "d1",
+      commenter: "maintainer",
+    };
+    expect(await commandStub.enqueue(commandTrigger)).toEqual({
+      disposition: "started",
+      id: "review-52-d1",
+    });
+    await commandPull.reached();
+    expect(await filing().commands()).toMatchObject([
+      {
+        repo: REPO,
+        issue: fix,
+        comment: 7001,
+        run: "review-51-d1",
+        workflow: "REVIEW_WORKFLOW",
+        agent: "review",
+      },
+      {
+        repo: REPO,
+        issue: command,
+        comment: null,
+        run: "review-52-d1",
+        workflow: "REVIEW_WORKFLOW",
+        agent: "review",
+      },
+    ]);
+
+    // A push starts a run too, but it is no command: nothing is recorded for it.
+    const pushed = 53;
+    const pushStub = await reviewAgent(pushed);
+    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-53-d1" });
+    const pushPull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${pushed}`);
+    const pushTrigger: ReviewTrigger = { pr: pushed, kind: "synchronize", deliveryId: "d1" };
+    expect(await pushStub.enqueue(pushTrigger)).toEqual({
+      disposition: "started",
+      id: "review-53-d1",
+    });
+    await pushPull.reached();
+    expect((await filing().commands()).map((one) => one.run)).toEqual([
+      "review-51-d1",
+      "review-52-d1",
+    ]);
+
+    // Each run's end clears its record: an answered command is never filed.
+    await fixStub.onWorkflowComplete("REVIEW_WORKFLOW", "review-51-d1");
+    expect((await filing().commands()).map((one) => one.run)).toEqual(["review-52-d1"]);
+    await commandStub.onWorkflowComplete("REVIEW_WORKFLOW", "review-52-d1");
+    expect(await filing().commands()).toEqual([]);
+  });
+
+  it("records the captain's accepted mention, and clears it when its run ends", async () => {
+    const issue = 53;
+    const stub = await captainAgent(issue);
+    started.push({ workflow: "CAPTAIN_WORKFLOW", id: "captain-53-d1" });
+    const comment = fakeGitHub().hold("GET", `/repos/${REPO}/issues/comments/7002`);
+    const trigger: CaptainTrigger = {
+      issue,
+      kind: "issue",
+      comment: 7002,
+      deliveryId: "d1",
+      sender: "maintainer",
+    };
+
+    expect(await stub.enqueue(trigger)).toEqual({ disposition: "started", id: "captain-53-d1" });
+    await comment.reached();
+    expect(await filing().commands()).toMatchObject([
+      {
+        repo: REPO,
+        issue,
+        comment: 7002,
+        run: "captain-53-d1",
+        workflow: "CAPTAIN_WORKFLOW",
+        agent: "captain",
+      },
+    ]);
+
+    await stub.onWorkflowComplete("CAPTAIN_WORKFLOW", "captain-53-d1");
+    expect(await filing().commands()).toEqual([]);
+  });
+
+  it("records nothing for the plan and triage queues, which take no command", async () => {
+    // A plan run, from a maintainer's label, and a triage run, from a maintainer's /triage: both
+    // are writer's commands, and neither queue records one.
+    const plan = await planAgent(54);
+    started.push({ workflow: "PLAN_WORKFLOW", id: "plan-54-d1" });
+    const direction = holdDirection(54);
+    expect((await plan.enqueue(planTrigger(54, "d1", "maintainer"))).disposition).toBe("started");
+    await direction.reached();
+
+    const triage = await triageAgent(55);
+    started.push({ workflow: "TRIAGE_WORKFLOW", id: triageRunId({ issue: 55, deliveryId: "d1" }) });
+    const triageTrigger: TriageTrigger = {
+      issue: 55,
+      kind: "command",
+      deliveryId: "d1",
+      commenter: "maintainer",
+      command: "/triage",
+    };
+    expect((await triage.enqueue(triageTrigger)).disposition).toBe("started");
+
+    expect(await filing().commands()).toEqual([]);
   });
 });

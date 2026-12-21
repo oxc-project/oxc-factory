@@ -12,6 +12,16 @@ const VERDICT_PREFIX = "verdict:";
 const REBASE_PREFIX = "rebase:";
 
 /**
+ * The longest a review run may take before a command it answers is overdue: its review turn
+ * (`review/workflow.ts`'s 60-minute prompt) and the merge wait it may make
+ * (`QUEUE_WAIT_MINUTES`, 60 minutes).
+ */
+const REVIEW_RUN_MS = 2 * 60 * 60_000;
+
+/** The longest a command waits in the queue behind the pull request's other run. */
+const REVIEW_QUEUE_WAIT_MS = 60 * 60_000;
+
+/**
  * The review agent: one instance per pull request (`owner/repo#N`). Its Durable Object holds
  * the review's model conversation and sandbox, and queues the pull request's runs (see
  * `QueuedSandboxAgent`), so a push during a review runs after it.
@@ -20,6 +30,8 @@ export class ReviewAgent extends QueuedSandboxAgent<Trigger> {
   protected readonly snapshotName = "review";
   protected readonly workflow = "REVIEW_WORKFLOW";
   protected readonly agentName = "review";
+  /** A writer's command is recorded, so the sweep files one whose run never answered it. */
+  protected readonly commandLimitMs = REVIEW_RUN_MS + REVIEW_QUEUE_WAIT_MS;
 
   override getSystemPrompt() {
     return SYSTEM_PROMPT;
@@ -77,5 +89,15 @@ export class ReviewAgent extends QueuedSandboxAgent<Trigger> {
 
   protected describeTrigger(trigger: Trigger): Record<string, unknown> {
     return { pr: trigger.pr, trigger: trigger.kind };
+  }
+
+  /**
+   * The commands this queue records: a writer's `/fix` request and `/review` command. A push or
+   * the factory's own hand-over is no command, so it is never recorded. A `/review` carries no
+   * comment id in its trigger, so its record names the run alone.
+   */
+  protected override commandOf(trigger: Trigger): { issue: number; comment: number | null } | null {
+    if (trigger.kind !== "fix-command" && trigger.kind !== "command") return null;
+    return { issue: trigger.pr, comment: trigger.comment ?? null };
   }
 }

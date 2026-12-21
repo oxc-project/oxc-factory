@@ -79,6 +79,15 @@ const NOT_TAKEN_KEY = "captainNotTaken";
  */
 const QUEUE_PENDING_KEY = "pendingTrigger";
 
+/**
+ * The longest a captain run may take before a mention it answers is overdue: its first turn
+ * (`CAPTAIN_STEP_MS`, 30 minutes) and the continuations a request may get.
+ */
+const CAPTAIN_RUN_MS = 3 * 30 * 60_000;
+
+/** The longest a mention waits in the thread's queue behind the request it answers. */
+const CAPTAIN_QUEUE_WAIT_MS = 60 * 60_000;
+
 /** What a deepen left the clone holding, as its step hands it back to the run. */
 export interface Deepened {
   /** The commits the clone now reaches back from its head, as `git rev-list --count HEAD` counts. */
@@ -101,6 +110,8 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
   protected readonly snapshotName = "captain";
   protected readonly workflow = "CAPTAIN_WORKFLOW";
   protected readonly agentName = "captain";
+  /** A maintainer's mention is recorded, so the sweep files one whose run never answered it. */
+  protected readonly commandLimitMs = CAPTAIN_RUN_MS + CAPTAIN_QUEUE_WAIT_MS;
 
   /** The turn's read clients and the tokens they run on, while the turn runs. */
   #tokens: InstallationReadToken[] | undefined;
@@ -131,6 +142,14 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
 
   protected describeTrigger(trigger: Trigger): Record<string, unknown> {
     return { issue: trigger.issue, kind: trigger.kind, comment: trigger.comment };
+  }
+
+  /**
+   * The command this queue records: the maintainer's `@oxc-captain` mention, which is the only
+   * trigger the captain takes.
+   */
+  protected override commandOf(trigger: Trigger): { issue: number; comment: number | null } {
+    return { issue: trigger.issue, comment: trigger.comment };
   }
 
   /**
