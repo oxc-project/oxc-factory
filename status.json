@@ -1,0 +1,136 @@
+{
+  "board_sha": "92c2d6a61d05f3ca5337ca709a753ec62ae8ef15",
+  "budget_ms": 88756048,
+  "handled_resume": 40123901020,
+  "measures": {
+    "findings": {
+      "blocking": 0,
+      "question": 0,
+      "reviews": 0,
+      "suggestion": 0,
+      "unknown": 0
+    },
+    "merged_fix_rounds": {
+      "rounds": 0,
+      "tasks": 0
+    },
+    "needs_person": {
+      "tasks": 0,
+      "total": 9
+    }
+  },
+  "sandbox_ms": 46347806,
+  "state": "building",
+  "stopped": null,
+  "tasks": [
+    {
+      "attempt": 1,
+      "conflict_rounds": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t01",
+      "pr": null,
+      "reason": null,
+      "state": "building"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t02",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t03",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t04",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t05",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t06",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t07",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t08",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "head": null,
+      "id": "t09",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    }
+  ],
+  "version": 1
+}
