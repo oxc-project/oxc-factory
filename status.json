@@ -6,8 +6,8 @@
     "findings": {
       "blocking": 0,
       "question": 0,
-      "reviews": 3,
-      "suggestion": 7,
+      "reviews": 4,
+      "suggestion": 8,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -127,7 +127,8 @@
       "id": "t06",
       "pr": 324,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "f1a81571752140e9952043f4ea3abb62afa688ef",
+      "state": "ready"
     },
     {
       "attempt": 0,
@@ -145,9 +146,7 @@
         "paths": [
           "apps/factory/src/plan/prompt.test.ts",
           "apps/factory/src/plan/prompt.ts",
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/fakes/github.ts",
-          "apps/factory/src/workers-test/workflows/amend.test.ts"
+          "apps/factory/src/workers-test/fakes/github.ts"
         ],
         "pr": null
       },
