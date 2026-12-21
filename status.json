@@ -4,10 +4,10 @@
   "handled_resume": 39831839897,
   "measures": {
     "findings": {
-      "blocking": 0,
+      "blocking": 1,
       "question": 0,
-      "reviews": 8,
-      "suggestion": 4,
+      "reviews": 9,
+      "suggestion": 5,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -72,7 +72,7 @@
       "id": "t04",
       "pr": 292,
       "reason": "fix round 1 failed",
-      "review_counted": "42337e250c67340647b57b8a6267e87efabf2c80",
+      "review_counted": "b42358366fc7b66450bf1d8bf3d90df4e7c0667c",
       "state": "needs-person"
     },
     {
