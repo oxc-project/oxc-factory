@@ -1,8 +1,8 @@
 /**
  * `status.json`, the build status of an approved board (`docs/design/self-development-m2.md` §3):
  * its shape, `parseStatus()`, which checks a committed one against its board, `initialStatus()`
- * for a newly approved board, `carryStatus()` across a re-plan, and the board's measures
- * (`measureBoard()`). It sits beside `board.json` and `approval.json` on `factory/plan-<n>`,
+ * for a newly approved board, `carryStatus()` across a re-plan, `amendStatus()` across an amend,
+ * and the board's measures (`measureBoard()`). It sits beside `board.json` and `approval.json` on `factory/plan-<n>`,
  * and only the scheduler writes it. Pure, so it is unit-tested.
  */
 import { z } from "zod";
@@ -75,6 +75,12 @@ export interface TaskStatus {
   head: string | null;
   /** Why it is `failed` or `needs-person`, as the factory wrote it (never agent text). */
   reason: string | null;
+  /**
+   * The revision this task's runs are keyed by, when an amend restarted it (`amendStatus()`): the
+   * tip the amend wrote on top of, a commit that exists, so a run id may name it. Absent on a
+   * task the approved board itself started, whose runs the board revision (`board_sha`) names.
+   */
+  run_key?: string;
   /**
    * The head of the last review the board's measures counted for it (`measureBoard()`): a later
    * advance that reads the same head again counts nothing, and a new head counts as a new review.
@@ -191,6 +197,7 @@ const statusSchema = z
           pr: z.number().int().positive().nullable(),
           head: sha.nullable(),
           reason: z.string().max(500).nullable(),
+          run_key: sha.optional(),
           review_counted: sha.optional(),
           fix_request: z
             .object({
@@ -231,6 +238,10 @@ function taskErrors(
     // A merged person's task records the pull request a writer merged; before that, it has none.
     if (status.pr !== null && status.state !== "merged") {
       errors.push(`${at}: a person builds it, but it records a pull request`);
+    }
+    // A person's task runs nothing, so an amend restarts it with no run revision to key.
+    if (status.run_key !== undefined) {
+      errors.push(`${at}: a person builds it, but it names a run revision`);
     }
   } else if (status.state === "person-builds") {
     errors.push(`${at}: the factory builds it, but it is person-builds`);
@@ -479,6 +490,51 @@ export function carryStatus(
   // review of the replaced board's pull requests is counted for the new one.
   measureBoard(next, {});
   if (next.tasks.every((task) => task.state === "merged")) next.state = "done";
+  return next;
+}
+
+/**
+ * The status of an amended board (`/plan add`, `/plan edit`, `/plan drop`): the approved board
+ * (`board_sha`, so `parseStatus()` and the runs in flight keep working) gains or loses a task. A
+ * task the amend leaves as it was keeps its entry byte for byte — state, attempts, failures,
+ * rounds, pull request, head and any waiting `/fix` — so its runs go on under the ids they had. A
+ * task the amend changes or adds starts again from `freshTask()`, and, when the factory builds it,
+ * names `tip` as the revision its runs are keyed by (`TaskStatus.run_key`): the commit the amend
+ * writes on top of, since a `status.json` cannot hold the sha of the commit it is written in. The
+ * sandbox time, the budget and the handled resume carry over, and so do the measures' counted
+ * findings (`measureBoard(status, {})`), which are recomputed over the board as it now is. The
+ * board is `done` exactly when every task is merged, so an add on a done board makes it `building`
+ * again and a drop of the last unmerged task makes it `done`; a stopped board keeps its stop.
+ */
+export function amendStatus(
+  previous: { board: Board; status: BuildStatus },
+  board: Board,
+  tip: string,
+): BuildStatus {
+  const { board_sha, state, stopped, sandbox_ms, budget_ms, handled_resume } = previous.status;
+  const next: BuildStatus = {
+    version: 1,
+    board_sha,
+    state,
+    stopped,
+    sandbox_ms,
+    budget_ms,
+    handled_resume,
+    tasks: board.tasks.map((task) => {
+      const index = previous.board.tasks.findIndex((old) => old.id === task.id);
+      const old = previous.board.tasks[index];
+      const oldStatus = previous.status.tasks[index];
+      if (old && oldStatus && sameWork(old, task)) return oldStatus;
+      const fresh = freshTask(task);
+      // A person's task runs nothing, so it names no revision for runs to be keyed by.
+      return task.build === "person" ? fresh : { ...fresh, run_key: tip };
+    }),
+  };
+  if (previous.status.measures) next.measures = previous.status.measures;
+  measureBoard(next, {});
+  const allMerged = next.tasks.every((task) => task.state === "merged");
+  next.state = allMerged ? "done" : state === "stopped" ? "stopped" : "building";
+  if (allMerged) next.stopped = null;
   return next;
 }
 

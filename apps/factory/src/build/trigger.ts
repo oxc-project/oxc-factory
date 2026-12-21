@@ -15,9 +15,11 @@ import { LIST_FILES_LIMIT } from "../review/report.ts";
  *   `cause` (a review's findings, a conflict, or a writer's `/fix`), with the writer's `comment`
  *   when the scheduler's advance had the request that named it. A round is named by
  *   `fix_rounds + conflict_rounds`, since each round raises exactly one of the two counters;
- * - `board`: the approved board revision the run builds, as `status.json` names it
- *   (`board_sha`). A re-plan reuses task ids and restarts their attempts, so the revision is
- *   what tells one board's runs, and their recorded results, from another's.
+ * - `board`: the revision the run is named by: the task's own run key when an amend restarted
+ *   it (`TaskStatus.run_key`), else the approved board revision `status.json` names
+ *   (`board_sha`). A re-plan reuses task ids and restarts their attempts, and an amend restarts
+ *   the tasks it changed, so the revision is what tells one run, and its recorded result, from
+ *   another's.
  *
  * A trigger stored before runs were named by revision (the queue's pending slot) has no `board`:
  * see `LegacyBuildTrigger`.
@@ -114,11 +116,14 @@ export function buildRunId(
 }
 
 /**
- * The run id of the task's current run on board revision `board`, as `status.json` names it: fix
- * round `fix_rounds + conflict_rounds` while the task is `fixing`, else build attempt `attempt`.
- * Without `board`, the id the run had before runs were named by revision (`LegacyBuildTrigger`).
+ * The run id of the task's current run, as `status.json` names it: fix round
+ * `fix_rounds + conflict_rounds` while the task is `fixing`, else build attempt `attempt`. The
+ * task's own run key (`TaskStatus.run_key`) names it when it has one, else the board revision
+ * `board`. Without either, the id the run had before runs were named by revision
+ * (`LegacyBuildTrigger`).
  */
 export function currentRunId(issue: number, board: string | undefined, task: TaskStatus): string {
+  const revision = task.run_key ?? board;
   return task.state === "fixing"
     ? buildRunId({
         issue,
@@ -126,26 +131,27 @@ export function currentRunId(issue: number, board: string | undefined, task: Tas
         kind: "fix",
         attempt: task.attempt,
         round: task.fix_rounds + task.conflict_rounds,
-        board,
+        board: revision,
       })
-    : buildRunId({ issue, task: task.id, kind: "build", attempt: task.attempt, board });
+    : buildRunId({ issue, task: task.id, kind: "build", attempt: task.attempt, board: revision });
 }
 
 /**
- * Whether the task's `status.json` entry, on the approved board revision `board` that the status
- * tracks, names `trigger` as its current run: `building` at this attempt, or `fixing` at this
- * attempt and round, for the same cause, pull request and head. A `LegacyBuildTrigger` names
- * none. Pure, so it is unit-tested.
+ * Whether the task's `status.json` entry, on the run revision the task names (`run_key`) or the
+ * board revision `board` that the status tracks, names `trigger` as its current run: `building`
+ * at this attempt, or `fixing` at this attempt and round, for the same cause, pull request and
+ * head. A `LegacyBuildTrigger` names none. Pure, so it is unit-tested.
  */
 export function namesRun(
   current: Pick<
     TaskStatus,
-    "state" | "attempt" | "fix_rounds" | "conflict_rounds" | "fix_cause" | "pr" | "head"
+    "state" | "attempt" | "fix_rounds" | "conflict_rounds" | "fix_cause" | "pr" | "head" | "run_key"
   >,
   board: string,
   trigger: LegacyBuildTrigger,
 ): boolean {
-  if (!("board" in trigger) || board !== trigger.board) return false;
+  const revision = current.run_key ?? board;
+  if (!("board" in trigger) || revision !== trigger.board) return false;
   if (current.attempt !== trigger.attempt) return false;
   if (trigger.kind === "build") return current.state === "building";
   return (
@@ -159,18 +165,23 @@ export function namesRun(
 
 /**
  * Why the status does not name `trigger` (`namesRun()` false), for the superseded run's record:
- * the board revision when that is what differs, else the task's state, attempt and fix round.
+ * the run revision (the task's `run_key`, else the board revision) when that is what differs,
+ * else the task's state, attempt and fix round.
  */
 export function supersededReason(
-  current: Pick<TaskStatus, "id" | "state" | "attempt" | "fix_rounds" | "conflict_rounds">,
+  current: Pick<
+    TaskStatus,
+    "id" | "state" | "attempt" | "fix_rounds" | "conflict_rounds" | "run_key"
+  >,
   board: string,
   trigger: LegacyBuildTrigger,
 ): string {
   if (!("board" in trigger)) {
     return "the trigger was sent before build runs were named by board revision";
   }
-  if (trigger.board !== board) {
-    return `the status tracks board revision ${boardTag(board)}, not ${boardTag(trigger.board)}`;
+  const revision = current.run_key ?? board;
+  if (trigger.board !== revision) {
+    return `the status tracks board revision ${boardTag(revision)}, not ${boardTag(trigger.board)}`;
   }
   const round = current.fix_rounds + current.conflict_rounds;
   return `the status shows ${current.id} ${current.state}, attempt ${current.attempt}, fix round ${round}`;
