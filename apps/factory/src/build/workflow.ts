@@ -23,6 +23,7 @@ import {
   appCredentials,
   connectApp,
   fileAt,
+  httpStatus,
   parseRepo,
   type AppCredentials,
   type FileChange,
@@ -60,6 +61,15 @@ import {
 } from "../steps.ts";
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations, implementForbidden } from "./area.ts";
+import {
+  readsBaseDiff,
+  shapeCompare,
+  siblingPull,
+  taskBaseDiff,
+  type BaseCompare,
+  type SiblingPull,
+  type TaskBaseDiff,
+} from "./base-diff.ts";
 import {
   GATE_STEP_BUDGET,
   MAX_CONTINUATIONS,
@@ -151,6 +161,16 @@ type LoadedTask =
       approvedSha: string;
       /** The approved board's task ids, in board order; absent in a result recorded before. */
       tasks?: string[];
+      /**
+       * The board's `base_sha`, the default branch's head the planner read: what the run compares
+       * the cloned head with (`base-diff.ts`). Optional, so a task loads without it.
+       */
+      baseSha?: string;
+      /**
+       * The pull requests of the board's other tasks, from `status.tasks[].pr`: their file lists
+       * mark the paths a sibling task already changed. Optional, so a task loads without it.
+       */
+      siblingPrs?: number[];
       /** For a `fix` trigger, what the round fixes; set by `#loadFix()` in load-task. */
       fix: FixRequest | null;
       /**
@@ -498,6 +518,69 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       return failed(`${SKILL_PATH} is missing or invalid`, false, { kind: "skill" });
     const skill = skillRead.content;
 
+    // What reached the default branch since the board's base, in the task's area (`base-diff.ts`):
+    // a task built long after its board was planned must not redo a merged sibling's work. A first
+    // attempt and a conflict rebuild build on the default branch's head, so they read it; a
+    // review's or a writer's round works on the pull request, whose prompt is unchanged.
+    const boardBase = loaded.baseSha;
+    const baseDiff: TaskBaseDiff | null =
+      boardBase === undefined || !readsBaseDiff(fix?.cause ?? null)
+        ? null
+        : await step.do("build-base-diff", GITHUB_RETRY, async (): Promise<TaskBaseDiff> => {
+            const { github } = await connectApp(this.#creds, this.#repo);
+            let compare: BaseCompare;
+            try {
+              const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                ...this.#repo,
+                basehead: `${boardBase}...${base}`,
+                per_page: 100,
+              });
+              compare = shapeCompare({
+                status: data.status,
+                commits: data.commits,
+                files: data.files,
+              });
+            } catch (error) {
+              // A base that is gone, or a head with no history in common with it: no retry helps.
+              const status = httpStatus(error);
+              if (status !== 404 && status !== 422) throw error;
+              log(
+                "build-base-diff-refused",
+                { runId, task: task.id, base: boardBase, head: base, status },
+                "warn",
+              );
+              compare = shapeCompare(null);
+            }
+            // The board's other tasks' pull requests: the paths they already changed are marked in
+            // the prompt, and a list GitHub cut at its cap leaves the whole diff incomplete.
+            const siblings: SiblingPull[] = [];
+            for (const pr of loaded.siblingPrs ?? []) {
+              const listed = await github.paginate(github.rest.pulls.listFiles, {
+                ...this.#repo,
+                pull_number: pr,
+                per_page: 100,
+              });
+              siblings.push(siblingPull(pr, listed));
+            }
+            const diff = taskBaseDiff({
+              base: boardBase,
+              head: base,
+              compare,
+              files: task.files,
+              siblings,
+            });
+            log("build-base-diff", {
+              runId,
+              task: task.id,
+              base: boardBase,
+              head: base,
+              commits: diff.commits,
+              paths: diff.paths,
+              complete: diff.complete,
+            });
+            return diff;
+          });
+
     await this.#progress(step, "progress-implementing", progress, { stage: "implementing" });
     const steps = implementStepBudget(task, wide, fix?.cause ?? null);
     // The phase's start, for its continuations' share of the limit.
@@ -519,6 +602,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         task,
         answers,
         ...(shortcut ? { source: shortcut } : {}),
+        ...(baseDiff ? { baseDiff } : {}),
         steps,
         ...(fix ? { fix } : {}),
       }),
@@ -1125,6 +1209,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       source: checked.board.source ?? null,
       approvedSha: read.approvedSha,
       tasks: checked.board.tasks.map((one) => one.id),
+      baseSha: checked.board.base_sha,
+      // The board's other tasks' pull requests: their files mark what they already changed.
+      siblingPrs: status.tasks.flatMap((one) =>
+        one.id !== task.id && one.pr !== null ? [one.pr] : [],
+      ),
       fix: null,
       closes: closing !== null && closing.task === task.id && closing.pr === current.pr,
     };

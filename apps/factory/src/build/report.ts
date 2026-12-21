@@ -20,6 +20,23 @@ export const buildSchema = z.object({
     .describe(
       "Markdown, a few short lines: Why (the problem), Behavior (before and after, in user terms), Risk (what could break and what you could not check in the sandbox). No file or test lists, no per-file walk-through, no restated task, no headings",
     ),
+  /**
+   * Set when the task's done conditions already hold on the default branch, with
+   * `implemented: false`: the paths that show it, and one line why. The builder reads the diff
+   * since the board's base before it builds (`base-diff.ts`), which is what tells it so. Optional,
+   * so a turn written against the older schema still parses.
+   */
+  already_done: z
+    .object({
+      paths: z
+        .array(z.string())
+        .describe("The paths on the default branch that show the task is done"),
+      why: z.string().describe("One line: why the done conditions already hold"),
+    })
+    .optional()
+    .describe(
+      "Set when the done conditions already hold on the default branch, with implemented false; leave out otherwise",
+    ),
   // Optional and unused, so a turn written against the old schema still validates.
   tests: z.array(z.string()).optional().describe("Unused; leave out"),
 });

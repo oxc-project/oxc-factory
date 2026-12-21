@@ -24,8 +24,9 @@ import { REPORT_TOOL } from "./build/prompt.ts";
  * `<comment>`, `<previous-plan>`); the review and rebase agents wrap the pull request
  * (`<pull_request>`, `<body>`, `<files>`), and review a build pull request's approved task and a
  * re-review's previous findings (`<task>`, `<review>`); the build prompt wraps the plan, the task, the
- * review, a writer's `/fix` request, the skill and a gate's output (`<plan>`, `<task>`,
- * `<review>`, `<request>`, `<skill>`, `<gate>`); the triage agent wraps the issue, its
+ * review, a writer's `/fix` request, the skill, a gate's output and the diff since the
+ * board's base (`<plan>`, `<task>`, `<review>`, `<request>`, `<skill>`, `<gate>`,
+ * `<base-diff>`); the triage agent wraps the issue, its
  * comments, the other open issues and an approval (`<issue>`, `<body>`, `<comment>`,
  * `<open-issues>`, `<approval>`); the captain wraps the request it answers, the issue or pull
  * request it sits on, the issues and pull requests that links, the factory's record of earlier
@@ -36,6 +37,7 @@ import { REPORT_TOOL } from "./build/prompt.ts";
  */
 export const WRAPPED_TAGS = [
   "approval",
+  "base-diff",
   "body",
   "comment",
   "comments",

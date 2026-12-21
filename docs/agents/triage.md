@@ -23,6 +23,7 @@ Triage reads a repository's issues. When an issue is opened or reopened:
    - Only a writer can add the label. Triage never adds a `plan:` or `implement:` label, and its comment says so.
    - A request that triage declines or discusses, and any other issue, gets no suggestion.
 6. It posts one comment with what it found, and sets one state label.
+7. A run that fails sets `triage: failed` and posts one short comment. The comment names the run log, and says that a maintainer can comment `/triage` to try again. It never quotes the error: the run log has it, and an error's text can hold anything the agent read. The comment has a marker of its own, so it never replaces the run's report, and repeated failures keep one comment. An issue that the plan agent has taken meanwhile gets neither the state label nor the comment.
 
 | State label                                            | Meaning                                                               |
 | ------------------------------------------------------ | --------------------------------------------------------------------- |
@@ -32,7 +33,7 @@ Triage reads a repository's issues. When an issue is opened or reopened:
 | `triage: needs info`                                   | The comment asks the reporter questions. Their reply reruns triage.   |
 | `triage: accept`, `triage: decline`, `triage: discuss` | The recommendation for a feature request. Its code owner decides.     |
 | `triage: done`                                         | Triaged, with nothing more to do, such as a question or a duplicate.  |
-| `triage: failed`                                       | The run failed.                                                       |
+| `triage: failed`                                       | The run failed, and says so in a short comment.                       |
 | `triage: skip`                                         | Set by a maintainer to keep the factory off the issue.                |
 
 It also adds the skill's classification labels, such as `bug` or `enhancement`. It adds only labels the repository already has. It never adds a `triage:`, `plan:` or `implement:` label. The last two hand the issue to the [plan](plan.md) agent, and only a writer starts that.

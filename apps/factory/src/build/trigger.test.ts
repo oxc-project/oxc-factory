@@ -304,6 +304,33 @@ describe("fix rounds' live checks", () => {
   });
 });
 
+describe("a task's own run revision", () => {
+  // An amend restarts the tasks it changed under the tip it writes on top of.
+  const amended = { ...task("building"), run_key: NEXT };
+  const onNext: BuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2, board: NEXT };
+  const onBoard: BuildTrigger = { ...onNext, board: BOARD };
+
+  it("names the current run by the task's key, and the board's revision without one", () => {
+    expect(currentRunId(42, BOARD, amended)).toBe(`build-42-t02-${NEXT.slice(0, 12)}-a2`);
+    expect(currentRunId(42, BOARD, task("building"))).toBe(`build-42-t02-${BOARD.slice(0, 12)}-a2`);
+    const amendedFix = { ...task("fixing"), run_key: NEXT };
+    expect(currentRunId(42, BOARD, amendedFix)).toBe(`build-42-t02-${NEXT.slice(0, 12)}-a2-f1`);
+  });
+
+  it("names a run only on the revision the task keys its runs by", () => {
+    expect(namesRun(amended, BOARD, onNext)).toBe(true);
+    expect(namesRun(amended, BOARD, onBoard)).toBe(false);
+    expect(namesRun(task("building"), BOARD, onNext)).toBe(false);
+    expect(namesRun(task("building"), BOARD, onBoard)).toBe(true);
+  });
+
+  it("says which revision the task's runs are keyed by", () => {
+    expect(supersededReason(amended, BOARD, onBoard)).toBe(
+      `the status tracks board revision ${NEXT.slice(0, 12)}, not ${BOARD.slice(0, 12)}`,
+    );
+  });
+});
+
 describe("triggers stored before runs were named by board revision", () => {
   // The queue's pending slot can hold one across the deploy: it has no `board`.
   const legacyBuild: LegacyBuildTrigger = { issue: 42, task: "t02", kind: "build", attempt: 2 };
