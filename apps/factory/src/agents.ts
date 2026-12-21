@@ -12,6 +12,7 @@
 import { getAgentByName } from "agents";
 import type { BuildAgent } from "./build/agent.ts";
 import type { CaptainAgent } from "./captain/agent.ts";
+import type { RepositoryConfig } from "./environment.ts";
 import type { FilingAgent } from "./filing/agent.ts";
 import type { PlanAgent } from "./plan/agent.ts";
 import type { RebaseAgent } from "./rebase/agent.ts";
@@ -38,6 +39,22 @@ export function matchRepository(binding: string, fullName: string | undefined): 
 /** Whether `binding` lists `repository`, whatever the case of either. */
 export function servesRepository(binding: string, repository: string): boolean {
   return matchRepository(binding, repository) !== null;
+}
+
+/**
+ * An agent a repository may turn off: the names of `.agents/environment.json`'s `agents` keys
+ * that stand for an agent of the factory (`self_filing` is not one: it is what the runs do, not
+ * an agent of its own). Each is also the name its agent logs under (`agentName`).
+ */
+export type AgentName = "build" | "bump-deps" | "captain" | "plan" | "rebase" | "review" | "triage";
+
+/**
+ * Whether the repository's config leaves `agent` on (`agents` in `.agents/environment.json`),
+ * which every switch is by default: a repository that names none behaves as the factory always
+ * has. Read from the repository's default branch, never from a delivery that would start the run.
+ */
+export function agentEnabled(config: Pick<RepositoryConfig, "agents">, agent: AgentName): boolean {
+  return config.agents[agent];
 }
 
 /**

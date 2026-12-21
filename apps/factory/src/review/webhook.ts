@@ -2,7 +2,9 @@
  * Which webhook deliveries start a review run. Pure, so it is unit-tested; `src/index.ts`
  * verifies the signature and hands the trigger to the pull request's agent.
  */
+import { BUMP_DEPS_BRANCH, parseBuildBranch } from "../branches.ts";
 import { CAPTAIN_COMMAND, isCaptainCommand } from "../captain/webhook.ts";
+import type { RepositoryConfig } from "../environment.ts";
 import { FIX_COMMAND, fixRequestText } from "../fix-command.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts";
@@ -68,6 +70,36 @@ export const REVIEW_COMMAND = "/review";
 /** Set by maintainers to keep the factory off a pull request. The factory never adds it. */
 export const SKIP_LABEL = "review: skip";
 
+/** What a repository asks review to handle (`review.scope` in `.agents/environment.json`). */
+export type Scope = RepositoryConfig["review"]["scope"];
+
+/** A repository that names no scope reviews every pull request, as the factory always has. */
+export const DEFAULT_SCOPE: Scope = "all";
+
+/**
+ * Whether `branch` is a pull request the factory opened itself: a build branch (`buildBranch()`
+ * in `branches.ts`) or bump-deps' (`BUMP_DEPS_BRANCH`). A `factory/feature-<n>` pull request is
+ * not one: no run pushes to one any more, and review never merges one.
+ */
+export function isFactoryBranch(branch: string): boolean {
+  return branch === BUMP_DEPS_BRANCH || parseBuildBranch(branch) !== null;
+}
+
+/**
+ * What the route knows of the repository's review scope, and of the pull request a comment is on.
+ * A comment's payload names no head branch, so `src/index.ts` reads it live and passes it here;
+ * a pull request's own payload names it, and `head` is left out.
+ */
+export interface ScopeRules {
+  /** The repository's `review.scope`; `all` when it names none. */
+  scope: Scope;
+  /** The head branch of the pull request a comment is on, read live; null when there is none. */
+  head?: string | null;
+}
+
+/** Why a scope of `factory` leaves a pull request alone. */
+const NOT_FACTORY = "the repository reviews only the factory's own pull requests";
+
 /** The Workflow instance id for a trigger: `[A-Za-z0-9_-]`, at most 100 characters. */
 export function reviewRunId(trigger: Pick<Trigger, "pr" | "deliveryId">): string {
   return `review-${trigger.pr}-${trigger.deliveryId}`;
@@ -121,7 +153,10 @@ export function isPullRequestEvent(event: string, payload: WebhookPayload): bool
  *   request to the issue's plan agent, whose scheduler decides whether a fix round starts.
  *
  * Bots (the factory included: build, bump-deps and the rebase queue hand their pull requests over
- * directly), drafts, closed pull requests, `review: skip` and other repositories never do.
+ * directly), drafts, closed pull requests, `review: skip` and other repositories never do. A
+ * repository whose config asks for `review.scope: "factory"` reviews only the factory's own pull
+ * requests (`isFactoryBranch()`), and leaves a person's alone; a comment's payload names no head
+ * branch, so `src/index.ts` reads it live and passes it in `ScopeRules.head`.
  * `review: skip` keeps the factory off a pull request's reviews; a `/fix` asks for a fix round,
  * not a review, so it is routed anyway. bump-deps' pull request is reviewed like any other: its
  * workflow hands it over, and a maintainer's `/review` on it starts a run too.
@@ -131,6 +166,7 @@ export function route(
   payload: WebhookPayload,
   repo: string,
   deliveryId: string,
+  rules: ScopeRules = { scope: DEFAULT_SCOPE },
 ): Route {
   if (payload.repository?.full_name?.toLowerCase() !== repo.toLowerCase()) {
     return { ignore: `repository ${payload.repository?.full_name ?? "(none)"}` };
@@ -146,6 +182,10 @@ export function route(
     if (pr.draft) return { ignore: "pull request is a draft" };
     if (hasLabel(labelNames(pr.labels ?? []), SKIP_LABEL))
       return { ignore: `labeled ${SKIP_LABEL}` };
+    // A repository that reviews only the factory's own pull requests leaves a person's alone.
+    if (rules.scope === "factory" && !isFactoryBranch(pr.head?.ref ?? "")) {
+      return { ignore: NOT_FACTORY };
+    }
     return { trigger: { pr: pr.number, kind, deliveryId } };
   }
 
@@ -171,6 +211,11 @@ export function route(
       return { ignore: `labeled ${SKIP_LABEL}` };
     }
     if (payload.comment?.body?.trim().toLowerCase() === REVIEW_COMMAND) {
+      // The same scope as a pull request event's, on the branch the caller read live: a comment's
+      // payload names none, and a command with no branch read is no reason to review.
+      if (rules.scope === "factory" && !isFactoryBranch(rules.head ?? "")) {
+        return { ignore: NOT_FACTORY };
+      }
       return { trigger: { pr: issue.number, kind: "command", deliveryId, commenter } };
     }
     return { ignore: "comment is not /review or /fix" };

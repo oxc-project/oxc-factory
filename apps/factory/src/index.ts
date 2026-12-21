@@ -1,4 +1,5 @@
 import {
+  agentEnabled,
   captainAgent,
   matchRepository,
   planAgent,
@@ -9,7 +10,7 @@ import {
   triageAgent,
 } from "./agents.ts";
 import { route as routeCaptain } from "./captain/webhook.ts";
-import { readRepositoryConfig } from "./environment.ts";
+import { readRepositoryConfig, type RepositoryConfig } from "./environment.ts";
 import { weeklyRunId } from "./filing/weekly.ts";
 import type { WeeklyParams } from "./filing/weekly-workflow.ts";
 import { appCredentials, connectApp, createScopedToken, Octokit, parseRepo } from "./github.ts";
@@ -28,8 +29,10 @@ import {
   type Trigger as RebaseTrigger,
 } from "./rebase/webhook.ts";
 import {
+  DEFAULT_SCOPE,
   isPullRequestEvent,
   route as routeReview,
+  type ScopeRules,
   type Trigger as ReviewTrigger,
 } from "./review/webhook.ts";
 import { SANDBOX_PATH, sandboxRoute } from "./runner/route.ts";
@@ -167,37 +170,110 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
     kind: "manual",
     deliveryId: `manual-${Date.now()}`,
   };
+  // A repository may turn triage off: the request then starts nothing, and the log says so.
+  const config = await switchConfig(
+    repositoryConfig(env, repository, trigger.deliveryId),
+    repository,
+    trigger.deliveryId,
+  );
+  if (config !== null && !agentEnabled(config, "triage")) {
+    log("agent-off", { repo: repository, trigger, agent: "triage" });
+    return Response.json(
+      { disposition: "ignored", reason: "the repository turns triage off" },
+      { status: 202 },
+    );
+  }
   const result = await (await triageAgent(env, repository, requested.issue)).enqueue(trigger);
   log("triage-requested", { repo: repository, trigger, ...result });
   return Response.json(result, { status: 202 });
 }
 
 /**
- * The re-run rules (`triage.rerun`) of the repository a triage delivery names, read live from its
- * config at the default branch's head (`readRepositoryConfig()`), never from the delivery: only for
- * a person's new comment on an open issue of a repository `TRIAGE_REPO` lists, the one delivery
- * they decide, on a contents:read token for that repository alone, revoked after the read. A
- * failed read fails the delivery; it never reads as some other rules.
+ * The repository's config (`RepositoryConfig`), from its default branch's head through the GitHub
+ * API (`readRepositoryConfig()`), never from the delivery or a pull request: on a contents:read
+ * token for that repository alone, which reads its config and default branch and nothing else,
+ * made here and revoked after the read. A failed read throws, so the delivery fails and GitHub
+ * delivers it again; it never reads as another repository's config.
  */
-async function triageRerun(
+async function repositoryConfig(
   env: Env,
-  repository: string | null,
-  event: string,
-  payload: WebhookPayload,
+  repository: string,
   deliveryId: string,
-): Promise<RerunRules | undefined> {
-  if (repository === null || !readsRerunRules(event, payload)) return undefined;
-  // Only this handler holds the token, for this one read, and revokes it after: contents:read on
-  // this repository alone, which reads its config and default branch and nothing else.
+): Promise<RepositoryConfig> {
   const token = await createScopedToken(appCredentials(env), parseRepo(repository), {
     contents: "read",
   });
   try {
     const github = new Octokit({ auth: token.token });
-    return (await readRepositoryConfig(github, repository, deliveryId)).triage.rerun;
+    return await readRepositoryConfig(github, repository, deliveryId);
   } finally {
     await token.revoke().catch((error: unknown) => {
-      log("triage-rerun-token-revoke-failed", { deliveryId, ...describeError(error) }, "warn");
+      log("config-token-revoke-failed", { deliveryId, ...describeError(error) }, "warn");
+    });
+  }
+}
+
+/**
+ * The repository's config (`RepositoryConfig`) for a switch, or null when its read failed. A
+ * switch keeps today's behaviour when it cannot be read: the agent stays on, as a repository with
+ * no config has it, and the log says the read failed. The re-run rules never read that way
+ * (`triageRerun()`): a failed read fails their delivery instead.
+ */
+async function switchConfig(
+  read: Promise<RepositoryConfig>,
+  repository: string,
+  deliveryId: string,
+): Promise<RepositoryConfig | null> {
+  try {
+    return await read;
+  } catch (error) {
+    log("config-read-failed", { deliveryId, repository, ...describeError(error) }, "warn");
+    return null;
+  }
+}
+
+/**
+ * The re-run rules (`triage.rerun`) of the repository a triage delivery names, read live from its
+ * config (`readRepositoryConfig()`), never from the delivery: only for a person's new comment on an
+ * open issue of a repository `TRIAGE_REPO` lists, the one delivery they decide.
+ */
+async function triageRerun(
+  repository: string | null,
+  event: string,
+  payload: WebhookPayload,
+  configOf: (repository: string) => Promise<RepositoryConfig>,
+): Promise<RerunRules | undefined> {
+  if (repository === null || !readsRerunRules(event, payload)) return undefined;
+  return (await configOf(repository)).triage.rerun;
+}
+
+/**
+ * What the review route needs of the repository's config (`review.scope`): whether it reviews
+ * every pull request or only the factory's own. A comment's payload names no head branch, so for a
+ * repository that reviews only the factory's own, the pull request's head is read live, on a
+ * pull_requests:read token for that repository alone, made and revoked here.
+ */
+async function reviewScopeRules(
+  env: Env,
+  repository: string,
+  event: string,
+  payload: WebhookPayload,
+  deliveryId: string,
+  config: RepositoryConfig | null,
+): Promise<ScopeRules> {
+  const scope = config?.review.scope ?? DEFAULT_SCOPE;
+  if (scope === DEFAULT_SCOPE || event !== "issue_comment" || payload.issue === undefined) {
+    return { scope };
+  }
+  const ref = parseRepo(repository);
+  const token = await createScopedToken(appCredentials(env), ref, { pull_requests: "read" });
+  try {
+    const github = new Octokit({ auth: token.token });
+    const { data } = await github.rest.pulls.get({ ...ref, pull_number: payload.issue.number });
+    return { scope, head: data.head.ref };
+  } finally {
+    await token.revoke().catch((error: unknown) => {
+      log("config-token-revoke-failed", { deliveryId, ...describeError(error) }, "warn");
     });
   }
 }
@@ -248,6 +324,8 @@ async function wakeBoards(
  * `/review` and `/fix` comments included; review hands a `/fix` to the issue's plan agent, which
  * decides whether a fix round starts), and hands the trigger to the queue, issue's or pull
  * request's agent, which starts or queues the run.
+ * The repository's own config decides which agents are on and what the review handles: a delivery
+ * for a switched-off agent, or one a `factory` review scope leaves alone, starts nothing.
  * Never runs work inline.
  */
 async function webhook(request: Request, env: Env): Promise<Response> {
@@ -285,12 +363,35 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   const repository = payload.repository?.full_name;
   const captainRepo = matchRepository(env.CAPTAIN_REPO, repository);
 
+  // The repository's config, read at most once per repository and delivery, by whichever decision
+  // needs it: a route's agent switch, the review's scope, or triage's re-run rules.
+  const configs = new Map<string, Promise<RepositoryConfig>>();
+  const configOf = (repo: string): Promise<RepositoryConfig> => {
+    let config = configs.get(repo);
+    if (!config) {
+      config = repositoryConfig(env, repo, deliveryId);
+      configs.set(repo, config);
+    }
+    return config;
+  };
+  const switchOf = (repo: string): Promise<RepositoryConfig | null> =>
+    switchConfig(configOf(repo), repo, deliveryId);
+
   // The captain's mention is the captain's alone, so its route comes first: a request on a
   // `plan:` issue is never read as an answer, and one on a pull request is never a review. The
   // handler only enqueues: the run re-reads the comment, checks its author live and replies.
   const captain = routeCaptain(event, payload, captainRepo ?? "", deliveryId);
   if ("trigger" in captain) {
     const trigger = captain.trigger;
+    // A repository may turn the captain off: its delivery starts nothing, and the log says so.
+    const captainConfig = await switchOf(captainRepo!);
+    if (captainConfig !== null && !agentEnabled(captainConfig, "captain")) {
+      log("agent-off", { action: payload.action, deliveryId, repo: captainRepo, agent: "captain" });
+      return Response.json(
+        { disposition: "ignored", reason: "the repository turns the captain off" },
+        { status: 202 },
+      );
+    }
     const result = await (await captainAgent(env, captainRepo!, trigger.issue)).enqueue(trigger);
     log("webhook-routed", {
       event,
@@ -329,19 +430,32 @@ async function webhook(request: Request, env: Env): Promise<Response> {
         : prEvent
           ? "review"
           : "triage";
+  // The review's scope is the repository's to ask for, so the route reads it before it decides,
+  // as triage's route reads its re-run rules.
+  const reviewRules: ScopeRules =
+    agent === "review" && reviewRepo !== null
+      ? await reviewScopeRules(
+          env,
+          reviewRepo,
+          event,
+          payload,
+          deliveryId,
+          await switchOf(reviewRepo),
+        )
+      : { scope: DEFAULT_SCOPE };
   const routed =
     agent === "rebase"
       ? rebase!
       : agent === "plan"
         ? plan!
         : agent === "review"
-          ? routeReview(event, payload, reviewRepo ?? "", deliveryId)
+          ? routeReview(event, payload, reviewRepo ?? "", deliveryId, reviewRules)
           : routeTriage(
               event,
               payload,
               triageRepo ?? "",
               deliveryId,
-              await triageRerun(env, triageRepo, event, payload, deliveryId),
+              await triageRerun(triageRepo, event, payload, configOf),
             );
   if ("ignore" in routed) {
     log("webhook-ignored", {
@@ -359,6 +473,25 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   const trigger = routed.trigger;
   // A route answers with a trigger only when the delivery's repository is one its binding lists,
   // so each of these names the repository that route matched.
+  const agentRepo =
+    agent === "rebase"
+      ? rebaseRepo!
+      : agent === "plan"
+        ? planRepo!
+        : agent === "review"
+          ? reviewRepo!
+          : triageRepo!;
+  // A repository may turn the agent off: a delivery for a switched-off agent starts nothing, and
+  // the log names the switch that did it. Read from the repository's config, never the delivery.
+  const config = await switchOf(agentRepo);
+  if (config !== null && !agentEnabled(config, agent)) {
+    log("agent-off", { action: payload.action, deliveryId, repo: agentRepo, agent });
+    await wakeBoards(env, event, payload, planRepo, deliveryId);
+    return Response.json(
+      { disposition: "ignored", reason: `the repository turns ${agent} off` },
+      { status: 202 },
+    );
+  }
   const result =
     agent === "rebase"
       ? await rebaseQueueAgent(env, rebaseRepo!).add(trigger as RebaseTrigger)

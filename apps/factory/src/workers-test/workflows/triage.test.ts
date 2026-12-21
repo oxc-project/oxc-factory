@@ -14,7 +14,7 @@
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { filingAgent } from "../../agents.ts";
 import { APPROVAL_FILE, BOARD_FILE } from "../../plan/board.ts";
 import { BUG_HAND_OFF } from "../../plan/implement.ts";
@@ -82,6 +82,15 @@ async function configure(config: Record<string, unknown>): Promise<void> {
   fakeSandbox()
     .scriptPrepare({ headSha: head })
     .also([{ command: "cat -- .agents/skills/triage/SKILL.md", answer: { stdout: SKILL } }]);
+}
+
+/** The entries `console.log` got, as the factory logs them: a run's log, which the site shows. */
+function captureLogs(): Record<string, unknown>[] {
+  const info: Record<string, unknown>[] = [];
+  vi.spyOn(console, "log").mockImplementation((entry?: unknown) => {
+    info.push(entry as Record<string, unknown>);
+  });
+  return info;
 }
 
 /** The triage agent of issue `issue`, whose storage holds its failed runs. */
@@ -791,6 +800,99 @@ describe("the triage Workflow", () => {
     } finally {
       await run.dispose();
       await plans.dispose();
+    }
+  }, 120_000);
+
+  it("investigates and records in shadow mode, and writes nothing to GitHub", async () => {
+    // The repository asks for shadow mode: the run investigates as any run does, and its report
+    // goes to its log, where the website shows it. Nothing reaches GitHub.
+    await configure({ triage: { shadow: true } });
+    const issueNumber = 84;
+    fakeGitHub().seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    const plans = await trackAll("PLAN_WORKFLOW");
+    const logs = captureLogs();
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-13" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({
+        status: "triaged",
+        state: "confirmed",
+        kind: "bug",
+        handOff: null,
+        comment: "",
+      });
+      // The report is in the run's log: what the comment would have said, and no comment.
+      const report = logs.find((entry) => entry.event === "shadow-report");
+      expect(report).toBeDefined();
+      const body = String(report!.body);
+      expect(body).toContain(SUMMARY);
+      expect(body).toContain(STATE_LABELS.confirmed.name);
+
+      // The issue is as it was: no state label, no comment, no assignee, and no plan run.
+      const issue = fakeGitHub().issue(issueNumber)!;
+      expect(issue.labels).toEqual([]);
+      expect(issue.comments).toEqual([]);
+      expect(issue.assignees).toEqual([]);
+      expect(await plans.get()).toHaveLength(0);
+      // The only writes are the tokens its reads take, each made and revoked.
+      expect(
+        fakeGitHub().requests.filter(
+          (request) =>
+            request.method !== "GET" &&
+            !request.url.endsWith("/access_tokens") &&
+            !request.url.endsWith("/installation/token"),
+        ),
+      ).toEqual([]);
+      // The run did the work: one model turn, the investigation.
+      expect(fakeModel().requests).toHaveLength(1);
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
+
+  it("writes nothing when a shadow run cannot read its config", async () => {
+    // The repository keeps triage in shadow mode, and its config read fails: the run cannot know
+    // the switch from that step, so the failure path reads it again, and writes nothing either
+    // way. A repository that asked for shadow mode must never get a failure comment.
+    await configure({ triage: { shadow: true } });
+    const github = fakeGitHub();
+    // Enough failures for the config step and the failure path's own read, each with its retries.
+    for (let attempt = 0; attempt < 12; attempt += 1) github.failNext("GET", `/repos/${REPO}`);
+    const issueNumber = 85;
+    github.seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-14" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("errored");
+      // The issue is as it was: no state label, no failure comment, and no model turn.
+      const issue = github.issue(issueNumber)!;
+      expect(issue.labels).toEqual([]);
+      expect(issue.comments).toEqual([]);
+      expect(fakeModel().requests).toHaveLength(0);
+    } finally {
+      await run.dispose();
     }
   }, 120_000);
 

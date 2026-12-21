@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import { CAPTAIN_COMMAND } from "../captain/webhook.ts";
 import { handOverId as rebaseHandOverId } from "../rebase/webhook.ts";
 import { decide } from "../run-queue-decision.ts";
@@ -6,6 +7,7 @@ import type { WebhookPayload } from "../webhook.ts";
 import {
   FIX_COMMAND,
   handOverId,
+  isFactoryBranch,
   isPullRequestEvent,
   reviewAuthority,
   reviewRunId,
@@ -205,6 +207,76 @@ describe("route", () => {
     expect(isPullRequestEvent("issue_comment", commentPayload("/review"))).toBe(true);
     expect(isPullRequestEvent("pull_request_target", prPayload())).toBe(true);
     expect(isPullRequestEvent("issues", { action: "opened" })).toBe(false);
+  });
+});
+
+describe("route with the repository's review scope", () => {
+  const FACTORY = { scope: "factory" } as const;
+  const IGNORED = "the repository reviews only the factory's own pull requests";
+
+  it("reviews every pull request when the repository names no scope", () => {
+    // Today's behaviour, and the default a repository that sets no `review.scope` keeps.
+    expect(route("pull_request", prPayload(), REPO, DELIVERY)).toHaveProperty("trigger");
+    expect(route("pull_request", prPayload(), REPO, DELIVERY, { scope: "all" })).toHaveProperty(
+      "trigger",
+    );
+    expect(route("issue_comment", commentPayload("/review"), REPO, DELIVERY)).toHaveProperty(
+      "trigger",
+    );
+  });
+
+  it("reviews only the factory's own pull requests where the repository asks", () => {
+    // A person's branch is left alone; a build branch and bump-deps' are the factory's own.
+    expect(route("pull_request", prPayload(), REPO, DELIVERY, FACTORY)).toEqual({
+      ignore: IGNORED,
+    });
+    for (const ref of ["factory/build-42-t08", BUMP_DEPS_BRANCH]) {
+      expect(
+        route("pull_request", prPayload("opened", { head: { ref } }), REPO, DELIVERY, FACTORY),
+      ).toHaveProperty("trigger");
+    }
+    // A feature branch is not one: no run pushes to one any more.
+    expect(
+      route(
+        "pull_request",
+        prPayload("opened", { head: { ref: "factory/feature-7" } }),
+        REPO,
+        DELIVERY,
+        FACTORY,
+      ),
+    ).toEqual({ ignore: IGNORED });
+  });
+
+  it("reads a comment's head branch live, since its payload names none", () => {
+    expect(
+      route("issue_comment", commentPayload("/review"), REPO, DELIVERY, {
+        scope: "factory",
+        head: "factory/build-42-t08",
+      }),
+    ).toHaveProperty("trigger");
+    expect(
+      route("issue_comment", commentPayload("/review"), REPO, DELIVERY, {
+        scope: "factory",
+        head: "alice/fix",
+      }),
+    ).toEqual({ ignore: IGNORED });
+    // A command whose branch the caller could not read reviews nothing.
+    expect(route("issue_comment", commentPayload("/review"), REPO, DELIVERY, FACTORY)).toEqual({
+      ignore: IGNORED,
+    });
+    // A `/fix` asks for a fix round, not a review: the scope leaves it alone.
+    expect(
+      route("issue_comment", commentPayload("/fix rename it"), REPO, DELIVERY, FACTORY),
+    ).toHaveProperty("trigger");
+  });
+
+  it("knows the branches the factory pushes to", () => {
+    for (const branch of ["factory/build-42-t08", BUMP_DEPS_BRANCH]) {
+      expect(isFactoryBranch(branch)).toBe(true);
+    }
+    for (const branch of ["main", "alice/fix", "factory/feature-7", "factory/build-42"]) {
+      expect(isFactoryBranch(branch)).toBe(false);
+    }
   });
 });
 

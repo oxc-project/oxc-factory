@@ -1,6 +1,6 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { planAgent, servesRepository } from "../agents.ts";
+import { agentEnabled, planAgent, servesRepository } from "../agents.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import { readRepositoryConfig } from "../environment.ts";
 import {
@@ -22,7 +22,6 @@ import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../ste
 import type { TriageAgent } from "./agent.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
 import {
-  NO_LABEL_RULES,
   STATE_LABELS,
   fastPathAllowed,
   finalState,
@@ -63,6 +62,25 @@ export type TriageResult =
       comment: string;
     };
 
+/**
+ * `github`, with label creation a no-op: `loadIssue()` creates the state labels a repository
+ * lacks, and a shadow run writes nothing to GitHub. Every other call is `github`'s own.
+ */
+function shadowClient(github: Octokit): Octokit {
+  const issues = new Proxy(github.rest.issues, {
+    get(target, property, receiver) {
+      if (property === "createLabel") return async () => undefined;
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  return new Proxy(github, {
+    get(target, property, receiver) {
+      if (property === "rest") return { ...target.rest, issues };
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
 /** Most code owners a feature request is assigned to. */
 const MAX_ASSIGNEES = 3;
 /** Most of the agent's paths, and of their owners, that are looked at. */
@@ -81,6 +99,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
    * run; a read, so a replay reads the same.
    */
   #repository = "";
+
+  /**
+   * Whether this run is a shadow run (`triage.shadow` in the repository's config), read in the
+   * run's first step: such a run investigates and records, and writes nothing to GitHub. Null
+   * until that step has answered, so the failure path knows whether it must read the config again
+   * (`#shadowAt()`).
+   */
+  #shadow: boolean | null = null;
 
   get #repo(): RepoRef {
     return parseRepo(this.#repository);
@@ -115,6 +141,31 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         });
       try {
         await step.do("mark-failed", GITHUB_RETRY, async () => {
+          // A shadow run writes nothing, not even a failure comment or `triage: failed`.
+          let shadow: boolean;
+          try {
+            shadow = await this.#shadowAt(runId);
+          } catch (error) {
+            // The config could not be read even now: write nothing, since a repository that keeps
+            // triage in shadow mode must not get a failure comment. The retry reads it again.
+            log(
+              "failure-not-marked",
+              {
+                runId,
+                reason: "the repository's config could not be read",
+                ...describeError(error),
+              },
+              "warn",
+            );
+            throw error;
+          }
+          if (shadow) {
+            log("failure-not-marked", {
+              runId,
+              reason: "the repository's triage runs in shadow mode",
+            });
+            return;
+          }
           const { github, botLogin } = await connectApp(this.#creds, this.#repo);
           // An issue the plan agent now has gets no triage state and no failure comment, not even
           // `triage: failed`.
@@ -153,29 +204,55 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   ): Promise<TriageResult> {
     const repo = this.#repository;
 
-    const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
+    // The repository's own rules, read live in a step of their own: its label families, what
+    // re-runs triage, the bug fast path, whether the plan agent is on, and shadow mode, which the
+    // run's failure path needs too.
+    const config = await step.do("read-config", GITHUB_RETRY, async () => {
       log("run-start", { runId, repo, trigger });
       const { github } = await connectApp(this.#creds, this.#repo);
-      // The repository's own rules, read live: its label families, and whether the comment that
-      // started the run still re-runs triage, as the route read it when the run was queued.
       const config = await readRepositoryConfig(github, repo, runId);
+      const rules = labelRules(config.labels);
+      log("config", {
+        runId,
+        shadow: config.triage.shadow,
+        plan: agentEnabled(config, "plan"),
+        rules,
+      });
+      return {
+        shadow: config.triage.shadow,
+        plan: agentEnabled(config, "plan"),
+        rerun: config.triage.rerun,
+        fastPath: config.triage.fast_path,
+        rules,
+      };
+    });
+    // A local, so the rest of the run reads the answer the step gave on a replay too.
+    const shadow = config.shadow;
+    this.#shadow = shadow;
+
+    const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
       const refusal = rerunRefusal(
         trigger,
-        config.triage.rerun,
+        config.rerun,
         trigger.kind === "comment" ? await this.agent.failedRuns() : 0,
       );
       if (refusal !== null) {
         log("run-end", { runId, status: "skipped", reason: refusal });
         return { skip: refusal };
       }
-      const loaded = await loadIssue(github, this.#repo, trigger, new Date().toISOString());
+      // A shadow run reads the issue as any other run does. `loadIssue()` also creates the state
+      // labels a repository lacks, which a shadow run must not: it reads through a client whose
+      // label creation does nothing.
+      const client = config.shadow ? shadowClient(github) : github;
+      const loaded = await loadIssue(client, this.#repo, trigger, new Date().toISOString());
       if ("skip" in loaded) {
         log("run-end", { runId, status: "skipped", reason: loaded.skip });
         return loaded;
       }
       // Read before `triage: in progress` replaces it: what a comment that changes nothing keeps.
       const kept = trigger.kind === "comment" ? keptState(loaded.issue.labels) : null;
-      await setState(github, this.#repo, trigger.issue, "inProgress");
+      if (!config.shadow) await setState(github, this.#repo, trigger.issue, "inProgress");
       log("issue-loaded", {
         runId,
         issue: loaded.issue.url,
@@ -183,19 +260,13 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         labels: loaded.issue.labels,
         kept,
       });
-      return {
-        ...loaded,
-        rules: labelRules(config.labels),
-        kept,
-        fastPath: config.triage.fast_path,
-      };
+      return { ...loaded, kept };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     const { issue } = loaded;
-    // A run whose load-issue ran before the repository's rules were read replays without them.
-    const rules = loaded.rules ?? NO_LABEL_RULES;
+    const rules = config.rules;
     // Whether this repository builds a confirmed bug with no writer's approval (`triage.fast_path`).
-    const fastPath = loaded.fastPath ?? false;
+    const fastPath = config.fastPath;
     const kept: TriageState | null = loaded.kept ?? null;
     // A run whose load-issue ran before `since` existed replays without it.
     const since: string | null = loaded.since ?? null;
@@ -234,23 +305,23 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       log("investigation", { runId, ...investigation });
     });
 
-    // A writer may have handed the issue to the plan agent while the agent investigated.
-    const handedOff = await this.#handedToPlan(
-      "check-plan-label",
-      issue.number,
-      since,
-      runId,
-      step,
-    );
+    // A writer may have handed the issue to the plan agent while the agent investigated. A shadow
+    // run wrote no `triage: in progress` to take back, and hands nothing to the plan agent.
+    const handedOff = shadow
+      ? null
+      : await this.#handedToPlan("check-plan-label", issue.number, since, runId, step);
     if (handedOff) return handedOff;
 
     // A comment the model judged to change nothing leaves the earlier triage as it was: its state
-    // label back, no comment, no labels, no hand-off.
+    // label back, no comment, no labels, no hand-off. A shadow run writes nothing, and keeps its
+    // answer to the log alone.
     if (kept !== null && !investigation.newInformation) {
       const reason = "the comment changes nothing in the earlier triage";
       await step.do("keep-triage", GITHUB_RETRY, async () => {
-        const { github } = await connectApp(this.#creds, this.#repo);
-        await setState(github, this.#repo, issue.number, kept);
+        if (!shadow) {
+          const { github } = await connectApp(this.#creds, this.#repo);
+          await setState(github, this.#repo, issue.number, kept);
+        }
         await this.agent.recordRunEnd(runId, false);
         log("run-end", { runId, status: "skipped", reason, kept: STATE_LABELS[kept].name });
       });
@@ -259,8 +330,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
 
     // Whether a bug is handed over is decided before the report, which says it; the hand-off
     // itself is the run's last write, after the report, so the plan run it starts never races it.
-    const handOff: HandOff | null =
-      investigation.kind === "feature"
+    // A shadow run hands nothing over, so its report says no hand-off was made.
+    const handOff: HandOff | null = shadow
+      ? null
+      : investigation.kind === "feature"
         ? null
         : !shouldHandOff(investigation)
           ? { status: "not-handed-off", reason: noHandOffReason(investigation) }
@@ -276,6 +349,11 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
                 issue_number: issue.number,
               });
               const assignees = (current.assignees ?? []).map((user) => user.login);
+              if (!config.plan) {
+                const reason = "the repository turns the plan agent off";
+                log("bug-not-handed-off", { runId, reason });
+                return { status: "not-handed-off", reason };
+              }
               if (assignees.length > 0) {
                 log("bug-not-handed-off", { runId, reason: "assigned", assignees });
                 return { status: "not-handed-off", reason: assignedReason(assignees) };
@@ -308,7 +386,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
 
     const owners =
       investigation.kind === "feature"
-        ? await this.#assignOwners(issue.number, investigation.feature.paths, headSha, runId, step)
+        ? await this.#assignOwners(
+            issue.number,
+            investigation.feature.paths,
+            headSha,
+            runId,
+            step,
+            shadow,
+          )
         : null;
 
     // The run's one comment, under its marker: posted with the decided hand-off, and posted again
@@ -337,32 +422,52 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         log("comment", { runId, url });
         return url;
       });
-    const comment = await postComment("comment", handOff);
+    // A shadow run writes nothing to GitHub: its report goes to the run's log, which the website
+    // shows, and the run's answer says no comment was posted.
+    const comment = shadow
+      ? await step.do("shadow-report", async () => {
+          const body = renderComment({
+            runId,
+            repo,
+            headSha,
+            state,
+            investigation,
+            handOff,
+            duplicateOf,
+            owners,
+          });
+          log("shadow-report", { runId, issue: issue.number, body });
+          return "";
+        })
+      : await postComment("comment", handOff);
 
-    await step.do("labels", GITHUB_RETRY, async () => {
-      const { github } = await connectApp(this.#creds, this.#repo);
-      await setState(github, this.#repo, issue.number, state);
-      const current = labelNames(
-        await github.paginate(github.rest.issues.listLabelsOnIssue, {
-          ...this.#repo,
-          issue_number: issue.number,
-          per_page: 100,
-        }),
-      );
-      const added = selectClassificationLabels(
-        investigation.labels,
-        issue.repoLabels.map((label) => label.name),
-        { rules, current },
-      );
-      if (added.length > 0) {
-        await github.rest.issues.addLabels({
-          ...this.#repo,
-          issue_number: issue.number,
-          labels: added,
-        });
-      }
-      log("labels", { runId, state: STATE_LABELS[state].name, added });
-    });
+    // The state label and the agent's classification labels: a shadow run's log holds them.
+    if (!shadow) {
+      await step.do("labels", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        await setState(github, this.#repo, issue.number, state);
+        const current = labelNames(
+          await github.paginate(github.rest.issues.listLabelsOnIssue, {
+            ...this.#repo,
+            issue_number: issue.number,
+            per_page: 100,
+          }),
+        );
+        const added = selectClassificationLabels(
+          investigation.labels,
+          issue.repoLabels.map((label) => label.name),
+          { rules, current },
+        );
+        if (added.length > 0) {
+          await github.rest.issues.addLabels({
+            ...this.#repo,
+            issue_number: issue.number,
+            labels: added,
+          });
+        }
+        log("labels", { runId, state: STATE_LABELS[state].name, added });
+      });
+    }
 
     // The hand-off is the run's last write, after the comment and labels.
     let outcome = handOff;
@@ -409,6 +514,17 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   }
 
   /**
+   * Whether the repository's triage runs in shadow mode: the answer `read-config` gave, or, for a
+   * run that failed before that step, a read of its own, so a shadow run writes nothing even then.
+   * Throws when the config cannot be read, and `mark-failed` writes nothing then.
+   */
+  async #shadowAt(runId: string): Promise<boolean> {
+    if (this.#shadow !== null) return this.#shadow;
+    const { github } = await connectApp(this.#creds, this.#repo);
+    return (await readRepositoryConfig(github, this.#repository, runId)).triage.shadow;
+  }
+
+  /**
    * Whether a `plan:` or `implement:` label now hands the issue to the plan agent. If so, the run
    * stops as skipped, posting nothing, after removing `triage: in progress` (`handOffToPlan()`).
    */
@@ -446,6 +562,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     headSha: string,
     runId: string,
     step: ThinkWorkflowStep,
+    shadow: boolean,
   ): Promise<OwnerOutcome> {
     const owners = await step.do("find-owners", GITHUB_RETRY, async (): Promise<OwnerOutcome> => {
       const { github } = await connectApp(this.#creds, this.#repo);
@@ -471,7 +588,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       log("owners", { runId, codeowners, paths, candidates, owners });
       return owners.length > 0 ? { status: "assigned", owners } : { status: "no-owner" };
     });
-    if (owners.status === "assigned") {
+    // A shadow run reads the owners as any run does, and assigns nobody.
+    if (owners.status === "assigned" && !shadow) {
       await step.do("assign", GITHUB_RETRY, async () => {
         const { github } = await connectApp(this.#creds, this.#repo);
         await github.rest.issues.addAssignees({
