@@ -4,10 +4,10 @@
   "handled_resume": 40110547965,
   "measures": {
     "findings": {
-      "blocking": 1,
+      "blocking": 2,
       "question": 0,
-      "reviews": 4,
-      "suggestion": 5,
+      "reviews": 5,
+      "suggestion": 7,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -40,13 +40,14 @@
       "attempt": 2,
       "conflict_rounds": 0,
       "failures": 1,
-      "fix_cause": null,
-      "fix_rounds": 0,
+      "fix_cause": "review",
+      "fix_rounds": 1,
       "head": "0dfda6a7b69f64a89ca1c1860fa203dcd38e8ec7",
       "id": "t02",
       "pr": 312,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "0dfda6a7b69f64a89ca1c1860fa203dcd38e8ec7",
+      "state": "fixing"
     },
     {
       "attempt": 1,
@@ -84,6 +85,18 @@
       "id": "t05",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/workers-test/cloudflare.config.ts",
+          "apps/factory/src/workers-test/runner/handshake.test.ts",
+          "apps/factory/src/workers-test/runner/sandbox.test.ts",
+          "apps/factory/src/workers-test/workflows/compaction.test.ts",
+          "apps/factory/src/workers-test/workflows/plan.test.ts",
+          "apps/factory/src/workers-test/workflows/re-review.test.ts",
+          "apps/factory/src/workers-test/workflows/rebase.test.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -96,6 +109,22 @@
       "id": "t06",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "AGENTS.md",
+          "README.md",
+          "apps/website/src/components/log-view.tsx",
+          "apps/website/src/run-log.test.ts",
+          "apps/website/src/run-log.ts",
+          "apps/website/src/run-text.test.ts",
+          "apps/website/src/run-text.ts",
+          "apps/website/src/run-view.ts",
+          "apps/website/src/styles.css",
+          "docs/agents/build.md",
+          "docs/agents/plan.md"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -108,6 +137,13 @@
       "id": "t07",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/cloudflare.config.ts",
+          "apps/factory/src/workers-test/cloudflare.config.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     }
   ],
