@@ -185,9 +185,12 @@ type LoadedTask =
        */
       answers: TaskAnswer[];
       /**
-       * Which shortcut wrote the board (`Board["source"]`), or null for a planned board. A
-       * shortcut's one task has every path as its area, so no planner narrowed it: the build keeps
-       * the triage floor and refuses the files that run in CI or at deploy (`implementForbidden()`).
+       * Which shortcut wrote the board (`Board["source"]`), or null for a planned board. An
+       * `implement: run` or bug board's one task has every path as its area, so no planner
+       * narrowed it: the build keeps the triage floor and refuses the files that run in CI or at
+       * deploy (`implementForbidden()`). A bump board's task keeps bump-deps' own floor and
+       * manifest and pin rules (`bumpDepsForbidden()`, `bumpChange()`), and its prompt pastes the
+       * bump-deps skill and asks for the upgrade report.
        */
       source: "implement" | "bug" | "bump" | null;
       approvedSha: string;
@@ -483,10 +486,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         : failed(loaded.reason, false, { kind: "board" });
     }
     const { task, summary, answers, source, approvedSha, fix, closes } = loaded;
-    // The board's shortcut, if any: an `implement: run` board, whose prompt says so, or a bug
-    // hand-off's, whose task is the bug. Both have every path as their area.
-    const shortcut = source === "implement" || source === "bug" ? source : undefined;
-    const wide = shortcut !== undefined;
+    // Which boards' one task has every path as its area, so no planner narrowed it: an
+    // `implement: run` board's, whose prompt says so, or a bug hand-off's, whose task is the bug.
+    // A bump board's task is checked against its own floor instead (`refusedChange()`), but its
+    // prompt still needs the source to say how to build it.
+    const wide = source === "implement" || source === "bug";
     progress.approvedSha = approvedSha;
     progress.title = task.title;
     // A load-task result recorded before the ids were kept shows this task alone.
@@ -664,7 +668,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         summary,
         task,
         answers,
-        ...(shortcut ? { source: shortcut } : {}),
+        ...(source ? { source } : {}),
         ...(bumpSkill === null ? {} : { bumpSkill }),
         ...(baseDiff ? { baseDiff } : {}),
         steps,
