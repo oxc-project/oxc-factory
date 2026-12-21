@@ -12,14 +12,14 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 4
+      "tasks": 5
     },
     "needs_person": {
       "tasks": 0,
       "total": 8
     }
   },
-  "sandbox_ms": 28720649,
+  "sandbox_ms": 28801955,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -93,6 +93,18 @@
       "attempt": 2,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
+      "covered_by": [
+        "d99432856684a31c8e47817803633343aebcec0a",
+        "a1583b96a14eedb9ea1547bbc3879826e13c57b6",
+        "2c7f4bdf1ed1d1fc578e477c2a3a497edb97c334",
+        "ee134bd73ed07dc0ff7c989dde65e8f15845b431",
+        "7af8e977461b96de196874ce050e9a56a05695e0",
+        "81957f8dd7eec13a2a1666e5e9498a7303a71fe5",
+        "8d51f9f0fb5e83f31fe4d203e8e444752e5ecaa3",
+        "6ad163ff2536aa568c5c3987ca92af80111dfbe8",
+        "9a4a042de19243ef78622710877edabe49704349",
+        "da2d9f38dbd385d8aa098d575fed11a9ce2d9bf4"
+      ],
       "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -101,10 +113,10 @@
       "id": "t05",
       "pr": null,
       "reason": null,
-      "state": "building"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -115,21 +127,7 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/amend-command.test.ts",
-          "apps/factory/src/plan/amend-command.ts",
-          "apps/factory/src/plan/fit.test.ts",
-          "apps/factory/src/plan/fit.ts",
-          "apps/factory/src/plan/report.test.ts",
-          "apps/factory/src/plan/report.ts",
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/fakes/github.ts",
-          "apps/factory/src/workers-test/workflows/amend.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
