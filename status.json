@@ -12,10 +12,10 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 2
+      "tasks": 3
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 8
     }
   },
@@ -66,12 +66,12 @@
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
-      "head": "1b035ccad5cc34922e78c96dfc7739e748aa1ff7",
+      "head": "c1e6747b2d6c7c4af2e9bedcf3c2e3eb6488b1e4",
       "id": "t04",
       "pr": 289,
-      "reason": "fix round 2 failed",
+      "reason": null,
       "review_counted": "c1e6747b2d6c7c4af2e9bedcf3c2e3eb6488b1e4",
-      "state": "needs-person"
+      "state": "merged"
     },
     {
       "attempt": 0,
