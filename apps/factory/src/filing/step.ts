@@ -250,7 +250,7 @@ async function readOwnIssue(
 /**
  * Adds `at` to the one comment a repeat of `key` goes in, creating it the first time: an edit of
  * the comment the App already marked, so a retry writes nothing twice. A repeat past
- * `MAX_REPEAT_LINES` stays in the ledger's record alone.
+ * `MAX_REPEAT_LINES` leaves the comment as it is: only the day's note records it.
  */
 async function writeRepeat(
   github: Octokit,

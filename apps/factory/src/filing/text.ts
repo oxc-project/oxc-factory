@@ -173,8 +173,9 @@ function utcStamp(now: number): string {
 
 /**
  * The one comment a repeat of `key` goes in: the first repeat starts it, each later one adds a
- * line, and a repeat past `MAX_REPEAT_LINES` is null, so it stays in the ledger's kept records
- * alone. `current` is the comment as it is, or null when the key has none yet.
+ * line, and a repeat past `MAX_REPEAT_LINES` is null: the comment is left as it is, and the
+ * repeat leaves only the day's note (`filed()`), since the issue already shows the problem and
+ * its last ten sightings. `current` is the comment as it is, or null when the key has none yet.
  */
 export function repeatComment(input: {
   key: string;
