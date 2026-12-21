@@ -376,7 +376,7 @@ export class FakeGitHub {
   #appSlug = "oxc-factory";
   #requests: { method: string; url: string }[] = [];
   /** The requests the fake answers with an error once, by method and the path's end. */
-  #failures: { method: string; path: string }[] = [];
+  #failures: { method: string; path: string; status: number }[] = [];
 
   /** Every request the factory made through the fake, oldest first, for assertions. */
   get requests(): readonly { method: string; url: string }[] {
@@ -428,10 +428,11 @@ export class FakeGitHub {
   /**
    * Makes the next request to `method` whose path ends with `path` fail once with GitHub's 422, as
    * a write GitHub refused does: a retry after it is answered as usual. A 5xx would be retried by
-   * Octokit itself, which no test wants.
+   * Octokit itself, which no test wants. `status` answers another 4xx instead, such as the 410
+   * GitHub answers for a deleted issue.
    */
-  failNext(method: string, path: string): this {
-    this.#failures.push({ method, path });
+  failNext(method: string, path: string, status = 422): this {
+    this.#failures.push({ method, path, status });
     return this;
   }
 
@@ -820,8 +821,10 @@ export class FakeGitHub {
           (failure) => failure.method === request.method && pathname.endsWith(failure.path),
         );
         if (index === -1) return undefined;
-        this.#failures.splice(index, 1);
-        return HttpResponse.json({ message: "Validation Failed" }, { status: 422 });
+        const [failure] = this.#failures.splice(index, 1);
+        const status = failure?.status ?? 422;
+        const message = status === 422 ? "Validation Failed" : status === 410 ? "Gone" : "Failed";
+        return HttpResponse.json({ message }, { status });
       }),
       http.post(`${API}/graphql`, async ({ request }) => await this.#graphql(request)),
       http.get(`${API}/repos/:owner/:repo/installation`, ({ params }) =>

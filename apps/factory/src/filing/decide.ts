@@ -14,7 +14,15 @@
  */
 import type { DeploymentCaps, RepositoryConfig } from "../environment.ts";
 import { filedPerDay } from "../environment.ts";
-import { admitReport, notedToday, rollLedger, type FilingLedger } from "./budget.ts";
+import {
+  admitReport,
+  keepReport,
+  notedKey,
+  notedToday,
+  rollLedger,
+  type FilingLedger,
+  type NotedIssue,
+} from "./budget.ts";
 import {
   chainIssue,
   filingRepo,
@@ -27,6 +35,9 @@ import { reportBody, reportTitle } from "./text.ts";
 
 /** How long a decided open belongs to the caller that asked for it, in ms. */
 export const PENDING_OPEN_LEASE_MS = 5 * 60 * 1000;
+
+/** How long a decided comment or reopen of an issue belongs to the caller that asked for it, in ms. */
+export const PENDING_NOTE_LEASE_MS = PENDING_OPEN_LEASE_MS;
 
 /** How long after an issue closed as completed a repeat reopens it instead of filing anew. */
 export const REOPEN_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -46,6 +57,20 @@ export interface PendingOpen {
   /** The caller that holds the open. */
   caller: FilingCaller;
   /** When the lease ends, in epoch milliseconds: after it, the next caller takes the open. */
+  leaseUntil: number;
+}
+
+/**
+ * A comment or a reopen the object has handed out on an issue, and no step has reported yet: the
+ * day's note waits for the write, so without it two callers could both be told to comment and
+ * both post a marked comment.
+ */
+export interface PendingNote {
+  /** The issue, as the ledger's notes name it (`notedKey()`). */
+  issue: string;
+  /** The caller that holds the write. */
+  caller: FilingCaller;
+  /** When the lease ends, in epoch milliseconds: after it, the next caller takes the write. */
   leaseUntil: number;
 }
 
@@ -75,8 +100,11 @@ export type FilingDecision =
   | { action: "reopen"; key: string; repo: string; issue: number; ledger: FilingLedger }
   /** Keep the report as a record: the day's budget is spent, or the issue already took today's. */
   | { action: "record"; key: string; reason: "cap" | "noted"; ledger: FilingLedger }
-  /** Do nothing: another caller holds this key's open, and its lease has not passed. */
-  | { action: "wait"; key: string; reason: "pending"; ledger: FilingLedger };
+  /**
+   * Do nothing but keep the report as a record: another caller holds this key's open (`pending`),
+   * or the comment or reopen of its issue (`noting`), and its lease has not passed.
+   */
+  | { action: "wait"; key: string; reason: "pending" | "noting"; ledger: FilingLedger };
 
 /** What the object answers: the decision (null with self filing off), and the pending open after. */
 export interface FilingAnswer {
@@ -84,6 +112,11 @@ export interface FilingAnswer {
   decision: FilingDecision | null;
   /** The key's pending open after this ask: set by an open, cleared by everything else. */
   pending: PendingOpen | null;
+  /**
+   * The lease a comment or a reopen takes on its issue, for the object to store; null when the
+   * decision writes no repeat, or waits on another caller's lease.
+   */
+  note: PendingNote | null;
 }
 
 /** Everything a decision needs, read by the step before it asks. */
@@ -103,6 +136,8 @@ export interface FilingAsk {
   caller: FilingCaller;
   /** The key's pending open as the object holds it, or null. */
   pending: PendingOpen | null;
+  /** The comment and reopen leases the object holds, by issue (`notedKey()`). */
+  notes?: Readonly<Record<string, PendingNote>> | undefined;
   ledger: FilingLedger;
   now: number;
   /** The website's URL (`websiteUrl()`), for the body's link. */
@@ -139,19 +174,43 @@ export function reopens(issue: KeyedIssue, now: number): boolean {
  *   lease holds; a caller whose lease has passed takes the open. This holds for every open, also
  *   one that replaces the key's closed issue, so two callers never both create;
  * - a comment on the key's issue, when it is open and has not taken a comment or a reopen today
- *   (its ledger's `noted`, which the step writes after its own write succeeded);
+ *   (its ledger's `noted`, which the step writes after its own write succeeded). A comment or a
+ *   reopen takes the issue's lease (`PendingNote`) for this caller; another caller waits while it
+ *   holds, so two never both post a marked comment;
  * - a reopen of the key's issue, when it closed as completed within `REOPEN_WINDOW_MS`;
  * - else the issue the report came from, when the App wrote it and it is factory-filed
  *   (`chainIssue()`): a comment there, in the report's own repository;
  * - else a new issue, when the day's budget has room: it spends the budget, and records the
  *   pending open for this caller;
- * - else a kept record, never dropped.
+ * - else a kept record, never dropped. A `wait` keeps its report as a record too.
  */
 export function filingDecision(ask: FilingAsk): FilingAnswer {
-  if (!filingEnabled(ask.config)) return { decision: null, pending: ask.pending };
+  if (!filingEnabled(ask.config)) return { decision: null, pending: ask.pending, note: null };
   const key = reportKey(ask.report);
   const { now } = ask;
   const ledger = rollLedger(ask.ledger, now);
+  const wait = (reason: "pending" | "noting", pending: PendingOpen | null): FilingAnswer => ({
+    decision: { action: "wait", key, reason, ledger: keepReport(ledger, ask.report, now) },
+    pending,
+    note: null,
+  });
+  // A comment or a reopen of `issue`: this caller takes the issue's lease, unless another caller
+  // holds it and it has not passed; a step retry is the same caller and gets the write again.
+  const write = (action: "comment" | "reopen", issue: NotedIssue): FilingAnswer => {
+    const held = ask.notes?.[notedKey(issue)];
+    if (held !== undefined && held.leaseUntil > now && !sameCaller(held.caller, ask.caller)) {
+      return wait("noting", null);
+    }
+    const note: PendingNote =
+      held !== undefined && held.leaseUntil > now
+        ? held
+        : { issue: notedKey(issue), caller: ask.caller, leaseUntil: now + PENDING_NOTE_LEASE_MS };
+    return {
+      decision: { action, key, repo: issue.repo, issue: issue.issue, ledger },
+      pending: null,
+      note,
+    };
+  };
   const open = (spent: FilingLedger, pending: PendingOpen | null): FilingAnswer => ({
     decision: {
       action: "open",
@@ -162,6 +221,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
       ledger: spent,
     },
     pending,
+    note: null,
   });
 
   // The map is the truth: while the key's issue still takes a comment or a reopen, a pending open
@@ -174,9 +234,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
       // The lease passed: this caller takes the open over, without spending the budget again.
       return open(ledger, { key, caller: ask.caller, leaseUntil: now + PENDING_OPEN_LEASE_MS });
     }
-    if (!sameCaller(pending.caller, ask.caller)) {
-      return { decision: { action: "wait", key, reason: "pending", ledger }, pending };
-    }
+    if (!sameCaller(pending.caller, ask.caller)) return wait("pending", pending);
     return open(ledger, pending);
   }
 
@@ -185,25 +243,28 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
     const { repo, issue } = recorded;
     if (recorded.open || reopens(recorded, now)) {
       if (notedToday(ledger, recorded, now)) {
-        return { decision: { action: "record", key, reason: "noted", ledger }, pending: null };
+        return {
+          decision: { action: "record", key, reason: "noted", ledger },
+          pending: null,
+          note: null,
+        };
       }
-      // The day's note waits for the write: the step records it through `filing.filed()`.
-      return {
-        decision: { action: recorded.open ? "comment" : "reopen", key, repo, issue, ledger },
-        pending: null,
-      };
+      // The day's note waits for the write: the step records it through `filing.filed()`, which
+      // also clears the issue's lease.
+      return write(recorded.open ? "comment" : "reopen", { repo, issue });
     }
   } else {
     const chained = chainIssue(ask.report, ask.own);
     if (chained !== null) {
       const own = { repo: ask.report.repo, issue: chained };
       if (notedToday(ledger, own, now)) {
-        return { decision: { action: "record", key, reason: "noted", ledger }, pending: null };
+        return {
+          decision: { action: "record", key, reason: "noted", ledger },
+          pending: null,
+          note: null,
+        };
       }
-      return {
-        decision: { action: "comment", key, repo: own.repo, issue: chained, ledger },
-        pending: null,
-      };
+      return write("comment", own);
     }
   }
 
@@ -212,6 +273,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
     return {
       decision: { action: "record", key, reason: "cap", ledger: admitted.ledger },
       pending: null,
+      note: null,
     };
   }
   return open(admitted.ledger, {

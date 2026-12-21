@@ -8,7 +8,8 @@
  * an open safe on a step retry and with two callers, and the helper's writes — the adoption of a
  * marker match before every create, the new issue a closed key's issue is replaced with, one
  * `main:red` issue for several boards, the one marked comment a repeat edits, the reopen of an
- * issue closed as completed within a day, and the day's note that waits for its write.
+ * issue closed as completed within a day, the day's note that waits for its write, the issue lease
+ * that lets one of two callers comment, and a deleted issue's 410 read like a 404.
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -23,7 +24,11 @@ import {
 } from "../../environment.ts";
 import type { FilingAgent, FilingAskInput } from "../../filing/agent.ts";
 import { emptyLedger, ledgerDay } from "../../filing/budget.ts";
-import { PENDING_OPEN_LEASE_MS, type FilingCaller } from "../../filing/decide.ts";
+import {
+  PENDING_NOTE_LEASE_MS,
+  PENDING_OPEN_LEASE_MS,
+  type FilingCaller,
+} from "../../filing/decide.ts";
 import { SELF_FILED_LABEL } from "../../filing/labels.ts";
 import {
   buildFailureReport,
@@ -292,6 +297,43 @@ describe("the filing object", () => {
     expect((await filing().ledger()).normal).toBe(1);
   });
 
+  it("gives one caller the comment on the key's issue, and tells a second to wait", async () => {
+    const report = failure(225);
+    const key = reportKey(report);
+    await filing().filed({ key, repo: REPO, issue: 12 });
+    const keyed = { repo: REPO, issue: 12, open: true, closedReason: null, closedAt: null };
+    const first = await filing().decide(ask(report, { keyed }));
+    expect(first.decision?.action).toBe("comment");
+    expect(first.note?.caller).toEqual(CALLER);
+    const other = caller("build-2-bbbbbbbb");
+    const second = await filing().decide(ask(report, { keyed, caller: other }));
+    expect(second.decision?.action).toBe("wait");
+    expect(second.decision?.action === "wait" && second.decision.reason).toBe("noting");
+    // The wait keeps its report as a record, so it is never dropped.
+    expect((await filing().ledger()).kept.map((one) => one.key)).toEqual([key]);
+    // The first caller's retry is the same caller: it gets the comment again.
+    const retry = await filing().decide(ask(report, { keyed, now: NOW + 60_000 }));
+    expect(retry.decision?.action).toBe("comment");
+    // Once its write is reported, the lease is gone and the day's note answers the second caller.
+    await filing().filed({ key, repo: REPO, issue: 12, noted: NOW });
+    const after = await filing().decide(ask(report, { keyed, caller: other }));
+    expect(after.decision?.action).toBe("record");
+  });
+
+  it("lets a second caller comment once the first one's comment lease passed unreported", async () => {
+    const report = failure(225);
+    const key = reportKey(report);
+    await filing().filed({ key, repo: REPO, issue: 12 });
+    const keyed = { repo: REPO, issue: 12, open: true, closedReason: null, closedAt: null };
+    await filing().decide(ask(report, { keyed }));
+    const other = caller("build-2-bbbbbbbb");
+    const taken = await filing().decide(
+      ask(report, { keyed, caller: other, now: NOW + PENDING_NOTE_LEASE_MS }),
+    );
+    expect(taken.decision?.action).toBe("comment");
+    expect(taken.note?.caller).toEqual(other);
+  });
+
   it("records nothing and decides nothing with agents.self_filing off", async () => {
     const answer = await filing().decide(ask(failure(225), { config: DEFAULT_CONFIG }));
     expect(answer.decision).toBeNull();
@@ -490,6 +532,34 @@ describe("the filing step", () => {
     expect(fakeGitHub().issue(45)?.comments).toHaveLength(1);
     expect((await filing().ledger()).noted).toEqual({ [`${REPO}#45`]: ledgerDay(NOW) });
     expect(created()).toHaveLength(0);
+  });
+
+  it("files a new issue when the key's issue was deleted (410), as for a 404", async () => {
+    const report = failure(225);
+    const key = reportKey(report);
+    fakeGitHub().seedIssue({
+      number: 46,
+      title: "Factory: #225 t01 build failed (error)",
+      body: filedMarker(key),
+      labels: [SELF_FILED_LABEL],
+      user: BOT,
+      state: "closed",
+    });
+    await filing().filed({ key, repo: REPO, issue: 46 });
+    fakeGitHub().failNext("GET", `/${REPO}/issues/46`, 410);
+    const result = await file({ report });
+    expect(result.decision?.action).toBe("open");
+    expect(result.issue).not.toBe(46);
+    expect(created()).toHaveLength(1);
+    expect((await filing().keyed(key))?.issue).toBe(result.issue);
+  });
+
+  it("goes on without the report's own issue when it was deleted (410)", async () => {
+    const report = failure(225);
+    fakeGitHub().failNext("GET", `/${REPO}/issues/225`, 410);
+    const result = await file({ report });
+    expect(result.decision?.action).toBe("open");
+    expect(created()).toHaveLength(1);
   });
 
   it("files nothing at all when the repository has agents.self_filing off", async () => {

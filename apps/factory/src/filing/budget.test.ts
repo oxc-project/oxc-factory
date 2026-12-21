@@ -159,6 +159,21 @@ describe("rollLedger", () => {
     expect(notedToday(noted, { repo: REPO, issue: 12 }, NOW)).toBe(true);
     expect(rollLedger(noted, TOMORROW).noted).toEqual({});
   });
+
+  it("never moves the day backward: a late note from the day before keeps today's counts", () => {
+    // A write on day N+1, then a `noted` stamped on day N (a late step, or a stale clock).
+    const today = admitReport(emptyLedger(), failure(100), TOMORROW, BUDGET).ledger;
+    expect(today.day).toBe(ledgerDay(TOMORROW));
+    expect(today.normal).toBe(1);
+    const late = noteIssue(today, { repo: REPO, issue: 7 }, NOW);
+    expect(late.day).toBe(ledgerDay(TOMORROW));
+    expect(late.normal).toBe(1);
+    expect(rollLedger(today, NOW)).toBe(today);
+    // So the day's budget is never spent twice around midnight.
+    const stale = admitReport(late, failure(101), NOW, BUDGET).ledger;
+    expect(stale.day).toBe(ledgerDay(TOMORROW));
+    expect(stale.normal).toBe(2);
+  });
 });
 
 describe("the kept records", () => {

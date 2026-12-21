@@ -2,12 +2,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { DEFAULT_CAPS, DEFAULT_CONFIG, type RepositoryConfig } from "../environment.ts";
 import { emptyLedger, ledgerDay, noteIssue, type FilingLedger } from "./budget.ts";
 import {
+  PENDING_NOTE_LEASE_MS,
   PENDING_OPEN_LEASE_MS,
   REOPEN_WINDOW_MS,
   filingDecision,
   type FilingAsk,
   type FilingCaller,
   type KeyedIssue,
+  type PendingNote,
   type PendingOpen,
 } from "./decide.ts";
 import { SELF_FILED_LABEL } from "./labels.ts";
@@ -309,5 +311,84 @@ describe("filingDecision: commenting and reopening", () => {
   it("files a new issue for a report whose own issue is a person's", () => {
     const answer = filingDecision(ask({ own: { ...OWN, app: false } }));
     expect(answer.decision?.action).toBe("open");
+  });
+});
+
+describe("filingDecision: a wait keeps its report", () => {
+  it("adds the report to the kept records while another caller holds the open", () => {
+    const opened = filingDecision(ask());
+    const key = opened.decision?.action === "open" ? opened.decision.key : "";
+    const pending: PendingOpen = { key, caller: CALLER, leaseUntil: NOW + PENDING_OPEN_LEASE_MS };
+    const other = { run: "build-2-bbbbbbbb", step: "file-failure" };
+    const answer = filingDecision(ask({ pending, caller: other }));
+    expect(answer.decision?.action).toBe("wait");
+    expect(answer.decision?.ledger.kept.map((one) => one.key)).toEqual([key]);
+    // A second wait of the same key keeps one entry, within the per-key cap.
+    const again = filingDecision(
+      ask({ pending, caller: other, ledger: answer.decision?.ledger ?? emptyLedger() }),
+    );
+    expect(again.decision?.ledger.kept).toHaveLength(1);
+  });
+});
+
+describe("filingDecision: the pending comment or reopen", () => {
+  const other: FilingCaller = { run: "build-2-bbbbbbbb", step: "file-failure" };
+  const held: PendingNote = {
+    issue: `${REPO}#12`,
+    caller: CALLER,
+    leaseUntil: NOW + PENDING_NOTE_LEASE_MS,
+  };
+
+  it("takes the issue's lease for the caller told to comment", () => {
+    const answer = filingDecision(ask({ keyed: keyed("open") }));
+    expect(answer.decision?.action).toBe("comment");
+    expect(answer.note).toEqual(held);
+  });
+
+  it("tells a second caller to wait while the first one's comment lease holds", () => {
+    const answer = filingDecision(
+      ask({ keyed: keyed("open"), caller: other, notes: { [held.issue]: held } }),
+    );
+    expect(answer.decision?.action).toBe("wait");
+    expect(answer.decision?.action === "wait" && answer.decision.reason).toBe("noting");
+    expect(answer.note).toBeNull();
+    expect(answer.decision?.ledger.kept).toHaveLength(1);
+  });
+
+  it("answers the same caller's retry with the comment again, keeping its lease", () => {
+    const answer = filingDecision(
+      ask({ keyed: keyed("open"), now: NOW + 60_000, notes: { [held.issue]: held } }),
+    );
+    expect(answer.decision?.action).toBe("comment");
+    expect(answer.note).toEqual(held);
+  });
+
+  it("lets the next caller comment once the lease has passed", () => {
+    const stale = { ...held, leaseUntil: NOW };
+    const answer = filingDecision(
+      ask({ keyed: keyed("open"), caller: other, notes: { [held.issue]: stale } }),
+    );
+    expect(answer.decision?.action).toBe("comment");
+    expect(answer.note).toEqual({ ...held, caller: other });
+  });
+
+  it("guards a reopen the same way", () => {
+    const answer = filingDecision(
+      ask({ keyed: keyed("completed"), caller: other, notes: { [held.issue]: held } }),
+    );
+    expect(answer.decision?.action).toBe("wait");
+  });
+
+  it("guards a comment on the report's own issue, under that issue's name", () => {
+    const own: PendingNote = { ...held, issue: `${REPO}#225` };
+    const first = filingDecision(ask({ own: OWN }));
+    expect(first.note).toEqual(own);
+    const second = filingDecision(ask({ own: OWN, caller: other, notes: { [own.issue]: own } }));
+    expect(second.decision?.action).toBe("wait");
+    // A lease on another issue does not hold this one.
+    const unrelated = filingDecision(
+      ask({ own: OWN, caller: other, notes: { [held.issue]: held } }),
+    );
+    expect(unrelated.decision?.action).toBe("comment");
   });
 });

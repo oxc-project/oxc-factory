@@ -170,7 +170,7 @@ async function adoptedIssue(
   return match?.number ?? null;
 }
 
-/** The key's recorded issue as GitHub has it now, or null when it is gone. */
+/** The key's recorded issue as GitHub has it now, or null when it is gone (404 or 410). */
 async function readKeyed(github: Octokit, repo: string, issue: number): Promise<KeyedIssue | null> {
   try {
     const { data } = await github.rest.issues.get({
@@ -187,9 +187,19 @@ async function readKeyed(github: Octokit, repo: string, issue: number): Promise<
       closedAt: closedAt !== null && Number.isNaN(closedAt) ? null : closedAt,
     };
   } catch (error) {
-    if (httpStatus(error) === 404) return null;
+    if (isGone(error)) return null;
     throw error;
   }
+}
+
+/**
+ * Whether GitHub answered that the issue is not there: 404 for one that never was (or that the App
+ * cannot see), 410 for one that was deleted. Either way the step goes on without it, rather than
+ * failing every later filing of the key.
+ */
+function isGone(error: unknown): boolean {
+  const status = httpStatus(error);
+  return status === 404 || status === 410;
 }
 
 /** GitHub's `state_reason`, as a decision reads it. */
@@ -232,7 +242,7 @@ async function readOwnIssue(
       app: data.user?.login === botLogin,
     };
   } catch (error) {
-    if (httpStatus(error) === 404) return null;
+    if (isGone(error)) return null;
     throw error;
   }
 }

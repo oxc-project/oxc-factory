@@ -7,8 +7,8 @@
  * - the day's ledger: its counts, the issues that took a comment or a reopen, and every report
  *   the cap kept (`ledger()`);
  * - the boards the sweep watches, by direction issue (`boards()`, `putBoard()`);
- * - the key's pending open, which makes an open safe on a step retry and with two callers
- *   (`decide()`);
+ * - the key's pending open, which makes an open safe on a step retry and with two callers, and
+ *   the issue's pending comment or reopen, which does the same for a repeat (`decide()`);
  * - the records the later tasks keep, by name: the red main (t05), the queue's commands (t12)
  *   (`getRecord()`, `putRecord()`).
  *
@@ -18,8 +18,14 @@
  */
 import { DurableObject } from "cloudflare:workers";
 import { repositories } from "../agents.ts";
-import { emptyLedger, noteIssue, type FilingLedger } from "./budget.ts";
-import { filingDecision, type FilingAnswer, type FilingAsk, type PendingOpen } from "./decide.ts";
+import { emptyLedger, noteIssue, notedKey, type FilingLedger } from "./budget.ts";
+import {
+  filingDecision,
+  type FilingAnswer,
+  type FilingAsk,
+  type PendingNote,
+  type PendingOpen,
+} from "./decide.ts";
 import { reportKey, type FilingRepos, type Report } from "./report.ts";
 
 /** The day's ledger, as the object stores it. */
@@ -33,6 +39,9 @@ const KEYED_PREFIX = "keyed:";
 
 /** The prefix of a key's pending open. */
 const PENDING_PREFIX = "pending:";
+
+/** The prefix of an issue's pending comment or reopen, by `repo#issue` (`notedKey()`). */
+const NOTING_PREFIX = "noting:";
 
 /** The prefix of the records the later tasks keep. */
 const RECORD_PREFIX = "record:";
@@ -55,7 +64,7 @@ export interface BoardRecord {
 }
 
 /** What a step asks `decide()`: everything a decision needs but the object's own records. */
-export type FilingAskInput = Omit<FilingAsk, "ledger" | "pending" | "repos">;
+export type FilingAskInput = Omit<FilingAsk, "ledger" | "pending" | "notes" | "repos">;
 
 /**
  * The repositories a report files in: the factory's own, where its boards live (`PLAN_REPO`, which
@@ -85,11 +94,13 @@ export class FilingAgent extends DurableObject<Env> {
     const key = reportKey(ask.report);
     const ledger = await this.ledger();
     const pending = await this.ctx.storage.get<PendingOpen>(`${PENDING_PREFIX}${key}`);
+    const notes = await this.#notes(ask.now);
     const answer = filingDecision({
       ...ask,
       repos: reposOf(this.env, ask.report),
       ledger,
       pending: pending ?? null,
+      notes,
     });
     if (answer.decision !== null) {
       await this.ctx.storage.put(LEDGER_KEY, answer.decision.ledger);
@@ -98,13 +109,33 @@ export class FilingAgent extends DurableObject<Env> {
       } else {
         await this.ctx.storage.put(`${PENDING_PREFIX}${key}`, answer.pending);
       }
+      if (answer.note !== null) {
+        await this.ctx.storage.put(`${NOTING_PREFIX}${answer.note.issue}`, answer.note);
+      }
     }
     return answer;
   }
 
   /**
-   * Writes the issue `key` is on into the map, and clears the key's pending open: the step calls it
-   * with the issue it opened, or with the one it adopted by its marker after a lost record.
+   * The comment and reopen leases that still hold at `now`, by issue. A lease whose step died
+   * without reporting back is deleted here once it has passed, so the list stays short.
+   */
+  async #notes(now: number): Promise<Record<string, PendingNote>> {
+    const stored = await this.ctx.storage.list<PendingNote>({ prefix: NOTING_PREFIX });
+    const notes: Record<string, PendingNote> = {};
+    const passed: string[] = [];
+    for (const [name, note] of stored) {
+      if (note.leaseUntil > now) notes[note.issue] = note;
+      else passed.push(name);
+    }
+    if (passed.length > 0) await this.ctx.storage.delete(passed);
+    return notes;
+  }
+
+  /**
+   * Writes the issue `key` is on into the map, and clears the key's pending open and the issue's
+   * pending comment or reopen: the step calls it with the issue it opened, the one it adopted by
+   * its marker after a lost record, or the one it commented on or reopened.
    *
    * `noted` is when a comment or a reopen of that issue succeeded: only then does the day's ledger
    * record it, so a write that fails is tried again rather than counted as done.
@@ -118,6 +149,7 @@ export class FilingAgent extends DurableObject<Env> {
     const record: KeyedIssueRecord = { repo: input.repo, issue: input.issue };
     await this.ctx.storage.put(`${KEYED_PREFIX}${input.key}`, record);
     await this.ctx.storage.delete(`${PENDING_PREFIX}${input.key}`);
+    await this.ctx.storage.delete(`${NOTING_PREFIX}${notedKey(input)}`);
     if (input.noted !== undefined) {
       const ledger = await this.ledger();
       await this.ctx.storage.put(

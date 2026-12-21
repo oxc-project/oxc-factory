@@ -64,10 +64,15 @@ export function ledgerDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10);
 }
 
-/** `ledger` with both counts started over when `now` is another day; the kept records stay. */
+/**
+ * `ledger` with both counts started over when `now` is a later day; the kept records stay. A `now`
+ * on an earlier day than the ledger's (a late `noted`, or a stale clock from before midnight) never
+ * moves the day backward: the ledger stays as it is, so the day's budget is never spent twice.
+ */
 export function rollLedger(ledger: FilingLedger, now: number): FilingLedger {
   const day = ledgerDay(now);
-  return ledger.day === day ? ledger : { ...ledger, day, normal: 0, reserved: 0, noted: {} };
+  if (ledger.day !== null && day <= ledger.day) return ledger;
+  return { ...ledger, day, normal: 0, reserved: 0, noted: {} };
 }
 
 /** One issue, as the day's notes name it: the repository it is in, and its number. */
@@ -125,7 +130,15 @@ export function admitReport(
   if (reserved && day.reserved < RESERVED_ISSUE_BUDGET) {
     return { filed: true, ledger: { ...day, reserved: day.reserved + 1 } };
   }
-  return { filed: false, ledger: { ...day, kept: keptWith(day.kept, report, now) } };
+  return { filed: false, ledger: keepReport(day, report, now) };
+}
+
+/**
+ * `ledger` with `report` kept as a record, as a report the cap turned away is: a `wait` keeps its
+ * report too, so a report that files nothing is never dropped.
+ */
+export function keepReport(ledger: FilingLedger, report: Report, now: number): FilingLedger {
+  return { ...ledger, kept: keptWith(ledger.kept, report, now) };
 }
 
 /**
