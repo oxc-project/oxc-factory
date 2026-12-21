@@ -234,6 +234,19 @@ const bodyLine = z
   .max(200)
   .refine(oneLine, "must be one line of printable ASCII, without leading or trailing spaces");
 
+/**
+ * A GitHub account login, as the API lists it: letters, digits and hyphens, and a bot's `[bot]`
+ * suffix. The factory compares it with a commit's author and committer (`isAppCommit()`).
+ */
+const login = z
+  .string()
+  .min(1)
+  .max(100)
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$/,
+    "must be a GitHub login, like autofix-ci[bot]",
+  );
+
 /** An issue label's prefix, such as `P` or `A-`; the run appends the rest of the label. */
 const labelPrefix = z
   .string()
@@ -322,9 +335,10 @@ const configFields = {
       start_timeout_ms: DEFAULT_SANDBOX_START_MS,
     })),
   /**
-   * The checks a change must pass: the full one, and a fix round's. Nothing reads the key yet:
-   * `verify()` hard-codes `vp run ready`, and `vp run ready:changed` on a fix round, so a
-   * repository that sets this key changes nothing (`unreadConfigKeys()` logs it as unread).
+   * The checks a change must pass: the full one, and a fix round's. `verify()` runs the full
+   * check, and the fix check on a fix round, each with its own time limit. The default fix check
+   * runs only when the repository defines its `ready:changed` script, as today; else the full
+   * check runs (`SandboxAgent.verify()`).
    */
   checks: z
     .strictObject({
@@ -348,10 +362,24 @@ const configFields = {
         .default(() => []),
     })
     .default(() => ({ paths: [], key_files: [] })),
+  /**
+   * Logins of bots whose commits a factory branch tolerates beside the App's own, such as a
+   * formatter bot that pushes to a pull request's branch. A commit the bot made through the API
+   * (`isAppCommit()`) no longer refuses a fix round on a build or bump-deps branch; a person's
+   * commit still does.
+   */
+  formatter_bots: z
+    .array(login)
+    .max(MAX_LIST)
+    .default(() => []),
   /** The pull requests the factory opens. */
   pull_request: z
     .strictObject({
-      /** A regular expression the title must match; absent, the task's own title is used. */
+      /**
+       * A regular expression the title must match; absent, the task's own title is used. The
+       * factory fits the task's title into it: its literal prefix goes before the title, an
+       * alternation using its first branch and an optional group left out (`buildPrTitle()`).
+       */
       title_pattern: z
         .string()
         .min(1)
@@ -523,14 +551,28 @@ export function parseEnvironment(text: string): ParsedEnvironment {
 }
 
 /**
- * The config keys the file's raw JSON names: every setting a repository sets that nothing reads
- * yet. It reads the raw JSON, never the parsed environment: `parseEnvironment()` fills every
- * config key with its default, so the parsed environment names them all on every run. A file
- * holding only the environment's own keys (`setup`, `env`, `cache_key_files`) names none.
+ * The config keys the factory reads today. A file's other config keys are the ones nothing reads
+ * yet, which `unreadConfigKeys()` names in its warning.
+ */
+const READ_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  "instance",
+  "build_timeout_ms",
+  "checks",
+  "formatter_bots",
+  "pull_request",
+]);
+
+/**
+ * The config keys the file's raw JSON names that nothing reads yet. It reads the raw JSON, never
+ * the parsed environment: `parseEnvironment()` fills every config key with its default, so the
+ * parsed environment names them all on every run. A file holding only the environment's own keys
+ * (`setup`, `env`, `cache_key_files`) names none.
  */
 export function unreadConfigKeys(raw: unknown): string[] {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return [];
-  return Object.keys(raw).filter((key) => Object.hasOwn(configFields, key));
+  return Object.keys(raw).filter(
+    (key) => Object.hasOwn(configFields, key) && !READ_CONFIG_KEYS.has(key),
+  );
 }
 
 /** The files the snapshot key hashes: the defaults and the file's own, sorted, once each. */
