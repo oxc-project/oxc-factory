@@ -21,7 +21,9 @@ import { buildBranch } from "./branches.ts";
 import { CAPTAIN_COMMAND } from "./captain/webhook.ts";
 import { SELF_FILED_LABEL } from "./filing/labels.ts";
 import { FIX_COMMAND } from "./fix-command.ts";
+import { planCommandText, type PlanSubcommand } from "./plan/amend-command.ts";
 import { PLAN_BOX_TEXT, questionLine, taskLine } from "./plan/answers.ts";
+import { MAX_TASKS } from "./plan/board.ts";
 import { IMPLEMENT_LABEL, PLAN_LABELS, doneLabel, personBuildLineText } from "./plan/webhook.ts";
 import { MERGE_COMMAND, MERGE_LABEL, REBASE_SKIP_LABEL } from "./rebase/webhook.ts";
 import { REVIEW_COMMAND, SKIP_LABEL as REVIEW_SKIP_LABEL } from "./review/webhook.ts";
@@ -51,6 +53,8 @@ export type Written =
   | "whole-comment"
   /** A comment whose first word is the text, with the request after it. */
   | "comment-with-text"
+  /** A comment whose first line is the text, leading whitespace allowed. */
+  | "first-line"
   /** A box a writer ticks in the board's status comment. */
   | "box"
   /** A line of a pull request's body, on its own. */
@@ -88,6 +92,39 @@ export interface PersonText {
  * on the list of labels the factory sets.
  */
 export const AUTHOR_REPLY_TEXT = "<any comment>";
+
+/**
+ * One `/plan` command's entry (`plan/amend-command.ts`). The four share who may use them, how that
+ * is checked, the blocks every one of them meets and what a refusal does; `blocks` adds the
+ * command's own. The amend run that acts on them is later work of #264 (t05 to t07), so the first
+ * block says that, until each command's run lands and takes it out.
+ */
+function planCommandEntry(
+  command: PlanSubcommand,
+  name: string,
+  where: string,
+  blocks: readonly string[],
+): PersonText {
+  return {
+    name,
+    text: planCommandText(command),
+    written: "first-line",
+    where: `the first line of a comment on the direction's open issue, once a writer approved its board; ${where}`,
+    who: "anyone who can push to the repository",
+    checked:
+      "the issue's queue calls `hasWriteAccess()` live for the comment's sender, and the amend run re-reads the comment by id, compares its body with the sha256 of the one delivered, and checks its author's write access again",
+    blocks: [
+      "today, every one: the amend run that acts on the command is not built yet, so the factory logs it, changes nothing and replies nothing",
+      `no approved board, or one stopped (by a writer's \`${PLAN_LABELS.stop.name}\` or because its budget ran out) or on hold`,
+      "a comment deleted, or edited after the factory received it",
+      ...blocks,
+      "a bot's comment, a closed issue, an issue with no plan label, or a pull request: the route drops it in silence",
+    ],
+    refusal:
+      "silence for a bot or someone who cannot push, who get no reply at all; otherwise a short note on the issue in the factory's own fixed words (`amendRefusalBody()`), never the writer's, and the board stands as it was",
+    agents: ["captain", "plan"],
+  };
+}
 
 /** The person-written texts, in the order the reference and every prompt show them. */
 export const PERSON_TEXTS: readonly PersonText[] = [
@@ -397,6 +434,41 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "a notes comment in the factory's own words (`renderAnswerNotes()`), never the writer's, naming feedback it does not record, and the board keeps the feedback it recorded; a tick that is not recorded is also undone on the next render; feedback that needs a broader change gets a refusal comment (`renderCarryRefused()`) with the planner's reason as data, and the board stands as it was",
     agents: ["captain", "plan"],
   },
+  planCommandEntry(
+    "add",
+    "add one task to the approved board, with what it should do after the command",
+    "the lines after the first carry on the instruction, which the planner reads as data and writes the new task's brief from; the new task waits for a writer's confirm before it builds, and changes no other task",
+    [
+      `a board that already holds ${MAX_TASKS} tasks`,
+      "a new task id that names an existing build branch or pull request",
+    ],
+  ),
+  planCommandEntry(
+    "edit",
+    "change one task of the approved board, with the change after the task id",
+    "the lines after the first carry on the instruction; the planner rewrites that task and the tasks that follow from it, one hop, and the changed tasks wait for a writer's confirm before they build",
+    [
+      "a task the board does not have",
+      `a task building or fixing (wait for its run), one with a pull request or that needs a person (use \`${FIX_COMMAND}\` on its pull request), or one merged (open a new issue)`,
+      "a task a person builds or applies the diff of: drop it and add a new one",
+    ],
+  ),
+  planCommandEntry(
+    "drop",
+    "drop one task from the approved board",
+    "nothing else on that line; the factory removes the task with no planner, and the other tasks keep their status and go on building",
+    [
+      "a task the board does not have",
+      `a task building or fixing (wait for its run), one with a pull request or that needs a person (use \`${FIX_COMMAND}\` on its pull request), or one merged (open a new issue)`,
+      "a task other tasks depend on: the refusal names them",
+    ],
+  ),
+  planCommandEntry(
+    "confirm",
+    "let a task an amend added or changed start building",
+    "nothing else on that line; it confirms the brief the planner wrote for the task",
+    ["a task the board does not have, or one that does not wait for a confirm"],
+  ),
   {
     name: "answer triage's request for more details",
     text: AUTHOR_REPLY_TEXT,
@@ -457,6 +529,7 @@ const WRITTEN: Readonly<Record<Written, string>> = {
   label: "a label",
   "whole-comment": "a comment that is exactly this, with nothing else in it",
   "comment-with-text": "a comment whose first word is this, with the request after it",
+  "first-line": "a comment whose first line is this, leading whitespace allowed",
   box: "a box a writer ticks in the board's status comment",
   "body-line": "a line of a pull request's body, on its own",
   "quote-reply": "a comment that quote-replies this line, with the answer below the quote",

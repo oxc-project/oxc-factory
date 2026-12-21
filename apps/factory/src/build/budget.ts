@@ -145,7 +145,17 @@ export type TurnShortfall =
 
 /** How an implement turn ended, as the factory read it. */
 export type TurnEnd =
-  | { kind: "report"; implemented: boolean; reason: string }
+  | {
+      kind: "report";
+      implemented: boolean;
+      reason: string;
+      /**
+       * The report claims the task's done conditions already hold on the default branch
+       * (`already_done`). It goes straight to the factory's own check, whatever work the turn did
+       * (`afterImplementTurn()`).
+       */
+      alreadyDone?: boolean;
+    }
   | { kind: "no-output" }
   /** The report did not match its schema. */
   | { kind: "invalid" };
@@ -189,6 +199,8 @@ export type TurnDecision =
  * gets a continuation, up to
  * `MAX_CONTINUATIONS`, while the phase, started at `startedAt` with `limitMs` in all, has
  * `MIN_CONTINUATION_MS` left. A retry would start over, so continuing keeps what the turn did.
+ * A report that claims the task is already done on the default branch is the exception: it ends
+ * the phase at once, since the factory checks the claim rather than the work behind it.
  */
 export function afterImplementTurn(input: {
   end: TurnEnd;
@@ -207,6 +219,10 @@ export function afterImplementTurn(input: {
   if (end.kind === "no-output") why = "no-output";
   else if (end.kind === "invalid") why = ranOutOfSteps(input.steps) ? "steps" : "invalid";
   else if (end.implemented) return { kind: "done" };
+  // A claim that the default branch already holds the task goes straight to the factory's check,
+  // whatever work the turn did, and even out of steps: the check is the gate, and a claim it cannot
+  // verify fails the run (one attempt, not a continuation).
+  else if (end.alreadyDone) return { kind: "done" };
   else if (ranOutOfSteps(input.steps)) why = "steps";
   else if (!credibleRefusal(end.reason, input.steps, input.earlierWork)) why = "refused";
   else return { kind: "done" };

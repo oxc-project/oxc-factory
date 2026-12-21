@@ -7,6 +7,7 @@ import {
   applyProgress,
   duration,
   MAX_REASON_CHARS,
+  doneProblemPhrase,
   failurePhrase,
   implementerReason,
   pathList,
@@ -290,6 +291,42 @@ describe("renderBuilds", () => {
     );
   });
 
+  it("ends a run whose task the default branch already covers, naming the commits", () => {
+    const started = apply(null, { stage: "verifying" })!;
+    const reported = apply(started, {
+      end: { kind: "already-on-main", by: "reported", commits: ["a".repeat(40), "b".repeat(40)] },
+    })!;
+    expect(render(reported)).toContain(
+      "**Already on main** after 1 min: the implementer showed the task's done conditions already hold on the default branch (commits `aaaaaaa`, `bbbbbbb`). The factory opened no pull request; the task is done.",
+    );
+    // An exact duplicate says what it found, and a run that named no commit shows no list.
+    const body = render(
+      apply(started, { end: { kind: "already-on-main", by: "exact", commits: [] } })!,
+    );
+    expect(body).toContain(
+      "**Already on main** after 1 min: the run's own change is already on the default branch. The factory opened no pull request; the task is done.",
+    );
+    expect(body).not.toContain("(commits");
+  });
+
+  it("shows a person an already_done claim the factory could not check, with the claim and its paths", () => {
+    const progress = apply(apply(null, { stage: "verifying" })!, {
+      end: {
+        kind: "failed",
+        retry: false,
+        why: {
+          kind: "already-done-unchecked",
+          problem: "sibling",
+          reason: "The work is in #261.",
+          paths: pathList(["docs/a.md"]),
+        },
+      },
+    })!;
+    expect(render(progress)).toContain(
+      "**Failed** after 1 min: the implementer said the task is already done on the default branch, and the factory's check failed (a cited path was changed by this board's own task): `The work is in #261.`; it cited `docs/a.md`. Another attempt would fail the same way; a person decides.",
+    );
+  });
+
   it("names why a run failed, with the paths the factory checked", () => {
     const progress = apply(apply(null, { stage: "verifying" })!, {
       end: {
@@ -432,6 +469,44 @@ describe("failurePhrase", () => {
     expect(phrase).toBe(
       "the implementer said the task cannot be built as approved: ``See ![x](https://h/p.png) `<details>` @someone``",
     );
+  });
+
+  it("names an already_done claim the factory could not check, with the claim and the paths it cited", () => {
+    expect(
+      failurePhrase({
+        kind: "already-done-unchecked",
+        problem: "unlisted",
+        reason: implementerReason("It is on main.\nSee #12"),
+        paths: pathList(["docs/a.md", "docs/b.md"]),
+      }),
+    ).toBe(
+      "the implementer said the task is already done on the default branch, and the factory's check failed (a cited path is not in the list): `It is on main. See #12`; it cited `docs/a.md`, `docs/b.md`",
+    );
+    // A claim that says nothing, and cites nothing, still names the check it failed.
+    expect(
+      failurePhrase({
+        kind: "already-done-unchecked",
+        problem: "uncited",
+        reason: "",
+        paths: pathList([]),
+      }),
+    ).toBe(
+      "the implementer said the task is already done on the default branch, and the factory's check failed (the claim cites no path)",
+    );
+  });
+
+  it("names each check an already_done claim can fail", () => {
+    expect(doneProblemPhrase("incomplete")).toBe(
+      "the list of what changed since the board's base is not complete",
+    );
+    expect(doneProblemPhrase("source")).toBe(
+      "the board was written by a shortcut, with no planner's file list",
+    );
+    expect(doneProblemPhrase("empty-changes")).toBe("the task names no changed file");
+    expect(doneProblemPhrase("uncited")).toBe("the claim cites no path");
+    expect(doneProblemPhrase("unlisted")).toBe("a cited path is not in the list");
+    expect(doneProblemPhrase("sibling")).toBe("a cited path was changed by this board's own task");
+    expect(doneProblemPhrase("uncovered")).toBe("the task's changed files are not all in the list");
   });
 
   it("says the model kept ending its turns without a report", () => {

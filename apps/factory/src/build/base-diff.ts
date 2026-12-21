@@ -12,6 +12,7 @@
  */
 import { COMPARE_FILE_CAP } from "../review/merge.ts";
 import { LIST_FILES_LIMIT } from "../review/report.ts";
+import { resolveChangePaths } from "../plan/count.ts";
 import type { FixCause } from "../plan/schedule.ts";
 import { inArea } from "./area.ts";
 
@@ -131,6 +132,12 @@ export interface TaskBaseDiff {
   /** How many commits the compare lists; none when it refused the compare. */
   commits: number;
   /**
+   * The shas of the commits the compare lists, from the base to the head: a commit that touched a
+   * cited path covers the task only when it is one of them (`coveringCommits()`), since
+   * `listCommits` also returns the history from before the base.
+   */
+  shas: string[];
+  /**
    * The changed paths in the task's area, at most `MAX_BASE_DIFF_PATHS` of them, in the compare's
    * order. None when `complete` is false: a partial list is not shown at all.
    */
@@ -181,9 +188,105 @@ export function taskBaseDiff(input: {
     status: compare.status,
     complete,
     commits: compare.commits.length,
+    shas: compare.commits,
     paths,
     siblings: marks,
   };
+}
+
+/** Most covering commits a run names: one comment line's worth. */
+export const MAX_COVERING_COMMITS = 10;
+
+/**
+ * Why an `already_done` claim does not show the task is done, as `checkAlreadyDone()` found it:
+ * a fixed phrase each in the builds comment (`failurePhrase()`).
+ */
+export type DoneProblem =
+  /** The compare is incomplete, or the run read none: the list may miss a merged part. */
+  | "incomplete"
+  /** The board is a shortcut's (`source`): no planner named the task's `changes`. */
+  | "source"
+  /** The task's `changes` is empty, or absent: nothing names what the task changes. */
+  | "empty-changes"
+  /** The claim cites no path. */
+  | "uncited"
+  /** A cited path is not in the list. */
+  | "unlisted"
+  /** A cited path was changed by this board's own task, not by the merged work alone. */
+  | "sibling"
+  /** An entry of the task's `changes` matches no path in the list. */
+  | "uncovered";
+
+/** What `checkAlreadyDone()` found: the cited paths, and whether they show the task is done. */
+export type DoneCheck =
+  | { ok: true; paths: string[] }
+  | { ok: false; problem: DoneProblem; paths: string[] };
+
+/**
+ * The factory's check of an implementer's `already_done` claim (`BuildReport.already_done`): the
+ * task's done conditions already hold on the default branch, so the run ends with no pull request
+ * (`BuildResult` `already-on-main`). The claim alone is never trusted, so every check must hold:
+ *
+ * - the diff since the board's base is complete (`TaskBaseDiff.complete`), so the list misses no
+ *   merged part of the task;
+ * - the board is a planned one: a shortcut's board (`source`) has no planner's `changes` to check;
+ * - the task's `changes` is not empty, and every entry is in the list, matched as
+ *   `resolveChangePaths()` matches it (the entry as written, or a path ending `/<entry>`): a file
+ *   the task creates is not on the default branch, so the task is not done;
+ * - the claim cites at least one path, each is in the list, and none was changed by this board's
+ *   own earlier tasks (`TaskBaseDiff.siblings`): a sibling's work is not this task's.
+ *
+ * The paths a pass returns are the cited ones, deduplicated in the claim's order: what the run
+ * looks up the covering commits for. Pure, so it is unit-tested; the workflow makes the calls.
+ */
+export function checkAlreadyDone(input: {
+  /** The diff since the board's base, or null when the run read none. */
+  diff: TaskBaseDiff | null;
+  /** The paths the claim cites (`already_done.paths`). */
+  cited: readonly string[];
+  /** The task's `changes` on the approved board, or an empty list when it names none. */
+  changes: readonly string[];
+  /** Which shortcut wrote the board, or null for a planned one. */
+  source: string | null;
+}): DoneCheck {
+  const paths = [...new Set(input.cited)];
+  const fail = (problem: DoneProblem): DoneCheck => ({ ok: false, problem, paths });
+  const { diff } = input;
+  if (diff === null || !diff.complete) return fail("incomplete");
+  if (input.source !== null) return fail("source");
+  if (input.changes.length === 0) return fail("empty-changes");
+  if (paths.length === 0) return fail("uncited");
+  const listed = new Set(diff.paths);
+  if (paths.some((path) => !listed.has(path))) return fail("unlisted");
+  const siblings = new Set(diff.siblings.map((mark) => mark.path));
+  if (paths.some((path) => siblings.has(path))) return fail("sibling");
+  if (input.changes.some((change) => resolveChangePaths(diff.paths, change).length === 0)) {
+    return fail("uncovered");
+  }
+  return { ok: true, paths };
+}
+
+/**
+ * The commits that cover the task, from what `repos.listCommits({ path, sha: head })` returned for
+ * each cited path (`perPath`, in the claim's order): only those the compare lists
+ * (`TaskBaseDiff.shas`), since `listCommits` also returns the history from before the base,
+ * deduplicated in the order GitHub gave them, at most `MAX_COVERING_COMMITS`. Pure, so it is
+ * unit-tested.
+ */
+export function coveringCommits(
+  perPath: readonly (readonly string[])[],
+  listed: readonly string[],
+): string[] {
+  const known = new Set(listed);
+  const found = new Set<string>();
+  for (const shas of perPath) {
+    for (const sha of shas) {
+      if (!known.has(sha) || found.has(sha)) continue;
+      found.add(sha);
+      if (found.size === MAX_COVERING_COMMITS) return [...found];
+    }
+  }
+  return [...found];
 }
 
 /**

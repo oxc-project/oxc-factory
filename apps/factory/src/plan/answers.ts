@@ -29,6 +29,7 @@ import {
 } from "./board.ts";
 import { isBot } from "../webhook.ts";
 import { isCaptainCommand } from "../captain/webhook.ts";
+import { isPlanCommand } from "./amend-command.ts";
 
 /** What a box answers: one of the question's letters, or Other. */
 export type Choice = OptionLetter | "other";
@@ -463,7 +464,9 @@ export interface QuoteListedComment {
  * `MAX_QUOTE_WRITERS`; every checked author counts toward `MAX_QUOTE_CHECKS`. `readThrough` is
  * the last comment read in full: it stops before the first quote-reply whose author a cap left
  * unchecked, so a later run reads it again, and `unchecked` says one was. A comment by someone
- * who cannot push is read and skipped, so it never holds `readThrough` back.
+ * who cannot push is read and skipped, so it never holds `readThrough` back. A `/plan` command
+ * (`isPlanCommand()`) is read and skipped too, even one that quotes a line: it is an amend run's,
+ * never an answer or task feedback, so `carriesOnlyFeedback()` never counts it.
  */
 export async function quoteReplies(
   comments: readonly QuoteListedComment[],
@@ -478,7 +481,12 @@ export async function quoteReplies(
     if (comment.id <= after) continue;
     const login = comment.user?.login;
     const body = comment.body ?? "";
-    if (login !== undefined && !isBot(comment.user ?? undefined) && hasQuoteAnswer(body)) {
+    if (
+      login !== undefined &&
+      !isBot(comment.user ?? undefined) &&
+      !isPlanCommand(body) &&
+      hasQuoteAnswer(body)
+    ) {
       let ok = checked.get(login);
       if (ok === undefined) {
         if (writers >= MAX_QUOTE_WRITERS || checked.size >= MAX_QUOTE_CHECKS) {
@@ -921,7 +929,8 @@ function isQuoteReply(body: string): boolean {
  * - every writer comment created or edited after `planned_at` is a quote-reply
  *   (`isQuoteReply()`), and no comment was edited after `planned_at`, which may say something
  *   else than the planner read. A comment with no edit time counts as edited. A captain command
- *   (`isCaptainCommand()`) is a command, not an amendment, and never blocks.
+ *   (`isCaptainCommand()`) is a command, not an amendment, and never blocks; a `/plan` command
+ *   never reaches it, since `writersComments()` leaves it out.
  */
 export function carriesOnlyFeedback(input: {
   /** The previous board, as the board branch has it. */

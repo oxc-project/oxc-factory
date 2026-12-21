@@ -2,10 +2,11 @@
  * The triage state labels. An issue carries at most one; the factory sets it at the start
  * and end of every run, re-reading the issue first, so a maintainer can change it any time.
  */
+import type { RepositoryConfig } from "../environment.ts";
 import { FACTORY_LABEL_PREFIX } from "../filing/labels.ts";
 import type { LabelSpec } from "../github.ts";
 import { isImplementLabel, isPlanLabel } from "../plan/webhook.ts";
-import { isBot, labelNames, type User } from "../webhook.ts";
+import { hasLabel, isBot, labelNames, type User } from "../webhook.ts";
 import type { Investigation } from "./report.ts";
 
 export const STATE_LABELS = {
@@ -64,7 +65,7 @@ export const SKIP_LABEL = "triage: skip";
 /** Labels starting with this belong to the factory; the agent may not choose them. */
 const TRIAGE_PREFIX = "triage:";
 
-/** Most classification labels one run adds. */
+/** Most classification labels one run adds, besides its priority and area labels. */
 export const MAX_CLASSIFICATION_LABELS = 5;
 
 export function isTriageLabel(name: string): boolean {
@@ -116,6 +117,19 @@ export function planHandOff(
   return { label, remove: current.filter((name) => name.toLowerCase() === inProgress) };
 }
 
+/**
+ * The state an earlier run left on the issue, which a `comment` trigger's run keeps when its
+ * model judges that the comment changes nothing; null when there is none to keep (never triaged,
+ * in progress or failed), and the run then triages the issue as any other.
+ */
+export function keptState(current: readonly string[]): TriageState | null {
+  for (const [state, spec] of Object.entries(STATE_LABELS) as [TriageState, LabelSpec][]) {
+    if (state === "inProgress" || state === "failed") continue;
+    if (hasLabel(current, spec.name)) return state;
+  }
+  return null;
+}
+
 /** A feature request's state, by recommendation. One without a recommendation is discussed. */
 const FEATURE_STATES = {
   accept: "accept",
@@ -142,18 +156,67 @@ export function finalState(investigation: Investigation): TriageState {
 }
 
 /**
+ * The repository's own label families (`labels.priority_prefix`, `labels.area_prefix` in its
+ * config, `readRepositoryConfig()`): its priority labels and its area labels start with these.
+ * A family without a prefix is not one, and its labels are classification labels like any other.
+ */
+export interface LabelRules {
+  priorityPrefix: string | null;
+  areaPrefix: string | null;
+}
+
+/** The rules of a repository that sets no prefix: today's classification labels alone. */
+export const NO_LABEL_RULES: LabelRules = { priorityPrefix: null, areaPrefix: null };
+
+/** The label families of a repository's config (`labels`). */
+export function labelRules(labels: RepositoryConfig["labels"]): LabelRules {
+  return { priorityPrefix: labels.priority_prefix, areaPrefix: labels.area_prefix };
+}
+
+/** Most area labels one run adds, with an area prefix. */
+export const MAX_AREA_LABELS = 3;
+
+/** Which family a label belongs to under `rules`; the priority prefix is tried first. */
+export function labelFamily(name: string, rules: LabelRules): "priority" | "area" | "other" {
+  const lower = name.trim().toLowerCase();
+  const starts = (prefix: string | null) =>
+    prefix !== null && lower.startsWith(prefix.toLowerCase());
+  if (starts(rules.priorityPrefix)) return "priority";
+  if (starts(rules.areaPrefix)) return "area";
+  return "other";
+}
+
+/** How `selectClassificationLabels()` picks, besides the agent's choices. */
+export interface LabelSelection {
+  /** Most classification labels outside the priority and area families. */
+  max?: number;
+  /** The repository's label families. */
+  rules?: LabelRules;
+  /** The issue's labels now: one already in the priority family keeps the run from adding one. */
+  current?: readonly string[];
+}
+
+/**
  * The agent's label choices that the factory applies: labels the repository already has
  * (spelled as the repository spells them), never a `triage:`, `plan:`, `implement:` or
- * `factory:` label, at most `max`. The middle two hand the issue to the plan agent, which
- * only a writer does; the comment names the one triage suggests. The factory's own labels are
- * its record that it filed the issue, which no agent's choice may change.
+ * `factory:` label. The middle two hand the issue to the plan agent, which only a writer does;
+ * the comment names the one triage suggests. The factory's own labels are its record that it
+ * filed the issue, which no agent's choice may change. With the repository's prefixes
+ * (`LabelRules`), it applies the first priority label chosen, unless the issue has one already,
+ * and at most `MAX_AREA_LABELS` area labels; at most `max` of the rest.
  */
 export function selectClassificationLabels(
   requested: readonly string[],
   repoLabels: readonly string[],
-  max = MAX_CLASSIFICATION_LABELS,
+  { max = MAX_CLASSIFICATION_LABELS, rules = NO_LABEL_RULES, current = [] }: LabelSelection = {},
 ): string[] {
   const byLowerName = new Map(repoLabels.map((name) => [name.toLowerCase(), name]));
+  const limits = {
+    priority: current.some((name) => labelFamily(name, rules) === "priority") ? 0 : 1,
+    area: MAX_AREA_LABELS,
+    other: max,
+  };
+  const counts = { priority: 0, area: 0, other: 0 };
   const selected: string[] = [];
   for (const request of requested) {
     const name = byLowerName.get(request.trim().toLowerCase());
@@ -167,8 +230,10 @@ export function selectClassificationLabels(
       continue;
     }
     if (selected.includes(name)) continue;
+    const family = labelFamily(name, rules);
+    if (counts[family] === limits[family]) continue;
+    counts[family] += 1;
     selected.push(name);
-    if (selected.length === max) break;
   }
   return selected;
 }

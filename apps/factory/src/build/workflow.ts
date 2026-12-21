@@ -62,6 +62,8 @@ import {
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations, implementForbidden } from "./area.ts";
 import {
+  checkAlreadyDone,
+  coveringCommits,
   readsBaseDiff,
   shapeCompare,
   siblingPull,
@@ -85,6 +87,7 @@ import {
   type TurnEnd,
   type TurnShortfall,
 } from "./budget.ts";
+import { coveredComment, renderCovered } from "./covered.ts";
 import { draftComments, hasFactoryMarker, renderDraft } from "./draft.ts";
 import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
 import {
@@ -139,7 +142,13 @@ type Ended =
    * result a run cached before it existed.
    */
   | { status: "failed"; retry: boolean; reason: string; why?: FailureWhy }
-  | { status: "superseded"; reason: string };
+  | { status: "superseded"; reason: string }
+  /**
+   * The default branch already holds the task's change, so the run opens no pull request: `by` is
+   * `exact` when the change itself leaves the default branch's tree as it is, `reported` when the
+   * implementer said so and the factory's check passed (`#alreadyDone()`).
+   */
+  | { status: "already-on-main"; by: "exact" | "reported"; paths: string[]; commits: string[] };
 
 /** The task a trigger names, read from the approved board, or why it is not built. */
 type LoadedTask =
@@ -258,6 +267,9 @@ function progressEnd(ended: Ended): ProgressEnd {
   if (ended.status === "pr-opened") return { kind: "pr-opened", pr: ended.pr };
   if (ended.status === "drafted") return { kind: "drafted", comment: ended.comment };
   if (ended.status === "superseded") return { kind: "superseded" };
+  if (ended.status === "already-on-main") {
+    return { kind: "already-on-main", by: ended.by, commits: ended.commits };
+  }
   return { kind: "failed", retry: ended.retry, why: ended.why ?? { kind: "unknown" } };
 }
 
@@ -340,6 +352,22 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       const ended = await this.#build(trigger, runId, step, clock, progress);
       if (ended.status === "pr-opened") await this.#requestReview(ended.pr, runId, step);
       result = await this.#record(step, "record", runId, clock, ended, aliasId(trigger, progress));
+      // A conflict round whose task the default branch already covers has nothing left to merge:
+      // the factory closes its pull request, naming the commits that cover the task. A run that
+      // could not check the claim leaves the pull request alone: it is a person's to close.
+      if (
+        ended.status === "already-on-main" &&
+        trigger.kind === "fix" &&
+        trigger.cause === "conflict"
+      ) {
+        await this.#closeCovered(
+          step,
+          trigger,
+          { id: trigger.task, title: progress.title ?? trigger.task },
+          ended,
+          runId,
+        );
+      }
       await this.#progress(step, "progress-end", progress, { end: progressEnd(ended) });
     } catch (error) {
       failure = { error };
@@ -623,7 +651,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         report === INVALID_REPORT
           ? { kind: "invalid" }
           : report
-            ? { kind: "report", implemented: report.implemented, reason: report.reason }
+            ? {
+                kind: "report",
+                implemented: report.implemented,
+                reason: report.reason,
+                alreadyDone: report.already_done !== undefined,
+              }
             : { kind: "no-output" };
       const next = await step.do(`implement-turn-${turns}`, async (): Promise<TurnDecision> => {
         const used = await this.agent.turnSteps();
@@ -690,6 +723,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         runId,
         fix !== undefined,
         config.checks,
+        baseDiff,
+        source,
       );
     });
     if (!verified.ok && "gate" in verified) {
@@ -740,6 +775,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           runId,
           fix !== undefined,
           config.checks,
+          baseDiff,
+          source,
         ),
       );
     }
@@ -849,6 +886,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
               runId,
               fix !== undefined,
               config.checks,
+              baseDiff,
+              source,
             );
           },
         );
@@ -1049,10 +1088,29 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       // A fix round on the pull request commits only its own change, which says nothing about
       // the default branch.
       if (!onPullRequest && (await alreadyOnBranch(github, ref, defaultBranch, commit.entries))) {
-        log("already-on-default-branch", { runId, branch: defaultBranch });
-        return failed("the default branch already has the same change", false, {
-          kind: "already-on-default",
+        const entries = commit.entries.map((entry) => entry.path);
+        if (baseDiff === null) {
+          // No list since the board's base to filter the covering commits by, so the run cannot
+          // name the commits that cover the task: it fails as it did before the check existed.
+          log("already-on-default-branch", { runId, branch: defaultBranch });
+          return failed("the default branch already has the same change", false, {
+            kind: "already-on-default",
+          });
+        }
+        // The change's own paths cover the task: the commits that touched them since the base.
+        const commits = await coveringCommitsAt(github, ref, {
+          paths: entries,
+          head: base,
+          listed: baseDiff.shas,
         });
+        log("build-already-on-main", {
+          runId,
+          task: task.id,
+          by: "exact",
+          check: "passed",
+          paths: pathList(entries),
+        });
+        return { status: "already-on-main", by: "exact", paths: entries, commits };
       }
       const branchRef = { repositoryId: repository.node_id, branch };
       const restoreHead = async (move: HeadMove) => {
@@ -1414,10 +1472,26 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     fixRound: boolean,
     /** The repository's checks, from its config (`.agents/environment.json`). */
     checks: RepositoryConfig["checks"],
+    /**
+     * The diff since the board's base, for an `already_done` claim's check (`checkAlreadyDone()`):
+     * null when the run read none, or when the round works on the pull request.
+     */
+    baseDiff: TaskBaseDiff | null,
+    /** Which shortcut wrote the board, or null for a planned one: a shortcut names no `changes`. */
+    source: "implement" | "bug" | null,
   ): Promise<Verified> {
     // Out of steps, Think lets the model only report, so a forced report's `implemented: false`
     // says nothing about the task: the fix-gate turn's change is checked as it stands.
     if (!report.implemented && !ranOut) {
+      // The implementer says the task's done conditions already hold on the default branch: the
+      // factory's own check decides, whatever work the turn did (`afterImplementTurn()`), since a
+      // claim it cannot verify fails the run at once.
+      if (report.already_done) {
+        return {
+          ok: false,
+          ended: await this.#alreadyDone({ report, task, baseDiff, source, head: headSha, runId }),
+        };
+      }
       // The implementer says the task cannot be built as approved: a person decides. Only a
       // credible refusal gets here (`afterImplementTurn()`, the fix-gate-turn step).
       return {
@@ -1488,6 +1562,54 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           exitCode: result.exitCode,
           command: result.command,
         };
+  }
+
+  /**
+   * The factory's check of an implementer's `already_done` claim (`checkAlreadyDone()`), after an
+   * implement turn that reported it: `already-on-main` when every check passes, with the commits
+   * since the board's base that touched the cited paths (`coveringCommits()`), else a failure no
+   * retry can change (`already-done-unchecked`), which shows a person the claim and its paths.
+   * The claim needs none of the work a refusal needs (`credibleRefusal()`): the check is the gate.
+   */
+  async #alreadyDone(input: {
+    report: BuildReport;
+    task: BoardTask;
+    baseDiff: TaskBaseDiff | null;
+    source: "implement" | "bug" | null;
+    /** The commit the run cloned: where `listCommits` reads the cited paths' history from. */
+    head: string;
+    runId: string;
+  }): Promise<Ended> {
+    const { report, task, baseDiff, source, head, runId } = input;
+    const claim = report.already_done;
+    const check = checkAlreadyDone({
+      diff: baseDiff,
+      cited: claim?.paths ?? [],
+      changes: task.changes ?? [],
+      source,
+    });
+    log("build-already-on-main", {
+      runId,
+      task: task.id,
+      by: "reported",
+      check: check.ok ? "passed" : check.problem,
+      paths: pathList(check.paths),
+    });
+    if (!check.ok) {
+      return failed("its already_done claim did not hold", false, {
+        kind: "already-done-unchecked",
+        problem: check.problem,
+        reason: implementerReason(claim?.why ?? ""),
+        paths: pathList(check.paths),
+      });
+    }
+    const { github } = await connectApp(this.#creds, this.#repo);
+    const commits = await coveringCommitsAt(github, this.#repo, {
+      paths: check.paths,
+      head,
+      listed: baseDiff?.shas ?? [],
+    });
+    return { status: "already-on-main", by: "reported", paths: check.paths, commits };
   }
 
   /**
@@ -1606,10 +1728,19 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   ): Promise<BuildResult> {
     return step.do(name, GITHUB_RETRY, async () => {
       const ms = sandboxMs(clock.startedAt, Date.now());
-      // `why` is for the progress comment only.
+      // `why` is for the progress comment only, but for an `already_done` claim the factory could
+      // not check it is also why no retry can change the run (`runOutcome()`).
       const result: BuildResult =
         ended.status === "failed"
-          ? { status: "failed", retry: ended.retry, reason: ended.reason, ms }
+          ? {
+              status: "failed",
+              retry: ended.retry,
+              reason: ended.reason,
+              ms,
+              ...(ended.why?.kind === "already-done-unchecked"
+                ? { unchecked_done: true as const }
+                : {}),
+            }
           : { ...ended, ms };
       await this.agent.recordResult(runId, result);
       if (alias !== null) await this.agent.recordResult(alias, result);
@@ -1745,6 +1876,73 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       .catch(() => {
         // The step's own error is recorded with the run; the build still records its pull request.
       });
+  }
+
+  /**
+   * Closes the pull request a conflict round's task no longer needs, because the default branch
+   * already covers the task (`already-on-main`): one comment naming the covering commits, then the
+   * close. The pull request is read again first, so one merged or closed since is left alone, and
+   * the comment is found by its marker (`coveredComment()`), so a retried step writes it once.
+   * Best effort: the task is done either way, and a person can close the pull request.
+   */
+  async #closeCovered(
+    step: ThinkWorkflowStep,
+    trigger: Extract<LegacyBuildTrigger, { kind: "fix" }>,
+    /** The task's id and the title load-task read, as the board has it. */
+    task: { id: string; title: string },
+    ended: Extract<Ended, { status: "already-on-main" }>,
+    runId: string,
+  ): Promise<void> {
+    await step.do("close-covered", GITHUB_RETRY, async () => {
+      try {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const { data: pull } = await github.rest.pulls.get({
+          ...this.#repo,
+          pull_number: trigger.pr,
+        });
+        if (pull.state !== "open") {
+          log("build-close-covered", { runId, pr: trigger.pr, state: pull.state });
+          return;
+        }
+        const comments = await github.paginate(github.rest.issues.listComments, {
+          ...this.#repo,
+          issue_number: trigger.pr,
+          per_page: 100,
+        });
+        if (coveredComment(comments, botLogin, trigger.pr) === null) {
+          const body = renderCovered({
+            issue: trigger.issue,
+            task,
+            pr: trigger.pr,
+            by: ended.by,
+            commits: ended.commits,
+            runId,
+          });
+          await github.rest.issues.createComment({
+            ...this.#repo,
+            issue_number: trigger.pr,
+            body,
+          });
+        }
+        await github.rest.pulls.update({
+          ...this.#repo,
+          pull_number: trigger.pr,
+          state: "closed",
+        });
+        log("build-close-covered", {
+          runId,
+          pr: trigger.pr,
+          by: ended.by,
+          commits: ended.commits.length,
+        });
+      } catch (error) {
+        log(
+          "build-close-covered-failed",
+          { runId, pr: trigger.pr, ...describeError(error) },
+          "warn",
+        );
+      }
+    });
   }
 
   /**
@@ -1884,6 +2082,33 @@ async function readTipCommit(
     message: data.commit.message,
     tree: data.commit.tree.sha,
   };
+}
+
+/** The commits one `repos.listCommits` call asks for: the newest that touched one path. */
+const COVERING_COMMIT_PAGE = 100;
+
+/**
+ * The commits since the board's base that touched `paths` at `head` (`coveringCommits()`): one
+ * `repos.listCommits` call per path, its newest `COVERING_COMMIT_PAGE` commits, which hold every
+ * commit since the base unless one path saw more than that many, filtered to the compare's own shas
+ * (`TaskBaseDiff.shas`) since `listCommits` also returns the history from before the base.
+ */
+async function coveringCommitsAt(
+  github: Octokit,
+  ref: RepoRef,
+  input: { paths: readonly string[]; head: string; listed: readonly string[] },
+): Promise<string[]> {
+  const perPath: string[][] = [];
+  for (const path of input.paths) {
+    const { data } = await github.rest.repos.listCommits({
+      ...ref,
+      path,
+      sha: input.head,
+      per_page: COVERING_COMMIT_PAGE,
+    });
+    perPath.push(data.map((commit) => commit.sha));
+  }
+  return coveringCommits(perPath, input.listed);
 }
 
 /**

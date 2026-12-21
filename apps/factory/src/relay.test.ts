@@ -22,7 +22,7 @@ import { isPullRequestEvent, route as routeReview } from "./review/webhook.ts";
 import * as triageLabels from "./triage/labels.ts";
 import { STATE_LABELS } from "./triage/labels.ts";
 import * as triageWebhook from "./triage/webhook.ts";
-import { route as routeTriage } from "./triage/webhook.ts";
+import { DEFAULT_RERUN, route as routeTriage } from "./triage/webhook.ts";
 import type { WebhookPayload } from "./webhook.ts";
 import RELAY_TEXT from "../../../.github/workflows/relay.yml?raw";
 import WATCH_TEXT from "../../../.github/workflows/relay-watch.yml?raw";
@@ -48,6 +48,8 @@ const ROUTE_MODULES: readonly Record<string, unknown>[] = [
   triageWebhook,
 ];
 const DELIVERY = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
+/** A repository's config that re-runs triage on any person's comment (`triage.rerun`). */
+const ANY_COMMENT = { ...DEFAULT_RERUN, any_comment: true };
 
 /** Which agents' routes `src/index.ts` tries for an event, and their answers. */
 function routes(event: string, payload: WebhookPayload): Record<string, boolean> {
@@ -65,6 +67,7 @@ function routes(event: string, payload: WebhookPayload): Record<string, boolean>
     ...captain,
     plan: acts(routePlan(event, payload, REPO, DELIVERY)),
     triage: acts(routeTriage(event, payload, REPO, DELIVERY)),
+    "triage (any comment)": acts(routeTriage(event, payload, REPO, DELIVERY, ANY_COMMENT)),
   };
 }
 
@@ -240,9 +243,13 @@ function* personBuildHappenings(): Generator<Happening> {
 /**
  * What a command needs after it to act: a `/fix` asks for nothing on its own
  * (`fixRequestText()` returns null for a bare one), so its happenings carry a request, as the
- * relay forwards a comment that contains it.
+ * relay forwards a comment that contains it. A `/plan` is no command without its subcommand and
+ * its text (`parsePlanCommand()`), so its happenings carry an `add` with an instruction.
  */
-const COMMAND_TEXTS: Readonly<Record<string, string>> = { "/fix": " rename it" };
+const COMMAND_TEXTS: Readonly<Record<string, string>> = {
+  "/fix": " rename it",
+  "/plan": " add a task that splits the parser out",
+};
 
 function* commentHappenings(): Generator<Happening> {
   const bodies: { body: string; from?: string; author?: typeof PERSON }[] = [
@@ -443,7 +450,15 @@ describe("relay.yml", () => {
     expect([...used].sort()).toEqual(EXCEPTIONS.map((e) => e.why).sort());
     // Every route acted on something, so the check above is not vacuous.
     expect([...acted].sort()).toEqual(
-      ["captain", "plan", "plan (build closed)", "rebase", "review", "triage"].sort(),
+      [
+        "captain",
+        "plan",
+        "plan (build closed)",
+        "rebase",
+        "review",
+        "triage",
+        "triage (any comment)",
+      ].sort(),
     );
   });
 

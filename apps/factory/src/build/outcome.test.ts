@@ -30,6 +30,33 @@ describe("runOutcome", () => {
     });
   });
 
+  it("closes a task the default branch already covers as done, with its covering commits", () => {
+    const commits = ["a".repeat(40), "b".repeat(40)];
+    for (const by of ["exact", "reported"] as const) {
+      expect(
+        runOutcome(
+          { status: "already-on-main", by, paths: ["docs/a.md"], commits, ms: 8 },
+          missing,
+        ),
+      ).toEqual({ kind: "succeeded", ms: 8, alreadyOnMain: { commits } });
+    }
+  });
+
+  it("fails an already_done claim the factory could not check, with no retry", () => {
+    expect(
+      runOutcome(
+        { status: "failed", retry: false, reason: "r", ms: 9, unchecked_done: true },
+        missing,
+      ),
+    ).toEqual({ kind: "failed", ms: 9, retry: false, uncheckedDone: true });
+    // Every other failure carries no `uncheckedDone`.
+    expect(runOutcome({ status: "failed", retry: false, reason: "r", ms: 7 }, missing)).toEqual({
+      kind: "failed",
+      ms: 7,
+      retry: false,
+    });
+  });
+
   it("reads a superseded run as a failure a retry may change", () => {
     expect(runOutcome({ status: "superseded", reason: "r", ms: 0 }, missing)).toEqual({
       kind: "failed",

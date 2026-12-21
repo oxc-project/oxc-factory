@@ -7,6 +7,7 @@ import {
   clip,
   validatePlan,
   type Board,
+  type SettledEntry,
 } from "./board.ts";
 import { STATUS_BUDGET, worstStatusBytes } from "./fit.ts";
 import {
@@ -87,6 +88,32 @@ describe("implementBoard", () => {
     const board = implementBoard({ ...input, body });
     expect(board.tasks[0]!.brief).toBe(body);
     expect(checkBoard(text(board), { repo: REPO, issue: 43 }, NO_POLICY).ok).toBe(true);
+  });
+
+  it("counts no settled list, which an implement board never carries", () => {
+    const board = implementBoard(input);
+    expect(board.settled).toBeUndefined();
+    const settled: SettledEntry[] = [
+      {
+        id: "q1",
+        text: "Which way?",
+        options: { a: "this", b: "that" },
+        recommended: "a",
+        answer: {
+          question: "q1",
+          asked_at: "2026-12-04T00:00:00Z",
+          kind: "other",
+          option: null,
+          text: "Neither: take the third way",
+          by: "alice",
+          at: "2026-12-05T00:00:00Z",
+          comment: 7,
+        },
+      },
+    ];
+    // A settled list would show in the status comment and count against its budget; this board
+    // carries none, so `fits()` counts none.
+    expect(worstStatusBytes({ ...board, settled })).toBeGreaterThan(worstStatusBytes(board));
   });
 
   it("cuts a body too long for the plan's byte cap, and a long title, pointing at the issue", () => {

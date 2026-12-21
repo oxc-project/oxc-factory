@@ -61,7 +61,9 @@ export const STATUS_CAPS = {
  * have been lost); `ms` is the sandbox time its build or fix step took. A failure with
  * `retry: false` is one a retry cannot change: an area or policy violation, or an invalid policy.
  * `drafted`: the run of a draft task posted its diff on the issue, instead of opening a pull
- * request.
+ * request. `alreadyOnMain`: the run found the task's change already on the default branch, and
+ * opened none. `uncheckedDone`: the implementer claimed the task was already done, and the
+ * factory's check of that claim failed, which no retry changes.
  *
  * A failure also carries what the run recorded of it, when it did (`Builder.outcome()`): `why`,
  * the typed failure from the task's progress record (`FailureWhy`), which the advance files from
@@ -72,8 +74,32 @@ export const STATUS_CAPS = {
 export type RunOutcome =
   | { kind: "none" }
   | { kind: "running" }
-  | { kind: "succeeded"; ms: number; drafted?: boolean }
-  | { kind: "failed"; ms: number; retry: boolean; why?: FailureWhy; base?: string };
+  | {
+      kind: "succeeded";
+      ms: number;
+      drafted?: boolean;
+      /**
+       * The run found the task's change already on the default branch (`already-on-main`), so it
+       * opened no pull request: `commits` are the commits since the board's base that cover it.
+       * The scheduler closes the task as done, with no pull request to review.
+       */
+      alreadyOnMain?: { commits: string[] };
+    }
+  | {
+      kind: "failed";
+      ms: number;
+      retry: boolean;
+      /**
+       * The implementer claimed the task was already done, and the factory's check of that claim
+       * failed: a person reads the claim and its paths, so the scheduler sends the task to them
+       * with one tick rather than retrying it.
+       */
+      uncheckedDone?: boolean;
+      /** The typed failure the task's progress record holds (`FailureWhy`), when it has one. */
+      why?: FailureWhy;
+      /** The commit the run was based on, once a run records it (t06). */
+      base?: string;
+    };
 
 /** The task's pull request from `factory/build-<n>-<id>`, read live. */
 export interface PullFacts {

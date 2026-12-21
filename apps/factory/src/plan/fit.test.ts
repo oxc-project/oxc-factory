@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
 import {
+  MAX_ANSWER_CHARS,
   MAX_QUESTIONS,
+  MAX_SETTLED,
   MAX_TASKS,
   TASK_CHANGE_FIELDS,
   checkBoard,
@@ -14,6 +16,7 @@ import {
   type BoardQuestion,
   type PlanOutput,
   type QuestionsOutput,
+  type SettledEntry,
 } from "./board.ts";
 import { MAX_CARRY_REASON_CHARS, checkCarry, mergeCarry } from "./carry.ts";
 import { recommendedAnswers } from "./answers.ts";
@@ -99,7 +102,7 @@ describe("checkPlan", () => {
     expect(result.ok).toBe(false);
     const [error] = result.ok ? [] : result.errors;
     expect(error).toMatch(
-      /^the plan is too long for its status comment, which shows the summary, the task titles, the done items, the questions, the out-of-scope list and a re-plan's what-changed list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
+      /^the plan is too long for its status comment, which shows the summary, the task titles, the done items, the questions, the settled answers, the out-of-scope list and a re-plan's what-changed list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
     );
   });
 
@@ -494,6 +497,241 @@ describe("checkPlan with a carry re-plan", () => {
   });
 });
 
+/**
+ * A settled question at its longest: a 1,000-character text, four 300-character options, and an
+ * Other answer of `MAX_ANSWER_CHARS` with the comment that gave it.
+ */
+function settledEntry(id: string): SettledEntry {
+  return {
+    id,
+    text: "q".repeat(1_000),
+    options: { a: "o".repeat(300), b: "p".repeat(300), c: "r".repeat(300), d: "s".repeat(300) },
+    recommended: "a",
+    answer: {
+      question: id,
+      asked_at: "2026-12-04T00:00:00Z",
+      kind: "other",
+      option: null,
+      text: "x".repeat(MAX_ANSWER_CHARS),
+      by: "u".repeat(39),
+      at: "2026-12-04T00:00:00Z",
+      comment: 999_999_999_999,
+    },
+  };
+}
+
+/** `count` settled questions at their longest, `q1` first. */
+function settledList(count: number): SettledEntry[] {
+  return Array.from({ length: count }, (_, index) => settledEntry(`q${index + 1}`));
+}
+
+/** A plan's question as the plan output asks it. */
+function askedQuestion(id: string, text = "Which way?"): PlanOutput["questions"][number] {
+  return { id, text, options: ["this", "that"], recommended: "a" };
+}
+
+/** The answer a writer gave `id`: a tick on option a, at `2026-12-05T00:00:00Z`. */
+function writerAnswer(id: string): BoardAnswer {
+  return {
+    question: id,
+    asked_at: "2026-12-04T00:00:00Z",
+    kind: "option",
+    option: "a",
+    text: null,
+    by: "alice",
+    at: "2026-12-05T00:00:00Z",
+    comment: null,
+  };
+}
+
+describe("checkPlan with a previous board", () => {
+  /** q1 as the previous board asked it, and the answer a writer gave it. */
+  const q1: BoardQuestion = {
+    id: "q1",
+    text: "Which way?",
+    options: { a: "this", b: "that" },
+    recommended: "a",
+  };
+  const previous = { questions: [q1], answers: [writerAnswer("q1")] };
+  const reworded = plan(["brief"], { questions: [askedQuestion("q1", "Which way, then?")] });
+
+  it("counts the settled list the board carries, each entry at its longest", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const plain = worstStatusBytes(checked.plan);
+    // Each entry's line is counted: its text and answer cut to a short bound, with who gave it and
+    // the comment it came from.
+    expect(worstStatusBytes({ ...checked.plan, settled: settledList(2) })).toBeGreaterThan(
+      plain + 2 * 400,
+    );
+    // A board that carries no settled list counts none, as `fits()` in `implement.ts` passes it.
+    expect(worstStatusBytes({ ...checked.plan, settled: [] })).toBe(plain);
+  });
+
+  it("fits MAX_SETTLED settled entries beside a plan at its caps, linking the ones cut", () => {
+    const atCaps = plan([], {
+      tasks: Array.from({ length: 12 }, (_, index) => ({
+        ...task(`t${String(index + 1).padStart(2, "0")}`, "brief"),
+        title: "T".repeat(100),
+        done: Array.from({ length: 8 }, () => "x".repeat(300)),
+      })),
+    });
+    const settled = settledList(MAX_SETTLED);
+    const history = { previous: { questions: [], answers: [], settled }, comments: [] };
+    const checked = checkPlan(
+      atCaps,
+      NO_POLICY,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      history,
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    // The settled section takes only the room the rest leaves, so the bound counts its floor alone.
+    expect(worstStatusBytes({ ...checked.plan, settled })).toBeLessThanOrEqual(STATUS_BUDGET);
+    const links = worstLinks(checked.plan);
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), settled },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links,
+    });
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
+    // The done items fill the room first, so every settled answer is left to the board page.
+    expect(body).toContain("#### Settled");
+    expect(body).toContain(
+      `The ${MAX_SETTLED} settled questions, with their answers, are on the [board page](${links.website}/plans/${boardOf(checked.plan).issue}).`,
+    );
+    expect(body).not.toMatch(/^Question q\d+: /mu);
+  });
+
+  it("shows every settled entry, newest first, when the comment has room for them", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const settled = settledList(MAX_SETTLED);
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), settled },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links: worstLinks(checked.plan),
+    });
+    const ids = [...body.matchAll(/^Question (q\d+): /gmu)].map((match) => match[1]);
+    expect(ids).toEqual(settled.map((entry) => entry.id).reverse());
+    expect(body).not.toContain("more settled question");
+    expect(body).not.toContain("settled questions, with their answers");
+  });
+
+  it("cuts the oldest settled entries first, ending with a line that links the board page", () => {
+    // Done items long enough to leave room for some settled lines but not all of them.
+    const checked = checkPlan(
+      plan([], {
+        tasks: Array.from({ length: 12 }, (_, index) => ({
+          ...task(`t${String(index + 1).padStart(2, "0")}`, "brief"),
+          title: "T".repeat(100),
+          done: Array.from({ length: 8 }, () => "x".repeat(180)),
+        })),
+      }),
+      NO_POLICY,
+    );
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const settled = settledList(MAX_SETTLED);
+    const links = worstLinks(checked.plan);
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), settled },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links,
+    });
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
+    const ids = [...body.matchAll(/^Question (q\d+): /gmu)].map((match) => match[1]);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids.length).toBeLessThan(MAX_SETTLED);
+    // The newest entries are kept, whole, and the line after them counts the rest.
+    expect(ids).toEqual(
+      settled
+        .map((entry) => entry.id)
+        .reverse()
+        .slice(0, ids.length),
+    );
+    expect(body).toContain(
+      `${MAX_SETTLED - ids.length} more settled questions, with their answers, are on the [board page](${links.website}/plans/${boardOf(checked.plan).issue}).`,
+    );
+    // The done items are never cut for a settled line: the same board without settled answers
+    // shows the same done item lines.
+    const plain = renderStatus({
+      repo: "o/r",
+      board: boardOf(checked.plan),
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links,
+    });
+    const doneLines = (text: string) => text.split("\n").filter((line) => / done \d+:/u.test(line));
+    expect(doneLines(body)).toEqual(doneLines(plain));
+  });
+
+  it("refuses a plan that asks an answered question in other words, naming the next free id", () => {
+    // A caller that passes no previous board checks none of this, as a plan run on a new
+    // direction does.
+    expect(checkPlan(reworded, NO_POLICY)).toMatchObject({ ok: true });
+    const checked = checkPlan(reworded, NO_POLICY, undefined, undefined, undefined, undefined, {
+      previous,
+      comments: [],
+    });
+    expect(checked.ok).toBe(false);
+    const errors = checked.ok ? [] : checked.errors;
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(
+      "q1: is answered, but the re-plan asks it in other words, so its answer would go",
+    );
+    expect(errors[0]).toContain("ask the new question as q2");
+  });
+
+  it("lets a writer reopen an answered question by naming it after the answer", () => {
+    const checked = checkPlan(reworded, NO_POLICY, undefined, undefined, undefined, undefined, {
+      previous,
+      comments: [
+        {
+          body: "> Question q1: Which way?\n\nNeither of them",
+          createdAt: "2026-12-06T00:00:00Z",
+        },
+      ],
+    });
+    expect(checked).toMatchObject({ ok: true });
+  });
+
+  it("refuses a plan whose carried settled list plus its questions pass MAX_SETTLED", () => {
+    const settled = settledList(MAX_SETTLED - 1);
+    const asking = plan(["brief"], { questions: [askedQuestion("q16"), askedQuestion("q17")] });
+    // At the cap: 14 settled questions and 2 open ones are 16.
+    expect(
+      checkPlan(asking, NO_POLICY, undefined, undefined, undefined, undefined, {
+        previous: { questions: [], answers: [], settled: settled.slice(0, MAX_SETTLED - 2) },
+        comments: [],
+      }),
+    ).toMatchObject({ ok: true });
+    const checked = checkPlan(asking, NO_POLICY, undefined, undefined, undefined, undefined, {
+      previous: { questions: [], answers: [], settled },
+      comments: [],
+    });
+    expect(checked.ok).toBe(false);
+    expect(checked.ok ? [] : checked.errors).toEqual([
+      expect.stringContaining(
+        "settled holds 15 of 16; ask at most 1 question and plan the rest on recommendations",
+      ),
+    ]);
+  });
+});
+
 describe("checkQuestions", () => {
   describe("questions the previous board settled", () => {
     const q1 = { id: "q1", text: "Which agent owns it?", options: ["build", "review"] };
@@ -599,8 +837,38 @@ describe("checkQuestions", () => {
     expect(checked.ok).toBe(false);
     const [error] = checked.ok ? [] : checked.errors;
     expect(error).toMatch(
-      /^the questions revision is too long for its status comment, which shows the summary, the outline and the questions: it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the outline is 10,800 bytes; q1 and its options are 6,600 bytes; q2 and its options are 6,600 bytes$/,
+      /^the questions revision is too long for its status comment, which shows the summary, the outline, the questions and the settled answers: it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the outline is 10,800 bytes; q1 and its options are 6,600 bytes; q2 and its options are 6,600 bytes$/,
     );
+  });
+
+  it("refuses a round that asks an answered question in other words, naming the next free id", () => {
+    const q1: BoardQuestion = {
+      id: "q1",
+      text: "Which way?",
+      options: { a: "this", b: "that" },
+      recommended: "a",
+      kind: "design",
+    };
+    const previous = { questions: [q1], answers: [writerAnswer("q1")] };
+    const reworded = {
+      summary: "A plan, once one decision is made.",
+      questions: [askedQuestion("q1", "Which way, then?")],
+      outline: ["Add the agent"],
+    };
+    // A round with no previous board checks none of this.
+    expect(checkQuestions(reworded, 1)).toMatchObject({ ok: true });
+    const checked = checkQuestions(reworded, 1, previous, { previous, comments: [] });
+    expect(checked.ok).toBe(false);
+    const errors = checked.ok ? [] : checked.errors;
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(
+      "q1: is answered, but the re-plan asks it in other words, so its answer would go",
+    );
+    expect(errors[0]).toContain("ask the new question as q2");
+    // A caller that passes only the previous board reads the same-words check from it.
+    expect(checkQuestions(reworded, 1, null, { previous, comments: [] })).toMatchObject({
+      ok: false,
+    });
   });
 
   it("checks no size for a round that plans the tasks in the same run", () => {
