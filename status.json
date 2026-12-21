@@ -107,10 +107,8 @@
       "stale": {
         "paths": [
           "apps/factory/src/captain/agent.ts",
-          "apps/factory/src/captain/workflow.ts",
           "apps/factory/src/triage/labels.ts",
-          "apps/factory/src/triage/report.test.ts",
-          "apps/factory/src/workers-test/workflows/captain.test.ts"
+          "apps/factory/src/triage/report.test.ts"
         ],
         "pr": null
       },
@@ -130,8 +128,6 @@
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/captain/workflow.ts",
-          "apps/factory/src/workers-test/workflows/captain.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts"
         ],
         "pr": null
