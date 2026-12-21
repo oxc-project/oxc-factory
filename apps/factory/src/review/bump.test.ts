@@ -411,6 +411,83 @@ describe("bumpRefusal: a workflow file", () => {
   });
 });
 
+describe("bumpRefusal: the sandbox relay", () => {
+  const RELAY = "oxc-project/oxc-factory/.github/actions/sandbox-relay";
+  const SANDBOX = `name: Factory sandbox
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sandbox:
+    steps:
+      - uses: actions/cache/restore@${CHECKOUT} # v6.0.0
+      - uses: ${RELAY}@${CHECKOUT} # sandbox-relay-v1
+`;
+
+  it("takes the relay's directory and the workflows that run it as no workflow file", () => {
+    for (const path of [
+      ".github/workflows/factory-sandbox.yml",
+      ".github/workflows/sandbox-relay-test.yml",
+      ".github/actions/sandbox-relay/relay.js",
+      ".github/actions/sandbox-relay/action.yml",
+      ".github/actions/sandbox-relay/factory-sandbox.yml",
+    ]) {
+      expect([path, bumpKindOf(path)]).toEqual([path, "source"]);
+    }
+    expect(
+      bumpCheckedFiles([".github/workflows/factory-sandbox.yml", ".github/workflows/ci.yml"]),
+    ).toEqual([".github/workflows/ci.yml"]);
+  });
+
+  it("refuses any change to them, a pure re-pin included, whatever the policy lists", () => {
+    const repinned = SANDBOX.replace(
+      `actions/cache/restore@${CHECKOUT} # v6.0.0`,
+      `actions/cache/restore@${CHECKOUT_NEW} # v6.1.0`,
+    );
+    for (const path of [
+      ".github/workflows/factory-sandbox.yml",
+      ".github/workflows/sandbox-relay-test.yml",
+      ".github/actions/sandbox-relay/relay.js",
+      ".github/actions/sandbox-relay/controls/action.yml",
+      ".GitHub/Actions/Sandbox-Relay/probe.js",
+    ]) {
+      const refusal = bumpRefusal(policy(["**"]), evidence([path], file(path, repinned, SANDBOX)));
+      expect([path, refusal]).toEqual([
+        path,
+        {
+          merge: false,
+          reason: contentRefusal(
+            `\`${path}\` is the sandbox relay or a workflow that runs it, which only a person changes`,
+          ),
+        },
+      ]);
+    }
+  });
+
+  it("refuses a re-pin of the relay in any other workflow file", () => {
+    const before = WORKFLOW.replace(
+      "      - run: vp run ready\n",
+      `      - uses: ${RELAY}@${CHECKOUT} # sandbox-relay-v1\n`,
+    );
+    const after = before.replace(
+      `${RELAY}@${CHECKOUT} # sandbox-relay-v1`,
+      `${RELAY}@${CHECKOUT_NEW} # sandbox-relay-v2`,
+    );
+    expect(
+      bumpRefusal(
+        policy(),
+        evidence([".github/workflows/ci.yml"], file(".github/workflows/ci.yml", after, before)),
+      ),
+    ).toEqual({
+      merge: false,
+      reason: contentRefusal(
+        ".github/workflows/ci.yml: line 10 re-pins the sandbox relay, which only a person changes",
+      ),
+    });
+  });
+});
+
 describe("bumpRefusal: a source fix", () => {
   it('merges within auto_merge["planned-task"]', () => {
     expect(bumpRefusal(ALLOWS_SOURCE, evidence(["apps/factory/src/index.ts"]))).toBeNull();

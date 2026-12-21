@@ -7,14 +7,18 @@ import {
   autoMergeExcept,
   BUILD_CONFIG_NAMES,
   bumpDepsForbidden,
+  checkActionPinChange,
   draftForbidden,
   isProtectedPath,
+  isSandboxRelayAction,
+  isSandboxRelayPath,
   isSamePath,
   isSensitivePath,
   isPlannedForbiddenPath,
   isTriageForbiddenPath,
   plannedForbidden,
   policyTriageForbidden,
+  SANDBOX_RELAY_PATHS,
   triageForbidden,
   type PathChange,
 } from "./protected.ts";
@@ -55,6 +59,105 @@ describe("a draft task's bar", () => {
     }
     const policy = { ...NO_POLICY, triage_forbidden: [".github/workflows/deploy.yml"] };
     expect(byPath(draftForbidden(policy))(".github/workflows/deploy.yml")).toBe(true);
+  });
+
+  it("never drafts the sandbox relay or the workflows that run it", () => {
+    const bar = byPath(draftForbidden(NO_POLICY));
+    for (const path of [
+      ".github/actions/sandbox-relay/relay.js",
+      ".github/actions/sandbox-relay/factory-sandbox.yml",
+      ".github/actions/sandbox-relay/controls/action.yml",
+      ".github/actions/sandbox-relay",
+      ".github/actions",
+      ".github/workflows/factory-sandbox.yml",
+      ".github/workflows/sandbox-relay-test.yml",
+      ".GitHub/Workflows/Factory-Sandbox.yml",
+    ]) {
+      expect([path, bar(path)]).toEqual([path, true]);
+    }
+    expect(bar(".github/actions/other/action.yml")).toBe(false);
+    expect(bar(".github/workflows/factory-sandbox-other.yml")).toBe(false);
+  });
+});
+
+describe("the sandbox relay's floor", () => {
+  it("names the relay's directory, the sandbox workflow and the relay's self-test", () => {
+    expect(SANDBOX_RELAY_PATHS).toEqual([
+      ".github/actions/sandbox-relay/",
+      ".github/workflows/factory-sandbox.yml",
+      ".github/workflows/sandbox-relay-test.yml",
+    ]);
+    expect(isSandboxRelayPath(".github/actions/sandbox-relay/action.yml")).toBe(true);
+    expect(isSandboxRelayPath("./.GITHUB/actions/Sandbox-Relay/relay.js")).toBe(true);
+    // A file written at a parent would replace the relay.
+    expect(isSandboxRelayPath(".github/workflows")).toBe(true);
+    expect(isSandboxRelayPath(".github")).toBe(true);
+    expect(isSandboxRelayPath(".github/actions/sandbox-relay-other/action.yml")).toBe(false);
+    expect(isSandboxRelayPath(".github/workflows/ci.yml")).toBe(false);
+    expect(isSandboxRelayPath("apps/factory/src/runner/template.ts")).toBe(false);
+  });
+
+  it("bars bump-deps from the relay and its workflows on every repository, not the rest of .github/", () => {
+    for (const policy of [NO_POLICY, ownPolicy()]) {
+      const bump = byPath(bumpDepsForbidden(policy));
+      for (const link of [false, true]) {
+        const bumpLink = byPath(bumpDepsForbidden(policy), link);
+        for (const path of [
+          ".github/actions/sandbox-relay/relay.js",
+          ".github/actions/sandbox-relay/probe.js",
+          ".github/actions/sandbox-relay/action.yml",
+          ".github/actions/sandbox-relay/controls/action.yml",
+          ".github/actions/sandbox-relay/factory-sandbox.yml",
+          ".github/actions/sandbox-relay",
+          ".github/workflows/factory-sandbox.yml",
+          ".github/workflows/sandbox-relay-test.yml",
+          "./.GitHub/Workflows/Factory-Sandbox.yml",
+        ]) {
+          expect([path, link, bumpLink(path)]).toEqual([path, link, true]);
+        }
+      }
+      // The pin rule, not this bar, still decides every other workflow.
+      expect(bump(".github/workflows/ci.yml")).toBe(false);
+      expect(bump(".github/workflows/factory-sandbox-other.yml")).toBe(false);
+      expect(bump(".github/actions/other/action.yml")).toBe(false);
+    }
+  });
+
+  it("refuses a re-pin of the relay in any workflow, and keeps every other re-pin", () => {
+    const old = "1111111111111111111111111111111111111111";
+    const next = "2222222222222222222222222222222222222222";
+    for (const action of [
+      "oxc-project/oxc-factory/.github/actions/sandbox-relay",
+      "someone/fork/.github/actions/sandbox-relay",
+      "Oxc-Project/Oxc-Factory/.GitHub/Actions/Sandbox-Relay",
+    ]) {
+      expect(isSandboxRelayAction(action)).toBe(true);
+      const before = `steps:\n  - uses: ${action}@${old} # sandbox-relay-v1\n`;
+      const after = `steps:\n  - uses: ${action}@${next} # sandbox-relay-v2\n`;
+      expect(checkActionPinChange(".github/workflows/ci.yml", before, after)).toEqual({
+        ok: false,
+        reason:
+          ".github/workflows/ci.yml: line 2 re-pins the sandbox relay, which only a person changes",
+      });
+    }
+    expect(isSandboxRelayAction("actions/cache/restore")).toBe(false);
+    expect(isSandboxRelayAction("someone/sandbox-relay")).toBe(false);
+    const before = `steps:\n  - uses: actions/cache/restore@${old} # v6.0.0\n`;
+    const after = `steps:\n  - uses: actions/cache/restore@${next} # v6.1.0\n`;
+    expect(checkActionPinChange(".github/workflows/ci.yml", before, after)).toEqual({
+      ok: true,
+      pins: [
+        {
+          path: ".github/workflows/ci.yml",
+          line: 2,
+          action: "actions/cache/restore",
+          owner: "actions",
+          repo: "cache",
+          sha: next,
+          tag: "v6.1.0",
+        },
+      ],
+    });
   });
 });
 
@@ -282,7 +385,11 @@ describe("protected paths", () => {
   });
 });
 
-/** bump-deps' bar as `src/protected.ts` hard-coded it before `.agents/policy.json` (5a42b7b). */
+/**
+ * bump-deps' bar as `src/protected.ts` hard-coded it before `.agents/policy.json` (5a42b7b), with
+ * the one floor added since: the sandbox relay and the workflows that run it (#236 t09), which only
+ * adds to it.
+ */
 function legacyBumpDepsForbidden(path: string): boolean {
   const normalized = path
     .replace(/^(?:\.\/)+/, "")
@@ -295,7 +402,14 @@ function legacyBumpDepsForbidden(path: string): boolean {
     );
   };
   return (
-    [".agents/", ".vite-hooks/", "apps/factory/src/"].some(touches) ||
+    [
+      ".agents/",
+      ".vite-hooks/",
+      "apps/factory/src/",
+      ".github/actions/sandbox-relay/",
+      ".github/workflows/factory-sandbox.yml",
+      ".github/workflows/sandbox-relay-test.yml",
+    ].some(touches) ||
     /(?:^|\/)(?:(?:vite|cloudflare)\.config\.[cm]?[jt]s|wrangler\.(?:json|jsonc|toml))$/.test(
       normalized,
     ) ||
@@ -314,7 +428,14 @@ const CORPUS = [
   ".agents/policy.json",
   ".agents/skills/bump-deps/SKILL.md",
   ".github",
+  ".github/actions",
+  ".github/actions/sandbox-relay",
+  ".github/actions/sandbox-relay/relay.js",
+  ".github/actions/sandbox-relay-other/action.yml",
+  ".github/workflows",
   ".github/workflows/ci.yml",
+  ".github/workflows/factory-sandbox.yml",
+  ".GitHub/Workflows/Sandbox-Relay-Test.yml",
   ".GitHub/CODEOWNERS",
   ".npmrc",
   ".pnpmfile.cjs",
@@ -537,6 +658,9 @@ describe("repository policy", () => {
     expect(own("apps/website/src/server/runs.ts")).toBe(true);
     expect(own("apps/website/src/routes/index.tsx")).toBe(true);
     expect(own("apps/website/src/components/runs-table.tsx")).toBe(false);
+    // The runner sandbox's code (#236): its isolation, its token checks and its fixed facts.
+    expect(own("apps/factory/src/runner/sandbox.ts")).toBe(true);
+    expect(own("apps/factory/src/runner/template.test.ts")).toBe(true);
     const allows = byPath(autoMergeAllows(policy, "planned-task"));
     expect(allows("apps/factory/src/review/report.ts")).toBe(true);
     expect(allows("apps/factory/src/other.ts")).toBe(true);

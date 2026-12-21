@@ -1,0 +1,86 @@
+name: Sandbox relay self-test
+
+# Runs the sandbox relay's self-test (`.github/actions/sandbox-relay/relay.js`, `RELAY_MODE=self-test`)
+# on every GitHub-hosted label the sandbox workflow may use (`RUNNER_LABELS` in
+# `apps/factory/src/runner/template.ts`), so no change to the relay or to a runner image can break
+# the sandbox's isolation quietly. It starts the sandbox as a real job does, with no connection to
+# the factory, and fails unless every probe fails inside it while its control succeeds outside; then
+# it drives the relay over a local socket with the protocol fixture, hostile frames, a forced crash,
+# a refused and a closed socket, and checks cleanup and the log.
+#
+# No secret, and only the permission the probes need to prove they are blocked. A pull request from
+# a fork gets no OIDC token, so its run fails: a person runs it from a branch here instead.
+on:
+  pull_request:
+    paths:
+      - ".github/actions/sandbox-relay/**"
+      - ".github/workflows/sandbox-relay-test.yml"
+      - "apps/factory/src/runner/protocol.fixture.json"
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+
+jobs:
+  self-test:
+    name: self-test (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      # The commit under test, anonymously, as the sandbox workflow checks out: no credential is
+      # stored, and no action with a `post:` step runs.
+      - name: Check out this commit
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git init --quiet
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --quiet --depth=1 --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+
+      # The same pinned Node.js the sandbox workflow installs.
+      - name: Install Node.js for the relay
+        run: |
+          set -euo pipefail
+          version=v24.24.0
+          sha256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+          archive="$RUNNER_TEMP/node.tar.xz"
+          curl --proto '=https' --tlsv1.2 -fsSLo "$archive" "https://nodejs.org/dist/$version/node-$version-linux-x64.tar.xz"
+          echo "$sha256  $archive" | sha256sum --check --strict --quiet
+          mkdir -p "$RUNNER_TEMP/factory-relay-node"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/factory-relay-node" --strip-components=1
+          rm "$archive"
+          echo "$RUNNER_TEMP/factory-relay-node/bin" >> "$GITHUB_PATH"
+
+      # The fixed directories, as the sandbox workflow prepares them, with a stand-in toolchain, so
+      # the self-test checks the read-only mount and the writable copies.
+      - name: Prepare the fixed directories
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/factory-sandbox/toolchain/bin /opt/factory-sandbox/cargo/registry /opt/factory-sandbox/target
+          echo "stand-in toolchain" | sudo tee /opt/factory-sandbox/toolchain/bin/README >/dev/null
+          sudo chown -R "$(id -u):$(id -g)" /opt/factory-sandbox
+
+      # The controls a composite action's run step cannot make: the runtime token, the job's token
+      # and a cache save.
+      - name: Positive controls
+        uses: ./.github/actions/sandbox-relay/controls
+
+      - name: Self-test
+        uses: ./.github/actions/sandbox-relay
+        with:
+          mode: self-test
+
+      # The hostile `.git/config` the self-test planted in the sandbox's copy never ran on the host,
+      # up to the end of the job, even once the runner user runs git on its own checkout.
+      - name: No hostile marker
+        run: |
+          set -euo pipefail
+          test ! -e /tmp/factory-relay-hostile-marker
+          git -C "$GITHUB_WORKSPACE" status --short >/dev/null
+          test ! -e /tmp/factory-relay-hostile-marker

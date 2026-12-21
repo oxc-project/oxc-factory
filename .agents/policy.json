@@ -55,6 +55,7 @@
       "apps/factory/src/run-queue-decision.ts",
       "apps/factory/src/fix-command.ts",
       "apps/factory/src/model.ts",
+      "apps/factory/src/runner/**",
       "apps/factory/src/eval/**",
       "apps/factory/scripts/**",
       "apps/factory/cloudflare.config.ts",

@@ -1,0 +1,17 @@
+name: Factory sandbox relay controls
+description: >-
+  The relay self-test's positive controls that a composite action's run step cannot make: it reads
+  ACTIONS_RUNTIME_TOKEN and the job's token, proves a cache save works with them, and leaves the
+  results for the self-test. Used only by sandbox-relay-test.yml, never by the sandbox workflow.
+
+# A JavaScript action, because only one sees ACTIONS_RUNTIME_TOKEN and the cache service's URL. It
+# has no `post:` step. It runs `../probe.js` with no mode, which prints only fixed lines.
+inputs:
+  token:
+    description: The job's token, whose presence the github-token probe's control checks.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: node24
+  main: ../probe.js

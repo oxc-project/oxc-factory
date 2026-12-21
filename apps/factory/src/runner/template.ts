@@ -49,6 +49,13 @@ export function isRelayTag(tag: string): boolean {
 export const RELAY_ACTION_PATH = ".github/actions/sandbox-relay";
 
 /**
+ * The sandbox workflow's template, beside the relay: what an adopting repository copies to
+ * `SANDBOX_WORKFLOW_PATH`, editing only its setup steps. It passes the lint but for the relay's
+ * pin, which a person sets once the first relay tag is cut.
+ */
+export const SANDBOX_TEMPLATE_PATH = `${RELAY_ACTION_PATH}/factory-sandbox.yml`;
+
+/**
  * The actions the workflow may use, by `owner/repo[/path]`, without a ref: every `uses:` pins one
  * of these at a full commit SHA.
  *

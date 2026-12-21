@@ -1,0 +1,28 @@
+name: Factory sandbox relay
+description: >-
+  Runs the factory's sandbox on this GitHub-hosted runner, in a rootless podman container as an
+  unprivileged user, and relays the commands the factory sends over its /sandbox WebSocket. It must
+  be the sandbox workflow's last step. Read relay.js for what it does and what it refuses.
+
+# A composite action with one run step and no `uses:` and no `post:`: the factory's workflow check
+# (`apps/factory/src/runner/workflow-check.ts`) refuses an action with either. It runs the relay on
+# the Node.js the workflow put on the PATH; the relay exits with a fixed line on one it cannot use.
+inputs:
+  factory-url:
+    description: The factory's URL, as its FACTORY_URL binding holds it. The OIDC token's audience.
+    required: false
+    default: ""
+  mode:
+    description: "`relay` (the default) runs the sandbox for the factory; `self-test` runs the relay's self-test."
+    required: false
+    default: relay
+
+runs:
+  using: composite
+  steps:
+    - name: Relay
+      shell: bash
+      env:
+        FACTORY_URL: ${{ inputs.factory-url }}
+        RELAY_MODE: ${{ inputs.mode }}
+      run: exec node --no-warnings "$GITHUB_ACTION_PATH/relay.js"
