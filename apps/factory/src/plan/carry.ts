@@ -3,12 +3,18 @@
  * must pass (`checkCarry()`), and the merge into the previous board (`mergeCarry()`). Pure, so it
  * is unit-tested. The planner returns only the tasks the feedback names and their one-hop
  * follow-ons, the tasks it adds or drops, or a declaration that the feedback needs a broader
- * change than a re-plan may make. The previous board's other tasks, its questions, its answers and
- * its out-of-scope list land in the merged board as they were.
+ * change than a re-plan may make. The previous board's other tasks, its questions, its answers,
+ * its settled list and its out-of-scope list land in the merged board as they were.
+ *
+ * A plan run composes the questions the same way, from the previous board and the new plan
+ * (`carrySettled()`): the planner returns only the questions still open, and every answered
+ * question the board holds rides the settled list, out of the open questions' cap. The check that
+ * refuses a plan dropping an answer is here too (`droppedAnswerErrors()`).
  */
 import { z } from "zod";
 import type { RepoPolicy } from "../policy.ts";
 import {
+  MAX_SETTLED,
   MAX_TASKS,
   buildBy,
   issueText,
@@ -16,14 +22,18 @@ import {
   planTaskOutput,
   strictTask,
   thousands,
+  type ApprovalRecord,
   type Board,
+  type BoardAnswer,
   type BoardFeedback,
   type BoardQuestion,
   type BoardTask,
   type CarryRecord,
   type DirectionPin,
+  type SettledEntry,
   type ValidPlan,
 } from "./board.ts";
+import { quotesWholeStatus, sameWords } from "./answers.ts";
 
 /**
  * Most characters of any reason a carry re-plan gives: a follow-on's, an add's, a drop's, or the
@@ -219,16 +229,42 @@ function carryTask(task: CarryTask): CarryTask {
 }
 
 /**
+ * The fields of a changed task other than `done`, and its `done` items the feedback does not
+ * name, as `itemChangeError()` compares them with the previous board's task.
+ */
+function itemOnlyProblem(
+  before: BoardTask,
+  change: CarryTask,
+  items: ReadonlySet<number>,
+): boolean {
+  const changes = change.changes ?? [];
+  const was = before.changes ?? [];
+  return (
+    change.title !== before.title ||
+    JSON.stringify(change.depends_on) !== JSON.stringify(before.depends_on) ||
+    JSON.stringify(change.files) !== JSON.stringify(before.files) ||
+    JSON.stringify(changes) !== JSON.stringify(was) ||
+    change.brief !== before.brief ||
+    change.size !== before.size ||
+    change.done.length !== before.done.length ||
+    change.done.some((text, index) => !items.has(index + 1) && text !== before.done[index])
+  );
+}
+
+/**
  * Checks a carry re-plan's output against the board its feedback was written on. Fails closed,
  * listing every error it finds (up to a cap):
  * - the shape and limits of `strictCarry`, which shares a task's shape with `validatePlan()`;
  * - every reason is at most `MAX_CARRY_REASON_CHARS` characters: checked here, not in the shape,
  *   so a long one reaches the fix round;
  * - a changed task is on the previous board, and either the feedback names it or it is one hop
- *   from a named task (`followOnReach()`) and listed as a follow-on with its reason. An unnamed
- *   task outside the reach may change nothing at all, whatever reason the output gives: that is a
- *   broader change, which the error says needs `plan: run`;
- * - only a task the feedback names may be dropped: a follow-on may change, never drop;
+ *   from a task the feedback names as a whole (`followOnReach()`) and listed as a follow-on with
+ *   its reason. An unnamed task outside the reach may change nothing at all, whatever reason the
+ *   output gives: that is a broader change, which the error says needs `plan: run`;
+ * - a task whose feedback quotes only done items (`Task tNN done M:`) may change only those items:
+ *   every other field, and every other item, stays as the previous board has it;
+ * - only a task the feedback names as a whole may be dropped: a follow-on may change, never drop,
+ *   and a done item is changed in its task, never dropped;
  * - an added task has a new id and a reason;
  * - the output either declares a broader change alone, with its reason, or changes something: it
  *   may not do both, and an output that does neither changes nothing.
@@ -251,7 +287,20 @@ export function checkCarry(
   const errors: string[] = [];
   const onBoard = new Map(previous.tasks.map((task) => [task.id, task]));
   const named = new Set(feedback.map((item) => item.task));
-  const reach = followOnReach(previous, [...named]);
+  // The tasks the feedback names as a whole, and each task's done items its feedback names.
+  const whole = new Set(
+    feedback.filter((item) => item.item === undefined).map((item) => item.task),
+  );
+  const items = new Map<string, Set<number>>();
+  for (const item of feedback) {
+    if (item.item === undefined) continue;
+    const set = items.get(item.task) ?? new Set<number>();
+    set.add(item.item);
+    items.set(item.task, set);
+  }
+  // Only a task the feedback names as a whole puts its neighbours in reach: a quote of a done item
+  // names one item of a task, not a change broad enough to reach another task.
+  const reach = followOnReach(previous, [...whole]);
 
   const changed = new Set<string>();
   for (const change of changes) {
@@ -267,10 +316,21 @@ export function checkCarry(
     const length =
       change.reason === undefined ? null : reasonLengthError(`${id}'s reason`, change.reason);
     if (length !== null) errors.push(length);
-    if (named.has(id)) continue;
+    if (named.has(id)) {
+      if (whole.has(id)) continue;
+      const allowed = items.get(id) ?? new Set<number>();
+      const before = onBoard.get(id)!;
+      if (itemOnlyProblem(before, change, allowed)) {
+        const which = [...allowed].sort((a, b) => a - b).join(", ");
+        errors.push(
+          `${id}: the feedback on it names only done item${allowed.size === 1 ? "" : "s"} ${which}, so this re-plan may change only ${allowed.size === 1 ? "that item" : "those items"}; every other field and done item stays as it was, and a change beyond that needs plan: run on the issue`,
+        );
+      }
+      continue;
+    }
     if (!reach.has(id)) {
       errors.push(
-        `${id}: is not named by any task feedback on the previous board and is not one hop from a task the feedback names, so a re-plan driven by feedback cannot change it; that is a broader change, which needs plan: run on the issue, whatever reason the output gives`,
+        `${id}: is not named by any task feedback on the previous board and is not one hop from a task the feedback names as a whole, so a re-plan driven by feedback cannot change it; that is a broader change, which needs plan: run on the issue, whatever reason the output gives`,
       );
       continue;
     }
@@ -298,6 +358,10 @@ export function checkCarry(
     if (!named.has(id)) {
       errors.push(
         `${id}: is dropped, but no task feedback on the previous board names it; only a task the feedback names may be dropped, so this is a broader change, which needs plan: run on the issue`,
+      );
+    } else if (!whole.has(id)) {
+      errors.push(
+        `${id}: is dropped, but the feedback on it names only a done item; a done item is changed in its task, never dropped, so this is a broader change, which needs plan: run on the issue`,
       );
     }
     if (changed.has(id)) {
@@ -401,15 +465,16 @@ function built(task: CarryTask, policy: RepoPolicy): BoardTask {
 /**
  * The board a carry re-plan publishes: the previous board with the output's changes, adds and
  * drops applied, and everything the feedback does not touch as it was. The previous board's
- * questions, answers and `out_of_scope` land in it as they were; so do its other tasks, with the
- * `build` and `merge` they recorded. A changed or added task takes both from `buildBy()` as a plan
- * run sets them, since the board is published as it is and a wrong value would make a board that
- * can never be approved. A dropped task's id leaves the carried questions' `tasks`, so
- * `validatePlan()` does not refuse a question that names a task now gone. The summary is the
- * previous board's unless the output gave one. The merged board takes the new run's `plan_run`,
- * `planned_at`, `base_sha` and direction pin, and the previous board's `answers_read_through` and
- * `questions_round`; it waits for no re-plan and starts with no feedback. It also holds the carry
- * record (`carryRecord()`), for the renders that show what changed.
+ * questions, answers, settled list and `out_of_scope` land in it as they were; so do its other
+ * tasks, with the `build` and `merge` they recorded. A changed or added task takes both from
+ * `buildBy()` as a plan run sets them, since the board is published as it is and a wrong value
+ * would make a board that can never be approved. A dropped task's id leaves the carried
+ * questions' `tasks`, so `validatePlan()` does not refuse a question that names a task now gone.
+ * The summary is the previous board's unless the output gave one. The merged board takes the new
+ * run's `plan_run`, `planned_at`, `base_sha` and direction pin, and the previous board's
+ * `answers_read_through` and `questions_round`; it waits for no re-plan and starts with no
+ * feedback. It also holds the carry record (`carryRecord()`), for the renders that show what
+ * changed.
  *
  * A declaration of a broader change merges nothing: the run comments instead.
  */
@@ -442,6 +507,9 @@ export function mergeCarry(input: CarryMergeInput): Board {
     out_of_scope: previous.out_of_scope,
     tasks,
     answers: previous.answers,
+    // A settled question keeps its answer as it was: a re-plan driven by feedback never asks one
+    // again.
+    ...(previous.settled === undefined ? {} : { settled: previous.settled }),
     replan: false,
     answers_read_through: previous.answers_read_through,
     ...(previous.questions_round !== undefined
@@ -449,6 +517,204 @@ export function mergeCarry(input: CarryMergeInput): Board {
       : {}),
     carry: carryRecord(carry, feedback),
   };
+}
+
+/**
+ * A comment that may ask for a question to be asked again: its text, and when it was written. The
+ * interface names no author, so the caller passes only comments by people who can push, and never
+ * the factory's own status comment, which names every `qN` and would reopen every answer at once.
+ * A plain comment counts, not only a quote-reply: a quote-reply of the question's own line answers
+ * it instead (`resolveAnswers()`), so it lands at the answer's time and never authorises a reword
+ * of the answer it gave. A comment that quotes the whole status comment (`quotesWholeStatus()`)
+ * counts for nothing either, since its quote names every question: a writer who quote-replies the
+ * whole status comment reopens none of them.
+ */
+export interface WriterComment {
+  body: string;
+  createdAt: string;
+}
+
+/** The previous board's questions, answers and settled list, and the new plan's questions. */
+export interface QuestionCarryInput {
+  /** The board the new plan is planned on. */
+  previous: {
+    questions: readonly BoardQuestion[];
+    answers: readonly BoardAnswer[];
+    settled?: readonly SettledEntry[];
+  };
+  /** The new plan's questions, as the planner asked them: the ones still open. */
+  questions: readonly BoardQuestion[];
+  /** The comments by people who can push, which may ask for a question to be asked again. */
+  comments: readonly WriterComment[];
+  /**
+   * `approval.json`'s record when the previous board was approved: its recommendations became
+   * accepted answers then, and ride the settled list. Absent when the board was not approved.
+   */
+  approval?: ApprovalRecord | null;
+}
+
+/** What a re-plan carries of the questions: the revision's open questions and its settled list. */
+export interface CarriedQuestions {
+  questions: BoardQuestion[];
+  settled: SettledEntry[];
+}
+
+/**
+ * Whether `body` names the question `id` as a whole word: `q1` never matches `q10`, and a quote of
+ * its `Question q1:` line, a box's `q1 a.` or the writer's own `q1` all count.
+ */
+function namesQuestion(body: string, id: string): boolean {
+  return body.split(/[^\p{L}\p{N}_]+/u).includes(id);
+}
+
+/**
+ * Whether a writer asked for the question `id` to be asked again: a comment by someone who can
+ * push, written strictly after `answer` was given, that names `id` as a whole word. The answer's
+ * own comment lands at its time, so it never counts for itself; a comment the factory cannot place
+ * in time does not count either, since dropping an answer needs a comment it can read. A comment
+ * that quotes the whole status comment (`quotesWholeStatus()`) is skipped, as `answers.ts` skips
+ * it for answers: its quote names every question, so counting it would reopen every answer at once.
+ */
+function reopenedBy(answer: BoardAnswer, id: string, comments: readonly WriterComment[]): boolean {
+  const given = Date.parse(answer.at ?? answer.asked_at);
+  return comments.some(
+    (comment) =>
+      !quotesWholeStatus(comment.body) &&
+      Date.parse(comment.createdAt) > given &&
+      namesQuestion(comment.body, id),
+  );
+}
+
+/**
+ * The answer a re-plan carries for `answer`: a writer's answer as it is, and a `recommended` one
+ * only when the previous board was approved, as the `accepted` answer the approval gave it, by the
+ * approver and at the approval time. Null when the answer may go: a recommendation no approval
+ * settled, or no answer at all.
+ */
+function carriedAnswer(
+  answer: BoardAnswer | undefined,
+  approval: ApprovalRecord | null,
+): BoardAnswer | null {
+  if (answer === undefined) return null;
+  if (answer.kind !== "recommended") return answer;
+  if (approval === null) return null;
+  return { ...answer, kind: "accepted", by: approval.by, at: approval.at };
+}
+
+/** A question and its answer as a settled entry: a settled question names no `tasks`. */
+function settledEntry(question: BoardQuestion, answer: BoardAnswer): SettledEntry {
+  return {
+    id: question.id,
+    text: question.text,
+    options: question.options,
+    recommended: question.recommended,
+    ...(question.kind === undefined ? {} : { kind: question.kind }),
+    answer,
+  };
+}
+
+/** The smallest `qN` the previous board's questions, its settled list and the plan's do not use. */
+function nextFreeId(input: QuestionCarryInput): string {
+  const used = new Set<string>([
+    ...input.previous.questions.map((question) => question.id),
+    ...(input.previous.settled ?? []).map((entry) => entry.id),
+    ...input.questions.map((question) => question.id),
+  ]);
+  for (let n = 1; ; n++) if (!used.has(`q${n}`)) return `q${n}`;
+}
+
+/** The carried questions, and the reasons the plan may not keep its answers as it asks them. */
+interface QuestionCarry extends CarriedQuestions {
+  errors: string[];
+}
+
+/**
+ * What the new plan's questions and the previous board's answers make of a revision:
+ * - an answered question the new plan does not re-ask moves onto the settled list, its answer
+ *   with it, and out of `questions`, so the five open questions' cap counts only what is still
+ *   open (#237 asked a sixth on a board that held five answered ones);
+ * - an answered question the new plan re-asks in the same words moves onto the settled list too,
+ *   answer and all, and out of `questions`, so a settled question stays settled and an answer is
+ *   never asked again, whatever the planner returned;
+ * - an answered question the new plan re-asks in other words drops its answer only when a writer's
+ *   comment after the answer names it (`reopenedBy()`): then the settled entry goes and the new
+ *   question is asked open. Without such a comment the answer stays, and `errors` refuses the
+ *   reword, naming the next free id so the planner renames instead of colliding;
+ * - a `recommended` answer no approval settled may always go: nobody chose it.
+ * Every entry the carry writes names no `tasks`, one moved onto the list this round as much as one
+ * carried from before: task ids do not survive a re-plan's renumbering, so `answersForTask()`
+ * gives a settled question's answer to every task.
+ */
+function carryQuestions(input: QuestionCarryInput): QuestionCarry {
+  const approval = input.approval ?? null;
+  const comments = input.comments;
+  const asked = new Map(input.questions.map((question) => [question.id, question]));
+  const answers = new Map(input.previous.answers.map((answer) => [answer.question, answer]));
+  const settled: SettledEntry[] = [];
+  const held = new Set<string>();
+  const answered: { question: BoardQuestion; answer: BoardAnswer }[] = [];
+
+  // The settled entries stand, but for one a writer reopened with a reword: that one goes, and the
+  // new question is asked open.
+  for (const entry of input.previous.settled ?? []) {
+    answered.push({ question: entry, answer: entry.answer });
+    const question = asked.get(entry.id);
+    if (question !== undefined && !sameWords(entry, question)) {
+      if (reopenedBy(entry.answer, entry.id, comments)) continue;
+      // The answer stands; `errors` refuses the reword.
+    }
+    settled.push(settledEntry(entry, entry.answer));
+    held.add(entry.id);
+  }
+
+  // The previous board's open questions: an answer moves onto the settled list, whether the new plan
+  // re-asks the question in the same words or does not re-ask it at all, so `questions` holds only
+  // questions still open. Only a reword a writer's comment asked for reopens it (`reopenedBy()`):
+  // then it is asked open, without its answer, and `errors` refuses every other reword.
+  for (const question of input.previous.questions) {
+    if (held.has(question.id)) continue;
+    const answer = carriedAnswer(answers.get(question.id), approval);
+    if (answer === null) continue;
+    answered.push({ question, answer });
+    const now = asked.get(question.id);
+    if (now !== undefined && !sameWords(question, now)) {
+      if (reopenedBy(answer, question.id, comments)) continue;
+      // The answer stands; `errors` refuses the reword.
+    }
+    settled.push(settledEntry(question, answer));
+    held.add(question.id);
+  }
+
+  const errors: string[] = [];
+  for (const { question, answer } of answered) {
+    const now = asked.get(question.id);
+    if (now === undefined || sameWords(question, now)) continue;
+    if (reopenedBy(answer, question.id, comments)) continue;
+    errors.push(
+      `${question.id}: is answered, but the re-plan asks it in other words, so its answer would go; keep the question as it was, or ask the new question as ${nextFreeId(input)} — unless a comment by someone who can push, after the answer, names ${question.id}`,
+    );
+  }
+  if (settled.length > MAX_SETTLED) {
+    errors.push(
+      `${settled.length} questions would be settled, and a board holds ${MAX_SETTLED} at most; this direction has settled as many as it may, so a person must plan it again`,
+    );
+  }
+  return {
+    questions: input.questions.filter((question) => !held.has(question.id)),
+    settled,
+    errors,
+  };
+}
+
+/**
+ * The new revision's questions and settled list, as the plan step composes them (`input`): the
+ * open questions are the plan's, less the ones the carry settled, and the settled list is the
+ * previous board's answered questions, each whole with its answer, in the order the board held
+ * them.
+ */
+export function carrySettled(input: QuestionCarryInput): CarriedQuestions {
+  const { questions, settled } = carryQuestions(input);
+  return { questions, settled };
 }
 
 /** The previous board, its feedback and its carry record, as `checkPlan()` reads them. */
@@ -481,6 +747,42 @@ function planFieldsOf(task: CarryTask | BoardTask): string {
     task.done,
     task.size,
   ]);
+}
+
+/**
+ * Why `plan`'s questions are not the ones `previous` keeps when a re-plan may not change them, or
+ * an empty list: a dropped question, or a reworded one. `gone` is the set of task ids the re-plan
+ * drops, which leave a question's `tasks` as `mergeCarry()` leaves them, so that change alone is
+ * no reword. The comparison reads every field a question asks (`questionFieldsOf()`), the one
+ * `carryBoardErrors()` has always used.
+ */
+function questionErrors(
+  previous: readonly BoardQuestion[],
+  plan: readonly BoardQuestion[],
+  gone: ReadonlySet<string>,
+): string[] {
+  const errors: string[] = [];
+  for (const question of previous) {
+    const after = plan.find((item) => item.id === question.id);
+    if (after === undefined) {
+      errors.push(
+        `${question.id}: is a question on the previous board, but the re-plan drops it; a re-plan driven by feedback keeps the questions and answers it had, so an answered question is never lost`,
+      );
+      continue;
+    }
+    // A dropped task's id leaves the question's `tasks`, as `mergeCarry()` leaves it: any other
+    // change to the question is one the feedback does not allow.
+    const kept =
+      question.tasks === undefined
+        ? question
+        : { ...question, tasks: question.tasks.filter((id) => !gone.has(id)) };
+    if (questionFieldsOf(after) !== questionFieldsOf(kept)) {
+      errors.push(
+        `${question.id}: is reworded, but a re-plan driven by feedback keeps the previous board's questions and answers as they are`,
+      );
+    }
+  }
+  return errors;
 }
 
 /**
@@ -524,25 +826,20 @@ export function carryBoardErrors(input: CarryCheckInput & { plan: ValidPlan }): 
   const gone = new Set(
     previous.tasks.filter((task) => !merged.has(task.id)).map((task) => task.id),
   );
-  for (const question of previous.questions) {
-    const after = plan.questions.find((item) => item.id === question.id);
-    if (after === undefined) {
-      errors.push(
-        `${question.id}: is a question on the previous board, but the re-plan drops it; a re-plan driven by feedback keeps the questions and answers it had, so an answered question is never lost`,
-      );
-      continue;
-    }
-    // A dropped task's id leaves the question's `tasks`, as `mergeCarry()` leaves it: any other
-    // change to the question is one the feedback does not allow.
-    const kept =
-      question.tasks === undefined
-        ? question
-        : { ...question, tasks: question.tasks.filter((id) => !gone.has(id)) };
-    if (questionFieldsOf(after) !== questionFieldsOf(kept)) {
-      errors.push(
-        `${question.id}: is reworded, but a re-plan driven by feedback keeps the previous board's questions and answers as they are`,
-      );
-    }
-  }
+  errors.push(...questionErrors(previous.questions, plan.questions, gone));
   return errors;
+}
+
+/**
+ * Why the plan drops an answer it may not, or an empty list: an answered question — a writer's
+ * answer, or a `recommended` one the approval record settled — whose answer the new plan would
+ * lose by asking the question in other words without a comment by someone who can push, written
+ * after the answer, that names it. A `recommended` answer with no approval record may always go,
+ * and a settled list the carry would grow past `MAX_SETTLED` is refused too, never silently cut.
+ * The check is the carry's own error list (`carryQuestions()`), so a plan it passes is one
+ * `carrySettled()` keeps every answer of; it runs whether or not the issue's title and body
+ * changed, since a rewritten direction loses an answer just the same.
+ */
+export function droppedAnswerErrors(input: QuestionCarryInput): string[] {
+  return carryQuestions(input).errors;
 }

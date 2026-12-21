@@ -1,9 +1,10 @@
 /**
- * The rebase queue: one Durable Object per repository (`REBASE_REPO`), which orders the pull
- * requests a writer enters with the merge label or a `/merge` comment and runs one entry at a time, so each rebase
- * lands on the default head that includes the previous entry's merge. A plain Durable Object,
- * like `SnapshotRegistry`: it holds no sandbox and no conversation, only t01's ordered entry
- * list (`src/rebase/queue-decision.ts`), and makes the live checks and starts around it:
+ * The rebase queue: one Durable Object per repository of `REBASE_REPO`, named after it, which
+ * orders the pull requests a writer enters with the merge label or a `/merge` comment and runs
+ * one entry at a time, so each rebase lands on the default head that includes the previous
+ * entry's merge. A plain Durable Object, like `SnapshotRegistry`: it holds no sandbox and no
+ * conversation, only t01's ordered entry list (`src/rebase/queue-decision.ts`), and makes the
+ * live checks and starts around it:
  *
  * - `add()` checks the labeler's or commenter's write access live before an entry is kept, so
  *   an untrusted label or comment holds no slot, then starts the head entry's run or appends behind it;
@@ -100,6 +101,17 @@ export interface QueueAnswer {
 }
 
 export class RebaseQueueAgent extends DurableObject<Env> {
+  /**
+   * The repository this queue serves, `owner/repo`: its Durable Object's own name, since
+   * `rebaseQueueAgent()` makes one per repository (`getByName(repository)`). So two
+   * repositories' queues never wait on each other, and each checks and starts on its own.
+   */
+  get #repository(): string {
+    const name = this.ctx.id.name;
+    if (name === undefined) throw new Error("The rebase queue has no repository name");
+    return name;
+  }
+
   /**
    * Enters a pull request in the queue: the labeler must be able to push, checked live before
    * the entry is kept, so an untrusted label holds no slot. A pull request already in the queue
@@ -282,7 +294,9 @@ export class RebaseQueueAgent extends DurableObject<Env> {
     const runId = rebaseRunId(trigger);
     let disposition: string;
     try {
-      ({ disposition } = await (await rebaseAgent(this.env, head.pr)).enqueue(trigger));
+      ({ disposition } = await (
+        await rebaseAgent(this.env, this.#repository, head.pr)
+      ).enqueue(trigger));
     } catch (error) {
       // The entry is kept: the alarm and the next delivery try to start it again.
       log("rebase-queue-start-failed", { queued: runId, ...describeError(error) }, "error");
@@ -355,7 +369,7 @@ export class RebaseQueueAgent extends DurableObject<Env> {
    * label.
    */
   async #canPush(login: string, id: string): Promise<boolean> {
-    const ref = parseRepo(this.env.REBASE_REPO);
+    const ref = parseRepo(this.#repository);
     const token = await createScopedToken(appCredentials(this.env), ref, { metadata: "read" });
     try {
       return await hasWriteAccess(new Octokit({ auth: token.token }), ref, login);

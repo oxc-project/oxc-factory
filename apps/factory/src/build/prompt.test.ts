@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { WRAPPED_TAGS } from "../compaction.ts";
-import type { Board, BoardAnswer, BoardQuestion, BoardTask } from "../plan/board.ts";
+import type { Board, BoardAnswer, BoardQuestion, BoardTask, SettledEntry } from "../plan/board.ts";
 import { MAX_FIX_TEXT, type RecordedVerdict } from "../review/planned.ts";
 import type { Judgement, RecordedFinding } from "../review/report.ts";
 import { SELF_REVIEW_STEP_BUDGET } from "./budget.ts";
@@ -323,7 +323,22 @@ describe("the answers beside a task's brief", () => {
     comment: null,
   };
 
-  function board(questions: BoardQuestion[], answers: BoardAnswer[]): Board {
+  /** A question the board has settled, whole with its answer: a settled entry names no tasks. */
+  const settled = (overrides: Partial<SettledEntry> = {}): SettledEntry => ({
+    id: "q2",
+    text: "Which page holds the team list?",
+    options: { a: "The about page", b: "Its own page" },
+    recommended: "a",
+    kind: "detail",
+    answer: { ...answer, question: "q2" },
+    ...overrides,
+  });
+
+  function board(
+    questions: BoardQuestion[],
+    answers: BoardAnswer[],
+    settled?: SettledEntry[],
+  ): Board {
     return {
       version: 1,
       repo: "o/r",
@@ -341,6 +356,8 @@ describe("the answers beside a task's brief", () => {
       out_of_scope: [],
       tasks: [task],
       answers,
+      // Absent on a board that has settled none, as every board had before the list existed.
+      ...(settled === undefined ? {} : { settled }),
       replan: false,
       answers_read_through: 0,
     };
@@ -383,6 +400,88 @@ describe("the answers beside a task's brief", () => {
     const answers = questions.map((item) => ({ ...answer, question: item.id }));
     expect(answersForTask(board(questions, answers), "t01")).toEqual([]);
     expect(answersForTask(board(questions, answers), "t02")).toEqual([]);
+  });
+
+  it("shows a settled detail answer to every task, and no settled design answer", () => {
+    const detail = settled();
+    // A settled question planned before kinds existed reads as detail, so it reaches the build too.
+    const unkinded = settled({ id: "q4", kind: undefined, answer: { ...answer, question: "q4" } });
+    const design = settled({
+      id: "q3",
+      text: "Should the team list be a page of its own?",
+      kind: "design",
+      answer: { ...answer, question: "q3" },
+    });
+    const shown = board([question], [answer], [detail, unkinded, design]);
+    expect(answersForTask(shown, "t01")).toEqual([
+      { question, answer },
+      { question: detail, answer: detail.answer, settled: true },
+      { question: unkinded, answer: unkinded.answer, settled: true },
+    ]);
+    // A settled entry names no tasks, so a task its answer never names still gets it.
+    for (const id of ["t02", "t03"]) {
+      expect(answersForTask(shown, id)).toEqual([
+        { question: detail, answer: detail.answer, settled: true },
+        { question: unkinded, answer: unkinded.answer, settled: true },
+      ]);
+    }
+  });
+
+  it("shows the settled answers under the plan's heading, and the open ones as before", () => {
+    const detail = settled();
+    const prompt = buildPrompt({
+      ...input,
+      answers: answersForTask(board([question], [answer], [detail]), "t01"),
+    });
+    const open =
+      "Answers to the detail questions this task's brief follows, as the factory recorded them:";
+    const madeBy =
+      "Answers the plan was made by (the brief already follows them; where they differ, the answer wins):";
+    expect(prompt).toContain(open);
+    expect(prompt).toContain(madeBy);
+    // The board's order: the open questions first, then the settled ones.
+    expect(prompt.indexOf(open)).toBeLessThan(prompt.indexOf(madeBy));
+    expect(prompt.indexOf("q1: Which name should the page's route use?")).toBeLessThan(
+      prompt.indexOf(madeBy),
+    );
+    expect(prompt.indexOf("q2: Which page holds the team list?")).toBeGreaterThan(
+      prompt.indexOf(madeBy),
+    );
+    // The rule is said once, after every answer, and still inside the task's wrapper.
+    expect(prompt.match(/A recorded answer wins over the brief where they differ/g)).toHaveLength(
+      1,
+    );
+    expect(prompt.indexOf("A recorded answer wins over the brief")).toBeGreaterThan(
+      prompt.indexOf("q2: Which page holds the team list?"),
+    );
+    expect(prompt.indexOf(madeBy)).toBeLessThan(prompt.indexOf("Done when:"));
+    // No settled answer, no settled heading.
+    expect(
+      buildPrompt({ ...input, answers: answersForTask(board([question], [answer]), "t01") }),
+    ).not.toContain(madeBy);
+  });
+
+  it("shows only the settled heading when the task has no open answer", () => {
+    const prompt = buildPrompt({
+      ...input,
+      answers: answersForTask(board([], [], [settled()]), "t01"),
+    });
+    expect(prompt).toContain(
+      "Answers the plan was made by (the brief already follows them; where they differ, the answer wins):",
+    );
+    expect(prompt).not.toContain("Answers to the detail questions");
+    expect(prompt).toContain("q2: Which page holds the team list? — b. Its own page");
+  });
+
+  it("behaves as before on a board with no settled list", () => {
+    const without = board([question], [answer]);
+    expect(without.settled).toBeUndefined();
+    expect(answersForTask(without, "t01")).toEqual([{ question, answer }]);
+    const prompt = buildPrompt({ ...input, answers: answersForTask(without, "t01") });
+    expect(prompt).toContain(
+      "Answers to the detail questions this task's brief follows, as the factory recorded them:",
+    );
+    expect(prompt).not.toContain("Answers the plan was made by");
   });
 
   it("shows the question, the chosen option and who answered, with the precedence rule", () => {

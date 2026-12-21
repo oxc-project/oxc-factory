@@ -76,19 +76,27 @@ function oneLine(text: string): string {
 
 /**
  * A detail question's answer, as the build prompt shows it beside the brief: the question, what a
- * writer chose (its option's text, or their own words), and who answered.
+ * writer chose (its option's text, or their own words), and who answered. `settled` marks one from
+ * the board's `settled` list, which the prompt shows under its own heading.
  */
 export interface TaskAnswer {
   question: BoardQuestion;
   answer: BoardAnswer;
+  /**
+   * Set on an answer of a question the board has settled (`Board["settled"]`): the plan was made
+   * by it, so its answer is shown to every task, under the heading the settled answers share.
+   */
+  settled?: true;
 }
 
 /**
- * The answers the build prompt shows for task `taskId`: those of the detail questions whose
- * `tasks` name it (`BoardQuestion["tasks"]`), in the board's order. A design question's answer
- * changed the task list itself, so no brief follows it. A detail question that names no tasks at
- * all (one planned before questions named tasks) is shown to every task, so the answer of a patch
- * reaches the build; a question with `tasks: []` names no task, and is shown to none.
+ * The answers the build prompt shows for task `taskId`, in the board's order: the open detail
+ * questions first, then the settled ones. An open question is shown when its `tasks` name the
+ * task; a design question's answer changed the task list itself, so no brief follows it. A detail
+ * question that names no tasks at all (one planned before questions named tasks) is shown to
+ * every task, so the answer of a patch reaches the build; a question with `tasks: []` names no
+ * task, and is shown to none. A settled question names no tasks, so its answer, unless it is a
+ * design question's, is shown to every task: the plan's tasks were made after it was answered.
  */
 export function answersForTask(board: Board, taskId: string): TaskAnswer[] {
   const answers: TaskAnswer[] = [];
@@ -100,8 +108,29 @@ export function answersForTask(board: Board, taskId: string): TaskAnswer[] {
     if (answer === undefined) continue;
     answers.push({ question, answer });
   }
+  // A settled entry names no tasks, so its answer reaches every task; a settled design question
+  // changed the task list itself, and no brief follows it.
+  for (const entry of board.settled ?? []) {
+    if (entry.kind === "design") continue;
+    answers.push({ question: entry, answer: entry.answer, settled: true });
+  }
   return answers;
 }
+
+/** The heading the open detail questions' answers are shown under. */
+const OPEN_ANSWERS_HEADING =
+  "Answers to the detail questions this task's brief follows, as the factory recorded them:";
+
+/**
+ * The heading the settled questions' answers are shown under, word for word: the plan was made
+ * by them, so the brief already follows them, and an answer still wins where the two differ.
+ */
+export const SETTLED_ANSWERS_HEADING =
+  "Answers the plan was made by (the brief already follows them; where they differ, the answer wins):";
+
+/** The rule the whole section closes with, said once: an answer wins over the brief. */
+const ANSWER_WINS_RULE =
+  "A recorded answer wins over the brief where they differ: build to the answer, and say in your report that you did.";
 
 /** What an answer chose, on one line: its option's text, or the writer's own words. */
 function answerChoice(question: BoardQuestion, answer: BoardAnswer): string {
@@ -118,27 +147,33 @@ function answeredBy(answer: BoardAnswer): string {
   return ` (answered by ${oneLine(answer.by)}${at})`;
 }
 
+/** One answer as the prompt shows it: its question, the chosen option or the writer's own words. */
+function answerLine({ question, answer }: TaskAnswer): string {
+  return `- ${oneLine(question.id)}: ${oneLine(question.text)} — ${answerChoice(question, answer)}${answeredBy(answer)}`;
+}
+
 /**
  * The answers a task's brief follows, as the prompt shows them: each question, the chosen option
- * or the writer's own words, and who answered, wrapped as data, and the rule that a recorded
- * answer wins over the brief where they differ.
+ * or the writer's own words, and who answered, wrapped as data. The open questions come first,
+ * under their heading, then the settled ones under theirs, and the rule that a recorded answer
+ * wins over the brief where they differ closes the section, said once. A heading is shown only
+ * when an answer sits under it.
  */
 export function answersSection(answers: readonly TaskAnswer[]): string[] {
-  if (answers.length === 0) return [];
-  const lines = [
-    "",
-    "Answers to the detail questions this task's brief follows, as the factory recorded them:",
-  ];
-  for (const { question, answer } of answers) {
-    lines.push(
-      `- ${oneLine(question.id)}: ${oneLine(question.text)} — ${answerChoice(question, answer)}${answeredBy(answer)}`,
-    );
+  const open = answers.filter((answer) => answer.settled !== true);
+  const settled = answers.filter((answer) => answer.settled === true);
+  if (open.length === 0 && settled.length === 0) return [];
+  const lines = [""];
+  if (open.length > 0) {
+    lines.push(OPEN_ANSWERS_HEADING);
+    for (const answer of open) lines.push(answerLine(answer));
   }
-  lines.push(
-    "",
-    "A recorded answer wins over the brief where they differ: build to the answer, and say in your report that you did.",
-    "",
-  );
+  if (settled.length > 0) {
+    if (open.length > 0) lines.push("");
+    lines.push(SETTLED_ANSWERS_HEADING);
+    for (const answer of settled) lines.push(answerLine(answer));
+  }
+  lines.push("", ANSWER_WINS_RULE, "");
   return lines;
 }
 
@@ -151,9 +186,9 @@ export interface BuildPromptInput {
   summary: string;
   task: BoardTask;
   /**
-   * The recorded answers of the detail questions whose `tasks` name this task
-   * (`answersForTask()`): the prompt shows them beside the brief, and says that where one
-   * differs from the brief the answer wins.
+   * The recorded answers the prompt shows beside the brief (`answersForTask()`): the open detail
+   * questions whose `tasks` name this task, then the ones the board has settled, which every
+   * task's brief already follows. Where an answer differs from the brief, the answer wins.
    */
   answers?: readonly TaskAnswer[];
   /**

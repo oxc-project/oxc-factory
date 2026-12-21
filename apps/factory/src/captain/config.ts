@@ -75,9 +75,26 @@ export function parseCaptainConfig(text: string): ParsedCaptainConfig {
   return { ok: true, repositories: distinct(parsed.data.repositories) };
 }
 
-/** The factory's own repository, where the allowlist lives: the `TARGET_REPO` binding names it. */
+/**
+ * The factory's own repository: the first `TARGET_REPO` lists. A deployment of several
+ * repositories bumps each one's dependencies (`repositories()` in `src/agents.ts` reads the
+ * list), and the factory's own holds what the deployment itself needs, never a target's.
+ * Throws when the binding lists none.
+ */
+export function ownRepository(env: Env): string {
+  // The list's own spelling, as `repositories()` reads it: commas or whitespace apart.
+  const [first = ""] = env.TARGET_REPO.split(/[\s,]+/).filter((repository) => repository !== "");
+  if (first === "") throw new Error("TARGET_REPO lists no repository");
+  return first;
+}
+
+/**
+ * The factory's own repository, where the allowlist lives (`ownRepository()`). Its
+ * `.agents/captain.json` is the one allowlist every repository the captain answers on reads, so
+ * no target repository's maintainer can widen it.
+ */
 export function allowlistRepo(env: Env): RepoRef {
-  return parseRepo(env.TARGET_REPO);
+  return parseRepo(ownRepository(env));
 }
 
 /**

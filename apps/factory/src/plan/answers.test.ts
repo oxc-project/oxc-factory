@@ -4,6 +4,7 @@ import {
   MAX_QUOTE_WRITERS,
   allAnswered,
   answerEffect,
+  answeredInSameWords,
   boxes,
   carryAnswers,
   carryQuestionKinds,
@@ -18,6 +19,7 @@ import {
   recommendedAnswers,
   resolveAnswers,
   planBoxLine,
+  PLAN_BOX_TEXT,
   shownRevision,
   tickChanges,
   revisionMarker,
@@ -26,7 +28,7 @@ import {
   type CarryRun,
   type TickEdit,
 } from "./answers.ts";
-import type { BoardFeedback, BoardQuestion, DirectionPin } from "./board.ts";
+import type { BoardFeedback, BoardQuestion, DirectionPin, SettledEntry } from "./board.ts";
 
 const TIP = "a".repeat(40);
 const ASKED = "2026-12-04T00:00:00Z";
@@ -36,8 +38,8 @@ const QUESTIONS: BoardQuestion[] = [
 ];
 const START = recommendedAnswers(QUESTIONS, ASKED);
 const TASKS = [
-  { id: "t01", title: "Add the thing" },
-  { id: "t02", title: "Do it" },
+  { id: "t01", title: "Add the thing", done: ["it works", "it is tested"] },
+  { id: "t02", title: "Do it", done: ["it runs"] },
 ];
 
 function edit(ticks: TickEdit["ticks"], revision: string | null = TIP): TickEdit {
@@ -104,6 +106,18 @@ describe("the status comment's boxes", () => {
       { kind: "option", question: "q1", choice: "a" },
       { kind: "plan" },
     ]);
+  });
+});
+
+describe("the plan box's text", () => {
+  it("builds the box's line and the regex that reads it from one constant", () => {
+    expect(planBoxLine()).toContain(`**${PLAN_BOX_TEXT}**`);
+    // The regex reads back the line the writer shows, and the line alone.
+    expect([...boxes(`- [x] **${PLAN_BOX_TEXT}** and more`)]).toEqual([["plan", true]]);
+    expect(boxes(`- [ ] **${PLAN_BOX_TEXT}**`).get("plan")).toBe(false);
+    // Its full stop is a full stop: a line whose bold text differs is no plan box.
+    expect(boxes(`- [x] **${PLAN_BOX_TEXT.slice(0, -1)}x**`).size).toBe(0);
+    expect(boxes(`- [x] **${PLAN_BOX_TEXT.replace(".", "!")}**`).size).toBe(0);
   });
 });
 
@@ -351,6 +365,55 @@ describe("task feedback", () => {
     expect(quoteAnswers(body)).toEqual([{ question: "q1", text: "Neither." }]);
     expect(hasQuoteAnswer("> Task t03: x\ny")).toBe(true);
     expect(hasQuoteAnswer("Task t03: x")).toBe(false);
+  });
+
+  it("does not read a quoted line whose id runs on past two digits", () => {
+    // `q\d{1,2}` stops at the second digit; the word boundary after it keeps `q100` from
+    // answering q10.
+    expect(quoteAnswers("> Question q100: not a question line\nMore.")).toEqual([]);
+  });
+
+  it("reads a done item's line as feedback on that item alone", () => {
+    const body = "> Task t01 done 2: it is tested\nMake it cover the plan too.";
+    expect(quoteFeedback(body)).toEqual([
+      { task: "t01", item: 2, title: " it is tested", text: "Make it cover the plan too." },
+    ]);
+    expect(hasQuoteAnswer(body)).toBe(true);
+    const result = resolve({ comments: [quote(20, body)] });
+    expect(result.changed).toBe(true);
+    expect(result.feedback).toEqual([
+      {
+        task: "t01",
+        item: 2,
+        text: "Make it cover the plan too.",
+        by: "carol",
+        at: "2026-12-04T02:00:00Z",
+        comment: 20,
+        revision: TIP,
+      },
+    ]);
+    // The quoted text is the item's own: a quote that stops part way, as a cut line does, counts.
+    expect(quoteFeedback("> Task t02 done 1: it run\nMore.")).toEqual([
+      { task: "t02", item: 1, title: " it run", text: "More." },
+    ]);
+  });
+
+  it("ignores a done item quote whose text is not that item's now", () => {
+    // A quote copied from an older comment can name an item a re-plan has renumbered.
+    const result = resolve({ comments: [quote(22, "> Task t02 done 1: anything at all\nMore.")] });
+    expect(result.changed).toBe(false);
+    expect(result.feedback).toEqual([]);
+    expect(result.notes.map((note) => note.text)).toEqual([
+      "t02 done 1 (comment 22 by carol): the quoted done item is not that item's text now; quote the item's line again",
+    ]);
+  });
+
+  it("ignores a done item the task does not have", () => {
+    const result = resolve({ comments: [quote(21, "> Task t02 done 2: it runs\nMore.")] });
+    expect(result.changed).toBe(false);
+    expect(result.notes.map((note) => note.text)).toEqual([
+      "t02 done 2 (comment 21 by carol): the task has no done item 2; quote one of its lines again",
+    ]);
   });
 
   it("ignores a quote of the whole status comment", () => {
@@ -1096,5 +1159,292 @@ describe("carriesOnlyFeedback", () => {
     expect(carries({ comments: [said("@oxc-captain what is left here?")] })).toBe(true);
     // A mention later in a comment is a conversation between people, not a command.
     expect(carries({ comments: [said("I asked @oxc-captain about this.")] })).toBe(false);
+  });
+});
+
+/** A settled question, as the plan step carries one onto a board: whole, with its answer. */
+const SETTLED: SettledEntry[] = [
+  {
+    id: "q3",
+    text: "Which name should the page use?",
+    options: { a: "/about", b: "/team" },
+    recommended: "a",
+    kind: "design",
+    answer: {
+      question: "q3",
+      asked_at: ASKED,
+      kind: "option",
+      option: "a",
+      text: null,
+      by: "bob",
+      at: "2026-12-04T01:00:00Z",
+      comment: null,
+    },
+  },
+];
+
+describe("two-digit question ids", () => {
+  it("reads them in a box, in a quote-reply and in a previous board's settled list", () => {
+    // #237 asked six questions, so a settled one may be q10 or more.
+    expect(boxes("- [x] **q10 a.** ...").get("q10 a")).toBe(true);
+    expect(boxes("- [ ] **q10 other.** ...").get("q10 other")).toBe(false);
+    expect(quoteAnswers("> Question q10: Which way?\n\nthis")).toEqual([
+      { question: "q10", text: "this" },
+    ]);
+    // Three digits are no id: a box or a quote of one answers nothing.
+    expect(boxes("- [x] **q100 a.** ...").size).toBe(0);
+    expect(quoteAnswers("> Question q100: Which way?\n\nthis")).toEqual([]);
+  });
+});
+
+describe("a settled list", () => {
+  function settled(input: { edit?: TickEdit; comments?: AnswerComment[] }) {
+    return resolveAnswers({
+      tip: TIP,
+      questions: QUESTIONS,
+      answers: START,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
+      settled: SETTLED,
+      edit: input.edit ?? null,
+      comments: input.comments ?? [],
+    });
+  }
+  const REOPEN = "> Question q3: Which name should the page use?\n\n/contact";
+
+  it("reopens a settled question in place, with the writer's answer and its comment", () => {
+    const result = settled({ comments: [quote(9, REOPEN)] });
+    expect(result.changed).toBe(true);
+    expect(result.notes).toEqual([]);
+    expect(result.settled).toEqual([
+      {
+        ...SETTLED[0]!,
+        answer: {
+          question: "q3",
+          asked_at: ASKED,
+          kind: "other",
+          option: null,
+          text: "/contact",
+          by: "carol",
+          at: "2026-12-04T02:00:00Z",
+          comment: 9,
+        },
+      },
+    ]);
+    // The open questions' answers are untouched: a reopen moves nothing else.
+    expect(result.answers).toEqual(START);
+  });
+
+  it("records an open question's answer in place beside the settled list", () => {
+    const ticked = settled({ edit: edit([{ kind: "option", question: "q1", choice: "a" }]) });
+    expect(ticked.changed).toBe(true);
+    expect(ticked.answers[0]).toMatchObject({ kind: "option", option: "a", by: "bob" });
+    expect(ticked.settled).toEqual(SETTLED);
+    const quoted = settled({ comments: [quote(9, "> Question q1: Which way?\n\nneither")] });
+    expect(quoted.answers[0]).toMatchObject({ kind: "other", text: "neither", comment: 9 });
+    expect(quoted.settled).toEqual(SETTLED);
+  });
+
+  it("leaves a settled answer a writer's comment came before alone, with a note", () => {
+    const result = settled({ comments: [quote(9, REOPEN, "2026-12-04T00:30:00Z")] });
+    expect(result.changed).toBe(false);
+    expect(result.notes).toEqual([
+      {
+        comment: 9,
+        text: "q3 (comment 9 by carol): the question's answer changed since; answer it again",
+      },
+    ]);
+    expect(result.settled).toEqual(SETTLED);
+  });
+
+  it("ignores an empty or long reopen, and a settled id the board has none of", () => {
+    expect(settled({ comments: [quote(9, "> Question q3: Which name?\n")] }).notes).toEqual([
+      { comment: 9, text: "q3 (comment 9 by carol): no answer below the quote" },
+    ]);
+    const long = `> Question q3: Which name?\n\n${"x".repeat(2001)}`;
+    expect(settled({ comments: [quote(9, long)] }).notes).toEqual([
+      { comment: 9, text: "q3 (comment 9 by carol): the answer is over 2000 characters" },
+    ]);
+    // Without the settled list, a quote of q3 answers nothing, as before the list existed.
+    expect(resolve({ comments: [quote(9, REOPEN)] }).notes).toEqual([
+      { comment: 9, text: "q3 (comment 9 by carol): the board asks no such question" },
+    ]);
+    expect(resolve({}).settled).toBeUndefined();
+  });
+});
+
+describe("previousAnswers and the settled list", () => {
+  const ASKED_LATER = "2026-12-05T00:00:00Z";
+  const text = JSON.stringify({
+    questions: QUESTIONS,
+    answers: START,
+    answers_read_through: 9,
+    settled: SETTLED,
+  });
+  const previous = previousAnswers(text);
+
+  it("reads the settled list beside the questions and answers", () => {
+    expect(previous?.questions).toEqual(QUESTIONS);
+    expect(previous?.settled).toEqual(SETTLED);
+    // A board with no settled list has none, as every board had before the list existed.
+    expect(
+      previousAnswers(
+        JSON.stringify({ questions: QUESTIONS, answers: START, answers_read_through: 9 }),
+      )?.settled,
+    ).toBeUndefined();
+  });
+
+  it("counts a settled question asked again in the same words as settled", () => {
+    const same: BoardQuestion = {
+      id: "q3",
+      text: SETTLED[0]!.text,
+      options: SETTLED[0]!.options,
+      recommended: "b",
+    };
+    expect(answeredInSameWords(previous, same)).toBe(true);
+    // The words are not the ones the board settled: it is a new question.
+    expect(answeredInSameWords(previous, { ...same, text: "Which name, now?" })).toBe(false);
+    // Its answer is not asked again, since the question is settled.
+    expect(carryAnswers(previous, [same], ASKED_LATER)).toEqual([SETTLED[0]!.answer]);
+    // Without the settled list the board never asked it.
+    expect(answeredInSameWords({ questions: QUESTIONS, answers: START }, same)).toBe(false);
+  });
+});
+
+describe("#237: the answers a questions round must not lose", () => {
+  const LATER = "2026-12-05T00:00:00Z";
+  const Q1: BoardQuestion = {
+    id: "q1",
+    text: SETTLED[0]!.text,
+    options: SETTLED[0]!.options,
+    recommended: "a",
+    kind: "design",
+  };
+  const ANSWERED: SettledEntry[] = [
+    { ...SETTLED[0]!, id: "q1", answer: { ...SETTLED[0]!.answer, question: "q1" } },
+  ];
+  const Q2: BoardQuestion = {
+    id: "q2",
+    text: "How should the page render?",
+    options: { a: "static", b: "rendered" },
+    recommended: "a",
+    kind: "design",
+  };
+
+  it("keeps an answered q1 settled while the round asks only q2", () => {
+    const previous = { questions: [], answers: [], settled: ANSWERED };
+    // q1 is answered in the same words, so asking it again asks nothing new.
+    expect(answeredInSameWords(previous, Q1)).toBe(true);
+    // q2 is new, so the round asks something and the run publishes it.
+    expect(answeredInSameWords(previous, Q2)).toBe(false);
+    // q1's answer rides on, and q2 starts from its recommendation.
+    expect(carryAnswers(previous, [Q2], LATER)).toEqual(recommendedAnswers([Q2], LATER));
+  });
+});
+
+describe("the patch-or-replan decision beside a settled list", () => {
+  const DETAIL: BoardQuestion[] = [
+    {
+      id: "q1",
+      text: "Which name should the page's route use?",
+      options: { a: "/about", b: "/team" },
+      recommended: "a",
+      kind: "detail",
+      tasks: ["t01"],
+    },
+  ];
+  const answers = recommendedAnswers(DETAIL, ASKED);
+  const board = {
+    phase: undefined,
+    replan: false,
+    questions: DETAIL,
+    answers,
+    feedback: [],
+    settled: SETTLED,
+  };
+  const tick: TickEdit = edit([{ kind: "option", question: "q1", choice: "b" }]);
+  const reopen = quote(9, "> Question q3: Which name should the page use?\n\n/contact");
+
+  function decided(input: {
+    edit?: TickEdit;
+    comments?: AnswerComment[];
+    settled?: SettledEntry[];
+  }) {
+    const resolved = resolveAnswers({
+      tip: TIP,
+      questions: DETAIL,
+      answers,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
+      ...(input.settled === undefined ? {} : { settled: input.settled }),
+      edit: input.edit ?? null,
+      comments: input.comments ?? [],
+    });
+    return answerEffect(board, resolved);
+  }
+
+  it("plans again whenever the settled list differs, even beside a detail tick", () => {
+    // The tick alone is a patch, and a caller that reads no settled list keeps patching.
+    expect(decided({ edit: tick })).toBe("patch");
+    expect(decided({ edit: tick, comments: [reopen], settled: SETTLED })).toBe("replan");
+    // A reopen of a settled question whose answer did not change plans again all the same.
+    expect(
+      decided({
+        comments: [quote(9, "> Question q3: Which?\n\n/contact", "2026-12-04T00:30:00Z")],
+        settled: SETTLED,
+      }),
+    ).toBe("replan");
+  });
+
+  it("reads a settled list the board has none of as a change", () => {
+    const resolved = resolveAnswers({
+      tip: TIP,
+      questions: DETAIL,
+      answers,
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
+      settled: SETTLED,
+      edit: null,
+      comments: [],
+    });
+    expect(answerEffect({ ...board, settled: undefined }, resolved)).toBe("replan");
+  });
+});
+
+describe("pendingAnswers and the settled list", () => {
+  const Q1 = QUESTIONS[0]!;
+  const expected = [
+    revisionMarker(TIP),
+    `Question q1: ${Q1.text}`,
+    `- [x] **q1 ${Q1.recommended}.** ...`,
+  ].join("\n");
+  const reopen = "> Question q3: Which name should the page use?\n\n/contact";
+
+  function pending(input: { quotes?: AnswerComment[]; settled?: SettledEntry[] }) {
+    return pendingAnswers({
+      tip: TIP,
+      questions: [Q1],
+      answers: [START[0]!],
+      tasks: TASKS,
+      plannedAt: ASKED,
+      feedback: [],
+      ...(input.settled === undefined ? {} : { settled: input.settled }),
+      expected,
+      live: expected,
+      quotes: input.quotes ?? [],
+      unchecked: false,
+    });
+  }
+
+  it("refuses a quote-reply of a settled line that no run has recorded yet", () => {
+    expect(pending({})).toEqual([]);
+    expect(pending({ settled: SETTLED, quotes: [quote(9, reopen)] })).toEqual([
+      "quote-replies not recorded yet (comments 9)",
+    ]);
+    // Without the settled list the quote answers nothing, so nothing waits to be recorded.
+    expect(pending({ quotes: [quote(9, reopen)] })).toEqual([]);
   });
 });

@@ -35,6 +35,7 @@ import {
 import type { CaptainAgent, Deepened } from "./agent.ts";
 import {
   CAPTAIN_CONFIG_PATH,
+  allowlistRepo,
   appInstalled,
   readCaptainConfig,
   repositoryPublic,
@@ -208,8 +209,15 @@ async function replyInThread(
  * report, ends the run with no reply at all.
  */
 export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
+  /**
+   * The repository this run answers on, `owner/repo`: the agent's own, since one agent serves
+   * one repository. Read at the start of `run()`, before any step, from the agent that started
+   * the run; a read, so a replay reads the same.
+   */
+  #repository = "";
+
   get #repo(): RepoRef {
-    return parseRepo(this.env.CAPTAIN_REPO);
+    return parseRepo(this.#repository);
   }
 
   get #creds(): AppCredentials {
@@ -222,6 +230,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
   ): Promise<CaptainResult> {
     const trigger = event.payload;
     const runId = event.instanceId;
+    this.#repository = await this.agent.repository();
     let result: CaptainResult;
     try {
       result = await this.#answer(trigger, runId, step);
@@ -249,7 +258,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
   }
 
   async #answer(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<CaptainResult> {
-    const repo = this.env.CAPTAIN_REPO;
+    const repo = this.#repository;
 
     // The comment, read live by its id: never the payload's text. A request that does not stand
     // ends the run with no reply, so nobody can make the App comment on demand.
@@ -293,9 +302,11 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     // a replay never clears a prompt this run already submitted.
     await step.do("reset-conversation", () => this.agent.resetConversation());
 
-    // The allowlist and the commit the reads are at. A listed repository is read only if the App is
-    // installed on it and it is public, both read live: a private repository's text would otherwise
-    // reach a public reply.
+    // The commit the skill and the prompt are read at, the allowlist, and the repositories it
+    // allows. The allowlist lives in the factory's own repository (`allowlistRepo()`), never in a
+    // repository the captain answers on, so no repository's maintainer can widen what the captain
+    // reads. A listed repository is read only if the App is installed on it and it is public, both
+    // read live: a private repository's text would otherwise reach a public reply.
     const config = await step.do("read-config", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
       const { data: repository } = await github.rest.repos.get(this.#repo);
@@ -303,11 +314,16 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         ...this.#repo,
         branch: repository.default_branch,
       });
-      const parsed = await readCaptainConfig(github, this.#repo);
+      const allowlist = allowlistRepo(this.env);
+      const allowlistName = `${allowlist.owner}/${allowlist.repo}`;
+      const sameRepo = allowlistName.toLowerCase() === repo.toLowerCase();
+      // The App's installation on the allowlist's repository, unless it is the captain's own.
+      const { github: reader } = sameRepo ? { github } : await connectApp(this.#creds, allowlist);
+      const parsed = await readCaptainConfig(reader, allowlist);
       if (!parsed.ok) {
         log(
           "captain-config-invalid",
-          { runId, path: CAPTAIN_CONFIG_PATH, error: parsed.error },
+          { runId, repository: allowlistName, path: CAPTAIN_CONFIG_PATH, error: parsed.error },
           "warn",
         );
       }
@@ -328,6 +344,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
       await this.agent.setRepositories(readable);
       log("captain-config", {
         runId,
+        repository: allowlistName,
         path: CAPTAIN_CONFIG_PATH,
         headSha: branch.commit.sha,
         repositories: readable,

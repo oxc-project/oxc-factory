@@ -35,6 +35,7 @@ export default defineConfig({
       RebaseQueueAgent: exports.durableObject({ storage: "sqlite" }),
       FilingAgent: exports.durableObject({ storage: "sqlite" }),
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
+      RunnerCoordinator: exports.durableObject({ storage: "sqlite" }),
       // The Workflow names are what the Worker looks runs up by; they match the production ones.
       BumpDepsWorkflow: exports.workflow({
         name: "bump-deps",
@@ -87,6 +88,10 @@ export default defineConfig({
       }),
       FILING_AGENT: bindings.durableObject({ worker: WORKER, exportName: "FilingAgent" }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
+      RUNNER_COORDINATOR: bindings.durableObject({
+        worker: WORKER,
+        exportName: "RunnerCoordinator",
+      }),
       BUMP_WORKFLOW: bindings.workflow({
         name: "bump-deps",
         worker: WORKER,
@@ -122,13 +127,15 @@ export default defineConfig({
         worker: WORKER,
         exportName: "RebaseWorkflow",
       }),
-      TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
-      // A list, as in production. The second repository is what the webhook tests route a
-      // delivery from: one deployment serves both.
+      // Lists, as in production: one deployment serves both repositories. The factory's own is
+      // the first TARGET_REPO lists, and holds the captain's allowlist. The second repository is
+      // what the webhook tests route a delivery from, and what the tests of one deployment's
+      // several repositories work on.
+      TARGET_REPO: bindings.text("oxc-project/oxc-factory,oxc-project/oxc"),
       TRIAGE_REPO: bindings.text("oxc-project/oxc-factory,oxc-project/oxc"),
       REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
-      CAPTAIN_REPO: bindings.text("oxc-project/oxc-factory"),
-      REBASE_REPO: bindings.text("oxc-project/oxc-factory"),
+      CAPTAIN_REPO: bindings.text("oxc-project/oxc-factory,oxc-project/oxc"),
+      REBASE_REPO: bindings.text("oxc-project/oxc-factory,oxc-project/oxc"),
       PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
       WEBSITE_URL: bindings.text("https://oxc-factory.void.app"),
       /**

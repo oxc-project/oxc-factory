@@ -271,6 +271,27 @@ describe("feedbackNames", () => {
   });
 });
 
+describe("feedbackNames with a done item", () => {
+  it("names the item the feedback quotes, beside the task", () => {
+    const board = {
+      ...CARRY_BOARD,
+      feedback: [{ ...CARRY_BOARD.feedback[0]!, item: 1 }],
+    };
+    expect(feedbackNames(JSON.stringify(board))).toEqual([
+      { id: "t02", item: 1, by: "dave", text: "Use the merge label." },
+    ]);
+    // A task's own line and one of its items are two pieces of feedback, both listed.
+    expect(
+      feedbackNames(
+        JSON.stringify({ ...board, feedback: [...CARRY_BOARD.feedback, ...board.feedback] }),
+      ),
+    ).toEqual([
+      { id: "t02", by: "dave", text: "Use the merge label." },
+      { id: "t02", item: 1, by: "dave", text: "Use the merge label." },
+    ]);
+  });
+});
+
 describe("carryBoardText", () => {
   it("marks the tasks the recorded feedback names, and no other task", () => {
     const shown = JSON.parse(carryBoardText(JSON.stringify(CARRY_BOARD)));
@@ -345,8 +366,23 @@ describe("carryPrompt", () => {
     expect(prompt).toContain("one hop from a named task on the previous board");
     expect(prompt).toContain("One hop only, and worked out from the previous board");
     expect(prompt).toContain('`by: "follow-on"` and its `reason`');
-    expect(prompt).toContain("only a task the feedback names may be dropped");
+    expect(prompt).toContain("only a task the feedback names as a whole may be dropped");
+    // A done-item quote names one item, not a task broad enough to reach its neighbours.
+    expect(prompt).toContain("a task the feedback names only by a done item does not");
     expect(prompt).toContain("A new task goes in `adds`, with a new id and its `reason`");
+  });
+
+  it("says feedback on a done item lets only that item change", () => {
+    const prompt = carryPrompt({
+      ...input,
+      previousBoard: JSON.stringify({
+        ...CARRY_BOARD,
+        feedback: [{ ...CARRY_BOARD.feedback[0]!, item: 1 }],
+      }),
+    });
+    expect(prompt).toContain("- t02 done 1 (from dave): Use the merge label.");
+    expect(prompt).toContain("Feedback that names a done item");
+    expect(prompt).toContain("only that item in the task's `done` list");
   });
 
   it("ends a change beyond those in the broader-change declaration", () => {

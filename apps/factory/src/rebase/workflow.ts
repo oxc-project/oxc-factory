@@ -123,8 +123,15 @@ type Pushed =
  * returned, and the sandbox never sees a token.
  */
 export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
+  /**
+   * The repository this run works on, `owner/repo`: the agent's own, since one agent serves one
+   * repository. Read at the start of `run()`, before any step, from the agent that started the
+   * run; a read, so a replay reads the same.
+   */
+  #repository = "";
+
   get #repo(): RepoRef {
-    return parseRepo(this.env.REBASE_REPO);
+    return parseRepo(this.#repository);
   }
 
   get #creds(): AppCredentials {
@@ -137,6 +144,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
   ): Promise<RebaseResult> {
     const trigger = event.payload;
     const runId = event.instanceId;
+    this.#repository = await this.agent.repository();
     let ended: Ended;
     try {
       ended = await this.#run(trigger, runId, step);
@@ -146,7 +154,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
       // alarm settles the entry even when this step cannot run.
       await step
         .do("queue-run-failed", GITHUB_RETRY, async () => {
-          await rebaseQueueAgent(this.env).entryDone(trigger.pr, "failed", {
+          await rebaseQueueAgent(this.env, this.#repository).entryDone(trigger.pr, "failed", {
             workflow: "rebase",
             runId,
           });
@@ -176,7 +184,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
    * the head over to review — run after cleanup.
    */
   async #run(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<Ended> {
-    const repo = this.env.REBASE_REPO;
+    const repo = this.#repository;
 
     const loaded = await step.do("load-pr", GITHUB_RETRY, async (): Promise<Loaded> => {
       log("run-start", { runId, repo, trigger });
@@ -309,8 +317,8 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     if (trigger.kind !== "merge-command" && !hasLabel(labels, MERGE_LABEL)) {
       return skip(`it is no longer labeled ${MERGE_LABEL}`);
     }
-    if (pr.head.repo?.full_name.toLowerCase() !== this.env.REBASE_REPO.toLowerCase()) {
-      return skip(`its head is not in ${this.env.REBASE_REPO}`);
+    if (pr.head.repo?.full_name.toLowerCase() !== this.#repository.toLowerCase()) {
+      return skip(`its head is not in ${this.#repository}`);
     }
     if (pr.base.ref !== pr.base.repo.default_branch) {
       return skip(`it targets ${pr.base.ref}, not ${pr.base.repo.default_branch}`);
@@ -500,7 +508,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     }
     // Before the branch moves: a retried step then finds its own head by this record, and
     // review knows the head before any hand-over names it.
-    await (await reviewAgent(this.env, this.env.REBASE_REPO, pr.number)).recordRebase(head, runId);
+    await (await reviewAgent(this.env, this.#repository, pr.number)).recordRebase(head, runId);
     // A failure here (a push in between, or a transient one) retries the step, which reads the
     // branch again: at its own head, or at the head the run read, or at someone else's push.
     await moveBranch(github, {
@@ -527,7 +535,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
    */
   async #isOwnHead(github: Octokit, pr: number, tip: string, runId: string): Promise<boolean> {
     const { data } = await github.rest.repos.getCommit({ ...this.#repo, ref: tip });
-    const recorded = await (await reviewAgent(this.env, this.env.REBASE_REPO, pr)).rebase(tip);
+    const recorded = await (await reviewAgent(this.env, this.#repository, pr)).rebase(tip);
     return recorded === runId && isFactoryRebase(data.commit.message, tip, [{ head: tip, runId }]);
   }
 
@@ -544,7 +552,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       const input = {
         runId,
-        repo: this.env.REBASE_REPO,
+        repo: this.#repository,
         via: trigger.kind === "merge-command" ? ("command" as const) : ("label" as const),
         headSha: ended.status === "rebased" ? ended.head : ended.headSha,
       };
@@ -595,7 +603,10 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
   ): Promise<RebaseResult> {
     const outcome: EntryOutcome = ended.status;
     await step.do("queue-end", GITHUB_RETRY, async () => {
-      await rebaseQueueAgent(this.env).entryDone(pr, outcome, { workflow: "rebase", runId });
+      await rebaseQueueAgent(this.env, this.#repository).entryDone(pr, outcome, {
+        workflow: "rebase",
+        runId,
+      });
     });
     await step.do("finish", async () => {
       log("run-end", { runId, status: ended.status, reason: ended.reason });
@@ -629,11 +640,11 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
       if (entry.kind === "merge-command" && entry.commentId !== undefined) {
         trigger.mergeCommand = entry.commentId;
       }
-      const result = await (await reviewAgent(this.env, this.env.REBASE_REPO, pr)).enqueue(trigger);
+      const result = await (await reviewAgent(this.env, this.#repository, pr)).enqueue(trigger);
       log("review-requested", { runId, trigger, ...result });
       // The queue waits for the review run's report of what GitHub did with the merge, never
       // for this run again.
-      await rebaseQueueAgent(this.env).withReview(pr, result.id);
+      await rebaseQueueAgent(this.env, this.#repository).withReview(pr, result.id);
       return { id: result.id };
     });
     await step.do("finish", async () => {

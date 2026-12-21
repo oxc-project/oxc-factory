@@ -8,8 +8,9 @@ import {
   reviewAgent,
   triageAgent,
 } from "./agents.ts";
+import { ownRepository } from "./captain/config.ts";
 import { route as routeCaptain } from "./captain/webhook.ts";
-import { log } from "./log.ts";
+import { describeError, log } from "./log.ts";
 import { routeBuildClosed, route as routePlan, type PlanTrigger } from "./plan/webhook.ts";
 import {
   isMergeCommand,
@@ -38,6 +39,7 @@ export { RebaseQueueAgent } from "./rebase/queue.ts";
 export { RebaseWorkflow } from "./rebase/workflow.ts";
 export { ReviewAgent } from "./review/agent.ts";
 export { ReviewWorkflow } from "./review/workflow.ts";
+export { RunnerCoordinator } from "./runner/coordinator.ts";
 export { SnapshotRegistry } from "./snapshots.ts";
 export { TriageAgent } from "./triage/agent.ts";
 export { TriageWorkflow } from "./triage/workflow.ts";
@@ -59,14 +61,18 @@ async function authorized(request: Request, env: Env): Promise<boolean> {
   );
 }
 
-/** `POST /run`: a bump-deps run now. */
+/**
+ * `POST /run`: a bump-deps run now, on the factory's own repository (the first `TARGET_REPO`
+ * lists), as the cron starts one for each repository the binding lists.
+ */
 async function runBumpDeps(env: Env): Promise<Response> {
   const now = new Date();
   const date = now.toISOString().slice(0, 10);
-  // Distinct from the cron's `bump-<date>`, so a manual run never collides with it.
+  // Distinct from the cron's `bump-<repo>-<date>`, so a manual run never collides with it.
   const id = `bump-manual-${now.getTime()}`;
-  await (await bumpAgent(env)).startRun(date, id);
-  log("bump-deps-started", { runId: id, repo: env.TARGET_REPO, trigger: "manual" });
+  const repo = ownRepository(env);
+  await (await bumpAgent(env, repo)).startRun(date, id);
+  log("bump-deps-started", { runId: id, repo, trigger: "manual" });
   return Response.json({ id }, { status: 202 });
 }
 
@@ -152,13 +158,19 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     return new Response("Invalid JSON", { status: 400 });
   }
 
+  // One deployment serves several repositories: each list binding names the ones its agent
+  // serves, and the run it starts works on the delivery's own. A delivery from a repository a
+  // route's binding does not list is ignored, as a single binding always ignored another's.
+  const repository = payload.repository?.full_name;
+  const captainRepo = matchRepository(env.CAPTAIN_REPO, repository);
+
   // The captain's mention is the captain's alone, so its route comes first: a request on a
   // `plan:` issue is never read as an answer, and one on a pull request is never a review. The
   // handler only enqueues: the run re-reads the comment, checks its author live and replies.
-  const captain = routeCaptain(event, payload, env.CAPTAIN_REPO, deliveryId);
+  const captain = routeCaptain(event, payload, captainRepo ?? "", deliveryId);
   if ("trigger" in captain) {
     const trigger = captain.trigger;
-    const result = await (await captainAgent(env, trigger.issue)).enqueue(trigger);
+    const result = await (await captainAgent(env, captainRepo!, trigger.issue)).enqueue(trigger);
     log("webhook-routed", {
       event,
       action: payload.action,
@@ -174,16 +186,12 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   // Issue events go to the plan agent when they add a plan label, and to triage otherwise; other
   // pull request events go to review, as a `/review` comment and a `/fix` one do: a `/fix` asks
   // for a fix round, which review's short run hands to the issue's plan agent to decide.
-  //
-  // One deployment serves several repositories: each list binding names the ones its agent
-  // serves, and the run it starts works on the delivery's own. A delivery from a repository a
-  // route's binding does not list is ignored, as a single binding always ignored another's.
-  const repository = payload.repository?.full_name;
   const planRepo = matchRepository(env.PLAN_REPO, repository);
   const reviewRepo = matchRepository(env.REVIEW_REPO, repository);
   const triageRepo = matchRepository(env.TRIAGE_REPO, repository);
+  const rebaseRepo = matchRepository(env.REBASE_REPO, repository);
   const prEvent = isPullRequestEvent(event, payload);
-  const rebase = prEvent ? routeRebase(event, payload, env.REBASE_REPO, deliveryId) : null;
+  const rebase = prEvent ? routeRebase(event, payload, rebaseRepo ?? "", deliveryId) : null;
   const plan =
     rebase && "trigger" in rebase
       ? null
@@ -223,7 +231,7 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   // so each of these names the repository that route matched.
   const result =
     agent === "rebase"
-      ? await rebaseQueueAgent(env).add(trigger as RebaseTrigger)
+      ? await rebaseQueueAgent(env, rebaseRepo!).add(trigger as RebaseTrigger)
       : agent === "review"
         ? await (
             await reviewAgent(env, reviewRepo!, (trigger as ReviewTrigger).pr)
@@ -244,9 +252,10 @@ export default {
    * - `POST /webhook`: issue and pull request events from the Factory relay (signed with
    *   FACTORY_WEBHOOK_SECRET).
    * - `POST /run`, `POST /triage`: manual runs, with
-   *   `Authorization: Bearer <FACTORY_RUN_TOKEN>`. `/triage` takes `{"issue": N, "repo":
-   *   "owner/repo"}`; `repo` may be left out only when `TRIAGE_REPO` lists one repository, and
-   *   then the run is on that one.
+   *   `Authorization: Bearer <FACTORY_RUN_TOKEN>`. `/run` bumps the factory's own repository,
+   *   the first `TARGET_REPO` lists. `/triage` takes `{"issue": N, "repo": "owner/repo"}`;
+   *   `repo` may be left out only when `TRIAGE_REPO` lists one repository, and then the run is
+   *   on that one.
    *
    * Nothing else is served.
    */
@@ -265,8 +274,15 @@ export default {
 
   async scheduled(controller, env) {
     const date = new Date(controller.scheduledTime).toISOString().slice(0, 10);
-    // The cron picks the repository it bumps from its binding: `TARGET_REPO`, which names one.
-    const id = await (await bumpAgent(env)).startRun(date);
-    log("bump-deps-started", { runId: id, repo: env.TARGET_REPO, trigger: "cron" });
+    // One run per repository `TARGET_REPO` lists, each in its own agent and sandbox. A
+    // repository whose start fails is logged and left to the next cron; the others still run.
+    for (const repo of repositories(env.TARGET_REPO)) {
+      try {
+        const id = await (await bumpAgent(env, repo)).startRun(date);
+        log("bump-deps-started", { runId: id, repo, trigger: "cron" });
+      } catch (error) {
+        log("bump-deps-start-failed", { repo, ...describeError(error) }, "error");
+      }
+    }
   },
 } satisfies ExportedHandler<Env>;
