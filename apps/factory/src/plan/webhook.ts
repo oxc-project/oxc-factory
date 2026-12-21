@@ -151,7 +151,12 @@ export function isPlanLabel(name: string): boolean {
  *   the approved board; the trigger names only the comment and the sha256 of its delivered body,
  *   and the run re-reads the comment, checks that hash and parses it again. It drains every
  *   `/plan` comment the board's mark has not passed, its own first (`#drainAmends()` in
- *   `plan/workflow.ts`), and ends, as every run does, by advancing the board.
+ *   `plan/workflow.ts`), and ends, as every run does, by advancing the board;
+ * - `bump`: the weekly dependency upgrade (`BumpTrigger`). The `weekly` run the cron or
+ *   `POST /run` starts filed or found the week's upgrade issue in a step, and enqueues this
+ *   trigger on its plan agent; the run writes the
+ *   one-task board `bumpBoard()` makes, always approves it as the factory's own hand-off (#208,
+ *   q1), and its reconcile starts the build. It has no label and no labeler to check.
  * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
  * queue drops behind a pending run loses nothing.
  */
@@ -163,7 +168,8 @@ export type PlanTriggerKind =
   | "answer"
   | "tasks"
   | "advance"
-  | "amend";
+  | "amend"
+  | "bump";
 
 /**
  * What an `advance` trigger is about; the run recomputes everything whatever it is. A
@@ -253,6 +259,12 @@ export interface PlanTrigger {
    * triage run's id.
    */
   bug?: BugHandOff;
+  /**
+   * A `bump` trigger's week: the date the week's issue is for, `YYYY-MM-DD`, which the board's
+   * task names. The cron or `POST /run` reads it from the clock it files the issue by, never from
+   * the issue's text, so an edited title changes no week.
+   */
+  week?: string;
 }
 
 /**
@@ -283,13 +295,36 @@ export interface BugHandOff {
 }
 
 /** The trigger kinds a label's addition starts and checks the labeler of. */
-export type LabelKind = Exclude<PlanTriggerKind, "answer" | "tasks" | "advance" | "bug" | "amend">;
+export type LabelKind = Exclude<
+  PlanTriggerKind,
+  "answer" | "tasks" | "advance" | "bug" | "amend" | "bump"
+>;
 
 /** A trigger started by a label's addition. */
 export type LabelTrigger = PlanTrigger & { kind: LabelKind };
 
 /** A trigger a bug hand-off enqueues, which has no label of its own (`BugHandOff`). */
 export type BugTrigger = PlanTrigger & { kind: "bug"; bug: BugHandOff };
+
+/**
+ * A trigger the weekly dependency upgrade enqueues, which has no label of its own: the `weekly`
+ * run the cron or `POST /run` starts (`src/filing/weekly-workflow.ts`) filed or found the week's
+ * issue in a step and enqueues this on its plan agent, which is the factory's own hand-off (#208).
+ */
+export type BumpTrigger = PlanTrigger & { kind: "bump"; week: string };
+
+/**
+ * The trigger the weekly dependency upgrade enqueues on the week's issue's plan agent. `week` is
+ * the week the issue is for, `YYYY-MM-DD`, which the board's task names; `deliveryId` is the
+ * cron's date or the manual run's id, so a re-delivered cron finds the run it started.
+ */
+export function bumpTrigger(input: {
+  issue: number;
+  week: string;
+  deliveryId: string;
+}): BumpTrigger {
+  return { issue: input.issue, kind: "bump", deliveryId: input.deliveryId, week: input.week };
+}
 
 /** The label whose addition is `kind`'s trigger (`answer` has none). */
 export function triggerLabel(kind: LabelKind): string {
@@ -319,11 +354,13 @@ export function planRunId(trigger: Pick<PlanTrigger, "issue" | "kind" | "deliver
  * once the writers' answers were recorded, so it is unverified too: it never displaces a pending
  * run. A `bug` trigger is the factory's own hand-over, enqueued by the triage run once it
  * confirmed and reproduced the bug: the event is its authority, and its run reads the issue live.
+ * A `bump` trigger is the factory's own hand-off too, enqueued by the cron or `POST /run` on the
+ * week's issue it filed: the event is its authority, and its run reads the issue live.
  * An `answer` or `amend` trigger names its sender, checked live like a labeler: a writer's
  * comment may take or displace the pending slot.
  */
 export function planAuthority(trigger: PlanTrigger): Authority {
-  if (trigger.kind === "bug") return { kind: "event" };
+  if (trigger.kind === "bug" || trigger.kind === "bump") return { kind: "event" };
   if (trigger.kind === "advance" || trigger.kind === "tasks") return { kind: "unverified" };
   const login =
     trigger.kind === "answer" || trigger.kind === "amend" ? trigger.sender : trigger.labeler;

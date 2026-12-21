@@ -28,7 +28,7 @@ Where code lives. Each agent's run, step by step: `docs/agents/<agent>.md`. What
 
 Shared, in `src/`:
 
-- `index.ts`: the Worker entry (cron, `POST /run`, `POST /triage`, `POST /webhook`). The webhook routes to the rebase queue (`merge: run`, `/merge`; `route()` in `rebase/webhook.ts`), plan (`plan:` labels, status comment ticks, quote-replies, a build pull request closing: `routeBuildClosed()`), triage (other issue events), review (other pull request events, a writer's `/fix` included) or the captain (a comment whose first word is the mention, which comes first: `route()` in `captain/webhook.ts`). After the primary route, it wakes every open approved board for a pull request merged into the plan repository's default branch (`routeDefaultBranchMerged()` in `plan/webhook.ts`, `fanOutMerged()` in `plan/merged.ts`).
+- `index.ts`: the Worker entry (cron, `POST /run`, `POST /triage`, `POST /webhook`). The cron and `POST /run` only create one `weekly` Workflow run per `PLAN_REPO` repository (`WeeklyWorkflow` in `filing/weekly-workflow.ts`), which does every GitHub call in its steps. The webhook routes to the rebase queue (`merge: run`, `/merge`; `route()` in `rebase/webhook.ts`), plan (`plan:` labels, status comment ticks, quote-replies, a build pull request closing: `routeBuildClosed()`), triage (other issue events), review (other pull request events, a writer's `/fix` included) or the captain (a comment whose first word is the mention, which comes first: `route()` in `captain/webhook.ts`). After the primary route, it wakes every open approved board for a pull request merged into the plan repository's default branch (`routeDefaultBranchMerged()` in `plan/webhook.ts`, `fanOutMerged()` in `plan/merged.ts`).
 - `agents.ts`: each agent's Durable Object, per repository, issue or pull request.
 - `sandbox-agent.ts`: `SandboxAgent`, the Think agent base class whose Durable Object owns a sandbox Container. The protected `container` accessor is the only read of `this.ctx.container`; the Workers-runtime tests override it to fake the sandbox. Also the bootstrap, snapshots, the model tools (`run_command`, `write_file`, `fetch_url`), and `contextOverflow = { reactive: true }` with `classifyChatError()` (Think compacts and re-runs a turn that overflowed, through `configureSession()`, within its own retry budget; a conversation it cannot shorten ends the turn as before).
 - `model.ts`: `AgentModels` (a primary and a fallback): `BUILD_MODELS`, `DEFAULT_MODELS`, `fallbackFirst()`, `resolveModels()`, `chooseModels()` (logs `models-chosen`, `models-invalid`), and `modelCallMiddleware()` (logs `model-served`). See [docs/agents/models.md](docs/agents/models.md).
@@ -162,11 +162,19 @@ The read-only captain. Bound as `CAPTAIN_AGENT` and `CAPTAIN_WORKFLOW`, with its
 - `record.ts`: `recordEntryOf()`, `appendRecord()`, `parseRecord()`. `report.ts`: `answerReportSchema`, `reportProblem()`, `needsOf()`, `findingsOf()`, `renderAnswer()`, `renderNotTaken()`, `replyMarker()`.
 - `prompt.ts`: the system prompt, `SKILL_PATH` (`.agents/skills/captain/answer/SKILL.md`), `answerPrompt()`, `answerContinuePrompt()`.
 
+#### `src/filing/`: the factory's own issues
+
+- `agent.ts`: `FilingAgent`, a plain Durable Object per repository (no container, no credential): the filing records, the day's ledger, the key → issue map (`keyed()`, `filed()`).
+- `step.ts`: `fileReport()`, the one path a step files a report through, and `fileWeeklyUpgrade()`, the week's dependency upgrade issue (find by record or marker before create). Both run inside the caller's step, on its client.
+- `weekly.ts`: the week's issue's key, title and body (`weekKey()`, `weekTitle()`, `weekBody()`).
+- `weekly-workflow.ts`: `WeeklyWorkflow` (#208), the `weekly` Workflow the cron and `POST /run` start, one run per repository and delivery (`weeklyRunId()`). Steps: read-config (`agents["bump-deps"]` off ends it) → file-issue (`fileWeeklyUpgrade()`) → start-plan (a `bump` trigger, `bumpTrigger()`, on the issue's plan agent) → record-end. A plain `WorkflowEntrypoint`: no agent, no sandbox.
+- `decide.ts`, `budget.ts`, `report.ts`, `text.ts`, `labels.ts`, `checks.ts`, `main.ts`: the pure decisions, the budget, the reports and their text.
+
 #### Tests and config
 
 - `vitest.workers.config.ts`: the Workers-runtime group (`cloudflareTest()` over `src/workers-test/cloudflare.config.ts`, `src/workers-test/**/*.test.ts`). `vite.config.ts` runs every other `*.test.ts` in Node.
 - `src/workers-test/`: `cloudflare.config.ts` (the production Worker's names and bindings, the seven container agents without containers, fake secrets); `worker.ts` (`src/index.ts` with each agent overriding only the container accessor); `fakes/` (GitHub, the model, the container, the MSW network, the run driver); `workflows/`, `queues/`, `webhook/` (the runs).
-- `cloudflare.config.ts`: bindings, secrets, cron, containers. The `build` Workflow runs at most 6 at once, which caps `factory-build-sandbox` (a Durable Object container takes no `maxInstances`); the scheduler runs at most `MAX_RUNNING_TASKS` per board. The `rebase` Workflow runs at most 2, bounding `factory-rebase-sandbox`, and the `captain` Workflow at most 2, bounding `factory-captain-sandbox`.
+- `cloudflare.config.ts`: bindings, secrets, cron, containers. The `build` Workflow runs at most 6 at once, which caps `factory-build-sandbox` (a Durable Object container takes no `maxInstances`); the scheduler runs at most `MAX_RUNNING_TASKS` per board. The `rebase` Workflow runs at most 2, bounding `factory-rebase-sandbox`, and the `captain` Workflow at most 2, bounding `factory-captain-sandbox`. The `weekly` Workflow holds no sandbox.
 
 ### `apps/website`: the website (TanStack Start, on Void Cloud)
 

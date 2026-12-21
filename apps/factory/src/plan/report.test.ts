@@ -33,6 +33,7 @@ import {
   problemMarker,
   renderNotices,
   renderProblem,
+  renderBumpBuilding,
   renderCarryRefused,
   renderPlanInvalid,
   renderPlanReady,
@@ -1148,6 +1149,22 @@ describe("a bump board", () => {
     // The hand-off approved it, so no writer is asked to.
     expect(body).not.toContain("To approve this revision");
     expect(body).toContain("Nothing is built yet.");
+  });
+
+  it("posts the hand-off's comment, naming the week's board and who merges it", () => {
+    const body = renderBumpBuilding(
+      "bump-42-week-2026-12-08",
+      REPO,
+      SHA,
+      "https://example.com/status",
+    );
+    expect(body.startsWith(runMarker("bump-42-week-2026-12-08"))).toBe(true);
+    expect(body).toContain(`https://github.com/${REPO}/commit/${SHA}`);
+    expect(body).toContain("approved it as the hand-off's own");
+    expect(body).toContain(`\`auto_merge["bump-deps"]\``);
+    expect(body).toContain("[the plan](https://example.com/status)");
+    // The week's issue is the factory's own: no closing keyword, and no writer asked to approve.
+    expect(body.toLowerCase()).not.toContain("plan: approved");
   });
 
   it("says nothing about a re-plan or a question, which it never has", () => {

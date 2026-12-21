@@ -1,12 +1,12 @@
 name: Run an agent
 
-# Starts a factory run now: bump-deps instead of waiting for the Monday cron, or triage on one
-# issue, as a maintainer's `/triage` comment would.
+# Starts a factory run now: the weekly dependency upgrade instead of waiting for the Monday cron,
+# or triage on one issue, as a maintainer's `/triage` comment would.
 on:
   workflow_dispatch:
     inputs:
       issue:
-        description: Issue number to triage. Leave empty to run bump-deps.
+        description: Issue number to triage. Leave empty to start the weekly dependency upgrade.
         required: false
         type: string
 
@@ -49,7 +49,7 @@ jobs:
             workflow=triage path=triage
             args=(-H "Content-Type: application/json" --data "{\"issue\":$ISSUE}")
           else
-            workflow=bump-deps path=run
+            workflow=weekly path=run
           fi
           status=$(curl -sS -o "$response" -w '%{http_code}' -X POST -H @"$headers" ${args[@]+"${args[@]}"} \
             "${FACTORY_URL%/}/$path")

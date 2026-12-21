@@ -1664,6 +1664,19 @@ export function renderBugBuilding(runId: string, repo: string, sha: string, stat
 }
 
 /**
+ * The comment of the weekly dependency upgrade's board (`BumpTrigger`, #208): the factory filed
+ * the week's issue, wrote it as a one-task board and approved it as the hand-off's own (q1), so
+ * the factory builds it. A person merges its pull request unless the repository's policy lists
+ * every path it changes under `auto_merge["bump-deps"]`, as for any bump-deps pull request.
+ */
+export function renderBumpBuilding(runId: string, repo: string, sha: string, statusUrl: string) {
+  return [
+    runMarker(runId),
+    `The factory filed this week's dependency upgrade, wrote it as a one-task board, ${commitLink(repo, sha)}, and approved it as the hand-off's own. It builds it; a person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["bump-deps"]\`. See [the plan](${statusUrl}).`,
+  ].join("\n");
+}
+
+/**
  * The comment of an answer run that ignored answers or task feedback. The notes name questions,
  * tasks, comment ids and logins, and quote nothing a person wrote; they go in a list,
  * neutralized all the same.

@@ -72,6 +72,11 @@ export default defineConfig({
         concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
+      WeeklyWorkflow: exports.workflow({
+        name: "weekly",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
     },
     env: {
       // Agent bindings are named after their class (BumpAgent → BUMP_AGENT), as in production.
@@ -139,6 +144,11 @@ export default defineConfig({
         name: "rebase",
         worker: WORKER,
         exportName: "RebaseWorkflow",
+      }),
+      WEEKLY_WORKFLOW: bindings.workflow({
+        name: "weekly",
+        worker: WORKER,
+        exportName: "WeeklyWorkflow",
       }),
       // Lists, as in production: one deployment serves both repositories. The factory's own is
       // the first TARGET_REPO lists, and holds the captain's allowlist. The second repository is

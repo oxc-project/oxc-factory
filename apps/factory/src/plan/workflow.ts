@@ -171,6 +171,7 @@ import {
   renderAmendNotRun,
   renderAmendRefused,
   renderAnswerNotes,
+  renderBumpBuilding,
   renderCarryRefused,
   renderTasksNotStarted,
   renderBugBuilding,
@@ -220,7 +221,9 @@ import { areaCounts, treePaths, type TreeRead } from "./count.ts";
 import { checkPlan, checkQuestions } from "./fit.ts";
 import {
   BUG_HAND_OFF,
+  BUMP_HAND_OFF,
   bugBoard,
+  bumpBoard,
   changedAfterLabel,
   editedSinceLabel,
   implementBoard,
@@ -231,10 +234,23 @@ import {
   triggerLabel,
   type AdvanceReason,
   type BugTrigger,
+  type BumpTrigger,
   type LabelTrigger,
   type PlanTrigger,
 } from "./webhook.ts";
 import { isBot, labelNames } from "../webhook.ts";
+
+/**
+ * The board a `board.json` blob holds, or null when it does not parse: the bump run reads the
+ * week's board it joins this way, and refuses a branch whose board it cannot read.
+ */
+function readShortcutBoard(text: string): Board | null {
+  try {
+    return JSON.parse(text) as Board;
+  } catch {
+    return null;
+  }
+}
 
 export type PlanResult =
   | { status: "skipped"; reason: string }
@@ -257,6 +273,8 @@ export type PlanResult =
   | { status: "bug-ready"; sha: string; comment: string }
   /** A bug hand-off approved its own board (q2) and the factory builds it. */
   | { status: "bug-building"; sha: string; by: string; commit: string; comment: string }
+  /** The weekly upgrade's board, which the factory approved as its own hand-off, builds. */
+  | { status: "bump-building"; sha: string; by: string; commit: string; comment: string }
   | { status: "advanced"; tip: string; actions: number }
   | { status: "on-hold"; reason: string; comment: string }
   /** An amend run changed the approved board for its `/plan` comment: `tip` is the new revision. */
@@ -678,9 +696,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                   ? await this.#implement(trigger as LabelTrigger, runId, tracked)
                   : trigger.kind === "bug"
                     ? await this.#bug(trigger as BugTrigger, runId, tracked)
-                    : trigger.kind === "amend"
-                      ? await this.#amend(trigger, runId, tracked)
-                      : await this.#plan(trigger as LabelTrigger, runId, tracked);
+                    : trigger.kind === "bump"
+                      ? await this.#bump(trigger as BumpTrigger, runId, tracked)
+                      : trigger.kind === "amend"
+                        ? await this.#amend(trigger, runId, tracked)
+                        : await this.#plan(trigger as LabelTrigger, runId, tracked);
     } catch (error) {
       const failedStep = rejectedStep(rejections, error);
       const late = timedOut(error, failedStep);
@@ -2358,6 +2378,191 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
+   * The weekly dependency upgrade's board (#208): the `weekly` run the cron or `POST /run` starts
+   * filed the week's issue and enqueued this trigger on its plan agent (`BumpTrigger`), which is the factory's own
+   * hand-off, so the event is its authority. With no sandbox and no planner turn, the run loads
+   * the issue live, refuses one that is not open or holds another board, and writes the one-task
+   * board `bumpBoard()` makes on the default branch's head. It always approves it as the factory's
+   * own hand-off (q1): it adds `plan: approved`, records the event it reads back as
+   * `approval.json` — naming `BUMP_HAND_OFF`, not a person — and its reconcile starts the build.
+   * When the week's board is already there (a re-delivered cron under another delivery id, or a
+   * second `POST /run`), the run joins it: an unapproved board, one a run left behind before its
+   * approval, is approved, an approved one is left as it is, and either way the reconcile advances
+   * the board. The issue ends with a `plan:` label, so triage stays off it (`isPlanLabel()`).
+   */
+  async #bump(trigger: BumpTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
+    const repo = this.#repository;
+    const branch = planBranch(trigger.issue);
+
+    type Load =
+      | { skip: string }
+      | { refuse: string; details?: string[] }
+      /** The week's board is already there: its revision, its `board.json` blob and its board. */
+      | { joined: { sha: string; blob: string; board: Board; approved: boolean } }
+      | { text: string };
+    const loaded = await step.do("load-bump", GITHUB_RETRY, async (): Promise<Load> => {
+      log("bump-start", { runId, repo, issue: trigger.issue, week: trigger.week });
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { data: issue } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: trigger.issue,
+      });
+      if (issue.pull_request || issue.state !== "open") {
+        log("run-end", { runId, status: "skipped", reason: "the issue is not an open issue" });
+        return { skip: "the issue is not an open issue" };
+      }
+      // The week's board, or another one: only a bump board is the one this trigger writes.
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      if (current.tip !== null) {
+        const board =
+          current.problem === null && current.board !== null
+            ? readShortcutBoard(current.board)
+            : null;
+        if (current.problem !== null || board === null || board.source !== "bump") {
+          return {
+            refuse: `the issue already has a plan board, \`${branch}\`; use the \`plan:\` labels for it`,
+          };
+        }
+        const blob = (await treeFiles(github, this.#repo, current.tip)).get(BOARD_FILE);
+        if (blob === undefined) throw new Error(`${current.tip} has no ${BOARD_FILE}`);
+        log("bump-joined", { runId, sha: current.tip, approved: current.approved });
+        return { joined: { sha: current.tip, blob, board, approved: current.approved } };
+      }
+      const defaultBranch = (await github.rest.repos.get(this.#repo)).data.default_branch;
+      const head = await branchTip(github, this.#repo, defaultBranch);
+      if (head === null) throw new Error(`The default branch ${defaultBranch} is missing`);
+      const policy = await readPolicyFile(github, this.#repo, head, runId);
+      if (!policy.ok) {
+        return { refuse: `\`${POLICY_PATH}\` on the default branch is invalid` };
+      }
+      const body = issue.body ?? "";
+      const board = bumpBoard({
+        repo,
+        issue: trigger.issue,
+        week: trigger.week,
+        direction: {
+          title: issue.title,
+          sha256: await directionHash(issue.title, body),
+          updated_at: issue.updated_at,
+        },
+        baseSha: head,
+        runId,
+        plannedAt: new Date().toISOString(),
+      });
+      // Checked as every later reader checks it, so a board they would refuse is never written.
+      const text = `${JSON.stringify(board, null, 2)}\n`;
+      const valid = checkBoard(text, { repo, issue: trigger.issue }, policy.policy);
+      if (!valid.ok) {
+        return { refuse: "the weekly upgrade does not make a valid board", details: valid.errors };
+      }
+      // The labels the build's advance sets.
+      const repoLabels = await github.paginate(github.rest.issues.listLabelsForRepo, {
+        ...this.#repo,
+        per_page: 100,
+      });
+      await ensureLabels(
+        github,
+        this.#repo,
+        repoLabels.map((name) => name.name),
+        Object.values(PLAN_LABELS),
+      );
+      log("bump-loaded", { runId, sha256: board.direction.sha256, head, week: trigger.week });
+      return { text };
+    });
+    if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
+    if ("refuse" in loaded) {
+      return this.#refusePlan(step, runId, trigger.issue, loaded.refuse, loaded.details ?? []);
+    }
+
+    let sha: string;
+    let blob: string;
+    let board: Board;
+    if ("joined" in loaded) {
+      const joined = loaded.joined;
+      // The week's board is already there: a second trigger joins it, and its reconcile advances
+      // it. An approved board is left as it is; one a run left before its approval is approved.
+      if (joined.approved) {
+        await step.do("record-end", async () => {
+          log("run-end", { runId, status: "bump-joined", sha: joined.sha });
+        });
+        return { status: "skipped", reason: "the week's board is already approved" };
+      }
+      sha = joined.sha;
+      blob = joined.blob;
+      board = joined.board;
+    } else {
+      const published = await this.#publishShortcutBoard(step, runId, trigger.issue, {
+        text: loaded.text,
+        message: `Upgrade dependencies: week of ${trigger.week}\n\nRun ${runId}: the factory's weekly upgrade.`,
+        kind: "bump",
+      });
+      if (!published.ok) {
+        return this.#refusePlan(step, runId, trigger.issue, published.refused);
+      }
+      sha = published.sha;
+      blob = published.blob;
+      board = JSON.parse(loaded.text) as Board;
+    }
+
+    // q1: the hand-off approves the board it wrote. The approval names it, not a person, and
+    // carries the event of the `plan: approved` this run adds: a resume is measured from it.
+    const labeled = await step.do("approve-bump", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      // Removed first, so the label's newest event is this run's even when a stale
+      // `plan: approved` is still on the issue: it approved no board of this one's.
+      await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.approved.name]);
+      await github.rest.issues.addLabels({
+        ...this.#repo,
+        issue_number: trigger.issue,
+        labels: [PLAN_LABELS.approved.name],
+      });
+      const last = await readLabeled(github, this.#repo, trigger.issue, PLAN_LABELS.approved.name);
+      // The issue's events can lag the label: a step that reads none retries.
+      if (last === null || !last.bot) {
+        throw new Error(
+          `The issue's events do not show the factory's \`${PLAN_LABELS.approved.name}\` yet`,
+        );
+      }
+      return { eventId: last.eventId, at: last.at };
+    });
+    const record: ApprovalRecord = {
+      approved_sha: sha,
+      by: BUMP_HAND_OFF,
+      event_id: labeled.eventId,
+      at: labeled.at,
+    };
+    const commit = await this.#recordApproval(step, runId, trigger.issue, record, blob);
+    const status = await step.do("status", GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      return upsertMarkedComment(
+        github,
+        this.#repo,
+        trigger.issue,
+        botLogin,
+        statusMarker(trigger.issue),
+        renderStatus({
+          repo,
+          board,
+          sha,
+          branch,
+          approval: { by: record.by, sha, commit, at: record.at },
+          links: this.#statusLinks(),
+        }),
+      );
+    });
+    const comment = await this.#comment(
+      step,
+      runId,
+      trigger.issue,
+      renderBumpBuilding(runId, repo, sha, status),
+    );
+    await step.do("record-end", async () => {
+      log("run-end", { runId, status: "bump-building", sha, by: record.by, commit });
+    });
+    return { status: "bump-building", sha, by: record.by, commit, comment };
+  }
+
+  /**
    * Writes a one-task board a shortcut made — an `implement: run` board's or a bug hand-off's
    * (`text`, which `checkBoard()` passed) — as the first revision of `factory/plan-<n>`, and
    * returns its commit and `board.json`'s blob. A retry after the move finds this very revision
@@ -2368,7 +2573,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     step: ThinkWorkflowStep,
     runId: string,
     issue: number,
-    input: { text: string; message: string; kind: "implement" | "bug" },
+    input: { text: string; message: string; kind: "implement" | "bug" | "bump" },
   ): Promise<{ ok: true; sha: string; blob: string } | { ok: false; refused: string }> {
     const branch = planBranch(issue);
     return step.do("publish-board", GITHUB_RETRY, async () => {

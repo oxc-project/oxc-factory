@@ -1,6 +1,8 @@
 # bump-deps
 
-Keeps a repository's dependencies and toolchain up to date. Each run does these steps:
+Keeps a repository's dependencies and toolchain up to date.
+
+The Monday cron and `POST /run` no longer start this agent. They start [the weekly dependency upgrade](plan.md#the-weekly-dependency-upgrade) instead: a `weekly` run files the week's issue and hands it to the plan agent as a one-task board that the factory approves itself (#208). This agent and its Workflow stay until that board's build replaces them. Each run of it does these steps:
 
 1. Clones the repository into a fresh sandbox and runs `vp install`.
 2. Reads the repository's [policy](policy.md), if it has one, and the skill, [`.agents/skills/bump-deps/SKILL.md`](../../.agents/skills/bump-deps/SKILL.md). The run fails without a skill, or with an invalid policy.

@@ -31,6 +31,7 @@ export {
   RunnerCoordinator,
   SnapshotRegistry,
   TriageWorkflow,
+  WeeklyWorkflow,
 } from "../index.ts";
 
 // Each of the six is its production class with only the container accessor overridden: the fake

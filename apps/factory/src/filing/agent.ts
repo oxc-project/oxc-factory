@@ -15,9 +15,11 @@
  *   (`recordMain()`, `mainHeld()`), which the sweep and a run's advance report to and nothing
  *   else writes.
  *
- * Every GitHub read and write stays in a Workflow step, as AGENTS.md's Security rule says: this
- * object holds no credential and calls GitHub never. A step reads the live state, asks `decide()`,
- * writes what the decision says (`./step.ts`), and reports the issue number back here.
+ * Every GitHub read and write stays in a Workflow step, as AGENTS.md's Security rule says: the
+ * weekly upgrade's issue too, which the `weekly` Workflow's file-issue step files
+ * (`./weekly-workflow.ts`). This object holds no credential and calls GitHub never. A step reads
+ * the live state, asks `decide()`, writes what the decision says (`./step.ts`), and reports the
+ * issue number back here.
  */
 import { DurableObject } from "cloudflare:workers";
 import { repositories } from "../agents.ts";
