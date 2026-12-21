@@ -1,7 +1,7 @@
 {
   "board_sha": "ec8cb685dc8c64f176746ff55f2f81b4434beded",
   "budget_ms": 43200000,
-  "handled_resume": 40130086336,
+  "handled_resume": 40149945108,
   "measures": {
     "findings": {
       "blocking": 0,
@@ -90,7 +90,7 @@
       "state": "merged"
     },
     {
-      "attempt": 1,
+      "attempt": 2,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 1,
@@ -100,8 +100,8 @@
       "head": null,
       "id": "t05",
       "pr": null,
-      "reason": "build attempt 1 failed in a way a retry cannot change",
-      "state": "failed"
+      "reason": null,
+      "state": "building"
     },
     {
       "attempt": 0,
@@ -117,7 +117,15 @@
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/workers-test/fakes/github.ts"
+          "apps/factory/src/plan/amend-command.test.ts",
+          "apps/factory/src/plan/amend-command.ts",
+          "apps/factory/src/plan/fit.test.ts",
+          "apps/factory/src/plan/fit.ts",
+          "apps/factory/src/plan/report.test.ts",
+          "apps/factory/src/plan/report.ts",
+          "apps/factory/src/plan/workflow.ts",
+          "apps/factory/src/workers-test/fakes/github.ts",
+          "apps/factory/src/workers-test/workflows/amend.test.ts"
         ],
         "pr": null
       },
@@ -139,7 +147,9 @@
         "paths": [
           "apps/factory/src/plan/prompt.test.ts",
           "apps/factory/src/plan/prompt.ts",
-          "apps/factory/src/workers-test/fakes/github.ts"
+          "apps/factory/src/plan/workflow.ts",
+          "apps/factory/src/workers-test/fakes/github.ts",
+          "apps/factory/src/workers-test/workflows/amend.test.ts"
         ],
         "pr": null
       },
@@ -157,6 +167,14 @@
       "id": "t08",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "AGENTS.md",
+          "apps/factory/src/commands.ts",
+          "docs/agents/plan.md"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     }
   ],
