@@ -88,6 +88,8 @@ export default defineConfig({
       }),
       FILING_AGENT: bindings.durableObject({ worker: WORKER, exportName: "FilingAgent" }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
+      /** The build cache's bucket, as in production: the tests' own bucket, local to the run. */
+      BUILD_CACHE: bindings.r2({ name: "factory-build-cache" }),
       RUNNER_COORDINATOR: bindings.durableObject({
         worker: WORKER,
         exportName: "RunnerCoordinator",
