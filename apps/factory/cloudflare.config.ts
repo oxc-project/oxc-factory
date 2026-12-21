@@ -69,6 +69,8 @@ export default defineConfig({
       RebaseAgent: exports.durableObject({ storage: "sqlite", container: rebaseSandbox }),
       // A plain Durable Object (no container): it holds the repository's queue, not a sandbox.
       RebaseQueueAgent: exports.durableObject({ storage: "sqlite" }),
+      // A plain Durable Object (no container): the repository's filing records, not a sandbox.
+      FilingAgent: exports.durableObject({ storage: "sqlite" }),
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
       // A plain Durable Object (no container): the repository's runner slots and pending runs.
       RunnerCoordinator: exports.durableObject({ storage: "sqlite" }),
@@ -133,6 +135,8 @@ export default defineConfig({
         worker: WORKER,
         exportName: "RebaseQueueAgent",
       }),
+      /** The repository's filing records (`src/filing/agent.ts`): one object per repository. */
+      FILING_AGENT: bindings.durableObject({ worker: WORKER, exportName: "FilingAgent" }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
       RUNNER_COORDINATOR: bindings.durableObject({
         worker: WORKER,
@@ -250,6 +254,12 @@ export default defineConfig({
       FACTORY_MAX_INSTANCE: bindings.text("standard-4"),
       /** The longest environment build, in ms: 30 minutes, under the prepare step's 50. */
       FACTORY_MAX_BUILD_MS: bindings.text(String(30 * 60 * 1000)),
+      /**
+       * The most issues the factory may file itself for one repository in a day: 5, besides the 2
+       * it keeps for `main:red` and a stuck run. A repository's `self_filing_max_per_day` only
+       * lowers it (`filedPerDay()` in `src/environment.ts`).
+       */
+      FACTORY_MAX_FILED_PER_DAY: bindings.text("5"),
       /** The largest build cache the deployment keeps for one repository, in bytes: 20 GiB. */
       FACTORY_MAX_CACHE_BYTES: bindings.text(String(20 * 1024 ** 3)),
       /**

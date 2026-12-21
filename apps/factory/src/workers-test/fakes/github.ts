@@ -251,6 +251,8 @@ export interface SeedIssueOptions {
   title: string;
   body?: string;
   state?: "open" | "closed";
+  /** Why a closed issue closed, as GitHub's `state_reason` names it; `completed` by default. */
+  stateReason?: "completed" | "not_planned" | "reopened" | null;
   labels?: readonly string[];
   user?: string;
   assignees?: readonly string[];
@@ -373,6 +375,8 @@ export class FakeGitHub {
   #installed = new Map<string, { private: boolean }>();
   #appSlug = "oxc-factory";
   #requests: { method: string; url: string }[] = [];
+  /** The requests the fake answers with an error once, by method and the path's end. */
+  #failures: { method: string; path: string; status: number }[] = [];
 
   /** Every request the factory made through the fake, oldest first, for assertions. */
   get requests(): readonly { method: string; url: string }[] {
@@ -418,6 +422,18 @@ export class FakeGitHub {
     this.#tokenRequests = [];
     this.#installed.clear();
     this.#requests = [];
+    this.#failures = [];
+  }
+
+  /**
+   * Makes the next request to `method` whose path ends with `path` fail once with GitHub's 422, as
+   * a write GitHub refused does: a retry after it is answered as usual. A 5xx would be retried by
+   * Octokit itself, which no test wants. `status` answers another 4xx instead, such as the 410
+   * GitHub answers for a deleted issue.
+   */
+  failNext(method: string, path: string, status = 422): this {
+    this.#failures.push({ method, path, status });
+    return this;
   }
 
   /** Seeds the repository itself: its owner and name, and its default branch. */
@@ -519,7 +535,7 @@ export class FakeGitHub {
       createdAt: created,
       updatedAt: options.updatedAt ?? created,
       closedAt: options.closedAt ?? null,
-      stateReason: options.state === "closed" ? "completed" : null,
+      stateReason: options.state === "closed" ? (options.stateReason ?? "completed") : null,
       closedBy: options.closedBy ?? null,
       lastEditedAt: options.lastEditedAt ?? null,
       titleRenamedAt: options.titleRenamedAt ?? null,
@@ -549,6 +565,36 @@ export class FakeGitHub {
       label,
     });
     issue.updatedAt = at;
+  }
+
+  /**
+   * Creates an issue as the App did, for `POST /issues`: the factory's own write, kept in the fake
+   * as GitHub keeps it, with the labels it asked for and the App as its author.
+   */
+  #createIssue(options: { title: string; body: string; labels: readonly string[] }): FakeIssue {
+    const number = [...this.#issues.keys()].reduce((most, one) => Math.max(most, one), 0) + 1;
+    const now = iso(new Date());
+    const issue: FakeIssue = {
+      number,
+      title: options.title,
+      body: options.body,
+      state: "open",
+      labels: options.labels.map((name) => this.#label(name)),
+      user: this.#user(`${this.#appSlug}[bot]`),
+      assignees: [],
+      comments: [],
+      events: [],
+      createdAt: now,
+      updatedAt: now,
+      closedAt: null,
+      lastEditedAt: null,
+      titleRenamedAt: null,
+      pullRequest: false,
+      stateReason: null,
+      closedBy: null,
+    };
+    this.#issues.set(issue.number, issue);
+    return issue;
   }
 
   /** Seeds a pull request, with the issue GitHub gives it. */
@@ -766,9 +812,19 @@ export class FakeGitHub {
   /** The handlers that answer the factory's GitHub calls from this repository. */
   handlers(): HttpHandler[] {
     return [
-      // Every call is recorded, then falls through to the handler that answers it.
+      // Every call is recorded, then falls through to the handler that answers it, unless a test
+      // asked for this one to fail once.
       http.all(`${API}/*`, ({ request }) => {
         this.#requests.push({ method: request.method, url: request.url });
+        const { pathname } = new URL(request.url);
+        const index = this.#failures.findIndex(
+          (failure) => failure.method === request.method && pathname.endsWith(failure.path),
+        );
+        if (index === -1) return undefined;
+        const [failure] = this.#failures.splice(index, 1);
+        const status = failure?.status ?? 422;
+        const message = status === 422 ? "Validation Failed" : status === 410 ? "Gone" : "Failed";
+        return HttpResponse.json({ message }, { status });
       }),
       http.post(`${API}/graphql`, async ({ request }) => await this.#graphql(request)),
       http.get(`${API}/repos/:owner/:repo/installation`, ({ params }) =>
@@ -858,6 +914,19 @@ export class FakeGitHub {
       http.get(`${API}/repos/:owner/:repo/issues`, ({ request }) =>
         HttpResponse.json(this.#listIssues(new URL(request.url).searchParams)),
       ),
+      http.post(`${API}/repos/:owner/:repo/issues`, async ({ request }) => {
+        const body = (await request.json()) as {
+          title?: string;
+          body?: string;
+          labels?: string[];
+        };
+        const issue = this.#createIssue({
+          title: body.title ?? "",
+          body: body.body ?? "",
+          labels: body.labels ?? [],
+        });
+        return HttpResponse.json(this.#issueJson(issue), { status: 201 });
+      }),
       http.get(`${API}/search/issues`, ({ request }) =>
         HttpResponse.json(this.#searchIssues(new URL(request.url).searchParams.get("q") ?? "")),
       ),
@@ -1809,8 +1878,11 @@ export class FakeGitHub {
       .split(",")
       .map((label) => label.trim())
       .filter((label) => label !== "");
+    // Who opened it, as GitHub's `creator` filter names it: the App's own login, or a person's.
+    const creator = search.get("creator");
     return [...this.#issues.values()]
       .filter((issue) => state === "all" || issue.state === state)
+      .filter((issue) => creator === null || issue.user.login === creator)
       .filter((issue) => labels.every((name) => issue.labels.some((label) => label.name === name)))
       .sort((a, b) => b.number - a.number)
       .map((issue) => this.#issueJson(issue));
