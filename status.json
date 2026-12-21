@@ -11,8 +11,8 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 2,
-      "tasks": 7
+      "rounds": 3,
+      "tasks": 8
     },
     "needs_person": {
       "tasks": 0,
@@ -150,10 +150,10 @@
       "pr": 318,
       "reason": null,
       "review_counted": "70e0b39021e926cfad305f135fa0e47f963cf2ef",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -164,7 +164,7 @@
       "id": "t08",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
@@ -195,7 +195,7 @@
       "state": "waiting"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -206,26 +206,7 @@
       "id": "t10",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/website/src/agents.ts",
-          "apps/website/src/components/log-view.tsx",
-          "apps/website/src/plan-board.test.ts",
-          "apps/website/src/plan-board.ts",
-          "apps/website/src/routeTree.gen.ts",
-          "apps/website/src/routes/plans/$issue.tsx",
-          "apps/website/src/routes/plans/$owner/$name/$issue.tsx",
-          "apps/website/src/run-log.test.ts",
-          "apps/website/src/run-log.ts",
-          "apps/website/src/run-text.test.ts",
-          "apps/website/src/run-text.ts",
-          "apps/website/src/run-view.ts",
-          "apps/website/src/server/plans.ts",
-          "apps/website/src/styles.css"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
