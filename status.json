@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 1,
-      "tasks": 8
+      "tasks": 9
     },
     "needs_person": {
       "tasks": 0,
@@ -139,7 +139,7 @@
       "pr": 327,
       "reason": null,
       "review_counted": "e62a143e26865bcc2db8d210e7d56f41650a361a",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -157,7 +157,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -168,10 +168,10 @@
       "id": "t10",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -182,22 +182,7 @@
       "id": "t11",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "AGENTS.md",
-          "docs/agents/README.md",
-          "docs/agents/build.md",
-          "docs/agents/bump-deps.md",
-          "docs/agents/captain.md",
-          "docs/agents/environments.md",
-          "docs/agents/models.md",
-          "docs/agents/plan.md",
-          "docs/agents/rebase.md",
-          "docs/agents/triage.md"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     }
   ],
   "version": 1
