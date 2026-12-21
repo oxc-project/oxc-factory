@@ -173,7 +173,7 @@ export class RebaseQueueAgent extends DurableObject<Env> {
     }
     const answer = await this.ctx.blockConcurrencyWhile(() => this.#keep(entry));
     if (command && (answer.disposition === "started" || answer.disposition === "queued")) {
-      await this.#recordCommand(entry, answer.id);
+      await this.#recordCommand(entry, answer.id, "REBASE_WORKFLOW");
     }
     return answer;
   }
@@ -181,10 +181,12 @@ export class RebaseQueueAgent extends DurableObject<Env> {
   /**
    * Records the `/merge` command this entry came from in the filing object, so the sweep files one
    * whose run never answered it (`overdueCommand()`). A label's entry records nothing: the label
-   * is no comment, and the sweep files only a writer's command. Best effort: a record that cannot
-   * be written is logged, and the entry still runs.
+   * is no comment, and the sweep files only a writer's command. `workflow` is the Workflow that
+   * runs `run`, which the sweep reads the run's status through: the rebase's own, or the review
+   * workflow the rebase handed the entry to. Best effort: a record that cannot be written is
+   * logged, and the entry still runs.
    */
-  async #recordCommand(entry: QueueEntry, run: string): Promise<void> {
+  async #recordCommand(entry: QueueEntry, run: string, workflow: string): Promise<void> {
     const comment = entry.command?.commentId;
     if (comment === undefined) return;
     const repo = this.#repository;
@@ -194,7 +196,7 @@ export class RebaseQueueAgent extends DurableObject<Env> {
         issue: entry.pr,
         comment,
         run,
-        workflow: "REBASE_WORKFLOW",
+        workflow,
         agent: "rebase",
         at: Date.now(),
         limit: REBASE_RUN_MS + REBASE_QUEUE_WAIT_MS,
@@ -231,9 +233,10 @@ export class RebaseQueueAgent extends DurableObject<Env> {
         return;
       }
       // The review run is the one that now answers the entry's `/merge`: its record moves to it,
-      // so the sweep judges the run that is still working, not the rebase that handed it over.
+      // under the review workflow the sweep reads its status through, so the sweep judges the run
+      // that is still working, not the rebase that handed it over.
       await this.#clearCommand(head);
-      await this.#recordCommand(head, runId);
+      await this.#recordCommand(head, runId, "REVIEW_WORKFLOW");
       await this.ctx.storage.put(WAIT_KEY, { pr, workflow: "review", runId } satisfies Wait);
       await this.#arm();
       log("rebase-queue-with-review", { pr, runId });

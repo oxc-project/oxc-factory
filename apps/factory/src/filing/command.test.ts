@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vite-plus/test";
 import {
+  COMMAND_GRACE_MS,
   commandRecords,
   type CommandRecord,
   overdueCommand,
@@ -74,20 +75,21 @@ describe("the commands a queue records", () => {
 });
 
 describe("a command with no answer", () => {
-  it("is overdue once its run's own limits have passed", () => {
+  it("is overdue two hours past its run's own limits, and not before", () => {
+    // Its limits are two hours, and the sweep waits two hours past them.
     expect(overdueCommand(record(), NOW + 2 * HOUR, false)).toBe(false);
-    expect(overdueCommand(record(), NOW + 2 * HOUR + 1, false)).toBe(true);
-    // Two hours past its run's timeouts, as the sweep sees it.
-    expect(overdueCommand(record(), NOW + 4 * HOUR, false)).toBe(true);
+    expect(overdueCommand(record(), NOW + 2 * HOUR + 1, false)).toBe(false);
+    expect(overdueCommand(record(), NOW + 4 * HOUR, false)).toBe(false);
+    expect(overdueCommand(record(), NOW + 4 * HOUR + 1, false)).toBe(true);
   });
 
   it("is never overdue when its run has ended", () => {
-    expect(overdueCommand(record(), NOW + 4 * HOUR, true)).toBe(false);
+    expect(overdueCommand(record(), NOW + 4 * HOUR + 1, true)).toBe(false);
   });
 
   it("is overdue by its own agent's limits, not another's", () => {
     const captain = record({ run: "captain-12-d1", workflow: "CAPTAIN_WORKFLOW", limit: HOUR });
-    expect(overdueCommand(captain, NOW + HOUR + 1, false)).toBe(true);
-    expect(overdueCommand(record(), NOW + HOUR + 1, false)).toBe(false);
+    expect(overdueCommand(captain, NOW + HOUR + COMMAND_GRACE_MS + 1, false)).toBe(true);
+    expect(overdueCommand(record(), NOW + HOUR + COMMAND_GRACE_MS + 1, false)).toBe(false);
   });
 });

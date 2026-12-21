@@ -595,10 +595,11 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
 
   /**
    * The writer's commands no run has answered (§10): each record a review, captain or rebase
-   * queue kept in the object (`../filing/command.ts`), judged by its run's own limits. A command
-   * whose run has ended is dropped, since it was answered or the queue settled it; one still
-   * recorded past its limits is filed once and dropped, so a later sweep adds nothing. The read is
-   * a step of its own, and so is each issue's write, as every filing step is.
+   * queue kept in the object (`../filing/command.ts`), judged by its run's own limits and the two
+   * hours past them (`COMMAND_GRACE_MS`). A command whose run has ended is dropped, since it was
+   * answered or the queue settled it; one still recorded past those is filed once and dropped, so
+   * a later sweep adds nothing. The read is a step of its own, and so is each issue's write, as
+   * every filing step is.
    */
   async #commands(
     repo: string,
@@ -639,9 +640,9 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   }
 
   /**
-   * The recorded commands whose run has not ended and whose limits have passed, and it drops the
-   * ones whose run ended: nothing answers those now, and the queue that took them may have died
-   * before it could clear them.
+   * The recorded commands whose run has not ended and whose limits and the margin past them have
+   * passed, and it drops the ones whose run ended: nothing answers those now, and the queue that
+   * took them may have died before it could clear them.
    */
   async #readCommands(repo: string, runId: string, tick: number): Promise<CommandRecord[]> {
     const filing = filingAgent(this.env, repo);
@@ -659,10 +660,12 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   }
 
   /**
-   * Whether run `run` of `workflow` has ended: its Workflow status is one a run ends in, or no
-   * instance answers by its id (it never started, or its instance is past retention), so nothing
-   * answers its command. A record naming a Workflow this deployment does not bind is kept, not
-   * guessed at.
+   * Whether run `run` of `workflow` has ended: its Workflow status is one a run ends in. A run
+   * no instance answers by its id has not ended: a queue that took the command behind an active
+   * run holds it in its pending slot, and its run starts later under that id (`#recordCommand()`
+   * in `../run-queue.ts`), so its record waits for it — and a run that never starts is filed as
+   * unanswered once the record's limits pass. A record naming a Workflow this deployment does not
+   * bind is kept, not guessed at.
    */
   async #runHasEnded(workflow: string, run: string): Promise<boolean> {
     const binding = (this.env as unknown as Record<string, Workflow<unknown> | undefined>)[
@@ -673,7 +676,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
       const { status } = await (await binding.get(run)).status();
       return endedStatus(status);
     } catch (error) {
-      if (error instanceof Error && /not.?found/i.test(error.message)) return true;
+      if (error instanceof Error && /not.?found/i.test(error.message)) return false;
       throw error;
     }
   }

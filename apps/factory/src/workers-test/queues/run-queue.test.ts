@@ -384,6 +384,45 @@ describe("the run queue in workerd", () => {
     expect(await filing().commands()).toEqual([]);
   });
 
+  it("records a /fix that waits behind the pull request's active run", async () => {
+    const pr = 54;
+    const stub = await reviewAgent(pr);
+    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-54-d1" });
+    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-54-d2" });
+    const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${pr}`);
+    const first: ReviewTrigger = {
+      pr,
+      kind: "fix-command",
+      deliveryId: "d1",
+      commenter: "maintainer",
+      comment: 7010,
+    };
+    const second: ReviewTrigger = {
+      pr,
+      kind: "fix-command",
+      deliveryId: "d2",
+      commenter: "maintainer",
+      comment: 7011,
+    };
+
+    expect(await stub.enqueue(first)).toEqual({ disposition: "started", id: "review-54-d1" });
+    await pull.reached();
+    // The second /fix waits in the queue's one pending slot, and is recorded all the same: its
+    // record names the run that will answer it, which is not the one running now.
+    expect(await stub.enqueue(second)).toEqual({ disposition: "queued", id: "review-54-d2" });
+    expect(await filing().commands()).toMatchObject([
+      { issue: pr, comment: 7010, run: "review-54-d1", workflow: "REVIEW_WORKFLOW" },
+      { issue: pr, comment: 7011, run: "review-54-d2", workflow: "REVIEW_WORKFLOW" },
+    ]);
+
+    // The active run's end clears its own record only: the waiting command stays recorded until
+    // the run that answers it ends.
+    await stub.onWorkflowComplete("REVIEW_WORKFLOW", "review-54-d1");
+    expect((await filing().commands()).map((one) => one.run)).toEqual(["review-54-d2"]);
+    await stub.onWorkflowComplete("REVIEW_WORKFLOW", "review-54-d2");
+    expect(await filing().commands()).toEqual([]);
+  });
+
   it("records the captain's accepted mention, and clears it when its run ends", async () => {
     const issue = 53;
     const stub = await captainAgent(issue);

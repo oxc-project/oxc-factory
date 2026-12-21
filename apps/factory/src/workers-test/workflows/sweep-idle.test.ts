@@ -27,7 +27,7 @@ import type { CaptainAgent } from "../../captain/agent.ts";
 import type { Trigger as CaptainTrigger } from "../../captain/webhook.ts";
 import { ENVIRONMENT_PATH } from "../../environment.ts";
 import type { FilingAgent } from "../../filing/agent.ts";
-import type { CommandRecord } from "../../filing/command.ts";
+import { COMMAND_GRACE_MS, type CommandRecord } from "../../filing/command.ts";
 import { SELF_FILED_LABEL } from "../../filing/labels.ts";
 import { idlePullRequestReport, reportKey, unansweredCommandReport } from "../../filing/report.ts";
 import { sweepRunId } from "../../sweep/cron.ts";
@@ -113,7 +113,7 @@ function created(): number {
   ).length;
 }
 
-/** A recorded command, as a queue writes one, aged to be overdue at the tick. */
+/** A recorded command, as a queue writes one, aged past its limits and the margin at the tick. */
 function overdue(overrides: Partial<CommandRecord> = {}): CommandRecord {
   return {
     repo: REPO,
@@ -122,7 +122,7 @@ function overdue(overrides: Partial<CommandRecord> = {}): CommandRecord {
     run: "captain-7-d1",
     workflow: "CAPTAIN_WORKFLOW",
     agent: "captain",
-    at: TICK - LIMIT - 2 * HOUR,
+    at: TICK - LIMIT - COMMAND_GRACE_MS - MINUTE,
     limit: LIMIT,
     ...overrides,
   };
@@ -228,6 +228,33 @@ describe("the sweep's commands and idle pull requests in workerd", () => {
     const repeated = swept(await sweep(TICK + HOUR));
     expect(repeated.commands.filed).toEqual([]);
     expect(created()).toBe(1);
+  });
+
+  it("keeps the record of a command whose run has not started, and files it once past its limits", async () => {
+    await seedRepository();
+    // A review queue took this `/fix` behind the pull request's active run: the record names the
+    // run that will answer it, which has no instance yet (`enqueue()` answers `queued`).
+    await filing().recordCommand(
+      overdue({
+        issue: 9,
+        comment: 7010,
+        run: "review-9-d2",
+        workflow: "REVIEW_WORKFLOW",
+        agent: "review",
+        at: TICK,
+      }),
+    );
+
+    // No instance answers by its id, and its limits have not passed: the sweep keeps the record,
+    // so the command is still watched.
+    const waiting = swept(await sweep(TICK));
+    expect(waiting.commands.filed).toEqual([]);
+    expect(await filing().commands()).toMatchObject([{ run: "review-9-d2" }]);
+
+    // Its run never starts: once the limits and the margin past them pass, the sweep files it, once.
+    const filed = swept(await sweep(TICK + LIMIT + COMMAND_GRACE_MS + MINUTE));
+    expect(filed.commands.filed).toHaveLength(1);
+    expect(await filing().commands()).toEqual([]);
   });
 
   it("files a pull request a person has not touched for a day, and never one waiting for a merge", async () => {

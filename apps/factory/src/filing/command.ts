@@ -6,10 +6,10 @@
  * Triage and plan record nothing: neither takes a command, so nothing they start can go
  * unanswered that way.
  *
- * A command still recorded after its run's own limits have passed is one no run answered, and
- * the sweep files it (`overdueCommand()`), so the writer sees it without watching the run. The
- * queue that took it clears the record when its run ends (`FilingAgent.clearCommand()`), so a
- * command that was answered is never filed.
+ * A command still recorded two hours past its run's own limits is one no run answered, and the
+ * sweep files it (`overdueCommand()`), so the writer sees it without watching the run. The queue
+ * that took it clears the record when its run ends (`FilingAgent.clearCommand()`), so a command
+ * that was answered is never filed.
  *
  * Pure: no Durable Object, no I/O, so it is unit-tested beside this file.
  */
@@ -108,10 +108,18 @@ export function commandRecords(value: unknown): CommandRecord[] {
 }
 
 /**
- * Whether `record`'s command has had no answer: its run's own limits have passed and the run has
- * not ended (`ended`), so nothing will answer it now. A run that ended is the queue's to clear,
- * and the sweep files nothing for it.
+ * How long past its run's own limits a command must stay recorded before the sweep files it: two
+ * hours, a margin over limits that may under-count a run's turns. A captain's request may take six
+ * 30-minute turns where `CAPTAIN_RUN_MS` counts three, and a review may take a second 60-minute
+ * turn (`REVIEW_SANDBOX_RETRIES`), so a run still working is not filed as unanswered.
+ */
+export const COMMAND_GRACE_MS = 2 * 60 * 60_000;
+
+/**
+ * Whether `record`'s command has had no answer: its run's own limits and the two hours past them
+ * (`COMMAND_GRACE_MS`) have passed, and the run has not ended (`ended`), so nothing will answer
+ * it now. A run that ended is the queue's to clear, and the sweep files nothing for it.
  */
 export function overdueCommand(record: CommandRecord, now: number, ended: boolean): boolean {
-  return !ended && now - record.at > record.limit;
+  return !ended && now - record.at > record.limit + COMMAND_GRACE_MS;
 }

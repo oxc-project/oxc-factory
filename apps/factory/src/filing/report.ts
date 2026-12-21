@@ -415,7 +415,7 @@ export function idlePullRequestReport(input: { repo: string; pr: number }): Idle
 
 /**
  * The report a sweep files for a writer's command that has had no answer: one a queue recorded,
- * whose run is past its own timeouts and has not ended (`filing/command.ts`).
+ * whose run is two hours past its own timeouts and has not ended (`filing/command.ts`).
  */
 export function unansweredCommandReport(input: {
   repo: string;

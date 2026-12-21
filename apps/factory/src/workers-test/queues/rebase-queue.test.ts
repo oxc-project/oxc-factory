@@ -263,4 +263,40 @@ describe("the rebase queue in workerd", () => {
     await queue.entryDone(111, "merged", { workflow: "rebase", runId: "rebase-111-d1" });
     expect(await filing().commands()).toEqual([]);
   });
+
+  it("records a /merge under the review run it hands the entry to", async () => {
+    const queue = await rebaseQueue();
+    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-113-d1" });
+    const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/113`);
+    const command: Trigger = {
+      pr: 113,
+      kind: "merge-command",
+      deliveryId: "d1",
+      commenter: "maintainer",
+      commentId: 8101,
+    };
+
+    expect(await queue.add(command)).toEqual({ disposition: "started", id: "rebase-113-d1" });
+    await pull.reached();
+    expect((await filing().commands()).map((one) => one.workflow)).toEqual(["REBASE_WORKFLOW"]);
+
+    // The rebase handed the pull request to its review run: the record moves to the run that now
+    // answers the /merge, under the workflow the sweep reads that run's status through. A record
+    // naming the rebase workflow would be looked up there, read as an ended run, and dropped.
+    await queue.withReview(113, "review-113-abc");
+    expect(await filing().commands()).toMatchObject([
+      {
+        repo: REPO,
+        issue: 113,
+        comment: 8101,
+        run: "review-113-abc",
+        workflow: "REVIEW_WORKFLOW",
+        agent: "rebase",
+      },
+    ]);
+
+    // The review run reports the merge: the entry ends, and the record goes with it.
+    await queue.entryDone(113, "merged", { workflow: "review", runId: "review-113-abc" });
+    expect(await filing().commands()).toEqual([]);
+  });
 });
