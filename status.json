@@ -19,7 +19,7 @@
       "total": 12
     }
   },
-  "sandbox_ms": 46257404,
+  "sandbox_ms": 52156654,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -91,11 +91,11 @@
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
-      "head": null,
+      "head": "1c55a5ae35566bcf19550c84a710b9773276681d",
       "id": "t05",
-      "pr": null,
+      "pr": 293,
       "reason": null,
-      "state": "building"
+      "state": "in-review"
     },
     {
       "attempt": 0,
