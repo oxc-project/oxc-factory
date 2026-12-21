@@ -108,6 +108,7 @@ import {
   buildsMarker,
   buildsVersion,
   renderBuilds,
+  runBase,
   type TaskBuilds,
   websiteUrl,
   type FailureWhy,
@@ -274,6 +275,12 @@ interface Progress {
   startedAt: number;
   approvedSha: string | null;
   title: string | null;
+  /**
+   * The commit the run is based on, once prepare read it (`RunProgress.baseSha`): the default
+   * branch's head for a new build or a conflict round, the pull request's merge base for a
+   * review's or a writer's round. Null until then, and for a run that never reached prepare.
+   */
+  baseSha: string | null;
   /** The approved board's task ids, once load-task read it, whose sections the builds comment shows. */
   tasks: string[];
 }
@@ -370,6 +377,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       startedAt: event.timestamp.getTime(),
       approvedSha: null,
       title: null,
+      baseSha: null,
       tasks: [],
     };
     let result: BuildResult | null = null;
@@ -525,6 +533,32 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // rebuilds the task there, with the pull request's head kept in the clone for reference.
     const onPullRequest = fix?.cause === "review" || fix?.cause === "writer";
     const base = onPullRequest ? prepared.headSha : headSha;
+    // The commit the run is based on, which the scheduler judges a gate failure by
+    // (`RunProgress.baseSha`, `runBase()`): the default branch's head for a new build or a
+    // conflict round, and the pull request's merge base for a review's or a writer's round,
+    // read with the compare API, never main's head, since the round works on the pull request. A
+    // compare GitHub refuses records none, and the scheduler then reads the failure as it always
+    // did.
+    const mergeBase = onPullRequest
+      ? await step.do("run-base", GITHUB_RETRY, async (): Promise<string | null> => {
+          const { github } = await connectApp(this.#creds, this.#repo);
+          try {
+            const { data } = await github.rest.repos.compareCommitsWithBasehead({
+              ...this.#repo,
+              basehead: `${prepared.baseSha}...${prepared.headSha}`,
+              per_page: 1,
+            });
+            log("run-base", { runId, base: data.merge_base_commit.sha, head: prepared.headSha });
+            return data.merge_base_commit.sha;
+          } catch (error) {
+            const status = httpStatus(error);
+            if (status !== 404 && status !== 422) throw error;
+            log("run-base-refused", { runId, head: prepared.headSha, status }, "warn");
+            return null;
+          }
+        })
+      : null;
+    progress.baseSha = runBase({ onPullRequest, head: headSha, mergeBase });
     if (fix?.cause === "conflict") {
       // The prompt names the merge base GitHub reported: `git merge-base` finds nothing in the
       // shallow clone. Fail closed unless the clone holds it as an ancestor of the fetched head,
@@ -1842,6 +1876,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           runId,
           approvedSha: progress.approvedSha,
           title: progress.title,
+          baseSha: progress.baseSha,
           startedAt: progress.startedAt,
           update,
         });

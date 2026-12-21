@@ -26,6 +26,8 @@ const task = (state: TaskStatus["state"]): TaskStatus => ({
   failures: 0,
   fix_rounds: 1,
   conflict_rounds: 0,
+  fix_rounds_given_back: 0,
+  conflict_rounds_given_back: 0,
   fix_cause: state === "fixing" ? "review" : null,
   pr: 9,
   head: "a".repeat(40),

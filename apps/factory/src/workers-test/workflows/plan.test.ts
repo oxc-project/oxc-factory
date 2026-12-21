@@ -40,7 +40,12 @@ import type { FailureWhy, TaskProgress } from "../../build/progress.ts";
 import { currentRunId } from "../../build/trigger.ts";
 import type { FilingAgent } from "../../filing/agent.ts";
 import { SELF_FILED_LABEL } from "../../filing/labels.ts";
-import { buildFailureReport, planFailureReport, reportKey } from "../../filing/report.ts";
+import {
+  buildFailureReport,
+  mainRedReport,
+  planFailureReport,
+  reportKey,
+} from "../../filing/report.ts";
 import { appCredentials, connectApp, parseRepo } from "../../github.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
 import { planBoxLine, type Tick } from "../../plan/answers.ts";
@@ -1870,6 +1875,8 @@ const MERGED_PR = 4;
 const MERGED_HEAD = "2".repeat(40);
 /** The failure the task's last build attempt recorded: one of the kinds q2 names. */
 const ERROR: FailureWhy = { kind: "error", step: "implement", timeout: false };
+/** A gate failure: the factory's own check failed, so the advance reads the base's checks. */
+const GATE: FailureWhy = { kind: "gate", exitCode: 1 };
 
 /** The repository's filing records, as a step reaches them. */
 function filing(): DurableObjectStub<FilingAgent> {
@@ -1921,6 +1928,8 @@ function taskStatus(patch: Partial<TaskStatus>): TaskStatus {
     failures: 0,
     fix_rounds: 0,
     conflict_rounds: 0,
+    fix_rounds_given_back: 0,
+    conflict_rounds_given_back: 0,
     fix_cause: null,
     pr: null,
     head: null,
@@ -1994,7 +2003,12 @@ async function seedApprovedBoard(task: TaskStatus): Promise<string> {
  * Records in `t01`'s build agent that its run `runId` failed as `why` says, as the build Workflow
  * records it: the result the scheduler reads, and the typed failure in the task's progress record.
  */
-async function seedFailedRun(runId: string, approvedSha: string, why: FailureWhy): Promise<void> {
+async function seedFailedRun(
+  runId: string,
+  approvedSha: string,
+  why: FailureWhy,
+  baseSha?: string,
+): Promise<void> {
   const namespace = env.BUILD_AGENT as DurableObjectNamespace<BuildAgent>;
   await runInDurableObject(namespace.getByName(`${REPO}#${ISSUE}/t01`), async (_agent, state) => {
     const result: BuildResult = { status: "failed", retry: true, reason: "it threw", ms: 1000 };
@@ -2008,6 +2022,7 @@ async function seedFailedRun(runId: string, approvedSha: string, why: FailureWhy
           attempt: 2,
           round: null,
           cause: null,
+          ...(baseSha === undefined ? {} : { baseSha }),
           startedAt: 1,
           stage: "implementing",
           stageAt: 1,
@@ -2307,5 +2322,135 @@ describe("the plan Workflow's filing", () => {
     await run.waitForStatus("errored");
     expect(createdIssues()).toEqual([]);
     expect((await filing().ledger()).normal).toBe(0);
+  }, 120_000);
+  it("files main:red, holds the board, and builds again once a sweep released it", async () => {
+    const task = taskStatus({ state: "building", attempt: 1 });
+    const approvedSha = await seedApprovedBoard(task);
+    // The default branch's own checks are red on the head the run was based on.
+    const github = fakeGitHub();
+    github.seedBranchProtection("main", {
+      required_status_checks: { enforcement_level: "everyone", contexts: ["ci"] },
+    });
+    github.seedCheckRun({ sha: head, name: "ci", conclusion: "failure" });
+    await seedFailedRun(currentRunId(ISSUE, approvedSha, task), approvedSha, GATE, head);
+
+    const run = await open(advanceTrigger("hold-1"));
+    const held = (await run.step("advance")) as { actions: { kind: string }[] };
+    // The failure is the default branch's, not the task's: no retry is spent, and the hold
+    // keeps it from starting again.
+    expect(held).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", state: "waiting", failures: 0 }] },
+      mainRed: true,
+    });
+    expect(held.actions.map((action) => action.kind)).not.toContain("build");
+    const filed = (await run.step("advance-main-red")) as (number | null)[];
+    await run.waitForStatus("complete");
+    // One `main:red` issue, filed by the advance's own step through the helper, and the hold on.
+    expect(createdIssues()).toHaveLength(1);
+    expect(selfFiled()).toEqual(filed);
+    expect(await filing().keyed(reportKey(mainRedReport(REPO)))).toEqual({
+      repo: REPO,
+      issue: filed[0],
+    });
+    expect(await filing().mainHeld()).toBe(true);
+
+    // Main is green again, and a sweep's two green reads release the hold.
+    const fixed = await github.seedCommit({
+      message: "Fix the default branch",
+      parents: [head],
+      files: { "README.md": "fixed\n" },
+    });
+    github.seedBranch("main", fixed);
+    github.seedCheckRun({ sha: fixed, name: "ci", conclusion: "success" });
+    for (const now of [Date.now(), Date.now() + 60_000]) {
+      await filing().recordMain({ head: fixed, sha: fixed, state: "green", reader: "sweep", now });
+    }
+    expect(await filing().mainHeld()).toBe(false);
+
+    // The next advance builds the task again, with no writer's resume.
+    const again = await open(advanceTrigger("hold-2"));
+    const built = (await again.step("advance")) as { actions: { kind: string }[] };
+    expect(built).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", state: "building", attempt: 2, failures: 0 }] },
+      mainRed: false,
+    });
+    expect(built.actions).toContainEqual({
+      kind: "build",
+      task: "t01",
+      attempt: 2,
+      board: approvedSha,
+    });
+    await again.waitForStatus("complete");
+    expect(createdIssues()).toHaveLength(1);
+  }, 120_000);
+  it("treats a rate-limited checks read as unknown, so the retry is spent", async () => {
+    const task = taskStatus({ state: "building", attempt: 1 });
+    const approvedSha = await seedApprovedBoard(task);
+    const github = fakeGitHub();
+    github.seedBranchProtection("main", {
+      required_status_checks: { enforcement_level: "everyone", contexts: ["ci"] },
+    });
+    github.seedCheckRun({ sha: head, name: "ci", conclusion: "failure" });
+    await seedFailedRun(currentRunId(ISSUE, approvedSha, task), approvedSha, GATE, head);
+    // GitHub's rate limit on the checks read: unknown, never a failed advance (the step would
+    // otherwise be retried, and the retry would read the checks again).
+    github.failNext("GET", "/check-runs", 403, {
+      headers: {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(Math.floor((Date.now() - 60_000) / 1000)),
+      },
+      message: "API rate limit exceeded",
+    });
+
+    const run = await open(advanceTrigger("hold-3"));
+    expect(await run.step("advance")).toMatchObject({
+      kind: "ok",
+      // Unknown is not red: the scheduler goes on as it always did, and the retry is spent.
+      status: { tasks: [{ id: "t01", state: "building", attempt: 2, failures: 1 }] },
+      mainRed: false,
+    });
+    await run.waitForStatus("complete");
+    expect(await filing().mainHeld()).toBe(false);
+  }, 120_000);
+
+  it("holds nothing for a repository with self filing off", async () => {
+    // The default branch without the config file: self filing is off by default.
+    const github = fakeGitHub();
+    const off = await github.seedCommit({
+      message: "Drop the config",
+      parents: [head],
+      files: { "AGENTS.md": "# Agents\n" },
+    });
+    github.seedBranch("main", off);
+    github.seedBranchProtection("main", {
+      required_status_checks: { enforcement_level: "everyone", contexts: ["ci"] },
+    });
+    github.seedCheckRun({ sha: off, name: "ci", conclusion: "failure" });
+    // The object holds new builds: a repository that files nothing has no hold to read.
+    await filing().recordMain({
+      head: off,
+      sha: off,
+      state: "red",
+      reader: "sweep",
+      now: Date.now(),
+    });
+    expect(await filing().mainHeld()).toBe(true);
+
+    const task = taskStatus({ state: "building", attempt: 1 });
+    const approvedSha = await seedApprovedBoard(task);
+    await seedFailedRun(currentRunId(ISSUE, approvedSha, task), approvedSha, GATE, off);
+    const run = await open(advanceTrigger("hold-4"));
+    const advanced = (await run.step("advance")) as { status: { tasks: unknown[] } };
+    // The red base still spends no retry, and with no hold the task builds again at once.
+    expect(advanced.status.tasks[0]).toMatchObject({
+      id: "t01",
+      state: "building",
+      attempt: 2,
+      failures: 0,
+    });
+    await run.waitForStatus("complete");
+    expect(createdIssues()).toEqual([]);
   }, 120_000);
 });

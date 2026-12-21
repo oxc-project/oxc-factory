@@ -198,6 +198,11 @@ export type AmendRefusalKind =
   | "stopped"
   /** The board is on hold: it no longer passes the factory's checks. */
   | "on-hold"
+  /**
+   * The issue's title or body no longer matches the board's direction pin: the board was planned
+   * and approved for other words, and an amend keeps the pin (`amendBoardErrors()`).
+   */
+  | "direction-moved"
   /** The comment is gone: GitHub answers 404. */
   | "deleted"
   /** The comment changed after its delivery, or no longer holds a command. */
@@ -216,6 +221,8 @@ export type AmendRefusalKind =
   | "not-confirmable"
   /** A `drop` of a task other tasks depend on; the refusal names them. */
   | "depended-on"
+  /** A `drop` of the board's only task: a board holds at least one. */
+  | "last-task"
   /** An `add` on a board that holds `MAX_TASKS` tasks. */
   | "full"
   /** An `add` whose new id names an existing `factory/build-<issue>-<id>` branch or pull. */
@@ -231,6 +238,7 @@ const REASONS: Readonly<Record<Exclude<AmendRefusalKind, "depended-on">, string>
   "no-board": "the issue has no approved board",
   stopped: "the board is stopped",
   "on-hold": "the board is on hold",
+  "direction-moved": "the issue's title or body changed since the board was planned",
   deleted: `the ${PLAN_COMMAND} comment was deleted`,
   edited: `the ${PLAN_COMMAND} comment was edited after its delivery`,
   "not-on-board": "the board has no such task",
@@ -239,6 +247,7 @@ const REASONS: Readonly<Record<Exclude<AmendRefusalKind, "depended-on">, string>
   merged: "the task is merged",
   "not-editable": "a person builds the task or applies its diff",
   "not-confirmable": "the task does not wait for a confirm",
+  "last-task": "the task is the board's only task",
   full: `the board holds ${MAX_TASKS} tasks`,
   "id-taken": "the new task's id names an existing build branch or pull request",
 };
@@ -250,6 +259,8 @@ const ANSWERS: Readonly<Record<Exclude<AmendRefusalKind, "depended-on">, string>
     "the board is stopped, by a writer or because its budget ran out; resume it before changing a task",
   "on-hold":
     "the board is on hold, since it no longer passes the factory's checks; the status comment says why",
+  "direction-moved":
+    "the issue's title or body changed since the board was planned, and an amend keeps the direction the board was approved for; add `plan: run` to plan again",
   deleted: "the comment it was asked for is gone",
   edited: "the comment was edited after the factory received it; comment the command again",
   "not-on-board": "the board has no task with that id",
@@ -259,6 +270,8 @@ const ANSWERS: Readonly<Record<Exclude<AmendRefusalKind, "depended-on">, string>
   "not-editable":
     "a person builds the task or applies its diff, so it is not edited; drop it and add a new one",
   "not-confirmable": "the task does not wait for a confirm",
+  "last-task":
+    "the task is the board's only task, and a board keeps at least one; close the issue, or add `plan: run` to plan again",
   full: `the board already holds ${MAX_TASKS} tasks, the most a board may hold`,
   "id-taken": "the new task's id names an existing build branch or pull request",
 };
@@ -365,7 +378,7 @@ export function dependentsOf(tasks: readonly AmendTask[], task: string): string[
  * - `add`: `full` on a board that holds `MAX_TASKS` tasks;
  * - `edit`, `drop`, `confirm`: `not-on-board` for an id the board (or its status) does not hold,
  *   then the task's state (`stateRefusal()`), then, for a `drop`, the tasks that depend on it
- *   (`depended-on`, naming them).
+ *   (`depended-on`, naming them), and the board's only task (`last-task`).
  * The checks the run makes live are its own: the board approved, not stopped and not on hold, the
  * comment re-read, and an `add`'s new id against the existing build branches and pull requests.
  */
@@ -384,6 +397,7 @@ export function commandRefusal(
   if (command.command === "drop") {
     const dependents = dependentsOf(tasks, command.task);
     if (dependents.length > 0) return { kind: "depended-on", tasks: dependents };
+    if (tasks.length === 1) return { kind: "last-task" };
   }
   return null;
 }

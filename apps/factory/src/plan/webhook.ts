@@ -149,9 +149,9 @@ export function isPlanLabel(name: string): boolean {
  *   GitHub (`nextActions()`) and acts on it;
  * - `amend`: a writer commented a `/plan` command (`plan/amend-command.ts`) to change one task of
  *   the approved board; the trigger names only the comment and the sha256 of its delivered body,
- *   and the run re-reads the comment, checks that hash and parses it again. The amend run is later
- *   work of #264 (t05 to t07): until it lands, the workflow logs an `amend` trigger and does
- *   nothing else but end, as every run does, by advancing the board;
+ *   and the run re-reads the comment, checks that hash and parses it again. It drains every
+ *   `/plan` comment the board's mark has not passed, its own first (`#drainAmends()` in
+ *   `plan/workflow.ts`), and ends, as every run does, by advancing the board;
  * - `bump`: the weekly dependency upgrade (`BumpTrigger`). The `weekly` run the cron or
  *   `POST /run` starts filed or found the week's upgrade issue in a step, and enqueues this
  *   trigger on its plan agent; the run writes the

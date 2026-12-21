@@ -15,7 +15,14 @@ import { progressComments, websiteUrl } from "../build/progress.ts";
 import { withClosingLine } from "../build/report.ts";
 import { branchState, branchTip } from "../changes.ts";
 import { deploymentCaps, readRepositoryConfig } from "../environment.ts";
-import { planFailureReport, type Report } from "../filing/report.ts";
+import { readBaseChecks } from "../filing/checks.ts";
+import { filingEnabled } from "../filing/decide.ts";
+import {
+  mainRedReport,
+  planFailureReport,
+  type CheckState,
+  type Report,
+} from "../filing/report.ts";
 import { fileReport } from "../filing/step.ts";
 import { fixCommandProblem, fixRefusalBody } from "../fix-command.ts";
 import {
@@ -34,6 +41,7 @@ import {
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
 import { POLICY_PATH, type RepoPolicy } from "../policy.ts";
+import { isRateLimited } from "../review/pr.ts";
 import {
   CLEANUP_STEP,
   GITHUB_RETRY,
@@ -45,11 +53,15 @@ import {
 import type { SkillIndexEntry } from "../skills.ts";
 import type { PlanAgent } from "./agent.ts";
 import {
+  advanceMainRead,
+  baseFacts,
   buildPull,
   closedOutFact,
   carriedStatus,
   failureReports,
   fixRequestFact,
+  gateFailures,
+  holdFact,
   mayRemoveStop,
   mergedPaths,
   personMergeFact,
@@ -102,7 +114,21 @@ import {
   type CarryRun,
   type Resolved,
 } from "./answers.ts";
-import { carryOutputSchema, checkCarry, mergeCarry, type CarryOutput } from "./carry.ts";
+import {
+  carryOutputSchema,
+  checkCarry,
+  mergeAmend,
+  mergeCarry,
+  type CarryOutput,
+} from "./carry.ts";
+import {
+  amendCommentProblem,
+  amendRefusalReason,
+  commandRefusal,
+  isPlanCommand,
+  parsePlanCommand,
+  type AmendRefusal,
+} from "./amend-command.ts";
 import {
   blobText,
   isOwnRevision,
@@ -111,8 +137,10 @@ import {
   readBoardBranch,
   readHistory,
   treeFiles,
+  writeAmend,
   writeRevision,
   writeStatus,
+  type ApprovedBranch,
 } from "./branch.ts";
 import {
   checkLabeler,
@@ -136,8 +164,12 @@ import {
   questionsPrompt,
 } from "./prompt.ts";
 import {
+  amendMarker,
   boardChanges,
   closingMarker,
+  notedAmends,
+  renderAmendNotRun,
+  renderAmendRefused,
   renderAnswerNotes,
   renderBumpBuilding,
   renderCarryRefused,
@@ -169,6 +201,7 @@ import {
   closingPull,
   nextActions,
   type Action,
+  type BaseFacts,
   type ClosingPull,
   type MergedWork,
   type Notice,
@@ -176,7 +209,13 @@ import {
   type TaskFacts,
 } from "./schedule.ts";
 import { commentIdOf, minimizeSupersededAsks, openAsks, type AskKind } from "./asks.ts";
-import { RUNNING_STATES, STATUS_FILE, parseStatus, type BuildStatus } from "./status.ts";
+import {
+  RUNNING_STATES,
+  STATUS_FILE,
+  amendStatus,
+  parseStatus,
+  type BuildStatus,
+} from "./status.ts";
 import { rejectedStep, trackSteps } from "./track-steps.ts";
 import { areaCounts, treePaths, type TreeRead } from "./count.ts";
 import { checkPlan, checkQuestions } from "./fit.ts";
@@ -199,7 +238,7 @@ import {
   type LabelTrigger,
   type PlanTrigger,
 } from "./webhook.ts";
-import { labelNames } from "../webhook.ts";
+import { isBot, labelNames } from "../webhook.ts";
 
 /**
  * The board a `board.json` blob holds, or null when it does not parse: the bump run reads the
@@ -237,7 +276,60 @@ export type PlanResult =
   /** The weekly upgrade's board, which the factory approved as its own hand-off, builds. */
   | { status: "bump-building"; sha: string; by: string; commit: string; comment: string }
   | { status: "advanced"; tip: string; actions: number }
-  | { status: "on-hold"; reason: string; comment: string };
+  | { status: "on-hold"; reason: string; comment: string }
+  /** An amend run changed the approved board for its `/plan` comment: `tip` is the new revision. */
+  | { status: "amended"; tip: string; task: string; comment: number };
+
+/**
+ * Most `/plan` comments one drain handles (`#drainAmends()`). Each is read by its id and its
+ * author checked live, so a flood of comments costs one run a bounded number of calls; the rest
+ * stay above the board's mark and not answered, and the issue's next run drains them.
+ */
+const MAX_DRAINED = 20;
+
+/** The reason a `/plan drop` records on the board: the factory's own words, never the comment's. */
+const DROP_REASON = "dropped by a writer's /plan drop";
+
+/** What the drain did with one `/plan` comment. */
+type AmendOutcome =
+  /** The task left the board, in the revision `tip`. */
+  | { kind: "dropped"; comment: number; task: string; tip: string }
+  /** The factory answered with a note (`url`) and changed nothing but the mark. */
+  | { kind: "refused"; comment: number; reason: string; url: string }
+  /** A bot's comment, or one by someone who cannot push: no reply at all. */
+  | { kind: "silent"; comment: number };
+
+/** What one drain (`#drainAmends()`) did. */
+interface Drained {
+  /** Why it handled no comment, or null. */
+  skipped: string | null;
+  outcomes: AmendOutcome[];
+  /** The comments it left for the issue's next run, past `MAX_DRAINED`. */
+  left: number;
+  /** The board it changed, to show in the status comment; null when no task changed. */
+  shown: {
+    board: Board;
+    status: BuildStatus;
+    tip: string;
+    approvedSha: string;
+    approval: RecordedApproval;
+  } | null;
+}
+
+/** The approved board a drain acts on, as it reads it now. */
+type AmendBoard =
+  /** No board a `/plan` command can change: refused with `refusal`, nothing written. */
+  | { kind: "blocked"; refusal: AmendRefusal }
+  /** An approved board the scheduler has not written a status for yet: the comments wait. */
+  | { kind: "wait" }
+  | {
+      kind: "ok";
+      read: ApprovedBranch;
+      board: Board;
+      approval: ApprovalRecord;
+      status: BuildStatus;
+      policy: RepoPolicy;
+    };
 
 /** What an advance's main step found, and did to `status.json`. */
 type Advanced =
@@ -271,6 +363,11 @@ type Advanced =
        * or `needs-person` on a failure q2 names. Absent from a result recorded before it existed.
        */
       filings?: Report[];
+      /**
+       * Whether this advance read the default branch's current head red, so its own step files
+       * `main:red` (`#fileMainRed()`). Absent from a result recorded before it existed.
+       */
+      mainRed?: boolean;
     };
 
 /**
@@ -651,6 +748,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         await step.do("plan-ended", () => this.agent.planEnded(runId));
         if (this.#planning) await this.#planningLabel(step, runId, trigger.issue, "off");
         await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
+      } else if (trigger.kind === "amend") {
+        // A `/plan drop` starts no sandbox, but an amend's planner turn will (#264 t07): the
+        // cleanup is the amend run's from the start, so a sandbox never outlives one.
+        await step.do("cleanup", CLEANUP_STEP, () => this.agent.destroySandbox());
       }
       // Every run ends by advancing the board (the reconcile step), a failed one too, so an
       // advance the queue dropped behind this run loses nothing. After cleanup: it holds no
@@ -662,7 +763,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // status comment as is.
       if (
         failed &&
-        (trigger.kind === "plan" || trigger.kind === "answer" || trigger.kind === "tasks")
+        (trigger.kind === "plan" ||
+          trigger.kind === "answer" ||
+          trigger.kind === "tasks" ||
+          trigger.kind === "amend")
       ) {
         const cause: FailureCause = failed;
         try {
@@ -682,6 +786,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               statusRendered: reconciled?.status === "advanced",
               board,
               cause: failed,
+              amend: trigger.kind === "amend",
             });
             await upsertMarkedComment(
               github,
@@ -2953,19 +3058,374 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
-   * An amend run (`amend`, a writer's `/plan` command, `plan/amend-command.ts`). The run that
-   * re-reads the comment and changes the board is later work of #264 (t05 to t07); until then the
-   * trigger is logged and the run does nothing else, so a `/plan` comment can never start a plan
-   * run in its place. It posts nothing, touches no label and starts no sandbox, and ends, as every
-   * run does, by advancing the board (the reconcile step). Only the comment's id is logged, never
-   * its body or its hash.
+   * An amend run (`amend`, a writer's `/plan` command, `plan/amend-command.ts`): drains the issue's
+   * `/plan` comments (`#drainAmends()`), its own first among them, with the hash its delivery
+   * carried. It starts no sandbox and touches no label: the board keeps `plan: approved`, and the
+   * run ends, as every run does, by advancing the board (the reconcile step), so the other tasks
+   * go on building. Its result is what became of its own comment.
    */
   async #amend(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
-    const reason = "the factory does not run /plan commands yet";
-    await step.do("amend-not-run", async () => {
-      log("amend-not-run", { runId, comment: trigger.comment, sender: trigger.sender, reason });
+    const drained = await this.#drainAmends(step, runId, trigger.issue, "amend-drain", trigger);
+    const own = drained.outcomes.find((outcome) => outcome.comment === trigger.comment);
+    const result: PlanResult =
+      drained.skipped !== null
+        ? { status: "skipped", reason: drained.skipped }
+        : own === undefined
+          ? { status: "skipped", reason: "the /plan comment was handled already" }
+          : own.kind === "dropped"
+            ? { status: "amended", tip: own.tip, task: own.task, comment: own.comment }
+            : own.kind === "refused"
+              ? { status: "refused", reason: own.reason, comment: own.url }
+              : {
+                  status: "skipped",
+                  reason: "the comment's author cannot push, or is not a person",
+                };
+    await step.do("record-end", async () => {
+      log("run-end", { runId, ...result });
     });
-    return { status: "skipped", reason };
+    return result;
+  }
+
+  /**
+   * Handles every `/plan` comment on the issue that no run has handled yet, in id order: the one
+   * drain both an amend run and the reconcile step that ends every other run call, since the
+   * issue's queue keeps one pending run and a newer writer's trigger replaces it, so a `/plan`
+   * comment's own delivery can be dropped. The board records the highest comment id handled
+   * (`plans_read_through`), and the factory's note on a refused comment names it
+   * (`amendMarker()`): a comment at or below the mark, or one with a note, is never handled again,
+   * and one above it is, whether or not its delivery ran.
+   *
+   * Only comments written after the board's approval count: one from before it was refused by its
+   * own run, or asked about a board no one approved. Each is re-read by its id, never taken from a
+   * payload or the listing: `own` (an amend run's trigger) gives its comment the hash of the body
+   * it was delivered with, so an edit since is refused; a comment whose delivery was dropped has
+   * no hash and is handled from its re-read alone. Its author is checked live: a bot or someone who
+   * cannot push gets no reply at all, and the mark passes their comment.
+   *
+   * A command that cannot run gets one short note in fixed words (`renderAmendRefused()`,
+   * `renderAmendNotRun()`), and changes nothing but the mark: an issue with no approved board, a
+   * board on hold, stopped (by a writer or its budget) or whose direction pin no longer matches the
+   * issue (`plan/answers.ts` compares the same title and hash), and the command's own checks
+   * against the board (`commandRefusal()`). `/plan add`, `edit` and `confirm` are answered that
+   * the factory does not run them yet (#264 t06, t07). A `/plan drop` removes the task in code
+   * (`mergeAmend()`), keeps every other task's status (`amendStatus()`), and writes both files in
+   * one commit (`writeAmend()`); the status comment is then rendered from the new board and tip.
+   *
+   * One step: every attempt reads the board and the mark again, so a retry never handles a comment
+   * twice. A note is posted before the mark passes its comment, so a retry updates it.
+   */
+  async #drainAmends(
+    step: ThinkWorkflowStep,
+    runId: string,
+    issue: number,
+    name: string,
+    own: PlanTrigger | null,
+  ): Promise<Drained> {
+    const repo = this.#repository;
+    const drained = await step.do(name, GITHUB_RETRY, async (): Promise<Drained> => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const ownId = own?.comment;
+      const skip = (reason: string): Drained => {
+        log("amend-drain", { runId, issue, comment: ownId ?? null, skipped: reason });
+        return { skipped: reason, outcomes: [], left: 0, shown: null };
+      };
+      const { data: issueData } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: issue,
+      });
+      if (issueData.pull_request || issueData.state !== "open") {
+        return skip("the issue is not open");
+      }
+      const comments = await github.paginate(github.rest.issues.listComments, {
+        ...this.#repo,
+        issue_number: issue,
+        per_page: 100,
+      });
+      const noted = notedAmends(comments, botLogin, issue);
+      const listed = comments.filter(
+        (comment) =>
+          !noted.has(comment.id) &&
+          !isBot(comment.user ?? undefined) &&
+          isPlanCommand(comment.body),
+      );
+      const ownPending = ownId !== undefined && !noted.has(ownId);
+      // Most runs meet no `/plan` comment: they read no board for one.
+      if (listed.length === 0 && !ownPending) return skip("no /plan comment to handle");
+
+      const { data: repository } = await github.rest.repos.get(this.#repo);
+      const writers = new Map<string, Promise<boolean>>();
+      const canPush = (login: string) => {
+        const key = login.toLowerCase();
+        if (!writers.has(key)) writers.set(key, hasWriteAccess(github, this.#repo, login));
+        return writers.get(key)!;
+      };
+      // The policy at the default branch's head, read once, and only for an approved board.
+      let policy: Awaited<ReturnType<typeof readPolicyFile>> | null = null;
+      const readPolicy = async () => {
+        if (policy !== null) return policy;
+        const head = await branchTip(github, this.#repo, repository.default_branch);
+        if (head === null) {
+          throw new Error(`The default branch ${repository.default_branch} is missing`);
+        }
+        policy = await readPolicyFile(github, this.#repo, head, runId);
+        return policy;
+      };
+      const load = async (): Promise<AmendBoard> => {
+        const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
+        if (read.kind === "missing" || read.kind === "unapproved") {
+          return { kind: "blocked", refusal: { kind: "no-board" } };
+        }
+        if (read.kind === "problem") return { kind: "blocked", refusal: { kind: "on-hold" } };
+        const policy = await readPolicy();
+        if (!policy.ok) return { kind: "blocked", refusal: { kind: "on-hold" } };
+        const checked = checkApprovedBoard(
+          { board: read.board, approval: read.approval, status: read.status },
+          { repo, issue, approvedSha: read.approvedSha },
+          policy.policy,
+          STATUS_CAPS,
+        );
+        if (!checked.ok) return { kind: "blocked", refusal: { kind: "on-hold" } };
+        if (checked.status === null) return { kind: "wait" };
+        return {
+          kind: "ok",
+          read,
+          board: checked.board,
+          approval: checked.approval,
+          status: checked.status,
+          policy: policy.policy,
+        };
+      };
+      let current = await load();
+      // The scheduler writes the first status on the approval's own reconcile: until then the
+      // comments wait above the mark for the issue's next run.
+      if (current.kind === "wait") return skip("the approved board has no build status yet");
+
+      const startMark = current.kind === "ok" ? (current.board.plans_read_through ?? 0) : 0;
+      let mark = startMark;
+      // On an approved board, every comment above the mark written after the approval; on no
+      // board, only the run's own comment, which is answered and never marked.
+      const approvedAt = current.kind === "ok" ? Date.parse(current.approval.at) : Infinity;
+      const ids = new Set(
+        current.kind === "ok"
+          ? listed
+              .filter((comment) => comment.id > mark && Date.parse(comment.created_at) > approvedAt)
+              .map((comment) => comment.id)
+          : [],
+      );
+      if (ownPending && (current.kind !== "ok" || ownId > mark)) ids.add(ownId);
+      const queue = [...ids].sort((a, b) => a - b);
+      const handled = queue.slice(0, MAX_DRAINED);
+      const left = queue.length - handled.length;
+
+      // The board's stop and direction pin, read once: a stop or an edit of the issue while the
+      // drain runs is the next run's.
+      let stopped = false;
+      let moved = false;
+      if (current.kind === "ok" && handled.length > 0) {
+        const events = (await github.paginate(github.rest.issues.listEvents, {
+          ...this.#repo,
+          issue_number: issue,
+          per_page: 100,
+        })) as ListedEvent[];
+        stopped =
+          current.status.state === "stopped" ||
+          (await stopFact(events, labelNames(issueData.labels), canPush)) !== null;
+        const hash = await directionHash(issueData.title, issueData.body ?? "");
+        moved =
+          current.board.direction.title !== issueData.title ||
+          current.board.direction.sha256 !== hash;
+      }
+
+      const outcomes: AmendOutcome[] = [];
+      let dropped = false;
+      const note = async (id: number, body: string, reason: string): Promise<AmendOutcome> => {
+        const url = await upsertMarkedComment(
+          github,
+          this.#repo,
+          issue,
+          botLogin,
+          amendMarker(issue, id),
+          body,
+        );
+        log("amend-refused", { runId, issue, comment: id, reason, url });
+        return { kind: "refused", comment: id, reason, url };
+      };
+      const refuse = (id: number, refusal: AmendRefusal) =>
+        note(
+          id,
+          renderAmendRefused({ repo, issue, comment: id, refusal }),
+          amendRefusalReason(refusal),
+        );
+      const handle = async (id: number): Promise<AmendOutcome> => {
+        let live: Awaited<ReturnType<typeof github.rest.issues.getComment>>["data"] | null = null;
+        try {
+          live = (await github.rest.issues.getComment({ ...this.#repo, comment_id: id })).data;
+        } catch (error) {
+          if (httpStatus(error) !== 404) throw error;
+        }
+        // An id on another issue (or pull request) is not this board's to act on.
+        if (live !== null && !live.issue_url.endsWith(`/issues/${issue}`)) {
+          return { kind: "silent", comment: id };
+        }
+        const delivered = id === ownId ? own?.sha256 : undefined;
+        const problem = amendCommentProblem(live, delivered);
+        if (problem === "silent") return { kind: "silent", comment: id };
+        // A deleted comment names no author: the delivery's sender, checked live, stands for it.
+        const author = live?.user?.login ?? (id === ownId ? own?.sender : undefined);
+        if (author === undefined || !(await canPush(author))) {
+          return { kind: "silent", comment: id };
+        }
+        if (problem !== null) return refuse(id, problem);
+        const command = parsePlanCommand(live!.body);
+        if (command === null) return refuse(id, { kind: "edited" });
+        if (current.kind !== "ok") {
+          return refuse(id, current.kind === "blocked" ? current.refusal : { kind: "no-board" });
+        }
+        if (Date.parse(live!.created_at) <= approvedAt) return refuse(id, { kind: "no-board" });
+        if (stopped) return refuse(id, { kind: "stopped" });
+        if (moved) return refuse(id, { kind: "direction-moved" });
+        if (command.command !== "drop") {
+          const reason = `the factory does not run ${command.command} yet`;
+          return note(
+            id,
+            renderAmendNotRun({ repo, issue, comment: id, command: command.command }),
+            reason,
+          );
+        }
+        const { read, board, status } = current;
+        const states = new Map(status.tasks.map((task) => [task.id, task.state]));
+        const refusal = commandRefusal(command, board.tasks, states);
+        if (refusal !== null) return refuse(id, refusal);
+        const next = mergeAmend({
+          previous: board,
+          policy: current.policy,
+          amend: {
+            comment: id,
+            by: author,
+            run: runId,
+            task: command.task,
+            carry: {
+              summary: null,
+              changes: [],
+              adds: [],
+              drops: [{ id: command.task, reason: DROP_REASON }],
+              broader: null,
+            },
+            readThrough: Math.max(mark, id),
+          },
+        });
+        const tip = await writeAmend(github, this.#repo, {
+          repositoryId: repository.node_id,
+          issue,
+          read,
+          parent: read.tip,
+          policy: current.policy,
+          board: `${JSON.stringify(next, null, 2)}\n`,
+          // The tip it writes on keys the runs of a task the amend restarts; a drop restarts none.
+          status: amendStatus({ board, status }, next, read.tip),
+          message: `Drop ${command.task} from the board of #${issue}\n\nRun ${runId}, for comment ${id}.`,
+        });
+        dropped = true;
+        log("amend-dropped", {
+          runId,
+          issue,
+          comment: id,
+          task: command.task,
+          from: read.tip,
+          tip,
+        });
+        return { kind: "dropped", comment: id, task: command.task, tip };
+      };
+
+      // Whether the drain wrote since it last read the board: a write leaves the board it reads next.
+      let stale = false;
+      for (const id of handled) {
+        if (stale) {
+          current = await load();
+          stale = false;
+          if (current.kind !== "ok") {
+            log("amend-drain-stopped", { runId, issue, board: current.kind }, "warn");
+            break;
+          }
+        }
+        const outcome = await handle(id);
+        outcomes.push(outcome);
+        if (outcome.kind === "dropped") stale = true;
+        if (current.kind === "ok") mark = Math.max(mark, id);
+      }
+      if (stale) current = await load();
+      // The mark passes every comment handled since the last write: refused and silent ones too.
+      if (current.kind === "ok" && mark > (current.board.plans_read_through ?? 0)) {
+        const { read, board, status } = current;
+        const tip = await writeAmend(github, this.#repo, {
+          repositoryId: repository.node_id,
+          issue,
+          read,
+          parent: read.tip,
+          policy: current.policy,
+          board: `${JSON.stringify({ ...board, plans_read_through: mark }, null, 2)}\n`,
+          status,
+          message: `Mark the /plan comments of #${issue} handled\n\nRun ${runId}, through comment ${mark}.`,
+        });
+        log("amend-mark", { runId, issue, from: read.tip, tip, mark });
+      }
+      let shown: Drained["shown"] = null;
+      if (dropped) {
+        const after = await load();
+        if (after.kind === "ok") {
+          shown = {
+            board: after.board,
+            status: after.status,
+            tip: after.read.tip,
+            approvedSha: after.read.approvedSha,
+            approval: {
+              by: after.approval.by,
+              sha: after.read.approvedSha,
+              commit: after.read.approvalCommit,
+              at: after.approval.at,
+            },
+          };
+        }
+      }
+      log("amend-drain", {
+        runId,
+        issue,
+        comment: ownId ?? null,
+        from: startMark,
+        mark,
+        outcomes,
+        left,
+      });
+      if (left > 0) log("amend-drain-left", { runId, issue, left }, "warn");
+      return { skipped: null, outcomes, left, shown };
+    });
+
+    const shown = drained.shown;
+    if (shown !== null) {
+      // The status comment shows the new board and its amends at once; the reconcile's advance
+      // renders it again with what it starts.
+      await step.do(`${name}-status`, GITHUB_RETRY, async () => {
+        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        return upsertMarkedComment(
+          github,
+          this.#repo,
+          issue,
+          botLogin,
+          statusMarker(issue),
+          (comments) =>
+            renderStatus({
+              repo,
+              board: shown.board,
+              sha: shown.approvedSha,
+              branch: planBranch(issue),
+              approval: shown.approval,
+              build: { status: shown.status, tip: shown.tip },
+              links: this.#statusLinks(comments, botLogin, issue),
+            }),
+        );
+      });
+    }
+    return drained;
   }
 
   /**
@@ -3124,6 +3584,39 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
+   * The advance's `main:red` step (§1, §8): when this advance read the default branch's current
+   * head red, files `main:red` through `#file()`, in its own `step.do` — never through
+   * `#fileFailures()`'s, which runs only on a task the advance gave up on. One issue serves every
+   * board: the report's key names the repository, so a later red main comments on the issue the
+   * first one opened. Best effort (§12): a failure is logged, and the advance goes on.
+   */
+  async #fileMainRed(step: ThinkWorkflowStep, runId: string, red: boolean) {
+    if (!red) return;
+    await step
+      .do("advance-main-red", async () => {
+        let app;
+        try {
+          app = await connectApp(this.#creds, this.#repo);
+        } catch (error) {
+          log(
+            "filing-failed",
+            { runId, step: "advance-main-red", ...describeError(error) },
+            "warn",
+          );
+          return null;
+        }
+        const issues = await this.#file(app, runId, "advance-main-red", [
+          mainRedReport(this.#repository),
+        ]);
+        log("advance-main-red", { runId, issue: issues[0] ?? null });
+        return issues;
+      })
+      .catch(() => {
+        // Best effort: the step logs its own errors, and the advance goes on.
+      });
+  }
+
+  /**
    * The advance's registry step (§4): puts the board in the filing object's registry, the boards
    * the sweep watches, with its revision (the board branch's revisions at the advance's tip) and
    * approved sha, or removes it once the board is done or its issue is closed (`registryChange()`).
@@ -3174,8 +3667,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
-   * The reconcile step that ends every plan, approval and answer run: advances the board as an
-   * `advance` run would, so an advance trigger the queue dropped behind this run loses nothing.
+   * The reconcile step that ends every plan, approval, answer and amend run: drains the `/plan`
+   * comments no run has handled (`#drainAmends()`), then advances the board as an `advance` run
+   * would, so an advance trigger the queue dropped behind this run loses nothing.
    * The run's own result stands whatever this does; a failure is logged, and the next trigger
    * advances again.
    */
@@ -3184,6 +3678,19 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     runId: string,
     trigger: PlanTrigger,
   ): Promise<PlanResult | null> {
+    // First the `/plan` comments no run has handled (a delivery the queue dropped behind this
+    // run), so the advance below builds the board they leave.
+    try {
+      await this.#drainAmends(step, runId, trigger.issue, "reconcile-drain", null);
+    } catch (error) {
+      await step
+        .do("record-drain-failure", async () => {
+          log("amend-drain-failed", { runId, ...describeError(error) }, "warn");
+        })
+        .catch(() => {
+          // Best effort.
+        });
+    }
     try {
       return await this.#advance(step, runId, {
         issue: trigger.issue,
@@ -3460,6 +3967,59 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         };
       }
 
+      // A gate failure's base (§1, §8): the default branch's own checks on the commit the run was
+      // based on, read once per base. Red means the failure is the default branch's, not the
+      // task's, so the scheduler spends no retry and no round on it. On a red base the advance
+      // reads the default branch's current head too, which is what the hold is judged by and the
+      // head a free retry is granted for. A rate-limited read is unknown, never a failed advance.
+      const config = await readRepositoryConfig(github, this.#repository, runId);
+      const filing = filingEnabled(config);
+      const readChecks = async (
+        sha: string,
+      ): Promise<{ head: string | null; state: CheckState }> => {
+        try {
+          return await readBaseChecks(github, this.#repo, defaultBranch, sha);
+        } catch (error) {
+          if (!isRateLimited(error)) throw error;
+          log(
+            "advance-base-checks-limited",
+            { runId, issue, sha, ...describeError(error) },
+            "warn",
+          );
+          return { head: null, state: "unknown" };
+        }
+      };
+      const bases = new Map<string, { state: CheckState; main: BaseFacts["main"] }>();
+      let redHead = false;
+      for (const { task: id, base } of gateFailures(tasks)) {
+        let read = bases.get(base);
+        if (read === undefined) {
+          const baseRead = await readChecks(base);
+          let main: BaseFacts["main"] = null;
+          if (baseRead.state === "red" && baseRead.head !== null) {
+            const headRead = await readChecks(baseRead.head);
+            main = { head: baseRead.head, state: headRead.state };
+            // The advance reports its own read of the head: a red one starts the hold, and only
+            // the sweep's green reads release it (`recordMainRead()` in `filing/main.ts`).
+            if (filing) {
+              await filingAgent(this.env, repo).recordMain(
+                advanceMainRead(baseRead.head, headRead.state, Date.now()),
+              );
+            }
+            if (headRead.state === "red") redHead = true;
+          }
+          read = { state: baseRead.state, main };
+          bases.set(base, read);
+        }
+        const factsOf = tasks[id];
+        if (factsOf) tasks[id] = { ...factsOf, base: baseFacts({ sha: base, ...read }) };
+      }
+
+      // The hold (§8): the filing object's red-main record, read here, after this advance's own
+      // head read is recorded. A failed read fails the step, so it is retried, and is never read
+      // as "no hold". With `agents.self_filing` off there is no hold.
+      const hold = await holdFact(config, () => filingAgent(this.env, repo).mainHeld());
+
       // A person's merged pull request that named a task (`personBuildLine()`): read live here,
       // with its merger's write access, never trusted from the trigger.
       const personPull =
@@ -3477,7 +4037,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const schedule = nextActions(
         board,
         status,
-        { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks, merged },
+        { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks, merged, hold },
         read.approvedSha,
       );
       let tip = read.tip;
@@ -3501,7 +4061,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         carried,
         state: schedule.status.state,
         measures: schedule.status.measures,
-        facts: { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks, merged },
+        facts: {
+          stop,
+          resume,
+          closedOut,
+          personMerge,
+          fixRequest,
+          standingFixes,
+          tasks,
+          merged,
+          hold,
+        },
         actions: schedule.actions,
       });
       // Each task this advance marks stale, with the paths that mark it: the issue, the task, the
@@ -3561,6 +4131,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         closing: schedule.closing,
         closedBy,
         filings,
+        // Only with `agents.self_filing` on does the advance file anything at all.
+        mainRed: filing && redHead,
       };
     });
 
@@ -3583,6 +4155,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     }
 
     await this.#fileFailures(step, runId, advanced.filings ?? []);
+    await this.#fileMainRed(step, runId, advanced.mainRed === true);
     // The status names each attempt before it starts, so a dispatch lost here is sent again by
     // the next advance, and a repeat starts nothing new.
     const builds = advanced.actions.filter(

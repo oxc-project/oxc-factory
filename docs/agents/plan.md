@@ -211,7 +211,7 @@ Before approval, quote-reply a task (above) to change it. To change more than a 
 
 ### The queue
 
-The plan, approval, answer and tasks runs of an issue share one queue, so they never overlap. While a run is active, the queue keeps one more. A newer label replaces the waiting run. Nothing is posted about the replaced run, so remove the label and add it again if it still applies.
+The plan, approval, answer, tasks and amend runs of an issue share one queue, so they never overlap. While a run is active, the queue keeps one more. A newer label replaces the waiting run. Nothing is posted about the replaced run, so remove the label and add it again if it still applies.
 
 ## Building an approved board
 
@@ -228,6 +228,17 @@ The plan agent schedules the build. It acts each time something that the board w
 - The factory labels the issue `plan: building` while it builds. It comments when a task needs a person, a pull request is ready to merge, or the board stopped. A done board asks no one: the closing comment below says so. That comment is a GitHub `[!IMPORTANT]` alert headed "Needs a writer" (as the "Plan ready" ask is). It lists every ask that is still open, not only the new ones. So the previous one is minimized as outdated. It is also minimized once nothing is asked any more. This is best effort: a failure is logged as `asks-minimize-failed`.
 - `plan: stop`, added by someone who can push, starts nothing new. Running attempts finish, and open pull requests stay open. Adding `plan: approved` again resumes. Failed tasks get one more attempt, and the board gets one more budget of twelve sandbox-hours if it was used up.
 - `plan: run` on a board with work in flight is refused until the board is stopped and nothing still runs. A new revision keeps merged tasks whose work did not change. It builds nothing until it is approved.
+
+### Changing an approved board
+
+A writer changes one task of an approved board with a `/plan` command, the first line of a comment on the issue. The board stays approved and keeps building; no label changes.
+
+- `/plan drop tNN` removes the task with no planner and no sandbox. Every other task keeps its status, its runs and its pull request, and the approval stands. The board and its status are written in one commit on the board branch, and the status comment shows the change under "Amends": the comment, its author, the tasks it changed and the run. The next advance goes on building the other tasks.
+- `/plan add`, `/plan edit tNN` and `/plan confirm tNN` are not run yet: the factory answers with a note saying so and changes nothing.
+
+The factory re-reads the comment by its id and checks its author's write access live. A bot or someone who cannot push gets no reply. A command it does not run gets one short note in fixed words, never the comment's own: the issue has no approved board, the board is stopped (by a writer or because its budget ran out) or on hold, the issue's title or body changed since the board was planned, the comment was edited after GitHub delivered it, or the command does not fit the task (it is building, in review, merged, other tasks depend on it, or it is the board's only task).
+
+No `/plan` comment is lost or handled twice. The queue keeps one waiting run, so a second `/plan` comment, or a label, can replace a comment's own run. The board records the highest comment id handled (`plans_read_through`), and the amend run, and the reconcile step that ends every other plan run, handle every `/plan` comment above it written after the approval, in id order, at most 20 a run. A comment at or below the mark, or one the factory answered with a note, is never handled again.
 
 ### A merge into the default branch
 

@@ -96,8 +96,9 @@ export const AUTHOR_REPLY_TEXT = "<any comment>";
 /**
  * One `/plan` command's entry (`plan/amend-command.ts`). The four share who may use them, how that
  * is checked, the blocks every one of them meets and what a refusal does; `blocks` adds the
- * command's own. The amend run that acts on them is later work of #264 (t05 to t07), so the first
- * block says that, until each command's run lands and takes it out.
+ * command's own. The amend run acts on `drop` (#264 t05); `add`, `edit` and `confirm` are later
+ * work (t06, t07), so their first block says the factory answers them with a note and changes
+ * nothing, until each command's path lands and takes it out.
  */
 function planCommandEntry(
   command: PlanSubcommand,
@@ -114,9 +115,14 @@ function planCommandEntry(
     checked:
       "the issue's queue calls `hasWriteAccess()` live for the comment's sender, and the amend run re-reads the comment by id, compares its body with the sha256 of the one delivered, and checks its author's write access again",
     blocks: [
-      "today, every one: the amend run that acts on the command is not built yet, so the factory logs it, changes nothing and replies nothing",
+      ...(command === "drop"
+        ? []
+        : [
+            "today, every one: the amend run does not run this command yet, so it answers with a note saying so (`renderAmendNotRun()`) and changes nothing",
+          ]),
       `no approved board, or one stopped (by a writer's \`${PLAN_LABELS.stop.name}\` or because its budget ran out) or on hold`,
       "a comment deleted, or edited after the factory received it",
+      "an issue whose title or body changed since the board was planned: an amend keeps the direction the board was approved for",
       ...blocks,
       "a bot's comment, a closed issue, an issue with no plan label, or a pull request: the route drops it in silence",
     ],

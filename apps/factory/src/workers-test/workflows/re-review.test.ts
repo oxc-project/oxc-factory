@@ -175,6 +175,8 @@ function statusText(approvedSha: string, head: string): BuildStatus {
         failures: 0,
         fix_rounds: 1,
         conflict_rounds: 0,
+        fix_rounds_given_back: 0,
+        conflict_rounds_given_back: 0,
         fix_cause: null,
         pr: PR,
         head,

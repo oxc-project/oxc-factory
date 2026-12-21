@@ -4,6 +4,12 @@
  */
 import { z } from "zod";
 import { fence, inlineCode, neutralize } from "../markdown.ts";
+import {
+  PLAN_COMMAND,
+  amendRefusalBody,
+  type AmendRefusal,
+  type PlanSubcommand,
+} from "./amend-command.ts";
 import { planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
 import {
   BOARD_FILE,
@@ -11,6 +17,7 @@ import {
   clip,
   planOutputSchema,
   questionsOutputSchema,
+  type AmendEntry,
   type Board,
   type BoardAnswer,
   type BoardChanges,
@@ -853,6 +860,88 @@ function changeLines(repo: string, sha: string, changes: BoardChanges): string[]
 }
 
 /**
+ * Most amends the status comment lists, the newest; a line before them counts the earlier ones,
+ * which `board.json` keeps (its record is cumulative since the approval). `fit.ts` charges this
+ * many at their longest (`worstStatusBytes()`), so the record's length never grows the comment.
+ */
+export const MAX_SHOWN_AMENDS = 3;
+
+/**
+ * Most task ids one amend line names; the rest are counted. An edit can reach every task of a
+ * board as a follow-on, so the line's length is bounded here, not by the board.
+ */
+export const MAX_AMEND_IDS = 4;
+
+/** A task id as an amend line names it: only an id the board could hold, so no other text passes. */
+const AMEND_TASK_ID = /^t\d{2}$/;
+
+/** A run id the amend line may put in a URL: a Workflow instance id's characters. */
+const RUN_ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+/**
+ * What one amend changed, as its line says it: the tasks it dropped, changed, changed as a
+ * follow-on and added, each by id, at most `MAX_AMEND_IDS`, the rest counted. Never a reason: a
+ * drop's is the factory's, but an edit's comes from the planner, and the board page shows it.
+ */
+function amendChanges(entry: AmendEntry): string {
+  const { record } = entry;
+  const dropped = new Set(record.drops.map((drop) => drop.id));
+  const groups: [string, string[]][] = [
+    ["dropped", record.drops.map((drop) => drop.id)],
+    ["changed", record.named.filter((id) => !dropped.has(id))],
+    ["changed as a follow-on", record.follow_ons.map((followOn) => followOn.id)],
+    ["added", record.adds.map((add) => add.id)],
+  ];
+  let left = MAX_AMEND_IDS;
+  let hidden = 0;
+  const parts: string[] = [];
+  for (const [verb, ids] of groups) {
+    const valid = ids.filter((id) => AMEND_TASK_ID.test(id));
+    const shown = valid.slice(0, left);
+    hidden += valid.length - shown.length;
+    left -= shown.length;
+    if (shown.length > 0) parts.push(`${verb} ${shown.map((id) => `\`${id}\``).join(", ")}`);
+  }
+  if (hidden > 0) parts.push(`and ${hidden} more`);
+  return parts.length > 0 ? parts.join("; ") : "changed nothing";
+}
+
+/**
+ * One amend's line: the `/plan` comment it came from, its author, what it changed and the amend
+ * run, linked to the website's run page when there is one. Only the factory's own record: ids,
+ * a login in a code span and a run id, never the comment's words.
+ */
+function amendLine(entry: AmendEntry, website: string | null): string {
+  // The comment is on this issue, so its anchor alone links it, and the line stays short.
+  const comment = `[Comment](#issuecomment-${entry.comment})`;
+  const run =
+    website && RUN_ID.test(entry.run)
+      ? `[run](${website}/agents/plan/runs/${entry.run})`
+      : `run ${inlineCode(entry.run)}`;
+  return `- ${comment} by ${inlineCode(entry.by)}: ${amendChanges(entry)} (${run}).`;
+}
+
+/**
+ * The amends section of an approved board's status comment: what each `/plan` command changed
+ * since the approval, newest last, at most `MAX_SHOWN_AMENDS` of them. Empty for a board no
+ * amend has touched.
+ */
+function amendLines(board: Board, links: StatusLinks | null): string[] {
+  const amends = board.amend ?? [];
+  if (amends.length === 0) return [];
+  const shown = amends.slice(-MAX_SHOWN_AMENDS);
+  const earlier = amends.length - shown.length;
+  return [
+    "#### Amends",
+    "",
+    `Changed since the approval by writers' \`${PLAN_COMMAND}\` commands, newest last.${earlier > 0 ? ` ${earlier} earlier ${earlier === 1 ? "amend is" : "amends are"} in \`${BOARD_FILE}\`.` : ""}`,
+    "",
+    ...shown.map((entry) => amendLine(entry, links?.website ?? null)),
+    "",
+  ];
+}
+
+/**
  * The status comment: the board at `sha`, with how to approve it, or the approval, and once the
  * scheduler tracks the approved board, its build status (`build`: `status.json` at the board
  * branch's tip `tip`). A questions revision, which plans no task yet, shows its outline and its
@@ -939,6 +1028,8 @@ function statusBody(
   if (board.what_changed !== undefined) {
     lines.push(...changeLines(repo, sha, board.what_changed));
   }
+  // Only an approved board is amended; one waiting for approval never shows a record.
+  if (approval) lines.push(...amendLines(board, links));
   const feedback = board.feedback ?? [];
   if (feedback.length > 0) {
     lines.push(
@@ -1381,7 +1472,8 @@ export function failureSummary(cause: FailureCause): string {
     step === "labels" ||
     step?.startsWith("status") ||
     step === "comment" ||
-    step === "answer-notes"
+    step === "answer-notes" ||
+    step?.startsWith("amend-")
   ) {
     return `writing to GitHub failed${late}`;
   }
@@ -1409,7 +1501,8 @@ export function renderStatusFailed(
 }
 
 /**
- * Where a failed plan or answer run says it failed, and what it says. The status comment keeps
+ * Where a failed plan, answer or amend run says it failed, and what it says. An amend run says it
+ * in its own comment, always. Otherwise the status comment keeps
  * what it shows whenever it shows something worth keeping: the build status, when the run's
  * reconcile step (which runs first) rendered it (`statusRendered`), or a board that can still be
  * answered or approved (`board: "shown"`: the tip's, unless it waits for a re-plan, or the
@@ -1424,9 +1517,23 @@ export function failureNotice(input: {
   statusRendered: boolean;
   board: "shown" | "not-shown" | "unknown";
   cause?: FailureCause | null;
+  /**
+   * An amend run's failure (a writer's `/plan` command): it never replaces the status comment,
+   * which shows the approved board an amend changes, and says how the command is retried.
+   */
+  amend?: boolean;
 }): { marker: string; body: string } {
   const { issue, runId, statusRendered, board } = input;
   const cause = input.cause ?? null;
+  if (input.amend) {
+    return {
+      marker: runMarker(runId),
+      body: [
+        runMarker(runId),
+        `${failedAt("This amend run", cause)}. See the run log (\`${runId}\`). The status comment shows the board as it stands. A \`${PLAN_COMMAND}\` comment the factory has not answered is handled by the issue's next plan run.`,
+      ].join("\n"),
+    };
+  }
   if (!statusRendered && board === "not-shown") {
     return { marker: statusMarker(issue), body: renderStatusFailed(issue, runId, cause) };
   }
@@ -1591,6 +1698,73 @@ export function renderTasksNotStarted(marker: string): string {
   return [
     marker,
     `Every design question has an answer, but the factory could not start planning the tasks: another run was waiting. If that run does not plan them, add \`${PLAN_LABELS.run.name}\`.`,
+  ].join("\n");
+}
+
+/**
+ * Marks the factory's one answer to a `/plan` comment, by the comment's id: every run that handles
+ * the comment updates the same note, and a comment the factory has answered is never handled again
+ * (`plan/workflow.ts`'s drain), even when its board could not record the mark.
+ */
+export function amendMarker(issue: number, comment: number): string {
+  return `<!-- oxc-factory:plan amend issue=${issue} comment=${comment} -->`;
+}
+
+/**
+ * The `/plan` comments the factory has answered on `issue`: the ids its own notes name
+ * (`amendMarker()`), read only from comments by `botLogin`, so no one else's text marks a comment
+ * as handled.
+ */
+export function notedAmends(
+  comments: readonly { user?: { login: string } | null; body?: string | null }[],
+  botLogin: string,
+  issue: number,
+): Set<number> {
+  const pattern = new RegExp(`<!-- oxc-factory:plan amend issue=${issue} comment=(\\d+) -->`);
+  const noted = new Set<number>();
+  for (const comment of comments) {
+    if (comment.user?.login !== botLogin) continue;
+    const match = pattern.exec(comment.body ?? "");
+    if (match) noted.add(Number(match[1]));
+  }
+  return noted;
+}
+
+/** The `/plan` comment a note answers, as a link the factory builds from its own ids. */
+function amendCommentLink(repo: string, issue: number, comment: number): string {
+  return `[this comment](https://github.com/${repo}/issues/${issue}#issuecomment-${comment})`;
+}
+
+/**
+ * The note an amend run posts when it does not run a writer's `/plan` command: the comment it
+ * answers, then the refusal in fixed words (`amendRefusalBody()`), never the comment's own words
+ * and no login, so it pings no one.
+ */
+export function renderAmendRefused(input: {
+  repo: string;
+  issue: number;
+  comment: number;
+  refusal: AmendRefusal;
+}): string {
+  return [
+    amendMarker(input.issue, input.comment),
+    `Re ${amendCommentLink(input.repo, input.issue, input.comment)}: ${amendRefusalBody(input.refusal)}`,
+  ].join("\n");
+}
+
+/**
+ * The note an amend run posts for a `/plan add`, `/plan edit` or `/plan confirm` it does not run
+ * yet (#264 t06 and t07 build them): one fixed sentence naming the command, and the board stands.
+ */
+export function renderAmendNotRun(input: {
+  repo: string;
+  issue: number;
+  comment: number;
+  command: Exclude<PlanSubcommand, "drop">;
+}): string {
+  return [
+    amendMarker(input.issue, input.comment),
+    `Re ${amendCommentLink(input.repo, input.issue, input.comment)}: The factory did not change the board for this ${PLAN_COMMAND} command: it does not run \`${PLAN_COMMAND} ${input.command}\` yet. The board stands as it was.`,
   ].join("\n");
 }
 
