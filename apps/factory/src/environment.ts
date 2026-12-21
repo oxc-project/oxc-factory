@@ -502,7 +502,10 @@ export type RepositoryConfig = z.infer<typeof configSchema>;
 export const DEFAULT_CONFIG: RepositoryConfig = configSchema.parse({});
 
 const environmentSchema = z.strictObject({
-  /** A bash script, run with `set -e` in the workspace on the default branch's commit. */
+  /**
+   * A bash script, run with `set -e` in the workspace on the default branch's commit. The runner
+   * backend does not run it: the sandbox workflow's own setup steps took its place.
+   */
   setup: z.string().min(1).max(8000),
   /** Non-secret variables for the setup and every later command in the sandbox. */
   env: z
@@ -802,19 +805,27 @@ export function buildRetryMs(failure: BuildFailure): number {
 export type EnvironmentStart =
   | { action: "restore"; snapshot: StoredSnapshot }
   | { action: "build" }
-  | { action: "skip"; reason: string };
+  | { action: "skip"; reason: string }
+  /** The runner backend, which has no snapshot to restore and none to build. */
+  | { action: "runner" };
 
 /**
  * Restore the repository's snapshot when it matches `key` and is under the age limit
  * (`chooseSandboxSource()`, which also ages it by the tools it was built on); otherwise build it,
  * unless a build with the same key failed within its retry window (`buildRetryMs()`).
+ *
+ * A sandbox on `backend`'s runner never restores and never builds: the workflow's own setup steps
+ * took the environment's place, so `.agents/environment.json`'s `setup` is unused there and every
+ * job starts from the runner's own image. Its `env` still applies.
  */
 export function chooseEnvironmentStart(
   stored: StoredSnapshot | null,
   failure: BuildFailure | null,
   key: string,
   now: number,
+  backend: SandboxBackend,
 ): EnvironmentStart {
+  if (backend === "runner") return { action: "runner" };
   const source: SandboxSource = chooseSandboxSource(stored, key, now);
   if (source.from === "snapshot") return { action: "restore", snapshot: source.snapshot };
   if (failure?.key === key && now - failure.at < buildRetryMs(failure)) {

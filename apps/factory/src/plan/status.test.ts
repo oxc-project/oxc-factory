@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { Board, BoardTask } from "./board.ts";
-import { BOARD_BUDGET_MS, STATUS_CAPS } from "./schedule.ts";
+import { worstTask } from "./fit.ts";
+import { BOARD_BUDGET_MS, MAX_CONFLICT_ROUNDS, MAX_FIX_ROUNDS, STATUS_CAPS } from "./schedule.ts";
 import {
   amendStatus,
   carryStatus,
@@ -389,5 +390,83 @@ describe("a stale mark", () => {
     const carried = carryStatus(previous, b, SHA2, BOARD_BUDGET_MS);
     expect(carried.tasks[0]!.stale).toBeUndefined();
     expect(parseStatus(JSON.stringify(carried), b, SHA2, STATUS_CAPS)).toMatchObject({ ok: true });
+  });
+});
+
+describe("the rounds given back", () => {
+  it("starts every task with none, and reads a status written before them as none", () => {
+    const b = board([task("t01")]);
+    const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    expect(status.tasks[0]).toMatchObject({
+      fix_rounds_given_back: 0,
+      conflict_rounds_given_back: 0,
+    });
+    // A status an earlier factory wrote names neither field, and still parses.
+    const older = {
+      ...status,
+      tasks: status.tasks.map(
+        ({ fix_rounds_given_back: _fix, conflict_rounds_given_back: _conflict, ...task }) => task,
+      ),
+    };
+    const parsed = parseStatus(JSON.stringify(older), b, SHA, STATUS_CAPS);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.ok && parsed.status.tasks[0]).toMatchObject({
+      fix_rounds_given_back: 0,
+      conflict_rounds_given_back: 0,
+    });
+  });
+
+  it("accepts a status past the cap when the give-back covers it, and refuses one it does not", () => {
+    const b = board([task("t01")]);
+    // One round given back: the cap counts two spent, so the status is one the checks accept.
+    const covered = statusOf(b, [{ fix_rounds: MAX_FIX_ROUNDS + 1, fix_rounds_given_back: 1 }]);
+    expect(check(b, covered)).toMatchObject({ ok: true });
+    const over = statusOf(b, [{ fix_rounds: MAX_FIX_ROUNDS + 1 }]);
+    expect(check(b, over)).toMatchObject({ ok: false });
+    // A conflict round refunds the conflict cap, never the fix rounds'.
+    const conflict = statusOf(b, [
+      { conflict_rounds: MAX_CONFLICT_ROUNDS + 1, conflict_rounds_given_back: 1 },
+    ]);
+    expect(check(b, conflict)).toMatchObject({ ok: true });
+    // More rounds given back than spent cannot be right.
+    const tooMany = statusOf(b, [{ fix_rounds: 1, fix_rounds_given_back: 2 }]);
+    expect(check(b, tooMany)).toMatchObject({
+      ok: false,
+      errors: expect.arrayContaining([expect.stringContaining("2 fix rounds given back, of 1")]),
+    });
+  });
+
+  it("starts a re-planned and an amended task with none, and keeps an untouched entry", () => {
+    const b = board([task("t01"), task("t02")]);
+    const previous = {
+      board: b,
+      status: statusOf(b, [
+        { state: "merged", attempt: 1, fix_rounds: 2, fix_rounds_given_back: 1, pr: 7, head: HEAD },
+        { state: "building", attempt: 2, fix_rounds: 1, fix_rounds_given_back: 1, run_key: TIP0 },
+      ]),
+    };
+    const carried = carryStatus(previous, b, SHA2, BOARD_BUDGET_MS);
+    // A carried merge keeps the rounds it spent, and the ones it gave back with them.
+    expect(carried.tasks[0]).toMatchObject({ fix_rounds: 0, fix_rounds_given_back: 0 });
+    expect(carried.tasks[1]).toMatchObject({ fix_rounds: 0, fix_rounds_given_back: 0 });
+    const nextBoard = board([task("t01"), task("t02", { brief: "Do it better." })]);
+    const amended = amendStatus(previous, nextBoard, TIP);
+    expect(amended.tasks[0]).toBe(previous.status.tasks[0]);
+    expect(amended.tasks[1]).toMatchObject({ fix_rounds: 0, fix_rounds_given_back: 0 });
+    expect(check(nextBoard, amended)).toMatchObject({ ok: true });
+  });
+});
+
+describe("the status a plan's worst case builds", () => {
+  it("sets the rounds given back, as every status the factory builds does", () => {
+    // `plan/fit.ts`'s worst-case entry: the longest the status comment can render, built by the
+    // same rules as any status, so an older status's fields are never left out of it.
+    expect(worstTask("t01")).toMatchObject({
+      id: "t01",
+      state: "needs-person",
+      fix_rounds_given_back: 0,
+      conflict_rounds_given_back: 0,
+    });
+    expect(worstTask("t01").free_retry).toBeUndefined();
   });
 });

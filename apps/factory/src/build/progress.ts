@@ -184,6 +184,13 @@ export interface RunProgress {
   round: number | null;
   /** What a fix round fixes: a review's findings, a merge conflict, or a writer's `/fix`. */
   cause: "review" | "conflict" | "writer" | null;
+  /**
+   * The commit the run was based on, once prepare read it: the default branch's head for a new
+   * build or a conflict round, and the pull request's merge base for a review's or a writer's
+   * round (`build/workflow.ts`). The scheduler judges a gate failure by that commit's own checks
+   * (`RunOutcome.failed.base` in `plan/schedule.ts`). Absent in a run recorded before it was kept.
+   */
+  baseSha?: string | null;
   startedAt: number;
   stage: ProgressStage | null;
   stageAt: number;
@@ -338,12 +345,14 @@ export function applyProgress(
     approvedSha: string | null;
     /** The task's title, once load-task read it; else the recorded one. */
     title: string | null;
+    /** The commit the run is based on, once prepare read it; else the recorded one. */
+    baseSha?: string | null;
     startedAt: number;
     now: number;
     update: ProgressUpdate;
   },
 ): TaskProgress | null {
-  const { trigger, runId, approvedSha, title, startedAt, now, update } = input;
+  const { trigger, runId, approvedSha, title, baseSha, startedAt, now, update } = input;
   // A re-plan's task reuses the id: start its record afresh.
   // A record written before `approvedSha` existed is kept.
   const fresh =
@@ -374,6 +383,7 @@ export function applyProgress(
       attempt: trigger.attempt,
       round: trigger.kind === "fix" ? trigger.round : null,
       cause: trigger.kind === "fix" ? trigger.cause : null,
+      ...(baseSha === undefined ? {} : { baseSha }),
       startedAt,
       stage: null,
       stageAt: now,
@@ -384,16 +394,42 @@ export function applyProgress(
     index = runs.length - 1;
   }
   const run = runs[index]!;
+  // The base is read once, after prepare: a later update keeps what the run recorded.
+  const based = baseSha === undefined ? run : { ...run, baseSha };
   runs[index] =
     "stage" in update
-      ? { ...run, stage: update.stage, stageAt: now, updatedAt: now }
-      : { ...run, end: update.end, endedAt: now, updatedAt: now };
+      ? { ...based, stage: update.stage, stageAt: now, updatedAt: now }
+      : { ...based, end: update.end, endedAt: now, updatedAt: now };
   return {
     approvedSha: approvedSha ?? current?.approvedSha ?? null,
     title: title ?? current?.title ?? "",
     commentId: current?.commentId ?? null,
     runs: runs.slice(-MAX_KEPT_RUNS),
   };
+}
+
+/**
+ * The commit a run is based on, which `build/workflow.ts` records once prepare read it
+ * (`RunProgress.baseSha`): the default branch's head `head`, which prepare cloned, for a new
+ * build or a conflict round, and the pull request's merge base `mergeBase` for a review's or a
+ * writer's round, which the compare API read. Null when that read was refused, so the run records
+ * no base and the scheduler reads a gate failure as it always did.
+ */
+export function runBase(input: {
+  onPullRequest: boolean;
+  head: string;
+  mergeBase: string | null;
+}): string | null {
+  return input.onPullRequest ? input.mergeBase : input.head;
+}
+
+/**
+ * The commit the run `runId` of `progress` was based on, or null when the record holds no such
+ * run or the run recorded none (a run started before the base was kept). The scheduler judges a
+ * gate failure by that commit's own checks (`RunOutcome.failed.base`).
+ */
+export function runBaseOf(progress: TaskProgress | null, runId: string): string | null {
+  return progress?.runs.find((run) => run.runId === runId)?.baseSha ?? null;
 }
 
 /** A UTC time, `2026-12-08 10:02 UTC`. */

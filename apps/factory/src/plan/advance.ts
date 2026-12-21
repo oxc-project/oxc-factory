@@ -6,13 +6,22 @@
 import { z } from "zod";
 import { type BaseCompare, type SiblingPull } from "../build/base-diff.ts";
 import { currentRunId } from "../build/trigger.ts";
+import type { RepositoryConfig } from "../environment.ts";
 import type { BoardRecord } from "../filing/agent.ts";
-import { buildFailureReport, type BuildReport, type FileableBuildWhy } from "../filing/report.ts";
+import { filingEnabled } from "../filing/decide.ts";
+import type { MainRead } from "../filing/main.ts";
+import {
+  buildFailureReport,
+  type BuildReport,
+  type CheckState,
+  type FileableBuildWhy,
+} from "../filing/report.ts";
 import type { Board } from "./board.ts";
 import type { ListedEvent } from "./direction.ts";
 import {
   BOARD_BUDGET_MS,
   type Action,
+  type BaseFacts,
   type PersonMerge,
   type PullFacts,
   type ReviewedPull,
@@ -477,4 +486,59 @@ export function registryChange(input: {
     kind: "put",
     board: { issue: input.issue, revision: input.revision, approved: input.approved },
   };
+}
+
+/**
+ * The tasks whose base the advance reads (`TaskFacts.base`): each task whose run failed its gate
+ * and recorded the commit it was based on (`RunOutcome.failed.base`, from the run's progress
+ * record), with that commit. No other failure reads a base: a sandbox loss, an error or a missing
+ * report says nothing about the default branch's own checks. Pure: the advance makes the reads.
+ */
+export function gateFailures(
+  tasks: Readonly<Record<string, TaskFacts>>,
+): { task: string; base: string }[] {
+  const found: { task: string; base: string }[] = [];
+  for (const [task, facts] of Object.entries(tasks)) {
+    const run = facts.run;
+    if (run.kind !== "failed" || run.why?.kind !== "gate" || run.base === undefined) continue;
+    found.push({ task, base: run.base });
+  }
+  return found;
+}
+
+/**
+ * The `BaseFacts` of a gate failure's reads: the checks on the base the run was based on, and,
+ * on a red base, the default branch's current head and what its own checks say
+ * (`readBaseChecks()` in `filing/checks.ts`). Pure, so it is unit-tested; the advance makes the
+ * reads and reports the head read to the object (`advanceMainRead()`).
+ */
+export function baseFacts(input: {
+  sha: string;
+  state: CheckState;
+  main: { head: string; state: CheckState } | null;
+}): BaseFacts {
+  return { sha: input.sha, state: input.state, main: input.main };
+}
+
+/**
+ * The red-main read an advance reports to the filing object (`recordMain()`): the default
+ * branch's current head, read by an advance, and what its own checks said. Only a read of the
+ * head itself counts there, so `sha` is the head; the sweep's reads are the only ones that
+ * release the hold.
+ */
+export function advanceMainRead(head: string, state: CheckState, now: number): MainRead {
+  return { head, sha: head, state, reader: "advance", now };
+}
+
+/**
+ * `BoardFacts.hold`: whether new builds and fix rounds wait, read from the filing object's
+ * red-main record (`mainHeld()` in `filing/main.ts`), and false with `agents.self_filing` off,
+ * where there is no hold and nothing to read. A failed read is thrown, so the step that reads it
+ * is retried, and is never read as "no hold" (§8).
+ */
+export async function holdFact(
+  config: Pick<RepositoryConfig, "agents">,
+  read: () => Promise<boolean>,
+): Promise<boolean> {
+  return filingEnabled(config) ? await read() : false;
 }

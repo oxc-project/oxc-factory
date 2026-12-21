@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vite-plus/test";
 import { shapeCompare, siblingPull } from "../build/base-diff.ts";
+import { DEFAULT_CONFIG, type RepositoryConfig } from "../environment.ts";
 import { COMPARE_FILE_CAP } from "../review/merge.ts";
 import { LIST_FILES_LIMIT } from "../review/report.ts";
 import {
   MAX_LABELER_CHECKS,
+  advanceMainRead,
+  baseFacts,
   buildPull,
   carriedStatus,
   closedOutFact,
   failureReports,
   fixRequestFact,
+  gateFailures,
+  holdFact,
   mayRemoveStop,
   mergedPaths,
   previousBoard,
@@ -408,6 +413,7 @@ describe("failureReports", () => {
       standingFixes: [],
       tasks: { t01: { run, pr, review: "none" } },
       merged: { paths: [], pr: null },
+      hold: false,
     };
   }
 
@@ -615,5 +621,97 @@ describe("mergedPaths", () => {
     );
     expect(cut.paths).toBeNull();
     expect(mergedPaths(compare([file("docs/a.md")]), [cut])).toBeNull();
+  });
+});
+
+describe("a gate failure's base", () => {
+  const BASE = "b".repeat(40);
+  const HEAD = "d".repeat(40);
+
+  /** A task's facts of a failed run of `why`, based on `base` when it recorded one. */
+  function failed(why: FailureWhy, base?: string): TaskFacts {
+    return {
+      run: { kind: "failed", ms: 1, retry: true, why, ...(base === undefined ? {} : { base }) },
+      pr: null,
+      review: "none",
+    };
+  }
+
+  it("reads the base of a gate failure that recorded one, and of no other failure", () => {
+    const tasks = {
+      t01: failed({ kind: "gate", exitCode: 1 }, BASE),
+      t02: failed({ kind: "gate", exitCode: 1 }),
+      t03: failed({ kind: "error", step: "verify", timeout: false }, BASE),
+      t04: { run: { kind: "running" as const }, pr: null, review: "none" as const },
+    };
+    expect(gateFailures(tasks)).toEqual([{ task: "t01", base: BASE }]);
+  });
+
+  it("passes the base's checks and main's head into the facts, and reports its own read", () => {
+    const facts = baseFacts({ sha: BASE, state: "red", main: { head: HEAD, state: "green" } });
+    expect(facts).toEqual({ sha: BASE, state: "red", main: { head: HEAD, state: "green" } });
+    // An unknown read names no head: nothing was read of it.
+    expect(baseFacts({ sha: BASE, state: "unknown", main: null })).toMatchObject({ main: null });
+    // The advance's read is of the head itself, so the object records it (`recordMainRead()`).
+    expect(advanceMainRead(HEAD, "red", 7)).toEqual({
+      head: HEAD,
+      sha: HEAD,
+      state: "red",
+      reader: "advance",
+      now: 7,
+    });
+  });
+
+  it("schedules a red base into BoardFacts: no retry, and the task waits", () => {
+    const b = board([task("t01")]);
+    const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, { state: "building", attempt: 1 });
+    const read: BoardFacts = {
+      stop: null,
+      resume: null,
+      closedOut: [],
+      personMerge: null,
+      fixRequest: null,
+      standingFixes: [],
+      tasks: {
+        t01: {
+          ...failed({ kind: "gate", exitCode: 1 }, BASE),
+          base: baseFacts({ sha: BASE, state: "red", main: { head: HEAD, state: "red" } }),
+        },
+      },
+      merged: { paths: [], pr: null },
+      hold: true,
+    };
+    const next = nextActions(b, status, read, SHA);
+    expect(next.status.tasks[0]).toMatchObject({ state: "waiting", failures: 0 });
+    expect(next.actions).toEqual([]);
+  });
+});
+
+describe("holdFact", () => {
+  const FILING: RepositoryConfig = {
+    ...DEFAULT_CONFIG,
+    agents: { ...DEFAULT_CONFIG.agents, self_filing: true },
+  };
+
+  it("is the object's answer when the repository asks the factory to file", async () => {
+    expect(await holdFact(FILING, async () => true)).toBe(true);
+    expect(await holdFact(FILING, async () => false)).toBe(false);
+  });
+
+  it("is no hold with agents.self_filing off, and reads nothing", async () => {
+    let reads = 0;
+    const read = async () => {
+      reads += 1;
+      return true;
+    };
+    expect(await holdFact(DEFAULT_CONFIG, read)).toBe(false);
+    expect(reads).toBe(0);
+  });
+
+  it("throws a failed read, so the step that read it is retried, never read as no hold", async () => {
+    await expect(
+      holdFact(FILING, () => Promise.reject(new Error("the object is gone"))),
+    ).rejects.toThrow("the object is gone");
   });
 });

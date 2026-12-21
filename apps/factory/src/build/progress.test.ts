@@ -20,6 +20,8 @@ import {
   buildsTasks,
   buildsVersion,
   renderBuilds,
+  runBase,
+  runBaseOf,
   websiteUrl,
   type TaskProgress,
 } from "./progress.ts";
@@ -626,5 +628,64 @@ describe("websiteUrl", () => {
     expect(websiteUrl("https://site.example/a)b")).toBeNull();
     expect(websiteUrl("https://site.example?x=1")).toBeNull();
     expect(websiteUrl(`https://${"a".repeat(200)}`)).toBeNull();
+  });
+});
+
+describe("the run's base", () => {
+  /** `apply`, with the base the run recorded once prepare read it. */
+  function based(baseSha: string | null) {
+    return (current: TaskProgress | null, update: Parameters<typeof applyProgress>[1]["update"]) =>
+      applyProgress(current, {
+        trigger: build,
+        runId: "build-43-t01-a1",
+        approvedSha: SHA,
+        title: "Add the thing",
+        baseSha,
+        startedAt: T0,
+        now: T0 + MIN,
+        update,
+      });
+  }
+
+  it("records the base once prepare read it, and keeps it on every later update", () => {
+    const BASE = "c".repeat(40);
+    const preparing = based(BASE)(null, { stage: "preparing" })!;
+    expect(preparing.runs[0]!.baseSha).toBe(BASE);
+    expect(runBaseOf(preparing, "build-43-t01-a1")).toBe(BASE);
+    const verifying = based(BASE)(preparing, { stage: "verifying" })!;
+    expect(verifying.runs[0]!.baseSha).toBe(BASE);
+    const ended = based(BASE)(verifying, {
+      end: { kind: "failed", retry: true, why: { kind: "gate", exitCode: 1 } },
+    })!;
+    expect(runBaseOf(ended, "build-43-t01-a1")).toBe(BASE);
+    // An update that names no base keeps the one the run recorded.
+    const later = apply(ended, { stage: "fixing-gate" });
+    expect(later!.runs[0]!.baseSha).toBe(BASE);
+  });
+
+  it("holds no base for a run that never read one, or one it does not hold", () => {
+    const first = apply(null, { stage: "preparing" })!;
+    expect(first.runs[0]!.baseSha).toBeUndefined();
+    expect(runBaseOf(first, "build-43-t01-a1")).toBeNull();
+    expect(runBaseOf(first, "build-43-t01-a9")).toBeNull();
+    expect(runBaseOf(null, "build-43-t01-a1")).toBeNull();
+    // A compare the run could not read records none.
+    const refused = based(null)(null, { stage: "preparing" })!;
+    expect(runBaseOf(refused, "build-43-t01-a1")).toBeNull();
+  });
+});
+
+describe("runBase", () => {
+  it("is the default branch's head for a new build or a conflict round", () => {
+    expect(runBase({ onPullRequest: false, head: SHA, mergeBase: null })).toBe(SHA);
+    // A conflict round rebuilds the task on the default branch's head, whatever a compare said.
+    expect(runBase({ onPullRequest: false, head: SHA, mergeBase: "c".repeat(40) })).toBe(SHA);
+  });
+
+  it("is the pull request's merge base for a review's or a writer's round", () => {
+    const mergeBase = "c".repeat(40);
+    expect(runBase({ onPullRequest: true, head: SHA, mergeBase })).toBe(mergeBase);
+    // A compare GitHub refused records no base at all, never the default branch's head.
+    expect(runBase({ onPullRequest: true, head: SHA, mergeBase: null })).toBeNull();
   });
 });

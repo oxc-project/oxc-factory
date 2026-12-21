@@ -73,7 +73,16 @@ import { LOAD_SKILL_TOOL, loadSkillAnswer, type SkillSet } from "./skills.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
 import { createCompaction } from "./compaction.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
-import { chooseSandboxSource, shouldSaveSnapshot, type SandboxSource } from "./sandbox-start.ts";
+import {
+  TOKEN_GIT,
+  TOKEN_GIT_ENV,
+  chooseSandboxSource,
+  runnerCheckoutSteps,
+  shouldSaveSnapshot,
+  tokenGitEnv,
+  type SandboxRequest,
+  type SandboxSource,
+} from "./sandbox-start.ts";
 import {
   bestEffort,
   DestroyTracker,
@@ -123,6 +132,16 @@ const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
  */
 const SANDBOX_IMAGE = "cloudflare/debian-trixie";
 /**
+ * The image a runner sandbox's job runs in, as the relay pins it by digest (`RELAY_ACTION_PATH`,
+ * t09): the public Debian-Trixie Node.js 24 image, `node:24-trixie`. It matches `SANDBOX_IMAGE`'s
+ * distribution and Node.js, so a repository's config changes where its sandbox runs, not what runs
+ * in it. It carries `/usr/bin/git`, which `TOKEN_GIT` names, and the packages the bootstrap needs
+ * (`ca-certificates`, `curl`, `libatomic1`); it carries no toolchain and no cache of its own. Those
+ * come in through the mount contract (`runner/template.ts`, t03) at its fixed paths, outside the
+ * runner's home.
+ */
+export const RUNNER_SANDBOX_IMAGE = "node:24-trixie";
+/**
  * The root `package.json` script a fix round's verify runs instead of `ready` when the repository
  * defines it (`SandboxAgent.verify()`).
  */
@@ -144,24 +163,71 @@ const SANDBOX_ENV: Record<string, string> = {
   CI: "1",
 };
 
+/** The file `bash -l` reads, which puts the Vite+ CLI on the PATH `run_command` gets. */
+export const PROFILE_D_PATH = "/etc/profile.d/vite-plus.sh";
+
 /**
- * Installs git and the standalone Vite+ CLI into the managed image, skipping tools that are
- * already there (as in a restored snapshot). The npm `vite-plus` package is not enough: only
- * the standalone CLI can provision the Node.js and pnpm versions the repository pins.
- * libatomic1 is for Node.js: its Linux builds from 26 on load libatomic.so.1, which the image
- * lacks.
+ * Installs the standalone Vite+ CLI into the sandbox, skipping tools that are already there (as in
+ * a restored snapshot, or on a runner, whose relay mounted them). The npm `vite-plus` package is
+ * not enough: only the standalone CLI can provision the Node.js and pnpm versions the repository
+ * pins. libatomic1 is for Node.js: its Linux builds from 26 on load libatomic.so.1, which the
+ * container's image lacks.
+ *
+ * The same script runs on both backends. In a container it runs as root, and installs the packages
+ * the image lacks; on a runner the sandbox user has no root, so the image must already hold them
+ * and a missing one fails the start with a fixed reason rather than an apt-get error.
+ *
+ * What a runner's relay hands it before the sandbox user runs anything (t09): `/opt/vite-plus`
+ * (`VP_HOME`) and `/workspace` arrive owned by the sandbox user, with ownership set before the
+ * container starts, on the host-side bind mounts, since container root under `--cap-drop=ALL`
+ * cannot chown. The relay also writes `/etc/profile.d/vite-plus.sh` itself, root-owned, with the
+ * two exports below, because the sandbox user must never own a file container root runs. So the
+ * script skips its `profile.d` write when the file already holds those contents, and fails with a
+ * fixed reason when a path it needs is not writable or that file is missing or wrong.
  */
 const BOOTSTRAP_SCRIPT = [
   "set -e",
-  "if ! dpkg -s ca-certificates curl git libatomic1 >/dev/null 2>&1; then",
-  "  apt-get update -qq",
-  "  apt-get install -qq --yes --no-install-recommends ca-certificates curl git libatomic1",
-  "  rm -rf /var/lib/apt/lists/*",
+  // Root, in a container: install what the managed image lacks. A runner's sandbox user has no
+  // root, so the packages must be in its image already.
+  'if [ "$(id -u)" = "0" ]; then',
+  "  if ! dpkg -s ca-certificates curl git libatomic1 >/dev/null 2>&1; then",
+  "    apt-get update -qq",
+  "    apt-get install -qq --yes --no-install-recommends ca-certificates curl git libatomic1",
+  "    rm -rf /var/lib/apt/lists/*",
+  "  fi",
+  "else",
+  '  missing=""',
+  "  for package in ca-certificates curl git libatomic1; do",
+  '    dpkg -s "$package" >/dev/null 2>&1 || missing="$missing $package"',
+  "  done",
+  '  if [ -n "$missing" ]; then',
+  '    echo "the sandbox image is missing$missing, and the sandbox user cannot install it" >&2',
+  "    exit 1",
+  "  fi",
+  '  if [ ! -w "$VP_HOME" ]; then',
+  '    echo "the sandbox user cannot write $VP_HOME, so the Vite+ CLI cannot be installed" >&2',
+  "    exit 1",
+  "  fi",
+  `  if [ ! -w ${WORKSPACE} ]; then`,
+  `    echo "the sandbox user cannot write ${WORKSPACE}" >&2`,
+  "    exit 1",
+  "  fi",
   "fi",
   // CI=1 runs the installer silently; VP_HOME (from SANDBOX_ENV) pins where it installs.
   "command -v vp >/dev/null || curl -fsSL https://vite.plus | VP_NODE_MANAGER=yes VP_PM_MANAGER=yes bash",
-  // `bash -l` (the agent's run_command) resets PATH in /etc/profile; restore it there.
-  `printf 'export VP_HOME=%s\\nexport PATH="%s/bin:$PATH"\\n' "$VP_HOME" "$VP_HOME" > /etc/profile.d/vite-plus.sh`,
+  // `bash -l` (the agent's run_command) resets PATH in /etc/profile; restore it there. The
+  // contents are compared, not the writer: a runner's relay wrote the same file, root-owned.
+  `profile=${PROFILE_D_PATH}`,
+  `want=$(printf 'export VP_HOME=%s\\nexport PATH="%s/bin:$PATH"\\n' "$VP_HOME" "$VP_HOME")`,
+  'if [ "$(cat "$profile" 2>/dev/null)" != "$want" ]; then',
+  "  dir=${profile%/*}",
+  '  if [ -w "$profile" ] || { [ ! -e "$profile" ] && [ -w "$dir" ]; }; then',
+  `    printf 'export VP_HOME=%s\\nexport PATH="%s/bin:$PATH"\\n' "$VP_HOME" "$VP_HOME" > "$profile"`,
+  "  else",
+  '    echo "the sandbox\'s $profile is missing or does not match, and the sandbox user cannot write it" >&2',
+  "    exit 1",
+  "  fi",
+  "fi",
   "vp --version",
   // Fail here, not later in verify, if the managed Node.js cannot start. This also puts the
   // default Node.js in the snapshot.
@@ -180,23 +246,6 @@ const SNAPSHOT_RESERVE_MS = 2 * 60 * 1000;
 const BOOTSTRAP_TIMEOUT_S = 600;
 /** Time limit for a clone or fetch, in seconds. */
 const FETCH_TIMEOUT_S = 900;
-/**
- * Environment for every git command that carries the clone token, and for the build's checks
- * of what the setup left (`#cleanGitDir()`), besides SANDBOX_ENV and nothing of the
- * repository's `env`. PATH holds only system directories, so neither `timeout` nor git resolves
- * to a file a setup or a lifecycle script wrote under `$VP_HOME/bin`. git reads no global or
- * system config, so nothing left in `$HOME` or `/etc` (an `http.proxy`, a `core.hooksPath`)
- * applies. A setup runs as root and can still change the system files themselves; that is the
- * accepted trust model (AGENTS.md, README's "Repository environments").
- */
-const TOKEN_GIT_ENV: Record<string, string> = {
-  PATH: "/usr/bin:/bin",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_TERMINAL_PROMPT: "0",
-};
-/** The start of those commands: the system git by absolute path, with hooks disabled. */
-const TOKEN_GIT = ["/usr/bin/git", "-c", "core.hooksPath=/dev/null"];
 /**
  * Time limit for taking a Container snapshot. Cloudflare documents no time limit, only a
  * 20 GB size cap (over it the call fails) and a 30-day retention that each restore refreshes,
@@ -384,6 +433,21 @@ export interface Prepared {
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * The pull request a run prepares, checked: GitHub's number and the head SHA the caller named. A
+ * number or SHA the API could not have given fails here, before any git command runs on it.
+ */
+function pullRequestOf(
+  pullRequest: PrepareOptions["pullRequest"],
+): { number: number; sha: string } | undefined {
+  if (pullRequest === undefined) return undefined;
+  const { number, sha } = pullRequest;
+  if (!Number.isInteger(number) || number < 1 || !FULL_SHA.test(sha)) {
+    throw new Error(`Invalid pull request ${number} at ${sha}`);
+  }
+  return { number, sha };
+}
 
 /** The container size a config instance asks for: its named size, or the resources it names. */
 function containerInstance(instance: Instance): SandboxStartOptions["instance"] {
@@ -1194,7 +1258,8 @@ export abstract class SandboxAgent extends Think<Env> {
   /**
    * Starts a fresh sandbox with the tools installed: from the class's tools snapshot when
    * `chooseSandboxSource()` allows, otherwise from the image, saving a new tools snapshot right
-   * after the bootstrap. Returns when the tools it has were installed.
+   * after the bootstrap. Returns when the tools it has were installed. A runner restores no
+   * snapshot and saves none: its workflow mounts the toolchain, and every job starts fresh.
    */
   async #startTools(
     phases: Phases,
@@ -1204,7 +1269,10 @@ export abstract class SandboxAgent extends Think<Env> {
     const registry = snapshotRegistry(this.env);
     const key = await snapshotKey();
     const bootstrapTimeout = () => deadline?.seconds(BOOTSTRAP_TIMEOUT_S) ?? BOOTSTRAP_TIMEOUT_S;
-    let source = chooseSandboxSource(await registry.get(this.snapshotName), key, Date.now());
+    const runner = (await this.#currentConfig()).sandbox.backend === "runner";
+    let source: SandboxSource = runner
+      ? { from: "image" }
+      : chooseSandboxSource(await registry.get(this.snapshotName), key, Date.now());
     await phases.time("start", () => this.#startSandbox(source, "tools", attempt));
     try {
       await phases.time("bootstrap", () => this.#bootstrap(attempt, bootstrapTimeout()));
@@ -1232,7 +1300,7 @@ export abstract class SandboxAgent extends Think<Env> {
     }
     if (source.from === "snapshot") return { toolsCreatedAt: source.snapshot.createdAt };
     // Snapshot the tools only, before any repository files exist, so restores start clean.
-    if (shouldSaveSnapshot(source)) {
+    if (!runner && shouldSaveSnapshot(source)) {
       await phases
         .time("toolsSnapshot", () =>
           this.#saveSnapshot(
@@ -1520,6 +1588,12 @@ export abstract class SandboxAgent extends Think<Env> {
    * if any, restores the repository's build cache when it configures one (`build_cache`), and
    * runs `vp install`, which on a restored environment only installs what changed.
    *
+   * On the runner backend there is no snapshot at all: the sandbox workflow's own setup steps took
+   * the environment's place, so `setup` is unused there, and nothing is saved or restored. Prepare
+   * still starts the runner and runs the same bootstrap, then moves the checkout the workflow
+   * mounted at `/workspace` to the run's commit — or to the pull request's head — with the clone
+   * token (`runnerCheckoutSteps()`), cloning the repository itself when that checkout is missing.
+   *
    * `cloneToken` (a read-only token for private repositories) reaches only the `git clone` and
    * `git fetch` processes, through git's environment config: it is not in argv, `.git/config`
    * or any file, so later commands, the agent, and snapshots cannot see it. Those processes run
@@ -1580,19 +1654,25 @@ export abstract class SandboxAgent extends Think<Env> {
     // The repository's env applies from its setup on (`#startEnvironment()`), never earlier.
     await this.#setSandboxEnv({}, attempt);
     const phases = new Phases();
-    const auth: Record<string, string> = cloneToken
-      ? {
-          GIT_CONFIG_COUNT: "1",
-          GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-          GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${cloneToken}`)}`,
-        }
-      : {};
-    const gitEnv = { ...TOKEN_GIT_ENV, ...auth };
+    const gitEnv = tokenGitEnv(cloneToken);
+    // The backend the repository's config chose; `#startSandbox()` checks the deployment allows
+    // it. A runner starts no container, restores and saves no snapshot, and moves the checkout its
+    // workflow mounted instead of cloning the repository.
+    const runner = config.sandbox.backend === "runner";
 
     const environment = request
       ? await this.#startEnvironment(repo, request, gitEnv, phases, attempt)
       : "none";
-    if (request && (environment === "restored" || environment === "built")) {
+    /** The runner's base commit, read before its pull request moved the checkout. */
+    let runnerBase: string | undefined;
+    if (runner) {
+      // Nothing to restore and nothing to save: `#startEnvironment()` or `#startTools()` started
+      // the runner and ran the bootstrap, and the checkout below is all that is left.
+      if (environment === "none") await this.#startTools(phases, attempt);
+      runnerBase = await phases.time("checkout", () =>
+        this.#runnerCheckout(repo, request, options, cloneToken, attempt),
+      );
+    } else if (request && (environment === "restored" || environment === "built")) {
       // The snapshot holds the default branch at `request.commit`; move it to the branch's head.
       await phases.time("fetch", () =>
         this.#moveToBranchHead(request.defaultBranch, options.history ?? false, gitEnv, attempt),
@@ -1620,12 +1700,13 @@ export abstract class SandboxAgent extends Think<Env> {
     }
     // Automatic repacking can stall a single `git blame` for many minutes.
     this.#assertOk("git config", await this.#exec(["git", "config", "gc.auto", "0"], { attempt }));
-    const baseSha = await this.#revParse("HEAD", attempt);
-    if (options.pullRequest) {
-      const { number, sha } = options.pullRequest;
-      if (!Number.isInteger(number) || number < 1 || !FULL_SHA.test(sha)) {
-        throw new Error(`Invalid pull request ${number} at ${sha}`);
-      }
+    // The commit the change is made on: the default branch's head, which on the runner is where
+    // `#runnerCheckout()` left the workspace before it moved to the pull request's head.
+    const baseSha = runnerBase ?? (await this.#revParse("HEAD", attempt));
+    // The runner's own checkout already fetched and verified the pull request (`#runnerCheckout()`).
+    const pullRequest = runner ? undefined : pullRequestOf(options.pullRequest);
+    if (pullRequest !== undefined) {
+      const { number, sha } = pullRequest;
       // GitHub keeps every pull request's head under refs/pull/, forks included.
       const ref = `refs/remotes/origin/pull/${number}`;
       const fetch = await phases.time("fetch", () =>
@@ -1684,6 +1765,10 @@ export abstract class SandboxAgent extends Think<Env> {
    * went; on anything but "restored" or "built", no sandbox is left running, `env` is not
    * applied, and the caller starts from the tools snapshot. A failed build, or a fresh snapshot
    * that does not restore, is recorded by key, so runs skip it for a while (`buildRetryMs()`).
+   *
+   * On the runner backend it returns "runner": `chooseEnvironmentStart()` never restores and never
+   * builds there, so the registry is not even read, and the runner is started with the same
+   * bootstrap and the environment's `env`, and nothing saved.
    */
   async #startEnvironment(
     repo: string,
@@ -1691,13 +1776,26 @@ export abstract class SandboxAgent extends Think<Env> {
     gitEnv: Record<string, string>,
     phases: Phases,
     attempt: number,
-  ): Promise<"restored" | "built" | "skipped" | "failed"> {
+  ): Promise<"restored" | "built" | "skipped" | "failed" | "runner"> {
     const runId = await this.#currentRunId();
+    const backend = (await this.#currentConfig()).sandbox.backend;
     const registry = snapshotRegistry(this.env);
     const name = environmentSnapshotName(this.snapshotName, repo);
     const key = await environmentKey(await snapshotKey(), repo, request);
-    const failure = await registry.getBuildFailure(name);
-    const start = chooseEnvironmentStart(await registry.get(name), failure, key, Date.now());
+    const failure = backend === "runner" ? null : await registry.getBuildFailure(name);
+    const stored = backend === "runner" ? null : await registry.get(name);
+    const start = chooseEnvironmentStart(stored, failure, key, Date.now(), backend);
+    if (start.action === "runner") {
+      // The workflow's own setup steps took the environment's place, so `setup` is unused here:
+      // one start, the same bootstrap, and the environment's `env`, with nothing saved or restored.
+      await phases.time("start", () =>
+        this.#startSandbox({ from: "image" }, "environment", attempt),
+      );
+      await phases.time("bootstrap", () => this.#bootstrap(attempt));
+      await this.#setSandboxEnv(request.environment.env ?? {}, attempt);
+      log("environment", { runId, name, key, backend, action: start.action });
+      return "runner";
+    }
     if (start.action === "skip") {
       log("environment-skipped", { runId, name, key, reason: start.reason }, "warn");
       return "skipped";
@@ -1955,6 +2053,69 @@ export abstract class SandboxAgent extends Think<Env> {
     if (removed.length > 0) {
       log("environment-git-config-removed", { runId: await this.#currentRunId(), keys: removed });
     }
+  }
+
+  /**
+   * The runner backend's checkout. The sandbox workflow's own steps leave a plain checkout at
+   * `/workspace`; this moves it to the run's commit with the clone token, then to the pull
+   * request's head. A missing checkout — a private repository, whose plain checkout cannot clone
+   * with `id-token: write` alone, or a checkout that failed — is cloned with the token instead, so
+   * the agent never runs against an empty workspace. Every git command comes from
+   * `runnerCheckoutSteps()`, so the Node test covers exactly what the runner runs.
+   *
+   * Returns the commit the workspace holds before the pull request moves it: the default branch's
+   * head, which is the commit the change is made on. A pull request's fetched head is checked
+   * against the head the workflow read before it is checked out, as on a container, so the sandbox
+   * never holds commits the workflow did not see.
+   */
+  async #runnerCheckout(
+    repo: string,
+    request: EnvironmentRequest | undefined,
+    options: PrepareOptions,
+    cloneToken: string | undefined,
+    attempt: number,
+  ): Promise<string> {
+    const present = await this.#exec(["/bin/sh", "-c", `test -d ${WORKSPACE}/.git`], {
+      attempt,
+      cwd: "/",
+    });
+    const pullRequest = pullRequestOf(options.pullRequest);
+    const steps = runnerCheckoutSteps({
+      repo,
+      ...(request === undefined ? {} : { commit: request.commit }),
+      ...(pullRequest === undefined ? {} : { pullRequest }),
+      ...(options.history ? { history: true } : {}),
+      ...(cloneToken === undefined ? {} : { cloneToken }),
+    });
+    const run = async (step: SandboxRequest): Promise<void> => {
+      this.#assertOk(
+        step.step,
+        await this.#exec(step.argv, {
+          attempt,
+          cwd: step.cwd,
+          env: step.env,
+          mask: step.mask,
+          withoutRepoEnv: true,
+          timeoutSeconds: FETCH_TIMEOUT_S,
+        }),
+      );
+    };
+    // A checkout the workflow could not make (a private repository) is cloned, then moved like
+    // any other, so the run's commit is the one the sandbox holds either way.
+    if (present.exitCode !== 0) for (const step of steps.clone) await run(step);
+    for (const step of steps.move) await run(step);
+    const baseSha = await this.#revParse("HEAD", attempt);
+    if (pullRequest !== undefined) {
+      const { number, sha } = pullRequest;
+      for (const step of steps.pullRequest) await run(step);
+      // GitHub keeps every pull request's head under refs/pull/, forks included.
+      const fetched = await this.#revParse(`refs/remotes/origin/pull/${number}`, attempt);
+      if (fetched !== sha) {
+        throw new Error(`Pull request #${number} is now at ${fetched}, not ${sha}.`);
+      }
+      for (const step of steps.pullRequestCheckout) await run(step);
+    }
+    return baseSha;
   }
 
   /**
