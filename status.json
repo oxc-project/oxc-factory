@@ -88,7 +88,9 @@
       "stale": {
         "paths": [
           "apps/factory/src/workers-test/cloudflare.config.ts",
+          "apps/factory/src/workers-test/fakes/github.ts",
           "apps/factory/src/workers-test/runner/handshake.test.ts",
+          "apps/factory/src/workers-test/runner/prepare.test.ts",
           "apps/factory/src/workers-test/runner/sandbox.test.ts",
           "apps/factory/src/workers-test/workflows/compaction.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts",
@@ -140,6 +142,7 @@
       "stale": {
         "paths": [
           "apps/factory/cloudflare.config.ts",
+          "apps/factory/src/environment.test.ts",
           "apps/factory/src/workers-test/cloudflare.config.ts"
         ],
         "pr": null
