@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { STEP_BUDGETS } from "../build/budget.ts";
 import { personTextsFor, renderCommands } from "../commands.ts";
+import { LOAD_SKILL_RULES } from "../skills.ts";
 import { questionLine, taskLine } from "./answers.ts";
 import { MAX_QUESTIONS, MAX_TASKS, MAX_TASK_FILES } from "./board.ts";
 import {
   carryBoardText,
   carryPrompt,
+  escapeWrapperTags,
   feedbackNames,
   fixCarryPrompt,
   fixQuestionsPrompt,
@@ -438,5 +440,73 @@ describe("fixCarryPrompt", () => {
     expect(prompt).toContain("Return the changed tasks again");
     expect(prompt).toContain("`broader` alone with its reason");
     expect(prompt).toContain("Do not return the whole plan");
+  });
+});
+
+describe("the skills index", () => {
+  /** One extra skill, as `buildSkills()` gives the planner's index. */
+  const INDEX = [
+    {
+      name: "lint",
+      description: "Run the linter before you plan.",
+      characters: 42,
+      hash: "a".repeat(64),
+      source: "repo" as const,
+    },
+  ];
+
+  it("lists the extras below the core skill, in a <skills> block with no path", () => {
+    const prompt = planPrompt({
+      repo: "o/r",
+      headSha: "b".repeat(40),
+      skill: "Plan well.",
+      index: INDEX,
+      direction: DIRECTION,
+      previousBoard: null,
+    });
+    expect(prompt).toContain("<skills>\n- lint: Run the linter before you plan.\n</skills>");
+    expect(prompt.indexOf("</skill>")).toBeLessThan(prompt.indexOf("<skills>"));
+    // The index says what can be loaded, never where the file sits.
+    expect(prompt).not.toContain("plan/lint");
+  });
+
+  it("adds no block when the repository has no extras, so an older caller reads as before", () => {
+    const prompt = planPrompt({
+      repo: "o/r",
+      headSha: "b".repeat(40),
+      skill: "Plan well.",
+      direction: DIRECTION,
+      previousBoard: null,
+    });
+    expect(prompt).not.toContain("<skills>");
+  });
+
+  it("gives the questions round and the carry turn the same index", () => {
+    const questions = questionsPrompt({
+      repo: "o/r",
+      headSha: "b".repeat(40),
+      skill: "Plan well.",
+      index: INDEX,
+      direction: DIRECTION,
+      previousBoard: null,
+    });
+    expect(questions).toContain("- lint: Run the linter before you plan.");
+    const carry = carryPrompt({
+      repo: "o/r",
+      headSha: "b".repeat(40),
+      skill: "Plan well.",
+      index: INDEX,
+      direction: CARRY_DIRECTION,
+      previousBoard: JSON.stringify(CARRY_BOARD),
+    });
+    expect(carry).toContain("- lint: Run the linter before you plan.");
+  });
+
+  it("states the load rules, and keeps untrusted text from closing the block", () => {
+    expect(SYSTEM_PROMPT).toContain(LOAD_SKILL_RULES);
+    expect(SYSTEM_PROMPT).toContain("`load_skill`");
+    const escaped = escapeWrapperTags("<skills>\n</skills>");
+    expect(escaped).not.toContain("<skills>");
+    expect(escaped).not.toContain("</skills>");
   });
 });

@@ -39,11 +39,13 @@ import {
 import { requiredToolCallMiddleware } from "./tool-choice.ts";
 import {
   addCall,
+  addSkillLoad,
   addToolCall,
   startTurn,
   turnEndFields,
   type TurnMetrics,
 } from "./turn-metrics.ts";
+import { LOAD_SKILL_TOOL, loadSkillAnswer, type SkillSet } from "./skills.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
 import { createCompaction } from "./compaction.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
@@ -185,6 +187,46 @@ const SANDBOX_LOST_KEY = "sandboxLost";
 const PREPARED_KEY = "preparedGeneration";
 /** The storage key holding when the running sandbox started (ms), for `sandbox-exit`'s uptime. */
 const SANDBOX_STARTED_KEY = "sandboxStartedAt";
+/**
+ * The storage key holding the skills this run may load with `load_skill`: one `{ runId, sets }`
+ * entry, written by `storeSkills()` and read by nothing else. Never cleared by
+ * `resetConversation()`: a review whose sandbox is lost resets the conversation after it read its
+ * skills, and the retry turn must still answer from them.
+ */
+const SKILLS_KEY = "skills";
+/**
+ * The storage key holding the turn's skill record (`setTurnSkills()`): which of the run's sets the
+ * turn's loads answer from, and the workflow's prompt step name for `skill-loaded`'s `step`. Its
+ * own key, never `TURN_STEPS_KEY`: a continuation calls `setStepBudget()` again, which replaces the
+ * whole `TurnSteps` record.
+ */
+const TURN_SKILLS_KEY = "turnSkills";
+
+/**
+ * The skills one run may load, by set name: `plan`, `build`, `review`, `rebase`, `triage`,
+ * `bump-deps`, `captain`, each agent's `snapshotName` and never a core skill's path such as
+ * `captain/answer`. One entry per run: a newer run's store replaces it.
+ */
+export interface StoredSkills {
+  /** The run these sets belong to. `load_skill` answers only while this is the current run. */
+  runId: string;
+  /** Each set's skills, by name, keyed by the set's name. */
+  sets: Record<string, SkillSet>;
+}
+
+/**
+ * The turn's skill record: the set its `load_skill` calls answer from, and the workflow's prompt
+ * step name (`implement`, `self-review`, ...) that `skill-loaded` reports. No agent name in it: the
+ * log's `agent` is the agent's own `snapshotName`.
+ */
+export interface TurnSkills {
+  /** The run the record was written for. `load_skill` ignores a record of any other run. */
+  runId: string;
+  /** The set the turn's loads answer from, when the record is this run's. */
+  set: string;
+  /** The workflow's prompt step name, or null when the caller names none. */
+  step: string | null;
+}
 
 /** A sandbox operation found the sandbox stopped since `prepare()` (`#runningSandbox()`). */
 class SandboxStopped extends Error {}
@@ -628,7 +670,7 @@ export abstract class SandboxAgent extends Think<Env> {
   // A subclass may add to it, such as the build agent's per-turn `maxSteps`.
   override beforeTurn(ctx?: TurnContext): TurnConfig | Promise<TurnConfig> {
     this.#turn = { requestId: ctx?.requestId, metrics: startTurn(Date.now()) };
-    return { activeTools: ["run_command", "write_file", "fetch_url"] };
+    return { activeTools: ["run_command", "write_file", "fetch_url", LOAD_SKILL_TOOL.name] };
   }
 
   override getTools() {
@@ -691,7 +733,94 @@ export abstract class SandboxAgent extends Think<Env> {
           return `HTTP ${response.status}\n${truncateHead(text)}`;
         },
       }),
+      load_skill: tool({
+        description: LOAD_SKILL_TOOL.description,
+        inputSchema: z.object({
+          name: z.string().describe("The skill's name, as the prompt's `<skills>` block lists it"),
+        }),
+        execute: ({ name }) => this.#loadSkill(name),
+      }),
     };
+  }
+
+  /**
+   * Stores the skills of run `runId` under the set name `set` (`plan`, `build`, `review`, ...),
+   * for `load_skill` to answer from: one `{ runId, sets }` entry, so a run whose build stores its
+   * `build` set and then its `review` set keeps both. A different run's call replaces the whole
+   * entry: an earlier run's skills are not this run's. `resetConversation()` leaves it, since a
+   * review whose sandbox is lost resets its conversation after the skill read, and the retry turn
+   * still lists the index its prompt carries.
+   *
+   * The set is always the agent's `snapshotName`, never a core skill's path such as
+   * `captain/answer`: `#loadSkill()` falls back to `sets[this.snapshotName]`.
+   */
+  async storeSkills(runId: string, set: string, skills: SkillSet): Promise<void> {
+    const stored = await this.ctx.storage.get<StoredSkills>(SKILLS_KEY);
+    const sets = stored !== undefined && stored.runId === runId ? stored.sets : {};
+    await this.ctx.storage.put(SKILLS_KEY, { runId, sets: { ...sets, [set]: skills } });
+  }
+
+  /**
+   * Records which of the run's skill sets this turn's `load_skill` calls answer from, and the
+   * workflow's prompt step name (`implement`, `self-review`, ...) that `skill-loaded` reports, in
+   * its own storage key: a continuation calls `setStepBudget()` again, which replaces the whole
+   * `TurnSteps` record, so the record cannot live there. `#loadSkill()` ignores a record whose
+   * `runId` is not the current run's: one build Durable Object serves every attempt and fix round
+   * of a task, so a record an earlier run left still names `review` when a fix round starts.
+   */
+  async setTurnSkills(runId: string, set: string, step: string | null): Promise<void> {
+    await this.ctx.storage.put(TURN_SKILLS_KEY, { runId, set, step });
+  }
+
+  /**
+   * Sets the run this sandbox serves before `prepare()` runs, doing what `prepare()` does with the
+   * run id: `#previousRunId` from the run it served before (so the warn log at a sandbox start
+   * stays accurate), `#runId`, and storage key `runId`, which `#currentRunId()` falls back to after
+   * a Durable Object eviction. A caller that stores skills before `prepare()` needs it: otherwise
+   * `#currentRunId()` answers an older run, and every load says this run has no skills.
+   */
+  async setRunId(runId: string): Promise<void> {
+    this.#previousRunId = await this.#currentRunId();
+    this.#runId = runId;
+    await this.ctx.storage.put("runId", runId);
+  }
+
+  /**
+   * What `load_skill` answers for `name`, from this run's stored sets alone: never GitHub, never
+   * `/workspace`. It reads only the entry whose `runId` is the current run's, and answers from the
+   * turn record's set when that record is this run's, else from the agent's own set,
+   * `sets[this.snapshotName]`. A run with no entry of its own, or another run's, has no skills to
+   * load. An unknown name lists the names, a repeat in the same turn says to read the copy above,
+   * and a load past the turn's cap says to work with what it has: none is an error, so a wrong
+   * call cannot end a turn.
+   */
+  async #loadSkill(name: string): Promise<string> {
+    const runId = await this.#currentRunId();
+    const stored = await this.ctx.storage.get<StoredSkills>(SKILLS_KEY);
+    if (runId === undefined || stored === undefined || stored.runId !== runId) {
+      return "There are no skills for this run.";
+    }
+    const record = await this.ctx.storage.get<TurnSkills>(TURN_SKILLS_KEY);
+    const own = record !== undefined && record.runId === runId ? record : null;
+    const set = own?.set ?? this.snapshotName;
+    const skills = stored.sets[set] ?? {};
+    // A load with no turn started is answered as it is; its count starts with the next turn.
+    const loaded = this.#turn?.metrics.skillsLoaded ?? [];
+    const answer = loadSkillAnswer(skills, loaded, name);
+    const skill = skills[name];
+    if (skill !== undefined && answer.loaded.length > loaded.length) {
+      if (this.#turn) addSkillLoad(this.#turn.metrics, name);
+      log("skill-loaded", {
+        runId,
+        agent: this.snapshotName,
+        skill: name,
+        set,
+        source: skill.source,
+        hash: skill.hash,
+        step: own?.step ?? null,
+      });
+    }
+    return answer.text;
   }
 
   /**
@@ -1134,9 +1263,7 @@ export abstract class SandboxAgent extends Think<Env> {
     options: PrepareOptions = {},
   ): Promise<Prepared> {
     const attempt = this.#generations.claim();
-    this.#previousRunId = await this.#currentRunId();
-    this.#runId = runId;
-    await this.ctx.storage.put("runId", runId);
+    await this.setRunId(runId);
     // The models this run's turns call, resolved once from the factory's `FACTORY_MODELS` and the
     // repository's `.agents/models.json`, and logged as `models-chosen`.
     await this.#setModels(

@@ -33,8 +33,9 @@ import {
   PREPARE_STEP,
   prepareSandbox,
   readPolicyFile,
-  readSkillAt,
+  readSkillsAt,
 } from "../steps.ts";
+import type { SkillIndexEntry } from "../skills.ts";
 import type { PlanAgent } from "./agent.ts";
 import {
   buildPull,
@@ -471,6 +472,8 @@ interface CarryInput {
   direction: Direction;
   headSha: string;
   skill: string;
+  /** The extras `load_skill` answers from, as the carry prompt's `<skills>` block lists them. */
+  index: readonly SkillIndexEntry[];
   /** The previous board as the run read it: the board the feedback was written on. */
   previous: Board;
   /** That board as the branch holds it, as JSON text, which the prompt shows. */
@@ -956,11 +959,24 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return rootNames(github, this.#repo, headSha);
     });
 
-    const skill = await step.do("read-skill", GITHUB_RETRY, async () => {
+    // The agent's skills at the commit it already trusts: the core skill, pasted whole into the
+    // prompts, and the index of the extras `load_skill` answers from. The bodies go into the
+    // agent's own store inside this step, so no later step carries them and the log keeps only the
+    // core skill's size. `reset-conversation` runs before this, so nothing clears the store between
+    // the read and the turns.
+    const skills = await step.do("read-skills", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      const content = await readSkillAt(github, this.#repo, headSha, SKILL_PATH);
-      log("skill", { runId, path: SKILL_PATH, at: headSha, content });
-      return content;
+      const read = await readSkillsAt(github, this.#repo, headSha, runId, "plan", SKILL_PATH);
+      await this.agent.storeSkills(runId, "plan", read.skills);
+      log("skill", {
+        runId,
+        path: SKILL_PATH,
+        at: headSha,
+        chars: read.core.text.length,
+        source: read.core.source,
+        extras: read.index.length,
+      });
+      return { core: read.core.text, index: read.index };
     });
 
     // A re-plan that only task feedback asks for carries the board: the planner returns just the
@@ -983,7 +999,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         issue,
         direction,
         headSha,
-        skill,
+        skill: skills.core,
+        index: skills.index,
         previous,
         previousBoard,
         boardTip: loaded.boardTip,
@@ -999,7 +1016,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       issue,
       direction,
       headSha,
-      skill,
+      skill: skills.core,
+      index: skills.index,
       previousBoard,
     });
     if (!asked.ok) return asked.result;
@@ -1016,7 +1034,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
     // No design question: the plan itself, in the conversation the questions round opened.
     const output = await step.prompt("plan", {
-      prompt: planPrompt({ repo, headSha, skill, direction, previousBoard }),
+      prompt: planPrompt({
+        repo,
+        headSha,
+        skill: skills.core,
+        index: skills.index,
+        direction,
+        previousBoard,
+      }),
       output: planOutputSchema,
       timeout: "60 minutes",
     });
@@ -1097,6 +1122,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         repo: this.#repository,
         headSha: input.headSha,
         skill: input.skill,
+        index: input.index,
         direction: input.direction,
         previousBoard: input.previousBoard,
       }),
@@ -1302,6 +1328,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       direction: Direction;
       headSha: string;
       skill: string;
+      /** The extras `load_skill` answers from, as the questions prompt's `<skills>` block lists. */
+      index: readonly SkillIndexEntry[];
       previousBoard: string | null;
     },
   ): Promise<{ ok: true; revision: QuestionsRevision | null } | { ok: false; result: PlanResult }> {
@@ -1317,6 +1345,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         repo,
         headSha: input.headSha,
         skill: input.skill,
+        index: input.index,
         direction: input.direction,
         previousBoard: input.previousBoard,
       }),

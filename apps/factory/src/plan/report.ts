@@ -1336,7 +1336,7 @@ export function failureSummary(cause: FailureCause): string {
     return timedOut ? "the planner timed out" : "the planner did not finish";
   }
   if (step === "prepare") return `the sandbox could not be prepared${late}`;
-  if (step === "read-skill") return `the plan skill could not be read${late}`;
+  if (step === "read-skills") return `the plan skills could not be read${late}`;
   if (step === "read-policy" || step === "read-root") {
     return `the repository could not be read through the GitHub API${late}`;
   }

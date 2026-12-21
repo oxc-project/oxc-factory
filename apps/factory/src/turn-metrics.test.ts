@@ -2,6 +2,7 @@ import { expect, test } from "vite-plus/test";
 import {
   MAX_CALL_FAILURES,
   addCall,
+  addSkillLoad,
   addToolCall,
   startTurn,
   turnEndFields,
@@ -18,6 +19,7 @@ test("sums a turn's calls, tokens and tools, and keeps the peak prompt", () => {
   addCall(metrics, { ...answered("glm", 3_000, 10), finishReason: "stop" });
   addToolCall(metrics, true);
   addToolCall(metrics, false);
+  addSkillLoad(metrics, "lint");
   expect(turnEndFields(metrics, 61_000, "completed")).toEqual({
     outcome: "completed",
     durationMs: 60_000,
@@ -32,7 +34,17 @@ test("sums a turn's calls, tokens and tools, and keeps the peak prompt", () => {
     models: ["glm", "deepseek"],
     toolCalls: 2,
     toolCallsThrown: 1,
+    skillsLoaded: ["lint"],
   });
+});
+
+test("names each skill a turn loaded once, and starts a turn with none", () => {
+  const metrics = startTurn(0);
+  expect(turnEndFields(metrics, 0, "completed").skillsLoaded).toEqual([]);
+  addSkillLoad(metrics, "lint");
+  addSkillLoad(metrics, "lint");
+  addSkillLoad(metrics, "docs");
+  expect(turnEndFields(metrics, 0, "completed").skillsLoaded).toEqual(["lint", "docs"]);
 });
 
 test("counts calls without usage, and caps the failures it names", () => {

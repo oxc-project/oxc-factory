@@ -378,6 +378,12 @@ const CARRY_TEST = "A maintainer gave task feedback on the plan for the directio
 /** The carry fix round's prompt. */
 const CARRY_FIX_TEST = "The factory refused your re-plan";
 
+/** The plan agent of an issue: a real Durable Object, whose `env` is the Worker's. */
+function planAgent(name: string): DurableObjectStub<PlanAgent> {
+  const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return namespace.getByName(name);
+}
+
 /** Starts a plan run of `trigger`, as the webhook or the queue starts it. */
 function startPlan(trigger: PlanTrigger): Promise<RunHandle> {
   return startRun<PlanTrigger>({
@@ -561,9 +567,12 @@ describe("the plan Workflow", () => {
     expect(await run.step("prepare")).toEqual({ headSha: head, baseSha: head });
     expect(fakeSandbox().starts).toHaveLength(1);
     expect(fakeSandbox().ran(/ clone --depth=1 /)).toHaveLength(1);
-    // The policy, root and skill are read through the API at that commit.
+    // The policy, root and skills are read through the API at that commit: the core skill's text,
+    // which the prompts carry, and the index of extras, which this repository has none of.
     expect(await run.step("read-policy")).toMatchObject({ ok: true });
-    expect(await run.step("read-skill")).toContain("Plan it.");
+    const skills = (await run.step("read-skills")) as { core: string; index: unknown[] };
+    expect(skills.core).toContain("Plan it.");
+    expect(skills.index).toEqual([]);
     // The questions round: a real `step.prompt`, answered by the fake model, which asks no design
     // question, so the run goes on to the plan.
     expect(await run.step("questions:submit")).toEqual({ submissionId: expect.any(String) });
@@ -1749,6 +1758,107 @@ describe("the plan Workflow", () => {
     // The rest of the re-plan is not what this test is about.
     await replanRun.terminate();
     await replanRun.dispose();
+  }, 120_000);
+  it("lists a repository's extra skill and answers load_skill from the run's store", async () => {
+    // A commit on top of the head that adds a skill the planner may load.
+    const withSkill = await fakeGitHub().seedCommit({
+      message: "Add a skill the planner may load",
+      parents: [head],
+      // The head's own files, and the extra skill beside the core one.
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/skills/plan/SKILL.md": "---\nname: plan\ndescription: plan\n---\nPlan it.\n",
+        ".agents/skills/plan/lint/SKILL.md":
+          "---\nname: lint\ndescription: Run the linter before you plan.\n---\nRun `vp lint` first.\n",
+        "apps/website/src/index.ts": "export {};\n",
+      },
+    });
+    fakeGitHub().seedBranch("main", withSkill);
+    fakeSandbox().scriptPrepare({ headSha: withSkill });
+    // The planner's turn loads the extra twice, then reports its plan.
+    const planTurn = "Read the code you need, then return the plan.";
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      {
+        when: planTurn,
+        times: 1,
+        toolCalls: [{ name: "load_skill", args: { name: "lint" }, id: "load-1" }],
+      },
+      {
+        when: planTurn,
+        times: 1,
+        toolCalls: [{ name: "load_skill", args: { name: "lint" }, id: "load-2" }],
+      },
+      { when: planTurn, times: 1, toolCalls: [{ name: "think_final_answer", args: PLAN }] },
+    ]);
+    const run = await startPlan(planTrigger("delivery-skills"));
+    const read = (await run.step("read-skills")) as { core: string; index: { name: string }[] };
+    expect(read.core).toContain("Plan it.");
+    expect(read.index.map((entry) => entry.name)).toEqual(["lint"]);
+    expect(await run.step("plan:submit")).toEqual({ submissionId: expect.any(String) });
+    await run.waitForStatus("complete");
+    await run.dispose();
+
+    const requests = fakeModel().requests;
+    // The planner's prompt lists the extra below its core skill, and never its path.
+    expect(requests[1]?.lastUserText).toContain(
+      "<skills>\n- lint: Run the linter before you plan.\n</skills>",
+    );
+    // The first load answered with the skill's text; the second said it was already loaded.
+    const toolResults = (index: number) =>
+      JSON.stringify(
+        (requests[index]?.body.messages ?? []).filter((message) => message.role === "tool"),
+      );
+    expect(toolResults(2)).toContain("Run `vp lint` first.");
+    expect(toolResults(3)).toContain("already loaded in this turn");
+  }, 120_000);
+
+  it("keeps a run's skills across resetConversation, and answers another run with none", async () => {
+    const agent = planAgent(`${REPO}#${ISSUE}`);
+    await runInDurableObject(agent, async (instance: PlanAgent) => {
+      const lint = { body: "Run the linter.", source: "repo" as const, hash: "a".repeat(64) };
+      const docs = { body: "Write the docs.", source: "factory" as const, hash: "b".repeat(64) };
+      const load = instance.getTools().load_skill;
+      const ask = async (name: string) =>
+        await load.execute?.({ name }, { toolCallId: `call-${name}`, messages: [], context: {} });
+
+      await instance.setRunId("plan-7-run-a");
+      await instance.storeSkills("plan-7-run-a", "plan", { lint });
+      // A second set of the same run merges into its entry instead of replacing it.
+      await instance.storeSkills("plan-7-run-a", "review", { docs });
+      // The turn record names the set its loads answer from, when the record is this run's.
+      await instance.setTurnSkills("plan-7-run-a", "review", "implement");
+      expect(await ask("docs")).toContain("Write the docs.");
+      // A turn record of another run is ignored: run A's own set answers again.
+      await instance.setTurnSkills("plan-7-run-c", "review", "implement");
+      expect(await ask("lint")).toContain("Run the linter.");
+      // A reset clears the conversation and its failed-turn records, not the skills: the retry
+      // turn still answers from them, as the index its prompt carries says.
+      await instance.resetConversation();
+      expect(await ask("lint")).toContain("Run the linter.");
+      // In one turn, a repeat says to read the copy above, and the ninth load says the turn has
+      // loaded its eight: none of them is an error.
+      await instance.beforeTurn();
+      expect(await ask("lint")).toContain("Run the linter.");
+      expect(await ask("lint")).toContain("already loaded in this turn");
+      const extras = Object.fromEntries(
+        Array.from({ length: 8 }, (_, index) => [
+          `s${index + 1}`,
+          { body: `Skill ${index + 1}.`, source: "factory" as const, hash: "c".repeat(64) },
+        ]),
+      );
+      await instance.storeSkills("plan-7-run-a", "plan", { lint, ...extras });
+      for (let index = 1; index <= 7; index++) {
+        expect(await ask(`s${index}`)).toContain(`Skill ${index}.`);
+      }
+      expect(await ask("s8")).toContain("the most one turn allows");
+      // Another run's id: the store is run A's, so a load has no skills for run B.
+      await instance.setRunId("plan-7-run-b");
+      expect(await ask("lint")).toContain("no skills for this run");
+      // Run B's store replaces the whole entry, so run A's skills are gone.
+      await instance.storeSkills("plan-7-run-b", "plan", { docs });
+      expect(await ask("lint")).toContain("The skills you can load: docs.");
+    });
   }, 120_000);
 });
 
