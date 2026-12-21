@@ -2,8 +2,25 @@
   "board_sha": "f020249f74788b89997baf2bcccb448730443603",
   "budget_ms": 43200000,
   "handled_resume": 39045613667,
+  "measures": {
+    "findings": {
+      "blocking": 0,
+      "question": 0,
+      "reviews": 0,
+      "suggestion": 0,
+      "unknown": 0
+    },
+    "merged_fix_rounds": {
+      "rounds": 0,
+      "tasks": 5
+    },
+    "needs_person": {
+      "tasks": 0,
+      "total": 5
+    }
+  },
   "sandbox_ms": 11943100,
-  "state": "building",
+  "state": "done",
   "stopped": null,
   "tasks": [
     {
@@ -64,7 +81,7 @@
       "id": "t05",
       "pr": 201,
       "reason": null,
-      "state": "ready"
+      "state": "merged"
     }
   ],
   "version": 1
