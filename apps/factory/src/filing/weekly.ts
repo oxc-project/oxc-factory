@@ -1,6 +1,6 @@
 /**
- * The weekly dependency upgrade's issue: the Monday cron and `POST /run` file one for each week
- * and repository, keyed by the week in the filing record, so a re-delivered cron adopts the issue
+ * The weekly dependency upgrade's issue: the `weekly` run the Monday cron and `POST /run` start
+ * (`./weekly-workflow.ts`) files one for each week and repository, keyed by the week in the filing record, so a re-delivered cron adopts the issue
  * it made instead of filing a second one (#208). The issue is the factory's own — the App writes
  * it, it carries `factory: self-filed`, and its body holds the marker `filedMarker()` puts in a
  * filed body — but it is not a problem report: `src/filing/step.ts` never asks the day's budget
@@ -11,6 +11,15 @@
 import { websiteUrl } from "../build/progress.ts";
 import { inlineCode } from "../markdown.ts";
 import { filedMarker } from "./text.ts";
+
+/**
+ * The instance id of `repo`'s weekly run for `deliveryId`: one per repository and delivery, so
+ * two repositories never share one and a re-delivered cron joins its own. Characters a Workflows
+ * instance id does not take become `-`, and the id is cut to the 100 characters it allows.
+ */
+export function weeklyRunId(repo: string, deliveryId: string): string {
+  return `weekly-${repo}-${deliveryId}`.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 100);
+}
 
 /** The week's issue's key: one issue per week, whatever day of it a run files. */
 export function weekKey(week: string): string {

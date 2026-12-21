@@ -152,8 +152,9 @@ export function isPlanLabel(name: string): boolean {
  *   and the run re-reads the comment, checks that hash and parses it again. The amend run is later
  *   work of #264 (t05 to t07): until it lands, the workflow logs an `amend` trigger and does
  *   nothing else but end, as every run does, by advancing the board;
- * - `bump`: the weekly dependency upgrade (`BumpTrigger`). The cron or `POST /run` filed or found
- *   the week's upgrade issue, and enqueues this trigger on its plan agent; the run writes the
+ * - `bump`: the weekly dependency upgrade (`BumpTrigger`). The `weekly` run the cron or
+ *   `POST /run` starts filed or found the week's upgrade issue in a step, and enqueues this
+ *   trigger on its plan agent; the run writes the
  *   one-task board `bumpBoard()` makes, always approves it as the factory's own hand-off (#208,
  *   q1), and its reconcile starts the build. It has no label and no labeler to check.
  * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
@@ -306,9 +307,9 @@ export type LabelTrigger = PlanTrigger & { kind: LabelKind };
 export type BugTrigger = PlanTrigger & { kind: "bug"; bug: BugHandOff };
 
 /**
- * A trigger the weekly dependency upgrade enqueues, which has no label of its own: the cron or
- * `POST /run` filed or found the week's issue (`src/filing/step.ts`) and enqueues this on its
- * plan agent, which is the factory's own hand-off (#208).
+ * A trigger the weekly dependency upgrade enqueues, which has no label of its own: the `weekly`
+ * run the cron or `POST /run` starts (`src/filing/weekly-workflow.ts`) filed or found the week's
+ * issue in a step and enqueues this on its plan agent, which is the factory's own hand-off (#208).
  */
 export type BumpTrigger = PlanTrigger & { kind: "bump"; week: string };
 

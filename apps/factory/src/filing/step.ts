@@ -4,16 +4,15 @@
  * and reports the issue number back — all inside the caller's own `step.do`, so a retry repeats
  * the whole of it and adds nothing.
  *
- * One write here is not a step's: `fileWeeklyUpgrade()` files the weekly dependency upgrade's
- * issue (#208), and the Worker entry calls it from the cron and `POST /run`, before the plan agent
- * that runs the week's board exists, since that agent is named by the issue. The week keys it and
- * its marker adopts it, as for every other filing, so a re-delivered cron adds nothing; the entry
- * connects the App's client for the config read and this call, and keeps it no longer.
+ * The weekly dependency upgrade's issue (#208) is filed here too, by `fileWeeklyUpgrade()`, in the
+ * file-issue step of the `weekly` Workflow (`./weekly-workflow.ts`), which the cron and `POST /run`
+ * start. The week keys it and its marker adopts it, as for every other filing, so a retried step
+ * or a re-delivered cron adds nothing.
  *
- * Every later step calls `fileReport()` and adds no GitHub write of its own: the advance's
+ * Every other step calls `fileReport()` and adds no GitHub write of its own: the advance's
  * mark-failed and the review's post-incomplete (t04), the sweep's finds (t06, t07), the plan's
- * (t08) and the queue's commands (t12). The credentials are the caller's: this module never
- * creates a token, and the object it asks holds none.
+ * (t08) and the queue's commands (t12). The credentials are the step's: this module never creates
+ * a token, and the object it asks holds none.
  *
  * Before every create it lists the App's own open `factory: self-filed` issues (by `creator`)
  * and adopts one whose hashed marker matches the report's key: that is how a lost record, or a
@@ -142,7 +141,7 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
 /** What the weekly upgrade's filing needs: its own client, the repository, and the week. */
 export interface WeeklyStepInput {
   env: Env;
-  /** The App's client, connected by the caller (`connectApp()`): the Worker entry, outside a step. */
+  /** The step's own client: the `weekly` run's file-issue step connects it (`connectApp()`). */
   github: Octokit;
   /** The App's login (`<slug>[bot]`), for telling the App's own issues from people's. */
   botLogin: string;
@@ -157,9 +156,9 @@ export interface WeeklyStepInput {
 /**
  * Files the week's dependency upgrade issue in `repo`, or finds the one already filed: keyed by
  * the week in the filing record (`FilingAgent.keyed()`), and adopted by its marker when the
- * record is lost or its issue is gone. The Worker entry calls this from the cron and `POST /run`,
- * outside a step, because the plan agent the week's board runs in does not exist until the issue
- * does; the caller connects the client it passes (`connectApp()`). The issue is labelled
+ * record is lost or its issue is gone. The `weekly` Workflow's file-issue step calls this, with the
+ * client it connected, before it enqueues the plan run the issue names (`./weekly-workflow.ts`);
+ * it finds the issue before it creates one, so a retried step adds nothing. The issue is labelled
  * `factory: self-filed`, as every issue the factory files is, but it spends nothing of the day's
  * budget: `decide()` is never asked, since the weekly upgrade is not a problem report (#208).
  * Returns the issue's number, open or closed: a closed week's issue is never filed again.

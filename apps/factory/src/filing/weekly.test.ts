@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { filedMarker, hasFiledMarker } from "./text.ts";
-import { weekBody, weekKey, weekTitle } from "./weekly.ts";
+import { weekBody, weekKey, weeklyRunId, weekTitle } from "./weekly.ts";
 
 const WEEK = "2026-12-08";
 const NEXT_WEEK = "2026-12-15";
@@ -13,6 +13,24 @@ describe("weekKey", () => {
     for (const week of [WEEK, NEXT_WEEK]) {
       expect(weekKey(week)).toMatch(/^[A-Za-z0-9._~:/@#-]+$/);
     }
+  });
+});
+
+describe("weeklyRunId", () => {
+  it("names one run per repository and delivery, so a re-delivered cron joins its own", () => {
+    expect(weeklyRunId("oxc-project/oxc-factory", WEEK)).toBe(
+      "weekly-oxc-project-oxc-factory-2026-12-08",
+    );
+    expect(weeklyRunId("oxc-project/oxc", WEEK)).not.toBe(
+      weeklyRunId("oxc-project/oxc-factory", WEEK),
+    );
+    expect(weeklyRunId("oxc-project/oxc", "manual-1")).toBe("weekly-oxc-project-oxc-manual-1");
+  });
+
+  it("holds only what a Workflows instance id may, at most 100 characters", () => {
+    const id = weeklyRunId(`owner/${"a.b".repeat(60)}`, WEEK);
+    expect(id).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(id.length).toBeLessThanOrEqual(100);
   });
 });
 

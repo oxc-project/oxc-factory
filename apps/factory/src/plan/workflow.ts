@@ -2273,8 +2273,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
-   * The weekly dependency upgrade's board (#208): the cron or `POST /run` filed the week's issue
-   * and enqueued this trigger on its plan agent (`BumpTrigger`), which is the factory's own
+   * The weekly dependency upgrade's board (#208): the `weekly` run the cron or `POST /run` starts
+   * filed the week's issue and enqueued this trigger on its plan agent (`BumpTrigger`), which is the factory's own
    * hand-off, so the event is its authority. With no sandbox and no planner turn, the run loads
    * the issue live, refuses one that is not open or holds another board, and writes the one-task
    * board `bumpBoard()` makes on the default branch's head. It always approves it as the factory's

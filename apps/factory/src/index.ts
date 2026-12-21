@@ -10,12 +10,12 @@ import {
 } from "./agents.ts";
 import { route as routeCaptain } from "./captain/webhook.ts";
 import { readRepositoryConfig } from "./environment.ts";
-import { fileWeeklyUpgrade } from "./filing/step.ts";
+import { weeklyRunId } from "./filing/weekly.ts";
+import type { WeeklyParams } from "./filing/weekly-workflow.ts";
 import { appCredentials, connectApp, createScopedToken, Octokit, parseRepo } from "./github.ts";
 import { describeError, log } from "./log.ts";
 import { fanOutMerged } from "./plan/merged.ts";
 import {
-  bumpTrigger,
   routeBuildClosed,
   routeDefaultBranchMerged,
   route as routePlan,
@@ -48,6 +48,7 @@ export { BumpDepsWorkflow } from "./bump-deps/workflow.ts";
 export { CaptainAgent } from "./captain/agent.ts";
 export { CaptainWorkflow } from "./captain/workflow.ts";
 export { FilingAgent } from "./filing/agent.ts";
+export { WeeklyWorkflow } from "./filing/weekly-workflow.ts";
 export { PlanAgent } from "./plan/agent.ts";
 export { PlanWorkflow } from "./plan/workflow.ts";
 export { RebaseAgent } from "./rebase/agent.ts";
@@ -77,63 +78,41 @@ async function authorized(request: Request, env: Env): Promise<boolean> {
   );
 }
 
-/** One repository's weekly upgrade: the week's issue, and the bump run it started. */
-interface WeeklyUpgrade {
+/** One repository's weekly run: the `weekly` Workflow instance the entry created or joined. */
+interface WeeklyStart {
   repo: string;
-  issue: number;
   id: string;
 }
 
 /**
- * Starts the weekly dependency upgrade in `repo` (#208): files or finds the week's upgrade issue
- * (`fileWeeklyUpgrade()`), and enqueues the `bump` trigger on its plan agent, which writes the
- * one-task board and approves it as the factory's own hand-off. A repository whose
- * `.agents/environment.json` turns `agents["bump-deps"]` off gets nothing, and answers null.
- * `week` is the week's date, `YYYY-MM-DD`, and `deliveryId` the cron's date or the manual
- * run's id: the run id is built from both, so a re-delivered cron finds the run it started.
- */
-async function startWeeklyUpgrade(
-  env: Env,
-  repo: string,
-  week: string,
-  deliveryId: string,
-): Promise<WeeklyUpgrade | null> {
-  const { github, botLogin } = await connectApp(appCredentials(env), parseRepo(repo));
-  const config = await readRepositoryConfig(github, repo, deliveryId);
-  if (!config.agents["bump-deps"]) {
-    log("bump-deps-off", { repo, week });
-    return null;
-  }
-  const issue = await fileWeeklyUpgrade({
-    env,
-    github,
-    botLogin,
-    repo,
-    week,
-    website: env.WEBSITE_URL,
-  });
-  const trigger = bumpTrigger({ issue, week, deliveryId });
-  const result = await (await planAgent(env, repo, issue)).enqueue(trigger);
-  log("bump-deps-started", { repo, issue, week, trigger: trigger.kind, ...result });
-  return { repo, issue, id: result.id };
-}
-
-/**
- * Starts the weekly upgrade in each repository `PLAN_REPO` lists. A repository whose filing or
- * start fails is logged and left to the next run; the others still start.
+ * Starts the weekly dependency upgrade (#208) in each repository `PLAN_REPO` lists: one `weekly`
+ * Workflow instance per repository (`WeeklyWorkflow`), whose steps read the repository's config,
+ * file or find the week's issue and enqueue the `bump` trigger on its plan agent. The entry only
+ * creates the instance: it holds no credential and calls GitHub never. The instance's id is built
+ * from the repository and `deliveryId` (`weeklyRunId()`), so a re-delivered cron joins the run it
+ * started. A repository whose start fails is logged and left to the next run; the others start.
  */
 async function startWeeklyUpgrades(
   env: Env,
   week: string,
   deliveryId: string,
-): Promise<WeeklyUpgrade[]> {
-  const started: WeeklyUpgrade[] = [];
+): Promise<WeeklyStart[]> {
+  const started: WeeklyStart[] = [];
   for (const repo of repositories(env.PLAN_REPO)) {
+    const id = weeklyRunId(repo, deliveryId);
+    const params: WeeklyParams = { repo, week, deliveryId };
     try {
-      const upgrade = await startWeeklyUpgrade(env, repo, week, deliveryId);
-      if (upgrade !== null) started.push(upgrade);
+      await env.WEEKLY_WORKFLOW.create({ id, params });
+      log("weekly-started", { runId: id, repo, week });
+      started.push({ repo, id });
     } catch (error) {
-      log("bump-deps-start-failed", { repo, week, ...describeError(error) }, "error");
+      // A re-delivered cron: the instance already exists, and the run it started goes on.
+      if (error instanceof Error && /already exists/i.test(error.message)) {
+        log("weekly-joined", { runId: id, repo, week });
+        started.push({ repo, id });
+        continue;
+      }
+      log("weekly-start-failed", { runId: id, repo, week, ...describeError(error) }, "error");
     }
   }
   return started;
@@ -142,13 +121,13 @@ async function startWeeklyUpgrades(
 /**
  * `POST /run`: the weekly dependency upgrade now, instead of waiting for the Monday cron. It is
  * the cron's flow, in each repository `PLAN_REPO` lists, with a manual delivery id, so a manual
- * run never collides with the cron's run; a run whose week's board is already there joins it.
+ * run never collides with the cron's run; a plan run whose week's board is already there joins
+ * it. It answers the first `weekly` run's id, and every run it started.
  */
-async function runBumpDeps(env: Env): Promise<Response> {
+async function runWeeklyUpgrade(env: Env): Promise<Response> {
   const now = new Date();
   const week = now.toISOString().slice(0, 10);
-  const id = `bump-manual-${now.getTime()}`;
-  const started = await startWeeklyUpgrades(env, week, id);
+  const started = await startWeeklyUpgrades(env, week, `manual-${now.getTime()}`);
   log("bump-week-started", { week, trigger: "manual", runs: started.length });
   return Response.json({ id: started[0]?.id ?? null, runs: started }, { status: 202 });
 }
@@ -438,15 +417,15 @@ export default {
     }
     if (pathname === "/webhook") return webhook(request, env);
     if (!(await authorized(request, env))) return new Response("Unauthorized", { status: 401 });
-    return pathname === "/run" ? runBumpDeps(env) : runTriage(request, env);
+    return pathname === "/run" ? runWeeklyUpgrade(env) : runTriage(request, env);
   },
 
   async scheduled(controller, env) {
     // The week's date, and the delivery id too, so a cron delivered twice starts one run.
     const week = new Date(controller.scheduledTime).toISOString().slice(0, 10);
-    // One upgrade per repository `PLAN_REPO` lists, each filed as the week's issue and started
-    // as a board the factory approves itself (#208). A repository that turns the upgrade off, or
-    // whose filing or start fails, is logged and left to the next cron; the others still run.
+    // One `weekly` run per repository `PLAN_REPO` lists, which files the week's issue and starts
+    // it as a board the factory approves itself (#208). A repository whose start fails is logged
+    // and left to the next cron; the others still run.
     const started = await startWeeklyUpgrades(env, week, week);
     log("bump-week-started", { week, trigger: "cron", runs: started.length });
   },

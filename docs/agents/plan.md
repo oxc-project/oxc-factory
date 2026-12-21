@@ -300,6 +300,16 @@ A trigger that does approve its board (the run supports one) works like this. It
 
 The area names every path, as the area of an `implement: run` board does. But the [build](build.md#bugs) discards a change to `.github/`, `.agents/`, `.vite-hooks/`, the policy's `triage_forbidden`, or a file that runs in CI or at deploy time. It also discards every symbolic link. A person merges the pull request, unless the policy lists every changed path under `auto_merge["planned-task"]`, as for any planned task.
 
+## The weekly dependency upgrade
+
+The Monday cron (`0 2 * * 1`) and `POST /run` start the weekly dependency upgrade (#208) in each repository that `PLAN_REPO` lists. The Worker entry only creates one run of the `weekly` Workflow (`WeeklyWorkflow`, `src/filing/weekly-workflow.ts`) per repository. It holds no credential and calls GitHub never. The run's id names the repository and the delivery (`weekly-<owner>-<repo>-<date>` for the cron, `weekly-<owner>-<repo>-manual-<ms>` for `POST /run`), so a re-delivered cron joins the run it started. Its steps:
+
+1. `read-config` reads `.agents/environment.json` at the default branch's head. A repository whose `agents["bump-deps"]` is `false` ends the run there (`bump-deps-off`).
+2. `file-issue` files the week's issue, or finds it. It looks first in the filing record, by the week's key, and then among the App's open `factory: self-filed` issues, by the key's marker. Only when neither finds it does it create the label and the issue (`fileWeeklyUpgrade()`). So a retried step adds nothing. The issue spends nothing of the day's filing budget: it is not a problem report.
+3. `start-plan` enqueues a `bump` trigger on the issue's plan agent, with the week and the delivery id. The plan run's id is `bump-<issue>-<delivery id>`, so a retried step finds the run it started.
+
+The `bump` trigger is the factory's own hand-off, like a bug's: its event is its authority. Its run needs no sandbox and no planner turn. It loads the issue live, and refuses an issue that is not open or holds another board. Otherwise it writes the one-task board `bumpBoard()` makes on the default branch's head, checks it, and publishes it. It always approves that board as the hand-off's own (`BUMP_HAND_OFF` in `approval.json`, with the event of the `plan: approved` it added), posts the status comment, and its reconcile starts the build. When the week's board is already there, the run joins it: it approves a board left without approval, and leaves an approved one as it is.
+
 ## Using it on a repository
 
 1. Commit a skill at `.agents/skills/plan/SKILL.md`. [This repository's skill](../../.agents/skills/plan/SKILL.md) is an example.

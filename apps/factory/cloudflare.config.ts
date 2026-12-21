@@ -120,6 +120,13 @@ export default defineConfig({
         concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
+      // The weekly dependency upgrade's start (#208): one run per repository and delivery,
+      // which files the week's issue and enqueues its plan run. No sandbox, a few GitHub calls.
+      WeeklyWorkflow: exports.workflow({
+        name: "weekly",
+        concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
     },
     env: {
       // Agent bindings are named after their class (BumpAgent → BUMP_AGENT): the Agents SDK
@@ -190,11 +197,16 @@ export default defineConfig({
         worker: WORKER,
         exportName: "RebaseWorkflow",
       }),
+      WEEKLY_WORKFLOW: bindings.workflow({
+        name: "weekly",
+        worker: WORKER,
+        exportName: "WeeklyWorkflow",
+      }),
       /**
-       * The repositories whose dependencies bump-deps keeps up to date, as a list separated by
-       * commas; the cron starts one run per repository. The first one is the factory's own,
-       * which holds the captain's allowlist (`.agents/captain.json`) and gets `POST /run`'s
-       * manual run.
+       * The repositories the old bump-deps agent served, as a list separated by commas; the cron
+       * and `POST /run` no longer read it (the weekly upgrade runs in each `PLAN_REPO` repository,
+       * #208). The first one is the factory's own, which holds the captain's allowlist
+       * (`.agents/captain.json`).
        */
       TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
@@ -224,7 +236,8 @@ export default defineConfig({
       /**
        * The repositories whose direction issues the plan agent plans (labels `plan: run`,
        * `plan: approved`) and whose approved boards the build agent builds, as a list separated
-       * by commas; deliveries from other repositories are ignored.
+       * by commas; deliveries from other repositories are ignored. The cron and `POST /run` start
+       * the weekly dependency upgrade in each one (`WeeklyWorkflow`).
        */
       PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
