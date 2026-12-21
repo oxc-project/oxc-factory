@@ -26,9 +26,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "7a445980a05df65256462765bad04f97683ac6bc",
       "id": "t01",
       "pr": 305,
@@ -39,9 +41,11 @@
     {
       "attempt": 2,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 1,
       "fix_cause": null,
       "fix_rounds": 2,
+      "fix_rounds_given_back": 0,
       "head": "8dbf928cd52cfac677ecee3c9f01fa407f9c8040",
       "id": "t02",
       "pr": 312,
@@ -52,9 +56,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 1,
+      "fix_rounds_given_back": 0,
       "head": "8eec1d9c0ec9c3c1f50c1fea9d4657b2e67a0fde",
       "id": "t03",
       "pr": 309,
@@ -65,9 +71,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "1784b6564ecb2ba3055b109358717ed2712745a1",
       "id": "t04",
       "pr": 307,
@@ -78,20 +86,23 @@
     {
       "attempt": 0,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": null,
       "id": "t05",
       "pr": null,
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/workers-test/cloudflare.config.ts",
           "apps/factory/src/workers-test/fakes/github.ts",
           "apps/factory/src/workers-test/runner/handshake.test.ts",
           "apps/factory/src/workers-test/runner/prepare.test.ts",
           "apps/factory/src/workers-test/runner/sandbox.test.ts",
+          "apps/factory/src/workers-test/webhook/webhook.test.ts",
+          "apps/factory/src/workers-test/workflows/amend.test.ts",
           "apps/factory/src/workers-test/workflows/closing.test.ts",
           "apps/factory/src/workers-test/workflows/compaction.test.ts",
           "apps/factory/src/workers-test/workflows/fix-command.test.ts",
@@ -109,17 +120,17 @@
     {
       "attempt": 0,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": null,
       "id": "t06",
       "pr": null,
       "reason": null,
       "stale": {
         "paths": [
-          "AGENTS.md",
-          "README.md",
           "apps/website/src/components/log-view.tsx",
           "apps/website/src/run-log.test.ts",
           "apps/website/src/run-log.ts",
@@ -127,8 +138,7 @@
           "apps/website/src/run-text.ts",
           "apps/website/src/run-view.ts",
           "apps/website/src/styles.css",
-          "docs/agents/build.md",
-          "docs/agents/plan.md"
+          "docs/agents/build.md"
         ],
         "pr": null
       },
@@ -137,18 +147,20 @@
     {
       "attempt": 0,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": null,
       "id": "t07",
       "pr": null,
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/cloudflare.config.ts",
-          "apps/factory/src/environment.test.ts",
-          "apps/factory/src/workers-test/cloudflare.config.ts"
+          "apps/factory/src/commands.test.ts",
+          "apps/factory/src/commands.ts",
+          "apps/factory/src/environment.test.ts"
         ],
         "pr": null
       },
