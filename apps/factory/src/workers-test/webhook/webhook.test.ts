@@ -249,6 +249,74 @@ describe("POST /webhook in the Workers runtime", () => {
     await run.dispose();
   });
 
+  it("reads the repository's re-run rules on a scoped token it revokes, for a person's comment", async () => {
+    // The repository re-runs triage on any comment: the handler reads that from its config, on a
+    // contents:read token for that repository alone, revoked once the read ends.
+    const github = fakeGitHub();
+    github.seedBranch(
+      "main",
+      await github.seedCommit({
+        message: "Configure the repository",
+        files: {
+          ".agents/environment.json": JSON.stringify({
+            setup: "true",
+            triage: { rerun: { any_comment: true } },
+          }),
+        },
+      }),
+    );
+    github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
+    const commenter = { login: "bob", type: "User" };
+    const comment = (deliveryId: string): Delivery => ({
+      event: "issue_comment",
+      deliveryId,
+      payload: {
+        action: "created",
+        sender: commenter,
+        repository: { full_name: REPO },
+        issue: {
+          number: ISSUE,
+          state: "open",
+          user: { login: "reporter", type: "User" },
+          labels: [],
+        },
+        comment: { id: 9, body: "It happens on Windows too.", user: commenter },
+      },
+    });
+    const trigger: TriageTrigger = {
+      issue: ISSUE,
+      kind: "comment",
+      deliveryId: TRIAGE_DELIVERY,
+      commenter: "bob",
+    };
+    const run = await trackRun<TriageTrigger>("TRIAGE_WORKFLOW", triageRunId(trigger));
+
+    const routed = await post(comment(TRIAGE_DELIVERY));
+    expect(routed.status).toBe(202);
+    expect(await routed.json()).toEqual({ disposition: "started", id: triageRunId(trigger) });
+    expect(github.tokenRequests[0]).toMatchObject({
+      repositories: ["oxc-factory"],
+      permissions: { contents: "read" },
+    });
+    // Revoked: the only token still live is the one the run's own steps hold, if any.
+    expect(github.tokens).not.toContain(github.tokenRequests[0]!.token);
+    await run.terminate();
+    await run.dispose();
+
+    // Without the key, the same comment starts nothing.
+    github.seedBranch(
+      "main",
+      await github.seedCommit({
+        message: "Stop re-running on comments",
+        files: { ".agents/environment.json": JSON.stringify({ setup: "true" }) },
+      }),
+    );
+    introspectors = await trackEveryWorkflow();
+    const ignored = await post(comment(IGNORED_DELIVERY));
+    expect(await ignored.json()).toMatchObject({ disposition: "ignored" });
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+  });
+
   it("refuses an unsigned delivery and starts nothing", async () => {
     introspectors = await trackEveryWorkflow();
 

@@ -4,9 +4,9 @@ import type { WebhookPayload } from "../webhook.ts";
 import {
   DEFAULT_RERUN,
   MAX_FAILED_RUNS,
-  commentRefusal,
   failedRunsAfter,
   readsRerunRules,
+  rerunRefusal,
   route,
   triageRunId,
   triggerAuthority,
@@ -98,7 +98,13 @@ describe("route", () => {
 
   it("turns /triage from anyone into a command the workflow authorizes", () => {
     expect(route("issue_comment", commentPayload("  /triage\n", "bob"), REPO, DELIVERY)).toEqual({
-      trigger: { issue: 7, kind: "command", deliveryId: DELIVERY, commenter: "bob" },
+      trigger: {
+        issue: 7,
+        kind: "command",
+        deliveryId: DELIVERY,
+        commenter: "bob",
+        command: "/triage",
+      },
     });
     expect(
       route("issue_comment", commentPayload("please /triage", "bob"), REPO, DELIVERY),
@@ -192,7 +198,15 @@ describe("route", () => {
     const rerun: RerunRules = { ...DEFAULT_RERUN, commands: ["/retriage"] };
     expect(
       route("issue_comment", commentPayload(" /RETRIAGE ", "bob"), REPO, DELIVERY, rerun),
-    ).toEqual({ trigger: { issue: 7, kind: "command", deliveryId: DELIVERY, commenter: "bob" } });
+    ).toEqual({
+      trigger: {
+        issue: 7,
+        kind: "command",
+        deliveryId: DELIVERY,
+        commenter: "bob",
+        command: "/retriage",
+      },
+    });
     expect(
       route("issue_comment", commentPayload("/triage", "bob"), REPO, DELIVERY, rerun),
     ).toHaveProperty("ignore");
@@ -223,7 +237,15 @@ describe("route", () => {
     }
     // A command and the author's reply keep their own kinds, and their checks.
     expect(route("issue_comment", commentPayload("/triage", "bob"), REPO, DELIVERY, rerun)).toEqual(
-      { trigger: { issue: 7, kind: "command", deliveryId: DELIVERY, commenter: "bob" } },
+      {
+        trigger: {
+          issue: 7,
+          kind: "command",
+          deliveryId: DELIVERY,
+          commenter: "bob",
+          command: "/triage",
+        },
+      },
     );
     const reply = commentPayload("here is a repro", "alice", ["triage: needs info"]);
     expect(route("issue_comment", reply, REPO, DELIVERY, rerun)).toEqual({
@@ -312,16 +334,39 @@ describe("the cap on comment-started runs", () => {
   });
 
   it(`stops a comment's run after ${MAX_FAILED_RUNS} failed runs in a row`, () => {
-    expect(commentRefusal(anyComment, 0)).toBeNull();
-    expect(commentRefusal(anyComment, MAX_FAILED_RUNS - 1)).toBeNull();
-    expect(commentRefusal(anyComment, MAX_FAILED_RUNS)).toBe(
+    const comment = { kind: "comment" } as const;
+    expect(rerunRefusal(comment, anyComment, 0)).toBeNull();
+    expect(rerunRefusal(comment, anyComment, MAX_FAILED_RUNS - 1)).toBeNull();
+    expect(rerunRefusal(comment, anyComment, MAX_FAILED_RUNS)).toBe(
       "the issue's last 3 triage runs failed, so a comment starts no more until a run that does not fail",
     );
   });
 
   it("stops a comment's run once the repository no longer re-runs on any comment", () => {
-    expect(commentRefusal(DEFAULT_RERUN, 0)).toBe(
+    expect(rerunRefusal({ kind: "comment" }, DEFAULT_RERUN, 0)).toBe(
       "the repository no longer re-runs triage on any comment",
     );
+  });
+
+  it("stops a queued command or reply the repository no longer re-runs on", () => {
+    const rerun: RerunRules = { commands: ["/retriage"], author_reply: false, any_comment: false };
+    expect(rerunRefusal({ kind: "command", command: "/retriage" }, rerun, 0)).toBeNull();
+    expect(rerunRefusal({ kind: "command", command: "/triage" }, rerun, 0)).toBe(
+      "the repository no longer re-runs triage on /triage",
+    );
+    // A command queued before the trigger kept its text was `/triage`.
+    expect(rerunRefusal({ kind: "command" }, rerun, 0)).toBe(
+      "the repository no longer re-runs triage on /triage",
+    );
+    expect(rerunRefusal({ kind: "command" }, DEFAULT_RERUN, 0)).toBeNull();
+    expect(rerunRefusal({ kind: "reply" }, rerun, 0)).toBe(
+      "the repository no longer re-runs triage on the author's reply",
+    );
+    expect(rerunRefusal({ kind: "reply" }, DEFAULT_RERUN, 0)).toBeNull();
+    // Failed runs cap only a comment's run; openings and manual runs always go on.
+    for (const kind of ["opened", "reopened", "manual"] as const) {
+      expect(rerunRefusal({ kind }, rerun, MAX_FAILED_RUNS)).toBeNull();
+    }
+    expect(rerunRefusal({ kind: "reply" }, DEFAULT_RERUN, MAX_FAILED_RUNS)).toBeNull();
   });
 });

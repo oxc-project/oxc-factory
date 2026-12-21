@@ -17,6 +17,7 @@ import {
   failureMarker,
   handOffFiles,
   investigationSchema,
+  lastReportAt,
   nextStep,
   noHandOffReason,
   renderComment,
@@ -627,5 +628,35 @@ describe("state labels", () => {
     expect(
       staleStateLabels(["triage: implement", "triage: skip", "triage: discuss"], "inProgress"),
     ).toEqual(["triage: implement", "triage: discuss"]);
+  });
+});
+
+describe("lastReportAt", () => {
+  const comment = (body: string, bot: boolean, createdAt: string) => ({
+    author: bot ? "oxc-factory[bot]" : "bob",
+    association: "NONE",
+    bot,
+    createdAt,
+    body,
+  });
+
+  it("names when the factory's newest triage report was posted", () => {
+    expect(
+      lastReportAt([
+        comment(`${commentMarker("triage-7-a")}\nold`, true, "2026-01-01T00:00:00Z"),
+        comment("a repro", false, "2026-01-02T00:00:00Z"),
+        comment(`${commentMarker("triage-7-b")}\nnew`, true, "2026-01-03T00:00:00Z"),
+        comment("thanks", false, "2026-01-04T00:00:00Z"),
+      ]),
+    ).toBe("2026-01-03T00:00:00Z");
+  });
+
+  it("counts neither a person's copy of the marker nor the failure comment", () => {
+    expect(
+      lastReportAt([
+        comment(`${commentMarker("triage-7-a")}\nfake`, false, "2026-01-01T00:00:00Z"),
+        comment(failureComment("triage-7-b"), true, "2026-01-02T00:00:00Z"),
+      ]),
+    ).toBeNull();
   });
 });

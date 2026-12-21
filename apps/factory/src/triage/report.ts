@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { agentMarkdown, fence, inlineCode } from "../markdown.ts";
+import type { IssueComment } from "./context.ts";
 import type { BugHandOff } from "../plan/webhook.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
@@ -217,6 +218,21 @@ const KIND_NAMES: Record<Investigation["kind"], string> = {
 /** Identifies a run's comment, so a retried step updates it instead of posting again. */
 export function commentMarker(runId: string): string {
   return `<!-- oxc-factory:triage run=${runId} -->`;
+}
+
+/** What every run's comment starts with (`commentMarker()`), whatever its run. */
+const REPORT_PREFIX = commentMarker("").replace(/ -->$/, "");
+
+/**
+ * When the factory posted its newest triage report among `comments` (a bot's comment that starts
+ * with a run's marker), or null when none of them is one: the earlier investigation a comment's
+ * run weighs the newer comments against.
+ */
+export function lastReportAt(comments: readonly IssueComment[]): string | null {
+  const report = comments.findLast(
+    (comment) => comment.bot && comment.body.startsWith(REPORT_PREFIX),
+  );
+  return report?.createdAt ?? null;
 }
 
 /**

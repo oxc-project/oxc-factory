@@ -38,6 +38,7 @@ import {
   failureComment,
   failureMarker,
   investigationSchema,
+  lastReportAt,
   noHandOffReason,
   renderComment,
   shouldHandOff,
@@ -45,7 +46,7 @@ import {
   type Investigation,
   type OwnerOutcome,
 } from "./report.ts";
-import { commentRefusal, type Trigger } from "./webhook.ts";
+import { rerunRefusal, type Trigger } from "./webhook.ts";
 
 export type TriageResult =
   | { status: "skipped"; reason: string }
@@ -154,13 +155,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
       log("run-start", { runId, repo, trigger });
       const { github } = await connectApp(this.#creds, this.#repo);
-      // The repository's own rules, read live: its label families, and whether a comment that
-      // is no command still re-runs triage, which the route read too.
+      // The repository's own rules, read live: its label families, and whether the comment that
+      // started the run still re-runs triage, as the route read it when the run was queued.
       const config = await readRepositoryConfig(github, repo, runId);
-      const refusal =
-        trigger.kind === "comment"
-          ? commentRefusal(config.triage.rerun, await this.agent.failedRuns())
-          : null;
+      const refusal = rerunRefusal(
+        trigger,
+        config.triage.rerun,
+        trigger.kind === "comment" ? await this.agent.failedRuns() : 0,
+      );
       if (refusal !== null) {
         log("run-end", { runId, status: "skipped", reason: refusal });
         return { skip: refusal };
@@ -212,7 +214,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         skill,
         issue,
         rules,
-        commenter: kept !== null ? (trigger.commenter ?? null) : null,
+        rerun:
+          kept !== null
+            ? { commenter: trigger.commenter ?? "", reportedAt: lastReportAt(issue.comments) }
+            : null,
       }),
       output: investigationSchema,
       timeout: "90 minutes",
@@ -456,8 +461,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
    * step finds the run it started instead of starting another. Directly, not through a webhook:
    * the plan run reads the issue and the policy live and refuses an issue that already has a
    * board. A `plan:` or `implement:` label added since the run loaded the issue (checked in a step
-   * of its own just before) hands it to the plan agent already, so nothing is enqueued then. A
-   * trigger the queue drops fails the step, so it is tried again.
+   * of its own just before) hands it to the plan agent already, so nothing is enqueued then; nor
+   * is anything when the issue has an assignee, read live in each attempt of the step. A trigger
+   * the queue drops fails the step, so it is tried again.
    */
   async #handOff(
     issue: number,
@@ -480,19 +486,17 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         reason: `it was labeled ${inlineCode(label, { comment: true })} meanwhile, which is the plan agent's`,
       };
     }
-    // Someone may have taken the bug since decide-hand-off: its fix is theirs then.
-    const assignees = await step.do("check-assignees-before-hand-off", GITHUB_RETRY, async () => {
+    return step.do("hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
+      // Someone may have taken the bug since decide-hand-off, or since an attempt of this step
+      // that failed: read live on every attempt, before the enqueue, so an assigned bug's fix stays
+      // theirs. The trigger stays named after this run, so an attempt after one that enqueued finds
+      // that plan run instead of starting another.
       const { github } = await connectApp(this.#creds, this.#repo);
       const assignees = await this.#assignees(github, issue);
       if (assignees.length > 0) {
         log("bug-not-handed-off", { runId, reason: "assigned", assignees });
+        return { status: "not-handed-off", reason: assignedReason(assignees) };
       }
-      return assignees;
-    });
-    if (assignees.length > 0) {
-      return { status: "not-handed-off", reason: assignedReason(assignees) };
-    }
-    return step.do("hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
       const trigger: BugTrigger = {
         issue,
         kind: "bug",

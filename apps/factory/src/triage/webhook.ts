@@ -23,6 +23,11 @@ export interface Trigger {
   deliveryId: string;
   /** Who commented, for `command`, `reply` and `comment`. */
   commenter?: string;
+  /**
+   * The re-run command the comment was, lowercased, for `command`: the run checks the
+   * repository still names it. A trigger queued before it was kept means `/triage`.
+   */
+  command?: string;
 }
 
 export type Route = { trigger: Trigger } | { ignore: string };
@@ -64,11 +69,27 @@ export function failedRunsAfter(
 }
 
 /**
- * Why a `comment` trigger's run stops before it starts, or null when it goes on: the repository
- * no longer re-runs on any comment (`rerun`, read again by the run), or the issue's last
- * `MAX_FAILED_RUNS` runs failed (`failedRuns`).
+ * Why a comment's run stops before it starts, or null when it goes on, by the repository's
+ * re-run rules as the run reads them again (`rerun`): a command it no longer names, an author's
+ * reply it no longer takes, or any other comment once it no longer re-runs on one, or once the
+ * issue's last `MAX_FAILED_RUNS` runs failed (`failedRuns`). Other triggers always go on.
  */
-export function commentRefusal(rerun: RerunRules, failedRuns: number): string | null {
+export function rerunRefusal(
+  trigger: Pick<Trigger, "kind" | "command">,
+  rerun: RerunRules,
+  failedRuns: number,
+): string | null {
+  if (trigger.kind === "command") {
+    const command = trigger.command ?? TRIAGE_COMMAND;
+    if (rerun.commands.some((name) => name.toLowerCase() === command)) return null;
+    return `the repository no longer re-runs triage on ${command}`;
+  }
+  if (trigger.kind === "reply") {
+    return rerun.author_reply
+      ? null
+      : "the repository no longer re-runs triage on the author's reply";
+  }
+  if (trigger.kind !== "comment") return null;
   if (!rerun.any_comment) return "the repository no longer re-runs triage on any comment";
   if (failedRuns >= MAX_FAILED_RUNS) {
     return `the issue's last ${failedRuns} triage runs failed, so a comment starts no more until a run that does not fail`;
@@ -163,8 +184,9 @@ export function route(
       return { ignore: `comment starts with ${CAPTAIN_COMMAND}` };
     }
     const body = payload.comment?.body?.trim().toLowerCase();
-    if (rerun.commands.some((command) => command.toLowerCase() === body)) {
-      return { trigger: { issue: issue.number, kind: "command", deliveryId, commenter } };
+    const command = rerun.commands.find((name) => name.toLowerCase() === body)?.toLowerCase();
+    if (command !== undefined) {
+      return { trigger: { issue: issue.number, kind: "command", deliveryId, commenter, command } };
     }
     if (
       rerun.author_reply &&
