@@ -64,7 +64,7 @@ Shared, in `src/`:
 
 #### `src/triage/` ([docs](docs/agents/triage.md), [rules](#triage))
 
-- `workflow.ts`: `TriageWorkflow`. Steps: load-issue → reset-conversation → prepare → read-skill → investigate → record-investigation → check-plan-label → (find-owners → assign) → (decide-hand-off) → comment → labels → (check-plan-label-before-hand-off → hand-off; comment-not-handed-off or comment-hand-off-failed) → record-end → cleanup; or mark-failed → cleanup.
+- `workflow.ts`: `TriageWorkflow`. Steps: load-issue → reset-conversation → prepare → read-skill → investigate → record-investigation → check-plan-label → (keep-triage, for a comment the model judged to change nothing) → (find-owners → assign) → (decide-hand-off) → comment → labels → (check-plan-label-before-hand-off → check-assignees-before-hand-off → hand-off; comment-not-handed-off or comment-hand-off-failed) → record-end → cleanup; or record-failure → mark-failed → cleanup.
 - `webhook.ts`: `route()`. `agent.ts`: `TriageAgent`, per issue. `issue.ts`: load, state label. `labels.ts`, `report.ts` (`bugHandOff()`), `context.ts`, `prompt.ts`.
 
 #### `src/review/` ([docs](docs/agents/review.md), [rules](#review))
@@ -271,6 +271,9 @@ For every agent:
 - An accepted feature request's comment ends with the label to add, `implement: run` or `plan: run` (`nextStep()`), and why. Triage never implements it; a writer has the plan agent build it. Review's `eligibility()` still refuses the App's pull requests from `factory/feature-<n>` (the removed `triage: implement`); keep feature branches out of `mergeDecision()`.
 - A feature request is assigned only to users CODEOWNERS names (at the commit the agent read, for the files the agent lists) who pass `hasWriteAccess` live (find-owners). The agent names files, never people. Never take an assignee from agent or issue text.
 - Who may rerun triage is checked in `load-issue` against live data (`hasWriteAccess`), not the payload: webhooks report private organization members as contributors.
+- Which comments rerun triage is the repository's `triage.rerun`, read live (`readRepositoryConfig()`) by the webhook for a new comment and again in `load-issue`, never taken from the payload; a repository without it keeps a writer's `/triage` and the author's reply to `triage: needs info`. A `comment` trigger (`any_comment`) is unverified, stops after `MAX_FAILED_RUNS` failed runs in a row (the triage agent records each run's end), and keeps the earlier triage when the model judges it changes nothing. The relay forwards every person's new issue comment, since only the route can read the config.
+- A confirmed bug with assignees is never handed off: decide-hand-off and the hand-off read the assignees live, and the comment says the fix stays with them (`assignedReason()`).
+- The repository's priority and area labels come from its `labels` prefixes: one priority, unless the issue has one, and at most `MAX_AREA_LABELS` areas, only labels the repository has (`selectClassificationLabels()`).
 - `step.reportComplete` comes after the cleanup step, so the issue's next queued run never meets this run's sandbox.
 
 ### review

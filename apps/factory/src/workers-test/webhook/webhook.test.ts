@@ -205,6 +205,11 @@ describe("POST /webhook in the Workers runtime", () => {
   it("routes a delivery from the second repository its bindings list, and ignores an unknown one", async () => {
     // The fake serves one repository at a time, so this is the second one's own issue.
     const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
+    // A default branch, where load-issue reads the repository's config.
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed", files: { "README.md": "" } }),
+    );
     github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
     const trigger: TriageTrigger = { issue: ISSUE, kind: "opened", deliveryId: TRIAGE_DELIVERY };
     const run = await trackRun<TriageTrigger>("TRIAGE_WORKFLOW", triageRunId(trigger));
@@ -297,6 +302,11 @@ describe("POST /triage in the Workers runtime", () => {
   it("triages the repository the request names, and refuses one no binding lists", async () => {
     // The fake serves one repository at a time, so this is the second one's own issue.
     const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
+    // A default branch, where load-issue reads the repository's config.
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed", files: { "README.md": "" } }),
+    );
     github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
     const runs = await trackAll("TRIAGE_WORKFLOW");
     introspectors = [runs];

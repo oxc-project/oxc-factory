@@ -82,6 +82,14 @@ Choose from the repository's labels:
 
 Never choose `wontfix`, `invalid`, or `help wanted`. Maintainers decide those. Never choose a `plan:` or `implement:` label either. Only a writer adds those, and the factory ignores them from you.
 
+This repository has no priority labels and no area labels: its `.agents/environment.json` sets no `labels.priority_prefix` and no `labels.area_prefix`. A repository that sets them has the prompt name them. Then put exactly one priority label in `labels`, and each area the issue concerns. The factory applies one priority, unless the issue has one already, and at most three areas, all from labels the repository already has. The `triage:` labels are the factory's own. Never choose one.
+
+## Re-runs
+
+The factory triages an issue when it is opened or reopened. Here it triages it again only on a writer's `/triage` comment, or on the author's reply while the issue is labeled `triage: needs info`. These are the defaults of `triage.rerun` in `.agents/environment.json`. A repository can name its own commands there, turn off the author's reply, or set `any_comment` to re-run on any person's comment on an open issue. After three runs in a row fail on an issue, such a comment starts no more runs, until a run ends without failing.
+
+When a comment started the run, the prompt says whose comment it was. Judge that comment first. If it adds nothing that could change the triage, such as thanks or a +1, set `newInformation` to false. The factory then keeps its earlier report and posts nothing. Otherwise set it to true. Set it to true on every other run.
+
 ## A confirmed bug
 
 You do not fix bugs. When you reproduce a bug and are confident about its cause, the factory hands your investigation to the plan agent. The plan agent writes a one-task board for the fix, and the build agent builds it. So make your investigation a good brief: the summary, the commands and output in `reproduction`, and the cause with `path:line` in `rootCause`.
@@ -89,3 +97,5 @@ You do not fix bugs. When you reproduce a bug and are confident about its cause,
 In `bug.files`, list the files the fix would change, the most central first. Include the file of the regression test. Find them in the code. Do not guess.
 
 A writer reads the board that the plan agent writes, and adds `plan: approved` to have it built.
+
+A bug that someone is assigned to is theirs to fix. The factory hands it to no one, and its comment says the fix stays with the assignees. Investigate it as fully as any other bug, so they can use your findings.

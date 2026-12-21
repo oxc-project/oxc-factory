@@ -10,6 +10,7 @@ import {
 import {
   MAX_HAND_OFF_CHARS,
   MAX_HAND_OFF_FILES,
+  assignedReason,
   bugHandOff,
   commentMarker,
   failureComment,
@@ -35,6 +36,7 @@ function investigation(overrides: Partial<Investigation> = {}): Investigation {
     duplicateOf: 0,
     questions: [],
     labels: ["bug"],
+    newInformation: true,
     bug: { files: ["src/tools.ts", "src/tools.test.ts"] },
     feature: {
       recommendation: "none",
@@ -186,6 +188,15 @@ describe("renderHandOff", () => {
       "I did not hand it to the plan agent: the bug was not reproduced.",
     );
   });
+
+  it("says an assigned bug's fix stayed with its assignees", () => {
+    expect(renderHandOff({ status: "not-handed-off", reason: assignedReason(["bob"]) })).toBe(
+      "I did not hand it to the plan agent: it is assigned to `bob`, so the fix stays with that person.",
+    );
+    expect(assignedReason(["bob", "carol"])).toBe(
+      "it is assigned to `bob`, `carol`, so the fix stays with them",
+    );
+  });
 });
 
 describe("investigationSchema", () => {
@@ -277,7 +288,10 @@ describe("labels", () => {
         repo,
       ),
     ).toEqual(["bug", "Documentation"]);
-    expect(selectClassificationLabels(["a", "b", "c"], ["a", "b", "c"], 2)).toEqual(["a", "b"]);
+    expect(selectClassificationLabels(["a", "b", "c"], ["a", "b", "c"], { max: 2 })).toEqual([
+      "a",
+      "b",
+    ]);
   });
 
   it("refuses plan: and implement: labels, which only a writer adds", () => {
@@ -297,7 +311,7 @@ describe("labels", () => {
       selectClassificationLabels(["factory: self-filed", "Factory: Red Main", "bug"], repo),
     ).toEqual(["bug"]);
     expect(selectClassificationLabels(["factory: self-filed"], repo)).toEqual([]);
-    expect(selectClassificationLabels(["Factory: Red Main"], repo, 1)).toEqual([]);
+    expect(selectClassificationLabels(["Factory: Red Main"], repo, { max: 1 })).toEqual([]);
   });
 
   it("removes other state labels but keeps triage: skip and the target", () => {

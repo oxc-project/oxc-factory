@@ -35,6 +35,11 @@ export const investigationSchema = z.object({
   labels: z
     .array(z.string())
     .describe("Labels from the repository's list that fit this issue, per the skill"),
+  newInformation: z
+    .boolean()
+    .describe(
+      "For a run a comment started, as the prompt says: false when that comment adds nothing that could change this triage, so the factory keeps its earlier report. true otherwise, and for every other run",
+    ),
   bug: z.object({
     files: z
       .array(z.string())
@@ -97,6 +102,17 @@ export function noHandOffReason(investigation: Investigation): string {
   if (investigation.kind !== "bug") return `this looks like a ${KIND_NAMES[investigation.kind]}`;
   if (investigation.reproduction.status !== "reproduced") return "the bug was not reproduced";
   return "the root cause is not certain enough";
+}
+
+/**
+ * Why a confirmed bug with assignees was not handed off, for the comment: the fix is theirs, as
+ * a feature request with an assignee is left to them (`already-assigned`). The logins are the
+ * issue's assignees, read live, never agent text.
+ */
+export function assignedReason(assignees: readonly string[]): string {
+  const names = assignees.map((login) => inlineCode(login, { comment: true })).join(", ");
+  const them = assignees.length > 1 ? "them" : "that person";
+  return `it is assigned to ${names}, so the fix stays with ${them}`;
 }
 
 /**

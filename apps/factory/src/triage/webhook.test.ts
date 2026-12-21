@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
 import { CAPTAIN_COMMAND } from "../captain/webhook.ts";
 import type { WebhookPayload } from "../webhook.ts";
-import { route, triageRunId, triggerAuthority } from "./webhook.ts";
+import {
+  DEFAULT_RERUN,
+  MAX_FAILED_RUNS,
+  commentRefusal,
+  failedRunsAfter,
+  readsRerunRules,
+  route,
+  triageRunId,
+  triggerAuthority,
+  type RerunRules,
+} from "./webhook.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const DELIVERY = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
@@ -159,6 +169,83 @@ describe("route", () => {
     expect(route("issue_comment", reply, REPO, DELIVERY)).toHaveProperty("trigger");
   });
 
+  it("keeps today's rules for a repository without the keys", () => {
+    expect(DEFAULT_RERUN).toEqual({
+      commands: ["/triage"],
+      author_reply: true,
+      any_comment: false,
+    });
+    for (const [body, commenter, labels] of [
+      ["/triage", "bob", []],
+      ["here is a repro", "alice", ["triage: needs info"]],
+      ["me too", "bob", ["triage: needs info"]],
+      ["/retriage", "bob", []],
+    ] as const) {
+      const payload = commentPayload(body, commenter, [...labels]);
+      expect(route("issue_comment", payload, REPO, DELIVERY, DEFAULT_RERUN)).toEqual(
+        route("issue_comment", payload, REPO, DELIVERY),
+      );
+    }
+  });
+
+  it("reruns on the repository's own commands, and only those", () => {
+    const rerun: RerunRules = { ...DEFAULT_RERUN, commands: ["/retriage"] };
+    expect(
+      route("issue_comment", commentPayload(" /RETRIAGE ", "bob"), REPO, DELIVERY, rerun),
+    ).toEqual({ trigger: { issue: 7, kind: "command", deliveryId: DELIVERY, commenter: "bob" } });
+    expect(
+      route("issue_comment", commentPayload("/triage", "bob"), REPO, DELIVERY, rerun),
+    ).toHaveProperty("ignore");
+    const none: RerunRules = { ...DEFAULT_RERUN, commands: [] };
+    expect(
+      route("issue_comment", commentPayload("/triage", "bob"), REPO, DELIVERY, none),
+    ).toHaveProperty("ignore");
+  });
+
+  it("takes no author reply where the repository turns it off", () => {
+    const rerun: RerunRules = { ...DEFAULT_RERUN, author_reply: false };
+    const reply = commentPayload("here is a repro", "alice", ["triage: needs info"]);
+    expect(route("issue_comment", reply, REPO, DELIVERY, rerun)).toHaveProperty("ignore");
+  });
+
+  it("reruns on any person's comment on an open issue where the repository asks", () => {
+    const rerun: RerunRules = { ...DEFAULT_RERUN, any_comment: true };
+    for (const [commenter, labels] of [
+      ["bob", []],
+      ["bob", ["triage: not reproduced"]],
+      ["bob", ["triage: needs info"]],
+      ["alice", ["triage: confirmed"]],
+    ] as const) {
+      const comment = commentPayload("it also happens on Windows", commenter, [...labels]);
+      expect(route("issue_comment", comment, REPO, DELIVERY, rerun)).toEqual({
+        trigger: { issue: 7, kind: "comment", deliveryId: DELIVERY, commenter },
+      });
+    }
+    // A command and the author's reply keep their own kinds, and their checks.
+    expect(route("issue_comment", commentPayload("/triage", "bob"), REPO, DELIVERY, rerun)).toEqual(
+      { trigger: { issue: 7, kind: "command", deliveryId: DELIVERY, commenter: "bob" } },
+    );
+    const reply = commentPayload("here is a repro", "alice", ["triage: needs info"]);
+    expect(route("issue_comment", reply, REPO, DELIVERY, rerun)).toEqual({
+      trigger: { issue: 7, kind: "reply", deliveryId: DELIVERY, commenter: "alice" },
+    });
+    // Still never a closed issue, an edit, a bot, a captain mention, or the plan agent's issue.
+    const ignored: WebhookPayload[] = [
+      commentPayload("more", "bob", [], "closed"),
+      { ...commentPayload("more", "bob"), action: "edited" },
+      {
+        ...commentPayload("more", "renovate[bot]"),
+        sender: { login: "renovate[bot]", type: "Bot" },
+      },
+      commentPayload(`${CAPTAIN_COMMAND} what is this?`, "bob"),
+      commentPayload("more", "bob", ["plan: ready"]),
+      commentPayload("more", "bob", ["triage: skip"]),
+    ];
+    for (const payload of ignored) {
+      expect(route("issue_comment", payload, REPO, DELIVERY, rerun)).toHaveProperty("ignore");
+    }
+  });
+
   it("ignores the factory's own comments", () => {
     const own = commentPayload("/triage", "oxc-captain[bot]", ["triage: needs info"]);
     own.sender = { login: "oxc-captain[bot]", type: "Bot" };
@@ -184,7 +271,57 @@ describe("triggerAuthority", () => {
     expect(triggerAuthority({ ...base, kind: "reply", commenter: "alice" })).toEqual({
       kind: "unverified",
     });
+    expect(triggerAuthority({ ...base, kind: "comment", commenter: "bob" })).toEqual({
+      kind: "unverified",
+    });
     expect(triggerAuthority({ ...base, kind: "opened" })).toEqual({ kind: "event" });
     expect(triggerAuthority({ ...base, kind: "manual" })).toEqual({ kind: "event" });
+  });
+});
+
+describe("readsRerunRules", () => {
+  it("reads the rules only for a person's new comment on an open issue", () => {
+    expect(readsRerunRules("issue_comment", commentPayload("more", "bob"))).toBe(true);
+    expect(
+      readsRerunRules("issue_comment", { ...commentPayload("more", "bob"), action: "edited" }),
+    ).toBe(false);
+    expect(readsRerunRules("issue_comment", commentPayload("more", "bob", [], "closed"))).toBe(
+      false,
+    );
+    const bot = { ...commentPayload("more", "x[bot]"), sender: { login: "x[bot]", type: "Bot" } };
+    expect(readsRerunRules("issue_comment", bot)).toBe(false);
+    expect(readsRerunRules("issues", issuePayload())).toBe(false);
+  });
+});
+
+describe("the cap on comment-started runs", () => {
+  const anyComment: RerunRules = { ...DEFAULT_RERUN, any_comment: true };
+
+  it("counts failed runs in a row, each once, and clears them on any other end", () => {
+    let failed: string[] = [];
+    failed = failedRunsAfter(failed, "run-1", true);
+    failed = failedRunsAfter(failed, "run-1", true);
+    failed = failedRunsAfter(failed, "run-2", true);
+    expect(failed).toEqual(["run-1", "run-2"]);
+    expect(failedRunsAfter(failed, "run-3", false)).toEqual([]);
+    // Only the newest the cap reads are kept.
+    for (let i = 3; i <= MAX_FAILED_RUNS + 2; i++)
+      failed = failedRunsAfter(failed, `run-${i}`, true);
+    expect(failed).toHaveLength(MAX_FAILED_RUNS);
+    expect(failed.at(-1)).toBe(`run-${MAX_FAILED_RUNS + 2}`);
+  });
+
+  it(`stops a comment's run after ${MAX_FAILED_RUNS} failed runs in a row`, () => {
+    expect(commentRefusal(anyComment, 0)).toBeNull();
+    expect(commentRefusal(anyComment, MAX_FAILED_RUNS - 1)).toBeNull();
+    expect(commentRefusal(anyComment, MAX_FAILED_RUNS)).toBe(
+      "the issue's last 3 triage runs failed, so a comment starts no more until a run that does not fail",
+    );
+  });
+
+  it("stops a comment's run once the repository no longer re-runs on any comment", () => {
+    expect(commentRefusal(DEFAULT_RERUN, 0)).toBe(
+      "the repository no longer re-runs triage on any comment",
+    );
   });
 });
