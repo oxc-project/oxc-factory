@@ -92,10 +92,15 @@
           "apps/factory/src/workers-test/runner/handshake.test.ts",
           "apps/factory/src/workers-test/runner/prepare.test.ts",
           "apps/factory/src/workers-test/runner/sandbox.test.ts",
+          "apps/factory/src/workers-test/workflows/closing.test.ts",
           "apps/factory/src/workers-test/workflows/compaction.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-command.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
+          "apps/factory/src/workers-test/workflows/person-pr.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/re-review.test.ts",
-          "apps/factory/src/workers-test/workflows/rebase.test.ts"
+          "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/sibling-merge.test.ts"
         ],
         "pr": null
       },
