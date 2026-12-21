@@ -10,7 +10,10 @@
  * - the key's pending open, which makes an open safe on a step retry and with two callers, and
  *   the issue's pending comment or reopen, which does the same for a repeat (`decide()`);
  * - the records the later tasks keep, by name: the red main (t05), the queue's commands (t12)
- *   (`getRecord()`, `putRecord()`).
+ *   (`getRecord()`, `putRecord()`);
+ * - the red-main record: the last read of the default branch's head and the hold it sets
+ *   (`recordMain()`, `mainHeld()`), which the sweep and a run's advance report to and nothing
+ *   else writes.
  *
  * Every GitHub read and write stays in a Workflow step, as AGENTS.md's Security rule says: this
  * object holds no credential and calls GitHub never. A step reads the live state, asks `decide()`,
@@ -26,6 +29,7 @@ import {
   type PendingNote,
   type PendingOpen,
 } from "./decide.ts";
+import { mainHeld as heldRecord, recordMainRead, type MainRead, type MainRecord } from "./main.ts";
 import { reportKey, type FilingRepos, type Report } from "./report.ts";
 
 /** The day's ledger, as the object stores it. */
@@ -45,6 +49,9 @@ const NOTING_PREFIX = "noting:";
 
 /** The prefix of the records the later tasks keep. */
 const RECORD_PREFIX = "record:";
+
+/** The name of the red-main record: the last head read, and whether new builds are held. */
+const MAIN_RECORD = "main";
 
 /** The issue a report's key filed or commented on: the map's entry, as the object records it. */
 export interface KeyedIssueRecord {
@@ -173,6 +180,31 @@ export class FilingAgent extends DurableObject<Env> {
   /** Records the board the sweep watches: its revision and its approved sha. */
   async putBoard(board: BoardRecord): Promise<void> {
     await this.ctx.storage.put(`${BOARD_PREFIX}${board.issue}`, board);
+  }
+
+  /**
+   * The red-main record as it is, or null when no read has been recorded. The record is
+   * `./main.ts`'s: the last read of the default branch's head, and whether new builds are held.
+   */
+  async main(): Promise<MainRecord | null> {
+    return await this.getRecord<MainRecord>(MAIN_RECORD);
+  }
+
+  /** Whether new builds are held: the default branch's own checks read red and are not yet green. */
+  async mainHeld(): Promise<boolean> {
+    return heldRecord(await this.main());
+  }
+
+  /**
+   * Records `read` of the default branch's head, and answers the record after it. A read of a sha
+   * that is not the default branch's current head, or one that could not read the branch, changes
+   * nothing, so the record stays as it was (null when there is none).
+   */
+  async recordMain(read: MainRead): Promise<MainRecord | null> {
+    const previous = await this.main();
+    const next = recordMainRead(previous, read);
+    if (next !== null && next !== previous) await this.putRecord(MAIN_RECORD, next);
+    return next;
   }
 
   /** A record a later task keeps by name: the red main (t05), the queue's commands (t12). */

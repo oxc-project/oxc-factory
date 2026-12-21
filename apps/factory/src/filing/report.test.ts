@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { FailureWhy } from "../build/progress.ts";
+import { recordBuildFailure } from "../environment.ts";
 import {
   FILEABLE_REPORTS,
   REPORT_KINDS,
   buildFailureReport,
   chainIssue,
+  environmentBrokenReport,
   filesBuildFailure,
   filingRepo,
   gateFault,
@@ -26,6 +28,9 @@ import { SELF_FILED_LABEL } from "./labels.ts";
 const REPO = "oxc-project/oxc-factory";
 const REV = "a".repeat(40);
 const RUN = "build-7-aaaaaaaa";
+
+/** An environment's stored failure record: two failed builds in a row for one key. */
+const BROKEN = { key: "environment-key", at: Date.UTC(2026, 0, 2, 3, 4, 5), count: 2 };
 
 /** `report`, or a throw: a test that expects one should not go on without it. */
 function must(report: Report | null): Report {
@@ -86,6 +91,7 @@ describe("reportKey", () => {
 
   it("keys every other kind on its source and its numbers", () => {
     expect(reportKey(mainRedReport(REPO))).toBe(`main:red:${REPO}`);
+    expect(reportKey(must(environmentBrokenReport(REPO, BROKEN)))).toBe(`env:broken:${REPO}`);
     expect(
       reportKey(
         must(
@@ -115,6 +121,7 @@ describe("reportKey", () => {
     expect(reportSource(must(build()))).toBe("error");
     expect(reportSource(GATE_BUILD)).toBe("gate");
     expect(reportSource(mainRedReport(REPO))).toBe("red");
+    expect(reportSource(must(environmentBrokenReport(REPO, BROKEN)))).toBe("broken");
     expect(reportSource(idlePullRequestReport({ repo: REPO, pr: 123 }))).toBe("idle");
   });
 });
@@ -128,6 +135,7 @@ describe("the fileable list", () => {
       "plan:planner",
       "review:post-incomplete",
       "main:red",
+      "env:broken",
       "stuck:stuck",
       "idle:idle",
       "command:unanswered",
@@ -139,9 +147,10 @@ describe("the fileable list", () => {
     expect(reportKey(GATE_BUILD)).toBe(`build:gate:${REPO}#225/t01@${REV}`);
   });
 
-  it("has no env kind: a green base's gate failure is the task's own", () => {
-    expect((REPORT_KINDS as readonly string[]).includes("env")).toBe(false);
-    expect((FILEABLE_REPORTS as readonly string[]).includes("env:broken")).toBe(false);
+  it("keeps the environment's own failure apart from the gate's", () => {
+    // Two failed environment builds are the environment's problem, never a task's gate failure.
+    expect((REPORT_KINDS as readonly string[]).includes("env")).toBe(true);
+    expect((FILEABLE_REPORTS as readonly string[]).includes("env:broken")).toBe(true);
     expect(gateFault({ ci: "green" })).toBe("task");
   });
 
@@ -272,7 +281,7 @@ describe("planFailureReport", () => {
 describe("filingRepo", () => {
   it("files a problem in the target repository there", () => {
     const repos: FilingRepos = { factory: "factory/repo", target: "target/repo" };
-    for (const kind of ["main", "idle"] as const) {
+    for (const kind of ["main", "idle", "env"] as const) {
       expect(filingRepo(kind, repos)).toBe("target/repo");
     }
   });
@@ -300,13 +309,49 @@ describe("chainIssue", () => {
     expect(chainIssue(report, null)).toBeNull();
   });
 
-  it("has no issue to chain for a review, a red main or an idle pull request", () => {
+  it("has no issue to chain for a review, a red main, an idle pull request or a broken environment", () => {
     for (const report of [
       mainRedReport(REPO),
+      must(environmentBrokenReport(REPO, BROKEN)),
       incompleteReviewReport({ repo: REPO, pr: 1, rev: REV, run: "r" }),
       idlePullRequestReport({ repo: REPO, pr: 1 }),
     ]) {
       expect(chainIssue(report, { labels: [SELF_FILED_LABEL], app: true })).toBeNull();
     }
+  });
+});
+
+describe("env:broken", () => {
+  const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
+
+  it("reports the environment at two failed builds in a row, and not at one", () => {
+    const first = recordBuildFailure(null, "environment-key", NOW);
+    expect(first.count).toBe(1);
+    expect(environmentBrokenReport(REPO, first)).toBeNull();
+    const second = recordBuildFailure(first, "environment-key", NOW + 60_000);
+    expect(second.count).toBe(2);
+    expect(environmentBrokenReport(REPO, second)).toEqual({ kind: "env", repo: REPO });
+  });
+
+  it("reports nothing once a successful build clears the record", () => {
+    const failure = recordBuildFailure(
+      recordBuildFailure(null, "environment-key", NOW),
+      "environment-key",
+      NOW + 60_000,
+    );
+    expect(environmentBrokenReport(REPO, failure)).not.toBeNull();
+    // A successful build deletes the record (`SnapshotRegistry.deleteBuildFailure()`).
+    expect(environmentBrokenReport(REPO, null)).toBeNull();
+  });
+
+  it("counts failures in a row for one key, so a changed key starts over", () => {
+    const failure = recordBuildFailure(
+      recordBuildFailure(null, "environment-key", NOW),
+      "environment-key",
+      NOW + 60_000,
+    );
+    const changed = recordBuildFailure(failure, "another-key", NOW + 120_000);
+    expect(changed.count).toBe(1);
+    expect(environmentBrokenReport(REPO, changed)).toBeNull();
   });
 });

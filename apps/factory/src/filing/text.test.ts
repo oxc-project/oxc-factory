@@ -11,6 +11,7 @@ import {
 } from "./text.ts";
 import {
   buildFailureReport,
+  environmentBrokenReport,
   idlePullRequestReport,
   incompleteReviewReport,
   mainRedReport,
@@ -27,6 +28,9 @@ const REV = "a".repeat(40);
 const RUN = "build-7-aaaaaaaa";
 const WEBSITE = "https://factory.example.com";
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
+
+/** An environment's stored failure record: two failed builds in a row for one key. */
+const BROKEN = { key: "environment-key", at: NOW, count: 2 };
 
 /** A build whose gate failed: the `build:gate` source, which the base's checks judge first. */
 const BUILD: BuildReport = {
@@ -49,6 +53,9 @@ describe("reportTitle", () => {
       reportTitle(incompleteReviewReport({ repo: REPO, pr: 123, rev: REV, run: "review-9-bbbb" })),
     ).toBe("Factory: #123 review posted nothing (post-incomplete)");
     expect(reportTitle(mainRedReport(REPO))).toBe("Factory: the default branch is red");
+    expect(reportTitle(environmentBrokenReport(REPO, BROKEN) as Report)).toBe(
+      "Factory: the environment is broken",
+    );
     expect(
       reportTitle(
         stuckRunReport({ repo: REPO, issue: 225, task: "t01", run: RUN, agent: "build" }),
@@ -87,6 +94,20 @@ describe("reportBody", () => {
         "`vp run ready` failed with exit code 1, and again after one round fixing it",
         "",
         `[The run on the website](${WEBSITE}/agents/build/runs/${RUN})`,
+      ].join("\n"),
+    );
+  });
+
+  it("says a broken environment in the factory's own words, with a link to the website", () => {
+    const report = environmentBrokenReport(REPO, BROKEN) as Report;
+    expect(reportBody(report, { website: WEBSITE })).toBe(
+      [
+        filedMarker(reportKey(report)),
+        `**Broken environment** (\`broken\`): \`${REPO}\`.`,
+        "",
+        "the environment's build failed twice in a row, so every run in this repository waits for it to be fixed",
+        "",
+        `[The build agent on the website](${WEBSITE}/agents/build)`,
       ].join("\n"),
     );
   });
