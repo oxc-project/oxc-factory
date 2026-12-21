@@ -190,6 +190,8 @@ export interface FakePull {
   mergeCommitSha: string | null;
   /** GitHub's `mergeable`; `null` while GitHub computes it. */
   mergeable: boolean | null;
+  /** GitHub's `mergeable_state`, as a `pulls.get` answers it: `clean` unless seeded otherwise. */
+  mergeableState: string;
   /**
    * The `pulls.get` reads left that answer `mergeable: null` first, as GitHub does while it
    * computes it after a merge, before `mergeable` is answered.
@@ -256,6 +258,10 @@ export interface SeedCommitOptions {
   /** The shas of its parents, oldest first. */
   parents?: readonly string[];
   author?: { name: string; email: string; date: string };
+  /** The author's GitHub login, as a commit list shows it; the author's name otherwise. */
+  authorLogin?: string;
+  /** The committer's login, e.g. `web-flow`; the committer's name otherwise. */
+  committerLogin?: string;
   /** The files at the commit, by path. */
   files?: Readonly<Record<string, string | SeedFile>>;
   /** A tree to use as it is, instead of `files`. */
@@ -307,6 +313,11 @@ export interface SeedPullOptions {
   mergedBy?: string | null;
   /** Its `mergeable`; `null` while GitHub computes it. `true` by default. */
   mergeable?: boolean | null;
+  /**
+   * Its `mergeable_state`, as a `pulls.get` answers it: `clean` by default, which is what GitHub
+   * says of a mergeable pull request whose checks passed, and what the review's merge waits on.
+   */
+  mergeableState?: string;
   /**
    * How many `pulls.get` reads answer `mergeable: null` first, as GitHub does while it computes
    * it after a merge, before `mergeable` is answered. None by default.
@@ -622,7 +633,16 @@ export class FakeGitHub {
       date: at(0),
     };
     const sha = options.sha ?? (await objectId(JSON.stringify({ tree, parents, message, author })));
-    this.#commits.set(sha, { sha, message, tree, parents, author, committer: author });
+    this.#commits.set(sha, {
+      sha,
+      message,
+      tree,
+      parents,
+      author,
+      committer: author,
+      ...(options.authorLogin === undefined ? {} : { authorLogin: options.authorLogin }),
+      ...(options.committerLogin === undefined ? {} : { committerLogin: options.committerLogin }),
+    });
     return sha;
   }
 
@@ -850,6 +870,7 @@ export class FakeGitHub {
       mergedBy: options.mergedBy ?? null,
       mergeCommitSha: null,
       mergeable: options.mergeable === undefined ? true : options.mergeable,
+      mergeableState: options.mergeableState ?? "clean",
       mergeableNullReads: options.mergeableNullReads ?? 0,
       nodeId: nodeId(`pull-${options.number}`),
       head: {
@@ -1447,6 +1468,9 @@ export class FakeGitHub {
         if (sha === undefined) {
           return HttpResponse.json({ message: "Validation Failed: no such head" }, { status: 422 });
         }
+        // GitHub lists the files the head changes against the base, which the review reads to
+        // check the change and decide the merge: a pull request the build opens holds its own.
+        const base = this.#refs.get(`refs/heads/${body.base ?? this.#defaultBranch}`);
         const pull = this.seedPullRequest({
           number: this.#nextIssueNumber(),
           title: body.title,
@@ -1455,6 +1479,7 @@ export class FakeGitHub {
           head: body.head,
           headSha: sha,
           base: body.base,
+          files: base === undefined ? [] : this.#diffFiles(base, sha),
           user: `${this.#appSlug}[bot]`,
         });
         return HttpResponse.json(this.#pullJson(pull), { status: 201 });
@@ -1638,6 +1663,16 @@ export class FakeGitHub {
         const name = `refs/${String(params.ref)}`;
         const sha = this.#refs.get(name);
         return sha === undefined ? notFound("ref") : HttpResponse.json(this.#refJson(name, sha));
+      }),
+      // The refs whose names start with the prefix, as `git/matching-refs` lists them: what the
+      // plan agent's fan-out reads the open board branches by.
+      http.get(`${API}/repos/:owner/:repo/git/matching-refs/:ref*`, ({ params }) => {
+        const prefix = `refs/${String(params.ref)}`;
+        return HttpResponse.json(
+          [...this.#refs]
+            .filter(([name]) => name.startsWith(prefix))
+            .map(([name, sha]) => this.#refJson(name, sha)),
+        );
       }),
       http.get(`${API}/repos/:owner/:repo/git/tags/:tag_sha`, ({ params }) => {
         const sha = String(params.tag_sha);
@@ -2056,6 +2091,7 @@ export class FakeGitHub {
       merged_by: pull.mergedBy === null ? null : this.#userJson(this.#user(pull.mergedBy)),
       merge_commit_sha: pull.mergeCommitSha,
       mergeable: pull.mergeable,
+      mergeable_state: pull.mergeableState,
       auto_merge: pull.autoMerge
         ? {
             enabled_by: this.#userJson(this.#user(`${this.#appSlug}[bot]`)),
