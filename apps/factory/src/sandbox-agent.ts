@@ -1445,10 +1445,13 @@ export abstract class SandboxAgent extends Think<Env> {
   /**
    * The deployment's build cache bucket, narrowed to what `src/build-cache.ts` uses: an object's
    * size, a range of its bytes, and a multipart upload. A part crosses at a time, so a cache
-   * larger than a Worker's memory still moves.
+   * larger than a Worker's memory still moves. Null when the deployment binds no `BUILD_CACHE`
+   * (production binds none: the factory provisions nothing outside Void), so nothing is warmed
+   * or restored.
    */
-  #cacheBucket(): CacheBucket {
-    const bucket = this.env.BUILD_CACHE;
+  #cacheBucket(): CacheBucket | null {
+    const bucket = (this.env as { BUILD_CACHE?: R2Bucket }).BUILD_CACHE;
+    if (bucket === undefined) return null;
     return {
       async head(key) {
         const object = await bucket.head(key);
@@ -1644,12 +1647,13 @@ export abstract class SandboxAgent extends Think<Env> {
     // Every sandbox start gets the repository's warmed build cache before the agent runs, and
     // before the install, so the install has what the cache holds; a missing or failed restore
     // only makes this run slower.
-    if (request && request.environment.build_cache.paths.length > 0) {
+    const restoreBucket = this.#cacheBucket();
+    if (request && request.environment.build_cache.paths.length > 0 && restoreBucket !== null) {
       const cacheKey = await environmentKey(await snapshotKey(), repo, request);
       const restored = await phases.time("cacheRestore", () =>
         restoreBuildCache({
           exec: this.#cacheExec(attempt),
-          bucket: this.#cacheBucket(),
+          bucket: restoreBucket,
           repo,
           key: cacheKey,
           workspace: WORKSPACE,
@@ -1860,12 +1864,21 @@ export abstract class SandboxAgent extends Think<Env> {
     }
     // The cache is where a run gets the paths it warms, so none of them may enter the snapshot:
     // the build uploads them once per key, then takes them out of the workspace.
+    // Without a bucket nothing is warmed, but the paths still leave the workspace.
     const cachePaths = request.environment.build_cache.paths;
-    if (cachePaths.length > 0) {
+    const warmBucket = this.#cacheBucket();
+    if (cachePaths.length > 0 && warmBucket === null) {
+      log("build-cache-warm", { runId: await this.#currentRunId(), repo, key, status: "unbound" });
+      this.#assertOk(
+        "clean build cache",
+        await this.#exec(["rm", "-rf", "--", ...cachePaths], { attempt }),
+      );
+    }
+    if (cachePaths.length > 0 && warmBucket !== null) {
       const warm = await phases.time("cacheWarm", () =>
         warmBuildCache({
           exec: this.#cacheExec(attempt),
-          bucket: this.#cacheBucket(),
+          bucket: warmBucket,
           repo,
           key,
           paths: cachePaths,
