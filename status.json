@@ -26,9 +26,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "0c7acaf1d6362c6ff40097130a082efcb4c6e097",
       "id": "t01",
       "pr": 290,
@@ -38,6 +40,7 @@
     {
       "attempt": 3,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "covered_by": [
         "81957f8dd7eec13a2a1666e5e9498a7303a71fe5",
         "4aacf2cc1b36c0824774a4e66c2e143881534f57",
@@ -49,6 +52,7 @@
       "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": null,
       "id": "t02",
       "pr": null,
@@ -58,9 +62,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "82fabddffeb5fa912b18332d6ff133006399eaa6",
       "id": "t03",
       "pr": 283,
@@ -71,9 +77,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 2,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": "c1e6747b2d6c7c4af2e9bedcf3c2e3eb6488b1e4",
       "id": "t04",
       "pr": 289,
@@ -84,9 +92,11 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": null,
       "id": "t05",
       "pr": null,
@@ -96,22 +106,17 @@
     {
       "attempt": 0,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": null,
       "id": "t06",
       "pr": null,
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/plan/amend-command.test.ts",
-          "apps/factory/src/plan/amend-command.ts",
-          "apps/factory/src/plan/fit.test.ts",
-          "apps/factory/src/plan/fit.ts",
-          "apps/factory/src/plan/report.test.ts",
-          "apps/factory/src/plan/report.ts",
-          "apps/factory/src/plan/workflow.ts",
           "apps/factory/src/workers-test/fakes/github.ts"
         ],
         "pr": null
@@ -121,9 +126,11 @@
     {
       "attempt": 0,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": null,
       "id": "t07",
       "pr": null,
@@ -132,7 +139,6 @@
         "paths": [
           "apps/factory/src/plan/prompt.test.ts",
           "apps/factory/src/plan/prompt.ts",
-          "apps/factory/src/plan/workflow.ts",
           "apps/factory/src/workers-test/fakes/github.ts"
         ],
         "pr": null
@@ -142,21 +148,15 @@
     {
       "attempt": 0,
       "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
       "head": null,
       "id": "t08",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "AGENTS.md",
-          "apps/factory/src/commands.ts",
-          "docs/agents/plan.md"
-        ],
-        "pr": null
-      },
       "state": "waiting"
     }
   ],
