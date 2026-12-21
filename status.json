@@ -1,7 +1,7 @@
 {
   "board_sha": "805ac8c1f6f664e3a1df3d756322757a7f9a8582",
   "budget_ms": 89268568,
-  "handled_resume": 40070089736,
+  "handled_resume": 40130090245,
   "measures": {
     "findings": {
       "blocking": 0,
@@ -74,7 +74,7 @@
       "state": "merged"
     },
     {
-      "attempt": 1,
+      "attempt": 2,
       "conflict_rounds": 0,
       "failures": 1,
       "fix_cause": null,
@@ -82,8 +82,8 @@
       "head": null,
       "id": "t04",
       "pr": null,
-      "reason": "build attempt 1 failed in a way a retry cannot change",
-      "state": "failed"
+      "reason": null,
+      "state": "building"
     },
     {
       "attempt": 1,
@@ -108,6 +108,31 @@
       "id": "t06",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/build/progress.test.ts",
+          "apps/factory/src/build/progress.ts",
+          "apps/factory/src/build/trigger.test.ts",
+          "apps/factory/src/build/workflow.ts",
+          "apps/factory/src/plan/advance.test.ts",
+          "apps/factory/src/plan/advance.ts",
+          "apps/factory/src/plan/branch.test.ts",
+          "apps/factory/src/plan/fit.ts",
+          "apps/factory/src/plan/schedule.test.ts",
+          "apps/factory/src/plan/schedule.ts",
+          "apps/factory/src/plan/status.test.ts",
+          "apps/factory/src/plan/status.ts",
+          "apps/factory/src/plan/workflow.ts",
+          "apps/factory/src/workers-test/workflows/build.test.ts",
+          "apps/factory/src/workers-test/workflows/compaction.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
+          "apps/factory/src/workers-test/workflows/plan.test.ts",
+          "apps/factory/src/workers-test/workflows/re-review.test.ts",
+          "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/repositories.test.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -144,6 +169,17 @@
       "id": "t12",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/captain/agent.ts",
+          "apps/factory/src/rebase/queue.ts",
+          "apps/factory/src/run-queue.ts",
+          "apps/factory/src/workers-test/queues/rebase-queue.test.ts",
+          "apps/factory/src/workers-test/queues/run-queue.test.ts",
+          "apps/factory/src/workers-test/queues/support.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -156,6 +192,25 @@
       "id": "t10",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/website/src/agents.ts",
+          "apps/website/src/components/log-view.tsx",
+          "apps/website/src/plan-board.test.ts",
+          "apps/website/src/plan-board.ts",
+          "apps/website/src/routeTree.gen.ts",
+          "apps/website/src/routes/plans/$issue.tsx",
+          "apps/website/src/routes/plans/$owner/$name/$issue.tsx",
+          "apps/website/src/run-log.test.ts",
+          "apps/website/src/run-log.ts",
+          "apps/website/src/run-text.test.ts",
+          "apps/website/src/run-text.ts",
+          "apps/website/src/run-view.ts",
+          "apps/website/src/server/plans.ts",
+          "apps/website/src/styles.css"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -168,6 +223,20 @@
       "id": "t11",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "AGENTS.md",
+          "docs/agents/README.md",
+          "docs/agents/build.md",
+          "docs/agents/captain.md",
+          "docs/agents/environments.md",
+          "docs/agents/models.md",
+          "docs/agents/plan.md",
+          "docs/agents/rebase.md",
+          "docs/agents/triage.md"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     }
   ],
