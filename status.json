@@ -4,10 +4,10 @@
   "handled_resume": 40110547965,
   "measures": {
     "findings": {
-      "blocking": 0,
+      "blocking": 1,
       "question": 0,
-      "reviews": 2,
-      "suggestion": 2,
+      "reviews": 3,
+      "suggestion": 3,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -52,13 +52,14 @@
       "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 0,
+      "fix_cause": "review",
+      "fix_rounds": 1,
       "head": "d944266e08e18241c3a347c9b7ef313080754047",
       "id": "t03",
       "pr": 309,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "d944266e08e18241c3a347c9b7ef313080754047",
+      "state": "fixing"
     },
     {
       "attempt": 1,
