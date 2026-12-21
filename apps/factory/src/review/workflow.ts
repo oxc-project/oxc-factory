@@ -36,7 +36,7 @@ import {
   PREPARE_STEP,
   prepareSandbox,
   readPolicyFile,
-  readSkillAt,
+  readSkillsAt,
 } from "../steps.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { ReviewAgent } from "./agent.ts";
@@ -438,13 +438,30 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const prepared = await prepare("prepare");
     if (prepared.moved) return { done: { status: "superseded", reason: prepared.reason } };
 
-    // From the base commit, through the API: the pull request must not be able to rewrite its
-    // reviewer's skill, and its code has already run in the sandbox (`vp install`).
-    const skill = await step.do("read-skill", GITHUB_RETRY, async () => {
+    // The reviewer's skills at the base commit, through the API: the pull request must not be able
+    // to rewrite the skill it is reviewed by, or the extras the review may load, and its code has
+    // already run in the sandbox (`vp install`). The bodies go into the agent's own store inside
+    // this step, so no later step carries them and the log keeps only names and sizes.
+    const skills = await step.do("read-skills", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      const content = await readSkillAt(github, this.#repo, prepared.baseSha, SKILL_PATH);
-      log("skill", { runId, path: SKILL_PATH, at: prepared.baseSha, content });
-      return content;
+      const read = await readSkillsAt(
+        github,
+        this.#repo,
+        prepared.baseSha,
+        runId,
+        "review",
+        SKILL_PATH,
+      );
+      await this.agent.storeSkills(runId, "review", read.skills);
+      log("skill", {
+        runId,
+        path: SKILL_PATH,
+        at: prepared.baseSha,
+        chars: read.core.text.length,
+        source: read.core.source,
+        extras: read.index.length,
+      });
+      return { core: read.core.text, index: read.index };
     });
 
     // The verdict recorded on the head the round started from, from the review agent's own
@@ -496,7 +513,15 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     // A review whose sandbox stopped mid-turn read a workspace that was gone, so its report is
     // never posted: the turn runs again, from a fresh conversation, in a fresh sandbox at the same
     // head, up to `REVIEW_SANDBOX_RETRIES` times; then the run posts a fixed note instead.
-    const prompt = reviewPrompt({ repo, baseSha: prepared.baseSha, skill, pr, previous, task });
+    const prompt = reviewPrompt({
+      repo,
+      baseSha: prepared.baseSha,
+      skill: skills.core,
+      index: skills.index,
+      pr,
+      previous,
+      task,
+    });
     let reported: Review | undefined;
     for (let retry = 0; reported === undefined; retry++) {
       const name = retry === 0 ? "review" : `review-retry-${retry}`;

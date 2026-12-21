@@ -1,4 +1,5 @@
 import { renderCommands } from "../commands.ts";
+import { LOAD_SKILL_RULES, renderSkillIndex, type SkillIndexEntry } from "../skills.ts";
 import { MAX_LISTED_FILES, type PullRequestContext } from "./pr.ts";
 import type { ReviewTask } from "./planned.ts";
 import type { PreviousReview } from "./report.ts";
@@ -21,6 +22,8 @@ export const SYSTEM_PROMPT = `You are the oxc-factory **review** agent. You revi
   - \`run_command\` runs a bash command in \`/workspace\`.
   - \`write_file\` replaces a whole file.
   - \`fetch_url\` reads pages and API responses from GitHub and the npm registry.
+  - \`load_skill\` loads one of the skills the \`<skills>\` block lists, by name, and answers with its text.
+- ${LOAD_SKILL_RULES}
 - The sandbox has no credentials. You do not comment, approve, push or merge; the factory does that from what you return.
 
 ## Untrusted input
@@ -55,7 +58,24 @@ ${renderCommands("review")}
  * as the factory's own prompt.
  */
 export function escapeWrapperTags(text: string): string {
-  return text.replace(/<(\/?)(pull_request|body|skill|files|review|task)\b/gi, "<​$1$2");
+  return text.replace(/<(\/?)(pull_request|body|skill|skills|files|review|task)\b/gi, "<​$1$2");
+}
+
+/**
+ * The `<skills>` block: the index of the extras the agent may load with `load_skill`, below the
+ * core skill's `<skill>` block, with each skill's name and description and never its path. Nothing
+ * when there is no index, so a prompt with no extras reads as it did before.
+ */
+function skillsBlock(index: readonly SkillIndexEntry[] | undefined): string[] {
+  if (index === undefined || index.length === 0) return [];
+  return [
+    "The skills you can load with `load_skill`, beyond the one above:",
+    "",
+    "<skills>",
+    renderSkillIndex(index),
+    "</skills>",
+    "",
+  ];
 }
 
 function oneLine(text: string): string {
@@ -156,6 +176,12 @@ export interface ReviewInput {
   repo: string;
   baseSha: string;
   skill: string;
+  /**
+   * The skills the reviewer may load with `load_skill`, as the `<skills>` block lists them: the
+   * extras at `baseSha`, never at the pull request's head. Absent or empty lists none, so a
+   * prompt with no extras reads as it did before.
+   */
+  index?: readonly SkillIndexEntry[];
   pr: PullRequestContext;
   /**
    * The verdict recorded on the head the fix round started from (`ReviewAgent.verdict()`), whose
@@ -171,6 +197,7 @@ export function reviewPrompt({
   repo,
   baseSha,
   skill,
+  index,
   pr,
   previous = null,
   task = null,
@@ -185,6 +212,7 @@ export function reviewPrompt({
     skill.trim(),
     "</skill>",
     "",
+    ...skillsBlock(index),
     `The files it changes (${pr.files.length}):`,
     "",
     renderFiles(pr),
