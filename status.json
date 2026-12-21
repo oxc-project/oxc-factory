@@ -15,11 +15,11 @@
       "tasks": 2
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 2,
       "total": 9
     }
   },
-  "sandbox_ms": 46933096,
+  "sandbox_ms": 47579042,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -36,6 +36,7 @@
       "state": "merged"
     },
     {
+      "already_done_claim": true,
       "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
@@ -44,8 +45,8 @@
       "head": null,
       "id": "t02",
       "pr": null,
-      "reason": null,
-      "state": "building"
+      "reason": "its claim that the task is already done failed the factory's check",
+      "state": "needs-person"
     },
     {
       "attempt": 1,
@@ -87,6 +88,7 @@
       "state": "waiting"
     },
     {
+      "already_done_claim": true,
       "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
@@ -95,8 +97,8 @@
       "head": null,
       "id": "t06",
       "pr": null,
-      "reason": null,
-      "state": "building"
+      "reason": "its claim that the task is already done failed the factory's check",
+      "state": "needs-person"
     },
     {
       "attempt": 0,
