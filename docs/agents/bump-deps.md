@@ -28,7 +28,7 @@ A person still holds the stops every board has. `plan: stop` pauses the build, a
 
 ## The build's bump mode
 
-The build agent builds the task like any task of the board, with one difference: its checks are the upgrade's own rules, not a planned task's. The prompt pastes the bump-deps skill beside the build skill, the implement turn gets the largest step budget (three hours, the budget the old upgrade turn had), and the report's `upgraded`, `skipped` and `codeChanges` fields become the pull request's upgrade report.
+The build agent builds the task like any task of the board, with one difference: its checks are the upgrade's own rules, not a planned task's. The prompt pastes the bump-deps skill beside the build skill, read through the GitHub API at the commit the build clones. The factory ships no default for it, so a repository whose dependencies it upgrades commits one, and a task without it fails. The implement turn gets the largest step budget (three hours, the budget the old upgrade turn had), and the report's `upgraded`, `skipped` and `codeChanges` fields become the pull request's upgrade report.
 
 The factory checks the change itself before it commits anything (`src/build/bump.ts`), and refuses the whole change if a path breaks a rule:
 

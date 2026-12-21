@@ -155,10 +155,11 @@ describe("the plan run's counting steps", () => {
     expect(at('step.do("count-files"')).toBeGreaterThan(at('step.prompt("plan"'));
     expect(at('step.do("count-files"')).toBeLessThan(at('step.do("validate-plan"'));
     // At the commit the planner read: the step returns every file's path beside the counts, and
-    // both reach the check that refuses a task.
+    // both reach the check that refuses a task. The check's other arguments (the carry and the
+    // previous board) may change; what the counting step returns may not.
     expect(WORKFLOW).toContain("countFilesAt(github, this.#repo, headSha, output.tasks)");
-    expect(WORKFLOW).toContain(
-      "checkPlan(output, policy.policy, root, counted.counts, counted.paths)",
+    expect(WORKFLOW).toMatch(
+      /checkPlan\(\s*output,\s*policy\.policy,\s*root,\s*counted\.counts,\s*counted\.paths,/,
     );
   });
 
@@ -166,8 +167,8 @@ describe("the plan run's counting steps", () => {
     expect(at('step.do("count-fixed-files"')).toBeGreaterThan(at('step.prompt("fix-plan"'));
     expect(at('step.do("count-fixed-files"')).toBeLessThan(at('step.do("validate-fixed-plan"'));
     expect(WORKFLOW).toContain("countFilesAt(github, this.#repo, headSha, fixed.tasks)");
-    expect(WORKFLOW).toContain(
-      "checkPlan(fixed, policy.policy, root, fixedTree.counts, fixedTree.paths)",
+    expect(WORKFLOW).toMatch(
+      /checkPlan\(\s*fixed,\s*policy\.policy,\s*root,\s*fixedTree\.counts,\s*fixedTree\.paths,/,
     );
   });
 

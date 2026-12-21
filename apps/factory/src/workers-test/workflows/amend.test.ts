@@ -25,7 +25,7 @@ import { appCredentials, connectApp, parseRepo } from "../../github.ts";
 import { NO_POLICY } from "../../policy.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
 import { planCommandSha256 } from "../../plan/amend-command.ts";
-import { APPROVAL_FILE, BOARD_FILE, validatePlan } from "../../plan/board.ts";
+import { APPROVAL_FILE, BOARD_FILE, MAX_TASKS, validatePlan } from "../../plan/board.ts";
 import { planBranch, readApprovedBoard, writeRevision, writeStatus } from "../../plan/branch.ts";
 import { directionHash } from "../../plan/direction.ts";
 import { amendMarker } from "../../plan/report.ts";
@@ -104,6 +104,25 @@ function taskStatus(id: string, patch: Partial<TaskStatus> = {}): TaskStatus {
   };
 }
 
+/** A plan of `MAX_TASKS` tasks, none overlapping: a board an `add` has no room for. */
+function fullPlan() {
+  return {
+    summary: "Add the pages.",
+    tasks: Array.from({ length: MAX_TASKS }, (_, index) => {
+      const id = `t${String(index + 1).padStart(2, "0")}`;
+      return task(
+        id,
+        `Add page ${id}`,
+        [index === 0 ? ".agents/notes/" : `apps/website/src/${id}/`],
+        // Every factory task waits on the person's, so the advance starts nothing for them.
+        index === 0 ? [] : ["t01"],
+      );
+    }),
+    questions: [],
+    out_of_scope: [],
+  };
+}
+
 /** The plan agent of the issue, as the webhook's queue reaches it. */
 async function planAgent(): Promise<DurableObjectStub<PlanAgent>> {
   const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
@@ -144,14 +163,20 @@ type Seeded = { approvedSha: string; tip: string; status: BuildStatus };
 /**
  * Seeds the approved board on `factory/plan-7` in the App's own commits: `board.json`, then
  * `approval.json`, then a status (unless `approve` is false, which leaves the board unapproved),
- * with `patch` bending the status.
+ * with `patch` bending the status and `patchBoard` the board. `plan` is the plan the board is
+ * checked from, when a test needs another shape.
  */
 async function seedBoard(
-  options: { approve?: boolean; patch?: (status: BuildStatus) => void } = {},
+  options: {
+    approve?: boolean;
+    patch?: (status: BuildStatus) => void;
+    patchBoard?: (board: Record<string, unknown>) => void;
+    plan?: unknown;
+  } = {},
 ): Promise<Seeded> {
-  const checked = validatePlan(PLAN, NO_POLICY);
+  const checked = validatePlan(options.plan ?? PLAN, NO_POLICY);
   if (!checked.ok) throw new Error(checked.errors.join("; "));
-  const board = JSON.stringify({
+  const written: Record<string, unknown> = {
     version: 1,
     repo: REPO,
     issue: ISSUE,
@@ -163,7 +188,9 @@ async function seedBoard(
     answers: [],
     replan: false,
     answers_read_through: 0,
-  });
+  };
+  options.patchBoard?.(written);
+  const board = JSON.stringify(written);
   const head = fakeGitHub().branchTip("main")!;
   const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
   return await runInDurableObject(namespace.getByName(`${REPO}#seed`), async () => {
@@ -186,13 +213,13 @@ async function seedBoard(
       sandbox_ms: 0,
       budget_ms: BOARD_BUDGET_MS,
       handled_resume: 1,
-      tasks: [
-        taskStatus("t01", { state: "person-builds" }),
-        taskStatus("t02"),
-        taskStatus("t03"),
-        taskStatus("t04"),
-        taskStatus("t05", { state: "in-review", attempt: 1, pr: PR, head }),
-      ],
+      tasks: checked.plan.tasks.map((task) =>
+        task.id === "t01"
+          ? taskStatus("t01", { state: "person-builds" })
+          : task.id === "t05"
+            ? taskStatus("t05", { state: "in-review", attempt: 1, pr: PR, head })
+            : taskStatus(task.id),
+      ),
     };
     if (options.approve === false) return { approvedSha, tip: approvedSha, status };
     await writeRevision(github, ref, {
@@ -242,9 +269,15 @@ describe("the amend run", () => {
     github.seedPermission("outsider", "read");
     const head = await github.seedCommit({
       message: "Seed the repository",
-      files: { "AGENTS.md": "# Agents\n", "apps/website/src/index.ts": "export {};\n" },
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/skills/plan/SKILL.md": "---\nname: plan\ndescription: plan\n---\nPlan it.\n",
+        "apps/website/src/index.ts": "export {};\n",
+      },
     });
     github.seedBranch("main", head);
+    // The amend's planner turn prepares a sandbox at the head it reads, as a plan run does.
+    fakeSandbox().scriptPrepare({ headSha: head });
     // `t05`'s pull request, which every advance reads: open, on its build branch, in review.
     github.seedBranch(buildBranch(ISSUE, "t05"), head);
     github.seedPullRequest({
@@ -485,7 +518,7 @@ describe("the amend run", () => {
     const dependedOn = github.seedComment(ISSUE, { body: "/plan drop t03", user: "maintainer" });
     const inReview = github.seedComment(ISSUE, { body: "/plan drop t05", user: "maintainer" });
     const edit = github.seedComment(ISSUE, {
-      body: "/plan edit t02 Use the other layout",
+      body: "/plan edit t05 Use the other layout",
       user: "maintainer",
     });
     const outsider = github.seedComment(ISSUE, { body: "/plan drop t02", user: "outsider" });
@@ -502,7 +535,7 @@ describe("the amend run", () => {
 
     expect(noteOn(dependedOn)?.body).toContain("`t04` depends on the task");
     expect(noteOn(inReview)?.body).toContain("use /fix on its pull request");
-    expect(noteOn(edit)?.body).toContain("it does not run `/plan edit` yet");
+    expect(noteOn(edit)?.body).toContain("use /fix on its pull request");
     // Nothing the writer wrote is echoed.
     expect(noteOn(edit)?.body).not.toContain("other layout");
     // Someone who cannot push, and a bot, get no reply at all.
@@ -699,6 +732,526 @@ describe("the amend run", () => {
     const board = onBranch<{ tasks: { id: string }[]; amend: { run: string }[] }>(BOARD_FILE);
     expect(board.tasks.map((item) => item.id)).toEqual(["t01", "t03", "t04", "t05"]);
     expect(board.amend).toEqual([expect.objectContaining({ run: planRunId(plan) })]);
+    expect(notes()).toEqual([]);
+  }, 120_000);
+
+  /** The amend turn's prompt, which no other planner turn carries. */
+  const AMEND_TEST = "return the change the command asks for";
+  /** The amend fix round's prompt. */
+  const AMEND_FIX_TEST = "The factory refused the change you planned";
+
+  /**
+   * The planner's answer to a `/plan add`: one new task in `adds`, and nothing else. `t06`'s area
+   * shares nothing with the board's tasks, so no other task is in reach.
+   */
+  function addPage(id = "t06", brief = "Add page f.") {
+    return {
+      tasks: [],
+      adds: [
+        {
+          id,
+          title: "Add page f",
+          depends_on: [],
+          files: [`apps/website/src/${id}/`],
+          brief,
+          done: ["the page is served"],
+          size: "S" as const,
+          reason: "The instruction asks for one more page.",
+        },
+      ],
+      drops: [],
+    };
+  }
+
+  /**
+   * The planner's answer to a `/plan edit t03`: `t03` itself, and `t04` as its one-hop follow-on
+   * (it depends on `t03`), with the reason a follow-on needs.
+   */
+  const EDIT_PAGES = {
+    tasks: [
+      {
+        id: "t03",
+        by: "feedback" as const,
+        title: "Add page c",
+        depends_on: ["t01"],
+        files: ["apps/website/src/c/"],
+        brief: "Add page c, with a heading.",
+        done: ["add page c is done"],
+        size: "S" as const,
+      },
+      {
+        id: "t04",
+        by: "follow-on" as const,
+        reason: "Page d links to page c, so its brief follows c's heading.",
+        title: "Add page d",
+        depends_on: ["t03"],
+        files: ["apps/website/src/d/"],
+        brief: "Add page d, linking to c's heading.",
+        done: ["add page d is done"],
+        size: "S" as const,
+      },
+    ],
+    adds: [],
+    drops: [],
+  };
+
+  /** A planner's answer that changes `t03`, which a `/plan edit t02` does not name or reach. */
+  const UNREACHABLE = {
+    tasks: [
+      {
+        id: "t03",
+        by: "feedback" as const,
+        title: "Add page c",
+        depends_on: ["t01"],
+        files: ["apps/website/src/c/"],
+        brief: "Add page c, with a heading.",
+        done: ["add page c is done"],
+        size: "S" as const,
+      },
+    ],
+    adds: [],
+    drops: [],
+  };
+
+  /** The planner's answer when the instruction needs more than an amend may change. */
+  const BROADER = {
+    tasks: [],
+    adds: [],
+    drops: [],
+    broader: { reason: "The instruction changes the direction the board was approved for." },
+  };
+
+  /** Scripts the amend turn, and its fix round when the checks refuse it. */
+  function scriptAmend(answer: unknown, fixed: unknown = answer): void {
+    fakeModel().answers([
+      { when: AMEND_TEST, toolCalls: [{ name: "think_final_answer", args: answer }] },
+      { when: AMEND_FIX_TEST, toolCalls: [{ name: "think_final_answer", args: fixed }] },
+    ]);
+  }
+
+  it("adds one task with a new id, and keeps every other task, answer and status", async () => {
+    const seeded = await seedBoard();
+    const approval = fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE);
+    const before = onBranch<{ tasks: unknown[]; answers: unknown[] }>(BOARD_FILE);
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page for the settings screen.",
+      user: "maintainer",
+    });
+    scriptAmend(addPage());
+
+    const run = await amend(amendTrigger("amend-add-1", comment));
+    const drained = (await run.step("amend-drain")) as { pending: { comment: number } | null };
+    // The drain stops at the comment: its planner turn is the run's, and the comment waits.
+    expect(drained.pending?.comment).toBe(comment.id);
+    expect(await run.step(`amend-drain-${comment.id}-amend:submit`)).toEqual({
+      submissionId: expect.any(String),
+    });
+    await run.waitForStatus("complete");
+
+    const published = (await run.output()) as {
+      status: string;
+      tip: string;
+      task: string;
+      comment: number;
+    };
+    expect(published).toMatchObject({ status: "amended", task: "t06", comment: comment.id });
+
+    // The board: the new task, and every other task, question and answer as they were.
+    const board = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, published.tip) ?? "null") as {
+      tasks: { id: string; brief: string }[];
+      answers: unknown[];
+      amend: { comment: number; by: string; run: string; record: unknown }[];
+      plans_read_through: number;
+    };
+    expect(board.tasks.map((item) => item.id)).toEqual(["t01", "t02", "t03", "t04", "t05", "t06"]);
+    expect(board.tasks.slice(0, 5)).toEqual(before.tasks);
+    expect(board.tasks[5]?.brief).toBe("Add page f.");
+    expect(board.answers).toEqual(before.answers);
+    expect(board.amend).toEqual([
+      {
+        comment: comment.id,
+        by: "maintainer",
+        run: planRunId(amendTrigger("amend-add-1", comment)),
+        record: {
+          named: [],
+          follow_ons: [],
+          adds: [{ id: "t06", reason: "The instruction asks for one more page." }],
+          drops: [],
+        },
+      },
+    ]);
+    expect(board.plans_read_through).toBe(comment.id);
+
+    // The new task waits for a writer's confirm, keyed by the revision the amend wrote on; every
+    // other task's status is the one it had.
+    const status = JSON.parse(fakeGitHub().fileAt(STATUS_FILE, published.tip) ?? "null") as {
+      tasks: TaskStatus[];
+    };
+    expect(status.tasks.slice(0, 5)).toEqual(seeded.status.tasks);
+    expect(status.tasks[5]).toMatchObject({
+      id: "t06",
+      state: "needs-confirm",
+      attempt: 0,
+      pr: null,
+      run_key: seeded.tip,
+    });
+
+    // The board stays approved, and the status comment shows the amend.
+    expect(fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE)).toBe(approval);
+    const shown = fakeGitHub()
+      .issue(ISSUE)
+      ?.comments.find((posted) => posted.body.includes(statusMarker(ISSUE)));
+    expect(shown?.body).toContain("added `t06`");
+    // The planner's one turn read the writer's instruction as data.
+    const turns = fakeModel().requests;
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.lastUserText).toContain("Add a page for the settings screen.");
+    expect(turns[0]?.lastUserText).toContain('<comment command="add">');
+    // The advance starts nothing for a task that waits for its confirm.
+    const advanced = (await run.step("advance")) as { actions: { kind: string }[] };
+    expect(advanced.actions.filter((action) => action.kind === "build")).toEqual([]);
+  }, 120_000);
+
+  it("edits a waiting task and its one-hop follow-on, and no other task", async () => {
+    const seeded = await seedBoard();
+    const before = onBranch<{ tasks: { id: string; brief: string }[] }>(BOARD_FILE);
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan edit t03 Add a heading to page c.",
+      user: "maintainer",
+    });
+    scriptAmend(EDIT_PAGES);
+
+    const run = await amend(amendTrigger("amend-edit-1", comment));
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; tip: string; task: string };
+    expect(published).toMatchObject({ status: "amended", task: "t03" });
+
+    const board = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, published.tip) ?? "null") as {
+      tasks: { id: string; brief: string }[];
+      amend: { record: unknown }[];
+      plans_read_through: number;
+    };
+    expect(board.tasks.map((item) => item.id)).toEqual(["t01", "t02", "t03", "t04", "t05"]);
+    // Only the edited task and its follow-on changed.
+    for (const id of ["t01", "t02", "t05"]) {
+      expect(board.tasks.find((item) => item.id === id)).toEqual(
+        before.tasks.find((item) => item.id === id),
+      );
+    }
+    expect(board.tasks.find((item) => item.id === "t03")?.brief).toBe(
+      "Add page c, with a heading.",
+    );
+    expect(board.tasks.find((item) => item.id === "t04")?.brief).toBe(
+      "Add page d, linking to c's heading.",
+    );
+    expect(board.amend).toEqual([
+      expect.objectContaining({
+        record: {
+          named: ["t03"],
+          follow_ons: [
+            { id: "t04", reason: "Page d links to page c, so its brief follows c's heading." },
+          ],
+          adds: [],
+          drops: [],
+        },
+      }),
+    ]);
+    expect(board.plans_read_through).toBe(comment.id);
+
+    // Both changed tasks wait for a confirm; the others keep the status they had.
+    const status = JSON.parse(fakeGitHub().fileAt(STATUS_FILE, published.tip) ?? "null") as {
+      tasks: TaskStatus[];
+    };
+    expect(status.tasks[0]).toEqual(seeded.status.tasks[0]);
+    expect(status.tasks[1]).toEqual(seeded.status.tasks[1]);
+    expect(status.tasks[4]).toEqual(seeded.status.tasks[4]);
+    expect(status.tasks[2]).toMatchObject({ state: "needs-confirm", run_key: seeded.tip });
+    expect(status.tasks[3]).toMatchObject({ state: "needs-confirm", run_key: seeded.tip });
+
+    const shown = fakeGitHub()
+      .issue(ISSUE)
+      ?.comments.find((posted) => posted.body.includes(statusMarker(ISSUE)));
+    expect(shown?.body).toContain("changed `t03`");
+    expect(shown?.body).toContain("changed as a follow-on `t04`");
+    const turns = fakeModel().requests;
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.lastUserText).toContain('<comment command="edit" task="t03">');
+  }, 120_000);
+
+  it("refuses a change beyond one hop, naming the task, and writes nothing", async () => {
+    await seedBoard();
+    const before = fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE);
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan edit t02 Use the other layout.",
+      user: "maintainer",
+    });
+    // `t03` is no task the edit names and no one hop from `t02`: no dependency either way, and
+    // areas that cannot overlap. The fix round returns the same, so the amend is refused.
+    scriptAmend(UNREACHABLE);
+
+    const run = await amend(amendTrigger("amend-far-1", comment));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "refused" });
+    const note = noteOn(comment)?.body ?? "";
+    expect(note).toContain("t03");
+    expect(note).toContain("is not one hop from a task the feedback names as a whole");
+    // Nothing the writer wrote is echoed, and the board stands as it was.
+    expect(note).not.toContain("other layout");
+    expect(onBranch<{ tasks: unknown[] }>(BOARD_FILE).tasks).toEqual(
+      (JSON.parse(before ?? "null") as { tasks: unknown[] }).tasks,
+    );
+    // The fix round ran, and no second turn follows a refusal.
+    expect(fakeModel().requests).toHaveLength(2);
+  }, 120_000);
+
+  it("refuses a follow-on that has started work, naming it (q2)", async () => {
+    await seedBoard({
+      patch: (status) => {
+        // `t04` is the one-hop follow-on an edit of `t03` may change, and its build is running.
+        Object.assign(status.tasks[3]!, { state: "building", attempt: 1 });
+      },
+    });
+    const before = fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE);
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan edit t03 Add a heading to page c.",
+      user: "maintainer",
+    });
+    scriptAmend(EDIT_PAGES);
+
+    const run = await amend(amendTrigger("amend-started-1", comment));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "refused" });
+    const note = noteOn(comment)?.body ?? "";
+    expect(note).toContain("`t04`");
+    expect(note).toContain("has started work");
+    expect(note).not.toContain("Add a heading");
+    expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(before);
+    // One turn: the change is refused before any fix round.
+    expect(fakeModel().requests).toHaveLength(1);
+  }, 120_000);
+
+  it("refuses a broader change with a note, and leaves the board as it stands", async () => {
+    const seeded = await seedBoard();
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Change every task's area.",
+      user: "maintainer",
+    });
+    scriptAmend(BROADER);
+
+    const run = await amend(amendTrigger("amend-broader-1", comment));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "refused" });
+    expect(noteOn(comment)?.body).toContain("needs a broader change");
+    expect(noteOn(comment)?.body).toContain(
+      "The instruction changes the direction the board was approved for.",
+    );
+    expect(onBranch<{ tasks: unknown[] }>(BOARD_FILE).tasks).toHaveLength(5);
+    expect(seeded.status.tasks).toHaveLength(5);
+  }, 120_000);
+
+  it("refuses an add on a full board, with no planner turn", async () => {
+    const full = await seedBoard({ plan: fullPlan() });
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add One more page.",
+      user: "maintainer",
+    });
+
+    const run = await amend(amendTrigger("amend-full-1", comment));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "refused" });
+    expect(noteOn(comment)?.body).toContain(`the board already holds ${MAX_TASKS} tasks`);
+    // No sandbox, no planner, and the board's tasks are as they were; only the mark moved.
+    expect(fakeModel().requests).toHaveLength(0);
+    expect(fakeSandbox().starts).toHaveLength(0);
+    const board = onBranch<{ tasks: unknown[]; plans_read_through: number }>(BOARD_FILE);
+    expect(board.tasks).toHaveLength(MAX_TASKS);
+    expect(board.plans_read_through).toBe(comment.id);
+    expect(full.status.tasks).toHaveLength(MAX_TASKS);
+  }, 120_000);
+
+  it("refuses an add whose id the board has used, and one a build branch or pull names", async () => {
+    // A board whose amend record lists `t06`: an earlier amend added it, so the id is used even
+    // though no task holds it now.
+    const seeded = await seedBoard({
+      patchBoard: (board) => {
+        board.amend = [
+          {
+            comment: 3,
+            by: "maintainer",
+            run: "plan-7-earlier",
+            record: {
+              named: [],
+              follow_ons: [],
+              adds: [{ id: "t06", reason: "An earlier amend added it." }],
+              drops: [],
+            },
+          },
+        ];
+        board.plans_read_through = 3;
+      },
+    });
+    // A build branch and a pull request that name `t07`: a task built it already.
+    const head = fakeGitHub().branchTip("main")!;
+    fakeGitHub().seedBranch(buildBranch(ISSUE, "t07"), head);
+    fakeGitHub().seedPullRequest({
+      number: 41,
+      title: "Add page g",
+      head: buildBranch(ISSUE, "t07"),
+      headSha: head,
+      user: "oxc-factory[bot]",
+    });
+    const used = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page f for settings.",
+      user: "maintainer",
+    });
+    const taken = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page g for billing.",
+      user: "maintainer",
+    });
+    // Each turn answers its own instruction, so the two comments get their own id back.
+    fakeModel().answers([
+      {
+        when: "Add a page f for settings.",
+        toolCalls: [{ name: "think_final_answer", args: addPage("t06") }],
+      },
+      {
+        when: "Add a page g for billing.",
+        toolCalls: [{ name: "think_final_answer", args: addPage("t07") }],
+      },
+    ]);
+
+    const run = await amend(amendTrigger("amend-used-1", used));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "refused" });
+    expect(noteOn(used)?.body).toContain("`t06`");
+    expect(noteOn(used)?.body).toContain("was used on this board before");
+    // The second comment is drained after the first turn, and its id names a build.
+    expect(noteOn(taken)?.body).toContain("`t07`");
+    expect(noteOn(taken)?.body).toContain("names an existing build branch or pull request");
+    // Neither comment changed the board, and its amend record is the earlier one's.
+    const board = onBranch<{ tasks: unknown[]; amend: { comment: number }[] }>(BOARD_FILE);
+    expect(board.tasks).toHaveLength(5);
+    expect(board.amend.map((entry) => entry.comment)).toEqual([3]);
+    expect(seeded.status.tasks).toHaveLength(5);
+  }, 180_000);
+
+  it("refuses a summary-only answer as invalid, so the fix round can return the task", async () => {
+    await seedBoard();
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page for the settings screen.",
+      user: "maintainer",
+    });
+    // `summary` is the re-plan schema's first field, and an answer that returns only it changes
+    // nothing an `add` may. The check refuses it as invalid, so the fix round gets the error and
+    // returns the new task, instead of the run failing on an id the answer does not have.
+    scriptAmend(
+      { summary: "Add the pages, with settings.", tasks: [], adds: [], drops: [] },
+      addPage(),
+    );
+
+    const run = await amend(amendTrigger("amend-summary-1", comment));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "amended", task: "t06" });
+    // The fix round read the error, never the writer's instruction. The fix round's prompt is
+    // the only one that names the refusal, so a run another test left behind cannot answer here.
+    const fixes = fakeModel().requests.filter((request) =>
+      request.lastUserText.includes("The factory refused the change you planned"),
+    );
+    expect(fixes).toHaveLength(1);
+    expect(fixes[0]?.lastUserText).toContain("an amend keeps the approved board's summary");
+    expect(fixes[0]?.lastUserText).not.toContain("settings screen");
+    // The board keeps its own summary, and holds the task the fix round returned.
+    const board = onBranch<{ summary: string; tasks: { id: string }[] }>(BOARD_FILE);
+    expect(board.summary).toBe("Add the pages.");
+    expect(board.tasks.map((item) => item.id)).toEqual(["t01", "t02", "t03", "t04", "t05", "t06"]);
+  }, 120_000);
+
+  it("refuses an edit that adds a task, as invalid", async () => {
+    await seedBoard();
+    const before = fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE);
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan edit t03 Add a heading to page c.",
+      user: "maintainer",
+    });
+    // An `edit` changes the task it names and its follow-ons, and adds none. The fix round returns
+    // the same answer, so the comment gets one note naming the task it tried to add.
+    scriptAmend({ ...EDIT_PAGES, adds: addPage("t07").adds });
+
+    const run = await amend(amendTrigger("amend-edit-add-1", comment));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "refused" });
+    const note = noteOn(comment)?.body ?? "";
+    expect(note).toContain("t07");
+    expect(note).toContain(
+      "changes only the task it names and its follow-ons, and never adds a task",
+    );
+    expect(note).not.toContain("Add a heading");
+    expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(before);
+    // The fix round read the error, never the instruction.
+    const fixes = fakeModel().requests.filter((request) =>
+      request.lastUserText.includes("The factory refused the change you planned"),
+    );
+    expect(fixes).toHaveLength(1);
+    expect(fixes[0]?.lastUserText).toContain("never adds a task");
+  }, 120_000);
+
+  it("refuses an add that returns two tasks, as invalid", async () => {
+    await seedBoard();
+    const before = fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE);
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page f for settings.",
+      user: "maintainer",
+    });
+    // An `add` returns exactly one new task, and this answer returns two.
+    scriptAmend({
+      tasks: [],
+      adds: [...addPage("t06").adds, ...addPage("t07").adds],
+      drops: [],
+    });
+
+    const run = await amend(amendTrigger("amend-add-two-1", comment));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "refused" });
+    const note = noteOn(comment)?.body ?? "";
+    expect(note).toContain("returns exactly one new task, and this returns 2");
+    expect(note).not.toContain("page f for settings");
+    expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(before);
+  }, 120_000);
+
+  it("takes the planning label off when the amend's setup fails", async () => {
+    await seedBoard();
+    // An empty plan skill on the default branch: the setup's read-skills step fails after the
+    // turn put `plan: planning` on, and the turn's own cleanup takes it off again, so the issue's
+    // next run is not held by a label nothing removes.
+    const bare = await fakeGitHub().seedCommit({
+      message: "Empty the skill",
+      parents: [fakeGitHub().branchTip("main")!],
+      files: { "AGENTS.md": "# Agents\n", ".agents/skills/plan/SKILL.md": "\n" },
+    });
+    fakeGitHub().seedBranch("main", bare);
+    fakeSandbox().scriptPrepare({ headSha: bare });
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page for the settings screen.",
+      user: "maintainer",
+    });
+    scriptAmend(addPage());
+
+    const run = await amend(amendTrigger("amend-setup-failed-1", comment));
+    await run.waitForStatus("errored");
+    // The run failed in the setup's own step, not in a planner turn.
+    const notice =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.find((item) => item.body.includes("failed at step"))?.body ?? "";
+    expect(notice).toContain("`amend-drain-read-skills`");
+    const labels =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.labels.map((label) => label.name) ?? [];
+    expect(labels).not.toContain("plan: planning");
+    // The sandbox the setup started ended, and the board stands as it was.
+    expect(fakeSandbox().destroys).toBeGreaterThan(0);
+    expect(onBranch<{ tasks: unknown[] }>(BOARD_FILE).tasks).toHaveLength(5);
     expect(notes()).toEqual([]);
   }, 120_000);
 });
