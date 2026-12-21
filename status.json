@@ -110,6 +110,8 @@
       "reason": null,
       "stale": {
         "paths": [
+          "apps/factory/src/workers-test/fakes/github.ts",
+          "apps/factory/src/workers-test/runner/prepare.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/re-review.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts"
@@ -130,6 +132,8 @@
       "reason": null,
       "stale": {
         "paths": [
+          "apps/factory/src/workers-test/fakes/github.ts",
+          "apps/factory/src/workers-test/runner/prepare.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/re-review.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts"
