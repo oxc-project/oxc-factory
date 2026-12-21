@@ -1,4 +1,4 @@
-import { bindings, defineConfig, exports } from "cf/config";
+import { bindings, defineConfig, exports, triggers } from "cf/config";
 import * as entrypoint from "./worker.ts" with { type: "cf-worker" };
 
 const WORKER = "factory";
@@ -7,16 +7,16 @@ const RETENTION = { successRetention: "30 days", errorRetention: "30 days" } as 
 
 /**
  * The Worker the Workers-runtime tests in this directory load in workerd: the production Worker
- * (`cloudflare.config.ts`) under the same name, with the same export and binding names, but two
- * differences.
+ * (`cloudflare.config.ts`) under the same name, with the same export, binding and trigger names,
+ * but three differences.
  *
  * - The six sandbox agent Durable Objects are declared without containers: the plugin runs a
  *   container-backed Durable Object only with a local Docker engine, and these tests run without
  *   Docker (in the factory's own sandbox and in CI). `./worker.ts` exports the agent classes with
  *   their container accessor overridden, so nothing here can start a sandbox.
  * - The six secrets are fake text bindings, so no Cloudflare account and no secret is needed.
- *
- * Triggers and observability are left out: the tests call the entrypoint themselves.
+ * - Observability is left out: the tests call the entrypoint themselves. The two cron triggers
+ *   are production's, so the config names both crons as the deployed Worker does.
  */
 export default defineConfig({
   worker: {
@@ -24,6 +24,12 @@ export default defineConfig({
     compatibilityDate: "2026-11-23",
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
+    // The two crons, as in production: the sweep hourly, and the weekly dependency upgrade on
+    // Mondays at 02:00 UTC.
+    triggers: [
+      triggers.scheduled({ schedule: "0 2 * * 1" }),
+      triggers.scheduled({ schedule: "0 * * * *" }),
+    ],
     exports: {
       TriageAgent: exports.durableObject({ storage: "sqlite" }),
       ReviewAgent: exports.durableObject({ storage: "sqlite" }),
@@ -69,6 +75,11 @@ export default defineConfig({
       WeeklyWorkflow: exports.workflow({
         name: "weekly",
         concurrency: { limit: 2 },
+        defaultRetention: RETENTION,
+      }),
+      SweepWorkflow: exports.workflow({
+        name: "sweep",
+        concurrency: { limit: 1 },
         defaultRetention: RETENTION,
       }),
     },
@@ -137,6 +148,11 @@ export default defineConfig({
         name: "weekly",
         worker: WORKER,
         exportName: "WeeklyWorkflow",
+      }),
+      SWEEP_WORKFLOW: bindings.workflow({
+        name: "sweep",
+        worker: WORKER,
+        exportName: "SweepWorkflow",
       }),
       // Lists, as in production: one deployment serves both repositories. The factory's own is
       // the first TARGET_REPO lists, and holds the captain's allowlist. The second repository is

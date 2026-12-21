@@ -33,6 +33,8 @@ import {
   type Trigger as ReviewTrigger,
 } from "./review/webhook.ts";
 import { SANDBOX_PATH, sandboxRoute } from "./runner/route.ts";
+import { cronJobs } from "./sweep/cron.ts";
+import { startSweep } from "./sweep/start.ts";
 import {
   readsRerunRules,
   route as routeTriage,
@@ -56,6 +58,7 @@ export { ReviewAgent } from "./review/agent.ts";
 export { ReviewWorkflow } from "./review/workflow.ts";
 export { RunnerCoordinator } from "./runner/coordinator.ts";
 export { SnapshotRegistry } from "./snapshots.ts";
+export { SweepWorkflow } from "./sweep/workflow.ts";
 export { TriageAgent } from "./triage/agent.ts";
 export { TriageWorkflow } from "./triage/workflow.ts";
 
@@ -418,7 +421,27 @@ export default {
     return pathname === "/run" ? runWeeklyUpgrade(env) : runTriage(request, env);
   },
 
+  /**
+   * The cron triggers (`cloudflare.config.ts`): the sweep every hour (`0 * * * *`), and the weekly
+   * dependency upgrade on Mondays at 02:00 UTC (`0 2 * * 1`). `cronJobs()` decides what a tick
+   * starts, so an hourly tick never starts the week's upgrade, whose `weekly` run id names only
+   * the day. A start that fails is logged and left to the next tick.
+   */
   async scheduled(controller, env) {
+    const jobs = cronJobs(controller.cron);
+    if (jobs.length === 0) {
+      log("cron-ignored", { cron: controller.cron }, "warn");
+      return;
+    }
+    if (jobs.includes("sweep")) {
+      try {
+        const id = await startSweep(env, controller.scheduledTime);
+        log("sweep-started", { runId: id, cron: controller.cron });
+      } catch (error) {
+        log("sweep-start-failed", { ...describeError(error) }, "error");
+      }
+    }
+    if (!jobs.includes("weekly")) return;
     // The week's date, and the delivery id too, so a cron delivered twice starts one run.
     const week = new Date(controller.scheduledTime).toISOString().slice(0, 10);
     // One `weekly` run per repository `PLAN_REPO` lists, which files the week's issue and starts

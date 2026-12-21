@@ -51,8 +51,14 @@ export default defineConfig({
     compatibilityDate: "2026-11-23",
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
-    // The weekly dependency upgrade (`WeeklyWorkflow`): Mondays at 02:00 UTC. Manual runs and the GitHub webhook: see src/index.ts.
-    triggers: [triggers.scheduled({ schedule: "0 2 * * 1" })],
+    // The weekly dependency upgrade (`WeeklyWorkflow`): Mondays at 02:00 UTC. The sweep: every
+    // hour, all day UTC (a Worker cron has no working hours), so a red default branch holds new
+    // builds for at most two sweeps. `scheduled()` dispatches on the cron (`src/sweep/cron.ts`);
+    // manual runs and the GitHub webhook: see src/index.ts.
+    triggers: [
+      triggers.scheduled({ schedule: "0 2 * * 1" }),
+      triggers.scheduled({ schedule: "0 * * * *" }),
+    ],
     // Persist Worker logs so runs can be inspected after the fact (dashboard or `cf logs`).
     observability: { enabled: true },
     exports: {
@@ -124,6 +130,13 @@ export default defineConfig({
         concurrency: { limit: 2 },
         defaultRetention: RETENTION,
       }),
+      // One run per cron tick, and one at a time: a sweep reads the default branch and the filing
+      // records, and two overlapping sweeps would count one green read twice.
+      SweepWorkflow: exports.workflow({
+        name: "sweep",
+        concurrency: { limit: 1 },
+        defaultRetention: RETENTION,
+      }),
     },
     env: {
       // Agent bindings are named after their class (TriageAgent → TRIAGE_AGENT): the Agents SDK
@@ -192,6 +205,12 @@ export default defineConfig({
         name: "weekly",
         worker: WORKER,
         exportName: "WeeklyWorkflow",
+      }),
+      /** The hourly sweep, one run per cron tick (`src/sweep/workflow.ts`). */
+      SWEEP_WORKFLOW: bindings.workflow({
+        name: "sweep",
+        worker: WORKER,
+        exportName: "SweepWorkflow",
       }),
       /**
        * The repositories the old bump-deps agent served, as a list separated by commas; the cron
