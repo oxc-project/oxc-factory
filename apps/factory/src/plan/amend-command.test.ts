@@ -174,6 +174,7 @@ const REFUSALS: readonly AmendRefusal[] = [
   { kind: "no-board" },
   { kind: "stopped" },
   { kind: "on-hold" },
+  { kind: "direction-moved" },
   { kind: "deleted" },
   { kind: "edited" },
   { kind: "not-on-board" },
@@ -183,6 +184,7 @@ const REFUSALS: readonly AmendRefusal[] = [
   { kind: "not-editable" },
   { kind: "not-confirmable" },
   { kind: "depended-on", tasks: ["t03", "t04"] },
+  { kind: "last-task" },
   { kind: "full" },
   { kind: "id-taken" },
 ];
@@ -210,6 +212,7 @@ describe("amendRefusalBody", () => {
     expect(body({ kind: "stopped" })).toContain("stopped");
     expect(body({ kind: "stopped" })).toContain("budget");
     expect(body({ kind: "on-hold" })).toContain("on hold");
+    expect(body({ kind: "direction-moved" })).toContain("title or body changed");
     expect(body({ kind: "deleted" })).toContain("gone");
     expect(body({ kind: "edited" })).toContain("edited after the factory received it");
     expect(body({ kind: "not-on-board" })).toContain("no task with that id");
@@ -392,6 +395,14 @@ describe("commandRefusal", () => {
     });
     // An edit keeps the task, so its dependents do not refuse it.
     expect(commandRefusal({ command: "edit", task: "t02", text: "x" }, tasks, states)).toBeNull();
+  });
+
+  it("refuses a drop of the board's only task, since a board keeps one", () => {
+    const only = [{ id: "t01", depends_on: [] }];
+    const waiting = new Map([["t01", "waiting" as const]]);
+    expect(commandRefusal({ command: "drop", task: "t01" }, only, waiting)).toEqual({
+      kind: "last-task",
+    });
   });
 });
 

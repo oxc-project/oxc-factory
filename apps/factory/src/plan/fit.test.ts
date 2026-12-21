@@ -30,7 +30,7 @@ import {
   worstQuestionsBytes,
   worstStatusBytes,
 } from "./fit.ts";
-import { MAX_CHANGED_ROWS, renderStatus } from "./report.ts";
+import { MAX_AMEND_IDS, MAX_CHANGED_ROWS, MAX_SHOWN_AMENDS, renderStatus } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
 
@@ -186,6 +186,46 @@ describe("checkPlan", () => {
     expect(bytes(render(record(MAX_CHANGED_ROWS + 100)))).toBe(
       bytes(render(record(MAX_CHANGED_ROWS + 200))),
     );
+  });
+
+  it("counts the longest amends section an approved board can show", () => {
+    const checked = checkPlan(plan(["brief", "brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const valid = checked.plan;
+    const ids = Array.from(
+      { length: MAX_TASKS },
+      (_, index) => `t${String(index + 1).padStart(2, "0")}`,
+    );
+    /** `count` amends, each by the longest login, naming every id in every kind. */
+    const amends = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        comment: 999_999_999_000 + index,
+        by: "u".repeat(39),
+        run: "r".repeat(100),
+        record: {
+          named: ids,
+          follow_ons: ids.map((id) => ({ id, reason: "r" })),
+          adds: ids.map((id) => ({ id, reason: "r" })),
+          drops: ids.map((id) => ({ id, reason: "r" })),
+        },
+      }));
+    const render = (count: number) =>
+      renderStatus({
+        repo: "o/r",
+        board: { ...boardOf(valid), amend: amends(count), plans_read_through: 999_999_999_999 },
+        sha: SHA,
+        branch: "factory/plan-1",
+        approval: { by: "u", sha: SHA, commit: SHA, at: "2026-12-04T00:00:00Z" },
+        links: { website: `https://${"w".repeat(192)}`, progress: new Map() },
+      });
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    // The section is shown, and inside the bound `worstStatusBytes()` counts.
+    expect(bytes(render(MAX_SHOWN_AMENDS + 1))).toBeGreaterThan(bytes(render(0)));
+    expect(bytes(render(MAX_SHOWN_AMENDS + 1))).toBeLessThanOrEqual(worstStatusBytes(valid));
+    // However long the record grows, the comment shows the same number of lines.
+    const lines = (count: number) => render(count).split("\n").length;
+    expect(lines(MAX_SHOWN_AMENDS + 1000)).toBe(lines(MAX_SHOWN_AMENDS + 1));
+    expect(MAX_AMEND_IDS).toBeLessThan(MAX_TASKS);
   });
 
   it("counts the longest task feedback a re-plan can show", () => {

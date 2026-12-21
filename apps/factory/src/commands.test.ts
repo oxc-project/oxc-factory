@@ -278,8 +278,13 @@ describe("PERSON_TEXTS", () => {
       expect(found.checked).toContain("`hasWriteAccess()`");
       expect(found.checked).toContain("sha256");
       const said = found.blocks.join(" ");
-      // The amend run is not built yet: the reference says so rather than promise a change.
-      expect(found.blocks[0]).toContain("not built yet");
+      // The amend run acts on drop; the others are answered with a note until their paths land.
+      if (text === planCommandText("drop")) {
+        expect(said).not.toContain("does not run this command yet");
+      } else {
+        expect(found.blocks[0]).toContain("does not run this command yet");
+      }
+      expect(said).toContain("title or body changed");
       expect(said).toContain("no approved board");
       expect(said).toContain(PLAN_LABELS.stop.name);
       expect(said).toContain("on hold");
