@@ -19,7 +19,7 @@
       "total": 11
     }
   },
-  "sandbox_ms": 34198473,
+  "sandbox_ms": 34408333,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -89,14 +89,14 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
-      "failures": 0,
+      "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
       "head": null,
       "id": "t06",
       "pr": null,
-      "reason": null,
-      "state": "building"
+      "reason": "build attempt 1 failed in a way a retry cannot change",
+      "state": "failed"
     },
     {
       "attempt": 0,
