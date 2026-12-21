@@ -19,7 +19,7 @@
       "total": 9
     }
   },
-  "sandbox_ms": 52135933,
+  "sandbox_ms": 53693381,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -115,15 +115,15 @@
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": "review",
+      "fix_cause": null,
       "fix_rounds": 1,
       "fix_rounds_given_back": 0,
-      "head": "d7975355130ffe39b9550aa62946644d3d015077",
+      "head": "0388326eca22c57a0cd549ad3d9bb35523c81753",
       "id": "t07",
       "pr": 335,
       "reason": null,
       "review_counted": "d7975355130ffe39b9550aa62946644d3d015077",
-      "state": "fixing"
+      "state": "in-review"
     },
     {
       "attempt": 0,
