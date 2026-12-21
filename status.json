@@ -1,7 +1,7 @@
 {
   "board_sha": "20dbe82bf0b170f9cdb75a215758270ce2d9e49b",
-  "budget_ms": 43200000,
-  "handled_resume": 40135186327,
+  "budget_ms": 86813770,
+  "handled_resume": 40156452661,
   "measures": {
     "findings": {
       "blocking": 1,
@@ -20,8 +20,8 @@
     }
   },
   "sandbox_ms": 43613770,
-  "state": "stopped",
-  "stopped": "budget",
+  "state": "building",
+  "stopped": null,
   "tasks": [
     {
       "attempt": 1,
