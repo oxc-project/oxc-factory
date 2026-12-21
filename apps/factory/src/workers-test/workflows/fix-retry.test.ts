@@ -169,8 +169,15 @@ function reviewAgent(): DurableObjectStub<ReviewAgent> {
  * Seeds the issue's approved board on `factory/plan-7`, in the App's own commits as the planner
  * and the approval leave it: `board.json`, then `approval.json` on top, then the status the
  * scheduler wrote. Returns the approved revision the scheduler and the build's runs name.
+ *
+ * `revision` names the board's first commit, so each test's approved revision, and with it every
+ * build run id (`buildRunId()`), is its own. The agents' Durable Object storage carries over from
+ * one test to the next in this file, so the build agent still tracks the runs an earlier test
+ * started; and a commit's time is the second it was made, so without a name of its own two tests
+ * within one second would seed the same revision and start a run id already tracked.
  */
 async function seedApprovedBoard(
+  revision: string,
   status: (approvedSha: string) => BuildStatus,
 ): Promise<{ approvedSha: string }> {
   return await runInDurableObject(planAgent(`${REPO}#seed`), async () => {
@@ -184,7 +191,7 @@ async function seedApprovedBoard(
       from: null,
       parent: null,
       files: { [BOARD_FILE]: board },
-      message: `Plan #${ISSUE}`,
+      message: `Plan #${ISSUE} (${revision})`,
     });
     await writeRevision(github, ref, {
       repositoryId,
@@ -433,7 +440,7 @@ describe("a fix round whose run failed with a retry", () => {
 
   it("takes another round on the same head while rounds are left", async () => {
     const head = await seedRepository();
-    const { approvedSha } = await seedApprovedBoard((sha) => statusText(sha));
+    const { approvedSha } = await seedApprovedBoard("rounds left", (sha) => statusText(sha));
     seedBuildPull();
     await seedVerdict();
     await failRound(head, approvedSha, 1);
@@ -508,7 +515,7 @@ describe("a fix round whose run failed with a retry", () => {
 
   it("hands the task to a person once its rounds are used up", async () => {
     const head = await seedRepository();
-    const { approvedSha } = await seedApprovedBoard((sha) =>
+    const { approvedSha } = await seedApprovedBoard("rounds used up", (sha) =>
       statusText(sha, { fix_rounds: MAX_FIX_ROUNDS }),
     );
     seedBuildPull();
@@ -552,7 +559,7 @@ describe("a fix round whose run failed with a retry", () => {
 
   it("gates a review's round with the repository's ready:changed, on the round's whole change", async () => {
     const head = await seedRepository();
-    const { approvedSha } = await seedApprovedBoard((sha) => statusText(sha));
+    const { approvedSha } = await seedApprovedBoard("ready:changed", (sha) => statusText(sha));
     seedBuildPull();
     await seedVerdict();
     const fix = { cause: "review", pr: PR, head: HEAD, review: FINDINGS };

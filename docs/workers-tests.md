@@ -103,7 +103,7 @@ Prefer letting the step run against the fakes: what the tests are for is the pro
 
 ## Isolation
 
-- The plugin gives each test its own storage. Durable Object storage starts empty and no alarm from the test before fires; the queue tests rely on that when they read an agent's storage. Workflow instances are not part of it: a test that starts a run which may outlive it terminates the run in `afterEach` (`terminateRun()` in `queues/support.ts`).
+- Durable Object storage is the file's, not the test's: each file starts empty, but what one test writes, an agent's tracked runs included, is still there in the next. A test works only on what is its own: the queue tests give each test its own issue, `workflows/fix-retry.test.ts` seeds each test its own board revision (a build run's id names it, and a fake commit's time is only the second), and `queues/rebase-queue.test.ts` clears its one queue first. Workflow instances outlive a test too: a test that starts a run which may outlive it terminates the run in `afterEach` (`terminateRun()` in `queues/support.ts`).
 - The fakes live on `globalThis`, so the test file and the Worker bundle share one fake even when they are loaded as separate module graphs. They are per isolate, and Vitest isolates each test file: `reset()` in `beforeEach` keeps a file's tests independent, and one file's fakes never reach another's.
 - The introspector is per instance. `dispose()` it at the end of the test, or use `await using`.
 
