@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 208,
+  "direction": {
+    "title": "bump-deps as a board task type",
+    "sha256": "4569758f2c5327ae28a5b09032f2780be571b727907c1aa457f388b7e8919d25",
+    "updated_at": "2026-12-21T05:04:46Z"
+  },
+  "base_sha": "15874afd53c024d498cbd3550b44def92c2f02aa",
+  "plan_run": "plan-208-actions-50732503638",
+  "planned_at": "2026-12-21T05:08:40.844Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Run the weekly dependency upgrade as a task on a board, as #25's phase 2 asked and M3 left for later: the cron files or refreshes a one-task board, the upgrade runs within bump-deps' manifest and re-pin rules, review reviews it with the usual fix rounds, and the merge keeps bump-deps' own policy list. For people: a failing upgrade gets fix rounds instead of waiting for a person, the upgrade shows on the board page like any task, and bump-deps' separate pipeline goes. Three questions decide the shape before the tasks are planned.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Does the weekly upgrade need a writer's `plan: approved` each time, or can bump-deps' policy list stand in for it? Today the weekly run merges itself when `auto_merge[\"bump-deps\"]` lists every changed path and CI passes, so a weekly approval would be a new manual step that no upgrade needed before. The plan run already supports a trigger that approves its own board and records itself in `approval.json` as the factory's own hand-off; no trigger uses that path today.",
+      "options": {
+        "a": "No writer step: the cron's run approves its own board, recorded in `approval.json` as the factory's own hand-off, and builds it at once; a writer can still stop it with `plan: stop` and resume with `plan: approved`.",
+        "b": "A writer adds `plan: approved` each week, as for a bug board today; the weekly upgrade waits for it before it builds.",
+        "c": "The cron approves only while the previous upgrade's board ended `done`; when one is still open or failed, the new board waits for a writer."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "Which agent runs the upgrade, and where do the manifest and `.github/` re-pin rules live? The direction proposes the build agent, which already owns the board's loop: fix rounds, retries, progress comments, the board page. The checks themselves sit in shared modules today (`protected.ts`, `manifests.ts`, `review/bump.ts`), which either agent could call.",
+      "options": {
+        "a": "The build agent builds it, as the direction proposes: a bump task is a board task like a bug's; the build reads the bump-deps skill and checks its change with bump-deps' rules; the bump-deps agent and workflow go, and the cron triggers the plan agent (bump boards then exist only for `PLAN_REPO`).",
+        "b": "The bump-deps agent keeps the rules and builds the board's task itself: the board names which agent builds a task, and bump-deps adopts the build's branch, report and fix-round conventions.",
+        "c": "The build agent builds it, and every planned task gains the manifest and re-pin rules: any task may upgrade dependencies within them, not just the weekly bump."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q3",
+      "text": "Should this wait on the loop data #155 t05 now shows (fix rounds per merged task, the `needs-person` share, findings per review), like the other merge widenings in M3? #155 has landed, and the upgrade keeps its own policy list and per-file checks, so this adds review and fix rounds to what already merges rather than widening what merges.",
+      "options": {
+        "a": "Build now: watch the first weeks' measures on the board page; the upgrade merges under the same policy list and per-file checks as today.",
+        "b": "Wait: plan nothing until the measures pass M3's thresholds (20 reviewed planned tasks, `needs-person` under 10 %, under 1.5 fix rounds per merged task), as the `apps/factory/src/**` widening step does.",
+        "c": "Build now, but a person merges each weekly upgrade until the measures pass; the factory merges them afterwards."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "Board and its writer: `Board[\"source\"]` gains the bump kind with `bumpBoard()` beside `implementBoard()` and `bugBoard()`, and the status comment and board checks render it (`apps/factory/src/plan/`).",
+    "Cron and plan run: the weekly `scheduled()` handler enqueues a bump trigger; the plan run files the week's issue, writes or refreshes the one-task board, and approves it per q1 (`plan/workflow.ts`, `plan/webhook.ts`, `filing/`, `index.ts`).",
+    "The build's bump mode: bump-deps' floor, manifest and re-pin checks in verify and pull-request for a bump task, with the bump-deps skill in the prompt (`build/workflow.ts`, `build/area.ts`, `build/prompt.ts`, `build/report.ts`).",
+    "Review and merge: a bump task's build-branch pull request merges under `auto_merge[\"bump-deps\"]` with `bumpRefusal()` and the board and area checks; the review prompt says what an upgrade change is (`review/report.ts`, `review/prompt.ts`).",
+    "The old pipeline out: delete the bump-deps agent, workflow, prompt and report, their bindings and the manual `/run`, keeping review of open `factory/bump-deps` pull requests (`apps/factory/src/bump-deps/`, `agents.ts`, `index.ts`, `cloudflare.config.ts`).",
+    "The website: the board page and agents list show a bump board, its task and its runs (`apps/website/src/`).",
+    "Skill and docs: `.agents/skills/bump-deps/SKILL.md` for its new reader; `docs/agents/bump-deps.md` rewritten beside the build, plan and review pages, `AGENTS.md`'s code map and README's configuration; one task, after the rest merge.",
+    "A Workers-runtime test of the weekly loop — cron to issue to board to build to review to merge — with the fake model (`apps/factory/src/workers-test/`)."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-21T05:08:40.844Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-21T05:08:40.844Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-21T05:08:40.844Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "replan": false,
+  "answers_read_through": 0
+}
