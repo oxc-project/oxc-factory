@@ -7,11 +7,14 @@ import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
 import {
   BOARD_FILE,
+  TASK_CHANGE_FIELDS,
   clip,
   planOutputSchema,
   questionsOutputSchema,
   type Board,
   type BoardAnswer,
+  type BoardChanges,
+  type TaskChangeField,
 } from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
 import { carryOutputSchema } from "./carry.ts";
@@ -178,6 +181,127 @@ function inline(text: string): string {
 
 function commitLink(repo: string, sha: string): string {
   return `[\`${sha.slice(0, 12)}\`](https://github.com/${repo}/commit/${sha})`;
+}
+
+/**
+ * Most rows the what-changed list shows. `fit.ts`'s `worstStatusBytes()` bounds the section by
+ * the plan's own limits, since `statusSizeErrors()` never sees the previous board: `MAX_TASKS`
+ * tasks with every field changed and a follow-on's reason each, `MAX_TASKS` added and
+ * `MAX_TASKS` dropped, and `MAX_QUESTIONS` questions is the longest list a re-plan can store.
+ * The cap keeps even a longer list, which no factory check writes, inside `STATUS_BUDGET`; the
+ * compare link shows the rows it leaves out.
+ */
+export const MAX_CHANGED_ROWS = 40;
+
+/**
+ * The previous board's tasks, by id, or null when its text holds no task objects a board holds:
+ * what `boardChanges()` compares the new board's tasks with.
+ */
+function previousTasks(tasks: unknown): Map<string, Record<string, unknown>> | null {
+  if (!Array.isArray(tasks)) return null;
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const task of tasks) {
+    if (typeof task !== "object" || task === null || Array.isArray(task)) return null;
+    const id: unknown = (task as { id?: unknown }).id;
+    if (typeof id !== "string") return null;
+    byId.set(id, task as Record<string, unknown>);
+  }
+  return byId;
+}
+
+/** A task's `field` as `boardChanges()` compares it: its JSON, an absent one as null. */
+function fieldText(task: object, field: TaskChangeField): string {
+  return JSON.stringify((task as Record<string, unknown>)[field] ?? null);
+}
+
+/**
+ * The dropped ids the previous board's questions named, once each, by question: what
+ * `mergeCarry()` removes from a carried question's `tasks` when the task it names goes.
+ */
+function questionRemovals(
+  questions: unknown,
+  dropped: ReadonlySet<string>,
+): { id: string; removed: string[] }[] {
+  if (!Array.isArray(questions)) return [];
+  const removals: { id: string; removed: string[] }[] = [];
+  for (const question of questions) {
+    if (typeof question !== "object" || question === null) continue;
+    const id: unknown = (question as { id?: unknown }).id;
+    const tasks: unknown = (question as { tasks?: unknown }).tasks;
+    if (typeof id !== "string" || !Array.isArray(tasks)) continue;
+    // Once each: the merge removes every occurrence of a dropped id, and the size bound counts
+    // a question's row by the previous board's tasks, not by how often it named one.
+    const removed = [
+      ...new Set(
+        tasks.filter((task): task is string => typeof task === "string" && dropped.has(task)),
+      ),
+    ];
+    if (removed.length > 0) removals.push({ id, removed });
+  }
+  return removals;
+}
+
+/**
+ * What a tasks re-plan changed since the board it read (`previousText`, at `previousSha`), field
+ * by field, or null when there is nothing to compare: no previous board or tip, a previous board
+ * that is not a board object or is a questions revision (it plans no tasks), or a questions
+ * revision published now. A task is paired with the previous board's by its id, and the fields
+ * compared are `TASK_CHANGE_FIELDS`; a plain text compare of the two boards would show a whole
+ * brief as changed. A carry's follow-on reasons, and the ids its merge removed from carried
+ * questions' `tasks`, come from the record `mergeCarry()` stored (`next.carry`).
+ */
+export function boardChanges(
+  previousText: string | null,
+  previousSha: string | null,
+  next: Board,
+): BoardChanges | null {
+  if (previousText === null || previousSha === null) return null;
+  if (next.phase === "questions") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(previousText);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const previous = parsed as {
+    phase?: unknown;
+    summary?: unknown;
+    tasks?: unknown;
+    questions?: unknown;
+  };
+  if (previous.phase === "questions") return null;
+  const before = previousTasks(previous.tasks);
+  if (before === null) return null;
+  const after = new Map(next.tasks.map((task) => [task.id, task]));
+  const tasks: { id: string; fields: TaskChangeField[] }[] = [];
+  for (const task of next.tasks) {
+    const was = before.get(task.id);
+    if (was === undefined) continue;
+    const fields = TASK_CHANGE_FIELDS.filter(
+      (field) => fieldText(task, field) !== fieldText(was, field),
+    );
+    if (fields.length > 0) tasks.push({ id: task.id, fields });
+  }
+  const added = next.tasks
+    .filter((task) => !before.has(task.id))
+    .map((task) => ({ id: task.id, title: task.title }));
+  const dropped = [...before]
+    .filter(([id]) => !after.has(id))
+    .map(([id, task]) => ({ id, title: typeof task.title === "string" ? task.title : "" }));
+  const gone = new Set(dropped.map((task) => task.id));
+  return {
+    previous_sha: previousSha,
+    summary: previous.summary !== next.summary,
+    tasks,
+    added,
+    dropped,
+    questions: next.carry === undefined ? [] : questionRemovals(previous.questions, gone),
+    follow_ons: (next.carry?.follow_ons ?? []).map((followOn) => ({
+      id: followOn.id,
+      reason: followOn.reason,
+    })),
+  };
 }
 
 /**
@@ -550,6 +674,49 @@ function refusalLines(refusal: RefusalNote): string[] {
 }
 
 /**
+ * The what-changed section: what the re-plan changed, field by field, against the board at
+ * `changes.previous_sha`, with a compare link between that revision and this one (`sha`). Every
+ * line of agent text goes through `cell()` or `inline()`, so it stays data. At most
+ * `MAX_CHANGED_ROWS` rows, which keeps a stored list inside `STATUS_BUDGET` (`fit.ts` bounds it
+ * there); a longer list leaves its other rows to the compare link.
+ */
+function changeLines(repo: string, sha: string, changes: BoardChanges): string[] {
+  const reasons = new Map(changes.follow_ons.map((followOn) => [followOn.id, followOn.reason]));
+  const rows: string[] = [];
+  if (changes.summary) rows.push("The summary changed.");
+  for (const task of changes.tasks) {
+    const fields = task.fields.map((field) => cell(field)).join(", ");
+    const reason = reasons.get(task.id);
+    rows.push(
+      `${cell(task.id)}: ${fields}.${reason === undefined ? "" : ` Follow-on: ${inline(reason)}`}`,
+    );
+  }
+  // A follow-on whose fields the re-plan left as they were still has its reason to show.
+  const changed = new Set(changes.tasks.map((task) => task.id));
+  for (const followOn of changes.follow_ons) {
+    if (changed.has(followOn.id)) continue;
+    rows.push(`${cell(followOn.id)} follow-on: ${inline(followOn.reason)}`);
+  }
+  for (const task of changes.added) rows.push(`${cell(task.id)} added: ${cell(task.title)}`);
+  for (const task of changes.dropped) rows.push(`${cell(task.id)} dropped: ${cell(task.title)}`);
+  for (const question of changes.questions) {
+    rows.push(`${cell(question.id)} no longer names ${question.removed.map(cell).join(", ")}`);
+  }
+  const shown = rows.slice(0, MAX_CHANGED_ROWS);
+  if (rows.length > shown.length) shown.push("…and more, which the compare link shows.");
+  return [
+    "#### What changed",
+    "",
+    `This revision compared with the board at ${commitLink(repo, changes.previous_sha)} ([compare](https://github.com/${repo}/compare/${changes.previous_sha}...${sha})).`,
+    "",
+    ...(shown.length === 0
+      ? ["- Nothing changed in the summary or the tasks."]
+      : shown.map((row) => `- ${row}`)),
+    "",
+  ];
+}
+
+/**
  * The status comment: the board at `sha`, with how to approve it, or the approval, and once the
  * scheduler tracks the approved board, its build status (`build`: `status.json` at the board
  * branch's tip `tip`). A questions revision, which plans no task yet, shows its outline and its
@@ -608,6 +775,9 @@ export function renderStatus(input: {
   }
   // Each task's id links to its brief; the board line at the end links the board once more.
   lines.push("");
+  if (board.what_changed !== undefined) {
+    lines.push(...changeLines(repo, sha, board.what_changed));
+  }
   const feedback = board.feedback ?? [];
   if (feedback.length > 0) {
     lines.push(
