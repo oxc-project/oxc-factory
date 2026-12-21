@@ -5,14 +5,12 @@
   "direction": {
     "title": "The planner asks, or shows on the board, when it picks a value a writer left open",
     "sha256": "7e16b07786ab1e2a77ac543e60925e22fa16dfa8d4c9f824205cdaae796f94e1",
-    "updated_at": "2026-12-21T02:43:08Z"
+    "updated_at": "2026-12-21T03:04:44Z"
   },
-  "base_sha": "8c11511a9dcc1ad8f52cb67bb51c2c4aa9e0125b",
-  "plan_run": "plan-276-actions-50716190030",
-  "planned_at": "2026-12-21T02:50:55.406Z",
-  "phase": "questions",
-  "questions_round": 1,
-  "summary": "Today the planner can bury in a task brief a value it picked for an ask a writer left open. The plan adds a `picks` record to the planner's output and `board.json`: the task, the value, what it follows from in the direction, and the reason. The plan prompt and the skill tell the planner to ask a detail question for such a value when it can, and to record a pick when it cannot. The status comment lists the picks under the board, `worstStatusBytes()` counts them, a writer answers one by quote-reply (q1 says what that does), and a pick no comment touched is decided again on the next re-plan.",
+  "base_sha": "54aad0ddcb384761424cd78fc676653698f97841",
+  "plan_run": "tasks-276-answer-276-actions-50718532395-tasks",
+  "planned_at": "2026-12-21T03:12:16.174Z",
+  "summary": "Today the planner can bury in a brief a value it picked for an ask a writer left open (on #270, a cap of 8). The plan adds a `picks` record to the planner's output and `board.json` — the task, the value, what it follows from in the direction, the reason — checked by `checkPlan()`, shown on the status comment and counted by `worstStatusBytes()`. The plan prompt and the skill tell the planner to ask a detail question for such a value when it can, and to record a pick when it cannot. A writer answers a pick by quote-replying its line; per q1 the answer run records it and plans again.",
   "questions": [
     {
       "id": "q1",
@@ -23,18 +21,214 @@
       },
       "recommended": "a",
       "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "A pick entry holds the task, the value, what it follows from in the direction, and its reason. The direction caps the reason at 200 characters and leaves the other lengths open. What caps does `checkPlan()` hold each entry to, so `worstStatusBytes()` can bound the status comment's picks section?",
+      "options": {
+        "a": "Reason at most 200 characters, the value at most 100, the follows-from at most 200: three fields with room for one line each, and the fit check can bound the section from the caps.",
+        "b": "The whole entry at most 200 characters, all fields together: the shortest line and the tightest fit, but little room for what the pick follows from and why.",
+        "c": "The reason at most 200 characters only; the value and the follows-from uncapped: the fewest new caps, but `worstStatusBytes()` cannot bound the section, so the fit check would refuse late, with no number to cut to."
+      },
+      "recommended": "a"
+    },
+    {
+      "id": "q3",
+      "text": "How many picks may one plan record? The direction bounds the reason's length, not the count, and #270's quiet cap of 8 is the case this issue exists to stop. What bounds the list?",
+      "options": {
+        "a": "No count cap: every value the planner picked for an open ask is recorded, and the status comment's byte budget is the only bound — `worstStatusBytes()` counts the picks, and a plan whose comment would not fit is refused, naming the picks.",
+        "b": "A count cap of 16, like `MAX_SETTLED`: over it, `validatePlan()` refuses with a clear error, never a silent drop.",
+        "c": "A count cap of 5, like `MAX_QUESTIONS`: the least room, pushing the planner to ask a question instead of recording a sixth pick."
+      },
+      "recommended": "a"
     }
   ],
-  "outline": [
-    "t01 M — the `picks` record on the planner's output and `board.json`: the entry's shape and caps, `checkBoard()`'s pass-through, in `apps/factory/src/plan/board.ts` with `board.test.ts`.",
-    "t02 M — the `Pick pN:` line, quote-reply answers, `resolveAnswers()` and `answerEffect()` in `apps/factory/src/plan/answers.ts` with `answers.test.ts`.",
-    "t03 M — the picks section under the board in `report.ts`, counted by `worstStatusBytes()` in `fit.ts`, with `report.test.ts` and `fit.test.ts`.",
-    "t04 L — publish and the answer run per q1 in `workflow.ts`, the carry of picks in `carry.ts` with `carry.test.ts`, and an end-to-end case in `apps/factory/src/workers-test/workflows/plan.test.ts`.",
-    "t05 M — the prompts and the plan skill: ask a detail question for an open value, record a pick when the planner cannot ask; `apps/factory/src/plan/prompt.ts`, `prompt.test.ts`, `.agents/skills/plan/SKILL.md`.",
-    "t06 S — docs, last: the plan rules and code map in `AGENTS.md`, and the record, the checks and the status comment in `docs/agents/plan.md`."
+  "out_of_scope": [
+    "The website's board page (`apps/website/src/`): the direction asks for the status comment only; the page keeps showing `board.json` as it is.",
+    "The build's prompts (`answersForTask()` in `apps/factory/src/build/prompt.ts`): per q1 a pick's answer plans again, so no pick answer ever rides a brief beside it.",
+    "#270's `comments` record, which is not in this clone: picks are their own record, and nothing here depends on what #270 lands.",
+    "The question caps (`MAX_QUESTIONS`, `MAX_DESIGN_QUESTIONS`, the two rounds): the direction says they stay as they are."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "The `picks` record: schema, caps and `checkPlan()` checks in `board.ts`",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/board.ts",
+        "apps/factory/src/plan/board.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/board.ts",
+        "apps/factory/src/plan/board.test.ts"
+      ],
+      "brief": "## Problem\n\nOn #270 a fix comment asked t02 to \"name the cap\" and gave no number; the next board set a cap of 8 inside the brief, invisible until a reviewer read the brief line by line. This task makes such a pick a first-class part of a plan: the planner returns it, the checks hold it, `board.json` stores it.\n\nRead `apps/factory/src/plan/board.ts` first: `planOutputSchema` (the planner's output), `strictPlan` and `validatePlan()` (the checks `checkPlan()` in `fit.ts` runs), then `planFields()`, `boardMeta` and `checkBoard()` (a committed board through the same checks), `checkQuestionsRevision()`, and the `settled` list's pattern (`SettledEntry`, `checkSettled()`, `MAX_SETTLED`) as the closest existing shape.\n\n## Build\n\nAdd a `picks` list to the planner's output and to `board.json`:\n\n- One entry per value the planner picked for an ask the direction or a writer's comment left open: `id` (`p1`, `p2`, ..., unique), `task` (an id of the plan's tasks), `value` (what it picked), `follows` (the ask it follows from in the direction), `reason` (why this value, at most 200 characters — the direction caps the reason).\n- The other per-entry caps are per q2, and the list's count bound is per q3: every cap a named constant in `board.ts`, refused with a clear error, never a silent drop.\n- The planner never returns an answer on a pick; the planner's output shape refuses one. The board's entry gains an optional `answer` — the writer's own value, who wrote it, when, from which comment — which the answer run fills (t02) and `checkBoard()` checks when set.\n- `validatePlan()` checks the ids, the named task and the caps; `ValidPlan` carries `picks`; the `Board` interface gains `picks?`.\n- `planFields()` passes a board's picks into `validatePlan()`, so `checkBoard()` checks a committed board's picks by the same rule (add the loose field to `boardMeta` and pass it through, as `feedback` is passed).\n- A questions revision holds no picks: `checkQuestionsRevision()` refuses them as it refuses task feedback.\n- Picks share `MAX_PLAN_BYTES` with the rest of the plan; give them no byte cap of their own.\n\n`board.test.ts` covers a pick that passes and each refusal.",
+      "done": [
+        "`vp run ready` passes.",
+        "`validatePlan()` accepts a pick that names a task of the plan and refuses: one over each per-entry cap (per q2), a duplicate id, one naming no task, one carrying an answer, and a list over its count bound when one exists (per q3).",
+        "`checkBoard()` checks a committed board's `picks` by the same rule and passes them through, and refuses picks on a questions revision; `board.test.ts` covers each."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "The `Pick pN:` line and its quote-reply answers in `answers.ts`",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/plan/answers.ts",
+        "apps/factory/src/plan/answers.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/answers.ts",
+        "apps/factory/src/plan/answers.test.ts"
+      ],
+      "brief": "## Problem\n\nA writer must answer a pick the way they answer a question: quote-reply its line with their own value. Per q1, that answer always plans the board again — it is free text, like an Other answer. While it is unrecorded an approval must wait, and a feedback-only carry must not run: a carry keeps tasks byte for byte, so the writer's value would never reach a brief.\n\nRead `apps/factory/src/plan/answers.ts` first: `questionLine()` and `taskLine()` (the quotable line helpers `report.ts` renders), `QUOTED_LINE` and `quotedItems()`, `quoteAnswers()`, `hasQuoteAnswer()`, `resolveAnswers()` (ticks, then quote-replies, and its notes), `answerEffect()`, `pendingAnswers()`, and `carriesOnlyFeedback()` near the end.\n\n## Build\n\n- `pickLine(id)`: `Pick p1:`. Add `Pick (p\\d{1,2})` to `QUOTED_LINE`, a `pick` kind to `QuotedItem` and `quotedItems()`, and pick quote answers beside `quoteAnswers()`. `hasQuoteAnswer()`, `isQuoteReply()` and the whole-status guard then cover pick lines with no further change.\n- `resolveAnswers()` takes the board's `picks`, records a quote-reply's text (at most `MAX_ANSWER_CHARS`) as that pick's `answer` — a later answer to the same pick wins — and returns the picks in `Resolved`. Ignored, each with a note: a pick the board does not hold; a quote written before `planned_at` (pick ids restart at `p1` on every plan, so an older quote may name another pick); no text below the quote; text over `MAX_ANSWER_CHARS`.\n- `answerEffect()` returns `replan` when a pick was answered (q1: never a patch). The board it reads gains `picks`.\n- `pendingAnswers()` resolves with the picks and names an unrecorded pick answer among its reasons.\n- `carriesOnlyFeedback()` refuses a carry when a pick on the previous board has an answer written after `planned_at`. Its `previous` is a `Pick<Board, ...>`: add `picks`. The workflow passes the whole board, so no call site changes shape.\n\n`answers.test.ts` covers each path.",
+      "done": [
+        "`vp run ready` passes.",
+        "`answers.test.ts` shows a `> Pick p1:` quote-reply with text records the pick's answer, a later answer wins, and a quote before `planned_at`, of an unknown pick, with no text or too long is ignored with a note.",
+        "`answerEffect()` returns `replan` for an answered pick and `carriesOnlyFeedback()` refuses a carry after one; `pendingAnswers()` names an unrecorded pick answer."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The picks section in `report.ts`, counted by `worstStatusBytes()` in `fit.ts`",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/fit.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/fit.ts",
+        "apps/factory/src/plan/fit.test.ts"
+      ],
+      "brief": "## Problem\n\nThe picks must be readable where questions are: one section of the status comment, one line per pick, quotable by a writer. The comment has a byte budget, so the size check must count them.\n\nRead `apps/factory/src/plan/report.ts` first: `questionLines()` and `answeredLines()` (how a question and its answer render), `renderStatus()` (the section order: Questions, then Out of scope), `writerText()` (a writer's text, escaped and cut), `collapsed()` (the how-to text). Then `apps/factory/src/plan/fit.ts`: `worstBoard()` and `worstStatusBytes()` (the renders it measures), `planParts()` and `statusSizeErrors()` (the cut advice).\n\n## Build\n\n- A `#### Picks` section, after Questions and before Out of scope, only when the board holds picks. One line per pick, `pickLine()` first (from `answers.ts`, t02): `Pick p1: <task> — <value> (from <follows>): <reason>`, every part escaped as the comment's helpers escape it. A pick with an answer shows the answer — the writer, when, a link to the comment — as an answered question does, with a line saying the factory is planning again.\n- The section's how-to text: quote-reply the `Pick pN:` line and write the value below the quote; per q1 the factory records it and plans again, never a patch.\n- `worstBoard()` gains the plan's picks with every field at its cap (per q2) and the list at its bound (per q3) — a field no cap covers as the plan holds it — so `worstStatusBytes()` counts the picks in every render it measures. `planParts()` names the picks among the parts, and `statusSizeErrors()`'s `shows` text names them.\n- A questions revision shows no picks section: it holds none.\n\n`report.test.ts` renders the section both ways; `fit.test.ts` bounds a plan with picks and names the picks in the refusal.",
+      "done": [
+        "`vp run ready` passes.",
+        "`report.test.ts` shows the picks section: one quotable `Pick pN:` line per pick, an answered pick with its answer, and no section on a questions revision.",
+        "`fit.test.ts` shows `worstStatusBytes()` counts the picks at their caps (per q2, per q3) and `statusSizeErrors()` names them when the comment would not fit."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Publish the picks and the answer run that records a pick's answer and re-plans",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "brief": "## Problem\n\nThe workflow must publish the planner's picks, record a writer's answer on a pick, and plan again — per q1, exactly as an Other answer does today: the answer run writes the answered pick to a new revision with `replan: true`, re-renders the status comment, and the same run re-plans with that revision as the previous board.\n\nRead `apps/factory/src/plan/workflow.ts` first: `#publish()` (the board a plan run writes — `...content` spreads the checked plan, so picks ride it once `planFields()` passes them through), the answer run (`load-answers` down to `record-answers`, `status-answers` and `#planFrom()`), the approval run's `pendingAnswers()` call, and `#planFrom()` (the previous board reaches the planner whole: `previousPlanText()` drops only `recommended` answers, so answered picks pass through with no change).\n\n## Build\n\n- The answer run passes the board's `picks` to `resolveAnswers()` and writes the picks it returns to the recorded revision beside `answers` and `feedback`. `answerEffect()` decides the rest: a pick's answer means `replan: true` (q1) — there is no patch path for it.\n- The status comment the answer run re-renders shows the answered pick (t03's section).\n- The approval run passes the board's `picks` to `pendingAnswers()`, so an approval waits for an unrecorded pick answer.\n- The re-plan needs no new step and no new field: the previous board holds the answered picks, and the planner reads them there (t06's prompt says a pick a writer answered is a value a writer gave).\n\n## Test\n\nAn end-to-end case in `apps/factory/src/workers-test/workflows/plan.test.ts`, on the pattern of the cases there: a plan run whose planner returns a task with a pick; the published `board.json` and the status comment show it; a writer's `> Pick p1:` quote-reply with a value; the answer run records the answer on the pick with `replan: true`, re-renders, and the re-plan runs from that revision.",
+      "done": [
+        "`vp run ready` passes.",
+        "The end-to-end case in `workers-test/workflows/plan.test.ts` shows a published board holding the planner's pick, the `Pick pN:` quote-reply recorded on the pick with `replan: true`, the status comment re-rendered with the answer, and the re-plan run.",
+        "The approval run refuses while a pick answer is not recorded: `pendingAnswers()` names it."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "The carry keeps picks: `mergeCarry()` and `carryBoardErrors()`",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/carry.ts",
+        "apps/factory/src/plan/carry.test.ts"
+      ],
+      "brief": "## Problem\n\nA carry re-plan (task feedback only) keeps every task the feedback does not name byte for byte, so the picks those tasks' briefs rely on must survive it — as an unanswered question's recommendation does today. And a carry may not dangle a pick, because it cannot change picks itself.\n\nRead `apps/factory/src/plan/carry.ts` first: `mergeCarry()` (what lands in the merged board as it was — its questions, answers, settled list, `out_of_scope`), `carryBoardErrors()` (what the carry may not change), and `carry.test.ts`.\n\n## Build\n\n- `mergeCarry()` keeps the previous board's `picks` as they were, like its settled list; a pick's recorded `answer` rides untouched.\n- `carryBoardErrors()` refuses a carry that drops a task a pick names: the pick would name a task the merged board no longer has. The run then refuses the carry and comments, as a broader change does.\n- Nothing else: a carry never re-decides a pick and never records a new one. The merged board's picks are checked by `checkPlan()` through `planFields()` (t01) with no change here.\n\n`carry.test.ts` gains both cases.",
+      "done": [
+        "`vp run ready` passes.",
+        "`carry.test.ts` shows `mergeCarry()` keeps the previous board's picks and `carryBoardErrors()` refuses a carry that drops a task a pick names."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "The prompts and the plan skill: ask for open values, record picks",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        ".agents/skills/plan/SKILL.md"
+      ],
+      "changes": [
+        "apps/factory/src/plan/prompt.ts",
+        "apps/factory/src/plan/prompt.test.ts",
+        ".agents/skills/plan/SKILL.md"
+      ],
+      "brief": "## Problem\n\nThe rule this direction is about must reach the planner: ask a detail question when a writer leaves a value open; record a pick when it cannot ask. The plan agent's own prompts and the repository's skill both carry it, in their own words.\n\nRead `apps/factory/src/plan/prompt.ts` first: `SYSTEM_PROMPT` (the rules that hold on every repository), `questionsPrompt()` (whose detail-question rule already names \"a name, a default, a threshold, a wording\"), `planPrompt()` and `previousPlanText()` (the previous board as the planner reads it — it drops only `recommended` answers, so picks and their answers pass through whole; change nothing there), `carryPrompt()` (whose \"everything else on the previous board stays as it was\" list names what a carry keeps). Then `.agents/skills/plan/SKILL.md`.\n\n## Build\n\n- In `SYSTEM_PROMPT` and `questionsPrompt()`, beside the detail-question rule: when the direction or a writer's comment asks for a value without giving it (a cap, a limit, a threshold, a default, a name), ask a detail question with 2 to 4 options and a recommendation, and write the briefs it affects as `per qN`, so a writer's answer reaches the build beside the brief.\n- When the planner cannot ask — the question cap reached, or a fix turn that asks no question — it returns the value in `picks`: the task, the value, what the ask follows from in the direction, and its reason.\n- A value the direction or a writer already gave is used as given: no question, no pick. Values that only shape how code is written inside a task (local names, test fixtures) stay with the build. A pick on the previous board a writer answered is a value a writer gave: use it as given and record no pick for it.\n- `carryPrompt()`'s \"everything else stays\" list gains the picks.\n- `.agents/skills/plan/SKILL.md` gains the same rule in the skill's own words, in its questions guidance. The skill file is one the factory builds and a person merges.\n\n`prompt.test.ts` covers each new sentence.",
+      "done": [
+        "`vp run ready` passes.",
+        "`prompt.test.ts` shows `SYSTEM_PROMPT` and `questionsPrompt()` ask a detail question for a value a writer left open, name `picks` for a turn that cannot ask, and say a writer's value is used as given; `carryPrompt()` names the picks among what stays.",
+        "`.agents/skills/plan/SKILL.md` states the rule in the skill's own words: ask a detail question for an open value, record a pick when the planner cannot ask."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "Docs: the code map in `AGENTS.md` and the record in `docs/agents/plan.md`",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05",
+        "t06"
+      ],
+      "files": [
+        "AGENTS.md",
+        "docs/agents/plan.md"
+      ],
+      "changes": [
+        "AGENTS.md",
+        "docs/agents/plan.md"
+      ],
+      "brief": "## Problem\n\nThe code map and the plan agent's page must say what the picks are, how they are checked, and how a writer answers one. Build this last: your clone holds the other tasks' code.\n\nRead `AGENTS.md` first: the `#### src/plan/` code map (the `board.ts`, `answers.ts`, `fit.ts` lines and the `report.ts`/`prompt.ts` line), the rule on the status comment's size (\"Status comment size\"), the answer rules that list what plans again (`answerEffect()`), and \"Task feedback\". Then `docs/agents/plan.md`: \"Checks on the plan\", \"The status comment\" and its \"Answering questions\" section.\n\n## Build\n\n- Code map: `board.ts` names the picks record and its checks; `answers.ts` names `pickLine()` and the pick quote-replies; `fit.ts` names the picks in the size bound; `report.ts` names the picks section; `prompt.ts` names the rule. The map has no `carry.ts` line today: add its pick pieces to whatever line covers the carry, or leave the map as it is if no line does.\n- Rules: the patch/re-plan list gains a pick's answer (it plans again, q1); \"Status comment size\" names the picks section and its bound (per q2, per q3); the task-feedback rules say a carry keeps picks and may not drop a task one names.\n- `docs/agents/plan.md`: the record and `checkPlan()`'s checks in \"Checks on the plan\"; the section, the `Pick pN:` quote-reply and that it plans again in \"The status comment\" / \"Answering questions\"; that a value a writer gave is used as given, and a pick no comment touched is decided again on the next re-plan.",
+      "done": [
+        "`vp run ready` passes.",
+        "`AGENTS.md`'s `src/plan/` code map names the picks record, its checks, its section and its answers, and the re-plan rules list a pick's answer among what plans again.",
+        "`docs/agents/plan.md` documents the record, the status comment section, the quote-reply answer and the re-plan rule."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
@@ -44,6 +238,26 @@
       "text": null,
       "by": "Boshen",
       "at": "2026-12-21T03:04:13Z",
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-21T03:12:16.174Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q3",
+      "asked_at": "2026-12-21T03:12:16.174Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
       "comment": null
     }
   ],
