@@ -102,6 +102,21 @@ test("taskRuns names a re-plan's runs apart from the replaced board's", () => {
   );
 });
 
+test("taskRuns names an amended task's runs by its own revision key", () => {
+  // An amend restarts the tasks it changed under the tip it writes on top of (TaskStatus.run_key),
+  // so the page names those runs as the factory does, not under the approved board's revision.
+  expect(
+    taskRuns(7, A, { id: "t01", state: "building", attempt: 1, fixRounds: 0, runKey: C }),
+  ).toEqual([`build-7-t01-${C.slice(0, 12)}-a1`]);
+  expect(
+    taskRuns(7, A, { id: "t01", state: "fixing", attempt: 2, fixRounds: 1, runKey: C }),
+  ).toEqual([
+    `build-7-t01-${C.slice(0, 12)}-a1`,
+    `build-7-t01-${C.slice(0, 12)}-a2`,
+    `build-7-t01-${C.slice(0, 12)}-a2-f1`,
+  ]);
+});
+
 function task(id: string, depends_on: string[] = []) {
   return {
     id,
@@ -238,6 +253,21 @@ describe("boardView", () => {
       runs: [`build-43-t01-${B.slice(0, 12)}-a1`],
     });
     expect(view.tasks[1]?.status).toMatchObject({ state: "waiting", runs: [] });
+  });
+
+  test("an amended task's runs are named by its own revision", () => {
+    const view = boardView(REPO, 43, {
+      tip: C,
+      board: JSON.stringify(board()),
+      status: JSON.stringify(
+        status([entry("t01", { state: "building", attempt: 1, run_key: C }), entry("t02")]),
+      ),
+      approval: null,
+    });
+    expect(view.tasks[0]?.status).toMatchObject({
+      state: "building",
+      runs: [`build-43-t01-${C.slice(0, 12)}-a1`],
+    });
   });
 
   test("a second repository's board reads as that repository's", () => {

@@ -385,19 +385,20 @@ const TASK_ID = /^t\d{2}$/;
 
 /**
  * The build run ids of a task's status entry, as the factory's `buildRunId()` names them:
- * `build-<issue>-<task>-<board tag>-a<k>` for every attempt dispatched, then `-f<round>` on the
- * current attempt while it is `fixing`. `<board tag>` is the first 12 characters of the approved
- * board revision's sha (`boardSha`), shortened as the factory shortens it, so a re-plan's runs
- * are named apart from the board it replaced. Earlier fix rounds are not listed, since the
- * status does not say which attempt they ran in.
+ * `build-<issue>-<task>-<tag>-a<k>` for every attempt dispatched, then `-f<round>` on the
+ * current attempt while it is `fixing`. `<tag>` is the first 12 characters of the revision the
+ * task's runs are keyed by — the task's own `run_key` (`TaskStatus.run_key`), which an amend
+ * writes, else the approved board revision's sha (`boardSha`) — shortened as the factory shortens
+ * it, so a re-plan's or an amended task's runs are named apart from the ones before. Earlier fix
+ * rounds are not listed, since the status does not say which attempt they ran in.
  */
 export function taskRuns(
   issue: number,
   boardSha: string,
-  task: { id: string; state: string; attempt: number; fixRounds: number },
+  task: { id: string; state: string; attempt: number; fixRounds: number; runKey?: string },
 ): string[] {
   if (!TASK_ID.test(task.id)) return [];
-  const tag = boardSha.slice(0, 12);
+  const tag = (task.runKey ?? boardSha).slice(0, 12);
   const runs: string[] = [];
   for (let attempt = 1; attempt <= task.attempt; attempt++) {
     runs.push(`build-${issue}-${task.id}-${tag}-a${attempt}`);
@@ -630,6 +631,9 @@ function readStatus(issue: number, view: BoardView, status: Json): void {
     const state = str(entry, "state");
     const attempt = int(entry, "attempt");
     const fixRounds = int(entry, "fix_rounds");
+    // The revision the task's runs are keyed by, which an amend writes; absent on a task the
+    // approved board itself started.
+    const runKey = entry.run_key === undefined ? undefined : sha(entry, "run_key");
     task.status = {
       state,
       attempt,
@@ -637,7 +641,7 @@ function readStatus(issue: number, view: BoardView, status: Json): void {
       pr: nullableInt(entry, "pr"),
       head,
       reason: nullableStr(entry, "reason"),
-      runs: taskRuns(issue, boardSha, { id: task.id, state, attempt, fixRounds }),
+      runs: taskRuns(issue, boardSha, { id: task.id, state, attempt, fixRounds, runKey }),
     };
   }
 }

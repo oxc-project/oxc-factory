@@ -16,9 +16,10 @@ export interface AreaViolations {
 /**
  * Whether `path` is within `pattern`: `withinPattern()`, except that a pattern ending in `/`
  * admits only paths inside the directory, never the directory's own path, where a file or link
- * would replace the whole directory.
+ * would replace the whole directory. The base diff keeps the paths of a task's area by it too
+ * (`base-diff.ts`), so both read an area the same way.
  */
-function inArea(path: string, pattern: string): boolean {
+export function inArea(path: string, pattern: string): boolean {
   if (!withinPattern(path, pattern)) return false;
   return !(pattern.endsWith("/") && withinPattern(path, pattern.replace(/\/+$/, "")));
 }

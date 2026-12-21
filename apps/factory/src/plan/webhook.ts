@@ -136,8 +136,9 @@ export function isPlanLabel(name: string): boolean {
  *   and it refuses unless the branch's tip is still that questions revision, fully answered;
  * - `advance`: something an approved board's build waits for may have happened (`plan: stop`
  *   added, a build pull request closed, a person's task ticked done, a build run ended, a writer
- *   commented `/fix` on a build pull request, a person's pull request merged naming its task);
- *   the run recomputes the board's status from GitHub (`nextActions()`) and acts on it.
+ *   commented `/fix` on a build pull request, a person's pull request merged naming its task, a
+ *   pull request merged into the default branch); the run recomputes the board's status from
+ *   GitHub (`nextActions()`) and acts on it.
  * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
  * queue drops behind a pending run loses nothing.
  */
@@ -155,7 +156,11 @@ export type PlanTriggerKind =
  * `fix-request` is a writer's `/fix` on a build pull request (`src/fix-command.ts`), which the
  * review agent routed: the run reads the comment live again and the scheduler decides. A
  * `person-pr` is a person's own pull request that closed merged, its body naming the task it
- * closes out (`personBuildLine()`): the run re-reads the pull request and its merger live.
+ * closes out (`personBuildLine()`): the run re-reads the pull request and its merger live. A
+ * `default-branch-merged` is a pull request merged into the plan repository's default branch,
+ * which may have done a task's work already: the fan-out starts one for every open approved
+ * board that is not finished and not the merged pull request's own (`plan/merged.ts`), and the
+ * run reads the board again, as it does on any advance.
  */
 export type AdvanceReason =
   | "stop"
@@ -164,7 +169,8 @@ export type AdvanceReason =
   | "build"
   | "review"
   | "fix-request"
-  | "person-pr";
+  | "person-pr"
+  | "default-branch-merged";
 
 /** A request to the issue's plan agent; also the PlanWorkflow's params. */
 export interface PlanTrigger {
@@ -200,7 +206,8 @@ export interface PlanTrigger {
   /**
    * A `pr-closed` advance: the build pull request that closed. A `fix-request` advance: the build
    * pull request the `/fix` comment is on. A `person-pr` advance: the merged pull request whose
-   * body named the task, which the run re-reads live.
+   * body named the task, which the run re-reads live. A `default-branch-merged` advance: the pull
+   * request that merged, which may have done the board's work already.
    */
   pr?: number;
   /**
@@ -502,5 +509,63 @@ export function routeBuildClosed(
       pr: pr.number,
       deliveryId,
     },
+  };
+}
+
+/**
+ * The merged pull request a fan-out wakes the open approved boards for, as the delivery describes
+ * it: its number, its head ref and its body. `routeDefaultBranchMerged()` reads no more, and the
+ * fan-out (`plan/merged.ts`) reads the boards.
+ */
+export interface MergedPull {
+  number: number;
+  /** The head branch the pull request merged from, which its own board's build branch names. */
+  headRef: string;
+  /** The body its author wrote: untrusted text, which only names the task it may close out. */
+  body: string;
+}
+
+export type MergedRoute = { merged: MergedPull } | { ignore: string };
+
+/**
+ * Decides whether a closed pull request delivery is a merge into `repo`'s default branch, which
+ * wakes every open approved board (`plan/merged.ts`): a `pull_request` or `pull_request_target`
+ * `closed` event GitHub reports merged, whose base is that repository's default branch, as the
+ * relay forwards it (a head in the same repository, a sender who is not a bot). A fork's pull
+ * request and a merge queue's never arrive here: the relay forwards neither.
+ *
+ * It never takes the place of `routeBuildClosed()`: a build branch's own `pr-closed` advance
+ * still starts, and both routes answer for one delivery. It reads nothing: it returns the merged
+ * pull request's number, head ref and body, and the trigger the fan-out makes names those alone.
+ */
+export function routeDefaultBranchMerged(
+  event: string,
+  payload: WebhookPayload,
+  repo: string,
+): MergedRoute {
+  if (event !== "pull_request" && event !== "pull_request_target") {
+    return { ignore: `event ${event}` };
+  }
+  if (payload.action !== "closed") return { ignore: `${event}.${payload.action}` };
+  if (payload.repository?.full_name?.toLowerCase() !== repo.toLowerCase()) {
+    return { ignore: `repository ${payload.repository?.full_name ?? "(none)"}` };
+  }
+  const pr = payload.pull_request;
+  if (!pr) return { ignore: `${event} has no pull request` };
+  if (pr.merged !== true) return { ignore: "the pull request closed unmerged" };
+  if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
+  const head = pr.head;
+  if (head?.repo?.full_name?.toLowerCase() !== repo.toLowerCase()) {
+    return { ignore: "head is not in the repository" };
+  }
+  // The base repository's own `default_branch` names the default branch, so a delivery that
+  // merges into any other branch (a release branch, say) wakes no board.
+  const base = pr.base;
+  const defaultBranch = base?.repo?.default_branch;
+  if (!defaultBranch || base?.ref !== defaultBranch) {
+    return { ignore: `base ${base?.ref ?? "(none)"} is not the default branch` };
+  }
+  return {
+    merged: { number: pr.number, headRef: head.ref ?? "", body: pr.body ?? "" },
   };
 }
