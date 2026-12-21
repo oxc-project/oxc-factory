@@ -813,32 +813,48 @@ describe("chooseEnvironmentStart", () => {
   const stored: StoredSnapshot = { id: "s", key: "k", createdAt: NOW - 1000, size: 1 };
 
   it("restores a matching snapshot under the age limit", () => {
-    expect(chooseEnvironmentStart(stored, null, "k", NOW)).toEqual({
+    expect(chooseEnvironmentStart(stored, null, "k", NOW, "container")).toEqual({
       action: "restore",
       snapshot: stored,
     });
   });
 
   it("builds when there is no matching or recent snapshot", () => {
-    expect(chooseEnvironmentStart(null, null, "k", NOW)).toEqual({ action: "build" });
-    expect(chooseEnvironmentStart(stored, null, "k2", NOW)).toEqual({ action: "build" });
+    expect(chooseEnvironmentStart(null, null, "k", NOW, "container")).toEqual({ action: "build" });
+    expect(chooseEnvironmentStart(stored, null, "k2", NOW, "container")).toEqual({
+      action: "build",
+    });
     const old = { ...stored, toolsCreatedAt: NOW - SNAPSHOT_MAX_AGE_MS - 1 };
-    expect(chooseEnvironmentStart(old, null, "k", NOW)).toEqual({ action: "build" });
+    expect(chooseEnvironmentStart(old, null, "k", NOW, "container")).toEqual({ action: "build" });
   });
 
   it("skips a build that failed recently with the same key", () => {
     const once = { key: "k", at: NOW - 1000, count: 1 };
-    expect(chooseEnvironmentStart(null, once, "k", NOW).action).toBe("skip");
-    expect(chooseEnvironmentStart(null, { ...once, key: "other" }, "k", NOW).action).toBe("build");
+    expect(chooseEnvironmentStart(null, once, "k", NOW, "container").action).toBe("skip");
+    expect(
+      chooseEnvironmentStart(null, { ...once, key: "other" }, "k", NOW, "container").action,
+    ).toBe("build");
     const stale = { ...once, at: NOW - BUILD_RETRY_MS };
-    expect(chooseEnvironmentStart(null, stale, "k", NOW).action).toBe("build");
+    expect(chooseEnvironmentStart(null, stale, "k", NOW, "container").action).toBe("build");
   });
 
   it("waits a day after the same build failed twice", () => {
     const twice = { key: "k", at: NOW - BUILD_RETRY_MS, count: 2 };
-    expect(chooseEnvironmentStart(null, twice, "k", NOW).action).toBe("skip");
+    expect(chooseEnvironmentStart(null, twice, "k", NOW, "container").action).toBe("skip");
     const stale = { ...twice, at: NOW - BUILD_RETRY_REPEATED_MS };
-    expect(chooseEnvironmentStart(null, stale, "k", NOW).action).toBe("build");
+    expect(chooseEnvironmentStart(null, stale, "k", NOW, "container").action).toBe("build");
+  });
+
+  it("neither builds nor restores on the runner backend", () => {
+    // A fresh snapshot that matches the key, and no failure at all: the container would restore.
+    expect(chooseEnvironmentStart(stored, null, "k", NOW, "runner")).toEqual({ action: "runner" });
+    // A repository with no snapshot, and one whose build failed a minute ago: still nothing to do.
+    expect(chooseEnvironmentStart(null, null, "k", NOW, "runner")).toEqual({ action: "runner" });
+    const failed = { key: "k", at: NOW - 60 * 1000, count: 2 };
+    expect(chooseEnvironmentStart(null, failed, "k", NOW, "runner")).toEqual({ action: "runner" });
+    expect(chooseEnvironmentStart(stored, failed, "other", NOW, "runner")).toEqual({
+      action: "runner",
+    });
   });
 });
 
