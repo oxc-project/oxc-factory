@@ -1,10 +1,10 @@
 /**
- * The review's bump-deps check: what a bump-deps pull request may change, kind by kind, when the
- * factory decides whether to merge it without a person. bump-deps hands its pull request to the
- * review (`src/bump-deps/`) instead of turning on GitHub's auto-merge, so the review's rules apply
- * to it, and this module adds the per-file check those rules cannot see: a bump may move
- * dependencies between registry versions, re-pin an action, and fix source inside a planned task's
- * files, and nothing else.
+ * The review's bump-deps check: what the weekly upgrade's pull request may change, kind by kind,
+ * when the factory decides whether to merge it without a person. It is a bump task's build pull
+ * request, or an open `factory/bump-deps` one from before the upgrade became a board task
+ * (`mergeKind()` in `report.ts`), and the review's rules apply to it: this module adds the
+ * per-file check those rules cannot see, since a bump may move dependencies between registry
+ * versions, re-pin an action, and fix source inside a planned task's files, and nothing else.
  *
  * Pure: the review reads each checked file's content at the reviewed head and at the base commit
  * (base64, as GitHub sends it) and passes it in (`BumpEvidence`), so this module only classifies,
@@ -28,7 +28,7 @@ import {
 import type { MergeDecision } from "./report.ts";
 
 /**
- * The five kinds of file a bump-deps pull request may change, and what each may change:
+ * The five kinds of file the weekly upgrade's pull request may change, and what each may change:
  * - `package.json`: dependency versions, `engines`, `packageManager` and `devEngines`, each to a
  *   registry version (`checkManifestChange`), and never `pnpm.overrides`, which can redirect any
  *   transitive package (a person merges that, as for `overrides` in pnpm-workspace.yaml);
@@ -103,9 +103,9 @@ export interface BumpEvidence {
 }
 
 /**
- * Why the bump checks refuse to merge a bump-deps pull request that changes `evidence.paths`, or
- * null when they allow it. `policy` is the base commit's policy, which the merge gate has already
- * found valid.
+ * Why the bump checks refuse to merge the weekly upgrade's pull request that changes
+ * `evidence.paths`, or null when they allow it. `policy` is the base commit's policy, which the
+ * merge gate has already found valid.
  *
  * It refuses a checked path without evidence (not `final`: another run may read it), a path the
  * policy leaves to a person (a source fix outside `auto_merge["planned-task"]`, or under
@@ -120,7 +120,7 @@ export function bumpRefusal(
     return {
       merge: false,
       reason:
-        "the factory could not read the files this bump-deps pull request changes, so it cannot check them",
+        "the factory could not read the files this weekly upgrade's pull request changes, so it cannot check them",
     };
   }
   const files = new Map(evidence.files.map((file) => [file.path, file] as const));
@@ -151,27 +151,27 @@ export function bumpRefusal(
   if (missing.length > 0) {
     return {
       merge: false,
-      reason: `the factory did not read ${listPaths(missing)} at the reviewed head and at the base commit, so it cannot check what this bump-deps pull request changes to them`,
+      reason: `the factory did not read ${listPaths(missing)} at the reviewed head and at the base commit, so it cannot check what this weekly upgrade's pull request changes to them`,
     };
   }
   if (denied.length > 0) {
     return {
       merge: false,
-      reason: `this bump-deps pull request changes ${listPaths(denied)}, which the repository's policy lists under auto_merge_except["planned-task"], so a person must merge this pull request`,
+      reason: `this weekly upgrade's pull request changes ${listPaths(denied)}, which the repository's policy lists under auto_merge_except["planned-task"], so a person must merge this pull request`,
       final: true,
     };
   }
   if (outside.length > 0) {
     return {
       merge: false,
-      reason: `this bump-deps pull request changes ${listPaths(outside)}, which the repository's policy does not list under auto_merge["planned-task"], so a person must merge this pull request`,
+      reason: `this weekly upgrade's pull request changes ${listPaths(outside)}, which the repository's policy does not list under auto_merge["planned-task"], so a person must merge this pull request`,
       final: true,
     };
   }
   if (problems.length > 0) {
     return {
       merge: false,
-      reason: `a bump-deps pull request may only move dependencies between registry versions, re-pin actions and fix source in a planned task's files, and this one does not: ${problems.join("; ")}. A person must merge it`,
+      reason: `a weekly upgrade's pull request may only move dependencies between registry versions, re-pin actions and fix source in a planned task's files, and this one does not: ${problems.join("; ")}. A person must merge it`,
     };
   }
   return null;

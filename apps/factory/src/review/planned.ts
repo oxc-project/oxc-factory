@@ -11,6 +11,7 @@ import { STATUS_FILE, type TaskState } from "../plan/status.ts";
 import { POLICY_PATH, type ParsedPolicy } from "../policy.ts";
 import {
   findingSeverity,
+  type BoardSource,
   type Finding,
   type Judgement,
   type PlannedTask,
@@ -23,7 +24,8 @@ import {
 /**
  * Task `task` of the plan board on issue `issue`, read live from the board branch as the builder
  * reads it (`readApprovedBoard()`, then `checkApprovedBoard()` against `policy`, the policy the
- * merge is decided under): its `files`, or why the factory must not merge pull request `pr`. Never
+ * merge is decided under): its `files` and the board's `source`, or why the factory must not merge
+ * pull request `pr`. Never
  * cached: the board may have been re-planned or its approval removed since the build. Fails closed
  * on an invalid policy, a board that is missing, unapproved or fails the factory's checks, a task
  * the board no longer has, a person's task, and a pull request the approved revision's
@@ -59,8 +61,13 @@ export async function readPlannedTask(
   return plannedTaskOf(checked, planned);
 }
 
-/** What the review prompt shows of a build pull request's approved task (`readReviewTask()`). */
-export type ReviewTask = Pick<BoardTask, "id" | "title" | "brief" | "done" | "files">;
+/**
+ * What the review prompt shows of a build pull request's approved task (`readReviewTask()`): the
+ * task, and its board's `source`, which tells the weekly upgrade's task from a planned one.
+ */
+export type ReviewTask = Pick<BoardTask, "id" | "title" | "brief" | "done" | "files"> & {
+  source: BoardSource | null;
+};
 
 /**
  * Task `task` of the approved plan board on issue `issue`, for the review prompt: the spec the
@@ -96,14 +103,20 @@ export function reviewTaskOf(boardText: string, id: string): ReviewTask | null {
   if (!Array.isArray(tasks)) return null;
   const strings = (value: unknown): value is string[] =>
     Array.isArray(value) && value.every((item) => typeof item === "string");
+  const source = (json as { source?: unknown }).source;
   for (const task of tasks as Record<string, unknown>[]) {
     if (task?.id !== id) continue;
     const { title, brief, done, files } = task;
     if (typeof title !== "string" || typeof brief !== "string") return null;
     if (!strings(done) || !strings(files)) return null;
-    return { id, title, brief, done: [...done], files: [...files] };
+    return { id, title, brief, done: [...done], files: [...files], source: boardSource(source) };
   }
   return null;
+}
+
+/** A board's `source` as the prompt reads it: one of the three, or null when it names none. */
+function boardSource(value: unknown): BoardSource | null {
+  return value === "implement" || value === "bug" || value === "bump" ? value : null;
 }
 
 /** The states in which `status.json` names the task's open pull request. */
@@ -147,7 +160,7 @@ export function plannedTaskOf(
       reason: `the plan board of issue #${planned.issue} does not record this pull request for ${task.id} (its ${STATUS_FILE})`,
     };
   }
-  return { ok: true, files: [...task.files] };
+  return { ok: true, files: [...task.files], source: checked.board.source ?? null };
 }
 
 /** What the review agent records on a build pull request's reviewed commit. */

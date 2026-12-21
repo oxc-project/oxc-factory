@@ -11,6 +11,7 @@ import {
   diffLines,
   effectiveVerdict,
   mergeDecision,
+  mergeKind,
   placeFindings,
   renderNotMergedComment,
   renderReviewBody,
@@ -49,7 +50,7 @@ const BUMP: Eligibility = { eligible: true, as: "bump-deps" };
 /** A planned task whose area on the approved board is every path, so the policy's rules show. */
 const ANY_TASK: Partial<MergeInput> = {
   eligibility: PLANNED,
-  plannedTask: { ok: true, files: ["**"] },
+  plannedTask: { ok: true, files: ["**"], source: null },
 };
 
 /** A policy that lets a planned task merge within `docs/`. */
@@ -74,7 +75,7 @@ function planned(overrides: Partial<MergeInput> = {}): MergeInput {
     eligibility: PLANNED,
     paths: ["docs/a.md"],
     policy: { ok: true, policy: PLANNED_DOCS },
-    plannedTask: { ok: true, files: ["docs/"] },
+    plannedTask: { ok: true, files: ["docs/"], source: null },
     ...overrides,
   });
 }
@@ -203,7 +204,7 @@ const BUMP_WORKFLOW_NEW = BUMP_WORKFLOW.replace(
 
 /** What the bump checks say when a file's content is not what a bump may write. */
 function bumpContentRefusal(problems: string): string {
-  return `a bump-deps pull request may only move dependencies between registry versions, re-pin actions and fix source in a planned task's files, and this one does not: ${problems}. A person must merge it`;
+  return `a weekly upgrade's pull request may only move dependencies between registry versions, re-pin actions and fix source in a planned task's files, and this one does not: ${problems}. A person must merge it`;
 }
 
 function input(overrides: Partial<MergeInput> = {}): MergeInput {
@@ -233,6 +234,19 @@ describe("effectiveVerdict", () => {
     const suggestion = { ...blocking, severity: "suggestion" as const };
     expect(effectiveVerdict(review({ findings: [suggestion] }))).toBe("approve");
     expect(effectiveVerdict(review({ verdict: "comment" }))).toBe("comment");
+  });
+});
+
+describe("mergeKind", () => {
+  it("names the weekly upgrade's pull request from its board, and a maintainer's none", () => {
+    expect(mergeKind(MAINTAINER)).toBeNull();
+    expect(mergeKind({ eligible: false, reason: "a draft" })).toBeNull();
+    expect(mergeKind(BUMP)).toBe("bump-deps");
+    expect(mergeKind(PLANNED)).toBe("planned-task");
+    // A bump board's task comes from a build branch, and merges under the bump rules.
+    expect(mergeKind(PLANNED, { source: "bump" })).toBe("bump-deps");
+    expect(mergeKind(PLANNED, { source: "implement" })).toBe("planned-task");
+    expect(mergeKind(PLANNED, { source: null })).toBe("planned-task");
   });
 });
 
@@ -320,7 +334,7 @@ describe("mergeDecision", () => {
         path: "apps/factory/src/index.ts",
         policy: noSource,
         reason:
-          'this bump-deps pull request changes `apps/factory/src/index.ts`, which the repository\'s policy does not list under auto_merge["planned-task"], so a person must merge this pull request',
+          "this weekly upgrade's pull request changes `apps/factory/src/index.ts`, which the repository's policy does not list under auto_merge[\"planned-task\"], so a person must merge this pull request",
         final: true,
       },
     ];
@@ -394,7 +408,7 @@ describe("mergeDecision", () => {
     ).toEqual({
       merge: false,
       reason:
-        'this bump-deps pull request changes `package.json`, which the repository\'s policy lists under auto_merge_except["bump-deps"], so a person must merge this pull request',
+        "this weekly upgrade's pull request changes `package.json`, which the repository's policy lists under auto_merge_except[\"bump-deps\"], so a person must merge this pull request",
       final: true,
     });
     // No list at all: a person merges every bump-deps pull request.
@@ -416,7 +430,7 @@ describe("mergeDecision", () => {
     ).toEqual({
       merge: false,
       reason:
-        "this bump-deps pull request changes `.github/workflows/ci.yml`, which the repository's policy forbids a bump-deps pull request",
+        "this weekly upgrade's pull request changes `.github/workflows/ci.yml`, which the repository's policy forbids a weekly upgrade's pull request",
       final: true,
     });
   });
@@ -427,7 +441,7 @@ describe("mergeDecision", () => {
     expect(unread).toEqual({
       merge: false,
       reason:
-        "the factory could not read the files this bump-deps pull request changes, so it cannot check them",
+        "the factory could not read the files this weekly upgrade's pull request changes, so it cannot check them",
     });
     // Not final: another review may read them.
     expect(unread).not.toHaveProperty("final");
@@ -438,6 +452,102 @@ describe("mergeDecision", () => {
       reason: expect.stringContaining("did not read `pnpm-lock.yaml`"),
     });
     expect(missing).not.toHaveProperty("final");
+  });
+
+  it("merges a bump task's pull request under the bump rules, not the planned task's", () => {
+    // The weekly upgrade's board gives its one task the whole repository, and its pull request
+    // comes from a build branch, so eligibility reads it as a planned task. Its board's source is
+    // what makes it the upgrade's, and the bump lists and checks decide.
+    const policy: RepoPolicy = {
+      ...NO_POLICY,
+      auto_merge: { "triage-fix": [], "bump-deps": ["**"], "planned-task": [] },
+    };
+    const files = [
+      { path: "package.json", head: BUMP_PACKAGE_NEW, base: BUMP_PACKAGE },
+      { path: "pnpm-lock.yaml", head: BUMP_LOCKFILE_NEW, base: BUMP_LOCKFILE },
+      { path: ".github/workflows/ci.yml", head: BUMP_WORKFLOW_NEW, base: BUMP_WORKFLOW },
+    ];
+    const paths = files.map((file) => file.path);
+    const bumpTask = (overrides: Partial<MergeInput> = {}) =>
+      planned({
+        paths,
+        policy: { ok: true, policy },
+        plannedTask: { ok: true, files: ["**"], source: "bump" },
+        bump: bumpEvidence(paths, files),
+        ...overrides,
+      });
+    // package.json and a workflow file are a person's under the planned-task rules, and the
+    // planned-task list is empty: the bump checks replace them.
+    expect(mergeDecision(bumpTask())).toEqual({ merge: true });
+    // The same manifests on a board no shortcut wrote stay a planned task's, and a person's.
+    expect(
+      mergeDecision(
+        bumpTask({
+          paths: ["package.json", "pnpm-lock.yaml"],
+          plannedTask: { ok: true, files: ["**"], source: null },
+        }),
+      ),
+    ).toMatchObject({ merge: false, final: true });
+    // Without the bump evidence the checks fail closed, as for an old bump-deps pull request.
+    expect(mergeDecision(bumpTask({ bump: null }))).toMatchObject({
+      merge: false,
+      reason: expect.stringContaining("could not read the files"),
+    });
+  });
+
+  it("refuses a bump task's pull request when a bump check fails", () => {
+    const bumpTask = (
+      paths: readonly string[],
+      files: readonly { path: string; head?: string | null; base?: string | null }[] = [],
+      overrides: Partial<MergeInput> = {},
+    ) =>
+      planned({
+        paths,
+        policy: { ok: true, policy: BUMP_ALL },
+        plannedTask: { ok: true, files: ["**"], source: "bump" },
+        bump: bumpEvidence(paths, files),
+        ...overrides,
+      });
+    // A source fix outside the list the bump rules let one in: a person's.
+    const noSource = {
+      ...BUMP_ALL,
+      auto_merge: { "triage-fix": [], "bump-deps": ["**"], "planned-task": [] },
+    };
+    expect(
+      mergeDecision(
+        bumpTask(["apps/factory/src/index.ts"], [], { policy: { ok: true, policy: noSource } }),
+      ),
+    ).toEqual({
+      merge: false,
+      reason:
+        "this weekly upgrade's pull request changes `apps/factory/src/index.ts`, which the repository's policy does not list under auto_merge[\"planned-task\"], so a person must merge this pull request",
+      final: true,
+    });
+    // A .github/ edit that is not a re-pinned action.
+    expect(mergeDecision(bumpTask([".github/CODEOWNERS"]))).toEqual({
+      merge: false,
+      reason: bumpContentRefusal(
+        "`.github/CODEOWNERS` is under `.github/`, `.agents/` or `.vite-hooks/`, where a bump may only re-pin an action in a workflow file",
+      ),
+    });
+    // A manifest setting, which no dependency bump may move.
+    expect(
+      mergeDecision(
+        bumpTask(
+          ["pnpm-workspace.yaml"],
+          [
+            {
+              path: "pnpm-workspace.yaml",
+              head: `${BUMP_WORKSPACE_NEW}minimumReleaseAge: 60\n`,
+              base: `${BUMP_WORKSPACE}minimumReleaseAge: 1440\n`,
+            },
+          ],
+        ),
+      ),
+    ).toEqual({
+      merge: false,
+      reason: bumpContentRefusal("pnpm-workspace.yaml: changes `minimumReleaseAge`"),
+    });
   });
 
   it("runs the import check on a bump-deps pull request's source fixes, as q1 answers", () => {
@@ -891,7 +1001,7 @@ describe("mergeDecision", () => {
       mergeDecision(
         planned({
           paths: ["docs/a.md", "README.md"],
-          plannedTask: { ok: true, files: ["docs/", "README.md"] },
+          plannedTask: { ok: true, files: ["docs/", "README.md"], source: null },
         }),
       ),
     ).toMatchObject({ merge: false, final: true });
@@ -906,7 +1016,7 @@ describe("mergeDecision", () => {
         planned({
           paths: docs,
           policy,
-          plannedTask: { ok: true, files: ["README.md", "AGENTS.md", "docs/"] },
+          plannedTask: { ok: true, files: ["README.md", "AGENTS.md", "docs/"], source: null },
         }),
       ),
     ).toEqual({ merge: true });
@@ -920,7 +1030,7 @@ describe("mergeDecision", () => {
         planned({
           paths: tests,
           policy,
-          plannedTask: { ok: true, files: ["apps/factory/src/review/"] },
+          plannedTask: { ok: true, files: ["apps/factory/src/review/"], source: null },
         }),
       ),
     ).toEqual({ merge: true });
@@ -934,6 +1044,7 @@ describe("mergeDecision", () => {
           plannedTask: {
             ok: true,
             files: ["README.md", "AGENTS.md", "docs/", "apps/factory/src/review/"],
+            source: null,
           },
         }),
       ),
@@ -962,7 +1073,7 @@ describe("mergeDecision", () => {
       ...NO_POLICY,
       auto_merge: { "triage-fix": [], "bump-deps": [], "planned-task": ["**"] },
     };
-    const everywhere = { ok: true as const, files: ["**"] };
+    const everywhere = { ok: true as const, files: ["**"], source: null };
     const decide = (paths: string[], extra: Partial<MergeInput> = {}) =>
       mergeDecision(
         planned({ paths, policy: { ok: true, policy: all }, plannedTask: everywhere, ...extra }),
@@ -979,7 +1090,7 @@ describe("mergeDecision", () => {
         planned({
           paths: [".agents/skills/build/SKILL.md"],
           policy: { ok: true, policy: skills },
-          plannedTask: { ok: true, files: [".agents/skills/build/"] },
+          plannedTask: { ok: true, files: [".agents/skills/build/"], source: null },
         }),
       ),
     ).toEqual({
@@ -1017,7 +1128,7 @@ describe("mergeDecision", () => {
         planned({
           paths: [path],
           policy,
-          plannedTask: { ok: true, files: ["**"] },
+          plannedTask: { ok: true, files: ["**"], source: null },
           imports: imported([{ path, ...file }]),
         }),
       );

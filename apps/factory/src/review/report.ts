@@ -184,19 +184,28 @@ export interface MergeInput {
   imports: ImportEvidence | null;
   /**
    * What the bump-deps checks read (`bumpRefusal()`): every changed path, and each checked file's
-   * content at the reviewed head and at the base commit (`bumpCheckedFiles()`). Only a bump-deps
-   * pull request needs it; null when it was not gathered, which refuses its merge, since the
-   * checks fail closed.
+   * content at the reviewed head and at the base commit (`bumpCheckedFiles()`). Only the weekly
+   * upgrade's pull request needs it (`mergeKind()`); null when it was not gathered, which refuses
+   * its merge, since the checks fail closed.
    */
   bump: BumpEvidence | null;
 }
 
 /**
- * A planned task's entry on its approved board as the merge rule reads it: the task's `files`, or
- * why the board no longer stands for it (gone, unapproved, failing the factory's checks, a
- * person's task).
+ * A planned task's entry on its approved board as the merge rule reads it: the task's `files`, the
+ * board's `source`, or why the board no longer stands for it (gone, unapproved, failing the
+ * factory's checks, a person's task).
  */
-export type PlannedTask = { ok: true; files: string[] } | { ok: false; reason: string };
+export type PlannedTask =
+  | { ok: true; files: string[]; source: BoardSource | null }
+  | { ok: false; reason: string };
+
+/**
+ * What wrote a board without a planner run (`Board.source` in `src/plan/board.ts`): `bump` is the
+ * weekly dependency upgrade's, whose one task's pull request merges under the bump checks
+ * (`mergeKind()`).
+ */
+export type BoardSource = "implement" | "bug" | "bump";
 
 /** The most files `pulls.listFiles` lists for one pull request. */
 export const LIST_FILES_LIMIT = 3000;
@@ -206,9 +215,10 @@ export type Eligibility =
   /** The build agent's pull request for task `task` of the plan board on issue `issue`. */
   | { eligible: true; as: "planned-task"; issue: number; task: string }
   /**
-   * bump-deps' pull request, from `factory/bump-deps` in this repository, every commit the App's.
-   * A review merges one only within the policy's `auto_merge["bump-deps"]` and its own file
-   * checks (`bumpRefusal()`).
+   * The weekly upgrade's pull request, opened by the App: from `factory/bump-deps` in this
+   * repository, as the ones from before the upgrade became a board task were, with every commit
+   * the App's. A review merges one only within the policy's `auto_merge["bump-deps"]` and its own
+   * file checks (`bumpRefusal()`).
    */
   | { eligible: true; as: "bump-deps" }
   | { eligible: false; reason: string };
@@ -219,8 +229,24 @@ export type AppKind = Extract<AutoMergeKind, "planned-task" | "bump-deps">;
 /** How a merge refusal names the pull request of `kind`. */
 const KIND_NAME: Record<AppKind, string> = {
   "planned-task": "planned task",
-  "bump-deps": "bump-deps pull request",
+  "bump-deps": "weekly upgrade's pull request",
 };
+
+/**
+ * The kind the App's own pull request `eligibility` describes merges under, or null for a
+ * maintainer's: `planned-task` for one from a build branch, and `bump-deps` for the weekly
+ * upgrade's — an open `factory/bump-deps` pull request from before the upgrade became a board
+ * task, and a planned task whose board `source` is `bump` (`readPlannedTask()`), which comes from
+ * a build branch too. `board` is that task's board, or null when the factory read none.
+ */
+export function mergeKind(
+  eligibility: Eligibility,
+  board: { source: BoardSource | null } | null = null,
+): AppKind | null {
+  if (!eligibility.eligible || eligibility.as === "maintainer") return null;
+  if (eligibility.as === "planned-task" && board?.source === "bump") return "bump-deps";
+  return eligibility.as;
+}
 
 /**
  * `final` marks a refusal that another review cannot change: the policy leaves the pull request
@@ -241,8 +267,9 @@ function listPaths(paths: readonly string[]): string {
  * - only a maintainer's pull request (its author can push) or the factory's own planned task;
  * - only when every changed path is known, so the rules below see all of them;
  * - never a change to `.github/`, `.agents/` or `.vite-hooks/`: workflows run with deploy
- *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines (a
- *   bump-deps pull request reads its own floor: only a workflow file whose actions are re-pinned);
+ *   secrets once merged, skills steer the agents, and hooks run on maintainers' machines (the
+ *   weekly upgrade's pull request reads its own floor: only a workflow file whose actions are
+ *   re-pinned);
  * - a planned task, built by the factory's agents from an approved plan board (a bug board from
  *   an untrusted issue included), also never changes a file that runs in CI or at deploy time
  *   (`isSensitivePath`), nor a path the base commit's policy forbids (`triageForbidden`), and
@@ -259,10 +286,12 @@ function listPaths(paths: readonly string[]): string {
  * The factory's triage agent no longer opens fix pull requests, so a `factory/triage-<n>` pull
  * request left from before is not the factory's to merge (`eligibility()` in `pr.ts`).
  *
- * bump-deps' pull request obeys the policy for its kind too (`policyRefusal`, so
+ * The weekly upgrade's pull request (`mergeKind()`) merges as a bump-deps one does, whatever
+ * branch it comes from: it obeys the policy for that kind (`policyRefusal`, so
  * `auto_merge["bump-deps"]` and `auto_merge_except["bump-deps"]` narrow it), and then its own
  * per-file checks (`bumpRefusal`): package.json fields, the workspace catalogues, the lockfile's
- * registry integrity, re-pinned actions, and source fixes only within the planned-task lists. Its
+ * registry integrity, re-pinned actions, and source fixes only within the planned-task lists.
+ * Those checks replace the planned-task area, sensitive-path and allow-list rules above. Its
  * source fixes may not add an import of a module `auto_merge_except["planned-task"]` names
  * (`importsDenied()`, as for a planned task), and the `.github/` floor lifts only for a workflow
  * file that passes its pin check.
@@ -284,8 +313,16 @@ export function mergeDecision(input: MergeInput): MergeDecision {
   if (!input.complete) {
     return { merge: false, reason: "GitHub did not list all of its changed files" };
   }
-  const kind = input.eligibility.as;
-  // bump-deps' own checks read its floor: they refuse every `.github/`, `.agents/` and
+  const task = input.plannedTask;
+  // A planned task's board names the rules it merges under (`mergeKind()`), so one the factory
+  // could not read is refused here, before a list that would name the wrong kind. Not `final`:
+  // the board may record the pull request by the next review.
+  if (input.eligibility.eligible && input.eligibility.as === "planned-task") {
+    if (!task) return { merge: false, reason: "the factory could not read the task's plan board" };
+    if (!task.ok) return { merge: false, reason: task.reason };
+  }
+  const kind = mergeKind(input.eligibility, task?.ok === true ? task : null);
+  // The weekly upgrade's own checks read its floor: they refuse every `.github/`, `.agents/` and
   // `.vite-hooks/` path themselves, and lift `.github/` for a workflow file that only re-pins
   // actions, which the generic floor below would refuse whatever it holds.
   if (kind === "bump-deps") {
