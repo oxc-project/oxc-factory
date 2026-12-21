@@ -8,6 +8,7 @@ import type { CaptainAgent, Deepened } from "./captain/agent.ts";
 import { captainHistoryDepth } from "./captain/limits.ts";
 import { isUnsupportedModeError } from "./changes.ts";
 import { defaultBranchHead, readEnvironment } from "./environment.ts";
+import { FACTORY_SKILL_FILES } from "./factory-skills.ts";
 import {
   Octokit,
   connectApp,
@@ -33,6 +34,8 @@ import {
   type RepoPolicy,
 } from "./policy.ts";
 import type { PrepareOptions, Prepared, SandboxAgent } from "./sandbox-agent.ts";
+import { coreSkillFailure, readSkills, type ReadSkills } from "./skills-read.ts";
+import type { SkillAgent } from "./skills.ts";
 
 /** Retries for steps that call the GitHub API. */
 export const GITHUB_RETRY = {
@@ -289,6 +292,42 @@ export async function readSkillAt(
     );
   }
   return content;
+}
+
+/**
+ * The agent's skills at commit `sha`, at a commit the caller already trusts: its core skill, which
+ * is the bundle's default when the repository has none at `corePath`, and the index of the extras
+ * it may load. The pure half is `skills-read.ts`, which a Node test can import; this file's
+ * `cloudflare:workflows` import would keep it out of one. A core skill that is missing with no
+ * bundled default, empty, not a file or too large fails the step without spending the retry; a
+ * request error is rethrown, so `GITHUB_RETRY` retries it.
+ */
+export async function readSkillsAt(
+  github: Octokit,
+  ref: RepoRef,
+  sha: string,
+  runId: string,
+  agent: SkillAgent,
+  corePath: string,
+): Promise<ReadSkills> {
+  const read = await readSkills({
+    github,
+    ref,
+    sha,
+    runId,
+    agent,
+    corePath,
+    factory: FACTORY_SKILL_FILES,
+  });
+  if (read.core.kind !== "file") {
+    throw new NonRetryableError(coreSkillFailure(corePath, read.core));
+  }
+  return {
+    core: { text: read.core.text, source: read.core.source },
+    index: read.index,
+    skills: read.skills,
+    leftOut: read.leftOut,
+  };
 }
 
 /** The body of a failed request's response, as text, or "" when it has none. */
