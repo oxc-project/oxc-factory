@@ -15,13 +15,13 @@
       "tasks": 6
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 11
     }
   },
-  "sandbox_ms": 42951040,
-  "state": "building",
-  "stopped": null,
+  "sandbox_ms": 43250960,
+  "state": "stopped",
+  "stopped": "budget",
   "tasks": [
     {
       "attempt": 1,
@@ -88,6 +88,7 @@
       "state": "merged"
     },
     {
+      "already_done_claim": true,
       "attempt": 3,
       "conflict_rounds": 0,
       "failures": 1,
@@ -96,8 +97,8 @@
       "head": null,
       "id": "t06",
       "pr": null,
-      "reason": null,
-      "state": "building"
+      "reason": "its claim that the task is already done failed the factory's check",
+      "state": "needs-person"
     },
     {
       "attempt": 0,
