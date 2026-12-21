@@ -1028,6 +1028,43 @@ describe("renderStatus with a build status", () => {
     expect(body).toContain(`- [ ] ${doneLabel("t02")}`);
   });
 
+  it("says a covered task merged with no pull request, apart from the merged ones", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, {
+      state: "merged",
+      attempt: 1,
+      pr: null,
+      head: null,
+      covered_by: ["1".repeat(40), "2".repeat(40)],
+    });
+    const body = render(status);
+    expect(body).toContain(
+      "**Building**. 1 of 2 tasks merged, 1 of them already on the default branch, with no pull request; sandbox time 0.0 h of 12.0 h.",
+    );
+    expect(body).toContain("| merged with no pull request |");
+  });
+
+  it("shows a close-out box for a failed already-done claim, and reads its tick", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, {
+      state: "needs-person",
+      attempt: 1,
+      reason: "its claim that the task is already done failed the factory's check",
+      already_done_claim: true,
+    });
+    const body = render(status);
+    expect(body).toContain("#### Close out");
+    expect(body).toContain("- [ ] **t01 done.** already on the default branch");
+    expect(body).toContain("ticked once someone who can push has checked that its work is there");
+    // The webhook reads the rendered box as a close-out box, unticked until a writer ticks it.
+    expect(doneBoxes(body)).toEqual(new Map([["t01", false]]));
+    expect(doneBoxes(body.replace("- [ ] **t01 done.**", "- [x] **t01 done.**"))).toEqual(
+      new Map([["t01", true]]),
+    );
+    // A person's task behind it shows no box of its own while the claim waits.
+    expect(doneBoxes(body).has("t02")).toBe(false);
+  });
+
   it("says a merged pull request with the task's line closes the task out with no tick", () => {
     const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
     Object.assign(status.tasks[0]!, { state: "merged", attempt: 1, pr: 9, head: TIP });

@@ -16,7 +16,9 @@ export const STATUS_FILE = "status.json";
  * - `waiting`: not started; it starts once every task it depends on is `merged`.
  * - `building`: a build attempt is running; `fixing`: a fix round is running on its pull request.
  * - `in-review`: its pull request waits for the review agent; `ready`: approved, waiting for a merge.
- * - `merged`: done. `failed`: its attempts failed. `needs-person`: a person must act on it.
+ * - `merged`: done, by its merged pull request or, with `covered_by` and no pull request, because
+ *   the default branch already covers it. `failed`: its attempts failed. `needs-person`: a person
+ *   must act on it.
  * - `person-builds`: a `build: "person"` task, until a writer closes it out (`BoardFacts.closedOut`
  *   in `schedule.ts`), which makes it `merged`.
  * - `drafted`: a `build: "draft"` task whose build posted its diff on the issue; a person applies
@@ -75,6 +77,20 @@ export interface TaskStatus {
   head: string | null;
   /** Why it is `failed` or `needs-person`, as the factory wrote it (never agent text). */
   reason: string | null;
+  /**
+   * The commits since the board's base that already cover the task, when its run ended
+   * `already-on-main` (`RunOutcome.alreadyOnMain` in `schedule.ts`): the scheduler closes such a
+   * task as `merged` with no pull request, so `pr` and `head` stay null. Absent on every other
+   * task, and on one that merged as any other does.
+   */
+  covered_by?: string[];
+  /**
+   * Set while the task is `needs-person` after the implementer claimed it was already done and the
+   * factory's check of that claim failed (`RunOutcome.uncheckedDone`): the status comment shows a
+   * close-out box for it, and a tick closes the task out as `merged`, with no pull request. Absent
+   * otherwise, and cleared when a resume restarts the task.
+   */
+  already_done_claim?: boolean;
   /**
    * The revision this task's runs are keyed by, when an amend restarted it (`amendStatus()`): the
    * tip the amend wrote on top of, a commit that exists, so a run id may name it. Absent on a
@@ -197,6 +213,8 @@ const statusSchema = z
           pr: z.number().int().positive().nullable(),
           head: sha.nullable(),
           reason: z.string().max(500).nullable(),
+          covered_by: z.array(sha).optional(),
+          already_done_claim: z.boolean().optional(),
           run_key: sha.optional(),
           review_counted: sha.optional(),
           fix_request: z
@@ -293,6 +311,18 @@ function taskErrors(
   }
   if ((status.state === "failed" || status.state === "needs-person") !== (status.reason !== null)) {
     errors.push(`${at}: a reason goes with failed and needs-person only`);
+  }
+  // A task the default branch already covers is merged with no pull request (`covered_by`), and an
+  // already-done claim is what a person acts on while the task needs one.
+  if (status.covered_by !== undefined) {
+    if (status.state !== "merged") {
+      errors.push(`${at}: covered by commits, but it is ${status.state}`);
+    } else if (status.pr !== null || status.head !== null) {
+      errors.push(`${at}: covered with no pull request, but it records one`);
+    }
+  }
+  if (status.already_done_claim === true && status.state !== "needs-person") {
+    errors.push(`${at}: an already-done claim, but it is ${status.state}`);
   }
   if (status.fix_request !== undefined) {
     if (!FIX_REQUEST_STATES.includes(status.state)) {
@@ -482,7 +512,14 @@ export function carryStatus(
     const old = previous.board.tasks[index];
     const oldStatus = previous.status.tasks[index];
     if (old && oldStatus?.state === "merged" && sameWork(old, task)) {
-      return { ...freshTask(task), state: "merged", pr: oldStatus.pr, head: oldStatus.head };
+      return {
+        ...freshTask(task),
+        state: "merged",
+        pr: oldStatus.pr,
+        head: oldStatus.head,
+        // A task the default branch already covers keeps the commits that show it.
+        ...(oldStatus.covered_by === undefined ? {} : { covered_by: oldStatus.covered_by }),
+      };
     }
     return freshTask(task);
   });
