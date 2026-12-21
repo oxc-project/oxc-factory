@@ -19,7 +19,7 @@
       "total": 10
     }
   },
-  "sandbox_ms": 64317830,
+  "sandbox_ms": 67917884,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -120,11 +120,11 @@
       "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
-      "head": null,
+      "head": "9da53fbff12f4fab5a21168684a3ccc42605a83c",
       "id": "t08",
-      "pr": null,
+      "pr": 314,
       "reason": null,
-      "state": "building"
+      "state": "in-review"
     },
     {
       "attempt": 0,
@@ -148,6 +148,15 @@
       "id": "t10",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "AGENTS.md",
+          "README.md",
+          "docs/agents/environments.md",
+          "docs/design/captain-agent.md"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     }
   ],
