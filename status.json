@@ -12,14 +12,14 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 1
+      "tasks": 2
     },
     "needs_person": {
       "tasks": 0,
       "total": 9
     }
   },
-  "sandbox_ms": 46902158,
+  "sandbox_ms": 46933096,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -50,6 +50,9 @@
     {
       "attempt": 1,
       "conflict_rounds": 0,
+      "covered_by": [
+        "2350537a402943aab3c380bf6d9cc708ab36b7b9"
+      ],
       "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -57,7 +60,7 @@
       "id": "t03",
       "pr": null,
       "reason": null,
-      "state": "building"
+      "state": "merged"
     },
     {
       "attempt": 0,
