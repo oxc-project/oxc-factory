@@ -13,10 +13,8 @@ import {
   Octokit,
   connectApp,
   createReadToken,
-  decodeBase64Utf8,
   entryAt,
   fileAt,
-  httpStatus,
   parseRepo,
   type AppCredentials,
   type FileChange,
@@ -34,8 +32,8 @@ import {
   type RepoPolicy,
 } from "./policy.ts";
 import type { PrepareOptions, Prepared, SandboxAgent } from "./sandbox-agent.ts";
-import { coreSkillFailure, readSkills, type ReadSkills } from "./skills-read.ts";
-import type { SkillAgent } from "./skills.ts";
+import { coreSkillFailure, readCoreSkill, readSkills, type ReadSkills } from "./skills-read.ts";
+import type { SkillAgent, SkillSource } from "./skills.ts";
 
 /** Retries for steps that call the GitHub API. */
 export const GITHUB_RETRY = {
@@ -250,51 +248,6 @@ async function readModelsFile(
 }
 
 /**
- * The skill at `path` at commit `sha`, through the contents API, for an agent that must not
- * read it from its sandbox (the review agent, whose sandbox runs the pull request's code, and the
- * plan agent). Fails without retrying, naming
- * the cause, when it is missing, is not a regular file (the API resolves a symlink only to a
- * file in the repository), is over the API's 1 MB inline limit, or is empty.
- */
-export async function readSkillAt(
-  github: Octokit,
-  ref: RepoRef,
-  sha: string,
-  path: string,
-): Promise<string> {
-  const tooLarge = `${path} is over 1 MB, too large for the GitHub contents API.`;
-  let data;
-  try {
-    ({ data } = await github.rest.repos.getContent({ ...ref, path, ref: sha }));
-  } catch (error) {
-    if (httpStatus(error) === 404) {
-      throw new NonRetryableError(
-        `${path} not found in the repository. Commit a skill there that tells the agent what to do.`,
-      );
-    }
-    // Over 1 MB, the default media type may answer 403 with the error code `too_large`.
-    if (httpStatus(error) === 403 && responseText(error).includes("too_large")) {
-      throw new NonRetryableError(tooLarge);
-    }
-    throw error;
-  }
-  if (Array.isArray(data) || data.type !== "file") {
-    const kind = Array.isArray(data) ? "a directory" : `a ${data.type}`;
-    throw new NonRetryableError(
-      `${path} is ${kind}, not a file. Commit the skill as a regular file.`,
-    );
-  }
-  if (data.encoding !== "base64") throw new NonRetryableError(tooLarge);
-  const content = decodeBase64Utf8(data.content);
-  if (content.trim() === "") {
-    throw new NonRetryableError(
-      `${path} is empty. Commit a skill there that tells the agent what to do.`,
-    );
-  }
-  return content;
-}
-
-/**
  * The agent's skills at commit `sha`, at a commit the caller already trusts: its core skill, which
  * is the bundle's default when the repository has none at `corePath`, and the index of the extras
  * it may load. The pure half is `skills-read.ts`, which a Node test can import; this file's
@@ -330,9 +283,32 @@ export async function readSkillsAt(
   };
 }
 
-/** The body of a failed request's response, as text, or "" when it has none. */
-function responseText(error: unknown): string {
-  const data = (error as { response?: { data?: unknown } }).response?.data;
-  if (data === undefined) return "";
-  return typeof data === "string" ? data : JSON.stringify(data);
+/**
+ * One skill file at commit `sha`, with no index, for a skill a run pastes beside its core skill:
+ * the build's bump task reads the repository's bump-deps skill this way, at the commit it already
+ * trusts, through the API and never from the sandbox. The read is `readSkills()`'s own core read
+ * (`readCoreSkill()`), so a missing file is answered by the factory's default only where the
+ * factory ships one for `path`. A file that is missing with no default, empty, not a file or too
+ * large fails the step without spending the retry; a request error is rethrown, so `GITHUB_RETRY`
+ * retries it.
+ */
+export async function readCoreSkillAt(
+  github: Octokit,
+  ref: RepoRef,
+  sha: string,
+  runId: string,
+  agent: SkillAgent,
+  path: string,
+): Promise<{ text: string; source: SkillSource }> {
+  const core = await readCoreSkill({
+    github,
+    ref,
+    sha,
+    runId,
+    agent,
+    corePath: path,
+    factory: FACTORY_SKILL_FILES,
+  });
+  if (core.kind !== "file") throw new NonRetryableError(coreSkillFailure(path, core));
+  return { text: core.text, source: core.source };
 }

@@ -3,6 +3,7 @@ import type { Octokit, RepoRef } from "./github.ts";
 import { MAX_SKILL_BYTES, type SkillFile } from "./skills.ts";
 import {
   coreSkillFailure,
+  readCoreSkill,
   readSkills,
   type CoreSkillRead,
   type SkillsRead,
@@ -397,8 +398,64 @@ describe("the core skill read", () => {
   });
 });
 
+describe("readCoreSkill", () => {
+  const BUMP = ".agents/skills/bump-deps/SKILL.md";
+
+  it("reads one file at the commit, with no tree listing and no index", async () => {
+    const { github, reads } = stubGithub({ core: { kind: "file", text: "Move every version." } });
+
+    const core = await readCoreSkill({
+      github,
+      ref: REF,
+      sha: SHA,
+      runId: RUN_ID,
+      agent: "build",
+      corePath: BUMP,
+      factory: BUNDLE,
+    });
+
+    expect(core).toEqual({ kind: "file", text: "Move every version.", source: "repo" });
+    expect(reads).toEqual([`content ${BUMP}`]);
+    expect(events("skills-indexed", logs.info)).toEqual([]);
+  });
+
+  it("keeps a skill the factory ships no default for missing", async () => {
+    const { github } = stubGithub({ core: { kind: "missing" } });
+
+    const core = await readCoreSkill({
+      github,
+      ref: REF,
+      sha: SHA,
+      runId: RUN_ID,
+      agent: "build",
+      corePath: BUMP,
+      factory: BUNDLE,
+    });
+
+    expect(core).toEqual({ kind: "missing" });
+    expect(events("core-skill-default", logs.info)).toEqual([]);
+  });
+
+  it("answers a missing core skill with the bundle's default, as readSkills() does", async () => {
+    const { github } = stubGithub({ core: { kind: "missing" } });
+
+    const core = await readCoreSkill({
+      github,
+      ref: REF,
+      sha: SHA,
+      runId: RUN_ID,
+      agent: "build",
+      corePath: CORE,
+      factory: BUNDLE,
+    });
+
+    expect(core).toEqual({ kind: "file", text: BUNDLE[0]?.text, source: "factory" });
+    expect(events("core-skill-default", logs.info)).toHaveLength(1);
+  });
+});
+
 describe("coreSkillFailure", () => {
-  /** The message `readSkillAt()` failed a run with before this module: the words must not change. */
+  /** The message a run failed with before this module: the words must not change. */
   function message(core: Exclude<CoreSkillRead, { kind: "file" }>): string {
     return coreSkillFailure(CORE, core);
   }

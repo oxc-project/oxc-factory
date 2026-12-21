@@ -2164,25 +2164,6 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   /**
-   * A skill the repository commits, by path, from the workspace. Throws if it is missing.
-   *
-   * Only for a workspace where no pull request's code has run: `prepare()` runs a pull request's
-   * install scripts in the sandbox, and they can rewrite the skill and `.git`. The review agent
-   * reads its skill through the GitHub API at the base commit instead (`readSkillAt()` in
-   * `review/workflow.ts`).
-   */
-  async readSkill(path: string): Promise<string> {
-    const argv = ["cat", "--", path];
-    const result = await this.#exec(argv, { quietStdout: true });
-    if (result.exitCode !== 0) {
-      throw new Error(
-        `${path} not found in the repository. Commit a skill there that tells the agent what to do.`,
-      );
-    }
-    return result.stdout;
-  }
-
-  /**
    * Puts the workspace back to commit `sha` (the `headSha` prepare() returned), detached, with
    * fresh dependencies, wherever the agent moved HEAD (a checkout, a bisect). Discards every
    * change and untracked file, ignored ones included (`node_modules` is reinstalled instead).

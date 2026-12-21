@@ -607,6 +607,66 @@ describe("the build agent's run", () => {
     }
   }, 60_000);
 
+  it("reads a bump task's bump-deps skill through the API at headSha, beside the build skill", async () => {
+    const bumpSkill = "---\nname: bump-deps\ndescription: bump\n---\nMove every version.\n";
+    const withBump = await fakeGitHub().seedCommit({
+      message: "Add the bump-deps skill",
+      parents: [head],
+      // A commit's files are its whole tree: the build skill stays beside the new one.
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/skills/build/SKILL.md": "---\nname: build\ndescription: build\n---\nBuild.\n",
+        ".agents/skills/bump-deps/SKILL.md": bumpSkill,
+      },
+    });
+    fakeGitHub().seedBranch("main", withBump);
+    fakeSandbox().scriptPrepare({ headSha: withBump });
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-bump-skill",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockOutside(m, { ...loaded(), source: "bump" });
+      },
+    });
+    try {
+      await run.step("prepare");
+      const read = (await run.step("read-skills")) as { ok: boolean; core: string; bump: string };
+      expect(read).toMatchObject({ ok: true, bump: bumpSkill });
+      expect(read.core).toContain("Build.");
+      // Read through the API at the commit the build cloned, never by a command in the sandbox.
+      expect(fakeSandbox().ran(/bump-deps/)).toEqual([]);
+      await run.terminate();
+    } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
+  it("fails a bump task whose repository commits no bump-deps skill: no default stands in", async () => {
+    fakeSandbox().scriptPrepare({ headSha: head });
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-bump-no-skill",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockOutside(m, { ...loaded(), source: "bump" });
+      },
+    });
+    try {
+      await run.step("prepare");
+      expect(await run.step("read-skills")).toEqual({
+        ok: false,
+        path: ".agents/skills/bump-deps/SKILL.md",
+      });
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "failed", retry: false });
+    } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
   it("answers the self-review turn's load_skill from the review set, which setStepBudget cannot replace", async () => {
     const agent = await buildAgent(env, "oxc-project/oxc-factory", ISSUE, TASK.id);
     await runInDurableObject(agent, async (instance: BuildAgent) => {

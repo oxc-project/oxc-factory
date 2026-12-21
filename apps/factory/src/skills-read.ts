@@ -2,12 +2,11 @@
  * Reading an agent's skills at one commit: the core skill its prompt pastes whole, and the index
  * of the extras it may load with `load_skill`.
  *
- * The workflows read one skill through `readSkillAt()` in `steps.ts`, which imports
- * `cloudflare:workflows`, so no Node test can import it. This module is that read without the
- * import: the core skill into a typed result (missing, a file's text, or another kind of entry,
- * like `entryAt()`), and one recursive tree listing of `.agents/skills/` for every extra the
- * folder rule in `skills.ts` gives `agent`. `readSkillsAt()` in `steps.ts` is the thin wrapper
- * that turns a typed core failure into a `NonRetryableError`.
+ * `steps.ts` imports `cloudflare:workflows`, so no Node test can import it. This module is the
+ * read without the import: the core skill into a typed result (missing, a file's text, or another
+ * kind of entry, like `entryAt()`), and one recursive tree listing of `.agents/skills/` for every
+ * extra the folder rule in `skills.ts` gives `agent`. `readSkillsAt()` and `readCoreSkillAt()` in
+ * `steps.ts` are the thin wrappers that turn a typed core failure into a `NonRetryableError`.
  *
  * Nothing here reads a sandbox or a pull request's head: the caller passes the commit it already
  * trusts. The factory's bundle reaches this module as a parameter (the Worker passes
@@ -79,7 +78,10 @@ export interface SkillsReadInput {
   runId: string;
   /** The agent whose skills these are: its extras' folder, and the set's name in the log. */
   agent: SkillAgent;
-  /** The core skill's repository path, one of `CORE_SKILL_PATHS`, never an agent name. */
+  /**
+   * The core skill's repository path, one of `CORE_SKILL_PATHS`, never an agent name; for
+   * `readCoreSkill()`, also a skill a run pastes beside its core skill, such as the bump-deps one.
+   */
   corePath: string;
   /** The factory's bundled skills, as `FACTORY_SKILL_FILES` loads them. */
   factory: readonly SkillFile[];
@@ -101,8 +103,7 @@ type ExtraTree =
 
 /**
  * The skill at `path` at commit `sha`, as a typed result rather than a throw: a 404 is `missing`,
- * a file's text is `file`, and the rest is the failure it names. The checks are the ones
- * `readSkillAt()` makes: not a regular file, over the 1 MB the contents API answers inline (a 403
+ * a file's text is `file`, and the rest is the failure it names. The checks: not a regular file, over the 1 MB the contents API answers inline (a 403
  * with `too_large`, or an encoding that is not base64), and empty. Any other request error, such
  * as a 5xx, is rethrown, so the step's retry spends an attempt on it.
  */
@@ -132,10 +133,7 @@ async function coreAt(
   return { kind: "file", text, source: "repo" };
 }
 
-/**
- * The body of a failed request's response, as text, or "" when it has none. `steps.ts` keeps a
- * private copy for `readSkillAt()`; this module cannot import it.
- */
+/** The body of a failed request's response, as text, or "" when it has none. */
 function responseText(error: unknown): string {
   const data = (error as { response?: { data?: unknown } }).response?.data;
   if (data === undefined) return "";
@@ -216,18 +214,9 @@ async function repoExtras(
  * failure stays typed, for the wrapper to fail the run on.
  */
 export async function readSkills(input: SkillsReadInput): Promise<SkillsRead> {
-  const { github, ref, sha, runId, agent, corePath, factory } = input;
+  const { github, ref, sha, runId, agent, factory } = input;
 
-  let core = await coreAt(github, ref, sha, corePath);
-  if (core.kind === "missing") {
-    const bundled = bundledCore(corePath, factory);
-    if (bundled !== null) {
-      // The repository has no core skill for this agent: the factory's default stands in for it.
-      // The default never hides a broken file, so only the 404 reaches this branch.
-      log("core-skill-default", { runId, agent, path: corePath });
-      core = { kind: "file", text: bundled.text, source: "factory" };
-    }
-  }
+  const core = await readCoreSkill(input);
 
   const tree = await extraTree(github, ref, sha);
   let extras: { files: SkillFile[]; skipped: LeftOutSkill[] } = { files: [], skipped: [] };
@@ -263,7 +252,26 @@ export async function readSkills(input: SkillsReadInput): Promise<SkillsRead> {
 }
 
 /**
- * Why the core read is not a usable file, in the words `readSkillAt()` fails a run with: the
+ * One skill file at commit `sha`, alone, with no index: the core read `readSkills()` makes, for a
+ * skill a run pastes beside its core skill (the build's bump task reads the bump-deps skill this
+ * way). A missing file is answered by the bundle's default for `corePath`, logged as
+ * `core-skill-default`, when the factory ships one, and stays `missing` when it does not; every
+ * other failure stays typed, for the wrapper to fail the run on.
+ */
+export async function readCoreSkill(input: SkillsReadInput): Promise<CoreSkillRead> {
+  const { github, ref, sha, runId, agent, corePath, factory } = input;
+  const core = await coreAt(github, ref, sha, corePath);
+  if (core.kind !== "missing") return core;
+  const bundled = bundledCore(corePath, factory);
+  if (bundled === null) return core;
+  // The repository has no core skill for this agent: the factory's default stands in for it.
+  // The default never hides a broken file, so only the 404 reaches this branch.
+  log("core-skill-default", { runId, agent, path: corePath });
+  return { kind: "file", text: bundled.text, source: "factory" };
+}
+
+/**
+ * Why the core read is not a usable file, in the words a run has always failed with: the
  * wrapper in `steps.ts` turns this into its `NonRetryableError`, so a core skill that is missing
  * with no bundled default, empty, not a file or too large fails without spending the retry.
  */
