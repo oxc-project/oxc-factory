@@ -41,6 +41,7 @@ import { STATUS_CAPS, closingPull } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { SKILL_PATH as REVIEW_SKILL_PATH } from "../review/prompt.ts";
 import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
+import type { ReadSkills } from "../skills-read.ts";
 import {
   bumpDepsForbidden,
   draftForbidden,
@@ -65,6 +66,7 @@ import {
   readChanges,
   readPolicyFile,
   readSkillAt,
+  readSkillsAt,
 } from "../steps.ts";
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations, implementForbidden } from "./area.ts";
@@ -587,37 +589,56 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     }
     const policy = policyRead.policy;
 
-    // From the default branch through the API, never from the sandbox. A bump task reads the
-    // bump-deps skill beside the build skill: the week's upgrade is that skill's to say.
-    const skillRead = await step.do("read-skill", GITHUB_RETRY, async () => {
+    // From the default branch through the API, never from the sandbox: the agent's skills at the
+    // commit it already trusts, the core skill pasted whole into the prompts and the index of the
+    // extras `load_skill` answers from. The bodies go into the agent's own store inside this step,
+    // so no later step carries them and the log keeps only names and sizes. A repository with no
+    // build skill gets the factory's default (`readSkills()`), logged as `core-skill-default`; a
+    // core file that is there but invalid fails the task. A bump task reads the bump-deps skill
+    // beside the build skill: the week's upgrade is that skill's to say.
+    const skills = await step.do("read-skills", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      const read = async (path: string) => {
-        try {
-          const content = await readSkillAt(github, this.#repo, headSha, path);
-          log("skill", { runId, path, content });
-          return { ok: true as const, content };
-        } catch (error) {
-          // A missing, empty or oversized skill: the same on every attempt until someone commits
-          // one, so it fails without spending the task's retry.
-          if (!(error instanceof NonRetryableError)) throw error;
-          log("skill-invalid", { runId, path, error: error.message }, "error");
-          return { ok: false as const, path };
-        }
+      const invalid = (path: string, error: unknown): { ok: false; path: string } => {
+        // A missing, empty or oversized skill: the same on every attempt until someone commits
+        // one, so it fails without spending the task's retry.
+        if (!(error instanceof NonRetryableError)) throw error;
+        log("skill-invalid", { runId, path, error: error.message }, "error");
+        return { ok: false, path };
       };
-      const build = await read(SKILL_PATH);
-      if (!build.ok) return build;
-      if (source !== "bump") return { ...build, bump: null };
-      const bump = await read(BUMP_SKILL_PATH);
-      return bump.ok ? { ok: true as const, content: build.content, bump: bump.content } : bump;
+      let read: ReadSkills;
+      try {
+        read = await readSkillsAt(github, this.#repo, headSha, runId, "build", SKILL_PATH);
+      } catch (error) {
+        return invalid(SKILL_PATH, error);
+      }
+      await this.agent.storeSkills(runId, "build", read.skills);
+      log("skill", {
+        runId,
+        path: SKILL_PATH,
+        at: headSha,
+        chars: read.core.text.length,
+        source: read.core.source,
+        extras: read.index.length,
+      });
+      let bump: string | null = null;
+      if (source === "bump") {
+        try {
+          bump = await readSkillAt(github, this.#repo, headSha, BUMP_SKILL_PATH);
+        } catch (error) {
+          return invalid(BUMP_SKILL_PATH, error);
+        }
+        log("skill", { runId, path: BUMP_SKILL_PATH, at: headSha, chars: bump.length });
+      }
+      return { ok: true as const, core: read.core.text, index: read.index, bump };
     });
-    if (!skillRead.ok) {
-      return failed(`${skillRead.path} is missing or invalid`, false, {
+    if (!skills.ok) {
+      return failed(`${skills.path} is missing or invalid`, false, {
         kind: "skill",
-        path: skillRead.path,
+        path: skills.path,
       });
     }
-    const skill = skillRead.content;
-    const bumpSkill = skillRead.bump;
+    const skill = skills.core;
+    const bumpSkill = skills.bump;
 
     // What reached the default branch since the board's base, in the task's area (`base-diff.ts`):
     // a task built long after its board was planned must not redo a merged sibling's work. A first
@@ -698,6 +719,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         repo,
         headSha: base,
         skill,
+        index: skills.index,
         issue: trigger.issue,
         summary,
         task,
@@ -890,15 +912,34 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     let shown = report;
     let kept: FileChange[] | null = null;
     if (selfReview) {
-      const reviewSkill = await step.do("read-review-skill", GITHUB_RETRY, async () => {
+      // The review agent's skills at the same commit, read as its own read does: the core skill
+      // pasted into this turn's prompt and the index of the extras it may load, the bodies in the
+      // agent's store under the `review` set. A repository with no review skill gets the factory's
+      // default, so the self-review still runs; one that is there but invalid is the same on every
+      // attempt, so the self-review is skipped, logged, and the verified change goes on to the
+      // pull request.
+      const reviewSkills = await step.do("read-review-skills", GITHUB_RETRY, async () => {
         const { github } = await connectApp(this.#creds, this.#repo);
         try {
-          const content = await readSkillAt(github, this.#repo, headSha, REVIEW_SKILL_PATH);
-          log("review-skill", { runId, path: REVIEW_SKILL_PATH, at: headSha, content });
-          return { ok: true as const, content };
+          const read = await readSkillsAt(
+            github,
+            this.#repo,
+            headSha,
+            runId,
+            "review",
+            REVIEW_SKILL_PATH,
+          );
+          await this.agent.storeSkills(runId, "review", read.skills);
+          log("review-skill", {
+            runId,
+            path: REVIEW_SKILL_PATH,
+            at: headSha,
+            chars: read.core.text.length,
+            source: read.core.source,
+            extras: read.index.length,
+          });
+          return { ok: true as const, core: read.core.text, index: read.index };
         } catch (error) {
-          // A missing or invalid review skill is the same on every attempt: the self-review is
-          // skipped, logged, and the verified change goes on to the pull request.
           if (!(error instanceof NonRetryableError)) throw error;
           log(
             "review-skill-invalid",
@@ -908,7 +949,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           return { ok: false as const };
         }
       });
-      if (!reviewSkill.ok) {
+      if (!reviewSkills.ok) {
         log("self-review-skipped", { runId, reason: "review-skill" }, "warn");
       } else {
         // The verified change, kept so the pull request commits it rather than a self-review fix
@@ -920,6 +961,13 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         // A fresh conversation, never the implementer's: the turn reviews the change, it does not
         // carry the build on.
         await step.do("self-review-conversation", () => this.agent.resetConversation());
+        // Which set the turn's `load_skill` answers from comes from the turn, never the model: the
+        // review set, named here, in its own step before the turn. The record lives in its own
+        // storage key (`setTurnSkills()`), so the transient resume's `setStepBudget()` cannot
+        // replace it, and the reset above leaves it.
+        await step.do("self-review-skills", () =>
+          this.agent.setTurnSkills(runId, "review", "self-review"),
+        );
         await this.#progress(step, "progress-self-reviewing", progress, {
           stage: "self-reviewing",
         });
@@ -935,7 +983,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
             repo,
             headSha,
             baseSha: base,
-            skill: reviewSkill.content,
+            skill: reviewSkills.core,
+            index: reviewSkills.index,
             steps: SELF_REVIEW_STEP_BUDGET,
           }),
           selfReview.timeoutMs,
