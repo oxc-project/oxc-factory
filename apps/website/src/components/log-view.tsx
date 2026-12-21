@@ -87,7 +87,7 @@ function LogLine({ entry, open }: { entry: LogEntry; open: boolean }) {
     );
   }
 
-  if (entry.kind === "event" && entry.fieldsJson) {
+  if (entry.kind === "event" && (entry.details || entry.fieldsJson)) {
     return (
       <details key={String(open)} open={open || undefined}>
         <summary>
@@ -96,7 +96,14 @@ function LogLine({ entry, open }: { entry: LogEntry; open: boolean }) {
           <code className="log-fields">{entry.summary}</code>
         </summary>
         <div className="log-body">
-          <pre>{entry.fieldsJson}</pre>
+          {entry.details ? (
+            <ul className="log-details">
+              {entry.details.map((line, index) => (
+                <li key={`${index}-${line}`}>{line}</li>
+              ))}
+            </ul>
+          ) : null}
+          {entry.fieldsJson ? <pre>{entry.fieldsJson}</pre> : null}
         </div>
       </details>
     );

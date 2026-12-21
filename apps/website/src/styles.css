@@ -539,6 +539,16 @@ p {
   overflow: auto;
 }
 
+.log-details {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+.log-details li + li {
+  margin-top: 2px;
+}
+
 .output + .output {
   margin-top: 8px;
 }

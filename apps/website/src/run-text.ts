@@ -47,6 +47,15 @@ function entryText(entry: LogEntry, verbose: boolean): string {
   if (entry.kind === "platform") return `${time} platform  ${entry.title}`;
   if (entry.kind === "event" || !entry.exec) {
     const fields = entry.fieldsJson ? JSON.stringify(JSON.parse(entry.fieldsJson)) : "";
+    const details = entry.details ?? [];
+    if (details.length > 0) {
+      const [first = "", ...rest] = details;
+      return [
+        `${time} ${entry.title}  ${first}`,
+        ...rest.map((detail) => `    ${detail}`),
+        ...(fields ? [`    ${head(fields, verbose)}`] : []),
+      ].join("\n");
+    }
     return fields ? `${time} ${entry.title}  ${head(fields, verbose)}` : `${time} ${entry.title}`;
   }
   const { exec } = entry;

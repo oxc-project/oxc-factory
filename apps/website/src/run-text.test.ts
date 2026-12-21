@@ -89,6 +89,89 @@ describe("runText", () => {
     );
   });
 
+  test("prints the skills a run got, loaded, left out and fell back to as lines", () => {
+    const logs = [
+      toLogEntry(
+        event({
+          event: "skills-indexed",
+          runId: "plan-1",
+          agent: "build",
+          set: "build",
+          names: ["lint"],
+          sizes: [1024],
+          sources: ["repo"],
+          hashes: ["1a2b3c4d"],
+        }),
+        "plan-1",
+      )!,
+      toLogEntry(
+        event({
+          event: "skill-loaded",
+          runId: "plan-1",
+          agent: "build",
+          skill: "lint",
+          set: "build",
+          source: "repo",
+          hash: "1a2b3c4d",
+          step: "implement",
+        }),
+        "plan-1",
+      )!,
+      toLogEntry(
+        event({
+          event: "extra-skill-invalid",
+          runId: "plan-1",
+          agent: "build",
+          path: ".agents/skills/build/broken/SKILL.md",
+          reason: "bad front matter",
+        }),
+        "plan-1",
+      )!,
+      toLogEntry(
+        event({
+          event: "core-skill-default",
+          runId: "plan-1",
+          agent: "build",
+          path: ".agents/skills/build/SKILL.md",
+        }),
+        "plan-1",
+      )!,
+      toLogEntry(
+        event({
+          event: "turn-end",
+          runId: "plan-1",
+          outcome: "completed",
+          durationMs: 5,
+          skillsLoaded: ["lint"],
+        }),
+        "plan-1",
+      )!,
+    ];
+    const text = runText("plan-1", { run: RUN, logs, truncated: false });
+    expect(text).toContain(
+      [
+        "10:00:02 INFO  skills-indexed  index: 1 skill in the build set",
+        "    lint: 1024 characters, source repo, hash 1a2b3c4d",
+      ].join("\n"),
+    );
+    expect(text).toContain(
+      "10:00:02 INFO  skill-loaded  loaded lint: source repo, hash 1a2b3c4d, set build, step implement",
+    );
+    expect(text).toContain(
+      "10:00:02 INFO  extra-skill-invalid  left out .agents/skills/build/broken/SKILL.md: bad front matter",
+    );
+    expect(text).toContain(
+      "10:00:02 INFO  core-skill-default  core skill: the factory's default stands in for .agents/skills/build/SKILL.md",
+    );
+    expect(text).toContain(
+      [
+        "10:00:02 INFO  turn-end  skills loaded this turn: lint",
+        '    {"outcome":"completed","durationMs":5,"skillsLoaded":["lint"]}',
+      ].join("\n"),
+    );
+    expect(text).not.toContain('"hashes"');
+  });
+
   test("keeps the tail of long output unless verbose", () => {
     const stdout = `${"a".repeat(OUTPUT_TAIL_CHARS)}END`;
     const logs = [
