@@ -19,7 +19,7 @@
       "total": 11
     }
   },
-  "sandbox_ms": 20333314,
+  "sandbox_ms": 27123097,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -39,14 +39,14 @@
     {
       "attempt": 2,
       "conflict_rounds": 0,
-      "failures": 1,
+      "failures": 2,
       "fix_cause": null,
       "fix_rounds": 0,
       "head": null,
       "id": "t02",
       "pr": null,
-      "reason": null,
-      "state": "building"
+      "reason": "build attempt 2 failed, with no retries left",
+      "state": "failed"
     },
     {
       "attempt": 1,
