@@ -9,7 +9,7 @@ Someone who can push adds the `plan: run` label to an open issue. Then:
    - It reads the issue and the comments of people who can push. The planner treats those comments, oldest first, as amendments to the issue body, and follows them. Only a conflict that it cannot resolve becomes a question. It recommends what the newest comment says.
    - The board pins only the title and body of the issue (their hash). So a comment posted after a board is published does not block its approval. To plan it in, add `plan: run` (or quote-reply a task).
    - Triage leaves every issue with a `plan:` label alone.
-2. It clones the default branch. It reads the repository's [policy](policy.md) and the skill, [`.agents/skills/plan/SKILL.md`](../../.agents/skills/plan/SKILL.md), from the default branch through the GitHub API. An invalid policy, or no skill, ends the run.
+2. It clones the default branch. It reads the repository's [policy](policy.md) and its skills from the default branch through the GitHub API, never from its sandbox: the core skill, [`.agents/skills/plan/SKILL.md`](../../.agents/skills/plan/SKILL.md), and the index of the extras it may load with `load_skill`. An invalid policy ends the run. A repository with no plan skill gets the factory's default; a plan skill that is there but unusable ends it.
 3. Before it plans any task, the agent decides whether the plan depends on a design decision. See [Design questions](#design-questions).
 4. The agent reads the code and returns a plan. See [The plan](#the-plan).
 5. The factory checks the plan. See [Checks on the plan](#checks-on-the-plan).
@@ -170,7 +170,7 @@ When nothing but task feedback changed since the board was planned, the factory 
 - The default branch's head is the commit the board was planned from.
 - Every comment by someone who can push, written after the board was planned, is a quote-reply. A comment with text of its own before the quote plans the whole board. So does a comment edited after the board was planned, because it may say something else than the planner read. A comment whose edit time the factory cannot read counts as edited. A command to the captain is not an amendment, so it does not count.
 
-The run takes the plan run's steps up to `read-skill`, and its own from there: `carry`, `validate-carry`, `merge-carry`, `count-carry-files` and `check-carry`, and after a refused turn `fix-carry`, `validate-fixed-carry`, `merge-fixed-carry`, `count-fixed-carry-files` and `check-fixed-carry`. Then it publishes the board as a plan does (`publish-board`, `status`, `labels`, `comment`, `minimize-asks`). It asks no design question, so the questions round does not run.
+The run takes the plan run's steps up to `read-skills`, and its own from there: `carry`, `validate-carry`, `merge-carry`, `count-carry-files` and `check-carry`, and after a refused turn `fix-carry`, `validate-fixed-carry`, `merge-fixed-carry`, `count-fixed-carry-files` and `check-fixed-carry`. Then it publishes the board as a plan does (`publish-board`, `status`, `labels`, `comment`, `minimize-asks`). It asks no design question, so the questions round does not run.
 
 The planner then returns only what the feedback changes:
 

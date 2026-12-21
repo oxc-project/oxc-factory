@@ -5,7 +5,7 @@ Build builds one task of an approved plan board ([plan](plan.md), [spec](../desi
 For each attempt:
 
 1. It reads the board from its branch and checks it again. These must all hold. The board is still approved at the same commit. It passes its checks against the default branch's [policy](policy.md). The factory builds the task, not a person. The board's build status (`status.json`) names this attempt as the task's current one. If any of these fails, the attempt stops, and the scheduler decides what happens next.
-2. It clones the head of the default branch. It reads the policy and the skill, [`.agents/skills/build/SKILL.md`](../../.agents/skills/build/SKILL.md), from the default branch through the GitHub API. An invalid policy, or no skill, fails the attempt.
+2. It clones the head of the default branch. It reads the policy and its skills from the default branch through the GitHub API, never from its sandbox: the core skill, [`.agents/skills/build/SKILL.md`](../../.agents/skills/build/SKILL.md), which goes whole into its prompt, and the index of the extras it may load with `load_skill`. An invalid policy fails the attempt. A repository with no build skill gets the factory's default; a build skill that is there but unusable fails the attempt. A bump task also reads [`.agents/skills/bump-deps/SKILL.md`](../../.agents/skills/bump-deps/SKILL.md) there, and the factory ships no default for that one.
 3. The factory compares the board's base with the cloned head, so the prompt can list what merged since the plan. The agent builds the task. See [The build turn](#the-build-turn).
 4. The factory checks the change. See [The factory's checks](#the-factorys-checks).
 5. The agent reviews its own change and fixes what a reviewer would block on. See [The self-review turn](#the-self-review-turn).
@@ -101,11 +101,11 @@ When those checks pass, the agent reviews its own change once before the pull re
 
 The agent built the task, and the factory's checks passed. Before the pull request opens, the agent reads its own change as the [review](review.md) agent would, and fixes what a reviewer would block on. So a finding that a reviewer would make costs no review run and no fix round.
 
-The turn is a fresh conversation in the same sandbox. It runs on the build agent's models (`BUILD_MODELS`). It is never the implementer's conversation, and it starts no second sandbox. It reads the repository's review skill, [`.agents/skills/review/SKILL.md`](../../.agents/skills/review/SKILL.md), from the default branch through the GitHub API, at the commit the build cloned. The skill is data, as the build skill is.
+The turn is a fresh conversation in the same sandbox. It runs on the build agent's models (`BUILD_MODELS`). It is never the implementer's conversation, and it starts no second sandbox. It reads the review agent's skills, [`.agents/skills/review/SKILL.md`](../../.agents/skills/review/SKILL.md) and the index of the extras it may load with `load_skill`, from the default branch through the GitHub API, at the commit the build cloned. The skills are data, as the build skill is. A repository with no review skill gets the factory's default.
 
 It fixes only what blocks a merge, and only within the task's area. It has its own budget: 60 tool steps, and 45 minutes. It runs only when the time limit of the phase leaves at least 30 minutes for it and for the `vp run ready` after it. A phase with less skips it, and the run logs that. A draft task skips it too.
 
-What the turn leaves goes through the same checks again: the area, the floor and the policy, the package manager's settings, and `vp run ready`. A fix that fails them is not committed. The factory kept the change it verified before the turn, and it opens the pull request with that change. The run logs `self-review` with `kept: true`. The pull request then shows the summary the change was verified with. A fix that passes goes as it is, with the turn's summary. If the review skill cannot be read, the turn is skipped, and the run logs that.
+What the turn leaves goes through the same checks again: the area, the floor and the policy, the package manager's settings, and `vp run ready`. A fix that fails them is not committed. The factory kept the change it verified before the turn, and it opens the pull request with that change. The run logs `self-review` with `kept: true`. The pull request then shows the summary the change was verified with. A fix that passes goes as it is, with the turn's summary. If the review skill is there but unusable, the turn is skipped, and the run logs that.
 
 The turn records no verdict. Only the review agent's verdict on the head of the pull request readies a task. So a self-review's approval counts for nothing at merge, and the review agent reviews the pull request as it does any other.
 
@@ -235,6 +235,6 @@ At most three tasks of a board build or fix at once. Six build sandboxes run per
 ## Using it on a repository
 
 1. Set up the [plan](plan.md) agent. The build agent builds in `PLAN_REPO`.
-2. Commit a skill at `.agents/skills/build/SKILL.md`. [This repository's skill](../../.agents/skills/build/SKILL.md) is an example. Without one, every attempt fails.
+2. Commit a skill at `.agents/skills/build/SKILL.md`. [This repository's skill](../../.agents/skills/build/SKILL.md) is an example. Without one, the factory's default stands in, which says less about your repository. Add extras at `.agents/skills/build/<name>/SKILL.md` or `.agents/skills/shared/<name>/SKILL.md` for the agent to load when they fit.
 3. To let the factory merge some planned tasks, list their paths under `auto_merge["planned-task"]` in the [policy](policy.md).
 4. Optionally, commit `.agents/environment.json` to set the checks a build runs, the pull request's title pattern and body lines, and the formatter bots whose commits a fix round tolerates ([environments](environments.md)). Without it, a build runs `vp run ready`, a fix round `vp run ready:changed`, and the title is the task's own.
