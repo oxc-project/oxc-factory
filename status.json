@@ -216,10 +216,12 @@
           "docs/agents/bump-deps.md",
           "docs/agents/captain.md",
           "docs/agents/environments.md",
+          "docs/agents/eval.md",
           "docs/agents/models.md",
           "docs/agents/plan.md",
           "docs/agents/policy.md",
           "docs/agents/rebase.md",
+          "docs/agents/review.md",
           "docs/agents/triage.md",
           "docs/design/captain-agent.md"
         ],
