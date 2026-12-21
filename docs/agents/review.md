@@ -38,6 +38,12 @@ The steps:
    - GitHub credits a queue's merge to whoever put the pull request in the queue. Here that is the App, and the relay skips the App's events. So the run is what tells the scheduler.
    - On a base branch that requires no status checks, auto-merge needs the App's read access to Checks and Commit statuses. Without it, the factory never merges and says so.
 
+## Scope
+
+A repository can keep review on the factory's own pull requests. With `review.scope: "factory"` in its [config](environments.md), a pull request event or a `/review` comment starts a review only when the pull request's head is one of the factory's own branches (`factory/…`: a build or bump-deps branch). A person's pull request is left alone by the route, with no review and no comment. The route reads the scope from the default branch live, before it decides. A comment's payload names no head branch, so the Worker reads it live and passes it in. A config the route cannot read leaves the scope at `all` and logs `config-read-failed`, as a switch does, so a review runs under the scope the factory has when it knows no better.
+
+The scope gates the route alone. A hand-over goes straight to the review agent, without the route: a build or bump-deps branch, and the rebase queue's hand-over of a pull request a writer sent with `merge: run` or `/merge`. That last one keeps its own branch, which is usually a person's, and review still reviews and merges it, whatever the scope: the writer asked for the merge. A `/fix` request is routed too, as it asks for a fix round on the factory's build pull request, not for a review: the scheduler grants a round only there. Without the key, review reads every pull request, as the factory always has.
+
 ## Re-review of a fix round
 
 A fix round's head is re-reviewed against the verdict recorded on the head the round started from.
@@ -124,3 +130,4 @@ A `/review` comment from a maintainer runs the review again. Runs queue per pull
    Runs for forks get no secrets, so the relay skips them. A fork's pull request is reviewed only when a writer comments `/review` on it. GitHub runs no `pull_request` workflow for a pull request with merge conflicts, so a push to one starts no review until the conflicts are resolved.
 
 4. Make the default branch require the checks that must pass before anything merges. Without required checks, the review agent waits for every check on the reviewed commit instead. Nothing here needs GitHub's **Allow auto-merge**: the factory merges the reviewed commit itself, or adds it to the base branch's merge queue.
+5. Optionally, commit `.agents/environment.json` with `review.scope: "factory"` to keep the factory's reviews on its own pull requests ([environments](environments.md)).

@@ -16,6 +16,6 @@ How we measure the factory's own model choices:
 
 What a repository can commit to configure the agents:
 
-- [Repository environments](environments.md): `.agents/environment.json`, the sandbox setup.
+- [Repository environments](environments.md): `.agents/environment.json`, the sandbox setup, every config key, the deployment's caps and the build cache.
 - [Repository policy](policy.md): `.agents/policy.json`, the paths the agents may not change.
 - [Repository models](models.md): `.agents/models.json`, the Workers AI models each agent runs on.

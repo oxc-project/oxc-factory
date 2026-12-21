@@ -297,7 +297,7 @@ A bug does not wait for a label. When [triage](triage.md) confirms and reproduce
 - what it ran and what it saw;
 - the root cause;
 - the files it names;
-- whether the hand-off approves the board (the hand-off of triage never does).
+- whether the hand-off approves the board (triage sets that only on the [fast path](triage.md#the-bug-fast-path)).
 
 The run needs no sandbox and no planner turn. It loads the issue live. It refuses, with a comment and no board, an issue that already has a board branch (use the `plan:` labels for it), or whose policy on the default branch is invalid. Otherwise it commits a one-task board to `factory/plan-<number>`:
 
@@ -305,9 +305,9 @@ The run needs no sandbox and no planner turn. It loads the issue live. It refuse
 - Its brief is the investigation, whole. If the board would then not fit 64 KiB of JSON, the brief is cut to the longest part that fits, with a link to the issue.
 - Its area is every path.
 
-The hand-off of triage never approves the board today. So every bug board is published with `plan: ready` and waits for a writer's `plan: approved`. The brief is the investigation, and text from people who cannot push can steer it. So the answer of the maintainer to Q2 of [the improvement plan](../design/factory-improvement-plan.md) is deferred. That answer was to approve the board of a small bug when its author can push.
+Where the repository opts into the [bug fast path](triage.md#the-bug-fast-path) (`triage.fast_path: true`), the hand-off approves the board it writes. Every other bug board is published with `plan: ready` and waits for a writer's `plan: approved`: its brief is the investigation, and text from people who cannot push can steer it, so a writer reads the board and approves it. Triage approves only an unassigned bug it reproduced and diagnosed confidently, and never the factory's own issue or one carrying a `factory:` label.
 
-A trigger that does approve its board (the run supports one) works like this. It adds `plan: approved`. It records the approval in `approval.json` as the hand-off's own, never a person's, with the event of the label that it added. It posts the status comment, and builds the task as above. Either way, the issue ends with a `plan:` label, so triage stays off it.
+A hand-off that approves its board works like this. It adds `plan: approved`. It records the approval in `approval.json` as the hand-off's own, never a person's, with the event of the label that it added. It posts the status comment, and builds the task as above. The run does not check why a hand-off approved its board: only a sender with a rule as narrow as triage's may set it. Either way, the issue ends with a `plan:` label, so triage stays off it.
 
 The area names every path, as the area of an `implement: run` board does. But the [build](build.md#bugs) discards a change to `.github/`, `.agents/`, `.vite-hooks/`, the policy's `triage_forbidden`, or a file that runs in CI or at deploy time. It also discards every symbolic link. A person merges the pull request, unless the policy lists every changed path under `auto_merge["planned-task"]`, as for any planned task.
 
@@ -328,3 +328,4 @@ The `bump` trigger is the factory's own hand-off, like a bug's: its event is its
 3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. Optionally, add an issue form like [this repository's](../../.github/ISSUE_TEMPLATE/direction.yml) for writing directions.
 4. To build approved boards, set up the [build](build.md) agent too.
 5. Create the `plan: run`, `plan: stop` and `implement: run` labels once (triage creates `implement: run` too). The relay forwards `issue_comment.edited` too, for ticks in the status comment. The first plan run creates `plan: ready`, `plan: approved`, `plan: planning` and `plan: building`. An issue form must not apply a `plan:` or `implement:` label: GitHub applies the labels of a form for any author, so anyone could opt an issue out of triage.
+6. Optionally, commit `.agents/environment.json` with `triage.fast_path: true` to build a confirmed, unassigned bug with no writer's approval, and `agents` to turn an agent off ([environments](environments.md)).

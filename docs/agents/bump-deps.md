@@ -69,5 +69,6 @@ A person still merges:
 
 1. Commit a skill at `.agents/skills/bump-deps/SKILL.md`. It says where the repository keeps versions, what may be upgraded and how far, and how to verify the result. [This repository's skill](../../.agents/skills/bump-deps/SKILL.md) is an example.
 2. Set `TARGET_REPO` in `apps/factory/cloudflare.config.ts`. To have review review and merge the pull request, set `REVIEW_REPO` to the same repository, and list the paths a bump may change under `auto_merge["bump-deps"]` in its [policy](policy.md).
+3. The weekly upgrade runs in every repository `PLAN_REPO` lists, under that repository's own config: its checks, its build cache and its instance are the repository's. A repository stops it with `agents["bump-deps"]: false` in `.agents/environment.json` ([environments](environments.md)).
 
 Whatever the skill says, the agent never weakens checks, changes CI configuration beyond version pins, edits lockfiles by hand, or edits the skill.
