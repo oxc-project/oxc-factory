@@ -1653,10 +1653,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       // A carry re-plan's board is the merge itself: its questions, its answers and its questions
       // round are the ones `mergeCarry()` kept, never carried again. Only `planned_at` is this
-      // run's, from the step above.
+      // run's, from the step above, and its settled list is named even when the board it merged
+      // was written before the list existed.
       let board: Board;
       if ("merged" in content) {
-        board = { ...content.merged, planned_at: plannedAt };
+        board = { ...content.merged, settled: content.merged.settled ?? [], planned_at: plannedAt };
       } else {
         // An answered question the planner returned in the same words rides `settled`, not
         // `questions` (`carrySettled()`), and its answer goes with it, so `answers` holds one

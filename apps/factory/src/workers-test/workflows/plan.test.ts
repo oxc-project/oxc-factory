@@ -735,6 +735,28 @@ function boardAt(sha: string): Record<string, unknown> {
   return JSON.parse(fakeGitHub().fileAt(BOARD_FILE, sha) ?? "{}") as Record<string, unknown>;
 }
 
+/**
+ * Rewrites `board.json` at `sha` as `board`, in the App's own commit on the plan branch, as a
+ * plan run of that board would leave it. A board planned before the settled list existed is the
+ * same board with the key gone.
+ */
+async function writeBoardAt(sha: string, board: Record<string, unknown>): Promise<string> {
+  const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return await runInDurableObject(namespace.getByName(`${REPO}#seed`), async () => {
+    const ref = parseRepo(REPO);
+    const { github } = await connectApp(appCredentials(env), ref);
+    const repositoryId = (await github.rest.repos.get(ref)).data.node_id;
+    return await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: sha,
+      parent: sha,
+      files: { [BOARD_FILE]: `${JSON.stringify(board, null, 2)}\n` },
+      message: `Plan #${ISSUE}`,
+    });
+  });
+}
+
 /** A plan run's trigger: one delivery per run, since a run id names its instance. */
 function planTrigger(deliveryId: string): PlanTrigger {
   return { issue: ISSUE, kind: "plan", deliveryId, labeler: "maintainer" };
@@ -2029,6 +2051,28 @@ describe("the plan Workflow", () => {
       NO_POLICY,
     );
     expect(reread.ok && reread.board.what_changed).toEqual(changes);
+    await run.dispose();
+  }, 120_000);
+
+  it("names the settled list on a feedback carry of a board planned before the list existed", async () => {
+    const before = await publishCarryBoard("delivery-38");
+    // A board planned before the settled list existed holds no `settled` key: #261's own board is
+    // one. Put that board back, and let a writer's feedback carry it.
+    const legacy = boardAt(before);
+    delete legacy.settled;
+    const stripped = await writeBoardAt(before, legacy);
+    expect(boardAt(stripped).settled).toBeUndefined();
+
+    const feedback = seedFeedback();
+    scriptCarry();
+    const run = await startPlan(feedbackTrigger("delivery-39", feedback));
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+    // The merge keeps what the board it read had, and the board it read had no list: the revision
+    // still names one, empty, so every `board.json` the plan workflow writes holds the key.
+    expect(published.sha).not.toBe(stripped);
+    expect(boardAt(published.sha).settled).toEqual([]);
     await run.dispose();
   }, 120_000);
 
