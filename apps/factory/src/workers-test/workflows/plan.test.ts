@@ -2119,6 +2119,38 @@ describe("the plan Workflow's filing", () => {
     expect(await filing().board(ISSUE)).toBeNull();
   }, 120_000);
 
+  it("removes a re-planned board whose issue is closed before the new revision is approved", async () => {
+    const approvedSha = await seedApprovedBoard(taskStatus({ state: "waiting", attempt: 0 }));
+    await filing().putBoard({ issue: ISSUE, revision: 3, approved: approvedSha });
+    // A re-plan publishes a revision holding `board.json` alone: the branch is unapproved now.
+    const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+    await runInDurableObject(namespace.getByName(`${REPO}#seed`), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const repositoryId = (await github.rest.repos.get(ref)).data.node_id;
+      const tip = fakeGitHub().branchTip(planBranch(ISSUE))!;
+      await writeRevision(github, ref, {
+        repositoryId,
+        issue: ISSUE,
+        from: tip,
+        parent: tip,
+        files: { [BOARD_FILE]: approvedBoardText() },
+        message: `Re-plan #${ISSUE}`,
+      });
+    });
+    // A person closes the issue before anyone approves the new revision.
+    fakeGitHub().issue(ISSUE)!.state = "closed";
+
+    const run = await open(advanceTrigger("filing-10"));
+    expect(await run.step("advance")).toMatchObject({
+      kind: "skip",
+      reason: "no approved board",
+      closed: true,
+    });
+    await run.waitForStatus("complete");
+    expect(await filing().board(ISSUE)).toBeNull();
+  }, 120_000);
+
   it("files a plan run that failed in the planner's own steps once, from mark-failed", async () => {
     seedPlanRun();
     // Workers AI refuses the questions turn, for the primary and the fallback: the planner's step.

@@ -215,7 +215,8 @@ export type PlanResult =
 type Advanced =
   /**
    * `closed`: the advance skipped a closed issue (a person's close, or any close but the merge of
-   * the board's last pull request), so the board leaves the registry (`#registry()`).
+   * the board's last pull request), whatever its board's approval, so the board leaves the
+   * registry (`#registry()`).
    */
   | { kind: "skip"; reason: string; closed?: boolean }
   | { kind: "problem"; reason: string; details: string[] }
@@ -2988,7 +2989,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if (issueData.pull_request) return skip("the issue is not open");
       closed = issueData.state !== "open";
       const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
-      if (read.kind === "missing" || read.kind === "unapproved") return skip("no approved board");
+      // A closed issue's board leaves the registry whatever its approval: a re-plan published
+      // before the close leaves the branch unapproved, and no later advance would remove it.
+      if (read.kind === "missing" || read.kind === "unapproved") {
+        return skip("no approved board", closed);
+      }
       if (read.kind === "problem") {
         return problem(`\`${branch}\` is not an approved board the factory can build`, [
           read.problem,
