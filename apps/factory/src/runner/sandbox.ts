@@ -557,6 +557,9 @@ export class RunnerSandbox implements Sandbox {
       deadline.promise.then(() => "timeout" as const),
     ]);
     deadline.cancel();
+    // The wait for the relay is an await like any other: a newer prepare() that took over while
+    // this start waited must not have its own run's connected flag cleared by this stale one.
+    await this.#current(attempt, "sandbox start", started);
     if (outcome !== "connected") {
       // A run that never connected, or one whose relay stopped first, is cancelled: nothing else
       // can free its slot, and the start fails as any lost sandbox does.
@@ -583,8 +586,11 @@ export class RunnerSandbox implements Sandbox {
       mask: [...(options.mask ?? [])],
     });
     if (!answer.ok || answer.response.type !== "exec_result") {
-      // No socket, or a socket that closed or went silent: the sandbox is gone.
-      this.#options.host.update({ connected: false });
+      // No socket, or a socket that closed or went silent: the sandbox is gone. The flag is only
+      // this run's to clear: a newer run's connection is not this command's to report on.
+      if (this.#options.host.stored().runId === runId) {
+        this.#options.host.update({ connected: false });
+      }
       throw new SandboxStopped(RUNNER_STOPPED_REASON);
     }
     return {

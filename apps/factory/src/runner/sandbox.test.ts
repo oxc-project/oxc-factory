@@ -429,6 +429,31 @@ describe("the runner sandbox's start", () => {
     expect(cancelled).toEqual([Number(RUN_ID)]);
     expect(host.stored().runId).toBeNull();
   });
+
+  it("does not clear a newer attempt's connection when a stale start times out", async () => {
+    const host = new FakeHost();
+    const coordinator = new FakeCoordinator();
+    // A newer prepare() stores and connects its own run while this start waits for its relay.
+    coordinator.onRecorded = () => {
+      setTimeout(() => {
+        host.generation = 2;
+        host.update({ runId: "9999", connected: true, attempt: 2 });
+      }, 0);
+    };
+    const { sandbox } = runnerSandbox({
+      host,
+      coordinator,
+      attempt: 1,
+      relay: false,
+      startTimeoutMs: 20,
+    });
+
+    // The stale start fails on its generation, and cancels only its own run: the newer attempt's
+    // connected flag stays as its relay left it.
+    await expect(sandbox.start({})).rejects.toThrow(/attempt 1 was replaced/);
+    expect(cancelled).toEqual([Number(RUN_ID)]);
+    expect(host.stored()).toEqual({ runId: "9999", connected: true, attempt: 2 });
+  });
 });
 
 describe("the relay's protocol", () => {
@@ -573,6 +598,23 @@ describe("the relay's protocol", () => {
     coordinator.relay.closed();
     await expect(running).rejects.toThrow(SandboxStopped);
     expect(host.stored().connected).toBe(false);
+  });
+
+  it("leaves a newer run's connection alone when an old command fails", async () => {
+    const host = new FakeHost({ runId: RUN_ID, connected: true, attempt: 1 });
+    const coordinator = new FakeCoordinator();
+    const { sandbox } = runnerSandbox({ host, coordinator });
+    // A newer prepare() stored its own run while this command's answer was on its way back.
+    coordinator.exec = async () => {
+      host.update({ runId: "9999", connected: true, attempt: 2 });
+      return { ok: false, reason: NO_SOCKET_REASON };
+    };
+
+    // The command reads as a stopped sandbox, but only its own run's flag could be cleared.
+    await expect(sandbox.exec(["true"], { cwd: "/", env: {}, timeoutSeconds: 1 })).rejects.toThrow(
+      SandboxStopped,
+    );
+    expect(host.stored()).toEqual({ runId: "9999", connected: true, attempt: 2 });
   });
 
   it("answers a command with no socket for the run with a fixed reason", async () => {
