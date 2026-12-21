@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import { CAPTAIN_COMMAND } from "../captain/webhook.ts";
 import { decide } from "../run-queue-decision.ts";
+import { planCommandSha256 } from "./amend-command.ts";
 import { planBoxLine } from "./answers.ts";
 import type { WebhookPayload } from "../webhook.ts";
 import {
+  PLAN_COMMAND,
   buildBranch,
   doneBoxes,
   doneLabel,
@@ -364,6 +366,100 @@ describe("routeAnswer", () => {
     expect(ignored(comment("created", reply, { author: "bob", state: "closed" }))).toBe(true);
     expect(ignored(comment("created", reply, { author: "bob", pr: true }))).toBe(true);
     expect(ignored(comment("deleted", reply, { author: "bob" }))).toBe(true);
+  });
+
+  it("turns a writer's /plan command into an amend trigger: the comment id and the body's sha256", () => {
+    for (const body of [
+      "/plan add Split the parser out",
+      "  /plan edit t02 Keep the old flag\nand test it",
+      "/PLAN DROP T03",
+      "\n/plan confirm t04",
+    ]) {
+      const routed = route(
+        "issue_comment",
+        comment("created", body, { author: "bob" }),
+        REPO,
+        DELIVERY,
+      );
+      // Only the id and the hash: no body and no parsed command, which the run reads again.
+      expect(routed).toEqual({
+        trigger: {
+          issue: 42,
+          kind: "amend",
+          deliveryId: DELIVERY,
+          sender: "bob",
+          comment: 7,
+          sha256: planCommandSha256(body),
+        },
+      });
+    }
+  });
+
+  it("routes a /plan command before the quote check, on any plan label", () => {
+    const quoting = "/plan edit t02 Split it\n> Task t02: Add it\n\nas above";
+    expect(
+      route("issue_comment", comment("created", quoting, { author: "bob" }), REPO, DELIVERY),
+    ).toMatchObject({ trigger: { kind: "amend", comment: 7 } });
+    for (const labels of [["plan: approved"], ["plan: building"], ["plan: stop"]]) {
+      const routed = route(
+        "issue_comment",
+        comment("created", "/plan drop t03", { author: "bob", labels }),
+        REPO,
+        DELIVERY,
+      );
+      expect(routed).toMatchObject({ trigger: { kind: "amend" } });
+    }
+  });
+
+  it("routes no /plan comment that is not a person's command on an open plan issue", () => {
+    const ignored = (payload: WebhookPayload) =>
+      "ignore" in route("issue_comment", payload, REPO, DELIVERY);
+    const command = "/plan drop t03";
+    // A bot's comment, as its sender or as its author.
+    expect(ignored(comment("created", command, { sender: "x[bot]", author: "x[bot]" }))).toBe(true);
+    expect(ignored(comment("created", command, { author: "x[bot]" }))).toBe(true);
+    // A captain request stays the captain's, whatever it holds.
+    expect(ignored(comment("created", `${CAPTAIN_COMMAND} ${command}`, { author: "bob" }))).toBe(
+      true,
+    );
+    expect(ignored(comment("created", `${CAPTAIN_COMMAND}\n${command}`, { author: "bob" }))).toBe(
+      true,
+    );
+    // A closed issue, an issue with no plan label, a pull request.
+    expect(ignored(comment("created", command, { author: "bob", state: "closed" }))).toBe(true);
+    expect(ignored(comment("created", command, { author: "bob", labels: [] }))).toBe(true);
+    expect(ignored(comment("created", command, { author: "bob", labels: ["bug"] }))).toBe(true);
+    expect(ignored(comment("created", command, { author: "bob", pr: true }))).toBe(true);
+    // An edit or a deletion of a command, which the run of its own delivery reads live.
+    expect(ignored(comment("edited", command, { author: "bob", from: "/plan drop t02" }))).toBe(
+      true,
+    );
+    expect(ignored(comment("deleted", command, { author: "bob" }))).toBe(true);
+    // A comment that only mentions the command, or a shape the parser does not read.
+    expect(ignored(comment("created", `Should we ${command}?`, { author: "bob" }))).toBe(true);
+    expect(ignored(comment("created", "/plan add", { author: "bob" }))).toBe(true);
+    expect(ignored(comment("created", "/plan drop t03 t04", { author: "bob" }))).toBe(true);
+    // A command with no comment id names nothing the run could read.
+    const anonymous = comment("created", command, { author: "bob" });
+    delete anonymous.comment!.id;
+    expect(ignored(anonymous)).toBe(true);
+  });
+
+  it("gives an amend's sender to the queue to check as a writer, outside the label kinds", () => {
+    const trigger: PlanTrigger = {
+      issue: 42,
+      kind: "amend",
+      deliveryId: "d",
+      sender: "bob",
+      comment: 7,
+      sha256: "a".repeat(64),
+    };
+    expect(planAuthority(trigger)).toEqual({ kind: "writer", login: "bob" });
+    expect(planAuthority({ ...trigger, sender: undefined })).toEqual({ kind: "unverified" });
+    expect(planRunId(trigger)).toBe("amend-42-d");
+    expect(PLAN_COMMAND).toBe("/plan");
+    // @ts-expect-error -- an amend is no label kind: no label starts it, and no labeler is checked.
+    expect(triggerLabel("amend")).not.toBe("");
   });
 
   it("gives the sender's write access to the queue to check, and its own run id", () => {

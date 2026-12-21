@@ -11,7 +11,9 @@ import {
 } from "./commands.ts";
 import { SELF_FILED_LABEL } from "./filing/labels.ts";
 import { FIX_COMMAND } from "./fix-command.ts";
+import { PLAN_COMMAND, parsePlanCommand, planCommandText } from "./plan/amend-command.ts";
 import { PLAN_BOX_TEXT, questionLine, taskLine } from "./plan/answers.ts";
+import { MAX_TASKS } from "./plan/board.ts";
 import { renderAnswerNotes, renderCarryRefused } from "./plan/report.ts";
 import { IMPLEMENT_LABEL, PLAN_LABELS, doneLabel, personBuildLineText } from "./plan/webhook.ts";
 import { MERGE_COMMAND, MERGE_LABEL, REBASE_SKIP_LABEL } from "./rebase/webhook.ts";
@@ -39,7 +41,19 @@ const TEXTS = [
   personBuildLineText("<n>", "t<NN>"),
   questionLine("qN"),
   taskLine("tNN"),
+  planCommandText("add"),
+  planCommandText("edit"),
+  planCommandText("drop"),
+  planCommandText("confirm"),
   AUTHOR_REPLY_TEXT,
+];
+
+/** The four `/plan` commands' entries' texts. */
+const PLAN_COMMANDS = [
+  planCommandText("add"),
+  planCommandText("edit"),
+  planCommandText("drop"),
+  planCommandText("confirm"),
 ];
 
 /** The text of the one entry a test reads, failing when the reference has no such entry. */
@@ -252,6 +266,41 @@ describe("PERSON_TEXTS", () => {
     expect(refused).toContain("broader change");
     expect(refused).toContain("this board stands");
     expect(refused).toContain("It needs a new task");
+  });
+
+  it("holds the four /plan commands, each a first line the parser reads", () => {
+    for (const text of PLAN_COMMANDS) {
+      const found = entry(text);
+      expect(found.text.startsWith(`${PLAN_COMMAND} `)).toBe(true);
+      expect(found.written).toBe("first-line");
+      expect(found.agents).toEqual(["captain", "plan"]);
+      expect(found.who).toBe("anyone who can push to the repository");
+      expect(found.checked).toContain("`hasWriteAccess()`");
+      expect(found.checked).toContain("sha256");
+      const said = found.blocks.join(" ");
+      // The amend run is not built yet: the reference says so rather than promise a change.
+      expect(found.blocks[0]).toContain("not built yet");
+      expect(said).toContain("no approved board");
+      expect(said).toContain(PLAN_LABELS.stop.name);
+      expect(said).toContain("on hold");
+      expect(said).toContain("edited after the factory received it");
+      expect(said).toContain("a bot's comment");
+      // A bot or someone who cannot push gets no reply; a refusal is a fixed note.
+      expect(found.refusal).toContain("no reply at all");
+      expect(found.refusal).toContain("`amendRefusalBody()`");
+      expect(found.refusal).toContain("never the writer's");
+      const filled = text.replace("tNN", "t01").replace("<text>", "Do it");
+      expect(parsePlanCommand(filled)).not.toBeNull();
+    }
+    expect(words(planCommandText("add"))).toContain(`${MAX_TASKS} tasks`);
+    expect(words(planCommandText("add"))).toContain("existing build branch or pull request");
+    for (const text of [planCommandText("edit"), planCommandText("drop")]) {
+      expect(words(text)).toContain(`\`${FIX_COMMAND}\` on its pull request`);
+      expect(words(text)).toContain("open a new issue");
+    }
+    expect(words(planCommandText("edit"))).toContain("drop it and add a new one");
+    expect(words(planCommandText("drop"))).toContain("the refusal names them");
+    expect(words(planCommandText("confirm"))).toContain("does not wait for a confirm");
   });
 
   it("gives every entry at least one agent, from the agents' list", () => {
