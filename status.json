@@ -118,10 +118,14 @@
           "apps/factory/src/triage/report.test.ts",
           "apps/factory/src/triage/report.ts",
           "apps/factory/src/workers-test/workflows/captain.test.ts",
+          "apps/factory/src/workers-test/workflows/closing.test.ts",
           "apps/factory/src/workers-test/workflows/compaction.test.ts",
           "apps/factory/src/workers-test/workflows/filing.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-command.test.ts",
+          "apps/factory/src/workers-test/workflows/person-pr.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/sibling-merge.test.ts",
           "apps/factory/src/workers-test/workflows/triage.test.ts"
         ],
         "pr": null
@@ -143,10 +147,14 @@
           "apps/factory/src/run-queue.ts",
           "apps/factory/src/triage/webhook.ts",
           "apps/factory/src/workers-test/workflows/captain.test.ts",
+          "apps/factory/src/workers-test/workflows/closing.test.ts",
           "apps/factory/src/workers-test/workflows/compaction.test.ts",
           "apps/factory/src/workers-test/workflows/filing.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-command.test.ts",
+          "apps/factory/src/workers-test/workflows/person-pr.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/sibling-merge.test.ts",
           "apps/factory/src/workers-test/workflows/triage.test.ts"
         ],
         "pr": null
