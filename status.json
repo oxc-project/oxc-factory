@@ -11,8 +11,8 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 3,
-      "tasks": 5
+      "rounds": 4,
+      "tasks": 6
     },
     "needs_person": {
       "tasks": 0,
@@ -89,7 +89,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -98,7 +98,7 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 4,
@@ -111,10 +111,10 @@
       "pr": 301,
       "reason": null,
       "review_counted": "b310a08e78c274921c48507d7ff3d068abfc5da7",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -123,7 +123,7 @@
       "id": "t08",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
