@@ -75,9 +75,9 @@ export const DEEPEN_STEP = {
  * The prepare step: clones `repo` into the agent's sandbox, set up by the repository's
  * environment when its default branch defines one. The repository's environment and models
  * (`.agents/environment.json`, `.agents/models.json`) are read here, through the GitHub API at
- * the default branch's head, and handed to `prepare()`. The read-only clone token is created and
- * revoked here and never returned, so it is not stored in workflow state and is dead before the
- * agent runs.
+ * the default branch's head, and handed to `prepare()`, which keeps the file's config for the
+ * run's later steps. The read-only clone token is created and revoked here and never returned,
+ * so it is not stored in workflow state and is dead before the agent runs.
  */
 export async function prepareSandbox(
   agent: Pick<SandboxAgent, "prepare">,

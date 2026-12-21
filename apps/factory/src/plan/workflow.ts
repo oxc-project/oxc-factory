@@ -122,6 +122,7 @@ import {
   questionsPrompt,
 } from "./prompt.ts";
 import {
+  boardChanges,
   closingMarker,
   renderAnswerNotes,
   renderCarryRefused,
@@ -1417,6 +1418,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           answers_read_through: previous?.readThrough ?? 0,
         };
       }
+      // What the re-plan changed since the board it read, worked out here, where both boards
+      // exist: field by field, never as a text compare, which would show a whole brief as changed.
+      // Every later render shows it as stored, so an approval or an answer run shows the same
+      // list. It is null on a first plan, and on a re-plan of a questions revision.
+      const changes = boardChanges(input.previousBoard, input.boardTip, board);
+      if (changes !== null) board = { ...board, what_changed: changes };
       const { data: repository } = await github.rest.repos.get(this.#repo);
       const sha = await writeRevision(github, this.#repo, {
         repositoryId: repository.node_id,

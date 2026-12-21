@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
+import { personTextsFor, renderCommands } from "../commands.ts";
 import { WRAPPED_TAGS } from "../compaction.ts";
 import type { Board, BoardAnswer, BoardQuestion, BoardTask, SettledEntry } from "../plan/board.ts";
+import { IMPLEMENT_LABEL } from "../plan/webhook.ts";
 import { MAX_FIX_TEXT, type RecordedVerdict } from "../review/planned.ts";
 import type { Judgement, RecordedFinding } from "../review/report.ts";
 import { SELF_REVIEW_STEP_BUDGET } from "./budget.ts";
@@ -15,6 +17,7 @@ import {
   gatePrompt,
   reviewFix,
   selfReviewPrompt,
+  SYSTEM_PROMPT,
   type FixRequest,
 } from "./prompt.ts";
 
@@ -230,6 +233,35 @@ describe("buildPrompt", () => {
     });
     expect(fixed).toContain("This is a rebuild.");
     expect(fixed.indexOf("This is a rebuild.")).toBeGreaterThan(fixed.indexOf("</task>"));
+  });
+
+  it("names the gate's own command: vp run ready, and ready:changed only on a fix round", () => {
+    const plain = buildPrompt(input);
+    expect(plain).toContain("3. Run `vp run ready` yourself, and make it pass");
+    expect(plain).toContain("it is the check the factory runs on your change");
+    expect(plain).not.toContain("ready:changed");
+    expect(plain).not.toContain("unless it names another command");
+
+    const fixed = buildPrompt({
+      ...input,
+      fix: { cause: "conflict", pr: 7, head: HEAD, mergeBase: BASE },
+    });
+    expect(fixed).toContain(
+      "3. Run the same check yourself, and make it pass: `vp run ready`, or the repository's `ready:changed` in a fix round when its root `package.json` defines it.",
+    );
+    expect(fixed).toContain("refuses a change that fails it");
+    expect(fixed).not.toContain("unless it names another command");
+  });
+});
+
+describe("the system prompt's command reference", () => {
+  it("renders the build agent's share of it, with the implement label from its constant", () => {
+    expect(SYSTEM_PROMPT).toContain(renderCommands("build"));
+    for (const entry of personTextsFor("build")) {
+      expect(SYSTEM_PROMPT).toContain(`\`${entry.text}\``);
+    }
+    expect(SYSTEM_PROMPT).toContain(`\`${IMPLEMENT_LABEL.name}\``);
+    expect(SYSTEM_PROMPT).toContain("never a label or a command that is not here");
   });
 });
 
@@ -717,6 +749,14 @@ describe("selfReviewPrompt", () => {
     expect(text).toContain("Then return the build report again");
     // The report tool is the only way a turn ends with a report.
     expect(text).toContain("think_final_answer");
+  });
+
+  it("names vp run ready, or the repository's ready:changed on a fix round, in both its verify lines", () => {
+    const text = prompt();
+    const named =
+      "`vp run ready`, or the repository's `ready:changed` in a fix round when its root `package.json` defines it";
+    expect(text.split(named)).toHaveLength(3);
+    expect(text).not.toContain("unless it names another command");
   });
 
   it("says a fix that fails verification is never committed, and asks for no verdict", () => {
