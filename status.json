@@ -151,7 +151,8 @@
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts",
           "apps/factory/src/workers-test/workflows/sibling-merge.test.ts",
-          "apps/factory/src/workers-test/workflows/triage.test.ts"
+          "apps/factory/src/workers-test/workflows/triage.test.ts",
+          "apps/factory/src/workers-test/workflows/weekly.test.ts"
         ],
         "pr": null
       },
@@ -203,6 +204,7 @@
           "AGENTS.md",
           "docs/agents/README.md",
           "docs/agents/build.md",
+          "docs/agents/bump-deps.md",
           "docs/agents/captain.md",
           "docs/agents/environments.md",
           "docs/agents/models.md",
