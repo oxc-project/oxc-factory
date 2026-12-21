@@ -12,10 +12,10 @@
     },
     "merged_fix_rounds": {
       "rounds": 1,
-      "tasks": 9
+      "tasks": 10
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 11
     }
   },
@@ -113,7 +113,6 @@
       "state": "merged"
     },
     {
-      "already_done_claim": true,
       "attempt": 2,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
@@ -124,8 +123,8 @@
       "head": null,
       "id": "t07",
       "pr": null,
-      "reason": "its claim that the task is already done failed the factory's check",
-      "state": "needs-person"
+      "reason": null,
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -173,7 +172,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -184,23 +183,7 @@
       "id": "t11",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "AGENTS.md",
-          "docs/agents/README.md",
-          "docs/agents/build.md",
-          "docs/agents/bump-deps.md",
-          "docs/agents/environments.md",
-          "docs/agents/eval.md",
-          "docs/agents/plan.md",
-          "docs/agents/policy.md",
-          "docs/agents/rebase.md",
-          "docs/agents/review.md",
-          "docs/agents/triage.md"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     }
   ],
   "version": 1
