@@ -3,7 +3,7 @@ import { GITHUB_COMMITTER, type ListedCommit } from "../changes.ts";
 import type { Octokit } from "../github.ts";
 import { NO_POLICY } from "../policy.ts";
 import { recommendedAnswers } from "./answers.ts";
-import { validatePlan } from "./board.ts";
+import { validatePlan, type AmendEntry, type Board } from "./board.ts";
 import {
   MAX_REVISIONS,
   approvalCommitOf,
@@ -11,8 +11,10 @@ import {
   boardHistoryProblem,
   isOwnRevision,
   planBranch,
+  readApprovedBoard,
   readHistory,
   statusText,
+  writeAmend,
   writeStatus,
   type ApprovedBranch,
 } from "./branch.ts";
@@ -133,11 +135,22 @@ describe("approvedTreeProblem", () => {
     expect(approvedTreeProblem({ approved, approval, tip })).toBeNull();
   });
 
-  it("refuses a board or approval changed since the approval", () => {
-    const board = files({ "board.json": "B2", "approval.json": "A", "status.json": "S" });
-    expect(approvedTreeProblem({ approved, approval, tip: board })).toContain("board.json changed");
+  it("accepts an amend's tip: a changed board with a status.json beside it", () => {
+    const amended = files({ "board.json": "B2", "approval.json": "A", "status.json": "S" });
+    expect(approvedTreeProblem({ approved, approval, tip: amended })).toBeNull();
+  });
+
+  it("refuses a board changed without a status, or an approval changed since it was recorded", () => {
+    const board = files({ "board.json": "B2", "approval.json": "A" });
+    expect(approvedTreeProblem({ approved, approval, tip: board })).toContain(
+      "board.json changed since its approval, without a status.json beside it",
+    );
     const record = files({ "board.json": "B", "approval.json": "A2" });
     expect(approvedTreeProblem({ approved, approval, tip: record })).toContain(
+      "approval.json changed",
+    );
+    const both = files({ "board.json": "B2", "approval.json": "A2", "status.json": "S" });
+    expect(approvedTreeProblem({ approved, approval, tip: both })).toContain(
       "approval.json changed",
     );
     const replanned = files({ "board.json": "B", "approval.json": "A2" });
@@ -306,6 +319,7 @@ describe("writeStatus", () => {
       approvedSha,
       approvalCommit: "e".repeat(40),
       board,
+      approvedBoard: board,
       approval: JSON.stringify({
         approved_sha: approvedSha,
         by: "alice",
@@ -356,5 +370,427 @@ describe("writeStatus", () => {
     const committed = boardText(7, ["t01"]);
     const status = initialStatus(JSON.parse(committed), approvedSha, 1000);
     await expect(write(committed, status)).rejects.toThrow(/is for oxc-project\/oxc-factory#7/);
+  });
+});
+
+const BOARD_ISSUE = 42;
+const APPROVED_SHA = "1".repeat(40);
+const APPROVAL_SHA = "2".repeat(40);
+const AMEND_SHA = "3".repeat(40);
+const SECOND_AMEND_SHA = "4".repeat(40);
+
+/** A board `checkBoard()` and an amend's check both accept, with `extra` on top. */
+function approvedBoard(extra: Partial<Board> = {}): Board {
+  const result = validatePlan(
+    {
+      summary: "A plan.",
+      questions: [{ id: "q1", text: "Which pages?", options: ["all", "some"], recommended: "a" }],
+      out_of_scope: [],
+      tasks: [
+        {
+          id: "t01",
+          title: "Task t01",
+          depends_on: [],
+          files: ["docs/t01/"],
+          brief: "Do it.",
+          done: ["it works"],
+          size: "S",
+        },
+        {
+          id: "t02",
+          title: "Task t02",
+          depends_on: [],
+          files: ["docs/t02/"],
+          brief: "Do it.",
+          done: ["it works"],
+          size: "S",
+        },
+      ],
+    },
+    NO_POLICY,
+  );
+  if (!result.ok) throw new Error(result.errors.join("; "));
+  return {
+    version: 1,
+    repo: "oxc-project/oxc-factory",
+    issue: BOARD_ISSUE,
+    direction: { title: "Do it", sha256: "a".repeat(64), updated_at: "2026-12-04T00:00:00Z" },
+    base_sha: "b".repeat(40),
+    plan_run: "plan-42-x",
+    planned_at: "2026-12-04T00:00:00Z",
+    ...result.plan,
+    answers: recommendedAnswers(result.plan.questions, "2026-12-04T00:00:00Z"),
+    replan: false,
+    answers_read_through: 0,
+    ...extra,
+  };
+}
+
+/** An amend entry that names `named`, as `mergeAmend()` writes it. */
+function amendEntry(comment: number, named: string[]): AmendEntry {
+  return {
+    comment,
+    by: "alice",
+    run: `amend-42-${comment}`,
+    record: { named, follow_ons: [], adds: [], drops: [] },
+  };
+}
+
+const APPROVED_BOARD = approvedBoard();
+const APPROVED_TEXT = JSON.stringify(APPROVED_BOARD, null, 2);
+const APPROVAL_TEXT = JSON.stringify({
+  approved_sha: APPROVED_SHA,
+  by: "alice",
+  event_id: 7,
+  at: "2026-12-04T01:00:00Z",
+});
+
+/** `board`'s text, and the status a scheduler writes for it, which names the approved commit. */
+function amended(board: Board): { text: string; status: string } {
+  return {
+    text: JSON.stringify(board, null, 2),
+    status: statusText(initialStatus(board, APPROVED_SHA, 1000)),
+  };
+}
+
+/** One commit of a fake board branch: its parents, and its files' text. */
+interface FakeBranchCommit {
+  sha: string;
+  parents: string[];
+  files: Record<string, string>;
+}
+
+/**
+ * A GitHub client serving one board branch as the App wrote it: `getRef`, `listCommits`, and the
+ * commits, trees and blobs `readApprovedBoard()` reads. A blob is keyed by its text, so two
+ * commits holding the same text hold the same blob.
+ */
+function branchClient(commits: readonly FakeBranchCommit[]): Octokit {
+  const bySha = new Map(commits.map((item) => [item.sha, item]));
+  const blobs = new Map<string, string>();
+  const blobOf = (text: string): string => {
+    for (const [sha, held] of blobs) if (held === text) return sha;
+    const sha = blobs.size.toString(16).padStart(40, "0");
+    blobs.set(sha, text);
+    return sha;
+  };
+  const treeOf = (commit: FakeBranchCommit) =>
+    Object.entries(commit.files).map(([path, text]) => ({
+      path,
+      type: "blob",
+      mode: "100644",
+      sha: blobOf(text),
+    }));
+  const trees = new Map(commits.map((item) => [`tree-${item.sha}`, treeOf(item)]));
+  return {
+    rest: {
+      git: {
+        getRef: async ({ ref }: { ref: string }) => {
+          const branch = ref.replace(/^heads\//, "");
+          if (branch !== planBranch(BOARD_ISSUE) || commits[0] === undefined) {
+            throw Object.assign(new Error("Not Found"), { status: 404 });
+          }
+          return { data: { object: { sha: commits[0].sha } } };
+        },
+        getCommit: async ({ commit_sha }: { commit_sha: string }) => {
+          const commit = bySha.get(commit_sha);
+          if (commit === undefined) throw new Error(`no commit ${commit_sha}`);
+          return {
+            data: {
+              tree: { sha: `tree-${commit.sha}` },
+              parents: commit.parents.map((sha) => ({ sha })),
+            },
+          };
+        },
+        getTree: async ({ tree_sha }: { tree_sha: string }) => ({
+          data: { tree: trees.get(tree_sha) },
+        }),
+        getBlob: async ({ file_sha }: { file_sha: string }) => {
+          const text = blobs.get(file_sha);
+          if (text === undefined) throw new Error(`no blob ${file_sha}`);
+          return {
+            data: { content: btoa(String.fromCharCode(...new TextEncoder().encode(text))) },
+          };
+        },
+      },
+      repos: {
+        listCommits: async ({ sha }: { sha: string }) => {
+          const listed: ListedCommit[] = [];
+          let current: string | undefined = sha;
+          while (current !== undefined) {
+            const item = bySha.get(current);
+            if (item === undefined) break;
+            listed.push(commit(item.sha, item.parents));
+            current = item.parents[0];
+          }
+          return { data: listed };
+        },
+      },
+    },
+  } as unknown as Octokit;
+}
+
+/** The branch: the approved board, its approval on top, then `tip`'s own revisions. */
+function approvedBranch(tip: readonly FakeBranchCommit[]): FakeBranchCommit[] {
+  return [
+    ...tip,
+    {
+      sha: APPROVAL_SHA,
+      parents: [APPROVED_SHA],
+      files: { "board.json": APPROVED_TEXT, "approval.json": APPROVAL_TEXT },
+    },
+    { sha: APPROVED_SHA, parents: [], files: { "board.json": APPROVED_TEXT } },
+  ];
+}
+
+describe("readApprovedBoard", () => {
+  const ref = { owner: "oxc-project", repo: "oxc-factory" };
+
+  it("reads the approved board and the tip's, which are the same before an amend", async () => {
+    const client = branchClient(approvedBranch([]));
+    expect(await readApprovedBoard(client, ref, BOARD_ISSUE, BOT)).toMatchObject({
+      kind: "approved",
+      tip: APPROVAL_SHA,
+      approvedSha: APPROVED_SHA,
+      board: APPROVED_TEXT,
+      approvedBoard: APPROVED_TEXT,
+    });
+  });
+
+  it("accepts a tip with an amend, and returns the approved board's own text", async () => {
+    const change = approvedBoard({
+      tasks: [{ ...APPROVED_BOARD.tasks[0]!, title: "Task t01, fixed" }, APPROVED_BOARD.tasks[1]!],
+      amend: [amendEntry(10, ["t01"])],
+      plans_read_through: 10,
+    });
+    const { text, status } = amended(change);
+    const tip = {
+      sha: AMEND_SHA,
+      parents: [APPROVAL_SHA],
+      files: { "board.json": text, "approval.json": APPROVAL_TEXT, "status.json": status },
+    };
+    expect(
+      await readApprovedBoard(branchClient(approvedBranch([tip])), ref, BOARD_ISSUE, BOT),
+    ).toMatchObject({
+      kind: "approved",
+      tip: AMEND_SHA,
+      board: text,
+      approvedBoard: APPROVED_TEXT,
+    });
+  });
+
+  it("accepts a second amend on top of a first", async () => {
+    const first = approvedBoard({
+      tasks: [{ ...APPROVED_BOARD.tasks[0]!, title: "Task t01, fixed" }, APPROVED_BOARD.tasks[1]!],
+      amend: [amendEntry(10, ["t01"])],
+      plans_read_through: 10,
+    });
+    const second = approvedBoard({
+      tasks: [
+        { ...APPROVED_BOARD.tasks[0]!, title: "Task t01, fixed" },
+        { ...APPROVED_BOARD.tasks[1]!, title: "Task t02, fixed" },
+      ],
+      amend: [amendEntry(10, ["t01"]), amendEntry(11, ["t02"])],
+      plans_read_through: 11,
+    });
+    // Newest first, as the branch's history is.
+    const tip = [second, first].map((board, index) => {
+      const { text, status } = amended(board);
+      return {
+        sha: index === 0 ? SECOND_AMEND_SHA : AMEND_SHA,
+        parents: [index === 0 ? AMEND_SHA : APPROVAL_SHA],
+        files: { "board.json": text, "approval.json": APPROVAL_TEXT, "status.json": status },
+      };
+    });
+    expect(
+      await readApprovedBoard(branchClient(approvedBranch(tip)), ref, BOARD_ISSUE, BOT),
+    ).toMatchObject({ kind: "approved", tip: SECOND_AMEND_SHA, board: amended(second).text });
+  });
+
+  it("refuses a tip whose untouched task, question, answer or direction pin drifted", async () => {
+    const drifted = [
+      // A task the record does not name.
+      approvedBoard({
+        tasks: [
+          { ...APPROVED_BOARD.tasks[0]!, title: "Task t01, fixed" },
+          APPROVED_BOARD.tasks[1]!,
+        ],
+      }),
+      // A question reworded.
+      approvedBoard({
+        questions: [{ ...APPROVED_BOARD.questions[0]!, text: "Which pages, exactly?" }],
+      }),
+      // An answer changed.
+      approvedBoard({ answers: [{ ...APPROVED_BOARD.answers[0]!, option: "b" }] }),
+      // The direction pin moved.
+      approvedBoard({
+        direction: { ...APPROVED_BOARD.direction, sha256: "c".repeat(64) },
+      }),
+    ];
+    for (const board of drifted) {
+      const { text, status } = amended(board);
+      const tip = {
+        sha: AMEND_SHA,
+        parents: [APPROVAL_SHA],
+        files: { "board.json": text, "approval.json": APPROVAL_TEXT, "status.json": status },
+      };
+      const read = await readApprovedBoard(
+        branchClient(approvedBranch([tip])),
+        ref,
+        BOARD_ISSUE,
+        BOT,
+      );
+      expect(read).toMatchObject({
+        kind: "problem",
+        problem: expect.stringContaining("is not the approved board plus its amends"),
+      });
+    }
+  });
+
+  it("refuses a tip that changed the board without a status.json beside it", async () => {
+    const tip = {
+      sha: AMEND_SHA,
+      parents: [APPROVAL_SHA],
+      files: {
+        "board.json": amended(approvedBoard({ summary: "Another plan." })).text,
+        "approval.json": APPROVAL_TEXT,
+      },
+    };
+    expect(
+      await readApprovedBoard(branchClient(approvedBranch([tip])), ref, BOARD_ISSUE, BOT),
+    ).toEqual({
+      kind: "problem",
+      tip: AMEND_SHA,
+      problem: expect.stringContaining("without a status.json beside it"),
+    });
+  });
+});
+
+describe("writeAmend", () => {
+  const ref = { owner: "oxc-project", repo: "oxc-factory" };
+  const tip = "5".repeat(40);
+  const parent = "5".repeat(40);
+
+  function read(): ApprovedBranch {
+    return {
+      tip,
+      approvedSha: APPROVED_SHA,
+      approvalCommit: APPROVAL_SHA,
+      board: APPROVED_TEXT,
+      approvedBoard: APPROVED_TEXT,
+      approval: APPROVAL_TEXT,
+      status: null,
+      boardBlob: "6".repeat(40),
+      approvalBlob: "7".repeat(40),
+    };
+  }
+
+  /** A client that records the write, so a test can read what it committed. */
+  function recordingClient() {
+    const calls: {
+      tree?: { tree: { path: string; sha?: string; content?: string }[] };
+      commit?: { message: string; tree: string; parents: string[] };
+      ref?: { repositoryId: string; refUpdates: Record<string, unknown>[] };
+    } = {};
+    const github = {
+      rest: {
+        git: {
+          createTree: async (args: {
+            tree: { path: string; sha?: string; content?: string }[];
+          }) => {
+            calls.tree = args;
+            return { data: { sha: "8".repeat(40) } };
+          },
+          getCommit: async () => ({
+            data: { tree: { sha: "9".repeat(40) }, parents: [{ sha: parent }] },
+          }),
+          createCommit: async (args: { message: string; tree: string; parents: string[] }) => {
+            calls.commit = args;
+            return { data: { sha: "a".repeat(40) } };
+          },
+        },
+      },
+      graphql: async (
+        _query: string,
+        variables: { repositoryId: string; refUpdates: Record<string, unknown>[] },
+      ) => {
+        calls.ref = variables;
+        return {};
+      },
+    } as unknown as Octokit;
+    return { github, calls };
+  }
+
+  function write(github: Octokit, board: string, status: BuildStatus) {
+    return writeAmend(github, ref, {
+      repositoryId: "R_1",
+      issue: BOARD_ISSUE,
+      read: read(),
+      parent,
+      policy: NO_POLICY,
+      board,
+      status,
+      message: "Amend t01",
+    });
+  }
+
+  it("commits board.json and status.json in one commit, keeping the approval.json blob", async () => {
+    const change = approvedBoard({
+      tasks: [{ ...APPROVED_BOARD.tasks[0]!, title: "Task t01, fixed" }, APPROVED_BOARD.tasks[1]!],
+      amend: [amendEntry(10, ["t01"])],
+      plans_read_through: 10,
+    });
+    const { text, status } = amended(change);
+    const { github, calls } = recordingClient();
+    expect(await write(github, text, initialStatus(change, APPROVED_SHA, 1000))).toBe(
+      "a".repeat(40),
+    );
+    expect(calls.tree?.tree).toEqual([
+      { path: "board.json", mode: "100644", type: "blob", content: text },
+      { path: "approval.json", mode: "100644", type: "blob", sha: "7".repeat(40) },
+      { path: "status.json", mode: "100644", type: "blob", content: status },
+    ]);
+    // One commit on top of the tip it read, and the branch moves there by compare-and-swap.
+    expect(calls.commit?.parents).toEqual([parent]);
+    expect(calls.ref?.refUpdates).toEqual([
+      {
+        name: `refs/heads/${planBranch(BOARD_ISSUE)}`,
+        beforeOid: parent,
+        afterOid: "a".repeat(40),
+        force: true,
+      },
+    ]);
+  });
+
+  it("publishes a mark-only update, when a refused comment advanced the mark alone", async () => {
+    const marked = approvedBoard({ plans_read_through: 10 });
+    const { github, calls } = recordingClient();
+    await write(github, JSON.stringify(marked, null, 2), initialStatus(marked, APPROVED_SHA, 1000));
+    expect(calls.tree?.tree.map((entry) => entry.path)).toEqual([
+      "board.json",
+      "approval.json",
+      "status.json",
+    ]);
+  });
+
+  it("refuses a board the approval's check fails, before writing anything", async () => {
+    const { github, calls } = recordingClient();
+    const unapproved = approvedBoard({
+      tasks: [{ ...APPROVED_BOARD.tasks[0]!, title: "Task t01, fixed" }, APPROVED_BOARD.tasks[1]!],
+    });
+    await expect(
+      write(
+        github,
+        JSON.stringify(unapproved, null, 2),
+        initialStatus(unapproved, APPROVED_SHA, 1000),
+      ),
+    ).rejects.toThrow(/Refusing to write board\.json: t01: changes/);
+    // A status that lists another board's tasks is refused too.
+    const change = approvedBoard({ plans_read_through: 10 });
+    const otherBoard = approvedBoard({ tasks: [APPROVED_BOARD.tasks[0]!] });
+    await expect(
+      write(github, JSON.stringify(change, null, 2), initialStatus(otherBoard, APPROVED_SHA, 1000)),
+    ).rejects.toThrow(/Refusing to write board\.json/);
+    expect(calls.tree).toBeUndefined();
   });
 });

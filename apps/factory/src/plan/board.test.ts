@@ -927,6 +927,62 @@ describe("checkBoard", () => {
     });
   });
 
+  it("keeps the amend record and its /plan mark, and refuses a record that does not hold", () => {
+    const entry = (comment: number, id: string) => ({
+      comment,
+      by: "alice",
+      run: `amend-42-${comment}`,
+      record: { named: [id], follow_ons: [], adds: [], drops: [] },
+    });
+    const amended = { ...board(), amend: [entry(10, "t01")], plans_read_through: 10 };
+    expect(checkBoard(JSON.stringify(amended), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: amended,
+    });
+    const second = {
+      ...amended,
+      amend: [entry(10, "t01"), entry(11, "t02")],
+      plans_read_through: 12,
+    };
+    expect(checkBoard(JSON.stringify(second), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: second,
+    });
+    // The record is cumulative, oldest first, each comment once.
+    const reordered = {
+      ...amended,
+      amend: [entry(11, "t01"), entry(10, "t02")],
+      plans_read_through: 11,
+    };
+    expect(checkBoard(JSON.stringify(reordered), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: [expect.stringContaining("amend.1 records comment 10, after amend.0's 11")],
+    });
+    // A recorded amend's comment is one an amend run has handled.
+    expect(
+      checkBoard(JSON.stringify({ ...amended, plans_read_through: 9 }), expected, NO_POLICY),
+    ).toEqual({
+      ok: false,
+      errors: [expect.stringContaining("plans_read_through is 9")],
+    });
+    const unmarked = { ...board(), amend: [entry(10, "t01")] };
+    expect(checkBoard(JSON.stringify(unmarked), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: [expect.stringContaining("plans_read_through is absent")],
+    });
+    // Every id it names is a task's.
+    const bad = {
+      ...amended,
+      amend: [
+        { ...entry(10, "t01"), record: { named: ["x1"], follow_ons: [], adds: [], drops: [] } },
+      ],
+    };
+    expect(checkBoard(JSON.stringify(bad), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: [expect.stringContaining("amend.0 names x1, not a task id")],
+    });
+  });
+
   it("refuses a board the policy has since changed", () => {
     const text = JSON.stringify(board());
     const policy = { ...NO_POLICY, triage_forbidden: ["docs/"] };
