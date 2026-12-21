@@ -104,14 +104,14 @@ const overlappingPlan = {
   ],
 };
 
-function planOutcome(plan: unknown, finished = true): EvalOutcome {
+function planOutcome(plan: unknown, finished = true, loads: readonly string[] = []): EvalOutcome {
   return {
     case: "plan-43",
     agent: "plan",
     model: MODEL,
     finished,
     reason: finished ? "" : "the model failed the call",
-    plan: { plan, policy: NO_POLICY },
+    plan: { plan, policy: NO_POLICY, loads },
   };
 }
 
@@ -133,6 +133,7 @@ function changeOutcome(
 
 const goodChange: ChangeRun = {
   built: true,
+  loads: [],
   steps: { steps: 40, budget: 175 },
   verdict: "approve",
   fix: null,
@@ -159,6 +160,7 @@ describe("scoreCase on a plan case", () => {
       criteria: [
         { criterion: "finished", passed: true, reason: "" },
         { criterion: "plan-valid", passed: true, reason: "" },
+        { criterion: "skills-loaded", passed: true, reason: "" },
       ],
       passed: true,
     });
@@ -170,6 +172,7 @@ describe("scoreCase on a plan case", () => {
     expect(score.criteria).toEqual([
       { criterion: "finished", passed: true, reason: "" },
       { criterion: "plan-valid", passed: false, reason: expect.stringMatching(/overlap/) },
+      { criterion: "skills-loaded", passed: true, reason: "" },
     ]);
     expect(score.criteria[1]?.reason).toMatch(/^validatePlan\(\) failed: /);
   });
@@ -180,6 +183,7 @@ describe("scoreCase on a plan case", () => {
     expect(score.criteria).toEqual([
       { criterion: "finished", passed: false, reason: "the model failed the call" },
       { criterion: "plan-valid", passed: false, reason: "the run did not finish" },
+      { criterion: "skills-loaded", passed: false, reason: "the run did not finish" },
     ]);
   });
 
@@ -211,6 +215,7 @@ describe("scoreCase on a build case", () => {
         { criterion: "finished", passed: true, reason: "" },
         { criterion: "built-in-budget", passed: true, reason: "" },
         { criterion: "review-verdict", passed: true, reason: "" },
+        { criterion: "skills-loaded", passed: true, reason: "" },
         { criterion: "ready", passed: true, reason: "" },
       ],
       passed: true,
@@ -284,7 +289,7 @@ describe("scoreCase on a build case", () => {
       buildCase,
       changeOutcome("build-43-t01", { ...goodChange, ready: false }),
     );
-    expect(score.criteria[3]).toEqual({
+    expect(score.criteria[4]).toEqual({
       criterion: "ready",
       passed: false,
       reason: "vp run ready failed on the change",
@@ -298,9 +303,11 @@ describe("scoreCase on a build case", () => {
       false,
       false,
       false,
+      false,
     ]);
     expect(score.criteria[0]?.reason).toBe("the model failed the call");
     expect(score.criteria.slice(1).map((criterion) => criterion.reason)).toEqual([
+      "the run did not finish",
       "the run did not finish",
       "the run did not finish",
       "the run did not finish",
@@ -319,6 +326,7 @@ describe("scoreCase on a fix-round case", () => {
     );
     expect(score.criteria.map((criterion) => criterion.criterion)).toEqual(FIX_CRITERIA);
     expect(score.criteria.map((criterion) => criterion.passed)).toEqual([
+      true,
       true,
       true,
       true,
@@ -446,6 +454,7 @@ describe("scoreCase on a fix-round case", () => {
       false,
       false,
       false,
+      false,
     ]);
     expect(score.criteria[3]?.reason).toBe("the run did not finish");
   });
@@ -459,9 +468,100 @@ describe("scoreCase on a triage case", () => {
       "finished",
       "built-in-budget",
       "review-verdict",
+      "skills-loaded",
       "ready",
     ]);
     expect(score.passed).toBe(true);
+  });
+});
+
+describe("scoreCase on skills-loaded", () => {
+  /** The build case, expecting exactly the skills `loads` names. */
+  function expecting(loads: readonly string[]): ChangeCase {
+    return { ...buildCase, expected: { kind: "change", verdict: "approve", loads } };
+  }
+
+  it("passes when the turn loaded exactly the skills the case expects", () => {
+    const score = scoreCase(
+      expecting(["workers-test"]),
+      changeOutcome("build-43-t01", { ...goodChange, loads: ["workers-test"] }),
+    );
+    expect(score.criteria.find((one) => one.criterion === "skills-loaded")).toEqual({
+      criterion: "skills-loaded",
+      passed: true,
+      reason: "",
+    });
+    expect(score.passed).toBe(true);
+  });
+
+  it("fails a run that loads everything the case does not expect", () => {
+    const score = scoreCase(
+      expecting([]),
+      changeOutcome("build-43-t01", { ...goodChange, loads: ["workers-test", "lint"] }),
+    );
+    expect(score.criteria.find((one) => one.criterion === "skills-loaded")).toEqual({
+      criterion: "skills-loaded",
+      passed: false,
+      reason: "the turn loaded lint, workers-test; the case expects (none)",
+    });
+    expect(score.passed).toBe(false);
+  });
+
+  it("fails a superset and a missing load, since the set must be equal", () => {
+    const extra = scoreCase(
+      expecting(["workers-test"]),
+      changeOutcome("build-43-t01", { ...goodChange, loads: ["lint", "workers-test"] }),
+    );
+    expect(extra.criteria.find((one) => one.criterion === "skills-loaded")?.reason).toBe(
+      "the turn loaded lint, workers-test; the case expects workers-test",
+    );
+    const missing = scoreCase(
+      expecting(["workers-test"]),
+      changeOutcome("build-43-t01", { ...goodChange, loads: [] }),
+    );
+    expect(missing.criteria.find((one) => one.criterion === "skills-loaded")?.reason).toBe(
+      "the turn loaded (none); the case expects workers-test",
+    );
+  });
+
+  it("counts a skill loaded twice in a turn once", () => {
+    const score = scoreCase(
+      expecting(["workers-test"]),
+      changeOutcome("build-43-t01", { ...goodChange, loads: ["workers-test", "workers-test"] }),
+    );
+    expect(score.criteria.find((one) => one.criterion === "skills-loaded")?.passed).toBe(true);
+  });
+
+  it("scores a plan case on the loads before its report", () => {
+    const entry: PlanCase = { ...planCase, expected: { kind: "plan", loads: ["workers-test"] } };
+    const loaded = scoreCase(entry, planOutcome(validPlan, true, ["workers-test"]));
+    expect(loaded.criteria[2]).toEqual({ criterion: "skills-loaded", passed: true, reason: "" });
+    const none = scoreCase(entry, planOutcome(validPlan));
+    expect(none.criteria[2]).toEqual({
+      criterion: "skills-loaded",
+      passed: false,
+      reason: "the turn loaded (none); the case expects workers-test",
+    });
+  });
+
+  it("scores a fix-round case on its own fix turn's loads", () => {
+    const entry: FixCase = {
+      ...fixCase,
+      expected: { kind: "change", verdict: "approve", loads: [] },
+    };
+    const score = scoreCase(
+      entry,
+      changeOutcome("build-43-t01-f1", {
+        ...goodChange,
+        loads: ["workers-test"],
+        fix: reReview(RESOLVED),
+      }),
+    );
+    expect(score.criteria.find((one) => one.criterion === "skills-loaded")).toEqual({
+      criterion: "skills-loaded",
+      passed: false,
+      reason: "the turn loaded workers-test; the case expects (none)",
+    });
   });
 });
 
@@ -492,6 +592,7 @@ describe("scoreCase's pairing", () => {
       "review-verdict",
       "findings-resolved",
       "no-new-blocking",
+      "skills-loaded",
       "ready",
     ]);
   });
@@ -505,6 +606,7 @@ describe("scoreCase's pairing", () => {
       "review-verdict",
       "findings-resolved",
       "no-new-blocking",
+      "skills-loaded",
       "ready",
     ]);
   });

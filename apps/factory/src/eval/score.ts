@@ -16,6 +16,7 @@ import {
   type FixCase,
   isFixCase,
   knownText,
+  type PlanCase,
 } from "./case.ts";
 import { caseReReview } from "./change.ts";
 
@@ -23,6 +24,8 @@ import { caseReReview } from "./change.ts";
 export interface PlanRun {
   /** The plan output the planner returned the first time, before any fix it was asked for. */
   plan: unknown;
+  /** The skills the turn loaded before its report, oldest first (`skills-loaded` reads them). */
+  loads: readonly string[];
   /** The repository's policy at the case's commit, which `validatePlan()` reads. */
   policy: RepoPolicy;
   /** The names at the repository's root at the case's commit (`validatePlan()`'s `root`). */
@@ -33,6 +36,11 @@ export interface PlanRun {
 export interface ChangeRun {
   /** Whether the run built the change, by the build agent's report. */
   built: boolean;
+  /**
+   * The skills the turn loaded before its first `write_file`, oldest first: the fix round's
+   * loads, for a fix-round case, so `skills-loaded` reads the round's own turn.
+   */
+  loads: readonly string[];
   /** The model calls of the turn that did the work, as the agent counted them (`TurnSteps`). */
   steps: TurnSteps | null;
   /** The verdict a review recorded on the change's head, or null when none did. */
@@ -80,6 +88,12 @@ export const CRITERIA = [
   "findings-resolved",
   /** A fix-round case: the re-review raised no blocking finding of its own. */
   "no-new-blocking",
+  /**
+   * Every case: the skills the turn loaded before its first `write_file` (a plan case: before
+   * its report) are exactly the case's `expected.loads`. It measures a run: no factory check
+   * reads it.
+   */
+  "skills-loaded",
   /** A build or triage case: `vp run ready` passed on the change. */
   "ready",
 ] as const;
@@ -88,9 +102,9 @@ export type Criterion = (typeof CRITERIA)[number];
 
 /** The criteria each agent's cases are scored on: a plan's board, or a change and its review. */
 export const CASE_CRITERIA: Readonly<Record<EvalAgent, readonly Criterion[]>> = {
-  plan: ["finished", "plan-valid"],
-  build: ["finished", "built-in-budget", "review-verdict", "ready"],
-  triage: ["finished", "built-in-budget", "review-verdict", "ready"],
+  plan: ["finished", "plan-valid", "skills-loaded"],
+  build: ["finished", "built-in-budget", "review-verdict", "skills-loaded", "ready"],
+  triage: ["finished", "built-in-budget", "review-verdict", "skills-loaded", "ready"],
 };
 
 /**
@@ -103,6 +117,7 @@ export const FIX_CRITERIA: readonly Criterion[] = [
   "review-verdict",
   "findings-resolved",
   "no-new-blocking",
+  "skills-loaded",
   "ready",
 ];
 
@@ -141,7 +156,7 @@ export function scoreCase(entry: EvalCase, outcome: EvalOutcome): CaseScore {
   }
   const criteria =
     entry.agent === "plan"
-      ? planCriteria(planOutcome(outcome))
+      ? planCriteria(entry, planOutcome(outcome))
       : changeCriteria(entry, changeOutcome(outcome));
   return {
     id: entry.id,
@@ -163,8 +178,12 @@ function changeOutcome(outcome: EvalOutcome): ChangeOutcome {
   return outcome;
 }
 
-function planCriteria(outcome: PlanOutcome): CriterionResult[] {
-  return [finishedResult(outcome), planResult(outcome)];
+function planCriteria(entry: PlanCase, outcome: PlanOutcome): CriterionResult[] {
+  return [
+    finishedResult(outcome),
+    planResult(outcome),
+    skillsResult(entry, outcome, outcome.plan?.loads ?? null),
+  ];
 }
 
 function changeCriteria(entry: ChangeCase, outcome: ChangeOutcome): CriterionResult[] {
@@ -172,6 +191,7 @@ function changeCriteria(entry: ChangeCase, outcome: ChangeOutcome): CriterionRes
   if (isFixCase(entry)) {
     criteria.push(findingsResult(entry, outcome), blockingResult(entry, outcome));
   }
+  criteria.push(skillsResult(entry, outcome, outcome.change?.loads ?? null));
   criteria.push(readyResult(outcome));
   return criteria;
 }
@@ -295,6 +315,41 @@ function blockingResult(entry: FixCase, outcome: ChangeOutcome): CriterionResult
     );
   }
   return passed("no-new-blocking");
+}
+
+/** Whether two lists name the same skills: a set's order says nothing, and a repeat says nothing. */
+function sameSkills(loaded: readonly string[], expected: readonly string[]): boolean {
+  const one = new Set(loaded);
+  const other = new Set(expected);
+  if (one.size !== other.size) return false;
+  for (const name of one) if (!other.has(name)) return false;
+  return true;
+}
+
+/** Skill names for a failure's reason, sorted, or `(none)` when the set is empty. */
+function listed(names: readonly string[]): string {
+  const set = [...new Set(names)].sort();
+  return set.length === 0 ? "(none)" : set.join(", ");
+}
+
+/**
+ * `skills-loaded`: the skills the turn loaded before it started the work are exactly the case's
+ * `expected.loads`, not a superset of them. A run that loads every skill its prompt lists read
+ * ones that do not apply, so it fails a case that expects none. An absent `expected.loads`
+ * expects no loads at all.
+ */
+function skillsResult(
+  entry: EvalCase,
+  outcome: EvalOutcome,
+  loads: readonly string[] | null,
+): CriterionResult {
+  if (!outcome.finished || loads === null) return missing(outcome, "skills-loaded");
+  const expected = entry.expected.loads ?? [];
+  if (sameSkills(loads, expected)) return passed("skills-loaded");
+  return failed(
+    "skills-loaded",
+    `the turn loaded ${listed(loads)}; the case expects ${listed(expected)}`,
+  );
 }
 
 function readyResult(outcome: ChangeOutcome): CriterionResult {

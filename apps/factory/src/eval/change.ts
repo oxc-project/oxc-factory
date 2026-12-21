@@ -35,6 +35,7 @@ import {
   type Review,
   type Verdict,
 } from "../review/report.ts";
+import type { SkillIndexEntry } from "../skills.ts";
 import { isFixCase, type CaseFix, type ChangeCase, type FixCase } from "./case.ts";
 import { readToolInput } from "./tools.ts";
 
@@ -144,12 +145,18 @@ export function changePrompt(input: {
   entry: ChangeCase;
   /** The repository's build skill at the case's commit, as the prompt shows it. */
   skill: string;
+  /**
+   * The skills the turn may load with `load_skill`, as the `<skills>` block lists them: the
+   * case's, and the extras at its clone (`turnSkills()` in `./skills.ts`). Absent when it has
+   * none, so a prompt with no extras reads as it did before.
+   */
+  index?: readonly SkillIndexEntry[];
   /** The board the case builds: a build case's approved board, or a triage case's bug board. */
   board: Board | null;
   /** The turn's step budget, which the implement prompt states. */
   steps: number;
 }): ChangePrompt {
-  const { entry, skill, board, steps } = input;
+  const { entry, skill, index, board, steps } = input;
   const id = caseTask(entry);
   const task = board === null ? null : boardTask(board, id);
   if (board === null || task === null) {
@@ -164,6 +171,7 @@ export function changePrompt(input: {
       // A fix round's workspace is the head the review asked to change; a build's is the case's commit.
       headSha: fix?.head ?? entry.commit,
       skill,
+      ...(index === undefined ? {} : { index }),
       issue: entry.input.issue,
       summary: board.summary,
       task,

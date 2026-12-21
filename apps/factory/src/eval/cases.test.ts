@@ -82,6 +82,44 @@ describe("the eval's cases", () => {
     }
   });
 
+  it("holds the workers-test cases: one where the skill applies, and one where it does not", () => {
+    const cases = loaded();
+    const applies = cases.find((entry) => entry.id === "build-107-t04-skills");
+    expect(applies?.commit).toBe("7eef7fdad5694153cb980ba08a63e3284e809659");
+    expect(applies?.known).toEqual({
+      kind: "merge",
+      pullRequest: 116,
+      mergeCommit: "9134d48fa05816c66c169f5087c8812ba5108005",
+    });
+    expect(applies?.skills?.map((skill) => skill.name)).toEqual(["workers-test"]);
+    expect(applies?.expected.loads).toEqual(["workers-test"]);
+
+    const doesNot = cases.find((entry) => entry.id === "build-173-t01-f2-skills");
+    expect(doesNot?.commit).toBe("8bef54cd49ed5dc8aa164280c5e2b488aba303c5");
+    expect(doesNot?.known).toEqual({
+      kind: "merge",
+      pullRequest: 178,
+      mergeCommit: "3204b9a3508b8edd21666e285fac41575b38ec6b",
+    });
+    expect(doesNot?.skills?.map((skill) => skill.name)).toEqual(["workers-test"]);
+    expect(doesNot?.expected.loads).toEqual([]);
+    // A fix-round case: the criterion is scored on that fix turn's loads.
+    expect(isFixCase(doesNot!)).toBe(true);
+  });
+
+  it("expects only loads its own skills can answer, so a case never measures a typo", () => {
+    for (const entry of loaded()) {
+      const carried = (entry.skills ?? []).map((skill) => skill.name);
+      for (const name of entry.expected.loads ?? []) expect(carried).toContain(name);
+      // A case's skill states a name, a description and a body, as a skill file's front matter does.
+      for (const skill of entry.skills ?? []) {
+        expect(skill.name).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+        expect(skill.description.length).toBeLessThanOrEqual(300);
+        expect(skill.body.trim()).not.toBe("");
+      }
+    }
+  });
+
   it("records the input, the commit it runs against and the known good outcome as data", () => {
     for (const entry of loaded()) {
       expect(entry.commit).toMatch(/^[0-9a-f]{40}$/);

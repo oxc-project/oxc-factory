@@ -1,7 +1,7 @@
 /**
  * The eval's case format: one recorded input from the factory's own history, the commit it runs
- * against, the known good outcome the history ended with, the outcome a good run ends with, and
- * the caps the run is held to. `loadCases()` validates every case before a run starts, so a case
+ * against, the known good outcome the history ended with, the outcome a good run ends with (the
+ * skills its turn loads included), the skills the case carries, and the caps the run is held to. `loadCases()` validates every case before a run starts, so a case
  * that cannot be scored costs no model call.
  *
  * Pure: the runner reads the cases' directory (the eval's only files) and passes its files here,
@@ -10,6 +10,7 @@
 import { z } from "zod";
 import { MAX_FIX_FINDINGS, MAX_FIX_TEXT, type FixFindings } from "../review/planned.ts";
 import type { Verdict } from "../review/report.ts";
+import { MAX_DESCRIPTION_CHARS, MAX_INDEX_SKILLS, MAX_LOADS_PER_TURN } from "../skills.ts";
 
 /** The agents the eval runs a case through. */
 export const EVAL_AGENTS = ["plan", "build", "triage"] as const;
@@ -37,6 +38,8 @@ const COMMIT = /^[0-9a-f]{40}$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** A task id on an approved board. */
 const TASK_ID = /^t\d{2}$/;
+/** A skill's name, as its folder gives it: lowercase words joined by dashes. */
+const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** The limits a case's run is held to, as the factory holds a real run. */
 export interface EvalCaps {
@@ -96,12 +99,33 @@ export interface CaseFix {
   review: FixFindings;
 }
 
+/**
+ * A skill a case carries, as `.agents/skills/<agent>/<name>/SKILL.md` would state it: the front
+ * matter's name and description, and the body. The case's skills stand in for the factory's own
+ * at the case's commit, where the skill may not exist yet (`turnSkills()` in `./skills.ts`).
+ */
+export interface CaseSkill {
+  /** The name `load_skill` takes; it must be the name of the skill's folder. */
+  name: string;
+  /** What the skill is for, at most `MAX_DESCRIPTION_CHARS` characters. */
+  description: string;
+  /** The skill's text, as `load_skill` answers it. */
+  body: string;
+}
+
+/**
+ * The skills a turn loaded before the turn's first `write_file` (a plan turn: before its
+ * report), as the case records them: the set `skills-loaded` is measured against. Absent means
+ * the turn loads none.
+ */
+export type EvalLoads = readonly string[];
+
 /** What a good run of a case ends with. */
 export type EvalExpectation =
   /** A plan case: a board that passes `validatePlan()` the first time it is checked. */
-  | { kind: "plan" }
+  | { kind: "plan"; loads?: EvalLoads }
   /** A build or triage case: the verdict a review ends the change with. */
-  | { kind: "change"; verdict: Verdict };
+  | { kind: "change"; verdict: Verdict; loads?: EvalLoads };
 
 interface CaseBase {
   /** The case's name, unique in the set. */
@@ -112,18 +136,20 @@ interface CaseBase {
   /** What the factory's history ended with: the approved board, or the merged change. */
   known: EvalKnown;
   caps: EvalCaps;
+  /** The skills the case carries, which its turn may load with `load_skill`. */
+  skills?: readonly CaseSkill[];
 }
 
 /** A plan case: a direction issue the planner turns into a board. */
 export interface PlanCase extends CaseBase {
   agent: "plan";
-  expected: { kind: "plan" };
+  expected: { kind: "plan"; loads?: EvalLoads };
 }
 
 /** A build case: the implement turn of one task on an approved board. */
 export interface BuildCase extends CaseBase {
   agent: "build";
-  expected: { kind: "change"; verdict: Verdict };
+  expected: { kind: "change"; verdict: Verdict; loads?: EvalLoads };
   /**
    * The fix round the case records, for a change whose history took a round that a review's
    * findings started (never a conflict's or a writer's round, which have no findings): the run
@@ -139,7 +165,7 @@ export interface BuildCase extends CaseBase {
  */
 export interface TriageCase extends CaseBase {
   agent: "triage";
-  expected: { kind: "change"; verdict: Verdict };
+  expected: { kind: "change"; verdict: Verdict; loads?: EvalLoads };
 }
 
 /** A build or triage case: a task to build, or an issue to fix, whose change is reviewed. */
@@ -218,9 +244,37 @@ const fixSchema = z
   })
   .strict();
 
+/** The skills a turn may load, by name: the set `skills-loaded` measures the run's loads against. */
+const loadsSchema = z
+  .array(z.string().regex(SKILL_NAME, "must be lowercase words joined by dashes"))
+  .max(MAX_LOADS_PER_TURN);
+
+/** A skill a case carries (`CaseSkill`), with the limits `buildSkills()` would hold it to. */
+const caseSkillSchema = z
+  .object({
+    name: z.string().regex(SKILL_NAME, "must be lowercase words joined by dashes"),
+    description: z.string().trim().min(1).max(MAX_DESCRIPTION_CHARS),
+    body: z.string().trim().min(1),
+  })
+  .strict();
+
+const skillsSchema = z
+  .array(caseSkillSchema)
+  .max(MAX_INDEX_SKILLS)
+  .refine(
+    (skills) => new Set(skills.map((skill) => skill.name)).size === skills.length,
+    "must not name one skill twice",
+  );
+
 const expectedSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("plan") }).strict(),
-  z.object({ kind: z.literal("change"), verdict: z.enum(EVAL_VERDICTS) }).strict(),
+  z.object({ kind: z.literal("plan"), loads: loadsSchema.optional() }).strict(),
+  z
+    .object({
+      kind: z.literal("change"),
+      verdict: z.enum(EVAL_VERDICTS),
+      loads: loadsSchema.optional(),
+    })
+    .strict(),
 ]);
 
 const caseSchema = z
@@ -233,6 +287,7 @@ const caseSchema = z
     known: knownSchema,
     caps: capsSchema,
     fix: fixSchema.optional(),
+    skills: skillsSchema.optional(),
   })
   .strict();
 
@@ -264,7 +319,8 @@ export function knownText(known: EvalKnown): string {
  * case expects a plan, a build or triage case a change and its verdict), that a plan case records
  * the approved board while a build or triage case records the change that merged, that a build
  * case names its board and task while the others name none, and that a fix round is a build
- * case's, with at least one fix round in its caps.
+ * case's, with at least one fix round in its caps. A case may carry `skills` and the names
+ * `expected.loads` measures its turn's loads against, whichever agent's case it is.
  */
 export function parseCase(text: string): CaseCheck {
   let json: unknown;
@@ -290,6 +346,7 @@ export function parseCase(text: string): CaseCheck {
     commit: value.commit,
     input: value.input,
     caps: value.caps,
+    ...(value.skills === undefined ? {} : { skills: value.skills }),
   };
   if (value.agent === "plan") {
     if (value.known.kind !== "board") {
@@ -297,7 +354,15 @@ export function parseCase(text: string): CaseCheck {
     }
     return {
       ok: true,
-      case: { ...base, known: value.known, agent: "plan", expected: { kind: "plan" } },
+      case: {
+        ...base,
+        known: value.known,
+        agent: "plan",
+        expected: {
+          kind: "plan",
+          ...(value.expected.loads === undefined ? {} : { loads: value.expected.loads }),
+        },
+      },
     };
   }
   if (value.known.kind !== "merge") {

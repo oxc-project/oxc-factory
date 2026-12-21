@@ -28,11 +28,14 @@ import type { EvalMessage, EvalModel, EvalModelRequest, EvalToolCall } from "./h
 import {
   FETCH_URL,
   FETCH_URL_DESCRIPTION,
+  LOAD_SKILL,
+  LOAD_SKILL_DESCRIPTION,
   RUN_COMMAND,
   RUN_COMMAND_DESCRIPTION,
   WRITE_FILE,
   WRITE_FILE_DESCRIPTION,
   fetchUrlInput,
+  loadSkillInput,
   runCommandInput,
   writeFileInput,
 } from "./tools.ts";
@@ -75,14 +78,16 @@ export function gatewayCredentials(
 }
 
 /**
- * The workspace tools a call may be offered, by name, with the agent's descriptions and schemas.
- * They have no `execute`: the harness runs each call in the clone, so the model's step ends with
- * the call rather than with a tool the client ran.
+ * The tools a call may be offered, by name, with the agent's descriptions and schemas: the three
+ * workspace tools and `load_skill`, which the harness answers from the case's skills. They have
+ * no `execute`: the harness runs each call in the clone, so the model's step ends with the call
+ * rather than with a tool the client ran.
  */
 const TOOL_DEFINITIONS: Readonly<Record<string, () => Tool>> = {
   [RUN_COMMAND]: () => tool({ description: RUN_COMMAND_DESCRIPTION, inputSchema: runCommandInput }),
   [WRITE_FILE]: () => tool({ description: WRITE_FILE_DESCRIPTION, inputSchema: writeFileInput }),
   [FETCH_URL]: () => tool({ description: FETCH_URL_DESCRIPTION, inputSchema: fetchUrlInput }),
+  [LOAD_SKILL]: () => tool({ description: LOAD_SKILL_DESCRIPTION, inputSchema: loadSkillInput }),
 };
 
 /**
@@ -91,7 +96,7 @@ const TOOL_DEFINITIONS: Readonly<Record<string, () => Tool>> = {
  * the build report, the fix report or the review. A name with no definition is left out, so the
  * model cannot call a tool the harness would not answer.
  */
-function gatewayTools(request: EvalModelRequest): ToolSet {
+export function gatewayTools(request: EvalModelRequest): ToolSet {
   const tools: ToolSet = {};
   for (const name of request.tools) {
     const definition = TOOL_DEFINITIONS[name];

@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { BOARD_FILE } from "../src/plan/board.ts";
 import { NO_POLICY, POLICY_PATH, type ParsedPolicy, parsePolicy } from "../src/policy.ts";
+import { SHARED_SKILL_FOLDER, SKILLS_DIR, type SkillAgent, type SkillFile } from "../src/skills.ts";
 import { assertFetchAllowed, truncateHead } from "../src/tools.ts";
 import type { CaseFile } from "../src/eval/case.ts";
 import {
@@ -237,6 +238,37 @@ export async function readSkill(root: string, path: string): Promise<string> {
     if ((error as { code?: string }).code === "ENOENT") return "";
     throw error;
   }
+}
+
+/**
+ * The extras at the case's clone for `agent`: every `.agents/skills/<agent>/<name>/SKILL.md` and
+ * `.agents/skills/shared/<name>/SKILL.md`, read as the repository's skills. They join the case's
+ * own in the turn's index (`turnSkills()` in `src/eval/skills.ts`), so a case measures a turn
+ * that meets the extras its commit has, and a folder with no `SKILL.md` is skipped, as the
+ * factory's own read skips it. The agent's folder holds its core skill's own `SKILL.md` beside
+ * its extras, so only a folder is a skill here. This is a different read from `readSkill()`:
+ * that one takes the one path a prompt names, and this one walks the two folders an extra can
+ * sit in.
+ */
+export async function readExtraSkills(root: string, agent: SkillAgent): Promise<SkillFile[]> {
+  const files: SkillFile[] = [];
+  for (const folder of [agent, SHARED_SKILL_FOLDER]) {
+    let names: string[];
+    try {
+      const entries = await readdir(join(root, SKILLS_DIR, folder), { withFileTypes: true });
+      names = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    } catch (error) {
+      if ((error as { code?: string }).code === "ENOENT") continue;
+      throw error;
+    }
+    for (const name of names.sort()) {
+      const path = `${SKILLS_DIR}/${folder}/${name}/SKILL.md`;
+      const text = await readSkill(root, path);
+      if (text.trim() === "") continue;
+      files.push({ path, text, source: "repo" });
+    }
+  }
+  return files;
 }
 
 export type BoardRead = { ok: true; text: string } | { ok: false; error: string };

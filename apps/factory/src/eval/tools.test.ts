@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
+import { LOAD_SKILL_TOOL } from "../skills.ts";
 import {
+  LOAD_SKILL,
+  LOAD_SKILL_DESCRIPTION,
   REPORT_PLAN,
   WORKSPACE_TOOL_NAMES,
   fetchUrlInput,
+  loadSkillInput,
   readToolInput,
   reportPlanInput,
   runCommandInput,
@@ -34,6 +38,20 @@ describe("the tools the plan agent's turn gives its model", () => {
       "fetch_url",
       "report_plan",
     ]);
+  });
+});
+
+describe("the load_skill tool", () => {
+  it("is the production tool, name and description, with its input schema", () => {
+    expect(LOAD_SKILL).toBe("load_skill");
+    expect(LOAD_SKILL).toBe(LOAD_SKILL_TOOL.name);
+    expect(LOAD_SKILL_DESCRIPTION).toBe(LOAD_SKILL_TOOL.description);
+    expect(readToolInput(loadSkillInput, { name: "workers-test" })).toEqual({
+      ok: true,
+      input: { name: "workers-test" },
+    });
+    expect(readToolInput(loadSkillInput, {}).ok).toBe(false);
+    expect(readToolInput(loadSkillInput, { name: 1 }).ok).toBe(false);
   });
 });
 

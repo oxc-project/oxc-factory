@@ -14,9 +14,18 @@
 import type { TurnSteps } from "../build/budget.ts";
 import type { Direction } from "../plan/direction.ts";
 import { SYSTEM_PROMPT, planPrompt } from "../plan/prompt.ts";
+import {
+  type BuiltSkills,
+  type SkillFile,
+  type SkillIndexEntry,
+  type SkillSet,
+  loadSkillAnswer,
+} from "../skills.ts";
 import type { ChangeCase, PlanCase } from "./case.ts";
+import { turnSkills } from "./skills.ts";
 import {
   FETCH_URL,
+  LOAD_SKILL,
   REPORT_PLAN,
   REPORT_TURN,
   type ReportTool,
@@ -24,6 +33,7 @@ import {
   WORKSPACE_TOOL_NAMES,
   WRITE_FILE,
   fetchUrlInput,
+  loadSkillInput,
   readToolInput,
   reportBuildTool,
   reportPlanInput,
@@ -33,15 +43,30 @@ import {
   writeFileInput,
 } from "./tools.ts";
 
-/** Every tool a plan turn's model may call, in the order the answer to an unknown one names them. */
-export const TURN_TOOLS = [...WORKSPACE_TOOL_NAMES, REPORT_PLAN] as const;
+/**
+ * The skills a change case's turn may load: the case's own, and the extras at its clone, which
+ * stand in the build agent's folder as the turn's prompt lists them and `load_skill` answers
+ * from them. The implement turn is the build agent's, for a triage case too.
+ */
+export function changeTurnSkills(
+  entry: ChangeCase,
+  cloneSkills: readonly SkillFile[] = [],
+): BuiltSkills {
+  return turnSkills({ agent: "build", caseSkills: entry.skills ?? [], cloneSkills });
+}
 
 /**
- * Every tool a change turn's model may call: the workspace tools and the report tool the
- * factory's `step.prompt` gives the turn: the build report's, for a triage case too, whose bug
- * the build agent builds (`CHANGE_REPORT_TOOLS`).
+ * Every tool a plan turn's model may call, in the order the answer to an unknown one names them:
+ * the workspace tools, `load_skill` (which every production turn has), and the plan's report.
  */
-export const CHANGE_TOOLS = [...WORKSPACE_TOOL_NAMES, REPORT_TURN] as const;
+export const TURN_TOOLS = [...WORKSPACE_TOOL_NAMES, LOAD_SKILL, REPORT_PLAN] as const;
+
+/**
+ * Every tool a change turn's model may call: the workspace tools, `load_skill`, and the report
+ * tool the factory's `step.prompt` gives the turn: the build report's, for a triage case too,
+ * whose bug the build agent builds (`CHANGE_REPORT_TOOLS`).
+ */
+export const CHANGE_TOOLS = [...WORKSPACE_TOOL_NAMES, LOAD_SKILL, REPORT_TURN] as const;
 
 /** The report tool each change turn ends in, with the schema its report must match. */
 export const CHANGE_REPORT_TOOLS: Readonly<Record<ChangeCase["agent"], ReportTool>> = {
@@ -125,12 +150,20 @@ export function caseDirection(entry: PlanCase): Direction {
   };
 }
 
-/** The plan step's prompt for a case: the repository, the skill, and the direction, wrapped. */
-export function planTurnPrompt(entry: PlanCase, skill: string): string {
+/**
+ * The plan step's prompt for a case: the repository, the skill, the index of the extras the turn
+ * may load (`turnSkills()`), and the direction, wrapped.
+ */
+export function planTurnPrompt(
+  entry: PlanCase,
+  skill: string,
+  index: readonly SkillIndexEntry[] = [],
+): string {
   return planPrompt({
     repo: entry.input.repo,
     headSha: entry.commit,
     skill,
+    index,
     direction: caseDirection(entry),
     previousBoard: null,
   });
@@ -145,6 +178,11 @@ export interface PlanTurnOptions {
   tools: EvalTools;
   /** The repository's plan skill, as the clone has it (`SKILL_PATH`). */
   skill: string;
+  /**
+   * The extras at the case's clone (`readExtraSkills()` in `scripts/local.ts`), which join the
+   * case's skills in the turn's index. None when absent, as a clone without extras has.
+   */
+  cloneSkills?: readonly SkillFile[];
   /** The most model calls the turn may make; the case's cap when absent. */
   limit?: number;
 }
@@ -159,6 +197,8 @@ export interface PlanTurn {
   reason: string;
   /** The model calls the turn made. */
   steps: number;
+  /** The skills the turn loaded before its report, oldest first: `skills-loaded` reads them. */
+  loads: readonly string[];
 }
 
 /**
@@ -172,8 +212,14 @@ export interface PlanTurn {
  */
 export async function runPlanTurn(options: PlanTurnOptions): Promise<PlanTurn> {
   const limit = options.limit ?? options.entry.caps.steps;
+  const turn = turnSkills({
+    agent: "plan",
+    caseSkills: options.entry.skills ?? [],
+    cloneSkills: options.cloneSkills ?? [],
+  });
+  const state: TurnSkills = { skills: turn.skills, loaded: [] };
   const messages: EvalMessage[] = [
-    { role: "user", text: planTurnPrompt(options.entry, options.skill) },
+    { role: "user", text: planTurnPrompt(options.entry, options.skill, turn.index) },
   ];
   let steps = 0;
   while (steps < limit) {
@@ -188,13 +234,16 @@ export async function runPlanTurn(options: PlanTurnOptions): Promise<PlanTurn> {
     for (const call of step.toolCalls) {
       if (call.name === REPORT_PLAN) {
         const reported = readToolInput(reportPlanInput, call.input);
-        if (!reported.ok) return { plan: null, finished: false, reason: reported.error, steps };
-        return { plan: reported.input, finished: true, reason: "", steps };
+        const loads = [...state.loaded];
+        if (!reported.ok) {
+          return { plan: null, finished: false, reason: reported.error, steps, loads };
+        }
+        return { plan: reported.input, finished: true, reason: "", steps, loads };
       }
       messages.push({
         role: "tool",
         call,
-        result: await runTool(call, options.tools, TURN_TOOLS),
+        result: await runTool(call, options.tools, TURN_TOOLS, state),
       });
     }
   }
@@ -203,6 +252,7 @@ export async function runPlanTurn(options: PlanTurnOptions): Promise<PlanTurn> {
     finished: false,
     reason: `the turn used its whole ${limit}-step budget without returning the plan`,
     steps,
+    loads: [...state.loaded],
   };
 }
 
@@ -217,6 +267,11 @@ export interface ChangeTurnOptions {
   system: string;
   /** The turn's prompt (`changePrompt()`): the implement step's. */
   prompt: string;
+  /**
+   * The skills the turn's `load_skill` answers from: the case's skills and the clone's, as
+   * `turnSkills()` built them for the prompt. None when absent, so a turn can load nothing.
+   */
+  skills?: SkillSet;
   /** The most model calls the turn may make; the case's cap when absent. */
   limit?: number;
 }
@@ -231,6 +286,11 @@ export interface ChangeTurn {
   reason: string;
   /** The model calls the turn made and its budget, as the build agent records them. */
   steps: TurnSteps;
+  /**
+   * The skills the turn loaded before its first `write_file`, oldest first: a load after the
+   * change started is not one the work read, and `skills-loaded` counts only these.
+   */
+  loads: readonly string[];
 }
 
 /**
@@ -244,7 +304,12 @@ export interface ChangeTurn {
 export async function runChangeTurn(options: ChangeTurnOptions): Promise<ChangeTurn> {
   const budget = options.limit ?? options.entry.caps.steps;
   const output = CHANGE_REPORT_TOOLS[options.entry.agent];
+  const state: TurnSkills = { skills: options.skills ?? {}, loaded: [] };
   const messages: EvalMessage[] = [{ role: "user", text: options.prompt }];
+  // The loads the turn had before its first write: the work read them, and the change started
+  // after them. Null until that write, so a turn that writes nothing counts every load.
+  let beforeWrite: readonly string[] | null = null;
+  const loads = (): readonly string[] => [...(beforeWrite ?? state.loaded)];
   let steps = 0;
   while (steps < budget) {
     steps += 1;
@@ -262,16 +327,24 @@ export async function runChangeTurn(options: ChangeTurnOptions): Promise<ChangeT
         finished: false,
         reason: `the turn answered with text alone, without calling ${output.name}`,
         steps: { steps, budget },
+        loads: loads(),
       };
     }
     for (const call of step.toolCalls) {
       if (call.name === output.name) {
-        return { report: call.input, finished: true, reason: "", steps: { steps, budget } };
+        return {
+          report: call.input,
+          finished: true,
+          reason: "",
+          steps: { steps, budget },
+          loads: loads(),
+        };
       }
+      if (call.name === WRITE_FILE && beforeWrite === null) beforeWrite = [...state.loaded];
       messages.push({
         role: "tool",
         call,
-        result: await runTool(call, options.tools, CHANGE_TOOLS),
+        result: await runTool(call, options.tools, CHANGE_TOOLS, state),
       });
     }
   }
@@ -280,6 +353,7 @@ export async function runChangeTurn(options: ChangeTurnOptions): Promise<ChangeT
     finished: false,
     reason: `the turn used its whole ${budget}-step budget without returning its report`,
     steps: { steps, budget },
+    loads: loads(),
   };
 }
 
@@ -336,7 +410,7 @@ export async function runReviewCall(options: ReviewCallOptions): Promise<ReviewC
       messages.push({
         role: "tool",
         call,
-        result: await runTool(call, options.tools, REVIEW_TOOLS),
+        result: await runTool(call, options.tools, REVIEW_TOOLS, noSkills()),
       });
     }
   }
@@ -347,15 +421,29 @@ export async function runReviewCall(options: ReviewCallOptions): Promise<ReviewC
   };
 }
 
+/** The skills a turn may load, and the loads it has made so far, oldest first. */
+interface TurnSkills {
+  skills: SkillSet;
+  loaded: string[];
+}
+
+/** A call with no skills to load: a review call, which is offered no `load_skill`. */
+function noSkills(): TurnSkills {
+  return { skills: {}, loaded: [] };
+}
+
 /**
  * Runs one tool call in the clone, answering the model with its result or its error. A tool the
  * step was not offered is refused, whatever it is: a review call has no `write_file`, and a turn
- * that calls one anyway must not reach the clone through the harness.
+ * that calls one anyway must not reach the clone through the harness. `load_skill` never touches
+ * the clone: it answers from the turn's skills with the factory's own `loadSkillAnswer()`, so an
+ * unknown name lists the names and a repeat in the turn says to read the copy above.
  */
 async function runTool(
   call: EvalToolCall,
   tools: EvalTools,
   names: readonly string[],
+  state: TurnSkills,
 ): Promise<string> {
   if (!names.includes(call.name)) return unknownTool(call.name, names);
   try {
@@ -374,6 +462,13 @@ async function runTool(
         const input = readToolInput(fetchUrlInput, call.input);
         if (!input.ok) return `Error: ${input.error}`;
         return await tools.fetchUrl(input.input.url);
+      }
+      case LOAD_SKILL: {
+        const input = readToolInput(loadSkillInput, call.input);
+        if (!input.ok) return `Error: ${input.error}`;
+        const answer = loadSkillAnswer(state.skills, state.loaded, input.input.name);
+        state.loaded = [...answer.loaded];
+        return answer.text;
       }
       default:
         return unknownTool(call.name, names);

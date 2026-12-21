@@ -1,12 +1,21 @@
 import { describe, expect, it } from "vite-plus/test";
+import { LOAD_SKILL_TOOL } from "../skills.ts";
 import type { EvalMessage } from "./harness.ts";
 import {
   ACCOUNT_ID_ENV,
   API_TOKEN_ENV,
   gatewayCredentials,
+  gatewayTools,
   toModelMessages,
   toToolCalls,
 } from "./gateway.ts";
+import {
+  LOAD_SKILL,
+  REPORT_PLAN,
+  RUN_COMMAND,
+  RUN_COMMAND_DESCRIPTION,
+  reportPlanTool,
+} from "./tools.ts";
 
 describe("gatewayCredentials", () => {
   it("reads the account and the token from the environment", () => {
@@ -29,6 +38,32 @@ describe("gatewayCredentials", () => {
       expect(token.error).not.toContain(ACCOUNT_ID_ENV);
     }
     expect(gatewayCredentials({ [ACCOUNT_ID_ENV]: " ", [API_TOKEN_ENV]: "token" }).ok).toBe(false);
+  });
+});
+
+describe("gatewayTools", () => {
+  it("offers load_skill with the production name, description and input", () => {
+    expect(LOAD_SKILL).toBe(LOAD_SKILL_TOOL.name);
+    const tools = gatewayTools({
+      system: "",
+      messages: [],
+      tools: [RUN_COMMAND, LOAD_SKILL],
+      output: reportPlanTool,
+    });
+    expect(Object.keys(tools)).toEqual([RUN_COMMAND, LOAD_SKILL, REPORT_PLAN]);
+    expect(tools[LOAD_SKILL]?.description).toBe(LOAD_SKILL_TOOL.description);
+    expect(tools[RUN_COMMAND]?.description).toBe(RUN_COMMAND_DESCRIPTION);
+    expect(tools[LOAD_SKILL]?.inputSchema).toBeDefined();
+  });
+
+  it("leaves out a tool its turn does not name, so the model cannot call one the harness refuses", () => {
+    const tools = gatewayTools({
+      system: "",
+      messages: [],
+      tools: [REPORT_PLAN],
+      output: reportPlanTool,
+    });
+    expect(Object.keys(tools)).toEqual([REPORT_PLAN]);
   });
 });
 
