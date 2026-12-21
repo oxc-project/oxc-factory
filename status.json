@@ -12,10 +12,10 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 4
+      "tasks": 5
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 9
     }
   },
@@ -69,7 +69,6 @@
       "state": "merged"
     },
     {
-      "already_done_claim": true,
       "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
@@ -80,8 +79,8 @@
       "head": null,
       "id": "t04",
       "pr": null,
-      "reason": "its claim that the task is already done failed the factory's check",
-      "state": "needs-person"
+      "reason": null,
+      "state": "merged"
     },
     {
       "attempt": 0,
@@ -112,7 +111,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -123,32 +122,7 @@
       "id": "t07",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/cloudflare.config.ts",
-          "apps/factory/src/workers-test/fakes/github.ts",
-          "apps/factory/src/workers-test/fakes/runs.test.ts",
-          "apps/factory/src/workers-test/runner/prepare.test.ts",
-          "apps/factory/src/workers-test/webhook/webhook.test.ts",
-          "apps/factory/src/workers-test/worker.ts",
-          "apps/factory/src/workers-test/workflows/amend.test.ts",
-          "apps/factory/src/workers-test/workflows/build.test.ts",
-          "apps/factory/src/workers-test/workflows/captain.test.ts",
-          "apps/factory/src/workers-test/workflows/closing.test.ts",
-          "apps/factory/src/workers-test/workflows/fix-command.test.ts",
-          "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
-          "apps/factory/src/workers-test/workflows/person-pr.test.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts",
-          "apps/factory/src/workers-test/workflows/re-review.test.ts",
-          "apps/factory/src/workers-test/workflows/rebase.test.ts",
-          "apps/factory/src/workers-test/workflows/repositories.test.ts",
-          "apps/factory/src/workers-test/workflows/second.test.ts",
-          "apps/factory/src/workers-test/workflows/sibling-merge.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
