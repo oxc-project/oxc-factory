@@ -19,7 +19,7 @@
       "total": 11
     }
   },
-  "sandbox_ms": 33921192,
+  "sandbox_ms": 34240106,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -63,7 +63,7 @@
     },
     {
       "attempt": 1,
-      "conflict_rounds": 1,
+      "conflict_rounds": 2,
       "failures": 0,
       "fix_cause": "conflict",
       "fix_rounds": 0,
