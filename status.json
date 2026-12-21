@@ -15,11 +15,11 @@
       "tasks": 4
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 7
     }
   },
-  "sandbox_ms": 8942726,
+  "sandbox_ms": 9445871,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -150,6 +150,7 @@
       "state": "waiting"
     },
     {
+      "already_done_claim": true,
       "attempt": 2,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
@@ -160,8 +161,8 @@
       "head": null,
       "id": "t07",
       "pr": null,
-      "reason": null,
-      "state": "building"
+      "reason": "its claim that the task is already done failed the factory's check",
+      "state": "needs-person"
     }
   ],
   "version": 1
