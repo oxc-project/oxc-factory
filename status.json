@@ -15,15 +15,16 @@
       "tasks": 0
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 9
     }
   },
-  "sandbox_ms": 46626334,
+  "sandbox_ms": 46902158,
   "state": "building",
   "stopped": null,
   "tasks": [
     {
+      "already_done_claim": true,
       "attempt": 2,
       "conflict_rounds": 0,
       "failures": 1,
@@ -32,8 +33,8 @@
       "head": null,
       "id": "t01",
       "pr": null,
-      "reason": null,
-      "state": "building"
+      "reason": "its claim that the task is already done failed the factory's check",
+      "state": "needs-person"
     },
     {
       "attempt": 0,
