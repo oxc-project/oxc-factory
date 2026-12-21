@@ -67,7 +67,7 @@ describe("the factory's bundled skills", () => {
   });
 
   it("ships a default for every core path", () => {
-    expect(CORE_SKILL_PATHS).toHaveLength(7);
+    expect(CORE_SKILL_PATHS).toHaveLength(6);
     for (const core of CORE_SKILL_PATHS) {
       const file = factoryCoreSkill(core);
       expect(file, core).not.toBeNull();

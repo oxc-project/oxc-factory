@@ -343,10 +343,6 @@ describe("renderCommands", () => {
     const triage = renderCommands("triage");
     for (const found of personTextsFor("triage")) expect(triage).toContain(`\`${found.text}\``);
     expect(triage).not.toContain(`\`${MERGE_COMMAND}\``);
-
-    // bump-deps' own pull request is reviewed like any other, and a maintainer may keep the
-    // factory off it; that is its share.
-    expect(renderCommands("bump-deps")).toContain(`\`${REVIEW_SKIP_LABEL}\``);
   });
 
   it("states each entry's fields in the rendered Markdown", () => {

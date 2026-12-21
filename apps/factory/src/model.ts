@@ -21,7 +21,7 @@ export interface AgentModels {
   readonly fallback: CloudflareLanguageModelId;
 }
 
-/** Every other agent's models (plan, triage, review, rebase, bump-deps): GLM-5.3, then DeepSeek. */
+/** Every other agent's models (plan, triage, review, rebase, captain): GLM-5.3, then DeepSeek. */
 export const DEFAULT_MODELS: AgentModels = { primary: GLM_5_3, fallback: DEEPSEEK_V4_1_FLASH };
 
 /** The build agent's models, for implementing a task and its fix rounds: DeepSeek, then GLM. */
@@ -44,17 +44,9 @@ export const MAX_MODELS_BYTES = 4 * 1024;
 
 /**
  * The names `FACTORY_MODELS` and a repository's `.agents/models.json` key their entries by: each
- * agent class's `snapshotName`, since `BumpAgent` has no `agentName`.
+ * agent class's `snapshotName`.
  */
-export const AGENT_NAMES = [
-  "build",
-  "bump-deps",
-  "captain",
-  "plan",
-  "rebase",
-  "review",
-  "triage",
-] as const;
+export const AGENT_NAMES = ["build", "captain", "plan", "rebase", "review", "triage"] as const;
 
 /**
  * A Workers AI model id, as `agents/models/ai-sdk` takes it. Its ids are a union of literals, so a

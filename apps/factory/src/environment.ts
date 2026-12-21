@@ -450,6 +450,10 @@ const configFields = {
   agents: z
     .strictObject({
       build: z.boolean().default(true),
+      /**
+       * The weekly dependency upgrade the cron and `POST /run` start (`WeeklyWorkflow`, #208),
+       * which the plan and build agents carry out: no agent of its own any more.
+       */
       "bump-deps": z.boolean().default(true),
       captain: z.boolean().default(true),
       plan: z.boolean().default(true),

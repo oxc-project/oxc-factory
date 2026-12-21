@@ -145,6 +145,7 @@ describe("parseEnvironment", () => {
     });
     expect(parsed.environment.review).toEqual({ scope: "all" });
     for (const name of AGENT_NAMES) expect(parsed.environment.agents[name]).toBe(true);
+    expect(parsed.environment.agents["bump-deps"]).toBe(true);
     expect(parsed.environment.agents.self_filing).toBe(false);
     expect(parsed.environment.self_filing_max_per_day).toBe(DEFAULT_FILED_PER_DAY);
   });
@@ -401,9 +402,10 @@ describe("parseEnvironment", () => {
 });
 
 describe("DEFAULT_CONFIG", () => {
-  it("names a switch for every agent the factory has, and self-filing's", () => {
+  it("names a switch for every agent the factory has, the weekly upgrade's and self-filing's", () => {
+    // `bump-deps` is no agent now: it switches the weekly upgrade the cron starts (#208).
     expect(Object.keys(DEFAULT_CONFIG.agents).sort()).toEqual(
-      [...AGENT_NAMES, "self_filing"].sort(),
+      [...AGENT_NAMES, "bump-deps", "self_filing"].sort(),
     );
   });
 

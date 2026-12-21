@@ -25,7 +25,6 @@ export default defineConfig({
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
     exports: {
-      BumpAgent: exports.durableObject({ storage: "sqlite" }),
       TriageAgent: exports.durableObject({ storage: "sqlite" }),
       ReviewAgent: exports.durableObject({ storage: "sqlite" }),
       CaptainAgent: exports.durableObject({ storage: "sqlite" }),
@@ -37,11 +36,6 @@ export default defineConfig({
       SnapshotRegistry: exports.durableObject({ storage: "sqlite" }),
       RunnerCoordinator: exports.durableObject({ storage: "sqlite" }),
       // The Workflow names are what the Worker looks runs up by; they match the production ones.
-      BumpDepsWorkflow: exports.workflow({
-        name: "bump-deps",
-        concurrency: { limit: 1 },
-        defaultRetention: RETENTION,
-      }),
       TriageWorkflow: exports.workflow({
         name: "triage",
         concurrency: { limit: 4 },
@@ -79,8 +73,7 @@ export default defineConfig({
       }),
     },
     env: {
-      // Agent bindings are named after their class (BumpAgent → BUMP_AGENT), as in production.
-      BUMP_AGENT: bindings.durableObject({ worker: WORKER, exportName: "BumpAgent" }),
+      // Agent bindings are named after their class (TriageAgent → TRIAGE_AGENT), as in production.
       TRIAGE_AGENT: bindings.durableObject({ worker: WORKER, exportName: "TriageAgent" }),
       REVIEW_AGENT: bindings.durableObject({ worker: WORKER, exportName: "ReviewAgent" }),
       CAPTAIN_AGENT: bindings.durableObject({ worker: WORKER, exportName: "CaptainAgent" }),
@@ -109,11 +102,6 @@ export default defineConfig({
       SANDBOX_RATE_LIMIT: bindings.rateLimit({
         namespace: "1001",
         simple: { limit: 300, period: 60 },
-      }),
-      BUMP_WORKFLOW: bindings.workflow({
-        name: "bump-deps",
-        worker: WORKER,
-        exportName: "BumpDepsWorkflow",
       }),
       TRIAGE_WORKFLOW: bindings.workflow({
         name: "triage",
