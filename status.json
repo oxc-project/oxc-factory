@@ -191,6 +191,7 @@
           "docs/agents/bump-deps.md",
           "docs/agents/environments.md",
           "docs/agents/plan.md",
+          "docs/agents/policy.md",
           "docs/agents/rebase.md",
           "docs/agents/triage.md"
         ],
