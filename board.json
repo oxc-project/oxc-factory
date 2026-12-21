@@ -39,14 +39,14 @@
     {
       "question": "q1",
       "asked_at": "2026-12-21T02:50:55.406Z",
-      "kind": "recommended",
+      "kind": "accepted",
       "option": "a",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Boshen",
+      "at": "2026-12-21T03:04:13Z",
       "comment": null
     }
   ],
   "replan": false,
-  "answers_read_through": 0
+  "answers_read_through": 7899986186
 }
