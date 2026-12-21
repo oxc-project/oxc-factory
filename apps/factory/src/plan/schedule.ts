@@ -41,6 +41,14 @@ export const MAX_CONFLICT_ROUNDS = 3;
 /** What a fix round fixes: a review's findings, a merge conflict, or a writer's `/fix`. */
 export type FixCause = "review" | "conflict" | "writer";
 
+/**
+ * Why a task whose implementer claimed it was already done, and whose claim the factory's check
+ * could not confirm, needs a person: the factory's own words, never the run's. The status comment
+ * shows a close-out box for the task, and one tick closes it out (`BoardFacts.closedOut`).
+ */
+export const UNCHECKED_DONE_REASON =
+  "its claim that the task is already done failed the factory's check";
+
 /** The implement step of a build attempt; past it, the attempt fails. */
 export const BUILD_STEP_MS = 2 * 60 * 60 * 1000;
 /** The fix step of a fix round; past it, the round fails. */
@@ -169,9 +177,10 @@ export interface TaskFacts {
  * - `resume`: the issue event id of the newest `plan: approved` a writer added, or `null`. It
  *   resumes only when it is newer than the status's `handled_resume`, and the first advance takes
  *   it as the approval itself, which resumes nothing.
- * - `closedOut`: the `build: "person"` tasks and `drafted` tasks a writer closed out (ticked done in
- *   the status comment, which shows a person's box only once the task's dependencies are merged,
- *   and a draft's once it is drafted), counting only
+ * - `closedOut`: the `build: "person"` tasks, `drafted` tasks and tasks whose already-done claim
+ *   failed a writer closed out (ticked done in the status comment, which shows a person's box only
+ *   once the task's dependencies are merged, a draft's once it is drafted, and a claim's while it
+ *   needs a person), counting only
  *   ticks made after the status revision passed in was rendered: the only evidence that a person's
  *   work is merged. A resume never closes one out.
  * - `personMerge`: a `person-pr` advance's pull request, re-read live (`personMergeFact()` in
@@ -446,10 +455,13 @@ function reviewsOf(
  * `needs-person` task whose pull request is closed or gone; it is recorded, so it applies once. A
  * stop (`plan: stop`) starts nothing new; running attempts finish and open pull requests stay.
  * Of a stop and a resume read together, the later wins and consumes the other; a stop whose order
- * is unknown wins. Then each task's run and pull request are observed, a person's merged pull
- * request closes its task out (`facts.personMerge`), a person's task a writer closed out is merged
- * if its dependencies were merged in the status passed in (the one whose comment showed its box),
- * the board is done when every task is merged, and stops when its sandbox time reaches the budget.
+ * is unknown wins. Then each task's run and pull request are observed: a run that found the task's
+ * change already on the default branch closes it as `merged` with no pull request, naming the
+ * covering commits (`covered_by`), and a run whose already-done claim did not check out sends the
+ * task to a person with `already_done_claim`, where one tick closes it out. A person's merged pull
+ * request closes its task out (`facts.personMerge`), a task a writer closed out is merged if the
+ * status passed in showed its box, the board is done when every task is merged, and stops when its
+ * sandbox time reaches the budget.
  * Only then, while the board builds, are fix rounds and builds started, in board order, up to
  * `MAX_RUNNING_TASKS` running;
  * a task starts once every task it depends on is merged. A writer's `/fix` (`facts.fixRequest`)
@@ -511,6 +523,7 @@ export function nextActions(
           conflict_rounds: 0,
         });
         Object.assign(task, { pr: null, head: null, reason: null });
+        delete task.already_done_claim;
       }
     }
   }
@@ -541,10 +554,23 @@ export function nextActions(
       if (run.kind === "none" || run.kind === "running") continue;
       s.sandbox_ms += run.ms;
       const fixing = task.state === "fixing";
+      // A draft's build commits nothing, and a draft task never waits for a person
+      // (`DRAFT_STATES` in `status.ts`).
+      const draft = board.tasks.find((t) => t.id === task.id)?.build === "draft";
       const fixCause = task.fix_cause;
       task.fix_cause = null;
       delete task.fix_comment;
       if (run.kind === "failed") {
+        if (run.uncheckedDone && !draft) {
+          // The implementer said the task was already done, and the factory's check of that claim
+          // failed: a person reads the claim and the paths it named, so no retry changes it. The
+          // reason is the factory's own; a tick on the box the comment shows closes it out. A draft
+          // task never waits for a person, so its claim fails the attempt below, as any failure a
+          // retry cannot change does.
+          toPerson(task, UNCHECKED_DONE_REASON, notices);
+          task.already_done_claim = true;
+          continue;
+        }
         if (fixing) {
           // A review's or a conflict's round that failed in a way a retry may change takes another
           // round while rounds are left, if its pull request still wants one: it is observed
@@ -577,7 +603,21 @@ export function nextActions(
         }
         continue;
       }
-      if (board.tasks.find((t) => t.id === task.id)?.build === "draft") {
+      if (run.alreadyOnMain) {
+        // The run found the task's change already on the default branch: the task is done, with no
+        // pull request to review, and no hand-off to a person for a missing one. `covered_by`
+        // names the commits that cover it, and its dependents start as after any merge. It records
+        // no pull request, so the closed pull request of a conflict round is not taken for its own.
+        Object.assign(task, {
+          state: "merged",
+          pr: null,
+          head: null,
+          reason: null,
+          covered_by: run.alreadyOnMain.commits,
+        });
+        continue;
+      }
+      if (draft) {
         // A draft's build commits nothing: it posts the diff, and a person applies it.
         if (run.drafted) {
           task.state = "drafted";
@@ -615,6 +655,8 @@ export function nextActions(
       task.state = "merged";
       task.head = pr.head;
       task.reason = null;
+      // Whatever a person was asked to check no longer waits for them.
+      delete task.already_done_claim;
     }
   }
 
@@ -640,8 +682,17 @@ export function nextActions(
       if (!facts.closedOut.includes(task.id)) continue;
       const shown =
         (task.state === "person-builds" && unblocked(board, status, task.id)) ||
-        (task.state === "drafted" && status.tasks[index]?.state === "drafted");
-      if (shown) task.state = "merged";
+        (task.state === "drafted" && status.tasks[index]?.state === "drafted") ||
+        // A task whose already-done claim failed shows a box once the status passed in names it, as
+        // a drafted task does: the claim is the factory's, and a person ticked it.
+        (task.state === "needs-person" &&
+          task.already_done_claim === true &&
+          status.tasks[index]?.state === "needs-person" &&
+          status.tasks[index]?.already_done_claim === true);
+      if (shown) {
+        Object.assign(task, { state: "merged", reason: null });
+        delete task.already_done_claim;
+      }
     }
   }
   if (s.state !== "done" && s.tasks.every((t) => t.state === "merged")) {
@@ -724,9 +775,11 @@ export function nextActions(
       if (cause) {
         if (task.state === "needs-person") {
           // A writer's round on a task a person had: on the head read live, as for a task in
-          // review, whose `othersCommits` vouched for it.
+          // review, whose `othersCommits` vouched for it. The round answers the claim, so the
+          // task no longer carries it.
           task.head = factsOf(task.id).pr!.head;
           task.reason = null;
+          delete task.already_done_claim;
         }
         task.state = "fixing";
         // A conflict spends its own rounds; a review's or a writer's spend `fix_rounds`.
