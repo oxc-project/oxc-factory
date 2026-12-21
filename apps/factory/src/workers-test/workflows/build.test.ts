@@ -8,9 +8,13 @@
  * best-effort GitHub writes whose `advance`s start plan runs that would outlive the test. Every
  * other step runs against the fakes.
  */
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { buildAgent } from "../../agents.ts";
+import type { BuildAgent } from "../../build/agent.ts";
 import type { BoardTask } from "../../plan/board.ts";
-import { SELF_REVIEW_TURN_MS } from "../../build/budget.ts";
+import { SELF_REVIEW_STEP_BUDGET, SELF_REVIEW_TURN_MS } from "../../build/budget.ts";
 import type { BuildTrigger } from "../../build/trigger.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
@@ -146,6 +150,10 @@ describe("the build agent's run", () => {
         ".agents/skills/build/SKILL.md": "---\nname: build\ndescription: build\n---\nBuild.\n",
         ".agents/skills/review/SKILL.md":
           "---\nname: review\ndescription: review\n---\nReview the diff.\n",
+        ".agents/skills/build/lint/SKILL.md":
+          "---\nname: lint\ndescription: Run the linter before you build.\n---\nRun `vp lint` first.\n",
+        ".agents/skills/review/check/SKILL.md":
+          "---\nname: check\ndescription: Check the docs.\n---\nCheck every doc link.\n",
       },
     });
     github.seedBranch("main", head);
@@ -341,9 +349,13 @@ describe("the build agent's run", () => {
     fakeSandbox().scriptPrepare({ headSha: head });
     scriptChange();
     fakeModel().answer(
-      // The self-review's conversation: the turn fixes what it found, then reports again.
+      // The self-review's conversation: the turn loads the review agent's extra skill, fixes what
+      // it found, then reports again.
       {
-        toolCalls: [{ name: "run_command", args: { command: FIX } }],
+        toolCalls: [
+          { name: "load_skill", args: { name: "check" }, id: "load-check" },
+          { name: "run_command", args: { command: FIX } },
+        ],
         times: 1,
         when: SELF_REVIEW,
       },
@@ -378,10 +390,14 @@ describe("the build agent's run", () => {
       // The self-review: its own time and steps, the review skill from the default branch's head,
       // and the verified change kept against a fix that fails verification.
       expect(await run.step("self-review-plan")).toEqual({ timeoutMs: SELF_REVIEW_TURN_MS });
-      expect(await run.step("read-review-skill")).toEqual({
+      const reviewSkills = await run.step("read-review-skills");
+      expect(reviewSkills).toMatchObject({
         ok: true,
-        content: expect.stringContaining("Review the diff."),
+        core: expect.stringContaining("Review the diff."),
+        index: [expect.objectContaining({ name: "check" })],
       });
+      // The step result carries the index, never a body: those stay in the agent's store.
+      expect(JSON.stringify(reviewSkills)).not.toContain("Check every doc link.");
       expect(await run.step("self-review-kept")).toEqual([
         { path: CHANGED, contentBase64: CONTENT_BASE64, mode: "100644" },
       ]);
@@ -412,6 +428,19 @@ describe("the build agent's run", () => {
       expect(asked[1]).toContain(".agents/skills/review/SKILL.md");
       expect(asked[1]).toContain(`git diff ${head}`);
       expect(asked[2]).toContain(SELF_REVIEW);
+      // Each turn lists the extras of the set it answers from, and never their paths.
+      expect(asked[0]).toContain("<skills>\n- lint: Run the linter before you build.\n</skills>");
+      expect(asked[0]).not.toContain("- check:");
+      expect(asked[1]).toContain("<skills>\n- check: Check the docs.\n</skills>");
+      expect(asked[1]).not.toContain("- lint:");
+      // The self-review turn's load answered from the review set's body.
+      const toolResults = (index: number) =>
+        JSON.stringify(
+          (fakeModel().requests[index]?.body.messages ?? []).filter(
+            (message) => message.role === "tool",
+          ),
+        );
+      expect(toolResults(2)).toContain("Check every doc link.");
     } finally {
       await run.dispose();
     }
@@ -529,4 +558,76 @@ describe("the build agent's run", () => {
       await run.dispose();
     }
   }, 60_000);
+
+  it("falls back to the factory's default build skill when the repository commits none", async () => {
+    const entries: Record<string, unknown>[] = [];
+    vi.spyOn(console, "log").mockImplementation((entry?: unknown) => {
+      entries.push(entry as Record<string, unknown>);
+    });
+    // A default branch with no `.agents/skills/build/SKILL.md`: the bundle's default stands in.
+    const withoutSkill = await fakeGitHub().seedCommit({
+      message: "Drop the build skill",
+      parents: [head],
+      files: { "AGENTS.md": "# Agents\n" },
+    });
+    fakeGitHub().seedBranch("main", withoutSkill);
+    fakeSandbox().scriptPrepare({ headSha: withoutSkill });
+    fakeModel().answer({ toolCalls: [{ name: "think_final_answer", args: REPORT }] });
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-default-skill",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockOutside(m, loaded());
+      },
+    });
+    try {
+      await run.step("prepare");
+      // The step answers instead of failing, so the run never records a `kind: "skill"` failure.
+      const read = (await run.step("read-skills")) as { core: string; index: unknown[] };
+      expect(read.core).toContain("This is the factory's default build skill.");
+      expect(read.index).toEqual([]);
+      expect(logged(entries, "core-skill-default")).toContainEqual(
+        expect.objectContaining({
+          runId: "build-124-t05-default-skill",
+          agent: "build",
+          path: ".agents/skills/build/SKILL.md",
+        }),
+      );
+      // The turn's prompt carries the default, as a repository's own skill would be.
+      expect(await run.step("implement-turn-1")).toMatchObject({ kind: "done" });
+      expect(fakeModel().requests[0]?.lastUserText).toContain(
+        "This is the factory's default build skill.",
+      );
+      await run.terminate();
+    } finally {
+      vi.restoreAllMocks();
+      await run.dispose();
+    }
+  }, 60_000);
+
+  it("answers the self-review turn's load_skill from the review set, which setStepBudget cannot replace", async () => {
+    const agent = await buildAgent(env, "oxc-project/oxc-factory", ISSUE, TASK.id);
+    await runInDurableObject(agent, async (instance: BuildAgent) => {
+      const lint = { body: "Run the linter.", source: "repo" as const, hash: "a".repeat(8) };
+      const check = { body: "Check every doc link.", source: "repo" as const, hash: "b".repeat(8) };
+      const load = instance.getTools().load_skill;
+      const ask = async (name: string) =>
+        await load.execute?.({ name }, { toolCallId: `call-${name}`, messages: [], context: {} });
+      const runId = "build-124-t05-skills";
+
+      await instance.setRunId(runId);
+      await instance.storeSkills(runId, "build", { lint });
+      await instance.storeSkills(runId, "review", { check });
+      // Every other build turn answers from the build set.
+      expect(await ask("lint")).toContain("Run the linter.");
+      // The self-review turn names the review set in its own step, before the turn. The transient
+      // resume calls `setStepBudget()` again, and the record still names review.
+      await instance.setTurnSkills(runId, "review", "self-review");
+      await instance.setStepBudget(SELF_REVIEW_STEP_BUDGET);
+      expect(await ask("check")).toContain("Check every doc link.");
+      expect(await ask("lint")).toContain("The skills you can load: check.");
+    });
+  }, 120_000);
 });
