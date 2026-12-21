@@ -28,6 +28,7 @@ export {
   ReviewWorkflow,
   RunnerCoordinator,
   SnapshotRegistry,
+  SweepWorkflow,
   TriageWorkflow,
   WeeklyWorkflow,
 } from "../index.ts";
