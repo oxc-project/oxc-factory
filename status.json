@@ -4,10 +4,10 @@
   "handled_resume": 40130077520,
   "measures": {
     "findings": {
-      "blocking": 0,
+      "blocking": 1,
       "question": 0,
-      "reviews": 0,
-      "suggestion": 0,
+      "reviews": 1,
+      "suggestion": 2,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -115,14 +115,15 @@
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 0,
+      "fix_cause": "review",
+      "fix_rounds": 1,
       "fix_rounds_given_back": 0,
       "head": "d7975355130ffe39b9550aa62946644d3d015077",
       "id": "t07",
       "pr": 335,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "d7975355130ffe39b9550aa62946644d3d015077",
+      "state": "fixing"
     },
     {
       "attempt": 0,
@@ -139,7 +140,6 @@
       "stale": {
         "paths": [
           "apps/factory/src/plan/branch.test.ts",
-          "apps/factory/src/plan/workflow.ts",
           "apps/factory/src/workers-test/cloudflare.config.ts",
           "apps/factory/src/workers-test/fakes/github.test.ts",
           "apps/factory/src/workers-test/fakes/github.ts",
@@ -154,10 +154,11 @@
           "apps/factory/src/workers-test/workflows/fix-command.test.ts",
           "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
           "apps/factory/src/workers-test/workflows/person-pr.test.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/re-review.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts",
-          "apps/factory/src/workers-test/workflows/repositories.test.ts"
+          "apps/factory/src/workers-test/workflows/repositories.test.ts",
+          "apps/factory/src/workers-test/workflows/second.test.ts",
+          "apps/factory/src/workers-test/workflows/sibling-merge.test.ts"
         ],
         "pr": null
       },
