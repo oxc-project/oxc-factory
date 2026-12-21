@@ -8,11 +8,10 @@
  * entries and the head's run kept in Durable Object storage, the runs the queue starts, and the
  * review run it hands the head to.
  *
- * An entry's run is held active the way production holds one: its first step (`load-pr`) reads a
- * pull request the fake GitHub has not been given, so the step fails and retries on
- * `GITHUB_RETRY`'s backoff (5 tries, 10 seconds apart) and the run stays in flight for minutes.
- * `waitForGitHub()` waits for that attempt to be answered, since the runtime refuses I/O created
- * in another request's context and the queue's own live check must not overlap the run's call.
+ * An entry's run is held active the way a slow GitHub holds one: the fake GitHub holds its first
+ * step's (`load-pr`) read of the pull request (`hold()`), so the run stays parked mid-step, in
+ * flight, for the rest of the test, with no clock or retry backoff involved. The queue's own live
+ * checks overlap that call, as they do in production.
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -29,7 +28,6 @@ import {
   runStatus,
   seedRepository,
   terminateRun,
-  waitForGitHub,
 } from "./support.ts";
 
 const API = "https://api.github.com";
@@ -99,6 +97,7 @@ describe("the rebase queue in workerd", () => {
     for (const id of ["rebase-101-d1", "rebase-102-d1"]) {
       started.push({ workflow: "REBASE_WORKFLOW", id });
     }
+    const pr = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/101`);
 
     // The labeler can push, checked live, so the entry is kept and its run starts at once.
     expect(await queue.add(mergeLabel(101, "d1", "maintainer"))).toEqual({
@@ -111,9 +110,9 @@ describe("the rebase queue in workerd", () => {
       wait: { pr: 101, workflow: "rebase", runId: "rebase-101-d1" },
     });
 
-    // The head's run read its pull request and now waits out its retry: the queue's next live
-    // check can call GitHub.
-    await waitForGitHub(`${API}/repos/${REPO}/pulls/101`);
+    // The head's run is parked on its pull request's read: the queue's next live check calls
+    // GitHub while that call is in flight.
+    await pr.reached();
 
     // A second writer's entry waits behind the head, and nothing of its own starts.
     expect(await queue.add(mergeLabel(102, "d1", "maintainer"))).toEqual({
@@ -197,6 +196,7 @@ describe("the rebase queue in workerd", () => {
       await state.storage.deleteAll();
     });
     started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-201-d1" });
+    const pr = github.hold("GET", `/repos/${SECOND_REPO}/pulls/201`);
 
     // The labeler is checked against the second repository, not the first the binding lists.
     expect(await queue.add(mergeLabel(201, "d1", "maintainer"))).toEqual({
@@ -211,9 +211,9 @@ describe("the rebase queue in workerd", () => {
       entries: [{ pr: 201, deliveryId: "d1" }],
       wait: { pr: 201, workflow: "rebase", runId: "rebase-201-d1" },
     });
-    // The run it started works on the second repository: its first step read the pull request
+    // The run it started works on the second repository: its first step reads the pull request
     // there, and the first repository's queue holds nothing of this entry.
-    await waitForGitHub(`${API}/repos/${SECOND_REPO}/pulls/201`);
+    await pr.reached();
     expect(await runIsActive("REBASE_WORKFLOW", "rebase-201-d1")).toBe(true);
     expect(await queueStorage(await rebaseQueue())).toMatchObject({ entries: [], wait: null });
   });

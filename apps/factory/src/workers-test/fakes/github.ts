@@ -28,6 +28,19 @@ import type { HttpHandler } from "msw";
 
 const API = "https://api.github.com";
 
+/** How often a held request and a test waiting for it look at their hold's flags. */
+const HOLD_POLL_MS = 10;
+/** How long `hold()`'s `reached()` waits for the request before it fails the test. */
+const HOLD_WAIT_MS = 20_000;
+
+/** A request `hold()` parks: which one, whether it arrived, and whether the test let it go. */
+interface FakeHold {
+  method: string;
+  path: string;
+  arrived: boolean;
+  released: boolean;
+}
+
 /** The git object id that says a ref does not exist, as `src/changes.ts` writes it. */
 const NO_REF = "0".repeat(40);
 
@@ -411,6 +424,8 @@ export class FakeGitHub {
     headers?: Record<string, string>;
     message?: string;
   }[] = [];
+  /** The requests the fake holds until the test releases them, by method and exact path. */
+  #holds: FakeHold[] = [];
 
   /** Every request the factory made through the fake, oldest first, for assertions. */
   get requests(): readonly { method: string; url: string }[] {
@@ -461,6 +476,8 @@ export class FakeGitHub {
     this.#protections.clear();
     this.#rules.clear();
     this.#failures = [];
+    for (const hold of this.#holds) hold.released = true;
+    this.#holds = [];
   }
 
   /**
@@ -468,7 +485,7 @@ export class FakeGitHub {
    * a write GitHub refused does: a retry after it is answered as usual. A 5xx would be retried by
    * Octokit itself, which no test wants. `status` answers another 4xx instead, such as the 410
    * GitHub answers for a deleted issue, or a 403 with the rate limit's headers for a rate-limited
-   * read: Octokit's throttling retries that once, so a test seeds it twice to see the error.
+   * read, which the factory's clients do not retry (`src/github.ts`).
    */
   failNext(
     method: string,
@@ -478,6 +495,34 @@ export class FakeGitHub {
   ): this {
     this.#failures.push({ method, path, status, ...options });
     return this;
+  }
+
+  /**
+   * Holds the next `method` request whose path is exactly `path` (e.g.
+   * `/repos/oxc-project/oxc-factory/issues/7`) until `release()`, then answers it as usual: the
+   * caller stays parked on that one call for as long as the test needs. `reached()` resolves once
+   * the request arrived. `reset()` releases every hold.
+   *
+   * The two sides share flags, not promises: the held call runs in the caller's request (a step,
+   * a Durable Object) and the test in its own, and the runtime does not carry a promise's
+   * settlement from one request to another, so each side polls in its own.
+   */
+  hold(method: string, path: string): { reached: () => Promise<void>; release: () => void } {
+    const hold: FakeHold = { method, path, arrived: false, released: false };
+    this.#holds.push(hold);
+    return {
+      reached: async () => {
+        const deadline = Date.now() + HOLD_WAIT_MS;
+        while (!hold.arrived) {
+          if (Date.now() > deadline)
+            throw new Error(`Nothing asked the fake for ${method} ${path}.`);
+          await new Promise((resolve) => setTimeout(resolve, HOLD_POLL_MS));
+        }
+      },
+      release: () => {
+        hold.released = true;
+      },
+    };
   }
 
   /** Seeds the repository itself: its owner and name, and its default branch. */
@@ -912,10 +957,17 @@ export class FakeGitHub {
   handlers(): HttpHandler[] {
     return [
       // Every call is recorded, then falls through to the handler that answers it, unless a test
-      // asked for this one to fail once.
-      http.all(`${API}/*`, ({ request }) => {
+      // holds it (until released) or asked for it to fail once.
+      http.all(`${API}/*`, async ({ request }) => {
         this.#requests.push({ method: request.method, url: request.url });
         const { pathname } = new URL(request.url);
+        const hold = this.#holds.find(
+          (each) => !each.arrived && each.method === request.method && each.path === pathname,
+        );
+        if (hold !== undefined) {
+          hold.arrived = true;
+          while (!hold.released) await new Promise((resolve) => setTimeout(resolve, HOLD_POLL_MS));
+        }
         const index = this.#failures.findIndex(
           (failure) => failure.method === request.method && pathname.endsWith(failure.path),
         );

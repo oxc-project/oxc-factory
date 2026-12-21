@@ -118,15 +118,16 @@ describe("the base checks reader", () => {
   });
 
   it("throws a rate-limited read rather than reading it as unknown", async () => {
-    // GitHub's rate limit, whose reset has passed: Octokit's throttling retries it at once, so the
-    // test seeds it twice for the second answer, the one the reader sees, to throw.
+    // GitHub's rate limit. The factory's clients do not retry it themselves (`src/github.ts`): the
+    // reader sees it, and the step's own retry is what tries again.
     const headers = {
       "x-ratelimit-remaining": "0",
       "x-ratelimit-reset": String(Math.floor((Date.now() - 60_000) / 1000)),
     };
-    fakeGitHub()
-      .failNext("GET", "/branches/main", 403, { headers, message: "API rate limit exceeded" })
-      .failNext("GET", "/branches/main", 403, { headers, message: "API rate limit exceeded" });
+    fakeGitHub().failNext("GET", "/branches/main", 403, {
+      headers,
+      message: "API rate limit exceeded",
+    });
     await expect(
       asStep(({ github }) => readBaseChecks(github, parseRepo(REPO), "main", head)),
     ).rejects.toThrow();

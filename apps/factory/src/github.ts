@@ -5,8 +5,21 @@
 import { App, Octokit as OctokitCore } from "octokit";
 import type { FileMode } from "./tools.ts";
 
+/**
+ * Every client the factory makes, the App's own included (pass it to `new App()`).
+ *
+ * No client keeps state outside its own request. The Workflow steps, the Durable Objects and the
+ * webhook share one isolate, and a promise or timer one request leaves in shared state is dead to
+ * the others once that request ends: a call another request cancelled mid-flight (a run torn down
+ * mid-step, a webhook whose sender hung up) would park every later call that waits on it, for the
+ * isolate's life. So throttling is off: `@octokit/plugin-throttling` queues every client's calls
+ * through isolate-wide limiters, one installation token request and one write at a time. A rate
+ * limit fails the call instead of sleeping in it, and the step's own retry tries again.
+ * `@octokit/plugin-retry` stays: its limiter is per request.
+ */
 export const Octokit = OctokitCore.defaults({
   userAgent: "oxc-factory",
+  throttle: { enabled: false },
 });
 export type Octokit = InstanceType<typeof Octokit>;
 
@@ -38,6 +51,14 @@ export function parseRepo(fullName: string): RepoRef {
 /**
  * Octokit authenticated as the App's installation on `ref`, and the login the App writes as
  * (`<slug>[bot]`), for telling the factory's own comments and commits from people's.
+ *
+ * The installation token is minted here, in the caller's request, never through
+ * `app.getInstallationOctokit()`: `@octokit/auth-app` shares one in-flight token request per
+ * installation across the isolate (a module-level map), so every caller waits on whichever asked
+ * first, and if that request is cancelled before GitHub answers, its promise never settles and is
+ * never removed: every later `connectApp()` for the installation hangs (see `Octokit` above). Each
+ * call mints its own token, as each call's new `App` did before. It lasts an hour and is not
+ * refreshed, so a client serves the step or the request that connected, not a longer one.
  */
 export async function connectApp(
   creds: AppCredentials,
@@ -45,10 +66,13 @@ export async function connectApp(
 ): Promise<{ github: Octokit; botLogin: string }> {
   const app = new App({ appId: creds.appId, privateKey: creds.privateKey, Octokit });
   const { data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref);
-  // App builds installation clients from the `Octokit` class passed above, defaults included;
-  // its return type just doesn't say so.
-  const github = (await app.getInstallationOctokit(installation.id)) as Octokit;
-  return { github, botLogin: `${installation.app_slug}[bot]` };
+  const { data: token } = await app.octokit.rest.apps.createInstallationAccessToken({
+    installation_id: installation.id,
+  });
+  return {
+    github: new Octokit({ auth: token.token }),
+    botLogin: `${installation.app_slug}[bot]`,
+  };
 }
 
 export interface ReadToken {
@@ -85,7 +109,7 @@ export type ReadPermissions = {
 
 /** Revokes an installation token right away, instead of waiting for its 1-hour expiry. */
 async function revokeInstallationToken(token: string): Promise<void> {
-  await new OctokitCore({ auth: token }).rest.apps.revokeInstallationAccessToken();
+  await new Octokit({ auth: token }).rest.apps.revokeInstallationAccessToken();
 }
 
 /**
@@ -101,7 +125,7 @@ export async function createScopedToken(
   ref: RepoRef,
   permissions: ReadPermissions,
 ): Promise<ReadToken> {
-  const app = new App({ appId: creds.appId, privateKey: creds.privateKey });
+  const app = new App({ appId: creds.appId, privateKey: creds.privateKey, Octokit });
   const { data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref);
   const held = installation.permissions as Record<string, string | undefined> | undefined;
   const { members, ...rest } = permissions;
@@ -163,7 +187,7 @@ export async function createInstallationReadTokens(
   refs: readonly RepoRef[],
   permissions: ReadPermissions,
 ): Promise<InstallationReadToken[]> {
-  const app = new App({ appId: creds.appId, privateKey: creds.privateKey });
+  const app = new App({ appId: creds.appId, privateKey: creds.privateKey, Octokit });
   const installations = new Map<
     number,
     {
