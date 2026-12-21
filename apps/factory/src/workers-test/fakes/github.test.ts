@@ -367,6 +367,120 @@ describe("the fake GitHub", () => {
     expect(mergeable).toEqual([null, null, false]);
   });
 
+  it("lists a pull request the App opens as the files its head changes, and its mergeable_state", async () => {
+    const github = fakeGitHub();
+    const branch = await github.seedCommit({
+      message: "Move a version",
+      parents: [head],
+      files: { ".agents/policy.json": POLICY, "AGENTS.md": "# Agents\n", "package.json": "{}\n" },
+    });
+    github.seedBranch("factory/build-7-t01", branch);
+    const read = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const { data: created } = await github.rest.pulls.create({
+        ...ref,
+        head: "factory/build-7-t01",
+        base: "main",
+        title: "Move a version",
+        body: "",
+      });
+      const { data: pull } = await github.rest.pulls.get({ ...ref, pull_number: created.number });
+      const { data: files } = await github.rest.pulls.listFiles({
+        ...ref,
+        pull_number: created.number,
+      });
+      return {
+        changed: pull.changed_files,
+        mergeableState: pull.mergeable_state,
+        files: files.map((file) => file.filename),
+      };
+    });
+
+    // GitHub lists the head's change against the base, which the review's merge decision reads.
+    expect(read.files).toEqual(["package.json"]);
+    expect(read.changed).toBe(1);
+    // A mergeable pull request whose checks passed is `clean`, which the review's merge waits on.
+    expect(read.mergeableState).toBe("clean");
+    // A test seeds another state, as GitHub answers a pull request with conflicts.
+    github.seedPullRequest({
+      number: 11,
+      title: "Conflicts",
+      head: "conflicts",
+      headSha: head,
+      mergeableState: "dirty",
+    });
+    expect(github.pullRequest(11)?.mergeableState).toBe("dirty");
+  });
+
+  it("lists the refs whose names start with the prefix, as the plan agent's fan-out reads them", async () => {
+    const github = fakeGitHub();
+    const seventhBoard = await github.seedCommit({
+      message: "Plan the seventh board",
+      parents: [head],
+      files: { "AGENTS.md": "# Agents\n" },
+    });
+    const eighthBoard = await github.seedCommit({
+      message: "Plan the eighth board",
+      parents: [head],
+      files: { ".agents/policy.json": POLICY },
+    });
+    github.seedBranch(planBranch(7), seventhBoard);
+    github.seedBranch(planBranch(8), eighthBoard);
+    // A branch outside the prefix is not listed, as GitHub's matching-refs leaves it out.
+    github.seedBranch("feature", eighthBoard);
+    const listed = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const { data } = await github.rest.git.listMatchingRefs({
+        ...ref,
+        ref: "heads/factory/plan-",
+      });
+      return data.map((entry) => ({
+        ref: entry.ref,
+        sha: entry.object.sha,
+        type: entry.object.type,
+      }));
+    });
+
+    // `boardTips()` reads each open board branch's tip from this list, by its issue.
+    expect(listed).toEqual([
+      { ref: `refs/heads/${planBranch(7)}`, sha: seventhBoard, type: "commit" },
+      { ref: `refs/heads/${planBranch(8)}`, sha: eighthBoard, type: "commit" },
+    ]);
+  });
+
+  it("lists a pull request's commits with the logins a test seeds, as the review reads them", async () => {
+    const github = fakeGitHub();
+    const sha = await github.seedCommit({
+      message: "Build the task",
+      parents: [head],
+      files: { "AGENTS.md": "# Agents\n" },
+      authorLogin: "oxc-factory[bot]",
+      committerLogin: "web-flow",
+    });
+    github.seedBranch("factory/build-7-t01", sha);
+    github.seedPullRequest({
+      number: 12,
+      title: "Build the task",
+      head: "factory/build-7-t01",
+      headSha: sha,
+      commits: [sha],
+    });
+    const listed = await runInDurableObject(planAgent("fake-github"), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const { data } = await github.rest.pulls.listCommits({ ...ref, pull_number: 12 });
+      return data.map((commit) => ({
+        author: commit.author?.login,
+        committer: commit.committer?.login,
+      }));
+    });
+
+    // `isAppCommit()` reads both logins to tell the App's own work from someone else's.
+    expect(listed).toEqual([{ author: "oxc-factory[bot]", committer: "web-flow" }]);
+  });
+
   it("answers the seeded branch protection and rulesets", async () => {
     fakeGitHub()
       .seedBranchProtection("main", {
