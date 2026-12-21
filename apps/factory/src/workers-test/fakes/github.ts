@@ -1,15 +1,18 @@
 /**
  * The fake GitHub API the Workers-runtime tests answer the factory's Octokit calls from.
  *
- * It is an in-memory repository: refs, commits, trees and blobs, issues with labels and comments,
- * pull requests with files and reviews, the App's installations, and the checks on a commit — its
- * check runs, its commit statuses, the branch's classic protection and the rulesets that apply to
- * it. A test seeds it (`seedRepository`, `seedCommit`, `seedBranch`, `seedIssue`,
+ * It is an in-memory repository: refs, commits, trees and blobs, tags, issues with labels and
+ * comments, pull requests with files and reviews, the App's installations, the checks on a commit
+ * — its check runs, its commit statuses, the branch's classic protection and the rulesets that
+ * apply to it — the deployment environments and their branch policies, and the Actions surface the
+ * sandbox runner uses: a workflow dispatch, which answers a run id, and a run's cancel. A test
+ * seeds it (`seedRepository`, `seedCommit`, `seedBranch`, `seedEnvironment`, `seedIssue`,
  * `seedPullRequest`, ...) and the factory's own writes — comments, labels, blobs, trees, commits,
  * ref moves, merges — land in it, so a later step or a later run reads what an earlier one wrote.
  *
  * The handlers cover the Octokit surface the factory uses: `apps.*` (the App's installation and
- * installation tokens), `repos.*`, `issues.*`, `pulls.*`, `git.*`, `checks.*`, and the GraphQL
+ * installation tokens), `repos.*`, `issues.*`, `pulls.*`, `git.*`, `checks.*`, `actions.*`, and
+ * the GraphQL
  * operations (`updateRefs`, the issue's edit times, the pull request's auto-merge and merge queue,
  * and its review threads, which a re-review's answers read and resolve). A review's inline
  * comments start threads of their own, as GitHub's do, with ids the factory records and answers.
@@ -343,6 +346,26 @@ export interface FakeCommitStatus {
   state: string;
 }
 
+/** A repository ruleset, as the rulesets API lists it and reads it by id. */
+export interface FakeRuleset {
+  /** `branch` or `tag`: what the ruleset protects. */
+  target: string;
+  /** `active`, `evaluate` or `disabled`. */
+  enforcement: string;
+  /** The actors the ruleset lets through: GitHub returns it only with administration read. */
+  bypass_actors?: readonly unknown[];
+}
+
+/** One sandbox workflow dispatch, as the fake answered it. */
+export interface FakeDispatch {
+  /** The workflow file the dispatch named, such as `factory-sandbox.yml`. */
+  file: string;
+  /** The branch or tag the run is on. */
+  ref: string;
+  /** The run id the fake answered with. */
+  runId: number;
+}
+
 /** A collaborator's role on the repository, as GitHub's `role_name` names it. */
 export type FakePermission = "admin" | "maintain" | "write" | "read" | "none";
 
@@ -416,6 +439,23 @@ export class FakeGitHub {
   #protections = new Map<string, unknown>();
   /** The rules that apply to each branch, by name, as the branch-rules API returns them. */
   #rules = new Map<string, { type: string; parameters?: unknown }[]>();
+  /** The repository's rulesets, by id, as the rulesets API lists and reads them. */
+  #rulesets = new Map<number, FakeRuleset>();
+  /** The repository's deployment environments, by name, as the environments API reads them. */
+  #environments = new Map<string, { deployment_branch_policy?: unknown }>();
+  /** Each environment's deployment branch policies, by environment name. */
+  #deploymentPolicies = new Map<string, { name: string; type: string }[]>();
+  /** The commit each tag points at, by tag name: the tags API's `commit.sha`. */
+  #tagTargets = new Map<string, string>();
+  /** The sandbox workflow dispatches the factory made, oldest first. */
+  #dispatches: FakeDispatch[] = [];
+  /**
+   * The next run id a dispatch answers. It keeps counting across `reset()`, so a test file never
+   * hands a run id back to a Durable Object that still holds the run it named.
+   */
+  #nextRunId = 5000;
+  /** The workflow runs the factory asked the API to cancel, oldest first. */
+  #cancels: number[] = [];
   /** The requests the fake answers with an error once, by method and the path's end. */
   #failures: {
     method: string;
@@ -430,6 +470,16 @@ export class FakeGitHub {
   /** Every request the factory made through the fake, oldest first, for assertions. */
   get requests(): readonly { method: string; url: string }[] {
     return this.#requests;
+  }
+
+  /** The sandbox workflow dispatches the factory made, oldest first. */
+  get dispatches(): readonly FakeDispatch[] {
+    return this.#dispatches;
+  }
+
+  /** The workflow run ids the factory asked the API to cancel, oldest first. */
+  get cancels(): readonly number[] {
+    return this.#cancels;
   }
 
   /** Every installation token the factory asked for, oldest first, with what it named. */
@@ -475,6 +525,12 @@ export class FakeGitHub {
     this.#statuses = [];
     this.#protections.clear();
     this.#rules.clear();
+    this.#rulesets.clear();
+    this.#environments.clear();
+    this.#deploymentPolicies.clear();
+    this.#tagTargets.clear();
+    this.#dispatches = [];
+    this.#cancels = [];
     this.#failures = [];
     for (const hold of this.#holds) hold.released = true;
     this.#holds = [];
@@ -631,8 +687,47 @@ export class FakeGitHub {
     return this;
   }
 
+  /**
+   * Seeds a ruleset, as the rulesets API lists it and reads it by id: a branch ruleset that is
+   * `active` unless `options` says otherwise, with the `bypass_actors` GitHub returns to a caller
+   * with administration read.
+   */
+  seedRuleset(
+    id: number,
+    options: { target?: string; enforcement?: string; bypass_actors?: readonly unknown[] } = {},
+  ): this {
+    this.#rulesets.set(id, {
+      target: options.target ?? "branch",
+      enforcement: options.enforcement ?? "active",
+      ...(options.bypass_actors === undefined ? {} : { bypass_actors: options.bypass_actors }),
+    });
+    return this;
+  }
+
+  /**
+   * Seeds a deployment environment, and the branch policies that may deploy to it, as the
+   * environments API reads them: its `deployment_branch_policy`, and one entry per allowed branch.
+   */
+  seedEnvironment(
+    name: string,
+    options: {
+      deployment_branch_policy?: { protected_branches: boolean; custom_branch_policies: boolean };
+      policies?: readonly { name: string; type: string }[];
+    } = {},
+  ): this {
+    this.#environments.set(
+      name,
+      options.deployment_branch_policy === undefined
+        ? {}
+        : { deployment_branch_policy: options.deployment_branch_policy },
+    );
+    this.#deploymentPolicies.set(name, [...(options.policies ?? [])]);
+    return this;
+  }
+
   /** Seeds an annotated tag `name` pointing at `sha`. */
   async seedTag(name: string, sha: string): Promise<string> {
+    this.#tagTargets.set(name, sha);
     const tagSha = await objectId(`tag:${name}:${sha}`);
     this.#commits.set(tagSha, {
       sha: tagSha,
@@ -1019,6 +1114,66 @@ export class FakeGitHub {
       http.get(`${API}/repos/:owner/:repo/rules/branches/:branch`, ({ params }) =>
         HttpResponse.json(this.#rules.get(String(params.branch)) ?? []),
       ),
+      http.get(`${API}/repos/:owner/:repo/rulesets`, () =>
+        HttpResponse.json(
+          [...this.#rulesets].map(([id, ruleset]) => ({
+            id,
+            target: ruleset.target,
+            enforcement: ruleset.enforcement,
+          })),
+        ),
+      ),
+      http.get(`${API}/repos/:owner/:repo/rulesets/:ruleset_id`, ({ params }) => {
+        const id = Number(params.ruleset_id);
+        const ruleset = this.#rulesets.get(id);
+        return ruleset === undefined ? notFound("ruleset") : HttpResponse.json({ id, ...ruleset });
+      }),
+      http.get(`${API}/repos/:owner/:repo/environments/:environment_name`, ({ params }) => {
+        const name = String(params.environment_name);
+        const environment = this.#environments.get(name);
+        return environment === undefined
+          ? notFound("environment")
+          : HttpResponse.json({ name, ...environment });
+      }),
+      http.get(
+        `${API}/repos/:owner/:repo/environments/:environment_name/deployment-branch-policies`,
+        ({ params }) => {
+          const policies = this.#deploymentPolicies.get(String(params.environment_name)) ?? [];
+          return HttpResponse.json({ total_count: policies.length, branch_policies: policies });
+        },
+      ),
+      http.get(`${API}/repos/:owner/:repo/tags`, () =>
+        HttpResponse.json(
+          [...this.#tagTargets].map(([name, sha]) => ({
+            name,
+            commit: { sha, url: `${API}/repos/${this.#owner}/${this.#repo}/commits/${sha}` },
+            zipball_url: `${API}/repos/${this.#owner}/${this.#repo}/zipball/${sha}`,
+            tarball_url: `${API}/repos/${this.#owner}/${this.#repo}/tarball/${sha}`,
+          })),
+        ),
+      ),
+      http.post(
+        `${API}/repos/:owner/:repo/actions/workflows/:workflow_id/dispatches`,
+        async ({ params, request }) => {
+          const body = (await request.json()) as { ref?: string };
+          // A run id no other endpoint the fake answers uses, so a test can tell the run apart.
+          const runId = (this.#nextRunId += 1);
+          this.#dispatches.push({
+            file: String(params.workflow_id),
+            ref: body.ref ?? "",
+            runId,
+          });
+          return HttpResponse.json({
+            workflow_run_id: runId,
+            run_url: `${API}/repos/${this.#owner}/${this.#repo}/actions/runs/${runId}`,
+            html_url: `https://github.com/${this.#owner}/${this.#repo}/actions/runs/${runId}`,
+          });
+        },
+      ),
+      http.post(`${API}/repos/:owner/:repo/actions/runs/:run_id/cancel`, ({ params }) => {
+        this.#cancels.push(Number(params.run_id));
+        return new HttpResponse(null, { status: 202 });
+      }),
       http.get(`${API}/repos/:owner/:repo/collaborators/:username/permission`, ({ params }) => {
         const role = this.#permissions.get(String(params.username));
         if (role === undefined) return notFound("collaborator");
