@@ -466,7 +466,9 @@ export interface QuoteListedComment {
  * unchecked, so a later run reads it again, and `unchecked` says one was. A comment by someone
  * who cannot push is read and skipped, so it never holds `readThrough` back. A `/plan` command
  * (`isPlanCommand()`) is read and skipped too, even one that quotes a line: it is an amend run's,
- * never an answer or task feedback, so `carriesOnlyFeedback()` never counts it.
+ * never an answer or task feedback, so `carriesOnlyFeedback()` never counts it. A captain
+ * request (`isCaptainCommand()`) is read and skipped the same way, even one that quotes a line,
+ * and spends no author check: the captain acts on it, never the plan run.
  */
 export async function quoteReplies(
   comments: readonly QuoteListedComment[],
@@ -485,6 +487,7 @@ export async function quoteReplies(
       login !== undefined &&
       !isBot(comment.user ?? undefined) &&
       !isPlanCommand(body) &&
+      !isCaptainCommand(body) &&
       hasQuoteAnswer(body)
     ) {
       let ok = checked.get(login);

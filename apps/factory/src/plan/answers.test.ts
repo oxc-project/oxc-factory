@@ -823,6 +823,23 @@ describe("quoteReplies", () => {
     expect(result.unchecked).toBe(false);
   });
 
+  it("skips a captain request, taking no quote from it and reading past it", async () => {
+    const result = await run(
+      [
+        quote(2, "w"),
+        quote(3, "x", "@oxc-captain is this still needed?\n\n> Question q1: Which way?\n\nthis"),
+        quote(4, "x", "  @oxc-captain please look at #12"),
+      ],
+      () => true,
+    );
+    expect(result.quotes.map((q) => q.id)).toEqual([2]);
+    // No author check is spent on a request, even one that quotes a line.
+    expect(result.checked).toEqual(["w"]);
+    // Read and skipped: a later run never reads it again.
+    expect(result.readThrough).toBe(4);
+    expect(result.unchecked).toBe(false);
+  });
+
   it("skips bots without checking them", async () => {
     const bot = { ...quote(2, "app[bot]"), user: { login: "app[bot]", type: "Bot" } };
     const result = await run([bot], () => true);

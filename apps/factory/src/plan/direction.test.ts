@@ -130,6 +130,26 @@ describe("writersComments", () => {
     expect(checked).toEqual(["bob"]);
   });
 
+  it("skips a captain request, whoever wrote it, without checking its author", async () => {
+    const checked: string[] = [];
+    const kept = await writersComments(
+      [
+        comment("bob", "first"),
+        comment("bob", "@oxc-captain is this still the right shape?"),
+        comment("carol", "  @oxc-captain please look at #12"),
+        comment("dave", "I asked @oxc-captain about this."),
+      ],
+      async (login) => {
+        checked.push(login);
+        return true;
+      },
+    );
+    // A comment that only mentions the captain later in it is direction.
+    expect(kept.map((c) => c.body)).toEqual(["first", "I asked @oxc-captain about this."]);
+    // A request's author is never checked for it, even a writer: it is not read at all.
+    expect(checked.sort()).toEqual(["bob", "dave"]);
+  });
+
   it("keeps each comment's id and edit time when the read has them", async () => {
     const kept = await writersComments(
       [
