@@ -148,10 +148,8 @@
           "apps/factory/src/workers-test/workflows/filing.test.ts",
           "apps/factory/src/workers-test/workflows/fix-command.test.ts",
           "apps/factory/src/workers-test/workflows/person-pr.test.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts",
           "apps/factory/src/workers-test/workflows/sibling-merge.test.ts",
-          "apps/factory/src/workers-test/workflows/triage.test.ts",
           "apps/factory/src/workers-test/workflows/weekly.test.ts"
         ],
         "pr": null
