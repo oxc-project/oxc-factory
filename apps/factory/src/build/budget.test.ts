@@ -116,6 +116,27 @@ describe("afterImplementTurn", () => {
     ).toEqual(done);
   });
 
+  it("sends a claim that the task is already done straight to the check, whatever work the turn did", () => {
+    const claim = {
+      kind: "report",
+      implemented: false,
+      reason: "It is on main.",
+      alreadyDone: true,
+    } as const;
+    const done = { kind: "done" };
+    // q4: the claim needs none of the work a refusal needs, and the check, not the work, decides.
+    expect(
+      afterImplementTurn({ ...base, end: claim, steps: { steps: 1, budget: 250 }, now: HOUR }),
+    ).toEqual(done);
+    // Even a turn that ran out of steps: its forced report claims nothing else, and the check reads
+    // the claim.
+    expect(afterImplementTurn({ ...base, end: claim, steps: ranOut, now: HOUR })).toEqual(done);
+    // The same report without the claim is a refusal that gets a continuation.
+    expect(
+      afterImplementTurn({ ...base, end: notBuilt, steps: { steps: 1, budget: 250 }, now: HOUR }),
+    ).toMatchObject({ kind: "continue", why: "refused" });
+  });
+
   it("continues a refusal that is not credible, as a turn without a report", () => {
     const next = { kind: "continue", timeoutMs: HOUR, why: "refused" };
     // t06 of #43: a placeholder reason, almost no steps.
