@@ -3,6 +3,7 @@
  * installation. Commits go through `src/changes.ts`.
  */
 import { App, Octokit as OctokitCore } from "octokit";
+import { SANDBOX_BRANCH, SANDBOX_WORKFLOW_PATH } from "./runner/template.ts";
 import type { FileMode } from "./tools.ts";
 
 /**
@@ -521,4 +522,98 @@ export async function upsertMarkedComment(
   }
   const { data } = await github.rest.issues.createComment({ ...ref, issue_number: issue, body });
   return data.html_url;
+}
+
+/**
+ * The reason the runner's dispatch fails when the App may not start a workflow: GitHub answers 403
+ * or 404 to `POST .../actions/workflows/{file}/dispatches` without the repository's Actions write
+ * permission, and the factory says so in a fixed phrase rather than passing GitHub's text on.
+ */
+export const NO_ACTIONS_WRITE_REASON =
+  "The App cannot dispatch the sandbox workflow: it needs the repository's Actions write permission.";
+
+/** The sandbox workflow's file name, which the dispatch endpoint takes in place of an id. */
+export const SANDBOX_WORKFLOW_FILE = SANDBOX_WORKFLOW_PATH.split("/").at(-1) ?? "";
+
+/** What GitHub answers to a dispatch that asks for the run's details. */
+interface WorkflowDispatchDetails {
+  workflow_run_id?: number;
+}
+
+/**
+ * Dispatches the repository's one sandbox workflow, on the fixed `factory/sandbox` branch, and
+ * returns the run's id. `return_run_details` makes GitHub answer the new run instead of an empty
+ * 204, so the coordinator records the run the dispatch started, not a guessed one. Only that one
+ * file is ever dispatched: the path is built from `SANDBOX_WORKFLOW_FILE`, never from an argument.
+ */
+export async function dispatchSandboxWorkflow(
+  github: Octokit,
+  ref: RepoRef,
+  inputs: Readonly<Record<string, string>> = {},
+): Promise<string> {
+  let data: WorkflowDispatchDetails;
+  try {
+    const response = await github.request<WorkflowDispatchDetails>({
+      method: "POST",
+      url: "/repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches",
+      ...ref,
+      workflow_id: SANDBOX_WORKFLOW_FILE,
+      ref: SANDBOX_BRANCH,
+      ...(Object.keys(inputs).length === 0 ? {} : { inputs }),
+      return_run_details: true,
+    });
+    data = response.data ?? {};
+  } catch (error) {
+    const status = httpStatus(error);
+    if (status === 403 || status === 404) throw new Error(NO_ACTIONS_WRITE_REASON);
+    throw error;
+  }
+  const runId = data.workflow_run_id;
+  if (typeof runId !== "number" || !Number.isSafeInteger(runId) || runId <= 0) {
+    throw new Error("GitHub did not name the run the sandbox workflow dispatch started.");
+  }
+  return String(runId);
+}
+
+/** Cancels a sandbox run through the API, on the repository the dispatch recorded it for. */
+export async function cancelSandboxRun(
+  github: Octokit,
+  ref: RepoRef,
+  runId: string,
+): Promise<void> {
+  const id = Number(runId);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    throw new Error(`Invalid sandbox run id "${runId}".`);
+  }
+  try {
+    await github.rest.actions.cancelWorkflowRun({ ...ref, run_id: id });
+  } catch (error) {
+    // 409: the run already ended, so there is nothing left to cancel.
+    if (httpStatus(error) === 409) return;
+    throw error;
+  }
+}
+
+/** A repository's numeric ids, which a runner record carries instead of its name. */
+export interface RepositoryIds {
+  /** The full name `owner/repo`, as every GitHub call and every record names the repository. */
+  repository: string;
+  /** The repository's numeric id, as a string: the coordinator's own name. */
+  repositoryId: string;
+  /** The repository owner's numeric id, as a string. */
+  ownerId: string;
+}
+
+/**
+ * Reads the repository's numeric id and its owner's, which a run's record carries: `RepoRef` holds
+ * names only, and a record needs the ids. One read serves the coordinator's key and the token's
+ * claims for the run.
+ */
+export async function repositoryIds(github: Octokit, ref: RepoRef): Promise<RepositoryIds> {
+  const { data } = await github.rest.repos.get(ref);
+  return {
+    repository: `${ref.owner}/${ref.repo}`,
+    repositoryId: String(data.id),
+    ownerId: String(data.owner.id),
+  };
 }
