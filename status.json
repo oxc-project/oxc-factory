@@ -84,6 +84,16 @@
       "id": "t05",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/build/prompt.test.ts",
+          "apps/factory/src/build/prompt.ts",
+          "apps/factory/src/build/workflow.ts",
+          "apps/factory/src/workers-test/workflows/build.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-retry.test.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -109,6 +119,17 @@
       "id": "t07",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/bump-deps/prompt.ts",
+          "apps/factory/src/bump-deps/workflow.ts",
+          "apps/factory/src/triage/prompt.ts",
+          "apps/factory/src/triage/workflow.ts",
+          "apps/factory/src/workers-test/workflows/second.test.ts",
+          "apps/factory/src/workers-test/workflows/triage.test.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -121,6 +142,15 @@
       "id": "t08",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/captain/agent.ts",
+          "apps/factory/src/captain/prompt.test.ts",
+          "apps/factory/src/captain/prompt.ts",
+          "apps/factory/src/captain/workflow.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -133,6 +163,13 @@
       "id": "t09",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/eval/change.test.ts",
+          "apps/factory/src/eval/change.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -158,6 +195,17 @@
       "id": "t11",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "AGENTS.md",
+          "docs/agents/build.md",
+          "docs/agents/environments.md",
+          "docs/agents/plan.md",
+          "docs/agents/rebase.md",
+          "docs/agents/triage.md"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     }
   ],
