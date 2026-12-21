@@ -19,9 +19,9 @@
       "total": 11
     }
   },
-  "sandbox_ms": 39980910,
-  "state": "building",
-  "stopped": null,
+  "sandbox_ms": 43613770,
+  "state": "stopped",
+  "stopped": "budget",
   "tasks": [
     {
       "attempt": 1,
@@ -90,11 +90,11 @@
       "fix_cause": null,
       "fix_rounds": 0,
       "fix_rounds_given_back": 0,
-      "head": null,
+      "head": "7e6aa5d89d6c0e884bcdac78c10add594a4993e3",
       "id": "t05",
-      "pr": null,
+      "pr": 322,
       "reason": null,
-      "state": "building"
+      "state": "in-review"
     },
     {
       "attempt": 1,
@@ -144,11 +144,11 @@
       "fix_cause": null,
       "fix_rounds": 0,
       "fix_rounds_given_back": 0,
-      "head": null,
+      "head": "a02deb03f8f975477e0f3313482ab9a9627c43ee",
       "id": "t08",
-      "pr": null,
+      "pr": 321,
       "reason": null,
-      "state": "building"
+      "state": "in-review"
     },
     {
       "attempt": 0,
