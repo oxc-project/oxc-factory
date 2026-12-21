@@ -30,7 +30,7 @@ import {
   PREPARE_STEP,
   deepenSandbox,
   prepareSandbox,
-  readSkillAt,
+  readSkillsAt,
 } from "../steps.ts";
 import type { CaptainAgent, Deepened } from "./agent.ts";
 import {
@@ -352,11 +352,37 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
       return { headSha: branch.commit.sha, repositories: readable };
     });
 
-    const skill = await step.do("read-skill", { timeout: "2 minutes" }, async () => {
+    // The captain's skills at the commit its reads are at, through the API: its core skill, which
+    // the factory's default stands in for when the repository has none, and the index of the
+    // extras `load_skill` answers from. The bodies go into the agent's own store inside this step,
+    // so no later step carries them and the log keeps only names and sizes.
+    //
+    // No `prepare()` has run yet, so nothing has told the agent which run this is: the store is
+    // keyed by the workflow instance's id (`runId`), and `setRunId()` names it here, before the
+    // first turn. The `prepare()` a turn asks for later writes the same id, so the match holds.
+    const skills = await step.do("read-skills", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      const content = await readSkillAt(github, this.#repo, config.headSha, SKILL_PATH);
-      log("skill", { runId, path: SKILL_PATH, chars: content.length });
-      return content;
+      await this.agent.setRunId(runId);
+      const read = await readSkillsAt(
+        github,
+        this.#repo,
+        config.headSha,
+        runId,
+        "captain",
+        SKILL_PATH,
+      );
+      // The set is the agent's snapshot name, never the core skill's path: `load_skill` falls
+      // back to `sets[snapshotName]` on a turn that named no set.
+      await this.agent.storeSkills(runId, "captain", read.skills);
+      log("skill", {
+        runId,
+        path: SKILL_PATH,
+        at: config.headSha,
+        chars: read.core.text.length,
+        source: read.core.source,
+        extras: read.index.length,
+      });
+      return { core: read.core.text, index: read.index };
     });
 
     // Everything else is data: the thread, what it links, and the factory's own record.
@@ -405,7 +431,8 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         thread: context.thread,
         linked: context.linked,
         record: context.record,
-        skill,
+        skill: skills.core,
+        index: skills.index,
         steps: CAPTAIN_STEP_BUDGET,
       }),
     );

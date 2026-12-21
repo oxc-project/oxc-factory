@@ -8,6 +8,7 @@
  * run that holds its turn holds it in the model call.
  */
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import type { CaptainAgent } from "../../captain/agent.ts";
@@ -32,6 +33,9 @@ const REQUEST = "@oxc-captain is #7 already solved?";
 const ANSWER = `Yes: #${SOLVED} was solved by pull request #12 (commit abc1234).`;
 const FINDINGS = [`#12 solved it at abc1234`];
 const SKILL = "---\nname: answer\ndescription: answer a maintainer's request\n---\nAnswer it.\n";
+/** An extra skill the repository commits for the captain, beside its core skill. */
+const EXTRA_SKILL =
+  "---\nname: triage-history\ndescription: Find the commit that broke a command.\n---\nBisect the range the report names.\n";
 
 /** The request that reports a regression, and the commit a bisect finds for it. */
 const REGRESSION = "@oxc-captain the logs script regressed with --dry-run: find the commit";
@@ -226,6 +230,65 @@ describe("the captain Workflow", () => {
     const record = await (await captainAgent(ISSUE)).record();
     expect(record).toHaveLength(1);
     expect(record[0]).toMatchObject({ comment, author: "maintainer", findings: FINDINGS });
+  });
+
+  it("lists an extra skill and answers load_skill on a turn with no sandbox", async () => {
+    // A commit on top of the head that adds a skill the captain may load.
+    const withSkill = await fakeGitHub().seedCommit({
+      message: "Add a skill the captain may load",
+      parents: [head],
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/skills/captain/answer/SKILL.md": SKILL,
+        ".agents/captain.json": '{"repositories": ["oxc-project/oxc"]}',
+        ".agents/skills/captain/triage-history/SKILL.md": EXTRA_SKILL,
+      },
+    });
+    fakeGitHub().seedBranch("main", withSkill);
+    const ask = "@oxc-captain how do I bisect a regression?";
+    const question = "how do I bisect a regression?";
+    // The turn loads the extra, then answers: the first turn has no sandbox at all.
+    fakeModel().answers([
+      {
+        when: question,
+        times: 1,
+        toolCalls: [{ name: "load_skill", args: { name: "triage-history" } }],
+      },
+      { when: question, toolCalls: [{ name: "think_final_answer", args: REPORT }] },
+    ]);
+    const comment = fakeGitHub().seedComment(ISSUE, { body: ask, user: "maintainer" }).id;
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d12"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "d12", comment, body: ask }));
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d12"), "complete");
+    expect(await run.output()).toMatchObject({ status: "answered", comment });
+
+    // The step read the core skill and the index of the extras, through the API.
+    const read = (await run.step("read-skills")) as { core: string; index: { name: string }[] };
+    expect(read.core).toContain("Answer it.");
+    expect(read.index.map((entry) => entry.name)).toEqual(["triage-history"]);
+
+    // The turn's prompt lists the extra below its skill, and never its path.
+    const asked = fakeModel().requests[0]?.lastUserText ?? "";
+    expect(asked).toContain(
+      "<skills>\n- triage-history: Find the commit that broke a command.\n</skills>",
+    );
+    expect(asked).not.toContain(".agents/skills/captain/triage-history");
+
+    // The load answered with the skill's text, and no sandbox ever started: `load_skill` is
+    // active on the turn that has none.
+    const toolResults = JSON.stringify(
+      (fakeModel().requests[1]?.body.messages ?? []).filter((message) => message.role === "tool"),
+    );
+    expect(toolResults).toContain("Bisect the range the report names.");
+    expect(fakeSandbox().starts).toHaveLength(0);
+
+    // The run is the workflow instance, and the step set that id before the first turn: no
+    // `prepare()` ran, so the id in the agent's own store is the step's.
+    await runInDurableObject(await captainAgent(ISSUE), async (_agent, state) => {
+      expect(await state.storage.get("runId")).toBe(runIdOf("d12"));
+    });
   });
 
   it("never lets the read token reach the sandbox, a tool result or a step result", async () => {

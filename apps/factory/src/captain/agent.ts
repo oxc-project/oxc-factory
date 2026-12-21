@@ -25,6 +25,7 @@ import { describeError, log } from "../log.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { type Disposition, QueuedSandboxAgent } from "../run-queue.ts";
 import type { CommandResult } from "../sandbox-agent.ts";
+import { LOAD_SKILL_TOOL } from "../skills.ts";
 import { WORKSPACE, truncateTail } from "../tools.ts";
 import { mayAskCaptain } from "./command.ts";
 import { CAPTAIN_STEP_BUDGET, MAX_NOT_TAKEN } from "./limits.ts";
@@ -211,7 +212,13 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
     return {
       ...base,
       maxSteps: CAPTAIN_STEP_BUDGET,
-      activeTools: [...READ_TOOL_NAMES, ...(this.sandbox.running ? SANDBOX_TOOLS : [])],
+      // `load_skill` is active on every turn, before a sandbox exists: the index the answer
+      // prompt lists is what a turn loads from, and the load answers from the agent's own store.
+      activeTools: [
+        ...READ_TOOL_NAMES,
+        LOAD_SKILL_TOOL.name,
+        ...(this.sandbox.running ? SANDBOX_TOOLS : []),
+      ],
     };
   }
 

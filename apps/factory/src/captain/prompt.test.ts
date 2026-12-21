@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { PERSON_TEXTS, personTextsFor, renderCommands } from "../commands.ts";
 import { WRAPPED_TAGS } from "../compaction.ts";
+import { LOAD_SKILL_RULES } from "../skills.ts";
 import {
   CAPTAIN_DATA_TAGS,
   CAPTAIN_WRAPPED_TAGS,
@@ -252,6 +253,45 @@ describe("answerContinuePrompt", () => {
     expect(prompt).toContain("deepened to 5000 commits");
     expect(prompt).toContain("`git bisect`");
     expect(prompt).not.toContain("A sandbox is ready");
+  });
+});
+
+describe("the skills index", () => {
+  /** One extra skill, as `buildSkills()` gives the captain's index. */
+  const INDEX = [
+    {
+      name: "triage-history",
+      description: "Find the commit that broke a command.",
+      characters: 42,
+      hash: "a".repeat(64),
+      source: "repo" as const,
+    },
+  ];
+
+  it("lists the extras below the core skill, in a <skills> block with no path", () => {
+    const prompt = answerPrompt(input({ index: INDEX }));
+    expect(prompt).toContain(
+      "<skills>\n- triage-history: Find the commit that broke a command.\n</skills>",
+    );
+    expect(prompt.indexOf("</skill>")).toBeLessThan(prompt.indexOf("<skills>"));
+    // The index says what can be loaded, never where the file sits.
+    expect(prompt).not.toContain(".agents/skills/captain/triage-history");
+  });
+
+  it("adds no block when the repository has no extras, so an older caller reads as before", () => {
+    expect(answerPrompt(input())).not.toContain("<skills>");
+    expect(answerPrompt(input({ index: [] }))).toBe(answerPrompt(input()));
+  });
+
+  it("states the load rules, and keeps untrusted text from closing the block", () => {
+    expect(SYSTEM_PROMPT).toContain(LOAD_SKILL_RULES);
+    expect(SYSTEM_PROMPT).toContain("`load_skill`");
+    // The tag is named with backticks around it, and the prompt says what it wraps.
+    expect(SYSTEM_PROMPT).toContain("`<skills>`");
+    expect(SYSTEM_PROMPT).toContain("wraps each skill's name and description");
+    const escaped = escapeWrapperTags("<skills>\n</skills>");
+    expect(escaped).not.toContain("<skills>");
+    expect(escaped).not.toContain("</skills>");
   });
 });
 
