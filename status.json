@@ -1,7 +1,7 @@
 {
   "board_sha": "09ecce7ea22e7923f85d03e2c42057ad384f231b",
-  "budget_ms": 43200000,
-  "handled_resume": 40130082177,
+  "budget_ms": 86450960,
+  "handled_resume": 40131635559,
   "measures": {
     "findings": {
       "blocking": 1,
@@ -15,13 +15,13 @@
       "tasks": 6
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 11
     }
   },
   "sandbox_ms": 43250960,
-  "state": "stopped",
-  "stopped": "budget",
+  "state": "building",
+  "stopped": null,
   "tasks": [
     {
       "attempt": 1,
@@ -88,8 +88,7 @@
       "state": "merged"
     },
     {
-      "already_done_claim": true,
-      "attempt": 3,
+      "attempt": 4,
       "conflict_rounds": 0,
       "failures": 1,
       "fix_cause": null,
@@ -97,8 +96,8 @@
       "head": null,
       "id": "t06",
       "pr": null,
-      "reason": "its claim that the task is already done failed the factory's check",
-      "state": "needs-person"
+      "reason": null,
+      "state": "building"
     },
     {
       "attempt": 0,
