@@ -70,10 +70,16 @@ const TEXTS = [
   ...FACTORY_SET_LABELS.map((label) => label.name),
 ];
 const LABELS = TEXTS.filter((text) => LABEL_PREFIX.test(text));
-const COMMANDS = TEXTS.filter((text) => text.startsWith("/"));
+/**
+ * The slash commands, each by its first word: an entry may show a command's whole shape, as
+ * `/plan drop tNN` shows `/plan`'s, and the command a route exports and a span names is that word.
+ */
+const COMMANDS = [
+  ...new Set(TEXTS.filter((text) => text.startsWith("/")).map((text) => text.split(" ")[0]!)),
+];
 
 const REFERENCE: Reference = {
-  texts: new Set(TEXTS),
+  texts: new Set([...TEXTS, ...COMMANDS]),
   labels: new Set(LABELS),
   commands: new Set(COMMANDS),
   hard: [...COMMANDS, ...LABELS, PLAN_BOX_TEXT],

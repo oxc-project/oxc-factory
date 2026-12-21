@@ -243,9 +243,13 @@ function* personBuildHappenings(): Generator<Happening> {
 /**
  * What a command needs after it to act: a `/fix` asks for nothing on its own
  * (`fixRequestText()` returns null for a bare one), so its happenings carry a request, as the
- * relay forwards a comment that contains it.
+ * relay forwards a comment that contains it. A `/plan` is no command without its subcommand and
+ * its text (`parsePlanCommand()`), so its happenings carry an `add` with an instruction.
  */
-const COMMAND_TEXTS: Readonly<Record<string, string>> = { "/fix": " rename it" };
+const COMMAND_TEXTS: Readonly<Record<string, string>> = {
+  "/fix": " rename it",
+  "/plan": " add a task that splits the parser out",
+};
 
 function* commentHappenings(): Generator<Happening> {
   const bodies: { body: string; from?: string; author?: typeof PERSON }[] = [
