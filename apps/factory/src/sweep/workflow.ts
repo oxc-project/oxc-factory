@@ -17,6 +17,10 @@
  * before the registry existed is registered by its next advance (§4). The release also closes the
  * `main:red` issue the red read filed (§6).
  *
+ * It also files the runs that sit in one build stage past that stage's limit, and closes their
+ * issues once the runs have ended (§6): a run that will not finish is one a writer must see, and
+ * no other reader notices it (./stuck.ts).
+ *
  * Every GitHub read and write is a step's, as AGENTS.md's Security rule says, and every report
  * goes through the one filing helper (`fileReport()`): the object decides, the step writes. The
  * run reads the repository's config, so with `agents.self_filing` off (the default) nothing is
@@ -24,7 +28,7 @@
  * losing them.
  */
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
-import { filingAgent, planAgent, repositories } from "../agents.ts";
+import { buildAgent, filingAgent, planAgent, repositories } from "../agents.ts";
 import { websiteUrl } from "../build/progress.ts";
 import {
   defaultBranchHead,
@@ -36,15 +40,41 @@ import {
 import { readBaseChecks } from "../filing/checks.ts";
 import { filingEnabled } from "../filing/decide.ts";
 import type { MainRead } from "../filing/main.ts";
-import { mainRedReport, reportKey, type CheckState, type Report } from "../filing/report.ts";
+import {
+  mainRedReport,
+  reportKey,
+  stuckRunReport,
+  type CheckState,
+  type Report,
+} from "../filing/report.ts";
 import { fileReport } from "../filing/step.ts";
-import { appCredentials, connectApp, parseRepo, type RepoRef } from "../github.ts";
+import {
+  appCredentials,
+  connectApp,
+  fileAt,
+  httpStatus,
+  parseRepo,
+  type Octokit,
+  type RepoRef,
+} from "../github.ts";
 import { describeError, log } from "../log.ts";
+import { planBranch } from "../plan/branch.ts";
+import { STATUS_FILE } from "../plan/status.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { snapshotRegistry } from "../snapshots.ts";
 import { GITHUB_RETRY } from "../steps.ts";
 import { brokenEnvironmentReport, environmentFailureNames } from "./env.ts";
 import { sweepMainRead } from "./record.ts";
+import {
+  endedStatus,
+  isStuck,
+  mergeStuck,
+  runEnded,
+  runningTasks,
+  stuckKey,
+  stuckRecord,
+  type StuckRun,
+} from "./stuck.ts";
 
 /** The sweep's params: the cron tick it is for, in epoch milliseconds. */
 export interface SweepParams {
@@ -72,11 +102,29 @@ export interface SweptRepo {
   closedIssue: number | null;
   /** The `env:broken` issue this sweep filed or commented on. */
   envIssue: number | null;
+  /** The stuck runs this sweep filed an issue for, and those whose issue it closed. */
+  stuck: StuckFiling;
   /** The boards the release woke, and those it left to their own next advance. */
   boards: Boards;
   /** How many of the ledger's kept reports this sweep logged. */
   kept: number;
 }
+
+/** What the stuck-run steps of one repository did. */
+export interface StuckFiling {
+  /** The `stuck` issues this sweep filed or commented on, one per stuck run. */
+  filed: number[];
+  /** The `stuck` issues it closed, because their run has ended. */
+  closed: number[];
+}
+
+/** A sweep that filed and closed no stuck run, for a repository that files nothing. */
+function noStuck(): StuckFiling {
+  return { filed: [], closed: [] };
+}
+
+/** The filing object's record of the stuck runs the sweep filed and has not closed yet. */
+const STUCK_RECORD = "stuck";
 
 /** The release's answer, as `fanOutMerged()`'s is: what each board's queue said. */
 export interface Boards {
@@ -112,6 +160,33 @@ function noBoards(): Boards {
   return { started: [], busy: [], failed: [] };
 }
 
+/**
+ * The tip of direction issue `issue`'s board branch, or null when there is no such branch: the
+ * sweep reads the board's `status.json` there, as the scheduler writes it.
+ */
+async function boardTip(github: Octokit, ref: RepoRef, issue: number): Promise<string | null> {
+  try {
+    const { data } = await github.rest.git.getRef({ ...ref, ref: `heads/${planBranch(issue)}` });
+    return data.object.sha;
+  } catch (error) {
+    // 404: no such branch.
+    if (httpStatus(error) === 404) return null;
+    throw error;
+  }
+}
+
+/** Closes `issue` in `repo` as completed, in the step that calls it: the factory's own write. */
+async function closeIssue(env: Env, repo: string, issue: number): Promise<void> {
+  const ref = parseRepo(repo);
+  const { github } = await connectApp(appCredentials(env), ref);
+  await github.rest.issues.update({
+    ...ref,
+    issue_number: issue,
+    state: "closed",
+    state_reason: "completed",
+  });
+}
+
 export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   async run(event: WorkflowEvent<SweepParams>, step: WorkflowStep): Promise<SweepResult> {
     const runId = event.instanceId;
@@ -130,8 +205,8 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
 
   /**
    * One repository's sweep: the main read and its record, then what that read says to file and to
-   * release, then the kept reports. Each is a step of its own, so a retry repeats only its own
-   * write, and a filing that fails is logged and fails nothing.
+   * release, the stuck runs of its boards, and the kept reports. Each is a step of its own, so a
+   * retry repeats only its own write, and a filing that fails is logged and fails nothing.
    */
   async #sweep(repo: string, runId: string, tick: number, step: WorkflowStep): Promise<SweptRepo> {
     const main = await step.do(`sweep-main:${repo}`, GITHUB_RETRY, () =>
@@ -141,6 +216,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
     const red = main.filing && main.current && main.state === "red";
     const mainIssue = red ? await this.#fileMainRed(repo, runId, step) : null;
     const envIssue = main.filing ? await this.#fileEnvironment(repo, runId, step) : null;
+    const stuck = main.filing ? await this.#stuck(repo, runId, tick, step) : noStuck();
     const closedIssue = main.released ? await this.#closeMainRed(repo, runId, step) : null;
     const boards = main.released ? await this.#release(repo, runId, step) : noBoards();
     const kept = await this.#logKept(repo, runId, step);
@@ -154,6 +230,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
       mainIssue,
       closedIssue,
       envIssue,
+      stuck,
       boards,
       kept,
     };
@@ -266,14 +343,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
           log("sweep-close-main", { runId, repo, issue: null });
           return null;
         }
-        const ref = parseRepo(recorded.repo);
-        const { github } = await connectApp(appCredentials(this.env), ref);
-        await github.rest.issues.update({
-          ...ref,
-          issue_number: recorded.issue,
-          state: "closed",
-          state_reason: "completed",
-        });
+        await closeIssue(this.env, recorded.repo, recorded.issue);
         log("sweep-close-main", { runId, repo, issue: recorded.issue });
         return recorded.issue;
       })
@@ -284,6 +354,176 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
           ...describeError(error),
         });
         return null;
+      });
+  }
+
+  /**
+   * The repository's stuck runs: the runs past their stage's limit, the issue each files, and the
+   * ones whose run has ended, closed (§6). The read is a step of its own, and so is each issue's
+   * write, so a retry repeats only its own read or write. The report's key names the run, so two
+   * sweeps that see one run file one issue; the object's record of what it filed is what lets a
+   * later sweep close them (`#closeStuck()`).
+   */
+  async #stuck(
+    repo: string,
+    runId: string,
+    tick: number,
+    step: WorkflowStep,
+  ): Promise<StuckFiling> {
+    const name = `sweep-stuck:${repo}`;
+    const found = await step
+      .do(name, GITHUB_RETRY, () => this.#readStuck(repo, runId, tick))
+      .catch(async (error: unknown) => {
+        await this.#failed(step, `${name}-failed`, "sweep-stuck-failed", {
+          runId,
+          repo,
+          ...describeError(error),
+        });
+        return [] as StuckRun[];
+      });
+    const filed: number[] = [];
+    const recorded: StuckRun[] = [];
+    for (const run of found) {
+      const issue = await this.#fileStuck(repo, runId, step, run);
+      if (issue === null) continue;
+      filed.push(issue);
+      recorded.push(run);
+    }
+    await this.#recordStuck(repo, runId, step, recorded);
+    const closed = await this.#closeStuck(repo, runId, step);
+    return { filed, closed };
+  }
+
+  /**
+   * The runs of the repository's boards that are stuck: each board in the filing object's
+   * registry, its `status.json` at the branch's tip, and every building or fixing task's run, read
+   * from the build agent's progress record and the run's Workflow status. A board with no branch,
+   * or a file that does not name its tasks, is left alone: the sweep reports no run on a guess.
+   */
+  async #readStuck(repo: string, runId: string, tick: number): Promise<StuckRun[]> {
+    const ref = parseRepo(repo);
+    const { github } = await connectApp(appCredentials(this.env), ref);
+    const config = await readRepositoryConfig(github, repo, runId);
+    const stuck: StuckRun[] = [];
+    for (const board of await filingAgent(this.env, repo).boards()) {
+      const tip = await boardTip(github, ref, board.issue);
+      if (tip === null) continue;
+      const status = await fileAt(github, ref, STATUS_FILE, tip);
+      for (const run of runningTasks(status, board.issue)) {
+        const progress = await (
+          await buildAgent(this.env, repo, run.issue, run.task)
+        ).readProgress();
+        const record = progress?.runs.find((one) => one.runId === run.run) ?? null;
+        const live = await this.#liveStatus(run.run);
+        if (!isStuck({ run: record, live, now: tick, config })) continue;
+        stuck.push(run);
+      }
+    }
+    log("sweep-stuck", { runId, repo, found: stuck.length });
+    return stuck;
+  }
+
+  /**
+   * The run's Workflow status, as the Workflows API gives it, or null when no instance answers by
+   * that id: the run never started, or its instance is past retention. `queued` is what a run
+   * waiting for a slot behind the build Workflow's concurrency limit answers.
+   */
+  async #liveStatus(runId: string): Promise<string | null> {
+    try {
+      const instance = await this.env.BUILD_WORKFLOW.get(runId);
+      return (await instance.status()).status;
+    } catch (error) {
+      if (error instanceof Error && /not.?found/i.test(error.message)) return null;
+      throw error;
+    }
+  }
+
+  /** Files one stuck run's issue, in a step of its own (`#file()`). */
+  async #fileStuck(
+    repo: string,
+    runId: string,
+    step: WorkflowStep,
+    run: StuckRun,
+  ): Promise<number | null> {
+    return await this.#file(
+      repo,
+      runId,
+      step,
+      `sweep-stuck:${repo}:${run.issue}/${run.task}`,
+      stuckRunReport({ repo, issue: run.issue, task: run.task, run: run.run, agent: "build" }),
+    );
+  }
+
+  /**
+   * Keeps the runs whose issue this sweep filed in the object's `stuck` record, so a later sweep
+   * closes their issues once the runs have ended. One entry per run, so a step that runs again
+   * writes the same record.
+   */
+  async #recordStuck(
+    repo: string,
+    runId: string,
+    step: WorkflowStep,
+    runs: readonly StuckRun[],
+  ): Promise<number> {
+    if (runs.length === 0) return 0;
+    const name = `sweep-stuck-record:${repo}`;
+    return await step
+      .do(name, async () => {
+        const filing = filingAgent(this.env, repo);
+        const current = stuckRecord(await filing.getRecord(STUCK_RECORD));
+        const next = mergeStuck(current, runs);
+        if (next.length !== current.length) await filing.putRecord(STUCK_RECORD, next);
+        return next.length;
+      })
+      .catch(async (error: unknown) => {
+        await this.#failed(step, `${name}-failed`, "sweep-stuck-record-failed", {
+          runId,
+          repo,
+          ...describeError(error),
+        });
+        return 0;
+      });
+  }
+
+  /**
+   * Closes the stuck-run issues whose run has ended (§6): each entry of the object's record, read
+   * against the task's progress and the run's Workflow status, closed as completed where the key
+   * recorded an issue, and dropped from the record. A run still mid-stage stays for the next
+   * sweep.
+   */
+  async #closeStuck(repo: string, runId: string, step: WorkflowStep): Promise<number[]> {
+    const name = `sweep-stuck-close:${repo}`;
+    return await step
+      .do(name, GITHUB_RETRY, async () => {
+        const filing = filingAgent(this.env, repo);
+        const recorded = stuckRecord(await filing.getRecord(STUCK_RECORD));
+        const closed: number[] = [];
+        const kept: StuckRun[] = [];
+        for (const run of recorded) {
+          const progress = await (
+            await buildAgent(this.env, repo, run.issue, run.task)
+          ).readProgress();
+          const live = await this.#liveStatus(run.run);
+          if (!runEnded(progress, run.run) && !endedStatus(live)) {
+            kept.push(run);
+            continue;
+          }
+          const keyed = await filing.keyed(stuckKey(repo, run));
+          if (keyed === null) continue;
+          await closeIssue(this.env, keyed.repo, keyed.issue);
+          closed.push(keyed.issue);
+        }
+        if (recorded.length > 0) await filing.putRecord(STUCK_RECORD, kept);
+        log("sweep-stuck-close", { runId, repo, closed });
+        return closed;
+      })
+      .catch(async (error: unknown) => {
+        await this.#failed(step, `${name}-failed`, "sweep-stuck-close-failed", {
+          runId,
+          repo,
+          ...describeError(error),
+        });
+        return [] as number[];
       });
   }
 
