@@ -8,6 +8,7 @@ import {
   recordedReport,
   renderBuildPrBody,
   withClosingLine,
+  withUpgradeReport,
   type BuildPrBodyInput,
 } from "./report.ts";
 
@@ -198,5 +199,129 @@ describe("recordedReport", () => {
     expect(record.summary.endsWith("…")).toBe(true);
     // Only what a fix round's prompt shows: the summary. The report's `tests` is unused.
     expect(Object.keys(record)).toEqual(["summary"]);
+  });
+});
+
+describe("a bump task's upgrade report", () => {
+  const upgrade = {
+    implemented: true,
+    reason: "",
+    summary: "Upgrades the toolchain.",
+    upgraded: [
+      {
+        kind: "npm",
+        name: "vite",
+        from: "^7.0.0",
+        to: "^7.1.0",
+        releaseNotes: "https://example.com/vite/releases/7.1.0",
+        notes: "Moves the plugin to the new API.",
+      },
+    ],
+    skipped: [
+      { kind: "npm", name: "zod", latest: "^5.0.0", reason: "needs a migration no guide covers" },
+    ],
+    codeChanges: "Moves the plugin to the new API.",
+  };
+
+  it("renders the upgrade report in the body, between the summary and the check", () => {
+    const body = bodyFor({ report: upgrade });
+    expect(body).toContain("### Upgraded");
+    expect(body).toContain(
+      "| npm | `vite` | ^7.0.0 | ^7.1.0 | https://example.com/vite/releases/7.1.0 | Moves the plugin to the new API. |",
+    );
+    expect(body).toContain("### Skipped");
+    expect(body).toContain("| npm | `zod` | ^5.0.0 | needs a migration no guide covers |");
+    expect(body).toContain("### Code changes");
+    expect(body.indexOf("Upgrades the toolchain.")).toBeLessThan(body.indexOf("### Upgraded"));
+    expect(body.indexOf("### Upgraded")).toBeLessThan(body.indexOf("Verified:"));
+  });
+
+  it("says none were upgraded, and leaves out the sections the report has none of", () => {
+    const body = bodyFor({
+      report: {
+        implemented: true,
+        reason: "",
+        summary: "Nothing moved.",
+        upgraded: [],
+        skipped: [],
+      },
+    });
+    expect(body).toContain("_None._");
+    expect(body).not.toContain("### Skipped");
+    expect(body).not.toContain("### Code changes");
+  });
+
+  it("renders nothing for a report without an upgrade, as every other task's", () => {
+    const body = bodyFor();
+    expect(body).not.toContain("### Upgraded");
+    expect(body).not.toMatch(/^#+ /m);
+  });
+
+  it("defuses a closing keyword and a mention in the upgrade's own text", () => {
+    const body = bodyFor({
+      report: {
+        ...upgrade,
+        codeChanges: "Closes #9 for @alice",
+        upgraded: [{ ...upgrade.upgraded[0]!, notes: "Fixes #8" }],
+      },
+    });
+    expect(body).not.toMatch(/\b(?:fixes|closes) #\d/i);
+    expect(body).not.toContain("@alice");
+  });
+
+  it("parses the upgrade fields, and leaves them out of another task's report", () => {
+    const parsed = buildSchema.parse(upgrade);
+    expect(parsed.upgraded).toEqual(upgrade.upgraded);
+    expect(parsed.skipped).toEqual(upgrade.skipped);
+    expect(parsed.codeChanges).toBe("Moves the plugin to the new API.");
+    const plain = buildSchema.parse({ implemented: true, reason: "", summary: "Adds it." });
+    expect(plain.upgraded).toBeUndefined();
+    expect(plain.skipped).toBeUndefined();
+    expect(plain.codeChanges).toBeUndefined();
+  });
+
+  it("records the upgrade report, so a fix round's body keeps it", () => {
+    const record = recordedReport(buildSchema.parse(upgrade));
+    expect(record.summary).toBe("Upgrades the toolchain.");
+    expect(record.upgraded).toEqual(upgrade.upgraded);
+    expect(record.skipped).toEqual(upgrade.skipped);
+    expect(record.codeChanges).toBe("Moves the plugin to the new API.");
+  });
+
+  it("keeps the upgrade report when a later turn rewrites only the summary", () => {
+    const earlier = buildSchema.parse(upgrade);
+    const later = buildSchema.parse({ implemented: true, reason: "", summary: "Fixes it." });
+    const merged = withUpgradeReport(later, earlier);
+    expect(merged.summary).toBe("Fixes it.");
+    expect(merged.upgraded).toEqual(upgrade.upgraded);
+    expect(merged.skipped).toEqual(upgrade.skipped);
+    expect(merged.codeChanges).toBe(upgrade.codeChanges);
+  });
+
+  it("keeps the report's own field, and fills only a missing one from an earlier report", () => {
+    const earlier = buildSchema.parse(upgrade);
+    const own = buildSchema.parse({ ...upgrade, summary: "Its own.", codeChanges: "New." });
+    expect(withUpgradeReport(own, earlier)).toBe(own);
+    const partial = buildSchema.parse({
+      implemented: true,
+      reason: "",
+      summary: "Partial.",
+      upgraded: [],
+    });
+    const merged = withUpgradeReport(partial, earlier);
+    expect(merged.upgraded).toEqual([]);
+    expect(merged.skipped).toEqual(upgrade.skipped);
+    expect(merged.codeChanges).toBe(upgrade.codeChanges);
+    const plain = buildSchema.parse({ implemented: true, reason: "", summary: "Plain." });
+    expect(withUpgradeReport(plain)).toBe(plain);
+  });
+
+  it("fills a release note a report leaves out with an empty string", () => {
+    const parsed = buildSchema.parse({
+      ...upgrade,
+      upgraded: [{ kind: "npm", name: "vite", from: "7.0.0", to: "7.1.0" }],
+    });
+    expect(parsed.upgraded?.[0]?.releaseNotes).toBe("");
+    expect(parsed.upgraded?.[0]?.notes).toBe("");
   });
 });

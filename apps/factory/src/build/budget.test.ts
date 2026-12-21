@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
+import { BUILD_STEP_MS, FIX_STEP_MS } from "../plan/schedule.ts";
 import {
+  BUMP_STEP_BUDGET,
+  BUMP_STEP_MS,
   MAX_CONTINUATIONS,
   MIN_CONTINUATION_MS,
   MIN_REASON_CHARS,
@@ -14,6 +17,7 @@ import {
   workSteps,
   FIX_STEP_BUDGETS,
   implementStepBudget,
+  implementStepMs,
   ranOutOfSteps,
   resumePlan,
   selfReviewPlan,
@@ -34,6 +38,27 @@ describe("implementStepBudget", () => {
     expect(implementStepBudget({ size: "M" }, false, "review")).toBe(FIX_STEP_BUDGETS.M);
     expect(implementStepBudget({ size: "S" }, true, "writer")).toBe(FIX_STEP_BUDGETS.L);
     expect(implementStepBudget({ size: "M" }, false, "conflict")).toBe(STEP_BUDGETS.M);
+  });
+
+  it("gives a bump task the largest, whatever its size, and its fix rounds the fix budgets", () => {
+    // A weekly upgrade is never small, and the old bump-deps run allowed it three hours.
+    expect(BUMP_STEP_BUDGET).toBe(STEP_BUDGETS.L);
+    expect(BUMP_STEP_MS).toBe(3 * 60 * 60 * 1000);
+    expect(implementStepBudget({ size: "M" }, false, null, true)).toBe(BUMP_STEP_BUDGET);
+    expect(implementStepBudget({ size: "S" }, false, "conflict", true)).toBe(BUMP_STEP_BUDGET);
+    expect(implementStepBudget({ size: "M" }, false, "review", true)).toBe(FIX_STEP_BUDGETS.M);
+    expect(implementStepBudget({ size: "M" }, false, "writer", true)).toBe(FIX_STEP_BUDGETS.M);
+    expect(implementStepBudget({ size: "M" }, false, null, false)).toBe(STEP_BUDGETS.M);
+  });
+
+  it("gives the bump phase's time limit the same turns as its step budget", () => {
+    expect(implementStepMs(null, true)).toBe(BUMP_STEP_MS);
+    expect(implementStepMs("conflict", true)).toBe(BUMP_STEP_MS);
+    expect(implementStepMs("review", true)).toBe(FIX_STEP_MS);
+    expect(implementStepMs("writer", true)).toBe(FIX_STEP_MS);
+    expect(implementStepMs(null)).toBe(BUILD_STEP_MS);
+    expect(implementStepMs("conflict")).toBe(FIX_STEP_MS);
+    expect(implementStepMs("review")).toBe(FIX_STEP_MS);
   });
 });
 

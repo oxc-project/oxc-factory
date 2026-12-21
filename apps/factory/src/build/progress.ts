@@ -13,6 +13,7 @@
 import { inlineCode, neutralize } from "../markdown.ts";
 import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
 import type { DoneProblem } from "./base-diff.ts";
+import type { BumpRule } from "./bump.ts";
 import type { LegacyBuildTrigger } from "./trigger.ts";
 
 /** Where a run is, in the order a run goes through them. */
@@ -32,7 +33,11 @@ export type ProgressStage = (typeof PROGRESS_STAGES)[number];
 export type FailureWhy =
   | { kind: "board" }
   | { kind: "policy" }
-  | { kind: "skill" }
+  /**
+   * A skill the run reads from the default branch is missing or invalid: `path` names it, since
+   * a bump task reads the bump-deps skill beside the build skill. Absent in a run recorded before.
+   */
+  | { kind: "skill"; path?: string }
   | { kind: "merge-base" }
   /**
    * The implementer returned `implemented: false`, with its stated reason, one line, cut to
@@ -68,6 +73,11 @@ export type FailureWhy =
   | { kind: "sensitive"; paths: PathList }
   /** It changed the package manager's settings (`checkBuildManifestChange()`) in these files. */
   | { kind: "package-manager"; paths: PathList }
+  /**
+   * A bump task's change broke bump-deps' own rules (`build/bump.ts`): `rule` names the check,
+   * and `paths` the files it refused.
+   */
+  | { kind: "bump"; rule: BumpRule; paths: PathList }
   /** `vp run ready` failed in verify and again after the fix-gate turn. */
   | { kind: "gate"; exitCode: number | null }
   | { kind: "other-pr" }
@@ -488,6 +498,22 @@ export function doneProblemPhrase(problem: DoneProblem): string {
   }
 }
 
+/** What a bump task's change did that bump-deps' rules refuse, in words, after "it changed". */
+function bumpRulePhrase(rule: BumpRule): string {
+  switch (rule) {
+    case "floor":
+      return "paths the factory never commits";
+    case "patched":
+      return "a path `patchedDependencies` names, which only a person changes";
+    case "manifest":
+      return "a package manager file in a way that is not a registry version";
+    case "pin":
+      return "an action pin that is not the commit its tag names";
+    case "unread":
+      return "a file the factory could not check";
+  }
+}
+
 /** The fixed phrase for `why`. */
 export function failurePhrase(why: FailureWhy): string {
   switch (why.kind) {
@@ -495,8 +521,10 @@ export function failurePhrase(why: FailureWhy): string {
       return "the approved board no longer allows this build";
     case "policy":
       return "the repository's policy file is invalid";
-    case "skill":
-      return "the build skill is missing or invalid";
+    case "skill": {
+      if (!why.path) return "the build skill is missing or invalid";
+      return `the skill ${inlineCode(why.path, { comment: true })} is missing or invalid`;
+    }
     case "merge-base":
       return "the pull request's merge base is not in the clone";
     case "not-implemented": {
@@ -535,6 +563,8 @@ export function failurePhrase(why: FailureWhy): string {
       return `it changed files that run in CI or at deploy time, which an \`implement: run\` build never commits: ${paths(why.paths)}`;
     case "package-manager":
       return `it changed the package manager's settings, which a build never changes: ${paths(why.paths)}`;
+    case "bump":
+      return `it changed ${bumpRulePhrase(why.rule)}: ${paths(why.paths)}`;
     case "gate":
       if (why.exitCode === 124 || why.exitCode === 137) {
         return "`vp run ready` ran out of time, after one round fixing it";

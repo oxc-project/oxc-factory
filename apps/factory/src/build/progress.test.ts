@@ -570,6 +570,21 @@ describe("failurePhrase", () => {
     ).toBe(
       "it changed the package manager's settings, which a build never changes: `pnpm-workspace.yaml`",
     );
+    expect(
+      failurePhrase({ kind: "bump", rule: "pin", paths: pathList([".github/workflows/ci.yml"]) }),
+    ).toBe(
+      "it changed an action pin that is not the commit its tag names: `.github/workflows/ci.yml`",
+    );
+    expect(
+      failurePhrase({ kind: "bump", rule: "floor", paths: pathList(["patches/zod.patch"]) }),
+    ).toBe("it changed paths the factory never commits: `patches/zod.patch`");
+  });
+
+  it("names the skill a run could not read, when it is not the build skill", () => {
+    expect(failurePhrase({ kind: "skill" })).toBe("the build skill is missing or invalid");
+    expect(failurePhrase({ kind: "skill", path: ".agents/skills/bump-deps/SKILL.md" })).toBe(
+      "the skill `.agents/skills/bump-deps/SKILL.md` is missing or invalid",
+    );
   });
 });
 

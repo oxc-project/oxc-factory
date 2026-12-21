@@ -5,9 +5,41 @@
  * `src/markdown.ts`.
  */
 import { z } from "zod";
-import { agentMarkdown, blobLink, inlineCode, neutralizeTitle } from "../markdown.ts";
+import { agentMarkdown, blobLink, inlineCode, neutralize, neutralizeTitle } from "../markdown.ts";
 import type { BoardTask } from "../plan/board.ts";
 import { MAX_FIX_TEXT } from "../review/planned.ts";
+
+/**
+ * One upgrade a bump task's report lists: what moved, from which version to which, the release
+ * notes read for it, and the breaking changes it needed. The old bump-deps report's entry, kept
+ * here so the upgrade report reaches the pull request through the build's own body.
+ */
+const upgradeSchema = z.object({
+  kind: z
+    .string()
+    .describe("What was upgraded: npm, package-manager, node, github-action, or similar"),
+  name: z.string().describe("Package, tool, or action name"),
+  from: z.string().describe("Previous version or range"),
+  to: z.string().describe("New version or range"),
+  releaseNotes: z
+    .string()
+    .default("")
+    .describe(
+      "Link to the release notes or changelog read for the new version: required for a major upgrade (npm package, pnpm, Node.js, action), empty otherwise",
+    ),
+  notes: z.string().default("").describe("Breaking changes handled, or empty"),
+});
+
+/** One available upgrade a bump task left alone, with the reason. */
+const skippedUpgradeSchema = z.object({
+  kind: z.string().describe("Same kinds as in upgraded"),
+  name: z.string(),
+  latest: z.string().describe("Latest available version"),
+  reason: z.string().describe("Why the upgrade was not applied"),
+});
+
+export type Upgrade = z.infer<typeof upgradeSchema>;
+export type SkippedUpgrade = z.infer<typeof skippedUpgradeSchema>;
 
 /** What the implementer returns at the end of its turn. */
 export const buildSchema = z.object({
@@ -36,6 +68,25 @@ export const buildSchema = z.object({
     .optional()
     .describe(
       "Set when the done conditions already hold on the default branch, with implemented false; leave out otherwise",
+    ),
+  /**
+   * A bump task's upgrade report (`source: "bump"`), beside the build's own: what the weekly
+   * upgrade moved, what it left alone and why, and the source changes it needed. Optional, so
+   * every other task's report, and a turn written against the older schema, still validates.
+   */
+  upgraded: z
+    .array(upgradeSchema)
+    .optional()
+    .describe("A bump task only: everything the upgrade moved, with the release notes read"),
+  skipped: z
+    .array(skippedUpgradeSchema)
+    .optional()
+    .describe("A bump task only: every available upgrade left alone, with the reason"),
+  codeChanges: z
+    .string()
+    .optional()
+    .describe(
+      "A bump task only: a short summary of the source changes the upgrade needed, or empty",
     ),
   // Optional and unused, so a turn written against the old schema still validates.
   tests: z.array(z.string()).optional().describe("Unused; leave out"),
@@ -66,12 +117,51 @@ function cap(text: string, max: number): string {
  */
 export interface RecordedReport {
   summary: string;
+  /**
+   * A bump task's upgrade report, kept so a fix round's pull request body still shows what the
+   * upgrade moved when the round rewrites only the summary. Absent in a record written before it.
+   */
+  upgraded?: Upgrade[];
+  skipped?: SkippedUpgrade[];
+  codeChanges?: string;
 }
 
 /** `report` as the build agent records it, for the head its pull-request step produced. */
 export function recordedReport(report: BuildReport): RecordedReport {
   return {
     summary: cap(report.summary.trim(), MAX_FIX_TEXT),
+    ...(report.upgraded === undefined ? {} : { upgraded: report.upgraded }),
+    ...(report.skipped === undefined ? {} : { skipped: report.skipped }),
+    ...(report.codeChanges === undefined ? {} : { codeChanges: report.codeChanges }),
+  };
+}
+
+/**
+ * The report a bump task's pull request shows: the report's own upgrade report when it carries
+ * one, else the one an earlier turn or round wrote, so a fix that rewrites only the summary never
+ * drops what the upgrade moved. A report with every field already set is returned as it is, and
+ * the merge only fills a field that is missing, never one the report has.
+ */
+export function withUpgradeReport(
+  report: BuildReport,
+  ...earlier: readonly (BuildReport | RecordedReport | null | undefined)[]
+): BuildReport {
+  const upgraded =
+    report.upgraded ?? earlier.find((other) => other?.upgraded !== undefined)?.upgraded;
+  const skipped = report.skipped ?? earlier.find((other) => other?.skipped !== undefined)?.skipped;
+  const codeChanges =
+    report.codeChanges ?? earlier.find((other) => other?.codeChanges !== undefined)?.codeChanges;
+  if (
+    upgraded === report.upgraded &&
+    skipped === report.skipped &&
+    codeChanges === report.codeChanges
+  )
+    return report;
+  return {
+    ...report,
+    ...(upgraded === undefined ? {} : { upgraded }),
+    ...(skipped === undefined ? {} : { skipped }),
+    ...(codeChanges === undefined ? {} : { codeChanges }),
   };
 }
 
@@ -195,6 +285,59 @@ export interface BuildPrBodyInput {
   bodyLines?: readonly string[];
 }
 
+/** Agent text as a table cell: one line, with its pipes escaped. */
+function cell(text: string): string {
+  return text.replaceAll("|", "\\|").replaceAll(/\s+/g, " ").trim() || "—";
+}
+
+/** Agent prose as a table cell, neutralized once it is one line, as GitHub will parse it. */
+function proseCell(text: string): string {
+  return neutralize(cell(text));
+}
+
+/**
+ * The upgrade report a bump task returns (`source: "bump"`), as the pull request shows it: what
+ * moved and the release notes read for it, what was left alone and why, and the source changes the
+ * upgrade needed. Nothing for a report that carries none, so every other task's body is unchanged.
+ */
+function upgradeSection(report: BuildReport): string[] {
+  const upgraded = report.upgraded ?? [];
+  const skipped = report.skipped ?? [];
+  const codeChanges = (report.codeChanges ?? "").trim();
+  if (report.upgraded === undefined && report.skipped === undefined && codeChanges === "")
+    return [];
+  const lines = ["### Upgraded", ""];
+  if (upgraded.length === 0) {
+    lines.push("_None._");
+  } else {
+    lines.push(
+      "| Kind | Name | From | To | Release notes | Notes |",
+      "| --- | --- | --- | --- | --- | --- |",
+    );
+    for (const upgrade of upgraded) {
+      lines.push(
+        `| ${proseCell(upgrade.kind)} | ${inlineCode(cell(upgrade.name))} | ${proseCell(upgrade.from)} | ${proseCell(upgrade.to)} | ${proseCell(upgrade.releaseNotes)} | ${proseCell(upgrade.notes)} |`,
+      );
+    }
+  }
+  if (skipped.length > 0) {
+    lines.push(
+      "",
+      "### Skipped",
+      "",
+      "| Kind | Name | Latest | Reason |",
+      "| --- | --- | --- | --- |",
+    );
+    for (const upgrade of skipped) {
+      lines.push(
+        `| ${proseCell(upgrade.kind)} | ${inlineCode(cell(upgrade.name))} | ${proseCell(upgrade.latest)} | ${proseCell(upgrade.reason)} |`,
+      );
+    }
+  }
+  if (codeChanges !== "") lines.push("", "### Code changes", "", neutralize(codeChanges));
+  return lines;
+}
+
 /**
  * The pull request body of a task's build: the task it builds, the implementer's summary (why,
  * behavior, risk), what the factory verified, and a warning when CI or deploy files change. It
@@ -215,6 +358,9 @@ export function renderBuildPrBody(input: BuildPrBodyInput): string {
     "",
     agentMarkdown(input.report.summary.trim(), input.repo, input.headSha) || "_No summary._",
   ];
+  // A bump task's upgrade report, beside the build's own summary.
+  const upgrade = upgradeSection(input.report);
+  if (upgrade.length > 0) lines.push("", ...upgrade);
   if (input.sensitive.length > 0) {
     lines.push(
       "",

@@ -25,6 +25,7 @@ import {
   fileAt,
   httpStatus,
   parseRepo,
+  resolveTagCommit,
   type AppCredentials,
   type FileChange,
   type Octokit,
@@ -36,11 +37,12 @@ import { TRANSIENT_BACKOFF_MS, TRANSIENT_RETRIES, isTransient } from "../turn-er
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
 import { rejectedStep, trackSteps } from "../plan/track-steps.ts";
-import { BUILD_STEP_MS, FIX_STEP_MS, STATUS_CAPS, closingPull } from "../plan/schedule.ts";
+import { STATUS_CAPS, closingPull } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import { SKILL_PATH as REVIEW_SKILL_PATH } from "../review/prompt.ts";
 import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
 import {
+  bumpDepsForbidden,
   draftForbidden,
   isLinkChange,
   isSensitivePath,
@@ -49,7 +51,12 @@ import {
   type PathChange,
 } from "../protected.ts";
 import type { RepoPolicy } from "../policy.ts";
-import { checkBuildManifestChange, decodeManifest, isBuildManifestPath } from "../manifests.ts";
+import {
+  checkBuildManifestChange,
+  decodeManifest,
+  isBuildManifestPath,
+  patchedDependencyPaths,
+} from "../manifests.ts";
 import {
   CLEANUP_STEP,
   GITHUB_RETRY,
@@ -80,6 +87,7 @@ import {
   continueOnFallback,
   credibleRefusal,
   implementStepBudget,
+  implementStepMs,
   ranOutOfSteps,
   resumePlan,
   selfReviewPlan,
@@ -108,6 +116,7 @@ import {
   type TaskProgress,
 } from "./progress.ts";
 import {
+  BUMP_SKILL_PATH,
   SKILL_PATH,
   answersForTask,
   buildPrompt,
@@ -119,7 +128,21 @@ import {
   type FixRequest,
   type TaskAnswer,
 } from "./prompt.ts";
-import { buildPrTitle, buildSchema, renderBuildPrBody, type BuildReport } from "./report.ts";
+import {
+  PATCHED_SOURCE_MANIFESTS,
+  bumpChangeRefusal,
+  bumpCheckedPaths,
+  bumpHeadText,
+  bumpReadsContent,
+  type BumpFile,
+} from "./bump.ts";
+import {
+  buildPrTitle,
+  buildSchema,
+  renderBuildPrBody,
+  withUpgradeReport,
+  type BuildReport,
+} from "./report.ts";
 import { selfReviewOutcome } from "./self-review.ts";
 import {
   fixPullProblem,
@@ -162,9 +185,12 @@ type LoadedTask =
        */
       answers: TaskAnswer[];
       /**
-       * Which shortcut wrote the board (`Board["source"]`), or null for a planned board. A
-       * shortcut's one task has every path as its area, so no planner narrowed it: the build keeps
-       * the triage floor and refuses the files that run in CI or at deploy (`implementForbidden()`).
+       * Which shortcut wrote the board (`Board["source"]`), or null for a planned board. An
+       * `implement: run` or bug board's one task has every path as its area, so no planner
+       * narrowed it: the build keeps the triage floor and refuses the files that run in CI or at
+       * deploy (`implementForbidden()`). A bump board's task keeps bump-deps' own floor and
+       * manifest and pin rules (`bumpDepsForbidden()`, `bumpChange()`), and its prompt pastes the
+       * bump-deps skill and asks for the upgrade report.
        */
       source: "implement" | "bug" | "bump" | null;
       approvedSha: string;
@@ -460,10 +486,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         : failed(loaded.reason, false, { kind: "board" });
     }
     const { task, summary, answers, source, approvedSha, fix, closes } = loaded;
-    // The board's shortcut, if any: an `implement: run` board, whose prompt says so, or a bug
-    // hand-off's, whose task is the bug. Both have every path as their area.
-    const shortcut = source === "implement" || source === "bug" ? source : undefined;
-    const wide = shortcut !== undefined;
+    // Which boards' one task has every path as its area, so no planner narrowed it: an
+    // `implement: run` board's, whose prompt says so, or a bug hand-off's, whose task is the bug.
+    // A bump board's task is checked against its own floor instead (`refusedChange()`), but its
+    // prompt still needs the source to say how to build it.
+    const wide = source === "implement" || source === "bug";
     progress.approvedSha = approvedSha;
     progress.title = task.title;
     // A load-task result recorded before the ids were kept shows this task alone.
@@ -526,25 +553,37 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     }
     const policy = policyRead.policy;
 
-    // From the default branch through the API, never from the sandbox.
+    // From the default branch through the API, never from the sandbox. A bump task reads the
+    // bump-deps skill beside the build skill: the week's upgrade is that skill's to say.
     const skillRead = await step.do("read-skill", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      let content: string;
-      try {
-        content = await readSkillAt(github, this.#repo, headSha, SKILL_PATH);
-      } catch (error) {
-        // A missing, empty or oversized skill: the same on every attempt until someone commits
-        // one, so it fails without spending the task's retry.
-        if (!(error instanceof NonRetryableError)) throw error;
-        log("skill-invalid", { runId, path: SKILL_PATH, error: error.message }, "error");
-        return { ok: false as const };
-      }
-      log("skill", { runId, path: SKILL_PATH, content });
-      return { ok: true as const, content };
+      const read = async (path: string) => {
+        try {
+          const content = await readSkillAt(github, this.#repo, headSha, path);
+          log("skill", { runId, path, content });
+          return { ok: true as const, content };
+        } catch (error) {
+          // A missing, empty or oversized skill: the same on every attempt until someone commits
+          // one, so it fails without spending the task's retry.
+          if (!(error instanceof NonRetryableError)) throw error;
+          log("skill-invalid", { runId, path, error: error.message }, "error");
+          return { ok: false as const, path };
+        }
+      };
+      const build = await read(SKILL_PATH);
+      if (!build.ok) return build;
+      if (source !== "bump") return { ...build, bump: null };
+      const bump = await read(BUMP_SKILL_PATH);
+      return bump.ok ? { ok: true as const, content: build.content, bump: bump.content } : bump;
     });
-    if (!skillRead.ok)
-      return failed(`${SKILL_PATH} is missing or invalid`, false, { kind: "skill" });
+    if (!skillRead.ok) {
+      return failed(`${skillRead.path} is missing or invalid`, false, {
+        kind: "skill",
+        path: skillRead.path,
+      });
+    }
     const skill = skillRead.content;
+    const bumpSkill = skillRead.bump;
 
     // What reached the default branch since the board's base, in the task's area (`base-diff.ts`):
     // a task built long after its board was planned must not redo a merged sibling's work. A first
@@ -610,13 +649,13 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           });
 
     await this.#progress(step, "progress-implementing", progress, { stage: "implementing" });
-    const steps = implementStepBudget(task, wide, fix?.cause ?? null);
+    const steps = implementStepBudget(task, wide, fix?.cause ?? null, source === "bump");
     // The phase's start, for its continuations' share of the limit.
     const implementAt = await step.do("step-budget", async () => {
       await this.agent.setStepBudget(steps);
       return Date.now();
     });
-    const limitMs = fix ? FIX_STEP_MS : BUILD_STEP_MS;
+    const limitMs = implementStepMs(fix?.cause ?? null, source === "bump");
     let report: TurnOutcome = await this.#turn(
       step,
       runId,
@@ -629,7 +668,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         summary,
         task,
         answers,
-        ...(shortcut ? { source: shortcut } : {}),
+        ...(source ? { source } : {}),
+        ...(bumpSkill === null ? {} : { bumpSkill }),
         ...(baseDiff ? { baseDiff } : {}),
         steps,
         ...(fix ? { fix } : {}),
@@ -931,7 +971,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     }
 
     await this.#progress(step, "progress-opening-pr", progress, { stage: "opening-pr" });
-    const finalReport = shown;
+    // A bump task's pull request shows the upgrade report the implement turn wrote, even when a
+    // later turn of the run (a gate fix, the self-review, a fix round) rewrote only the summary.
+    const finalReport =
+      source === "bump" ? withUpgradeReport(shown, built, fix?.report ?? null) : shown;
     // The change the pull request commits: the verified one a self-review fix that failed
     // verification kept, else what the sandbox holds.
     const keptChange = kept;
@@ -960,13 +1003,24 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       }
       log("changed-files", { runId, files: describeChanges(files) });
       const changes = files.map((file) => ({ path: file.path, link: isLinkFileChange(file) }));
-      const refused = refusedChange(changes, task, wide, policy, runId);
+      const refused = refusedChange(changes, task, wide, policy, runId, source);
       if (refused) return refused;
       if (files.length === 0) return failed("it changed no files", true, { kind: "no-changes" });
 
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const settings = await settingsChange(github, this.#repo, files, base, runId);
-      if (settings) return settings;
+      if (source === "bump") {
+        const bump = await bumpChange(github, this.#repo, {
+          paths: changes.map((change) => change.path),
+          files,
+          base,
+          policy,
+          runId,
+        });
+        if (bump) return bump;
+      } else {
+        const settings = await settingsChange(github, this.#repo, files, base, runId);
+        if (settings) return settings;
+      }
       // The approval is checked again at the push, never cached. A run that passed load-task
       // under a `LegacyBuildTrigger` (before the change was deployed) is checked on the revision
       // load-task read, which the check below requires anyway.
@@ -1058,6 +1112,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           wide,
           policy,
           runId,
+          source,
         );
         if (all) return all;
       }
@@ -1303,6 +1358,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       botLogin,
     });
     if (problem) return problem;
+    // The implementer's own report for the head this round starts from, from this agent's record,
+    // never the pull request's body, which a writer can edit. A bump task's round keeps the upgrade
+    // report the pull request shows when its own report leaves it out.
+    const report = await this.agent.report(head);
     if (cause === "writer") {
       // The request itself, read live again: the scheduler read it, and its author, before it
       // granted the round. A comment deleted or edited away is no request any more.
@@ -1316,7 +1375,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           found.refusal === "deleted" || found.refusal === "edited" || found.refusal === "other-pr";
         return gone ? { kind: "superseded", reason } : { kind: "refused", reason };
       }
-      return { ...loaded, fix: { cause, pr, head, request: found.request } };
+      return { ...loaded, fix: { cause, pr, head, request: found.request, report } };
     }
     if (cause === "conflict") {
       // Where the pull request's change starts, from GitHub: the sandbox's shallow clone cannot
@@ -1330,7 +1389,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       if (!/^[0-9a-f]{40}$/.test(mergeBase)) {
         return { kind: "refused", reason: `GitHub reported no merge base for ${head}` };
       }
-      return { ...loaded, fix: { cause, pr, head, mergeBase } };
+      return { ...loaded, fix: { cause, pr, head, mergeBase, report } };
     }
     // The review agent records verdicts only for the repositories it reviews.
     if (!servesRepository(this.env.REVIEW_REPO, this.#repository)) {
@@ -1345,9 +1404,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // names: the earlier round's findings, and how that review judged them, for the second round on.
     const earlier =
       recorded.previous === undefined ? null : await review.verdict(recorded.previous.head);
-    // The implementer's own report for the reviewed head, from this agent's record, never the pull
-    // request's body, which a writer can edit.
-    const fix = reviewFix({ pr, head, recorded, report: await this.agent.report(head), earlier });
+    const fix = reviewFix({ pr, head, recorded, report, earlier });
     if (!fix) {
       return { kind: "refused", reason: `the review of ${head} recorded no findings to fix` };
     }
@@ -1528,19 +1585,34 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         }),
       };
     }
-    const refused = refusedChange(changes, task, wide, policy, runId);
+    const refused = refusedChange(changes, task, wide, policy, runId, source);
     if (refused) return { ok: false, ended: refused };
-    const manifests = changes.map((change) => change.path).filter(isBuildManifestPath);
-    if (manifests.length > 0) {
+    const paths = changes.map((change) => change.path);
+    if (source === "bump") {
+      // A bump task's change keeps bump-deps' rules (build/bump.ts), never a planned task's: its
+      // manifests move versions, and its `.github/` files re-pin actions.
       const { github } = await connectApp(this.#creds, this.#repo);
-      const settings = await settingsChange(
-        github,
-        this.#repo,
-        await readChanges(this.agent, headSha, manifests),
-        headSha,
+      const bump = await bumpChange(github, this.#repo, {
+        paths,
+        files: await readChanges(this.agent, headSha, bumpCheckedPaths(paths)),
+        base: headSha,
+        policy,
         runId,
-      );
-      if (settings) return { ok: false, ended: settings };
+      });
+      if (bump) return { ok: false, ended: bump };
+    } else {
+      const manifests = paths.filter(isBuildManifestPath);
+      if (manifests.length > 0) {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        const settings = await settingsChange(
+          github,
+          this.#repo,
+          await readChanges(this.agent, headSha, manifests),
+          headSha,
+          runId,
+        );
+        if (settings) return { ok: false, ended: settings };
+      }
     }
     // A draft's change is only under `.github/`, which the repository's check does not run, and
     // nothing of it is committed: a person checks it when they apply it.
@@ -1978,9 +2050,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
  * The run's end for a change that leaves the task's area, carries a symbolic link, or touches a
  * path the factory never commits from the task (the floor and the repository's policy:
  * `plannedForbidden()`, which allows the skills, or, for a shortcut board's task — an
- * `implement: run` board's or a bug hand-off's — `triageForbidden()`), and, for that task, a file
- * that runs in CI or at deploy time, or null. A hard rule, independent of the prompt and the
- * skill; no retry changes it.
+ * `implement: run` board's or a bug hand-off's — `triageForbidden()`, or, for a bump task,
+ * `bumpDepsForbidden()`), and, for that task, a file that runs in CI or at deploy time, or null. A
+ * hard rule, independent of the prompt and the skill; no retry changes it.
  */
 function refusedChange(
   changes: readonly PathChange[],
@@ -1989,6 +2061,8 @@ function refusedChange(
   wide: boolean,
   policy: RepoPolicy,
   runId: string,
+  /** Which shortcut wrote the board, or null for a planned one: a bump task keeps its own floor. */
+  source: "implement" | "bug" | "bump" | null = null,
 ): Ended | null {
   const area = areaViolations(changes, task.files);
   if (area) {
@@ -2006,9 +2080,11 @@ function refusedChange(
   const bar =
     task.build === "draft"
       ? draftForbidden(policy)
-      : wide
-        ? triageForbidden(policy)
-        : plannedForbidden(policy);
+      : source === "bump"
+        ? bumpDepsForbidden(policy)
+        : wide
+          ? triageForbidden(policy)
+          : plannedForbidden(policy);
   const forbidden = changes.filter(bar).map((change) => change.path);
   if (forbidden.length > 0 && task.build === "draft") {
     log("protected-change-rejected", { runId, paths: forbidden }, "error");
@@ -2024,7 +2100,9 @@ function refusedChange(
       paths: pathList(forbidden),
     });
   }
-  const sensitive = wide ? implementForbidden(changes) : [];
+  // A bump task's change is the files that run in CI or at deploy, by design: its own rules
+  // check them (bumpChange()).
+  const sensitive = wide && source !== "bump" ? implementForbidden(changes) : [];
   if (sensitive.length > 0) {
     log("sensitive-change-rejected", { runId, paths: sensitive }, "error");
     return failed(
@@ -2034,6 +2112,62 @@ function refusedChange(
     );
   }
   return null;
+}
+
+/**
+ * The run's end for a bump task's change that breaks bump-deps' rules (`build/bump.ts`): a path
+ * the floor bars, a patch file the manifests' `patchedDependencies` name, a package manager file
+ * that changes more than a version to a registry version, or an action pin that is not the commit
+ * its tag names. The base content is read from GitHub at `base`, never from the sandbox, and each
+ * re-pinned tag is resolved in the action's own repository. A hard rule, independent of the prompt
+ * and the skill; no retry changes it.
+ */
+async function bumpChange(
+  github: Octokit,
+  ref: RepoRef,
+  input: {
+    /** Every changed path, in the change's order. */
+    paths: readonly string[];
+    /** The changed files whose content was read, each of `bumpCheckedPaths(paths)`. */
+    files: readonly FileChange[];
+    base: string;
+    policy: RepoPolicy;
+    runId: string;
+  },
+): Promise<Ended | null> {
+  const { paths, files, base, policy, runId } = input;
+  const patched: string[] = [];
+  for (const path of PATCHED_SOURCE_MANIFESTS) {
+    patched.push(...patchedDependencyPaths(path, await fileAt(github, ref, path, base)));
+  }
+  const read: BumpFile[] = [];
+  for (const file of files) {
+    if (!bumpReadsContent(file.path)) continue;
+    read.push({
+      path: file.path,
+      mode: file.mode,
+      base: await fileAt(github, ref, file.path, base),
+      head: file.contentBase64 === null ? null : bumpHeadText(file.path, file.contentBase64),
+    });
+  }
+  const refusal = await bumpChangeRefusal({
+    policy,
+    paths,
+    files: read,
+    patched,
+    resolveTag: (action, tag) => resolveTagCommit(github, action, tag),
+  });
+  if (!refusal) return null;
+  log(
+    "bump-change-rejected",
+    { runId, rule: refusal.rule, paths: pathList(refusal.paths), problems: refusal.problems },
+    "error",
+  );
+  return failed("it changed what a bump task may not change", false, {
+    kind: "bump",
+    rule: refusal.rule,
+    paths: pathList(refusal.paths),
+  });
 }
 
 /**
