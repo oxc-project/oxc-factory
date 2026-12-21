@@ -560,6 +560,8 @@ const READ_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "checks",
   "formatter_bots",
   "pull_request",
+  "labels",
+  "triage",
 ]);
 
 /**

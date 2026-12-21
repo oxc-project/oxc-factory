@@ -120,3 +120,30 @@ describe("investigatePrompt", () => {
     expect(prompt).toContain("The issue to triage, issue #7.");
   });
 });
+
+describe("investigatePrompt for a comment's run", () => {
+  const base = { repo: REPO, headSha: HEAD, skill: "Triage well.", issue: ISSUE };
+
+  it("judges every comment since the earlier report, not only the one that started the run", () => {
+    const prompt = investigatePrompt({
+      ...base,
+      rerun: { commenter: "bob", reportedAt: "2026-01-01T12:00:00Z" },
+    });
+    expect(prompt).toContain("This run was started by a comment from `bob`");
+    expect(prompt).toContain(
+      "Judge every comment created after the factory's earlier report (created 2026-01-01T12:00:00Z), not only that one",
+    );
+    expect(prompt).toContain("When none of them adds anything that could change the triage");
+  });
+
+  it("judges every comment shown when the earlier report is older than they are", () => {
+    const prompt = investigatePrompt({ ...base, rerun: { commenter: "bob", reportedAt: null } });
+    expect(prompt).toContain("Judge every comment shown, since the factory's earlier report");
+  });
+
+  it("asks for newInformation true on any other run", () => {
+    expect(investigatePrompt(base)).toContain(
+      "No comment started this run: set `newInformation` to true.",
+    );
+  });
+});

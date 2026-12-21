@@ -7,14 +7,19 @@
  * writes no fix: no `factory/triage-<n>` branch, no pull request, no second model turn. A run
  * whose issue gains a `plan:` label mid-run stands down instead, posting nothing (#107), and a
  * run that fails posts one short comment, or nothing when the issue has gone to the plan agent.
+ * The repository's own rules hold too: its priority and area labels, an assigned bug's fix left
+ * to its assignees, and a comment that re-runs triage where its config asks.
  */
+import { env } from "cloudflare:workers";
+import { getAgentByName } from "agents";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { BOARD_FILE } from "../../plan/board.ts";
 import { planBranch } from "../../plan/branch.ts";
 import { planRunId, statusMarker } from "../../plan/webhook.ts";
+import type { TriageAgent } from "../../triage/agent.ts";
 import { STATE_LABELS } from "../../triage/labels.ts";
 import type { Investigation } from "../../triage/report.ts";
-import { triageRunId, type Trigger } from "../../triage/webhook.ts";
+import { MAX_FAILED_RUNS, triageRunId, type Trigger } from "../../triage/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
 import { fakeModel } from "../fakes/model.ts";
@@ -40,6 +45,7 @@ const INVESTIGATION: Investigation = {
   duplicateOf: 0,
   questions: [],
   labels: [],
+  newInformation: true,
   bug: { files: ["apps/factory/scripts/logs.ts"] },
   feature: {
     recommendation: "none",
@@ -49,6 +55,36 @@ const INVESTIGATION: Investigation = {
     suggestionReason: "",
   },
 };
+
+/** The skill the run reads from the clone. */
+const SKILL = "---\nname: triage\ndescription: triage\n---\nTriage it.\n";
+
+/**
+ * Commits the repository's config (`.agents/environment.json`) on top of `main` and moves `main`
+ * there, so load-issue reads it, with prepare and the skill scripted for the new head.
+ */
+async function configure(config: Record<string, unknown>): Promise<void> {
+  const github = fakeGitHub();
+  const head = await github.seedCommit({
+    message: "Configure the repository",
+    parents: [github.branchTip("main")!],
+    files: {
+      "AGENTS.md": "# Agents\n",
+      "apps/factory/scripts/logs.ts": "export {};\n",
+      ".agents/environment.json": JSON.stringify({ setup: "true", ...config }),
+    },
+  });
+  github.seedBranch("main", head);
+  fakeSandbox()
+    .scriptPrepare({ headSha: head })
+    .also([{ command: "cat -- .agents/skills/triage/SKILL.md", answer: { stdout: SKILL } }]);
+}
+
+/** The triage agent of issue `issue`, whose storage holds its failed runs. */
+async function triageAgent(issue: number): Promise<DurableObjectStub<TriageAgent>> {
+  const namespace = env.TRIAGE_AGENT as DurableObjectNamespace<TriageAgent>;
+  return await getAgentByName(namespace, `${REPO}#${issue}`);
+}
 
 /** The issue's opening, as the webhook routes it. */
 function opened(deliveryId: string): Trigger {
@@ -76,7 +112,7 @@ describe("the triage Workflow", () => {
       .also([
         {
           command: "cat -- .agents/skills/triage/SKILL.md",
-          answer: { stdout: "---\nname: triage\ndescription: triage\n---\nTriage it.\n" },
+          answer: { stdout: SKILL },
         },
       ]);
     fakeModel().answer({
@@ -354,6 +390,275 @@ describe("the triage Workflow", () => {
     } finally {
       await run.dispose();
       await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("applies the repository's priority and area labels, and leaves an assigned bug's fix to its assignee", async () => {
+    // oxc's families: one priority (`- P`), areas (`A-`), checked against the labels it has.
+    await configure({ labels: { priority_prefix: "- P", area_prefix: "A-" } });
+    const issueNumber = 79;
+    const github = fakeGitHub();
+    for (const name of ["- P2 high", "- P3 low", "A-parser", "A-linter", "C-bug"]) {
+      github.seedLabel(name);
+    }
+    fakeModel().answers([
+      {
+        when: "Investigate it as the skill says",
+        toolCalls: [
+          {
+            name: "think_final_answer",
+            args: {
+              ...INVESTIGATION,
+              labels: ["- P2 high", "- P3 low", "A-parser", "A-made-up", "C-bug"],
+            },
+          },
+        ],
+      },
+    ]);
+    github.seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+      assignees: ["bob"],
+    });
+    const plans = await trackAll("PLAN_WORKFLOW");
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-7" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({
+        status: "triaged",
+        state: "confirmed",
+        handOff: "not-handed-off",
+      });
+      // The prompt named both families.
+      const prompt = JSON.stringify(fakeModel().requests[0]);
+      expect(prompt).toContain("The labels starting with `- P` are the repository's priorities");
+      expect(prompt).toContain("The labels starting with `A-` are the repository's areas");
+
+      const issue = fakeGitHub().issue(issueNumber)!;
+      const labels = issue.labels.map((label) => label.name);
+      expect(labels).toEqual(
+        expect.arrayContaining(["triage: confirmed", "- P2 high", "A-parser", "C-bug"]),
+      );
+      expect(labels).not.toContain("- P3 low");
+      expect(labels).not.toContain("A-made-up");
+      // The bug is confirmed, but its fix is its assignee's: no plan run, and the comment says why.
+      const body = issue.comments.map((comment) => comment.body).join("\n");
+      expect(body).toContain(
+        "I did not hand it to the plan agent: it is assigned to `bob`, so the fix stays with that person.",
+      );
+      expect(issue.assignees.map((user) => user.login)).toEqual(["bob"]);
+      expect(await plans.get()).toHaveLength(0);
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
+
+  it("keeps the earlier triage when the model judges a comment changes nothing", async () => {
+    await configure({ triage: { rerun: { any_comment: true } } });
+    const issueNumber = 80;
+    fakeModel().answers([
+      {
+        when: "Investigate it as the skill says",
+        toolCalls: [
+          {
+            name: "think_final_answer",
+            args: { ...INVESTIGATION, newInformation: false },
+          },
+        ],
+      },
+    ]);
+    fakeGitHub().seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+      labels: [STATE_LABELS.notReproduced.name],
+      comments: [{ body: "Thanks for looking!", user: "bob" }],
+    });
+    const trigger: Trigger = {
+      issue: issueNumber,
+      kind: "comment",
+      deliveryId: "delivery-8",
+      commenter: "bob",
+    };
+    const plans = await trackAll("PLAN_WORKFLOW");
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toEqual({
+        status: "skipped",
+        reason: "the comment changes nothing in the earlier triage",
+      });
+      expect(JSON.stringify(fakeModel().requests[0])).toContain(
+        "This run was started by a comment from `bob`",
+      );
+      // The earlier state is back, and nothing was posted or handed off.
+      const issue = fakeGitHub().issue(issueNumber)!;
+      expect(issue.labels.map((label) => label.name)).toEqual([STATE_LABELS.notReproduced.name]);
+      expect(issue.comments).toHaveLength(1);
+      expect(await plans.get()).toHaveLength(0);
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
+
+  it(`starts no comment's run after ${MAX_FAILED_RUNS} failed runs in a row`, async () => {
+    await configure({ triage: { rerun: { any_comment: true } } });
+    const issueNumber = 81;
+    fakeGitHub().seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+      labels: [STATE_LABELS.failed.name],
+    });
+    // The issue's last runs failed, as the runs record it.
+    const agent = await triageAgent(issueNumber);
+    for (let i = 1; i <= MAX_FAILED_RUNS; i++) await agent.recordRunEnd(`failed-${i}`, true);
+    const trigger: Trigger = {
+      issue: issueNumber,
+      kind: "comment",
+      deliveryId: "delivery-9",
+      commenter: "bob",
+    };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toEqual({
+        status: "skipped",
+        reason: `the issue's last ${MAX_FAILED_RUNS} triage runs failed, so a comment starts no more until a run that does not fail`,
+      });
+      // No sandbox, no model, and the issue as it was.
+      expect(fakeModel().requests).toHaveLength(0);
+      expect(
+        fakeGitHub()
+          .issue(issueNumber)!
+          .labels.map((label) => label.name),
+      ).toEqual([STATE_LABELS.failed.name]);
+    } finally {
+      await run.dispose();
+    }
+
+    // A writer's command is never stopped by it, and a run that does not fail clears the count.
+    fakeGitHub().seedPermission("maintainer", "admin");
+    const command: Trigger = {
+      issue: issueNumber,
+      kind: "command",
+      deliveryId: "delivery-10",
+      commenter: "maintainer",
+    };
+    const plan = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: issueNumber, kind: "bug", deliveryId: triageRunId(command) }),
+    );
+    const rerun = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(command),
+      params: command,
+    });
+    try {
+      await rerun.waitForStatus("complete");
+      expect(await rerun.output()).toMatchObject({ status: "triaged", state: "confirmed" });
+      expect(await agent.failedRuns()).toBe(0);
+      await plan.waitForStatus("complete");
+    } finally {
+      await rerun.dispose();
+      await plan.dispose();
+    }
+  }, 120_000);
+
+  it("reads the assignees again in the hand-off step itself, whatever decide-hand-off said", async () => {
+    // decide-hand-off saw no assignee (mocked: the issue was assigned after it), so the comment
+    // first says the bug is handed off; the hand-off step reads the assignees live, enqueues
+    // nothing, and the comment is rewritten to say why.
+    const issueNumber = 82;
+    fakeGitHub().seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+      assignees: ["carol"],
+    });
+    const plans = await trackAll("PLAN_WORKFLOW");
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-11" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+      modify: async (m) => {
+        await m.mockStepResult({ name: "decide-hand-off" }, { status: "handed-off" });
+      },
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({
+        status: "not-handed-off",
+        reason: "it is assigned to `carol`, so the fix stays with that person",
+      });
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ handOff: "not-handed-off" });
+      const body = fakeGitHub()
+        .issue(issueNumber)!
+        .comments.map((comment) => comment.body)
+        .join("\n");
+      expect(body).toContain(
+        "I did not hand it to the plan agent: it is assigned to `carol`, so the fix stays with that person.",
+      );
+      expect(await plans.get()).toHaveLength(0);
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
+
+  it("stops a queued command the repository no longer names", async () => {
+    await configure({ triage: { rerun: { commands: ["/retriage"] } } });
+    const issueNumber = 83;
+    fakeGitHub().seedIssue({ number: issueNumber, title: TITLE, user: "reporter" });
+    const trigger: Trigger = {
+      issue: issueNumber,
+      kind: "command",
+      deliveryId: "delivery-12",
+      commenter: "maintainer",
+      command: "/triage",
+    };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toEqual({
+        status: "skipped",
+        reason: "the repository no longer re-runs triage on /triage",
+      });
+      expect(fakeModel().requests).toHaveLength(0);
+      expect(fakeGitHub().issue(issueNumber)!.labels).toEqual([]);
+    } finally {
+      await run.dispose();
     }
   }, 120_000);
 });

@@ -14,6 +14,7 @@
 import { env, exports } from "cloudflare:workers";
 import type { WorkflowIntrospector } from "cloudflare:test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { planCommandSha256 } from "../../plan/amend-command.ts";
 import { type PlanTrigger, planRunId } from "../../plan/webhook.ts";
 import { rebaseRunId, type Trigger as RebaseTrigger } from "../../rebase/webhook.ts";
 import { triageRunId, type Trigger as TriageTrigger } from "../../triage/webhook.ts";
@@ -31,6 +32,7 @@ const PLAN_DELIVERY = "11111111-1111-4111-8111-111111111111";
 const MERGE_DELIVERY = "22222222-2222-4222-8222-222222222222";
 const IGNORED_DELIVERY = "33333333-3333-4333-8333-333333333333";
 const TRIAGE_DELIVERY = "44444444-4444-4444-8444-444444444444";
+const AMEND_DELIVERY = "55555555-5555-4555-8555-555555555555";
 const MAINTAINER = { login: "maintainer", type: "User" };
 /** The Workflows a webhook delivery can start; nothing else runs work of its own. */
 const WORKFLOWS = ["PLAN_WORKFLOW", "REVIEW_WORKFLOW", "REBASE_WORKFLOW", "TRIAGE_WORKFLOW"];
@@ -154,6 +156,58 @@ describe("POST /webhook in the Workers runtime", () => {
     await run.dispose();
   });
 
+  it("starts an amend run from a writer's /plan comment, which changes nothing yet", async () => {
+    const github = fakeGitHub();
+    github.seedIssue({ number: ISSUE, title: "Plan this direction", labels: ["plan: approved"] });
+    const body = "/plan drop t02";
+    const trigger: PlanTrigger = {
+      issue: ISSUE,
+      kind: "amend",
+      deliveryId: AMEND_DELIVERY,
+      sender: "maintainer",
+      comment: 41,
+      sha256: planCommandSha256(body),
+    };
+    const run = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(trigger));
+
+    const response = await post({
+      event: "issue_comment",
+      deliveryId: AMEND_DELIVERY,
+      payload: {
+        action: "created",
+        sender: MAINTAINER,
+        repository: { full_name: REPO },
+        issue: {
+          number: ISSUE,
+          state: "open",
+          user: MAINTAINER,
+          labels: [{ name: "plan: approved" }],
+        },
+        comment: { id: 41, body, user: MAINTAINER, updated_at: "2026-12-04T03:00:00Z" },
+      },
+    });
+
+    // The plan agent started the amend run the trigger names: the comment's id and its body's
+    // hash, never the body.
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ disposition: "started", id: planRunId(trigger) });
+    // Until the amend run lands, the run logs the command and ends as every run does, by
+    // advancing the board: it never plans, posts nothing and changes no label.
+    await run.step("amend-not-run");
+    await run.waitForStatus("complete");
+    expect(await run.output()).toEqual({
+      status: "skipped",
+      reason: "the factory does not run /plan commands yet",
+    });
+    // Its only write is the App's installation token, which every read needs.
+    const writes = github.requests.filter(
+      (request) => request.method !== "GET" && !request.url.endsWith("/access_tokens"),
+    );
+    expect(writes).toEqual([]);
+
+    await run.dispose();
+  });
+
   it("sends a signed merge: run delivery to the rebase queue, not plan or review", async () => {
     const github = fakeGitHub();
     const head = await github.seedCommit({
@@ -205,6 +259,11 @@ describe("POST /webhook in the Workers runtime", () => {
   it("routes a delivery from the second repository its bindings list, and ignores an unknown one", async () => {
     // The fake serves one repository at a time, so this is the second one's own issue.
     const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
+    // A default branch, where load-issue reads the repository's config.
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed", files: { "README.md": "" } }),
+    );
     github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
     const trigger: TriageTrigger = { issue: ISSUE, kind: "opened", deliveryId: TRIAGE_DELIVERY };
     const run = await trackRun<TriageTrigger>("TRIAGE_WORKFLOW", triageRunId(trigger));
@@ -242,6 +301,74 @@ describe("POST /webhook in the Workers runtime", () => {
 
     await run.terminate();
     await run.dispose();
+  });
+
+  it("reads the repository's re-run rules on a scoped token it revokes, for a person's comment", async () => {
+    // The repository re-runs triage on any comment: the handler reads that from its config, on a
+    // contents:read token for that repository alone, revoked once the read ends.
+    const github = fakeGitHub();
+    github.seedBranch(
+      "main",
+      await github.seedCommit({
+        message: "Configure the repository",
+        files: {
+          ".agents/environment.json": JSON.stringify({
+            setup: "true",
+            triage: { rerun: { any_comment: true } },
+          }),
+        },
+      }),
+    );
+    github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
+    const commenter = { login: "bob", type: "User" };
+    const comment = (deliveryId: string): Delivery => ({
+      event: "issue_comment",
+      deliveryId,
+      payload: {
+        action: "created",
+        sender: commenter,
+        repository: { full_name: REPO },
+        issue: {
+          number: ISSUE,
+          state: "open",
+          user: { login: "reporter", type: "User" },
+          labels: [],
+        },
+        comment: { id: 9, body: "It happens on Windows too.", user: commenter },
+      },
+    });
+    const trigger: TriageTrigger = {
+      issue: ISSUE,
+      kind: "comment",
+      deliveryId: TRIAGE_DELIVERY,
+      commenter: "bob",
+    };
+    const run = await trackRun<TriageTrigger>("TRIAGE_WORKFLOW", triageRunId(trigger));
+
+    const routed = await post(comment(TRIAGE_DELIVERY));
+    expect(routed.status).toBe(202);
+    expect(await routed.json()).toEqual({ disposition: "started", id: triageRunId(trigger) });
+    expect(github.tokenRequests[0]).toMatchObject({
+      repositories: ["oxc-factory"],
+      permissions: { contents: "read" },
+    });
+    // Revoked: the only token still live is the one the run's own steps hold, if any.
+    expect(github.tokens).not.toContain(github.tokenRequests[0]!.token);
+    await run.terminate();
+    await run.dispose();
+
+    // Without the key, the same comment starts nothing.
+    github.seedBranch(
+      "main",
+      await github.seedCommit({
+        message: "Stop re-running on comments",
+        files: { ".agents/environment.json": JSON.stringify({ setup: "true" }) },
+      }),
+    );
+    introspectors = await trackEveryWorkflow();
+    const ignored = await post(comment(IGNORED_DELIVERY));
+    expect(await ignored.json()).toMatchObject({ disposition: "ignored" });
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
   });
 
   it("refuses an unsigned delivery and starts nothing", async () => {
@@ -297,6 +424,11 @@ describe("POST /triage in the Workers runtime", () => {
   it("triages the repository the request names, and refuses one no binding lists", async () => {
     // The fake serves one repository at a time, so this is the second one's own issue.
     const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
+    // A default branch, where load-issue reads the repository's config.
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed", files: { "README.md": "" } }),
+    );
     github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
     const runs = await trackAll("TRIAGE_WORKFLOW");
     introspectors = [runs];

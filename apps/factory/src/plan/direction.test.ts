@@ -109,6 +109,27 @@ describe("writersComments", () => {
     expect(checked.sort()).toEqual(["bob", "eve"]);
   });
 
+  it("skips a /plan command, which is an amend run's and no direction", async () => {
+    const checked: string[] = [];
+    const kept = await writersComments(
+      [
+        comment("bob", "first"),
+        comment("bob", "/plan add Split the parser out"),
+        comment("carol", "  /plan drop t03"),
+        comment("bob", "Should we /plan drop t03?"),
+        comment("bob", "/plan add"),
+      ],
+      async (login) => {
+        checked.push(login);
+        return true;
+      },
+    );
+    // A comment that only mentions the command, or one the parser does not read, is direction.
+    expect(kept.map((c) => c.body)).toEqual(["first", "Should we /plan drop t03?", "/plan add"]);
+    // A command's author is never checked for it: the command is not read at all.
+    expect(checked).toEqual(["bob"]);
+  });
+
   it("keeps each comment's id and edit time when the read has them", async () => {
     const kept = await writersComments(
       [

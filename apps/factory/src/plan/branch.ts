@@ -13,8 +13,10 @@ import {
   BOARD_FILE,
   checkApprovedBoard,
   parseApproval,
+  sortedKeys,
   type ApprovalRecord,
 } from "./board.ts";
+import { amendBoardErrors } from "./carry.ts";
 import { STATUS_CAPS } from "./schedule.ts";
 import { STATUS_FILE, type BuildStatus } from "./status.ts";
 
@@ -167,11 +169,13 @@ export function approvalCommitOf(history: readonly string[], approvedSha: string
 }
 
 /**
- * Why the trees of an approved board branch (files name → blob SHA, from `treeFiles()`) do not
- * show `board.json` unchanged since its approval, or null if they do: the approved commit holds
- * `board.json` alone, the approval commit on top of it the same `board.json` and `approval.json`,
- * and the tip those same two blobs, plus `status.json` once the scheduler wrote one, and nothing
- * else.
+ * Why the trees of an approved board branch (files name → blob SHA, from `treeFiles()`) are not
+ * the ones the factory writes, or null if they are: the approved commit holds `board.json` alone,
+ * the approval commit on top of it the same `board.json` and `approval.json`, and the tip that
+ * `approval.json` blob, `board.json`, plus `status.json` once the scheduler wrote one, and nothing
+ * else. The tip's `board.json` may differ from the approved one only when it holds `status.json`
+ * beside it: an amend writes both in one commit, and `readApprovedBoard()` then checks the board
+ * against the approved one (`amendBoardErrors()`).
  */
 export function approvedTreeProblem(trees: {
   approved: ReadonlyMap<string, string>;
@@ -191,7 +195,6 @@ export function approvedTreeProblem(trees: {
     return `the approval commit changed ${BOARD_FILE}`;
   }
   for (const [name, blob] of trees.tip) {
-    if (name === BOARD_FILE && blob !== board) return `${BOARD_FILE} changed since its approval`;
     if (name === APPROVAL_FILE && blob !== approval) {
       return `${APPROVAL_FILE} changed since it was recorded`;
     }
@@ -201,6 +204,9 @@ export function approvedTreeProblem(trees: {
   }
   if (!trees.tip.has(BOARD_FILE) || !trees.tip.has(APPROVAL_FILE)) {
     return `the tip holds ${names(trees.tip)}, without the approved board`;
+  }
+  if (trees.tip.get(BOARD_FILE) !== board && !trees.tip.has(STATUS_FILE)) {
+    return `${BOARD_FILE} changed since its approval, without a ${STATUS_FILE} beside it`;
   }
   return null;
 }
@@ -212,7 +218,10 @@ export interface ApprovedBranch {
   approvedSha: string;
   /** The commit that recorded the approval, on top of `approvedSha`. */
   approvalCommit: string;
+  /** The board at the tip: the approved board, plus the amends its record lists. */
   board: string;
+  /** The board at the approved commit: what the tip is checked against. */
+  approvedBoard: string;
   approval: string;
   status: string | null;
   boardBlob: string;
@@ -228,8 +237,9 @@ export type ApprovedBranchRead =
 /**
  * Reads an approved board branch for the scheduler or a builder: the App's own history
  * (`boardHistoryProblem()`), the approval at the tip, and the trees of the approved commit, the
- * approval commit and the tip, which must show `board.json` and `approval.json` unchanged since
- * the approval (`approvedTreeProblem()`). Commits between the approval commit and the tip are the
+ * approval commit and the tip, which must be the ones the factory writes
+ * (`approvedTreeProblem()`), with the tip's `board.json` the approved one plus the amends its
+ * record lists (`amendBoardErrors()`). Commits between the approval commit and the tip are the
  * App's, but only the tip's content is read and used. The caller checks the text with
  * `checkApprovedBoard()`.
  */
@@ -257,36 +267,39 @@ export async function readApprovedBoard(
       problem: `${record.approved_sha}, the approved commit, is not below the tip`,
     };
   }
+  const approvedTree = await treeFiles(github, ref, record.approved_sha);
   const problem = approvedTreeProblem({
-    approved: await treeFiles(github, ref, record.approved_sha),
+    approved: approvedTree,
     approval: await treeFiles(github, ref, approvalCommit),
     tip: read.files,
   });
   if (problem) return { kind: "problem", tip, problem };
   const boardBlob = read.files.get(BOARD_FILE)!;
+  const approvedBoardBlob = approvedTree.get(BOARD_FILE)!;
+  const board = await blobText(github, ref, boardBlob);
+  const approvedBoard =
+    boardBlob === approvedBoardBlob ? board : await blobText(github, ref, approvedBoardBlob);
+  const drift = amendBoardErrors(approvedBoard, board);
+  if (drift.length > 0) {
+    return {
+      kind: "problem",
+      tip,
+      problem: `the tip's ${BOARD_FILE} is not the approved board plus its amends: ${drift.join("; ")}`,
+    };
+  }
   const statusBlob = read.files.get(STATUS_FILE);
   return {
     kind: "approved",
     tip,
     approvedSha: record.approved_sha,
     approvalCommit,
-    board: await blobText(github, ref, boardBlob),
+    board,
+    approvedBoard,
     approval,
     status: statusBlob === undefined ? null : await blobText(github, ref, statusBlob),
     boardBlob,
     approvalBlob,
   };
-}
-
-/** `value` with every object's keys sorted, so equal values serialize alike. */
-function sortedKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortedKeys);
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.keys(value)
-      .sort()
-      .map((key) => [key, sortedKeys((value as Record<string, unknown>)[key])]),
-  );
 }
 
 /**
@@ -419,6 +432,67 @@ export async function writeStatus(
     parent: options.parent,
     files: {
       [BOARD_FILE]: { sha: options.read.boardBlob },
+      [APPROVAL_FILE]: { sha: options.read.approvalBlob },
+      [STATUS_FILE]: text,
+    },
+    message: options.message,
+  });
+}
+
+/**
+ * Publishes an amend: `board` as the approved board's new `board.json` and `status` as its
+ * `status.json`, in one commit on top of `read.tip` by compare-and-swap (`writeRevision()`), which
+ * keeps the approved `approval.json` blob as it is. `parent` is the tip the step meant to write on,
+ * read before any attempt, so a retry after the move keeps its own commit. The commit is the
+ * amend's own revision, and the tip it replaced is the one a task's status can name for its runs:
+ * `status.json` cannot name the commit it is written in.
+ *
+ * Both files are checked before anything is written, as the next read will check them: `board` and
+ * `status` with `read`'s own `approval.json` (`checkApprovedBoard()`, against `policy`, the default
+ * branch's now), and `board` against the approved one (`amendBoardErrors()`), so only the amends the
+ * board's own record lists may differ from what was approved. A board that changes nothing but its
+ * amend record and its `/plan` mark passes both: a refused comment advances the mark alone. Returns
+ * the branch's new tip.
+ */
+export async function writeAmend(
+  github: Octokit,
+  ref: RepoRef,
+  options: {
+    repositoryId: string;
+    issue: number;
+    read: ApprovedBranch;
+    parent: string;
+    policy: RepoPolicy;
+    board: string;
+    status: BuildStatus;
+    message: string;
+  },
+): Promise<string> {
+  const text = statusText(options.status);
+  const checked = checkApprovedBoard(
+    { board: options.board, approval: options.read.approval, status: text },
+    {
+      repo: `${ref.owner}/${ref.repo}`,
+      issue: options.issue,
+      approvedSha: options.read.approvedSha,
+    },
+    options.policy,
+    STATUS_CAPS,
+  );
+  if (!checked.ok) {
+    throw new Error(`Refusing to write ${BOARD_FILE}: ${checked.errors.join("; ")}`);
+  }
+  const drift = amendBoardErrors(options.read.approvedBoard, options.board);
+  if (drift.length > 0) {
+    throw new Error(`Refusing to write ${BOARD_FILE}: ${drift.join("; ")}`);
+  }
+  return writeRevision(github, ref, {
+    repositoryId: options.repositoryId,
+    issue: options.issue,
+    from: options.read.tip,
+    parent: options.parent,
+    files: {
+      [BOARD_FILE]: options.board,
       [APPROVAL_FILE]: { sha: options.read.approvalBlob },
       [STATUS_FILE]: text,
     },

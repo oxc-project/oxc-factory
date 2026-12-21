@@ -6,6 +6,7 @@
 import { ensureLabels, hasWriteAccess, type Octokit, type RepoRef } from "../github.ts";
 import { truncateHead } from "../tools.ts";
 import { isBot, labelNames } from "../webhook.ts";
+import { isPlanCommand } from "./amend-command.ts";
 import { directionText, type DirectionPin } from "./board.ts";
 import { PLAN_LABELS, triggerLabel, type LabelTrigger } from "./webhook.ts";
 
@@ -163,7 +164,9 @@ export interface ListedComment {
 /**
  * The comments the planner may read: those of people who can push (`canPush`, called once per
  * author, for at most `MAX_AUTHORS` authors, newest first; later authors are left out), not
- * bots. The newest `MAX_COMMENTS`, oldest first, bodies truncated.
+ * bots. The newest `MAX_COMMENTS`, oldest first, bodies truncated. A `/plan` command
+ * (`isPlanCommand()`) is no direction: an amend run acts on it, so a later `plan: run` does not
+ * read it, and it counts toward no cap.
  */
 export async function writersComments(
   comments: readonly ListedComment[],
@@ -175,6 +178,7 @@ export async function writersComments(
     if (kept.length >= MAX_COMMENTS) break;
     const login = comment.user?.login;
     if (!login || isBot(comment.user ?? undefined)) continue;
+    if (isPlanCommand(comment.body)) continue;
     let writer = checked.get(login);
     if (writer === undefined) {
       if (checked.size >= MAX_AUTHORS) continue;

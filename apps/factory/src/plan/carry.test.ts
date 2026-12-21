@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
 import { recommendedAnswers } from "./answers.ts";
 import type {
+  AmendEntry,
   ApprovalRecord,
   Board,
   BoardAnswer,
@@ -13,6 +14,8 @@ import type {
 } from "./board.ts";
 import {
   MAX_CARRY_REASON_CHARS,
+  amendBoardErrors,
+  amendCarry,
   carryBoardErrors,
   carryOutputSchema,
   carryRecord,
@@ -20,6 +23,7 @@ import {
   checkCarry,
   droppedAnswerErrors,
   followOnReach,
+  mergeAmend,
   mergeCarry,
   type CarryOutput,
   type CarryPlan,
@@ -450,7 +454,7 @@ describe("carryRecord", () => {
       [FEEDBACK, { ...FEEDBACK, task: "t04", comment: 13 }],
     );
     if (!checked.ok) throw new Error(checked.errors.join("; "));
-    expect(carryRecord(checked.carry, [FEEDBACK, { ...FEEDBACK, task: "t04" }])).toEqual({
+    expect(carryRecord(checked.carry, ["t01", "t04"])).toEqual({
       named: ["t01", "t04"],
       follow_ons: [{ id: "t02", reason: "It depends on t01" }],
       adds: [{ id: "t05", reason: "The feedback asks for it" }],
@@ -504,6 +508,370 @@ describe("mergeCarry", () => {
       adds: [{ id: "t05", reason: "The feedback asks for it" }],
       drops: [],
     });
+  });
+
+  it("keeps the previous board's settled questions", () => {
+    const settled: SettledEntry[] = [
+      {
+        id: "q1",
+        text: "Which pages?",
+        options: { a: "All of them" },
+        recommended: "a",
+        answer: {
+          question: "q1",
+          asked_at: "2026-12-04T00:00:00Z",
+          kind: "option",
+          option: "a",
+          text: null,
+          by: "writer",
+          at: "2026-12-05T00:00:00Z",
+          comment: 11,
+        },
+      },
+    ];
+    const previous = board(TASKS, { settled });
+    const checked = checkCarry(
+      output({ tasks: [change("t01", "feedback", { title: "Task t01, fixed" })] }),
+      previous,
+      [FEEDBACK],
+    );
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const merged = mergeCarry({
+      previous,
+      feedback: [FEEDBACK],
+      carry: checked.carry,
+      policy: NO_POLICY,
+      run: {
+        plan_run: "plan-2-new",
+        planned_at: "2026-12-06T00:00:00Z",
+        base_sha: NEXT,
+        direction: previous.direction,
+      },
+    });
+    expect(merged.settled).toEqual(settled);
+  });
+});
+
+describe("amendCarry", () => {
+  function entry(comment: number, record: CarryRecord): AmendEntry {
+    return { comment, by: "alice", run: `amend-${comment}`, record };
+  }
+
+  it("lists every id the amends since the approval named, with the first reason given", () => {
+    expect(
+      amendCarry([
+        entry(10, {
+          named: ["t01"],
+          follow_ons: [{ id: "t02", reason: "It follows t01" }],
+          adds: [],
+          drops: [],
+        }),
+        entry(11, {
+          named: ["t03"],
+          follow_ons: [{ id: "t02", reason: "A later reason" }],
+          adds: [{ id: "t05", reason: "It is new" }],
+          drops: [{ id: "t04", reason: "It goes" }],
+        }),
+      ]),
+    ).toEqual({
+      named: ["t01", "t03"],
+      follow_ons: [{ id: "t02", reason: "It follows t01" }],
+      adds: [{ id: "t05", reason: "It is new" }],
+      drops: [{ id: "t04", reason: "It goes" }],
+    });
+  });
+
+  it("lists a task an amend both changed and dropped once, in named and in drops", () => {
+    const record: CarryRecord = {
+      named: ["t01"],
+      follow_ons: [],
+      adds: [],
+      drops: [{ id: "t01", reason: "It goes after all" }],
+    };
+    expect(amendCarry([entry(10, record), entry(11, record)])).toEqual(record);
+  });
+
+  it("is empty for a board no amend has touched", () => {
+    expect(amendCarry([])).toEqual({ named: [], follow_ons: [], adds: [], drops: [] });
+  });
+});
+
+describe("amendBoardErrors", () => {
+  const text = (value: Board) => JSON.stringify(value, null, 2);
+
+  /** The approved board: the feedback names t01, and t03 is two hops from it. */
+  const approved = board(TASKS);
+  const approvedText = text(approved);
+
+  function record(named: string[], extra: Partial<CarryRecord> = {}): CarryRecord {
+    return { named, follow_ons: [], adds: [], drops: [], ...extra };
+  }
+
+  function amend(comment: number, named: string[], extra: Partial<CarryRecord> = {}): AmendEntry {
+    return { comment, by: "alice", run: `amend-${comment}`, record: record(named, extra) };
+  }
+
+  /** The approved board with `tasks`, `amend` and `plans_read_through` on top. */
+  function tip(tasks: BoardTask[], amend: AmendEntry[] = [], extra: Partial<Board> = {}): string {
+    return text(board(tasks, { amend, plans_read_through: amend.at(-1)?.comment, ...extra }));
+  }
+
+  it("accepts the approved board itself, and the board with its summary changed", () => {
+    expect(amendBoardErrors(approvedText, approvedText)).toEqual([]);
+    expect(amendBoardErrors(approvedText, tip(TASKS, [], { summary: "A newer summary." }))).toEqual(
+      [],
+    );
+  });
+
+  it("accepts a task the amend record names, and refuses one it does not", () => {
+    const changed = [{ ...TASKS[0]!, title: "Task t01, fixed" }, ...TASKS.slice(1)];
+    expect(amendBoardErrors(approvedText, tip(changed, [amend(10, ["t01"])]))).toEqual([]);
+    expect(amendBoardErrors(approvedText, tip(changed))).toEqual([
+      expect.stringContaining("t01: changes, but no task feedback"),
+    ]);
+  });
+
+  it("accepts a follow-on the record lists, and refuses a change two hops out", () => {
+    const followOn = [TASKS[0]!, { ...TASKS[1]!, title: "Task t02, fixed" }, ...TASKS.slice(2)];
+    const listed = [
+      amend(10, ["t01"], { follow_ons: [{ id: "t02", reason: "It depends on t01" }] }),
+    ];
+    expect(amendBoardErrors(approvedText, tip(followOn, listed))).toEqual([]);
+    expect(amendBoardErrors(approvedText, tip(followOn, [amend(10, ["t01"])]))).toEqual([
+      expect.stringContaining("t02: changes"),
+    ]);
+    const twoHops = [TASKS[0]!, TASKS[1]!, { ...TASKS[2]!, title: "Task t03, fixed" }, TASKS[3]!];
+    expect(amendBoardErrors(approvedText, tip(twoHops, listed))).toEqual([
+      expect.stringContaining("t03: changes"),
+    ]);
+  });
+
+  it("accepts a second amend on top of a first, keeping both amends' tasks", () => {
+    const twice = [
+      { ...TASKS[0]!, title: "Task t01, fixed" },
+      { ...TASKS[1]!, title: "Task t02, fixed" },
+      ...TASKS.slice(2),
+    ];
+    expect(amendBoardErrors(approvedText, tip(twice, [amend(10, ["t01"]), amend(11, ["t02"])]))) //
+      .toEqual([]);
+    // The first amend alone does not cover t02: the record is what allows a task to differ.
+    expect(amendBoardErrors(approvedText, tip(twice, [amend(11, ["t02"])]))).toEqual([
+      expect.stringContaining("t01: changes"),
+    ]);
+  });
+
+  it("accepts an added task the record lists, and refuses one it does not", () => {
+    const addedTask = [...TASKS, task("t05", ["apps/website/src/plan/"])];
+    expect(
+      amendBoardErrors(
+        approvedText,
+        tip(addedTask, [amend(10, [], { adds: [{ id: "t05", reason: "It is new" }] })]),
+      ),
+    ).toEqual([]);
+    expect(amendBoardErrors(approvedText, tip(addedTask))).toEqual([
+      expect.stringContaining("t05: is added, but the carry record lists no add for it"),
+    ]);
+  });
+
+  it("accepts a dropped task the record lists, and refuses one it does not", () => {
+    const dropped = TASKS.slice(1);
+    expect(
+      amendBoardErrors(
+        approvedText,
+        tip(dropped, [amend(10, [], { drops: [{ id: "t01", reason: "It goes" }] })]),
+      ),
+    ).toEqual([]);
+    expect(amendBoardErrors(approvedText, tip(dropped))).toEqual([
+      expect.stringContaining("t01: is dropped, but no task feedback"),
+    ]);
+  });
+
+  it("refuses a changed question, a changed answer and a changed direction pin", () => {
+    const question = {
+      id: "q1",
+      text: "Which pages?",
+      options: { a: "All of them" },
+      recommended: "a" as const,
+      kind: "detail" as const,
+    };
+    const answered = board(TASKS, {
+      questions: [question],
+      answers: [
+        {
+          question: "q1",
+          asked_at: "2026-12-04T00:00:00Z",
+          kind: "recommended",
+          option: "a",
+          text: null,
+          by: null,
+          at: null,
+          comment: null,
+        },
+      ],
+    });
+    const reworded = board(TASKS, {
+      questions: [{ ...question, text: "Which pages, exactly?" }],
+      answers: answered.answers,
+    });
+    expect(amendBoardErrors(text(answered), text(reworded))).toEqual([
+      expect.stringContaining("q1: is reworded"),
+    ]);
+    const unanswered = board(TASKS, { questions: [question], answers: [] });
+    expect(amendBoardErrors(text(answered), text(unanswered))).toEqual([
+      expect.stringContaining("the answers changed"),
+    ]);
+    const repinned = board(TASKS, {
+      direction: { ...approved.direction, sha256: "d".repeat(64) },
+    });
+    expect(amendBoardErrors(approvedText, text(repinned))).toEqual([
+      expect.stringContaining("the direction pin changed"),
+    ]);
+  });
+
+  it("refuses a text that is not a board", () => {
+    expect(amendBoardErrors(approvedText, "not json")).toEqual([
+      expect.stringContaining("board.json is not a board"),
+    ]);
+  });
+});
+
+describe("mergeAmend", () => {
+  /** `PREVIOUS` with `output` checked against it and merged as an amend by `comment`. */
+  function amend(output: CarryOutput, task: string | null, comment = 21): Board {
+    const checked = checkCarry(output, PREVIOUS, task === null ? [] : [FEEDBACK]);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    return mergeAmend({
+      previous: PREVIOUS,
+      policy: NO_POLICY,
+      amend: {
+        comment,
+        by: "alice",
+        run: `amend-42-${comment}`,
+        task,
+        carry: checked.carry,
+        readThrough: comment,
+      },
+    });
+  }
+
+  it("keeps the previous board's pin, mark and answers, and appends its own entry", () => {
+    const after = amend(
+      output({ tasks: [change("t01", "feedback", { title: "Task t01, fixed" })] }),
+      "t01",
+    );
+    expect(after).toMatchObject({
+      direction: PREVIOUS.direction,
+      base_sha: PREVIOUS.base_sha,
+      plan_run: PREVIOUS.plan_run,
+      planned_at: PREVIOUS.planned_at,
+      answers_read_through: PREVIOUS.answers_read_through,
+      plans_read_through: 21,
+      replan: false,
+    });
+    expect(after.amend).toEqual([
+      {
+        comment: 21,
+        by: "alice",
+        run: "amend-42-21",
+        record: { named: ["t01"], follow_ons: [], adds: [], drops: [] },
+      },
+    ]);
+    expect(after.tasks[0]!.title).toBe("Task t01, fixed");
+    // The untouched tasks are the previous board's, byte for byte.
+    expect(JSON.stringify(after.tasks.slice(1))).toBe(JSON.stringify(TASKS.slice(1)));
+  });
+
+  it("appends to the amends the board already lists", () => {
+    const first = amend(output({ tasks: [change("t01", "feedback")] }), "t01", 21);
+    const checked = checkCarry(output({ tasks: [change("t02", "feedback")] }), first, [
+      { ...FEEDBACK, task: "t02", comment: 22 },
+    ]);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const second = mergeAmend({
+      previous: first,
+      policy: NO_POLICY,
+      amend: {
+        comment: 22,
+        by: "bob",
+        run: "amend-42-22",
+        task: "t02",
+        carry: checked.carry,
+        readThrough: 22,
+      },
+    });
+    expect(second.amend?.map((entry) => [entry.comment, entry.by])).toEqual([
+      [21, "alice"],
+      [22, "bob"],
+    ]);
+    expect(second.plans_read_through).toBe(22);
+  });
+
+  it("keeps the previous board's carry record, which is the last re-plan's", () => {
+    const carry: CarryRecord = { named: ["t02"], follow_ons: [], adds: [], drops: [] };
+    const previous = board(TASKS, { carry });
+    const checked = checkCarry(output({ tasks: [change("t01", "feedback")] }), previous, [
+      FEEDBACK,
+    ]);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const after = mergeAmend({
+      previous,
+      policy: NO_POLICY,
+      amend: {
+        comment: 21,
+        by: "alice",
+        run: "amend-42-21",
+        task: "t01",
+        carry: checked.carry,
+        readThrough: 21,
+      },
+    });
+    expect(after.carry).toEqual(carry);
+  });
+
+  it("changes no other task for an add, which names none", () => {
+    const after = amend(output({ adds: [added("t05", "It is new")] }), null, 30);
+    expect(after.tasks.map((item) => item.id)).toEqual(["t01", "t02", "t03", "t04", "t05"]);
+    expect(JSON.stringify(after.tasks.slice(0, 4))).toBe(JSON.stringify(TASKS));
+    expect(after.amend?.[0]?.record).toEqual({
+      named: [],
+      follow_ons: [],
+      adds: [{ id: "t05", reason: "It is new" }],
+      drops: [],
+    });
+    // An add reaches no other task: its area comes from the planner, so no task is one hop away.
+    expect(
+      errors(
+        output({ tasks: [change("t01", "feedback")], adds: [added("t05", "It is new")] }),
+        PREVIOUS,
+        [],
+      ),
+    ).toEqual([expect.stringContaining("t01: is not named by any task feedback")]);
+  });
+
+  it("publishes a board the approval accepts as an amend of the approved one", () => {
+    const approved = JSON.stringify(PREVIOUS, null, 2);
+    const first = amend(
+      output({ tasks: [change("t01", "feedback", { title: "Task t01, fixed" })] }),
+      "t01",
+      21,
+    );
+    expect(amendBoardErrors(approved, JSON.stringify(first, null, 2))).toEqual([]);
+    const checked = checkCarry(output({ adds: [added("t05", "It is new")] }), first, []);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const second = mergeAmend({
+      previous: first,
+      policy: NO_POLICY,
+      amend: {
+        comment: 22,
+        by: "alice",
+        run: "amend-42-22",
+        task: null,
+        carry: checked.carry,
+        readThrough: 22,
+      },
+    });
+    // The second amend does not make the first amend's task look changed.
+    expect(amendBoardErrors(approved, JSON.stringify(second, null, 2))).toEqual([]);
   });
 });
 

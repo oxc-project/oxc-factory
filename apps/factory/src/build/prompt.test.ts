@@ -304,6 +304,7 @@ describe("the base diff in buildPrompt", () => {
     status: "ahead",
     complete: true,
     commits: 3,
+    shas: ["1".repeat(40), "2".repeat(40), "3".repeat(40)],
     paths: ["apps/factory/src/build/prompt.ts", "apps/factory/src/build/workflow.ts"],
     siblings: [{ path: "apps/factory/src/build/workflow.ts", prs: [12] }],
   };

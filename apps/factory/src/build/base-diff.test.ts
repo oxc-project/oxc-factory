@@ -3,6 +3,9 @@ import { LIST_FILES_LIMIT } from "../review/report.ts";
 import { COMPARE_FILE_CAP } from "../review/merge.ts";
 import {
   MAX_BASE_DIFF_PATHS,
+  MAX_COVERING_COMMITS,
+  checkAlreadyDone,
+  coveringCommits,
   listPaths,
   readsBaseDiff,
   shapeCompare,
@@ -177,5 +180,159 @@ describe("readsBaseDiff", () => {
     expect(readsBaseDiff("conflict")).toBe(true);
     expect(readsBaseDiff("review")).toBe(false);
     expect(readsBaseDiff("writer")).toBe(false);
+  });
+});
+
+describe("checkAlreadyDone", () => {
+  /** The diff since the base for two changed docs, with `overrides`. */
+  const changed = (overrides: Partial<Parameters<typeof view>[0]> = {}) =>
+    view({
+      compare: shapeCompare(compared([file("docs/a.md"), file("docs/b.md")])),
+      ...overrides,
+    });
+  const claim = {
+    diff: changed(),
+    cited: ["docs/a.md"],
+    changes: ["docs/a.md"],
+    source: null,
+  };
+
+  it("passes when the list is complete and holds the cited paths and the task's changes", () => {
+    expect(checkAlreadyDone(claim)).toEqual({ ok: true, paths: ["docs/a.md"] });
+    expect(
+      checkAlreadyDone({
+        ...claim,
+        cited: ["docs/b.md", "docs/a.md"],
+        changes: ["docs/a.md", "docs/b.md"],
+      }),
+    ).toEqual({ ok: true, paths: ["docs/b.md", "docs/a.md"] });
+  });
+
+  it("matches a changes entry as written, or as the end of a path", () => {
+    expect(checkAlreadyDone({ ...claim, changes: ["a.md"] })).toEqual({
+      ok: true,
+      paths: ["docs/a.md"],
+    });
+    expect(checkAlreadyDone({ ...claim, changes: ["./docs/a.md"] })).toMatchObject({ ok: true });
+    // A path that only starts like the entry is not it.
+    expect(checkAlreadyDone({ ...claim, changes: ["cs/a.md"] })).toMatchObject({
+      ok: false,
+      problem: "uncovered",
+    });
+  });
+
+  it("deduplicates the cited paths, in the claim's order", () => {
+    expect(checkAlreadyDone({ ...claim, cited: ["docs/b.md", "docs/a.md", "docs/b.md"] })).toEqual({
+      ok: true,
+      paths: ["docs/b.md", "docs/a.md"],
+    });
+  });
+
+  it("fails when the list is not complete, or the run read none", () => {
+    for (const diff of [
+      null,
+      changed({ compare: shapeCompare(null) }),
+      changed({ compare: shapeCompare(compared(undefined)) }),
+    ]) {
+      expect(checkAlreadyDone({ ...claim, diff })).toEqual({
+        ok: false,
+        problem: "incomplete",
+        paths: ["docs/a.md"],
+      });
+    }
+    // A list GitHub cut for a sibling's file list is incomplete too.
+    expect(
+      checkAlreadyDone({ ...claim, diff: changed({ siblings: [{ pr: 12, paths: null }] }) }),
+    ).toMatchObject({ ok: false, problem: "incomplete" });
+  });
+
+  it("fails for a shortcut board, which has no planner's changes", () => {
+    expect(checkAlreadyDone({ ...claim, source: "implement" })).toMatchObject({
+      ok: false,
+      problem: "source",
+    });
+    expect(checkAlreadyDone({ ...claim, source: "bug" })).toMatchObject({
+      ok: false,
+      problem: "source",
+    });
+  });
+
+  it("fails when the task names no changed file", () => {
+    expect(checkAlreadyDone({ ...claim, changes: [] })).toEqual({
+      ok: false,
+      problem: "empty-changes",
+      paths: ["docs/a.md"],
+    });
+  });
+
+  it("fails when the claim cites no path", () => {
+    expect(checkAlreadyDone({ ...claim, cited: [] })).toEqual({
+      ok: false,
+      problem: "uncited",
+      paths: [],
+    });
+  });
+
+  it("fails when a cited path is not in the list", () => {
+    expect(checkAlreadyDone({ ...claim, cited: ["docs/a.md", "docs/c.md"] })).toEqual({
+      ok: false,
+      problem: "unlisted",
+      paths: ["docs/a.md", "docs/c.md"],
+    });
+    // A path outside the task's area is not in the list either.
+    expect(checkAlreadyDone({ ...claim, cited: ["src/a.ts"] })).toMatchObject({
+      ok: false,
+      problem: "unlisted",
+    });
+  });
+
+  it("fails when a cited path was changed by this board's own task", () => {
+    const diff = changed({ siblings: [{ pr: 12, paths: ["docs/a.md"] }] });
+    expect(checkAlreadyDone({ ...claim, diff })).toEqual({
+      ok: false,
+      problem: "sibling",
+      paths: ["docs/a.md"],
+    });
+    // The other path is the merged work's alone, so it passes.
+    expect(checkAlreadyDone({ ...claim, diff, cited: ["docs/b.md"] })).toMatchObject({ ok: true });
+  });
+
+  it("fails when an entry of the task's changes matches no path in the list", () => {
+    expect(checkAlreadyDone({ ...claim, changes: ["docs/a.md", "docs/new.ts"] })).toEqual({
+      ok: false,
+      problem: "uncovered",
+      paths: ["docs/a.md"],
+    });
+  });
+});
+
+describe("coveringCommits", () => {
+  const sha = (digit: string) => digit.repeat(40);
+  const listed = [sha("a"), sha("b")];
+
+  it("keeps only the commits the compare lists, once each, in GitHub's order", () => {
+    expect(
+      coveringCommits(
+        [
+          [sha("0"), sha("a")],
+          [sha("b"), sha("a")],
+        ],
+        listed,
+      ),
+    ).toEqual(listed);
+    expect(coveringCommits([[sha("b"), sha("a")]], listed)).toEqual([sha("b"), sha("a")]);
+  });
+
+  it("is empty when no commit the compare lists touched a cited path", () => {
+    expect(coveringCommits([[sha("0")]], listed)).toEqual([]);
+    expect(coveringCommits([], listed)).toEqual([]);
+  });
+
+  it(`names at most ${MAX_COVERING_COMMITS}`, () => {
+    const many = Array.from({ length: MAX_COVERING_COMMITS + 5 }, (_, index) =>
+      index.toString(16).padStart(40, "0"),
+    );
+    expect(coveringCommits([many], many)).toEqual(many.slice(0, MAX_COVERING_COMMITS));
+    expect(MAX_COVERING_COMMITS).toBe(10);
   });
 });

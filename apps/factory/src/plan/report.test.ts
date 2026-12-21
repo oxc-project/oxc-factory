@@ -8,7 +8,7 @@ import {
   shownRevision,
   tickChanges,
 } from "./answers.ts";
-import { planOutputSchema, type Board, type BoardChanges } from "./board.ts";
+import { planOutputSchema, type Board, type BoardChanges, type SettledEntry } from "./board.ts";
 import type { PlannerCause, RefusalNote } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { STATUS_BUDGET } from "./fit.ts";
@@ -36,6 +36,7 @@ import {
   renderStatusFailed,
   replanRefusalReason,
   runMarker,
+  SHOWN_SETTLED_BYTES,
   statusMarker,
 } from "./report.ts";
 
@@ -97,6 +98,34 @@ function board(overrides: Partial<Board> = {}): Board {
     ],
     ...overrides,
   };
+}
+
+/** A settled question as `board.json` keeps one: whole, with the answer it got. */
+function settledEntry(id: string, fields: Partial<SettledEntry> = {}): SettledEntry {
+  return {
+    id,
+    text: `Settled ${id}?`,
+    options: { a: "one", b: "two" },
+    recommended: "a",
+    answer: {
+      question: id,
+      asked_at: "2026-12-04T00:00:00Z",
+      kind: "option",
+      option: "b",
+      text: null,
+      by: "alice",
+      at: "2026-12-05T00:00:00Z",
+      comment: null,
+    },
+    ...fields,
+  };
+}
+
+/** The line a status comment shows a settled question on, which a quote-reply quotes. */
+function settledLine(body: string, id: string): string {
+  const line = body.split("\n").find((item) => item.startsWith(`Question ${id}:`));
+  if (line === undefined) throw new Error(`no settled line for ${id} in: ${body}`);
+  return line;
 }
 
 describe("renderStatus", () => {
@@ -1497,5 +1526,203 @@ describe("renderClosing", () => {
     expect(hostile).not.toContain("Closes #3");
     expect(hostile).not.toContain("@alice");
     expect(hostile).toContain(ZWSP);
+  });
+});
+
+describe("renderStatus with settled answers", () => {
+  const branch = "factory/plan-42";
+  const settled: SettledEntry[] = [
+    // A box tick has no comment to link.
+    settledEntry("q2"),
+    // An Other answer does, and it is the answer the writer wrote.
+    settledEntry("q3", {
+      text: "Which name?",
+      answer: {
+        question: "q3",
+        asked_at: "2026-12-04T00:00:00Z",
+        kind: "other",
+        option: null,
+        text: "Neither: call it three",
+        by: "bob",
+        at: "2026-12-06T00:00:00Z",
+        comment: 1234,
+      },
+    }),
+  ];
+  const approval = { by: "carol", sha: SHA, commit: SHA, at: "2026-12-07T00:00:00Z" };
+
+  /** The three renders a settled list rides: a questions revision, a tasks board, an approved one. */
+  const renders: [string, string][] = [
+    [
+      "a questions revision",
+      renderStatus({
+        repo: REPO,
+        board: board({
+          phase: "questions",
+          outline: ["Add the agent"],
+          tasks: [],
+          settled,
+        }),
+        sha: SHA,
+        branch,
+        approval: null,
+      }),
+    ],
+    [
+      "a tasks board",
+      renderStatus({ repo: REPO, board: board({ settled }), sha: SHA, branch, approval: null }),
+    ],
+    [
+      "an approved board",
+      renderStatus({
+        repo: REPO,
+        board: board({ settled }),
+        sha: SHA,
+        branch,
+        approval,
+      }),
+    ],
+  ];
+
+  for (const [what, body] of renders) {
+    it(`shows each settled answer on ${what}, quotable and with no box`, () => {
+      expect(body).toContain("#### Settled");
+      // Each entry is one line starting `Question qN:`, which a quote-reply quotes to reopen it.
+      const ticked = settledLine(body, "q2");
+      expect(ticked.startsWith("Question q2: ")).toBe(true);
+      expect(ticked).toContain("Settled q2?");
+      expect(ticked).toContain("**b.** two");
+      expect(ticked).toContain("answered by `alice` at 2026-12-05T00:00:00Z");
+      // A box tick gave no comment, so there is none to link.
+      expect(ticked).not.toContain("issuecomment-");
+      const other = settledLine(body, "q3");
+      expect(other).toContain("Other: Neither: call it three");
+      expect(other).toContain("answered by `bob` at 2026-12-06T00:00:00Z");
+      expect(other).toContain(
+        `([comment](https://github.com/${REPO}/issues/42#issuecomment-1234))`,
+      );
+      // No boxes: nothing records an answer on a settled question, so a tick would be undone.
+      expect([...boxes(body)].map(([key]) => key)).not.toContain("q2 b");
+      expect(ticked).not.toContain("[ ]");
+      expect(ticked).not.toContain("[x]");
+    });
+  }
+
+  it("says a settled question is reopened by quote-replying its line", () => {
+    for (const [, body] of renders) {
+      expect(body).toContain("To reopen one, quote-reply its line");
+    }
+    // The how-to texts say it too, beside the open questions they explain.
+    expect(renders[0]![1]).toContain("A settled question is reopened by quote-replying its line");
+    expect(renders[1]![1]).toContain("A settled question is reopened by quote-replying its line");
+  });
+
+  it("shows the settled section on a board that asks nothing", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ questions: [], answers: [], settled }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    expect(body).toContain("#### Settled");
+    expect(body).not.toContain("#### Questions");
+    expect(settledLine(body, "q2").startsWith("Question q2: ")).toBe(true);
+  });
+
+  it("shows no settled section on a board that settled nothing", () => {
+    const body = renderStatus({ repo: REPO, board: board(), sha: SHA, branch, approval: null });
+    expect(body).not.toContain("#### Settled");
+  });
+
+  it("cuts a settled line to a short bound, keeping the whole question and answer in board.json", () => {
+    const long = settledEntry("q4", {
+      text: "q".repeat(1_000),
+      options: { a: "o".repeat(300), b: "p".repeat(300) },
+      answer: {
+        question: "q4",
+        asked_at: "2026-12-04T00:00:00Z",
+        kind: "other",
+        option: null,
+        text: "x".repeat(2_000),
+        by: "bob",
+        at: "2026-12-06T00:00:00Z",
+        comment: 1234,
+      },
+    });
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ questions: [], answers: [], settled: [long] }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    const line = settledLine(body, "q4");
+    // Each text is cut to `SHOWN_SETTLED_BYTES`, with the ellipsis in place of the rest.
+    expect(line).toContain(`${"q".repeat(SHOWN_SETTLED_BYTES - 3)}…`);
+    expect(line).toContain(`${"x".repeat(SHOWN_SETTLED_BYTES - 3)}…`);
+    expect(new TextEncoder().encode(line).length).toBeLessThan(SHOWN_SETTLED_BYTES * 2 + 400);
+    expect(body).not.toContain("q".repeat(1_000));
+    expect(body).not.toContain("x".repeat(2_000));
+    // The line stays quotable whole: its id and colon come first, whatever the text holds.
+    expect(line.startsWith("Question q4: ")).toBe(true);
+  });
+
+  it("shows the newest settled entries the room holds, and links board.json for the rest", () => {
+    const many = Array.from({ length: 16 }, (_, index) => settledEntry(`q${index + 1}`));
+    const render = (summary: string, approved: boolean) =>
+      renderStatus({
+        repo: REPO,
+        board: board({ questions: [], answers: [], summary, settled: many }),
+        sha: SHA,
+        branch,
+        approval: approved ? approval : null,
+      });
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    for (const approved of [false, true]) {
+      // A summary 800 bytes longer than the room every line would need, so some lines are cut.
+      const whole = bytes(render("s", approved));
+      const body = render("s".repeat(STATUS_BUDGET - whole + 1 + 800), approved);
+      expect(bytes(body)).toBeLessThanOrEqual(STATUS_BUDGET);
+      const ids = [...body.matchAll(/^Question (q\d+): /gmu)].map((match) => match[1]);
+      expect(ids.length).toBeGreaterThan(0);
+      expect(ids.length).toBeLessThan(many.length);
+      // Newest first: the list's last entries, which the latest rounds settled.
+      expect(ids).toEqual(
+        many
+          .map((entry) => entry.id)
+          .reverse()
+          .slice(0, ids.length),
+      );
+      // With no website, the line that counts the rest links `board.json` at the revision shown.
+      expect(body).toContain(
+        `${many.length - ids.length} more settled questions, with their answers, are on [\`board.json\`](https://github.com/${REPO}/blob/${SHA}/board.json).`,
+      );
+      // With no room at all, the section keeps its heading and that one line.
+      const full = render("s".repeat(STATUS_BUDGET), approved);
+      expect(full).not.toMatch(/^Question q\d+: /mu);
+      expect(full).toContain("#### Settled");
+      expect(full).toContain(
+        `The ${many.length} settled questions, with their answers, are on [\`board.json\`]`,
+      );
+    }
+    // A board with room shows every entry and no such line.
+    const roomy = render("Short.", false);
+    expect([...roomy.matchAll(/^Question (q\d+): /gmu)]).toHaveLength(many.length);
+    expect(roomy).not.toContain("with their answers, are on");
+  });
+
+  it("keeps cutting past a long run of spaces, which escaping collapses", () => {
+    // `inline()` collapses a run of spaces to one, so a cut that followed the raw text's own
+    // characters would stop short of the room the escaped line has.
+    const spaced = settledEntry("q5", { text: `a${" ".repeat(200)}${"b".repeat(100)}` });
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ questions: [], answers: [], settled: [spaced] }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    expect(settledLine(body, "q5")).toContain(`a ${"b".repeat(SHOWN_SETTLED_BYTES - 5)}…`);
   });
 });

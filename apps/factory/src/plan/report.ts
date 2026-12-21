@@ -14,6 +14,7 @@ import {
   type Board,
   type BoardAnswer,
   type BoardChanges,
+  type SettledEntry,
   type TaskChangeField,
 } from "./board.ts";
 import type { ReplanCheck } from "./advance.ts";
@@ -47,7 +48,8 @@ export const COMMENT_MARGIN = 4_096;
 
 /**
  * The status comment's budget, in UTF-8 bytes. The renderer cuts the done item lines to the room
- * it leaves (`doneItemLines()`), and `fit.ts` checks the longest render against the same number
+ * it leaves (`doneItemLines()`), then shows as many settled questions as fit in what is left
+ * (`settledLines()`), and `fit.ts` checks the longest render against the same number
  * (`worstStatusBytes()`).
  */
 export const STATUS_BUDGET = MAX_STATUS_BYTES - COMMENT_MARGIN;
@@ -375,6 +377,91 @@ function answeredLines(board: Board): string[] {
 }
 
 /**
+ * Most bytes of a settled question's text, and of its answer, the status comment shows, each
+ * escaped (`inline()`); `board.json` and the board page keep both whole. A short bound keeps each
+ * line short, so the section shows many of them in the room the rest of the comment leaves
+ * (`settledLines()`).
+ */
+export const SHOWN_SETTLED_BYTES = 64;
+
+/**
+ * One settled question's line: it starts with `Question qN:` as `questionLine()` writes it, so a
+ * quote-reply of it reopens the question (`answers.ts`), then its answer as `answeredLines()`
+ * shows one, who gave it and when, and the comment that gave it where there is one. Both texts
+ * are cut to `SHOWN_SETTLED_BYTES`.
+ */
+function settledLine(repo: string, issue: number, entry: SettledEntry): string {
+  const answer = entry.answer;
+  const chosen =
+    answer.kind === "other" && answer.text !== null
+      ? `Other: ${cutInline(answer.text, SHOWN_SETTLED_BYTES)}`
+      : answer.option !== null
+        ? `**${answer.option}.** ${cutInline(entry.options[answer.option] ?? "", SHOWN_SETTLED_BYTES)}`
+        : "_no answer_";
+  const by = answer.kind === "recommended" ? " (the recommendation)" : answeredBy(answer);
+  const comment =
+    answer.comment === null
+      ? ""
+      : ` ([comment](https://github.com/${repo}/issues/${issue}#issuecomment-${answer.comment}))`;
+  return `${questionLine(entry.id)} ${cutInline(entry.text, SHOWN_SETTLED_BYTES)} → ${chosen}${by}${comment}`;
+}
+
+/**
+ * The settled section's last line when it leaves entries out: how many, and where every settled
+ * answer is (`url`, the board page when there is one, else `board.json`; `briefsUrl()`). Fixed
+ * text but for the count and the link.
+ */
+function settledMoreLine(
+  shown: number,
+  more: number,
+  where: { url: string; page: boolean },
+): string {
+  const place = where.page ? `the [board page](${where.url})` : `[\`${BOARD_FILE}\`](${where.url})`;
+  const count = shown === 0 ? `The ${more}` : `${more} more`;
+  const noun =
+    more === 1
+      ? "settled question, with its answer, is"
+      : "settled questions, with their answers, are";
+  return `${count} ${noun} on ${place}.`;
+}
+
+/**
+ * The questions this direction settled, for every render, in the `room` UTF-8 bytes the rest of
+ * the comment leaves them (`renderStatus()`), as done item lines take theirs (`doneItemLines()`).
+ * Newest first: the settled list grows at its end as rounds settle questions (`carrySettled()`),
+ * so its last entries are the ones a writer last decided, and the likeliest to be revisited. When
+ * they do not all fit, the section keeps the newest ones that do, whole, and ends with one line
+ * that says how many more are settled and links where they all are (`settledMoreLine()`). The
+ * heading, its note and that line are the section's floor, shown whatever the room: with room 0
+ * the section is its floor, which is all `fit.ts`'s bound has to count. No boxes: nothing records
+ * an answer on a settled question, so a tick there would only be undone. The whole question and
+ * answer stay in `board.json` and on the board page.
+ */
+function settledLines(
+  board: { repo: string; issue: number; settled?: readonly SettledEntry[] },
+  where: { url: string; page: boolean },
+  room = Number.POSITIVE_INFINITY,
+): string[] {
+  const entries = [...(board.settled ?? [])].reverse();
+  if (entries.length === 0) return [];
+  const lines = entries.map((entry) => settledLine(board.repo, board.issue, entry));
+  const section = (count: number): string[] => [
+    "#### Settled",
+    "",
+    "Questions an earlier round settled, newest first: the direction follows these answers, and they are not asked again. To reopen one, quote-reply its line.",
+    "",
+    ...lines.slice(0, count),
+    ...(count === lines.length
+      ? []
+      : [...(count === 0 ? [] : [""]), settledMoreLine(count, lines.length - count, where)]),
+    "",
+  ];
+  let count = lines.length;
+  while (count > 0 && utf8Bytes(section(count).join("\n")) > room) count--;
+  return section(count);
+}
+
+/**
  * One done item's line start in the status comment, which a quote-reply quotes to give feedback on
  * that item alone: `Task tNN done M:`. `quotedItems()` reads it back.
  */
@@ -383,25 +470,41 @@ export function doneItemLine(id: string, item: number): string {
 }
 
 /**
- * `raw` escaped (`cell()`), cut to at most `max` UTF-8 bytes with `…` when it was cut; empty when
+ * `raw` escaped (`escape()`), cut to at most `max` UTF-8 bytes with `…` when it was cut; empty when
  * not even the ellipsis fits. The cut runs on the raw text and the result is escaped after it, so
- * a cut that lands inside a code span loses the closing run, and `cell()` then escapes the `<` the
- * span kept: the cut shows neither half a span nor an HTML tag the span held. The longest cut whose
- * escaped form fits is kept, since escaping a longer prefix can take fewer bytes than a shorter one
- * (a `<` a code span keeps is one byte, `&lt;` outside one four).
+ * a cut that lands inside a code span loses the closing run, and `escape()` then escapes the `<`
+ * the span kept: the cut shows neither half a span nor an HTML tag the span held. The longest cut
+ * whose escaped form fits is kept, since escaping a longer prefix can take fewer bytes than a
+ * shorter one (a `<` a code span keeps is one byte, `&lt;` outside one four).
  */
-function cutBytes(raw: string, max: number): string {
-  const whole = cell(raw);
+function cutEscaped(raw: string, max: number, escape: (text: string) => string): string {
+  const whole = escape(raw);
   if (utf8Bytes(whole) <= max) return whole;
   if (max <= 3) return "";
   let best = "";
   let prefix = "";
+  let solid = 0;
   for (const char of raw) {
+    // `cell()` and `inline()` collapse each run of whitespace to one character and trim the ends,
+    // and take nothing else away, so a prefix that already holds more than the room in characters
+    // that are not whitespace can never fit: the loop stops there, however long the text is.
+    if (solid > max - 3) break;
     prefix += char;
-    const shown = cell(prefix);
+    if (!/\s/.test(char)) solid++;
+    const shown = escape(prefix);
     if (utf8Bytes(shown) <= max - 3) best = shown;
   }
   return best === "" ? "" : `${best}…`;
+}
+
+/** `cutEscaped()` in a table cell: `raw` as `cell()` escapes it. */
+function cutBytes(raw: string, max: number): string {
+  return cutEscaped(raw, max, cell);
+}
+
+/** `cutEscaped()` in a line of the comment's prose: `raw` as `inline()` escapes it. */
+function cutInline(raw: string, max: number): string {
+  return cutEscaped(raw, max, inline);
 }
 
 /**
@@ -514,8 +617,9 @@ export interface StatusLinks {
 
 /**
  * Where the status comment sends a reader for the briefs, which it does not show (they made the
- * comment too long for GitHub to save a tick, #89): the website's board page when there is one,
- * else `board.json` at the revision shown.
+ * comment too long for GitHub to save a tick, #89), and for the settled answers it has no room
+ * for (`settledLines()`): the website's board page when there is one, else `board.json` at the
+ * revision shown.
  */
 function briefsUrl(
   repo: string,
@@ -568,6 +672,7 @@ function questionsRevisionLines(
   sha: string,
   branch: string,
   links: StatusLinks | null,
+  settled: readonly string[],
 ): string[] {
   const lines: string[] = [];
   const outline = board.outline ?? [];
@@ -579,9 +684,10 @@ function questionsRevisionLines(
   lines.push(planBoxLine(), "");
   lines.push(
     ...collapsed("How to answer", [
-      "Someone who can push ticks a box. For Other, they quote-reply the line `Question qN:` and write the answer below the quote; one comment can answer several questions. Ticks by anyone else are undone. The factory records each answer, and plans the tasks once every design question has a writer's answer.",
+      "Someone who can push ticks a box. For Other, they quote-reply the line `Question qN:` and write the answer below the quote; one comment can answer several questions. Ticks by anyone else are undone. The factory records each answer, and plans the tasks once every design question has a writer's answer. A settled question is reopened by quote-replying its line.",
     ]),
   );
+  lines.push(...settled);
   lines.push(...boardLines(repo, board, sha, branch, links));
   lines.push(`Board revision: \`${sha}\`.`);
   return lines;
@@ -723,7 +829,20 @@ function changeLines(repo: string, sha: string, changes: BoardChanges): string[]
  * questions instead (`questionsRevisionLines()`). `repo` and `sha` come from the factory, not
  * the agent.
  */
-export function renderStatus(input: {
+export function renderStatus(input: StatusInput): string {
+  const where = briefsUrl(input.repo, input.board, input.sha, input.links ?? null);
+  // The settled section takes the room the rest of the comment leaves, done item lines included:
+  // a render with the section at its floor measures that room, and the section then shows as many
+  // settled questions as fit in it (`settledLines()`).
+  const floor = settledLines(input.board, where, 0);
+  const atFloor = statusBody(input, floor, floor);
+  if (floor.length === 0) return atFloor;
+  const room = STATUS_BUDGET - utf8Bytes(atFloor) + utf8Bytes(floor.join("\n"));
+  return statusBody(input, floor, settledLines(input.board, where, room));
+}
+
+/** What `renderStatus()` renders. */
+interface StatusInput {
   repo: string;
   board: Board;
   sha: string;
@@ -733,7 +852,19 @@ export function renderStatus(input: {
   links?: StatusLinks | null;
   /** A refused re-plan's note, which replaces the "the factory is planning again" lines. */
   refusal?: RefusalNote | null;
-}): string {
+}
+
+/**
+ * `renderStatus()`'s comment with `settled` as its settled section (`settledLines()`). The done
+ * item lines take the room the comment leaves with the section at its `floor`, so they never give
+ * way to settled questions: the plan's own items come first, and the board page shows every
+ * settled answer.
+ */
+function statusBody(
+  input: StatusInput,
+  floor: readonly string[],
+  settled: readonly string[],
+): string {
   const { repo, board, sha, branch, approval } = input;
   const build = input.build ?? null;
   const links = input.links ?? null;
@@ -743,7 +874,7 @@ export function renderStatus(input: {
   lines.push("### Plan", "", prose(board.summary), "");
   // A questions revision asks before it plans: there are no tasks to show or to approve yet.
   if (board.phase === "questions") {
-    lines.push(...questionsRevisionLines(repo, board, sha, branch, links));
+    lines.push(...questionsRevisionLines(repo, board, sha, branch, links, settled));
     return lines.join("\n");
   }
   const briefs = briefsUrl(repo, board, sha, links);
@@ -796,34 +927,38 @@ export function renderStatus(input: {
           ]),
     );
   }
-  if (board.questions.length > 0 && approval) {
-    lines.push("#### Questions", "", ...answeredLines(board));
-  } else if (board.questions.length > 0) {
-    lines.push("#### Questions", "", ...questionLines(board));
-    if (board.replan) {
-      if (feedback.length === 0) {
+  if (board.questions.length > 0) {
+    lines.push("#### Questions", "");
+    if (approval) {
+      lines.push(...answeredLines(board));
+    } else {
+      lines.push(...questionLines(board));
+      if (board.replan) {
+        if (feedback.length === 0) {
+          lines.push(
+            ...(refusal
+              ? refusalLines(refusal)
+              : [
+                  "Answers were recorded after these tasks were planned; the factory is planning again.",
+                  "",
+                ]),
+          );
+        }
+      } else {
+        // A detail question's option tick is a patch: recorded without planning again
+        // (`answerEffect()`). Other, a design question's answer and task feedback still plan again.
+        const again = board.questions.some((question) => question.kind === "design")
+          ? "an Other answer, a design question's answer or task feedback"
+          : "an Other answer or task feedback";
         lines.push(
-          ...(refusal
-            ? refusalLines(refusal)
-            : [
-                "Answers were recorded after these tasks were planned; the factory is planning again.",
-                "",
-              ]),
+          ...collapsed("How to answer", [
+            `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box. For Other, they quote-reply the line \`Question qN:\` and write the answer below the quote; one comment can answer several questions. A tick on a detail question's option is recorded without planning again; the factory plans again for ${again}. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded. A settled question is reopened by quote-replying its line.`,
+          ]),
         );
       }
-    } else if (!approval) {
-      // A detail question's option tick is a patch: recorded without planning again
-      // (`answerEffect()`). Other, a design question's answer and task feedback still plan again.
-      const again = board.questions.some((question) => question.kind === "design")
-        ? "an Other answer, a design question's answer or task feedback"
-        : "an Other answer or task feedback";
-      lines.push(
-        ...collapsed("How to answer", [
-          `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box. For Other, they quote-reply the line \`Question qN:\` and write the answer below the quote; one comment can answer several questions. A tick on a detail question's option is recorded without planning again; the factory plans again for ${again}. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded.`,
-        ]),
-      );
     }
   }
+  lines.push(...settled);
   if (board.out_of_scope.length > 0) {
     lines.push(
       "#### Out of scope",
@@ -867,7 +1002,8 @@ export function renderStatus(input: {
       tail,
     ];
     // The done item lines are cut to the room the rest of the comment leaves, so a board at the
-    // planner's caps still fits `STATUS_BUDGET`; the prefix-only render measures that room.
+    // planner's caps still fits `STATUS_BUDGET`; the prefix-only render, with the settled section
+    // at its floor, measures that room.
     const base = [
       ...lines,
       ...collapsed(
@@ -875,7 +1011,8 @@ export function renderStatus(input: {
         change((id, item) => doneItemLine(cell(id), item)),
       ),
     ].join("\n");
-    const shown = doneItemLines(board, STATUS_BUDGET - utf8Bytes(base));
+    const settledExtra = utf8Bytes(settled.join("\n")) - utf8Bytes(floor.join("\n"));
+    const shown = doneItemLines(board, STATUS_BUDGET - utf8Bytes(base) + settledExtra);
     lines.push(
       ...collapsed(
         "How to change the plan",

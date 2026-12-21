@@ -7,7 +7,15 @@ import { parseBuildBranch } from "../branches.ts";
 import { CAPTAIN_COMMAND, isCaptainCommand } from "../captain/webhook.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { isBot, labelNames, type WebhookPayload } from "../webhook.ts";
+import { PLAN_COMMAND, isPlanCommand, planCommandSha256 } from "./amend-command.ts";
 import { hasQuoteAnswer, shownRevision, tickChanges, type Tick } from "./answers.ts";
+
+/**
+ * A writer's `/plan add|edit|drop|confirm` on a direction's issue (`plan/amend-command.ts`),
+ * re-exported here as review's route re-exports `/fix`, so `relay.test.ts` and the command
+ * reference's guard collect it with the plan agent's other texts.
+ */
+export { PLAN_COMMAND };
 
 /**
  * The plan labels. Writers add `plan: run` (plan, or plan again) and `plan: approved` (approve
@@ -138,7 +146,12 @@ export function isPlanLabel(name: string): boolean {
  *   added, a build pull request closed, a person's task ticked done, a build run ended, a writer
  *   commented `/fix` on a build pull request, a person's pull request merged naming its task, a
  *   pull request merged into the default branch); the run recomputes the board's status from
- *   GitHub (`nextActions()`) and acts on it.
+ *   GitHub (`nextActions()`) and acts on it;
+ * - `amend`: a writer commented a `/plan` command (`plan/amend-command.ts`) to change one task of
+ *   the approved board; the trigger names only the comment and the sha256 of its delivered body,
+ *   and the run re-reads the comment, checks that hash and parses it again. The amend run is later
+ *   work of #264 (t05 to t07): until it lands, the workflow logs an `amend` trigger and does
+ *   nothing else but end, as every run does, by advancing the board.
  * Every run ends by advancing the board too (the reconcile step), so an advance trigger the
  * queue drops behind a pending run loses nothing.
  */
@@ -149,7 +162,8 @@ export type PlanTriggerKind =
   | "bug"
   | "answer"
   | "tasks"
-  | "advance";
+  | "advance"
+  | "amend";
 
 /**
  * What an `advance` trigger is about; the run recomputes everything whatever it is. A
@@ -185,9 +199,10 @@ export interface PlanTrigger {
    */
   labeler?: string;
   /**
-   * An `answer` trigger's webhook sender: who edited the status comment or wrote the comment.
-   * Checked live like `labeler`. A `fix-request` advance's webhook sender, likewise checked live:
-   * the run also re-reads the comment's own author (`fixCommandProblem()`).
+   * An `answer` or `amend` trigger's webhook sender: who edited the status comment or wrote the
+   * comment. Checked live like `labeler`; an `amend` run also re-reads the comment's own author.
+   * A `fix-request` advance's webhook sender, likewise checked live: the run also re-reads the
+   * comment's own author (`fixCommandProblem()`).
    */
   sender?: string;
   /**
@@ -199,8 +214,15 @@ export interface PlanTrigger {
    * An `answer` trigger from a new comment: its id. The run reads every unread quote-reply, but
    * notes only this comment's ignored answers, so an older one is not noted again on every run.
    * A `fix-request` advance: the `/fix` comment's id, which the run and the round read live.
+   * An `amend` trigger: the `/plan` comment's id, which the run reads live.
    */
   comment?: number;
+  /**
+   * An `amend` trigger: the sha256 of the `/plan` comment's body as it was delivered
+   * (`planCommandSha256()`), never the body or the parsed command. The run re-reads the comment
+   * and refuses one whose body no longer has this hash: it was edited after the delivery.
+   */
+  sha256?: string;
   /** An `advance` trigger's cause. */
   reason?: AdvanceReason;
   /**
@@ -261,7 +283,7 @@ export interface BugHandOff {
 }
 
 /** The trigger kinds a label's addition starts and checks the labeler of. */
-export type LabelKind = Exclude<PlanTriggerKind, "answer" | "tasks" | "advance" | "bug">;
+export type LabelKind = Exclude<PlanTriggerKind, "answer" | "tasks" | "advance" | "bug" | "amend">;
 
 /** A trigger started by a label's addition. */
 export type LabelTrigger = PlanTrigger & { kind: LabelKind };
@@ -297,11 +319,14 @@ export function planRunId(trigger: Pick<PlanTrigger, "issue" | "kind" | "deliver
  * once the writers' answers were recorded, so it is unverified too: it never displaces a pending
  * run. A `bug` trigger is the factory's own hand-over, enqueued by the triage run once it
  * confirmed and reproduced the bug: the event is its authority, and its run reads the issue live.
+ * An `answer` or `amend` trigger names its sender, checked live like a labeler: a writer's
+ * comment may take or displace the pending slot.
  */
 export function planAuthority(trigger: PlanTrigger): Authority {
   if (trigger.kind === "bug") return { kind: "event" };
   if (trigger.kind === "advance" || trigger.kind === "tasks") return { kind: "unverified" };
-  const login = trigger.kind === "answer" ? trigger.sender : trigger.labeler;
+  const login =
+    trigger.kind === "answer" || trigger.kind === "amend" ? trigger.sender : trigger.labeler;
   return login ? { kind: "writer", login } : { kind: "unverified" };
 }
 
@@ -356,10 +381,13 @@ export function route(
  *   least one box (`tickChanges()` of the event's `changes.body.from` and the new body); an
  *   edit that ticked only close-out boxes (`doneTicks()`), or ticked one on a comment that
  *   showed a build status (`shownStatus()`), is a `close-out` advance instead;
+ * - `created`, a `/plan` command (`isPlanCommand()`): an `amend` trigger carrying the comment's
+ *   id and the sha256 of the body it was delivered with, never the body or the parsed command;
+ *   it comes before the quote check, so a command that also quotes a line is a command;
  * - `created`, a comment that quote-replies a question or task line (`hasQuoteAnswer()`).
- * Everything else is ignored here, and goes on to triage's route, which skips issues with a
- * `plan:` label. The run checks the sender's write access, and that the comment is the App's
- * status comment, live.
+ * A bot's comment and the captain's mention never route, whatever they hold. Everything else is
+ * ignored here, and goes on to triage's route, which skips issues with a `plan:` label. The run
+ * checks the sender's write access, and that the comment is the App's status comment, live.
  */
 export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: string): PlanRoute {
   const action = payload.action;
@@ -381,6 +409,20 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
   const sender = payload.sender?.login;
   const base = { issue: issue.number, kind: "answer" as const, deliveryId, sender };
   if (action === "created") {
+    if (isPlanCommand(comment.body)) {
+      // The run re-reads the comment by its id, so a command without one names nothing to read.
+      if (comment.id === undefined || isBot(comment.user)) {
+        return { ignore: "a command with no comment id or no person as its author" };
+      }
+      return {
+        trigger: {
+          ...base,
+          kind: "amend",
+          comment: comment.id,
+          sha256: planCommandSha256(comment.body ?? ""),
+        },
+      };
+    }
     if (!hasQuoteAnswer(comment.body ?? ""))
       return { ignore: "comment quotes no question or task" };
     return { trigger: comment.id === undefined ? base : { ...base, comment: comment.id } };
