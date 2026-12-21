@@ -18,7 +18,13 @@ import { describeError, log } from "../log.ts";
 import { inlineCode } from "../markdown.ts";
 import { labelNames } from "../webhook.ts";
 import type { BugTrigger } from "../plan/webhook.ts";
-import { CLEANUP_STEP, GITHUB_RETRY, PREPARE_STEP, prepareSandbox } from "../steps.ts";
+import {
+  CLEANUP_STEP,
+  GITHUB_RETRY,
+  PREPARE_STEP,
+  prepareSandbox,
+  readSkillsAt,
+} from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
 import {
@@ -209,17 +215,33 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       prepareSandbox(this.agent, this.#creds, repo, runId, { history: true }),
     );
 
-    const skill = await step.do("read-skill", { timeout: "2 minutes" }, async () => {
-      const content = await this.agent.readSkill(SKILL_PATH);
-      log("skill", { runId, path: SKILL_PATH, content });
-      return content;
+    // The triager's skills at the commit it cloned, through the API, never from the sandbox, where
+    // the repository's install has run: the core skill pasted whole into the prompt and the index
+    // of the extras `load_skill` answers from. The bodies go into the agent's own store inside this
+    // step, so no later step carries them and the log keeps only names and sizes. A repository
+    // with no triage skill gets the factory's default (`readSkills()`), logged as
+    // `core-skill-default`.
+    const skills = await step.do("read-skills", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const read = await readSkillsAt(github, this.#repo, headSha, runId, "triage", SKILL_PATH);
+      await this.agent.storeSkills(runId, "triage", read.skills);
+      log("skill", {
+        runId,
+        path: SKILL_PATH,
+        at: headSha,
+        chars: read.core.text.length,
+        source: read.core.source,
+        extras: read.index.length,
+      });
+      return { core: read.core.text, index: read.index };
     });
 
     const investigation = await step.prompt("investigate", {
       prompt: investigatePrompt({
         repo,
         headSha,
-        skill,
+        skill: skills.core,
+        index: skills.index,
         issue,
         rules,
         rerun:

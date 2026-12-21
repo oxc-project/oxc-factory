@@ -42,6 +42,7 @@ import type { PlanTrigger } from "../plan/webhook.ts";
 import { SKILL_PATH as REVIEW_SKILL_PATH } from "../review/prompt.ts";
 import { handOverId, type Trigger as ReviewTrigger } from "../review/webhook.ts";
 import type { ReadSkills } from "../skills-read.ts";
+import type { SkillSource } from "../skills.ts";
 import {
   bumpDepsForbidden,
   draftForbidden,
@@ -65,7 +66,7 @@ import {
   prepareSandbox,
   readChanges,
   readPolicyFile,
-  readSkillAt,
+  readCoreSkillAt,
   readSkillsAt,
 } from "../steps.ts";
 import type { BuildAgent } from "./agent.ts";
@@ -595,7 +596,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // so no later step carries them and the log keeps only names and sizes. A repository with no
     // build skill gets the factory's default (`readSkills()`), logged as `core-skill-default`; a
     // core file that is there but invalid fails the task. A bump task reads the bump-deps skill
-    // beside the build skill: the week's upgrade is that skill's to say.
+    // beside the build skill, at the same commit through the same core read (`readCoreSkillAt()`),
+    // with no default standing in for it: the week's upgrade is that skill's to say.
     const skills = await step.do("read-skills", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
       const invalid = (path: string, error: unknown): { ok: false; path: string } => {
@@ -622,12 +624,27 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       });
       let bump: string | null = null;
       if (source === "bump") {
+        let bumpRead: { text: string; source: SkillSource };
         try {
-          bump = await readSkillAt(github, this.#repo, headSha, BUMP_SKILL_PATH);
+          bumpRead = await readCoreSkillAt(
+            github,
+            this.#repo,
+            headSha,
+            runId,
+            "build",
+            BUMP_SKILL_PATH,
+          );
         } catch (error) {
           return invalid(BUMP_SKILL_PATH, error);
         }
-        log("skill", { runId, path: BUMP_SKILL_PATH, at: headSha, chars: bump.length });
+        bump = bumpRead.text;
+        log("skill", {
+          runId,
+          path: BUMP_SKILL_PATH,
+          at: headSha,
+          chars: bump.length,
+          source: bumpRead.source,
+        });
       }
       return { ok: true as const, core: read.core.text, index: read.index, bump };
     });

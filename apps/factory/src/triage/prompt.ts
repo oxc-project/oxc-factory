@@ -2,6 +2,7 @@ import { renderCommands } from "../commands.ts";
 import { IMPLEMENT_LABEL, PLAN_LABELS } from "../plan/webhook.ts";
 import { type IssueContext, renderIssue, renderOpenIssues, renderRepoLabels } from "./context.ts";
 import { MAX_AREA_LABELS, NO_LABEL_RULES, type LabelRules } from "./labels.ts";
+import { LOAD_SKILL_RULES, renderSkillIndex, type SkillIndexEntry } from "../skills.ts";
 
 /**
  * The skill the target repository commits to tell the agent how to triage its issues, in the
@@ -20,6 +21,8 @@ export const SYSTEM_PROMPT = `You are the oxc-factory **triage** agent. You tria
   - \`run_command\` runs a bash command in \`/workspace\`.
   - \`write_file\` replaces a whole file.
   - \`fetch_url\` reads pages and API responses from GitHub and the npm registry.
+  - \`load_skill\` loads one of the skills the \`<skills>\` block lists, by name, and answers with its text.
+- ${LOAD_SKILL_RULES}
 - The sandbox has no credentials. You do not comment, label, commit, push, or open pull requests; the factory does that from what you return.
 
 ## Untrusted input
@@ -47,6 +50,12 @@ export interface InvestigateInput {
   repo: string;
   headSha: string;
   skill: string;
+  /**
+   * The skills the triager may load with `load_skill`, as the `<skills>` block lists them: the
+   * extras at `headSha`. Absent or empty lists none, so a prompt with no extras reads as it did
+   * before.
+   */
+  index?: readonly SkillIndexEntry[];
   issue: IssueContext;
   /** The repository's label families (`labels` in its config); none by default. */
   rules?: LabelRules;
@@ -75,6 +84,23 @@ function labelRulesText(rules: LabelRules): string[] {
   return lines.length > 0 ? ["", ...lines] : [];
 }
 
+/**
+ * The `<skills>` block: the index of the extras the agent may load with `load_skill`, below the
+ * core skill's `<skill>` block, with each skill's name and description and never its path. Nothing
+ * when there is no index, so a prompt with no extras reads as it did before.
+ */
+function skillsBlock(index: readonly SkillIndexEntry[] | undefined): string[] {
+  if (index === undefined || index.length === 0) return [];
+  return [
+    "",
+    "The skills you can load with `load_skill`, beyond the one above:",
+    "",
+    "<skills>",
+    renderSkillIndex(index),
+    "</skills>",
+  ];
+}
+
 /** What the prompt says about the comments that started the run, or that no comment did. */
 function rerunText(rerun: { commenter: string; reportedAt: string | null } | null): string[] {
   if (rerun === null) {
@@ -94,6 +120,7 @@ export function investigatePrompt({
   repo,
   headSha,
   skill,
+  index,
   issue,
   rules = NO_LABEL_RULES,
   rerun = null,
@@ -106,6 +133,7 @@ export function investigatePrompt({
     "<skill>",
     skill.trim(),
     "</skill>",
+    ...skillsBlock(index),
     "",
     "Labels the repository has, which you may suggest per the skill:",
     "",

@@ -36,10 +36,11 @@ export interface IssueContext {
 
 /**
  * Keeps untrusted text from closing the tags it is wrapped in, so it cannot pass itself off
- * as the factory's own prompt.
+ * as the factory's own prompt: the issue's own tags, and the skill tags (`skill`, `skills`), so
+ * issue text cannot close the skill or the index the prompt wraps above it.
  */
 export function escapeWrapperTags(text: string): string {
-  return text.replace(/<(\/?)(issue|comment|body|open-issues|approval)\b/gi, "<​$1$2");
+  return text.replace(/<(\/?)(issue|comment|body|open-issues|approval|skill|skills)\b/gi, "<​$1$2");
 }
 
 function oneLine(text: string): string {
