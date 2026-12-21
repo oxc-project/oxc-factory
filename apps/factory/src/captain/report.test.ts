@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { captainActionProblemReason } from "./actions.ts";
 import {
   MAX_FINDINGS,
   MAX_REQUEST_LINE,
@@ -24,7 +25,12 @@ function report(overrides: Partial<AnswerReport> = {}): AnswerReport {
 
 describe("the answer report's schema", () => {
   it("asks for an answer or what the turn needs, and nothing else", () => {
-    expect(Object.keys(answerReportSchema.shape).sort()).toEqual(["answer", "findings", "needs"]);
+    expect(Object.keys(answerReportSchema.shape).sort()).toEqual([
+      "actions",
+      "answer",
+      "findings",
+      "needs",
+    ]);
     expect(
       answerReportSchema.safeParse({ answer: "Yes.", findings: [], needs: undefined }).success,
     ).toBe(true);
@@ -35,6 +41,59 @@ describe("the answer report's schema", () => {
     expect(
       answerReportSchema.safeParse({ answer: "", findings: [], needs: { history: 0 } }).success,
     ).toBe(false);
+  });
+});
+
+describe("the report's actions", () => {
+  it("carries the writes the turn proposes, from the closed list", () => {
+    const parsed = answerReportSchema.safeParse({
+      answer: "I opened #13 for it.",
+      findings: ["#12 fixed a similar bug"],
+      actions: [
+        { action: "open_issue", title: "The command crashes", body: "It crashes on vp test." },
+        { action: "implement_run", issue: 13 },
+      ],
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.actions).toEqual([
+      { action: "open_issue", title: "The command crashes", body: "It crashes on vp test." },
+      { action: "implement_run", issue: 13 },
+    ]);
+  });
+
+  it("may leave the actions out, or send none, when the request asks for no write", () => {
+    expect(answerReportSchema.safeParse({ answer: "Yes.", findings: [] }).success).toBe(true);
+    expect(
+      answerReportSchema.safeParse({ answer: "Yes.", findings: [], actions: [] }).success,
+    ).toBe(true);
+  });
+
+  it("fails on an action outside the schema, so the turn continues once with the schema error", () => {
+    // captain/workflow.ts's #turn turns this refusal into the invalid shortfall, and the report loop
+    // continues the turn once with the schema error. The test pins the refusal that path reads.
+    const parsed = answerReportSchema.safeParse({
+      answer: "Closed it.",
+      findings: [],
+      actions: [{ action: "close", number: 7 }],
+    });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues.map((issue) => issue.path.join("."))).toContain("actions.0.action");
+  });
+
+  it("fails on an action over a cap, so the turn continues once with the schema error", () => {
+    const parsed = answerReportSchema.safeParse({
+      answer: "Two issues.",
+      findings: [],
+      actions: [
+        { action: "open_issue", title: "One", body: "First." },
+        { action: "open_issue", title: "Two", body: "Second." },
+      ],
+    });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues.map((issue) => issue.path.join("."))).toEqual(["actions"]);
+    expect(parsed.error?.issues.map((issue) => issue.message)).toEqual([
+      captainActionProblemReason("too-many-open-issues"),
+    ]);
   });
 });
 

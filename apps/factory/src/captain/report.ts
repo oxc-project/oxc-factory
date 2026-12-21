@@ -3,13 +3,16 @@
  *
  * A turn returns one report (`docs/design/captain-agent.md` §5): an `answer` with a short list of
  * `findings` the factory keeps for later requests on the thread, or `needs` instead of an answer
- * when it must have a sandbox or more history first. Every byte the factory posts reaches GitHub
- * through `markdown.ts` (`agentMarkdown()`, `inlineCode()`), so the reply mentions no one and
- * forges no marker, and the note a request the queue could not take gets is fixed text, never the
- * model's.
+ * when it must have a sandbox or more history first. It may also propose `actions`, each from the
+ * closed list in `actions.ts`: the agent proposes and the Workflow does every write, in a step of
+ * its own, so an action outside the list or over a cap fails the report and the turn continues
+ * once with the schema error. Every byte the factory posts reaches GitHub through `markdown.ts`
+ * (`agentMarkdown()`, `inlineCode()`), so the reply mentions no one and forges no marker, and the
+ * note a request the queue could not take gets is fixed text, never the model's.
  */
 import { z } from "zod";
 import { agentMarkdown, inlineCode } from "../markdown.ts";
+import { captainActionsSchema } from "./actions.ts";
 
 /**
  * What the captain returns. Either an answer or what it needs first: a report with both, or with
@@ -27,6 +30,8 @@ export const answerReportSchema = z.object({
     .describe(
       "At most five short lines, each one thing you found, such as `#12 fixed it at abc1234`. The factory keeps them for later requests on this thread, so write facts, not advice. Empty if you found nothing",
     ),
+  // The writes the turn proposes: the factory does each one after the reply, in its own step.
+  actions: captainActionsSchema.optional(),
   needs: z
     .object({
       sandbox: z
