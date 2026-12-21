@@ -10,8 +10,16 @@ import {
 } from "./agents.ts";
 import { ownRepository } from "./captain/config.ts";
 import { route as routeCaptain } from "./captain/webhook.ts";
+import { appCredentials, connectApp, parseRepo } from "./github.ts";
 import { describeError, log } from "./log.ts";
-import { routeBuildClosed, route as routePlan, type PlanTrigger } from "./plan/webhook.ts";
+import { fanOutMerged } from "./plan/merged.ts";
+import {
+  routeBuildClosed,
+  routeDefaultBranchMerged,
+  route as routePlan,
+  type MergedPull,
+  type PlanTrigger,
+} from "./plan/webhook.ts";
 import {
   isMergeCommand,
   route as routeRebase,
@@ -114,6 +122,43 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
   const result = await (await triageAgent(env, repository, requested.issue)).enqueue(trigger);
   log("triage-requested", { repo: repository, trigger, ...result });
   return Response.json(result, { status: 202 });
+}
+
+/**
+ * Wakes every open approved board after a pull request merged into the plan repository's default
+ * branch, whatever the delivery's primary route decided (`routeDefaultBranchMerged()`): most
+ * merges wake no board otherwise, since the relay forwards no merge the App made. Best effort: its
+ * errors are logged, and the delivery's response keeps the primary route's result and its 202.
+ */
+async function wakeBoards(
+  env: Env,
+  event: string,
+  payload: WebhookPayload,
+  planRepo: string | null,
+  deliveryId: string,
+): Promise<void> {
+  if (planRepo === null) return;
+  const route = routeDefaultBranchMerged(event, payload, planRepo);
+  if ("ignore" in route) return;
+  const merged: MergedPull = route.merged;
+  try {
+    const { github } = await connectApp(appCredentials(env), parseRepo(planRepo));
+    const result = await fanOutMerged({
+      github,
+      repo: planRepo,
+      merged,
+      deliveryId,
+      wake: async (trigger) =>
+        (await planAgent(env, planRepo, trigger.issue)).enqueueIfIdle(trigger),
+    });
+    log("plan-fan-out", { repo: planRepo, pr: merged.number, deliveryId, ...result });
+  } catch (error) {
+    log(
+      "plan-fan-out-failed",
+      { repo: planRepo, pr: merged.number, ...describeError(error) },
+      "error",
+    );
+  }
 }
 
 /**
@@ -222,6 +267,9 @@ async function webhook(request: Request, env: Env): Promise<Response> {
       agent,
       reason: routed.ignore,
     });
+    // A merge into the plan repository's default branch wakes the boards even when the primary
+    // route ignores it, as review's route ignores a closed pull request.
+    await wakeBoards(env, event, payload, planRepo, deliveryId);
     return Response.json({ disposition: "ignored", reason: routed.ignore }, { status: 202 });
   }
   const trigger = routed.trigger;
@@ -242,6 +290,9 @@ async function webhook(request: Request, env: Env): Promise<Response> {
               await triageAgent(env, triageRepo!, (trigger as Trigger).issue)
             ).enqueue(trigger as Trigger);
   log("webhook-routed", { event, action: payload.action, agent, trigger, ...result });
+  // After the primary enqueue, so the board whose own pull request merged is not started beside
+  // its own advance.
+  await wakeBoards(env, event, payload, planRepo, deliveryId);
   return Response.json(result, { status: 202 });
 }
 
