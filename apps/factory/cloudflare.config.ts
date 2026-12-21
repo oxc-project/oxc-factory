@@ -138,14 +138,8 @@ export default defineConfig({
       /** The repository's filing records (`src/filing/agent.ts`): one object per repository. */
       FILING_AGENT: bindings.durableObject({ worker: WORKER, exportName: "FilingAgent" }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
-      /**
-       * The R2 bucket holding each repository's warmed build cache (`src/build-cache.ts`): the
-       * environment build uploads the paths its `.agents/environment.json` names under
-       * `build_cache` once per environment key, and every sandbox start restores them. The bucket
-       * must exist in the account (`cf r2 bucket create factory-build-cache`); a repository that
-       * names no `build_cache.paths` never touches it.
-       */
-      BUILD_CACHE: bindings.r2({ name: "factory-build-cache" }),
+      // No `BUILD_CACHE` R2 bucket: the factory provisions nothing outside Void, so the build
+      // cache (`src/build-cache.ts`) stays off and a repository's `build_cache` is not used.
       RUNNER_COORDINATOR: bindings.durableObject({
         worker: WORKER,
         exportName: "RunnerCoordinator",
