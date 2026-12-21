@@ -2288,12 +2288,17 @@ describe("the plan Workflow's filing", () => {
   }, 120_000);
 
   it("files nothing for a plan run that failed outside the planner's steps", async () => {
-    // No skill on the default branch: read-skill fails, the repository's failure, not the planner's.
+    // An empty skill on the default branch: read-skill fails, the repository's failure, not the
+    // planner's. A missing skill would not do: the factory's bundled default answers for it.
     const github = fakeGitHub();
     const bare = await github.seedCommit({
-      message: "Drop the skill",
+      message: "Empty the skill",
       parents: [head],
-      files: { "AGENTS.md": "# Agents\n", ".agents/environment.json": SELF_FILING },
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/environment.json": SELF_FILING,
+        ".agents/skills/plan/SKILL.md": "\n",
+      },
     });
     github.seedBranch("main", bare);
     fakeSandbox().scriptPrepare({ headSha: bare });
