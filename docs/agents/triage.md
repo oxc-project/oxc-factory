@@ -12,7 +12,7 @@ Triage reads a repository's issues. When an issue is opened or reopened:
    - The issue's plan agent gets a `bug` trigger. The trigger carries the investigation: the summary, the reproduction, the root cause and the files the fix would change. Each part has a size cap.
    - The plan agent writes a one-task board for the fix. The task's area is every path under the build's forbidden-path checks (see [plan](plan.md)).
    - The [build](build.md) agent builds the task. The [review](review.md) agent reviews its pull request, as for any planned task.
-   - The board always waits for a writer to add `plan: approved`, whoever filed the bug. The brief is the investigation, and people who cannot push may have steered it (the issue's comments, any page the agent read). For that reason, the hand-off itself does not approve a small bug's board when its author can push. That is deferred.
+   - The board waits for a writer to add `plan: approved`, unless the repository opts into the [bug fast path](#the-bug-fast-path). Its brief is the investigation, and people who cannot push may have steered it (the issue's comments, any page the agent read). So only the narrow rule of the fast path lets the hand-off approve a board.
    - Either way, the issue ends with a `plan:` label, so triage leaves it alone afterwards.
    - The hand-off is the last write of the run, after its comment and labels. If a `plan:` or `implement:` label was added in the meantime, or the hand-off fails, the run rewrites its comment to say the bug was not handed over.
    - Triage writes no code. It never keeps the agent's changes in the sandbox, and it opens no branch or pull request.
@@ -50,7 +50,25 @@ The factory reads the rules live, from the default branch: when the comment arri
 
 A run can find such a label that was added while it worked. The label may be on the issue now, or added since the run loaded the issue. For a run that the opening started, it may have been added since the issue opened (the plan agent removes `plan: run` when it starts). In that case the run stops, writes no comment and no state label, and removes `triage: in progress`. The run checks when it loads the issue, after the investigation, and, for a bug it hands over, again just before the hand-off. A direction issue opened without labels has this race: triage starts before a writer adds `plan: run`.
 
-Each issue's runs queue. One run goes at a time, and the newest request waits its turn. A `/triage` from someone who cannot push is dropped and not queued, so it never takes or replaces a queued run. The factory checks live who can push. If GitHub cannot answer, the delivery fails. It is not dropped. A queued run whose start fails stays queued and is tried again. At most two issues are triaged at once.
+Each issue's runs queue. One run goes at a time, and the newest request waits its turn. A `/triage` from someone who cannot push is dropped and not queued, so it never takes or replaces a queued run. The factory checks live who can push. If GitHub cannot answer, the delivery fails. It is not dropped. A queued run whose start fails stays queued and is tried again. At most four issues are triaged at once.
+
+## The bug fast path
+
+A repository can have the factory build a bug with no writer in between. With `triage.fast_path: true` in its [config](environments.md), the hand-off of a bug approves the one-task board it writes, so the build starts. The run adds `plan: approved` itself, records the approval as the hand-off's own (`approval.json`, never a person's), posts the status comment, and the scheduler starts the task. So the issue ends with a `plan:` label, as any bug board does.
+
+The fast path applies only when all of these hold. Otherwise the board waits for a writer's `plan: approved`, as usual.
+
+- The issue is unassigned. Triage reads the assignees live, before it writes the comment and again in each attempt of the hand-off, and it hands an assigned bug to no one.
+- The bug was reproduced, and the root cause is confident. That is the same rule as any hand-off (`shouldHandOff()`).
+- The issue is not the factory's own. Triage never approves a board for an issue the App wrote, or for one carrying a `factory:` label, whatever case the repository spells it in (`fastPathAllowed()`). Those are the factory's reports, filed for a person to decide.
+
+The repository's `agents.plan` switch still applies: with the plan agent off, triage hands nothing over. A person still merges the pull request, unless the policy lets review merge it, as for any planned task. The run's log records `bug-approval`, with whether the fast path applied and whether the board was approved.
+
+## Shadow mode
+
+With `triage.shadow: true`, triage only investigates and records. A shadow run reads the issue and works in its sandbox as any run does, but it writes nothing to GitHub: no comment, no state or classification label, no assignee, and no hand-off. It creates no label either (`shadowClient()`), so a repository that keeps triage in shadow mode does not get its `triage:` labels from it. A failed shadow run writes nothing too: no `triage: failed` label and no failure comment.
+
+Its report goes to the run's log instead, as `shadow-report`, and the website shows it on the run's page. So you can read what triage would have said before you turn it on, or check a skill change against a repository's real issues.
 
 ## Using it on a repository
 
@@ -58,3 +76,4 @@ Each issue's runs queue. One run goes at a time, and the newest request waits it
 2. Commit a [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) file, in `.github/`, the root or `docs/`, so that feature requests reach their owners. Triage assigns only users, not teams. [This repository's](../../.github/CODEOWNERS) is an example.
 3. Set `TRIAGE_REPO` in `apps/factory/cloudflare.config.ts`.
 4. Add the [Factory relay workflow](../../.github/workflows/relay.yml), so the repository's issue events reach the factory (step 4 of [Deploy](../../README.md#deploy)).
+5. Optionally, commit `.agents/environment.json` to set what re-runs triage, the fast path, shadow mode and the label prefixes ([environments](environments.md)). Without it, a writer's `/triage` and the author's reply re-run triage, no bug board approves itself, and priority and area labels are classification labels like any other.

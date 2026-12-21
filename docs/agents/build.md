@@ -9,10 +9,11 @@ For each attempt:
 3. The factory compares the board's base with the cloned head, so the prompt can list what merged since the plan. The agent builds the task. See [The build turn](#the-build-turn).
 4. The factory checks the change. See [The factory's checks](#the-factorys-checks).
 5. The agent reviews its own change and fixes what a reviewer would block on. See [The self-review turn](#the-self-review-turn).
-6. It commits the change on the cloned commit, to `factory/build-<issue>-<task id>`. It opens or updates a pull request from it, after it checks the approval again. Someone else's commit or pull request on the branch fails the attempt. The factory never moves the branch over it. The pull request's description has these parts, in this order:
+6. It commits the change on the cloned commit, to `factory/build-<issue>-<task id>`. It opens or updates a pull request from it, after it checks the approval again. Someone else's commit or pull request on the branch fails the attempt. The factory never moves the branch over it. The title is the task's own, fitted into the repository's `pull_request.title_pattern` when it sets one: a title that already matches the pattern is used as it is, else the pattern's literal prefix goes before it. The description has these parts, in this order:
    - links to the task's brief and the approved board;
    - the agent's summary: why the change exists, how the behavior differs before and after, and its risks, including what it could not check in the sandbox;
    - a warning when the change touches files that run in CI or at deploy;
+   - the lines the repository's `pull_request.body_lines` requires, as written, such as a closing keyword or an AI disclosure;
    - one line on what the factory verified.
 
    It lists no files or tests, and it does not repeat the brief: the review agent reads the approved task from the board. It says `Part of #<number>`, so the issue's timeline lists it. Only the board's last task's pull request ends with `Closes #<number>`. The scheduler adds that line once the task is the last, and takes it off every other open one. A fix round rewrites the body with the line kept, and its merge closes the issue.
@@ -92,7 +93,7 @@ The factory checks the change in these ways:
 
 A change that fails these checks is discarded, and the attempt is not retried.
 
-Then the factory runs `vp run ready`. If only that fails, the agent gets one more turn to fix it. In a fix round, when the repository's root `package.json` defines a `ready:changed` script, the factory runs that instead, after moving HEAD to the commit the round's change is made on (keeping the files), so the whole change is uncommitted for tools that check only what changed. The repository's own required check, the full `vp run ready` in CI here, still gates the merge. In this repository, `ready:changed` runs the tests with Vitest's `--changed`, and the Workers-runtime group whole unless only Markdown changed. A docs-only round's gate took 9 seconds instead of about 5 minutes.
+Then the factory runs the repository's full check: `checks.full` in its [config](environments.md), `vp run ready` with a 30-minute limit when the file sets none. If only that fails, the agent gets one more turn to fix it. In a fix round, the factory runs `checks.fix` instead, when that applies: the default, `vp run ready:changed`, only when the repository's root `package.json` defines that script, and a command the config sets as it is. It moves HEAD to the commit the round's change is made on first (keeping the files), so the whole change is uncommitted for tools that check only what changed. The repository's own required check, the full `vp run ready` in CI here, still gates the merge. In this repository, `ready:changed` runs the tests with Vitest's `--changed`, and the Workers-runtime group whole unless only Markdown changed. A docs-only round's gate took 9 seconds instead of about 5 minutes.
 
 When those checks pass, the agent reviews its own change once before the pull request. See [The self-review turn](#the-self-review-turn).
 
@@ -153,7 +154,7 @@ Each write reads the runs of every task from their build agents. It reads them a
 
 ## Bugs
 
-A bug board's task comes from the triage agent's investigation of a bug it confirmed and reproduced. The brief is the bug's title, and its summary, reproduction, root cause and the files it names ([plan](plan.md#bugs)). The area is every path. So the build checks it as it checks an `implement: run` board. It refuses the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time. Every bug board waits for a writer's `plan: approved`, whoever filed the bug. Triage's hand-off does not approve it (see [triage](triage.md)). A person merges the pull request, unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
+A bug board's task comes from the triage agent's investigation of a bug it confirmed and reproduced. The brief is the bug's title, and its summary, reproduction, root cause and the files it names ([plan](plan.md#bugs)). The area is every path. So the build checks it as it checks an `implement: run` board. It refuses the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time. A bug board waits for a writer's `plan: approved`, unless the repository opts into the [bug fast path](triage.md#the-bug-fast-path): then the hand-off approves the board it writes, and this agent starts with no writer in between. A person merges the pull request, unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
 
 ## Drafts
 
@@ -191,7 +192,7 @@ A `/fix` is a request, not a start. The [review](review.md) agent hands it to th
 - **After a conflict,** the agent rebuilds the task on the head of the default branch. It fetches the old head, to read its change from. A round that finds the default branch already holds the task ends `already-on-main`, and the factory closes its pull request (see [Already on the default branch](#already-on-the-default-branch)).
 - **After a `/fix`,** the agent gets the comment's request, read again by its id. It commits on top of the head of the pull request. The text is the writer's own words. It is wrapped as data in the prompt, like a review's findings, and is never instructions. It cannot widen the task's area or change the rules the agent works by. When a review's or a conflict's round and a `/fix` both want the same round, the review's or conflict's round wins.
 
-A round checks its change like a build. It checks the area and policy again on every path that the pull request then changes. The branch moves only from the head that the round started from.
+A round checks its change like a build. It checks the area and policy again on every path that the pull request then changes. The branch moves only from the head that the round started from. A commit that a formatter bot made through the API, one the repository lists in `formatter_bots`, is tolerated on the branch beside the factory's own, so a formatter's push does not refuse a fix round on a build or bump-deps branch. A person's commit still does: the round waits for a person.
 
 **Failed rounds.** A review's or a conflict's round can fail in a way that a retry may change: a model or sandbox failure, a turn without a report, or a round that is superseded. Another round follows when all of these hold: rounds are left, the pull request still needs one, and the round did not move its branch before it failed. When a round fails in another way, or a writer's round fails, or the cap is reached, the task needs a person. The pull request stays open with its last review.
 
@@ -229,10 +230,11 @@ A person merges a planned task's pull request, unless the repository's policy li
 
 ## Limits
 
-At most three tasks of a board build or fix at once. Six build sandboxes run across boards. A board's builds and fix rounds share twelve sandbox-hours. When they are used up, the board stops until a writer adds `plan: approved` again.
+At most three tasks of a board build or fix at once. Six build sandboxes run per repository, across its boards. A board's builds and fix rounds share twelve sandbox-hours. When they are used up, the board stops until a writer adds `plan: approved` again.
 
 ## Using it on a repository
 
 1. Set up the [plan](plan.md) agent. The build agent builds in `PLAN_REPO`.
 2. Commit a skill at `.agents/skills/build/SKILL.md`. [This repository's skill](../../.agents/skills/build/SKILL.md) is an example. Without one, every attempt fails.
 3. To let the factory merge some planned tasks, list their paths under `auto_merge["planned-task"]` in the [policy](policy.md).
+4. Optionally, commit `.agents/environment.json` to set the checks a build runs, the pull request's title pattern and body lines, and the formatter bots whose commits a fix round tolerates ([environments](environments.md)). Without it, a build runs `vp run ready`, a fix round `vp run ready:changed`, and the title is the task's own.
