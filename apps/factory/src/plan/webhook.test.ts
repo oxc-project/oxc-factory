@@ -7,6 +7,7 @@ import type { WebhookPayload } from "../webhook.ts";
 import {
   PLAN_COMMAND,
   buildBranch,
+  bumpTrigger,
   doneBoxes,
   doneLabel,
   doneTicks,
@@ -165,6 +166,30 @@ describe("planAuthority", () => {
     expect(planAuthority(trigger)).toEqual({ kind: "event" });
     // The triage run's id names the run, so a redelivery dedupes.
     expect(planRunId(trigger)).toBe("bug-42-triage-42-run");
+  });
+
+  it("trusts the weekly upgrade as the factory's own event, with no sender to check", () => {
+    const trigger = bumpTrigger({ issue: 43, week: "2026-12-08", deliveryId: "2026-12-08" });
+    expect(trigger).toEqual({
+      issue: 43,
+      kind: "bump",
+      deliveryId: "2026-12-08",
+      week: "2026-12-08",
+    });
+    expect(planAuthority(trigger)).toEqual({ kind: "event" });
+    // The cron's delivery id is the date, so a re-delivered cron finds the run it started.
+    expect(planRunId(trigger)).toBe("bump-43-2026-12-08");
+    expect(planRunId(trigger).length).toBeLessThanOrEqual(100);
+    // A manual run's id is its own, so it never collides with the cron's.
+    expect(
+      planRunId(bumpTrigger({ issue: 43, week: "2026-12-08", deliveryId: "bump-manual-1" })),
+    ).toBe("bump-43-bump-manual-1");
+    // An event is trusted: it takes the pending slot, and replaces what waits in it.
+    const busy = { active: "plan-43-a", pending: "advance-43-b" };
+    expect(decide(busy, planRunId(trigger), planAuthority(trigger).kind)).toEqual({
+      action: "queue",
+      replaces: "advance-43-b",
+    });
   });
 
   it("never lets a labeler who cannot push take or displace the pending slot", () => {

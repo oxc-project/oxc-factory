@@ -32,6 +32,7 @@ import {
 import { hasSelfFiledLabel, SELF_FILED, SELF_FILED_LABEL } from "./labels.ts";
 import { reportKey, type IssueFacts, type Report } from "./report.ts";
 import { hasFiledMarker, repeatComment, repeatMarker } from "./text.ts";
+import { weekBody, weekKey, weekTitle } from "./weekly.ts";
 
 /** What a step gives the helper: its own client, the report, and what the repository asks for. */
 export interface FilingStepInput {
@@ -130,6 +131,57 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
     case "wait":
       return { decision, issue: null };
   }
+}
+
+/** What the weekly upgrade's filing needs: its own client, the repository, and the week. */
+export interface WeeklyStepInput {
+  env: Env;
+  /** The App's client, connected in the step that calls this (`connectApp()`). */
+  github: Octokit;
+  /** The App's login (`<slug>[bot]`), for telling the App's own issues from people's. */
+  botLogin: string;
+  /** The repository the week's issue is filed in: the one the upgrade runs in. */
+  repo: string;
+  /** The week's date, `YYYY-MM-DD`, which the issue's title and body name. */
+  week: string;
+  /** The website's URL (`WEBSITE_URL`), for the body's link. */
+  website?: string | null;
+}
+
+/**
+ * Files the week's dependency upgrade issue in `repo`, or finds the one already filed: keyed by
+ * the week in the filing record (`FilingAgent.keyed()`), and adopted by its marker when the
+ * record is lost or its issue is gone. The issue is labelled `factory: self-filed`, as every
+ * issue the factory files is, but it spends nothing of the day's budget: `decide()` is never
+ * asked, since the weekly upgrade is not a problem report (#208). Returns the issue's number,
+ * open or closed: a closed week's issue is never filed again.
+ */
+export async function fileWeeklyUpgrade(input: WeeklyStepInput): Promise<number> {
+  const key = weekKey(input.week);
+  const filing = filingAgent(input.env, input.repo);
+  const recorded = await filing.keyed(key);
+  if (
+    recorded !== null &&
+    (await readKeyed(input.github, recorded.repo, recorded.issue)) !== null
+  ) {
+    return recorded.issue;
+  }
+  const ref = parseRepo(input.repo);
+  const adopted = await adoptedIssue(input.github, ref, input.botLogin, key);
+  if (adopted !== null) {
+    await filing.filed({ key, repo: input.repo, issue: adopted });
+    return adopted;
+  }
+  await ensureLabels(input.github, ref, await repositoryLabels(input.github, ref), [SELF_FILED]);
+  const { data } = await input.github.rest.issues.create({
+    ...ref,
+    title: weekTitle(input.week),
+    body: weekBody(input.week, { website: input.website ?? undefined }),
+    labels: [SELF_FILED_LABEL],
+  });
+  await filing.filed({ key, repo: input.repo, issue: data.number });
+  log("weekly-filed", { repo: input.repo, week: input.week, issue: data.number });
+  return data.number;
 }
 
 /** The repository's label names, as `ensureLabels()` takes them. */
