@@ -569,7 +569,7 @@ describe("checkPlan with a previous board", () => {
     expect(worstStatusBytes({ ...checked.plan, settled: [] })).toBe(plain);
   });
 
-  it("fits MAX_SETTLED settled entries beside a plan at its caps", () => {
+  it("fits MAX_SETTLED settled entries beside a plan at its caps, linking the ones cut", () => {
     const atCaps = plan([], {
       tasks: Array.from({ length: 12 }, (_, index) => ({
         ...task(`t${String(index + 1).padStart(2, "0")}`, "brief"),
@@ -577,10 +577,8 @@ describe("checkPlan with a previous board", () => {
         done: Array.from({ length: 8 }, () => "x".repeat(300)),
       })),
     });
-    const history = {
-      previous: { questions: [], answers: [], settled: settledList(MAX_SETTLED) },
-      comments: [],
-    };
+    const settled = settledList(MAX_SETTLED);
+    const history = { previous: { questions: [], answers: [], settled }, comments: [] };
     const checked = checkPlan(
       atCaps,
       NO_POLICY,
@@ -592,10 +590,93 @@ describe("checkPlan with a previous board", () => {
     );
     expect(checked.ok).toBe(true);
     if (!checked.ok) return;
-    // The settled lines take the room the done items had, and the comment still fits the budget.
-    expect(
-      worstStatusBytes({ ...checked.plan, settled: settledList(MAX_SETTLED) }),
-    ).toBeLessThanOrEqual(STATUS_BUDGET);
+    // The settled section takes only the room the rest leaves, so the bound counts its floor alone.
+    expect(worstStatusBytes({ ...checked.plan, settled })).toBeLessThanOrEqual(STATUS_BUDGET);
+    const links = worstLinks(checked.plan);
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), settled },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links,
+    });
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
+    // The done items fill the room first, so every settled answer is left to the board page.
+    expect(body).toContain("#### Settled");
+    expect(body).toContain(
+      `The ${MAX_SETTLED} settled questions, with their answers, are on the [board page](${links.website}/plans/${boardOf(checked.plan).issue}).`,
+    );
+    expect(body).not.toMatch(/^Question q\d+: /mu);
+  });
+
+  it("shows every settled entry, newest first, when the comment has room for them", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const settled = settledList(MAX_SETTLED);
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), settled },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links: worstLinks(checked.plan),
+    });
+    const ids = [...body.matchAll(/^Question (q\d+): /gmu)].map((match) => match[1]);
+    expect(ids).toEqual(settled.map((entry) => entry.id).reverse());
+    expect(body).not.toContain("more settled question");
+    expect(body).not.toContain("settled questions, with their answers");
+  });
+
+  it("cuts the oldest settled entries first, ending with a line that links the board page", () => {
+    // Done items long enough to leave room for some settled lines but not all of them.
+    const checked = checkPlan(
+      plan([], {
+        tasks: Array.from({ length: 12 }, (_, index) => ({
+          ...task(`t${String(index + 1).padStart(2, "0")}`, "brief"),
+          title: "T".repeat(100),
+          done: Array.from({ length: 8 }, () => "x".repeat(180)),
+        })),
+      }),
+      NO_POLICY,
+    );
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const settled = settledList(MAX_SETTLED);
+    const links = worstLinks(checked.plan);
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), settled },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links,
+    });
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
+    const ids = [...body.matchAll(/^Question (q\d+): /gmu)].map((match) => match[1]);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids.length).toBeLessThan(MAX_SETTLED);
+    // The newest entries are kept, whole, and the line after them counts the rest.
+    expect(ids).toEqual(
+      settled
+        .map((entry) => entry.id)
+        .reverse()
+        .slice(0, ids.length),
+    );
+    expect(body).toContain(
+      `${MAX_SETTLED - ids.length} more settled questions, with their answers, are on the [board page](${links.website}/plans/${boardOf(checked.plan).issue}).`,
+    );
+    // The done items are never cut for a settled line: the same board without settled answers
+    // shows the same done item lines.
+    const plain = renderStatus({
+      repo: "o/r",
+      board: boardOf(checked.plan),
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links,
+    });
+    const doneLines = (text: string) => text.split("\n").filter((line) => / done \d+:/u.test(line));
+    expect(doneLines(body)).toEqual(doneLines(plain));
   });
 
   it("refuses a plan that asks an answered question in other words, naming the next free id", () => {

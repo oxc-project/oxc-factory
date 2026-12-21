@@ -1668,6 +1668,50 @@ describe("renderStatus with settled answers", () => {
     expect(line.startsWith("Question q4: ")).toBe(true);
   });
 
+  it("shows the newest settled entries the room holds, and links board.json for the rest", () => {
+    const many = Array.from({ length: 16 }, (_, index) => settledEntry(`q${index + 1}`));
+    const render = (summary: string, approved: boolean) =>
+      renderStatus({
+        repo: REPO,
+        board: board({ questions: [], answers: [], summary, settled: many }),
+        sha: SHA,
+        branch,
+        approval: approved ? approval : null,
+      });
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    for (const approved of [false, true]) {
+      // A summary 800 bytes longer than the room every line would need, so some lines are cut.
+      const whole = bytes(render("s", approved));
+      const body = render("s".repeat(STATUS_BUDGET - whole + 1 + 800), approved);
+      expect(bytes(body)).toBeLessThanOrEqual(STATUS_BUDGET);
+      const ids = [...body.matchAll(/^Question (q\d+): /gmu)].map((match) => match[1]);
+      expect(ids.length).toBeGreaterThan(0);
+      expect(ids.length).toBeLessThan(many.length);
+      // Newest first: the list's last entries, which the latest rounds settled.
+      expect(ids).toEqual(
+        many
+          .map((entry) => entry.id)
+          .reverse()
+          .slice(0, ids.length),
+      );
+      // With no website, the line that counts the rest links `board.json` at the revision shown.
+      expect(body).toContain(
+        `${many.length - ids.length} more settled questions, with their answers, are on [\`board.json\`](https://github.com/${REPO}/blob/${SHA}/board.json).`,
+      );
+      // With no room at all, the section keeps its heading and that one line.
+      const full = render("s".repeat(STATUS_BUDGET), approved);
+      expect(full).not.toMatch(/^Question q\d+: /mu);
+      expect(full).toContain("#### Settled");
+      expect(full).toContain(
+        `The ${many.length} settled questions, with their answers, are on [\`board.json\`]`,
+      );
+    }
+    // A board with room shows every entry and no such line.
+    const roomy = render("Short.", false);
+    expect([...roomy.matchAll(/^Question (q\d+): /gmu)]).toHaveLength(many.length);
+    expect(roomy).not.toContain("with their answers, are on");
+  });
+
   it("keeps cutting past a long run of spaces, which escaping collapses", () => {
     // `inline()` collapses a run of spaces to one, so a cut that followed the raw text's own
     // characters would stop short of the room the escaped line has.

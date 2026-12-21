@@ -46,7 +46,6 @@ import {
   COMMENT_MARGIN,
   MAX_STATUS_BYTES,
   renderStatus,
-  settledLines,
   STATUS_BUDGET,
   type StatusLinks,
 } from "./report.ts";
@@ -132,8 +131,9 @@ function worstBoard(
     questions: plan.questions,
     out_of_scope: plan.out_of_scope,
     answers,
-    // The settled list the board carries, each line cut to `SHOWN_SETTLED_BYTES`; a board that
-    // carries none (`fits()` in `implement.ts`, for one) renders and counts none.
+    // The settled list the board carries: the renderer shows as many entries as the room left
+    // holds and links the rest, so only the section's floor counts against the budget
+    // (`settledLines()`); a board that carries none (`fits()` in `implement.ts`) shows none.
     ...(plan.settled === undefined ? {} : { settled: [...plan.settled] }),
     replan: false,
     answers_read_through: 0,
@@ -167,8 +167,10 @@ export function worstLinks(plan: ValidPlan): StatusLinks {
  * `SHOWN_TEXT_CHARS`) and the longest Other answers, and the approved board while it builds,
  * with those answers and each task's state cell at its longest (a needs-person reason, attempt,
  * pull request and progress link), each with the longest links (`worstLinks()`). Every render
- * also shows the settled list the board carries (`plan.settled`, as `carrySettled()` composes it),
- * each entry's line cut to `SHOWN_SETTLED_BYTES`; a board that carries none shows and counts none.
+ * also shows the settled list the board carries (`plan.settled`, as `carrySettled()` composes it)
+ * in the room the rest leaves, as the done items take theirs: at the least its floor (a heading,
+ * a note and one line linking every settled answer, `settledLines()`), which is all a plan at its
+ * caps leaves room for; a board that carries none shows and counts none.
  * Each of them shows the longest what-changed list a re-plan can store (`worstChanges()`), which
  * the plan run adds to a board after `checkPlan()` has bounded the plan.
  */
@@ -292,8 +294,8 @@ function questionsBoard(
  * The longest status comment a questions revision can reach, in UTF-8 bytes, but for
  * `COMMENT_MARGIN`: the revision's own summary, outline and questions, each question's longest
  * answer (an Other answer of `MAX_ANSWER_CHARS`, shown cut to `SHOWN_TEXT_CHARS`, with the link
- * to its comment), the settled list the revision carries (`settled`, each entry's line cut to
- * `SHOWN_SETTLED_BYTES`), and the longest metadata and links (`worstLinks()`). At the planner's
+ * to its comment), the settled list the revision carries (`settled`, as many entries as the room
+ * left holds, the rest linked: `settledLines()`), and the longest metadata and links (`worstLinks()`). At the planner's
  * caps (`MAX_DESIGN_QUESTIONS` questions and `MAX_OUTLINE` outline lines, each at its own limit) it
  * is the most a questions round can show, so `checkQuestions()` refuses a round whose comment
  * would not fit.
@@ -343,23 +345,8 @@ function longestParts(parts: readonly Part[]): string[] {
     .map((part) => `${part.name} ${thousands(part.bytes)} bytes`);
 }
 
-/**
- * The settled questions as one part of a status comment, in UTF-8 bytes, or none when the board
- * settles none. No plan can cut it — only a writer reopens a settled question — so the cut advice
- * names it as it is, beside the parts the planner can shorten.
- */
-function settledPart(settled: readonly SettledEntry[]): Part[] {
-  if (settled.length === 0) return [];
-  return [
-    {
-      name: "the settled questions, which no plan can cut, are",
-      bytes: utf8Bytes(settledLines({ repo: REPO, issue: BIG, settled }).join("\n")),
-    },
-  ];
-}
-
 /** The parts of `plan`'s status comment, in UTF-8 bytes. */
-function planParts(plan: ValidPlan & { settled?: readonly SettledEntry[] }): Part[] {
+function planParts(plan: ValidPlan): Part[] {
   return [
     { name: "the summary is", bytes: utf8Bytes(plan.summary) },
     // Shown twice before approval: in the table and on the task's quotable line.
@@ -372,15 +359,11 @@ function planParts(plan: ValidPlan & { settled?: readonly SettledEntry[] }): Par
       name: `${question.id} and its options are`,
       bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
     })),
-    ...settledPart(plan.settled ?? []),
   ];
 }
 
 /** The parts of a questions revision's status comment, in UTF-8 bytes. */
-function questionsParts(
-  revision: QuestionsRevision,
-  settled: readonly SettledEntry[] = [],
-): Part[] {
+function questionsParts(revision: QuestionsRevision): Part[] {
   return [
     { name: "the summary is", bytes: utf8Bytes(revision.summary) },
     { name: "the outline is", bytes: utf8Bytes(revision.outline.join("")) },
@@ -388,7 +371,6 @@ function questionsParts(
       name: `${question.id} and its options are`,
       bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
     })),
-    ...settledPart(settled),
   ];
 }
 
@@ -439,7 +421,7 @@ export function questionsSizeErrors(
     what: "the questions revision",
     shows: "the summary, the outline, the questions and the settled answers",
     bytes: worstQuestionsBytes(revision, settled),
-    parts: questionsParts(revision, settled),
+    parts: questionsParts(revision),
   });
 }
 
