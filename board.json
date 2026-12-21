@@ -5,14 +5,12 @@
   "direction": {
     "title": "bump-deps as a board task type",
     "sha256": "4569758f2c5327ae28a5b09032f2780be571b727907c1aa457f388b7e8919d25",
-    "updated_at": "2026-12-21T05:04:46Z"
+    "updated_at": "2026-12-21T10:02:59Z"
   },
-  "base_sha": "15874afd53c024d498cbd3550b44def92c2f02aa",
-  "plan_run": "plan-208-actions-50732503638",
-  "planned_at": "2026-12-21T05:08:40.844Z",
-  "phase": "questions",
-  "questions_round": 1,
-  "summary": "Run the weekly dependency upgrade as a task on a board, as #25's phase 2 asked and M3 left for later: the cron files or refreshes a one-task board, the upgrade runs within bump-deps' manifest and re-pin rules, review reviews it with the usual fix rounds, and the merge keeps bump-deps' own policy list. For people: a failing upgrade gets fix rounds instead of waiting for a person, the upgrade shows on the board page like any task, and bump-deps' separate pipeline goes. Three questions decide the shape before the tasks are planned.",
+  "base_sha": "7af8e977461b96de196874ce050e9a56a05695e0",
+  "plan_run": "plan-208-actions-50776096024",
+  "planned_at": "2026-12-21T10:16:19.318Z",
+  "summary": "The weekly dependency upgrade becomes a board task, as the answers settled. The cron and `POST /run` file the week's issue and a one-task bump board, and the plan run approves the board itself in `approval.json` as the factory's own hand-off, so no writer steps in unless they stop it. The build agent upgrades within the bump-deps skill and its floor, manifest and re-pin rules; review runs the usual fix rounds; the merge keeps the `auto_merge[\"bump-deps\"]` list. The bump-deps agent, workflow and bindings go, and the upgrade shows on the board page like any task.",
   "questions": [
     {
       "id": "q1",
@@ -48,18 +46,230 @@
       "kind": "design"
     }
   ],
-  "outline": [
-    "Board and its writer: `Board[\"source\"]` gains the bump kind with `bumpBoard()` beside `implementBoard()` and `bugBoard()`, and the status comment and board checks render it (`apps/factory/src/plan/`).",
-    "Cron and plan run: the weekly `scheduled()` handler enqueues a bump trigger; the plan run files the week's issue, writes or refreshes the one-task board, and approves it per q1 (`plan/workflow.ts`, `plan/webhook.ts`, `filing/`, `index.ts`).",
-    "The build's bump mode: bump-deps' floor, manifest and re-pin checks in verify and pull-request for a bump task, with the bump-deps skill in the prompt (`build/workflow.ts`, `build/area.ts`, `build/prompt.ts`, `build/report.ts`).",
-    "Review and merge: a bump task's build-branch pull request merges under `auto_merge[\"bump-deps\"]` with `bumpRefusal()` and the board and area checks; the review prompt says what an upgrade change is (`review/report.ts`, `review/prompt.ts`).",
-    "The old pipeline out: delete the bump-deps agent, workflow, prompt and report, their bindings and the manual `/run`, keeping review of open `factory/bump-deps` pull requests (`apps/factory/src/bump-deps/`, `agents.ts`, `index.ts`, `cloudflare.config.ts`).",
-    "The website: the board page and agents list show a bump board, its task and its runs (`apps/website/src/`).",
-    "Skill and docs: `.agents/skills/bump-deps/SKILL.md` for its new reader; `docs/agents/bump-deps.md` rewritten beside the build, plan and review pages, `AGENTS.md`'s code map and README's configuration; one task, after the rest merge.",
-    "A Workers-runtime test of the weekly loop — cron to issue to board to build to review to merge — with the fake model (`apps/factory/src/workers-test/`)."
+  "out_of_scope": [
+    "Nothing widens what merges: an upgrade whose paths `auto_merge[\"bump-deps\"]` does not list still waits for a person, exactly as today.",
+    "No `.github/` change: `run.yml` keeps its empty-issue dispatch, which now starts the week's bump board through `POST /run`.",
+    "Bump boards exist only for the repositories `PLAN_REPO` lists; `TARGET_REPO` keeps naming the factory's own repository for the captain.",
+    "The M3 measures are watched on the board page, not gated: no threshold holds the weekly run back (q3)."
   ],
-  "out_of_scope": [],
-  "tasks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Bump board kind: source, bumpBoard(), checks and renders",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/plan/"
+      ],
+      "changes": [
+        "apps/factory/src/plan/board.ts",
+        "apps/factory/src/plan/implement.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/board.test.ts",
+        "apps/factory/src/plan/implement.test.ts",
+        "apps/factory/src/plan/report.test.ts"
+      ],
+      "brief": "The board gains a third shortcut kind, beside `implement: run` and the bug hand-off, as the pure pieces the weekly run (t02) calls. Read first: `plan/implement.ts` (`implementBoard()`, `bugBoard()`, `BUG_HAND_OFF`, the `fits()` cut), `plan/board.ts` (`Board[\"source\"]` in the interface and in `boardMeta`'s `z.enum`, `SHORTCUT_NAME`, `shortcutBoardErrors()`, `checkApprovedBoard()`'s shortcut branch), `plan/report.ts` (the status comment's approval line and the bug run's comments), and their tests.\n\nAdd `source: \"bump\"` to the union and the schema; a `BUMP_HAND_OFF` approval name beside `BUG_HAND_OFF` (the factory's weekly upgrade hand-off); and `bumpBoard()` beside `bugBoard()`: one task `t01`, `IMPLEMENT_AREA` as its area, built by the factory, merged by a person, no questions, answers or re-plan, a title with the week's date, a brief pointing at `.agents/skills/bump-deps/SKILL.md` and the issue, and done items a reviewer can check. `shortcutBoardErrors()` accepts a bump board; the status comment renders it and its hand-off approval. A `plan: stop` a writer adds still stops the board and `plan: approved` resumes it — the advance already does both. Unit-test everything you add; t02 calls it.",
+      "done": [
+        "`vp run ready` passes.",
+        "`plan/implement.test.ts` and `plan/board.test.ts` cover `bumpBoard()` and the widened `source`: a bump board passes `shortcutBoardErrors()` and `checkBoard()`.",
+        "`plan/report.test.ts` covers the status comment of a bump board and its hand-off approval."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Weekly bump trigger, plan run, and the old pipeline out",
+      "depends_on": [
+        "t01",
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/filing/",
+        "apps/factory/src/bump-deps/",
+        "apps/factory/src/index.ts",
+        "apps/factory/src/agents.ts",
+        "apps/factory/src/commands.ts",
+        "apps/factory/src/commands-drift.test.ts",
+        "apps/factory/src/model.ts",
+        "apps/factory/src/skills.ts",
+        "apps/factory/src/skills.test.ts",
+        "apps/factory/cloudflare.config.ts",
+        "apps/factory/scripts/logs.ts",
+        "apps/factory/src/workers-test/worker.ts",
+        "apps/factory/src/workers-test/cloudflare.config.ts",
+        "apps/factory/src/workers-test/fakes/runs.test.ts",
+        "apps/factory/src/workers-test/workflows/repositories.test.ts",
+        "apps/factory/src/workers-test/workflows/second.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/index.ts",
+        "apps/factory/src/agents.ts",
+        "apps/factory/src/commands.ts",
+        "apps/factory/src/model.ts",
+        "apps/factory/src/skills.ts",
+        "apps/factory/cloudflare.config.ts",
+        "apps/factory/scripts/logs.ts",
+        "apps/factory/src/workers-test/worker.ts",
+        "apps/factory/src/workers-test/cloudflare.config.ts",
+        "apps/factory/src/filing/report.ts",
+        "apps/factory/src/bump-deps/agent.ts",
+        "apps/factory/src/bump-deps/workflow.ts",
+        "apps/factory/src/bump-deps/prompt.ts",
+        "apps/factory/src/bump-deps/report.ts",
+        "apps/factory/src/workers-test/fakes/runs.test.ts",
+        "apps/factory/src/workers-test/workflows/repositories.test.ts",
+        "apps/factory/src/workers-test/workflows/second.test.ts"
+      ],
+      "brief": "The weekly cron and the manual `POST /run` start the upgrade as a board, and the old bump-deps pipeline goes. This task lands last of the code tasks: the first cron after it must meet a build (t03) and a review (t04) that know bump boards. Read first: `index.ts` (`scheduled()` → `bumpAgent().startRun()`, `runBumpDeps()`), `plan/workflow.ts` (`#bug()` — the load, `#publishShortcutBoard`, the `plan: approved` add-and-read-back, `#recordApproval` — and the trigger dispatch), `plan/webhook.ts` (`PlanTriggerKind`, `planAuthority()`, `planRunId()`; a `bug` trigger is `{kind: \"event\"}`), `filing/agent.ts` (`keyed()`, `filed()`), `filing/text.ts` and `filing/labels.ts`, and `bump-deps/workflow.ts` (the run replaced).\n\n- `scheduled()`: for each repository `PLAN_REPO` lists, file or find the week's upgrade issue — keyed by the week in the filing record, so a re-delivered cron adopts the issue it made, labelled `factory: self-filed` — then enqueue `kind: \"bump\"` on that issue's plan agent. The delivery id is the date, so the run id dedupes. Skip a repository whose `.agents/environment.json` turns `agents[\"bump-deps\"]` off (the key exists; nothing reads it today). Do not spend the self-filing ledger: the weekly issue is not a problem report.\n- `POST /run` starts the same flow now, with a manual delivery id; `.github/workflows/run.yml` keeps working unchanged.\n- The `bump` trigger takes the bug hand-off's authority. `#bump()` mirrors `#bug()`: refuse when the issue is not open or holds another board; write `bumpBoard()` on the default branch's head, check it, publish; then, per q1, always approve it as the factory's own hand-off — add and read back `plan: approved` naming `BUMP_HAND_OFF`, record `approval.json`, render the status — and let the reconcile start the build. When this week's board is already there, the run joins it and advances. The run's comments render beside the bug's (`plan/report.ts`).\n- The old pipeline out: delete `apps/factory/src/bump-deps/`; drop `bumpAgent()` (`agents.ts`), the `BumpAgent`/`BumpDepsWorkflow` exports (`index.ts`), `BUMP_AGENT`, `BUMP_WORKFLOW`, the `bump-deps` Workflow export and `bumpSandbox` (`cloudflare.config.ts`; keep the Monday cron), `bump-deps` from `COMMAND_AGENTS` (`commands.ts`), `AGENT_NAMES` (`model.ts`), `SKILL_AGENTS`/`CORE_SKILL_PATHS` (`skills.ts`; the skill file stays, the build reads it by path), and `RUN_AGENTS` (`filing/report.ts`). Fix `scripts/logs.ts` (plan bump run ids also start `bump-`) and the tests that import the old agent: `commands-drift.test.ts`, `skills.test.ts`, `workers-test/worker.ts` and `workers-test/cloudflare.config.ts`, `workers-test/fakes/runs.test.ts` (re-point its workflow subject), and `workers-test/workflows/repositories.test.ts` and `second.test.ts` (drop or re-point the bump-deps cases). Keep `BUMP_DEPS_BRANCH` (`branches.ts`) and review's handling of open `factory/bump-deps` pull requests (t04).",
+      "done": [
+        "`vp run ready` passes, the workers tests included.",
+        "`grep -rn bump-deps apps/factory/src apps/factory/cloudflare.config.ts apps/factory/scripts` names no agent, Workflow or binding: only the policy kinds, the floor and manifest checks, `BUMP_DEPS_BRANCH`, review's and rebase's own handling, and the environment's `agents` key.",
+        "`plan/webhook.test.ts` unit-tests the `bump` trigger's authority and run id.",
+        "A maintainer checks after the deploy: the first weekly cron files the issue, and its bump board builds."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The build's bump mode: prompt, checks and report",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/build/"
+      ],
+      "changes": [
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/report.ts",
+        "apps/factory/src/build/area.ts",
+        "apps/factory/src/build/prompt.test.ts",
+        "apps/factory/src/build/report.test.ts",
+        "apps/factory/src/build/area.test.ts"
+      ],
+      "brief": "A bump task builds like a bug's, but under bump-deps' own rules — that is what q2 settled. Read first: `build/workflow.ts` (`LoadedTask.source`, `refusedChange()`, `settingsChange()`, the verify and pull-request steps, `implementStepBudget()`), `build/prompt.ts` (`buildPrompt()`'s `source` handling, `SKILL_PATH`), `build/report.ts` (`buildSchema`, `renderBuildPrBody`), the old `bump-deps/prompt.ts` and `bump-deps/workflow.ts`'s `#assertChangesAllowed()` (the rules to move; t02 deletes the files afterwards), `protected.ts` (`bumpDepsForbidden()`), `manifests.ts` (`checkManifestChange`, `patchedDependencyPaths`, `isManifestPath`) and `bump-deps/report.ts` (the upgrade report).\n\n- `LoadedTask.source` and the prompt accept `\"bump\"`. The prompt pastes `.agents/skills/bump-deps/SKILL.md` (read from the default branch like the build skill) and the bump rules from the old system prompt: the floor, manifest rules, `.github/` re-pins, skipped upgrades with reasons. It asks for the upgrade report — `upgraded` (with `releaseNotes`), `skipped`, `codeChanges` — beside the build's own report, and the pull request body renders it (t04's prompt reads it).\n- Verify and the pull-request step check a bump task's change with bump-deps' rules instead of the planned-task ones: the area check as for any task, then the floor `bumpDepsForbidden(policy)` — not `triageForbidden()` and not `implementForbidden()` — no `settingsChange()`, manifests only registry versions (`checkManifestChange`), nothing `patchedDependencies` names, and under `.github/` only re-pins that `checkActionPinChange` verifies with the tag resolved to its SHA (`resolveTagCommit`). Fix rounds run as for any task.\n- Give the bump task's implement phase a budget that fits a weekly upgrade (the old run allowed the upgrade turn three hours).",
+      "done": [
+        "`vp run ready` passes.",
+        "Unit tests in `apps/factory/src/build/` show a bump task's prompt carries the bump-deps skill and rules, and its pull request body renders the upgrade report.",
+        "The bump checks are unit-tested (`build/area.test.ts` or a new `build/*.test.ts`): a catalog bump and a verified re-pin pass; a package-manager settings change, a new patch file and an unrelated `.github/` edit fail."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Review and merge of a bump task's pull request",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/review/"
+      ],
+      "changes": [
+        "apps/factory/src/review/planned.ts",
+        "apps/factory/src/review/report.ts",
+        "apps/factory/src/review/pr.ts",
+        "apps/factory/src/review/prompt.ts",
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/review/planned.test.ts",
+        "apps/factory/src/review/report.test.ts",
+        "apps/factory/src/review/prompt.test.ts"
+      ],
+      "brief": "A bump task's pull request comes from a build branch, so `eligibility()` today reads it as a planned task; it must merge under the bump rules instead, with the usual fix rounds. Read first: `review/pr.ts` (`eligibility()`, the build-branch branch), `review/planned.ts` (`readPlannedTask()`, which returns only the task's `files`), `review/report.ts` (`Eligibility`, `AppKind`, `mergeDecision()`'s `kind === \"bump-deps\"` path, `KIND_NAME`), `review/bump.ts` (`bumpRefusal()`), `review/prompt.ts` (the bump-deps section), `review/workflow.ts` (`#bumpEvidence`).\n\nCarry the board's `source` out of `readPlannedTask()`, so a bump task's pull request is the App's own and merges exactly as `factory/bump-deps` ones do today: `auto_merge[\"bump-deps\"]` with `autoMergeExcept[\"bump-deps\"]`, `bumpRefusal()`, and the imports check — and not the planned-task area, sensitive-path or board-list checks, which the bump checks replace. The prompt tells the reviewer what a bump task's pull request is: its body is the build's upgrade report. Keep treating open `factory/bump-deps` pull requests from before the change as their own kind. Name the weekly upgrade in the refusal texts, not the old branch.",
+      "done": [
+        "`vp run ready` passes.",
+        "`review/report.test.ts`: a bump task's pull request merges under `auto_merge[\"bump-deps\"]` when every file passes the bump checks, and refuses a fix outside the list, a `.github/` edit that is not a re-pin, and a manifest settings change.",
+        "`review/prompt.test.ts` covers the bump task's prompt section, and review still treats an open `factory/bump-deps` pull request as its own kind."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Workers test of the weekly loop, cron to merge",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/workers-test/"
+      ],
+      "changes": [
+        "apps/factory/src/workers-test/workflows/bump.test.ts",
+        "apps/factory/src/workers-test/fakes/model.ts"
+      ],
+      "brief": "One Workers-runtime test walks the whole weekly loop with the fake model, the way `workflows/plan.test.ts` and `workflows/build.test.ts` drive their flows. Read first: `workers-test/fakes/github.ts`, `fakes/model.ts`, `fakes/runs.ts`, `webhook/delivery.ts`, and `workflows/plan.test.ts`'s bug hand-off cases (how a board is seeded and driven).\n\nThe test drives the scheduled handler (or enqueues the `bump` trigger exactly as it does): the week's issue is filed and adopted on a second pass; the plan run writes the bump board and records the hand-off approval; the scheduler starts the build; the fake model returns the upgrade report and a change within the bump rules (a catalog bump and a re-pin); verify passes; the pull request goes to review; the review approves and the merge lands under `auto_merge[\"bump-deps\"]`; the board ends `done` and the issue closes. A second case: a review finding on the bump task starts a fix round, and a change outside the bump rules (a settings edit) fails the build's checks. Keep the workers-test `cloudflare.config.ts` in step with t02's bindings.",
+      "done": [
+        "`vp run ready` passes, the workers suite included.",
+        "The new workers test walks the loop end to end: cron files the issue, the plan run approves the bump board, the build upgrades within the rules, review approves, the pull request merges and the board ends `done`.",
+        "The same suite shows a review finding on a bump task starts a fix round, and a change outside the bump rules fails the build's checks."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Website, skills and docs, the board's final task",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05"
+      ],
+      "files": [
+        "apps/website/src/",
+        "README.md",
+        "AGENTS.md",
+        "docs/agents/README.md",
+        "docs/agents/bump-deps.md",
+        "docs/agents/build.md",
+        "docs/agents/plan.md",
+        "docs/agents/review.md",
+        ".agents/skills/bump-deps/",
+        ".agents/skills/build/"
+      ],
+      "changes": [
+        "apps/website/src/agents.ts",
+        "README.md",
+        "AGENTS.md",
+        "docs/agents/README.md",
+        "docs/agents/bump-deps.md",
+        "docs/agents/build.md",
+        "docs/agents/plan.md",
+        "docs/agents/review.md",
+        ".agents/skills/bump-deps/SKILL.md",
+        ".agents/skills/build/SKILL.md"
+      ],
+      "brief": "One task brings every human-facing text up to date, after the code merged. Read first: README.md's Configuration section (TARGET_REPO, FACTORY_RUN_TOKEN, the workflow bindings, the Workers, Workflows, Containers and AI Gateway paragraphs, the agents table, the manual run instructions), AGENTS.md's code map (the factory's agents, the cron, `POST /run`, the bindings), `docs/agents/bump-deps.md`, and `apps/website/src/agents.ts`.\n\n- README and AGENTS.md: no bump-deps agent, workflow, binding or sandbox; the cron files the week's bump issue and board for `PLAN_REPO`, `POST /run` starts it now, `TARGET_REPO` keeps naming the factory's own repository for the captain, and the self-filed label marks the weekly issue.\n- `docs/agents/bump-deps.md` rewritten for the board flow: the cron to the plan run's self-approved board, the build's bump mode and its checks, review's fix rounds, the merge under `auto_merge[\"bump-deps\"]`, and what still waits for a person. Update `build.md` (the bump mode), `plan.md` (the bump trigger and hand-off approval), `review.md` (a bump task's pull request) and the `README.md` index line.\n- `.agents/skills/bump-deps/SKILL.md`: its reader is now the build agent on a bump task; keep the upgrade manual, fix anything it says about who commits (the factory still commits) and about fix rounds. `.agents/skills/build/SKILL.md` gains a short bump-task section.\n- Website: drop the bump-deps entry from `apps/website/src/agents.ts` and reword the plan and build entries; check the board page renders a bump board, its hand-off approval and its task — it reads `board.json` generically, so change only what it truly needs. Old bump-deps run pages need not stay once the entry is gone.",
+      "done": [
+        "`vp run ready` passes.",
+        "README.md's Configuration section and agents table, and AGENTS.md's code map, describe the weekly bump board and name no bump-deps agent, workflow or binding.",
+        "`docs/agents/bump-deps.md` is rewritten for the board flow; the build, plan and review pages and the index name their part of it; both skills match their new reader.",
+        "The website's agents list has no bump-deps entry, and `apps/website/src/plan-board.test.ts` seeds a bump board that the board page renders."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "questions_round": 1,
   "answers": [
     {
       "question": "q1",
