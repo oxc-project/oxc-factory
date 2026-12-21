@@ -90,6 +90,9 @@ function taskStatus(id: string, patch: Partial<TaskStatus> = {}): TaskStatus {
     failures: 0,
     fix_rounds: 0,
     conflict_rounds: 0,
+    // As `parseStatus()` reads every entry, so the seeded status is the one the run keeps.
+    fix_rounds_given_back: 0,
+    conflict_rounds_given_back: 0,
     fix_cause: null,
     pr: null,
     head: null,
