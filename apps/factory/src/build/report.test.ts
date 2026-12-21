@@ -3,6 +3,7 @@ import type { BoardTask } from "../plan/board.ts";
 import { MAX_FIX_TEXT } from "../review/planned.ts";
 import {
   buildPrTitle,
+  buildSchema,
   closingLine,
   recordedReport,
   renderBuildPrBody,
@@ -21,6 +22,23 @@ const task: BoardTask = {
   build: "factory",
   merge: "person",
 };
+
+describe("buildSchema", () => {
+  it("parses a report without already_done, and one with it", () => {
+    const plain = buildSchema.parse({ implemented: true, reason: "", summary: "Adds it." });
+    expect(plain.already_done).toBeUndefined();
+    const done = buildSchema.parse({
+      implemented: false,
+      reason: "It is already there.",
+      summary: "",
+      already_done: { paths: ["docs/build.md"], why: "The task's done conditions hold." },
+    });
+    expect(done.already_done).toEqual({
+      paths: ["docs/build.md"],
+      why: "The task's done conditions hold.",
+    });
+  });
+});
 
 describe("buildPrTitle", () => {
   it("uses the task's title on one line", () => {
