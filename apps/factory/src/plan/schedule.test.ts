@@ -16,6 +16,7 @@ import {
   type TaskFacts,
 } from "./schedule.ts";
 import {
+  amendStatus,
   carryStatus,
   initialStatus,
   measureBoard,
@@ -1503,6 +1504,65 @@ describe("carryStatus", () => {
     expect(buildRunId(trigger)).not.toBe(
       buildRunId({ issue: 42, task: "t01", kind: "build", attempt: 1, board: SHA }),
     );
+  });
+});
+
+describe("an amended board's runs", () => {
+  it("names a changed task's runs by the amend tip and an untouched task's by the board", () => {
+    const before = board([task("t01"), task("t02")]);
+    const status = withTask(before, "t01", { state: "building", attempt: 1 });
+    status.tasks[1] = {
+      ...status.tasks[1]!,
+      state: "failed",
+      attempt: 1,
+      failures: 1,
+      reason: "x",
+    };
+    const nextBoard = board([task("t01"), task("t02", [], { brief: "Do it better." })]);
+    const amended = amendStatus({ board: before, status }, nextBoard, HEAD2);
+    expect(check(nextBoard, amended)).toMatchObject({ ok: true });
+    const advance = nextActions(nextBoard, amended, QUIET, SHA);
+    expect(kinds(advance.actions)).toEqual(["build t01#1", "build t02#1"]);
+    const builds = advance.actions.filter(
+      (a): a is Extract<Action, { kind: "build" }> => a.kind === "build",
+    );
+    // The untouched task's run keeps its id: the board's revision still names it.
+    expect(builds[0]!.board).toBe(SHA);
+    // The changed task restarts under the amend's tip, never as its old attempt on the board.
+    expect(builds[1]!.board).toBe(HEAD2);
+    const trigger = buildTrigger(42, builds[1]!);
+    expect(buildRunId(trigger)).toBe(`build-42-t02-${HEAD2.slice(0, 12)}-a1`);
+    expect(buildRunId(trigger)).not.toBe(
+      buildRunId({ issue: 42, task: "t02", kind: "build", attempt: 1, board: SHA }),
+    );
+  });
+
+  it("names a changed task's fix round by the amend tip", () => {
+    const before = board([task("t01")]);
+    const status = withTask(before, "t01", {
+      state: "failed",
+      attempt: 1,
+      failures: 1,
+      reason: "x",
+    });
+    const nextBoard = board([task("t01", [], { brief: "Do it better." })]);
+    const amended = amendStatus({ board: before, status }, nextBoard, HEAD2);
+    // The restarted task built, and a review asked for a fix round on the head it opened.
+    amended.tasks[0] = {
+      ...amended.tasks[0]!,
+      state: "fixing",
+      attempt: 1,
+      fix_rounds: 1,
+      fix_cause: "review",
+      pr: 7,
+      head: HEAD,
+    };
+    const advance = nextActions(nextBoard, amended, QUIET, SHA);
+    expect(kinds(advance.actions)).toEqual(["fix t01#1.1 review"]);
+    const fix = advance.actions.find(
+      (a): a is Extract<Action, { kind: "fix" }> => a.kind === "fix",
+    )!;
+    expect(fix.board).toBe(HEAD2);
   });
 });
 
