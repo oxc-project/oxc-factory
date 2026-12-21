@@ -781,6 +781,40 @@ describe("mergeAmend", () => {
     expect(JSON.stringify(after.tasks.slice(1))).toBe(JSON.stringify(TASKS.slice(1)));
   });
 
+  it("keeps the board's source and the last re-plan's what-changed list", () => {
+    const changes = {
+      previous_sha: "d".repeat(40),
+      summary: false,
+      tasks: [],
+      added: [],
+      dropped: [],
+      questions: [],
+      follow_ons: [],
+    };
+    const previous: Board = { ...PREVIOUS, source: "bug", what_changed: changes };
+    const after = mergeAmend({
+      previous,
+      policy: NO_POLICY,
+      amend: {
+        comment: 21,
+        by: "alice",
+        run: "amend-42-21",
+        task: "t03",
+        carry: {
+          summary: null,
+          changes: [],
+          adds: [],
+          drops: [{ id: "t03", reason: "dropped" }],
+          broader: null,
+        },
+        readThrough: 21,
+      },
+    });
+    expect(after.source).toBe("bug");
+    expect(after.what_changed).toEqual(changes);
+    expect(after.tasks.map((task) => task.id)).not.toContain("t03");
+  });
+
   it("appends to the amends the board already lists", () => {
     const first = amend(output({ tasks: [change("t01", "feedback")] }), "t01", 21);
     const checked = checkCarry(output({ tasks: [change("t02", "feedback")] }), first, [

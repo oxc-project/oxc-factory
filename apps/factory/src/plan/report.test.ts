@@ -16,8 +16,14 @@ import { BUMP_HAND_OFF, bumpBoard } from "./implement.ts";
 import { initialStatus } from "./status.ts";
 import { doneBoxes, doneLabel, shownStatus } from "./webhook.ts";
 import {
+  MAX_AMEND_IDS,
   MAX_CHANGED_ROWS,
+  MAX_SHOWN_AMENDS,
+  amendMarker,
   boardChanges,
+  notedAmends,
+  renderAmendNotRun,
+  renderAmendRefused,
   closingMarker,
   renderClosing,
   failureDetail,
@@ -1845,5 +1851,168 @@ describe("renderStatus with settled answers", () => {
       approval: null,
     });
     expect(settledLine(body, "q5")).toContain(`a ${"b".repeat(SHOWN_SETTLED_BYTES - 5)}…`);
+  });
+});
+
+describe("the amend notes", () => {
+  it("answers a refused /plan comment in fixed words, linking it, under a marker by its id", () => {
+    const body = renderAmendRefused({
+      repo: REPO,
+      issue: 42,
+      comment: 1001,
+      refusal: { kind: "depended-on", tasks: ["t03"] },
+    });
+    expect(body.startsWith(amendMarker(42, 1001))).toBe(true);
+    expect(body).toContain(
+      `[this comment](https://github.com/${REPO}/issues/42#issuecomment-1001)`,
+    );
+    expect(body).toContain("`t03` depends on the task; drop or edit it first");
+    expect(body).not.toContain("@");
+  });
+
+  it("says the factory does not run add, edit or confirm yet", () => {
+    for (const command of ["add", "edit", "confirm"] as const) {
+      const body = renderAmendNotRun({ repo: REPO, issue: 42, comment: 7, command });
+      expect(body.startsWith(amendMarker(42, 7))).toBe(true);
+      expect(body).toContain(`it does not run \`/plan ${command}\` yet`);
+      expect(body).toContain("The board stands as it was.");
+    }
+  });
+
+  it("finds the comments the factory answered, from its own notes only", () => {
+    const note = (comment: number, login = "factory[bot]") => ({
+      user: { login },
+      body: renderAmendNotRun({ repo: REPO, issue: 42, comment, command: "add" }),
+    });
+    expect(
+      notedAmends(
+        [
+          note(1),
+          note(2, "maintainer"),
+          // A note for another issue's comment names nothing here.
+          { user: { login: "factory[bot]" }, body: amendMarker(43, 3) },
+          { user: null, body: amendMarker(42, 4) },
+        ],
+        "factory[bot]",
+        42,
+      ),
+    ).toEqual(new Set([1]));
+  });
+});
+
+describe("renderStatus with amends", () => {
+  const approval = { by: "maintainer", sha: SHA, commit: SHA, at: "2026-12-04T00:00:00Z" };
+  const entry = (
+    comment: number,
+    record: Partial<NonNullable<Board["amend"]>[number]["record"]>,
+  ) => ({
+    comment,
+    by: "maintainer",
+    run: `amend-42-d${comment}`,
+    record: { named: [], follow_ons: [], adds: [], drops: [], ...record },
+  });
+
+  it("lists each amend's comment, author, changes and run on an approved board only", () => {
+    const amended = board({
+      amend: [entry(5, { named: ["t02"], drops: [{ id: "t02", reason: "r" }] })],
+      plans_read_through: 5,
+    });
+    const shown = renderStatus({
+      repo: REPO,
+      board: amended,
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval,
+      links: { website: "https://factory.example", progress: new Map() },
+    });
+    expect(shown).toContain("#### Amends");
+    expect(shown).toContain(
+      "- [Comment](#issuecomment-5) by `maintainer`: dropped `t02` ([run](https://factory.example/agents/plan/runs/amend-42-d5)).",
+    );
+    // Without a website, the run is named in a code span.
+    const plain = renderStatus({
+      repo: REPO,
+      board: amended,
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval,
+    });
+    expect(plain).toContain("dropped `t02` (run `amend-42-d5`).");
+    // A board waiting for approval shows none.
+    expect(
+      renderStatus({
+        repo: REPO,
+        board: amended,
+        sha: SHA,
+        branch: "factory/plan-42",
+        approval: null,
+      }),
+    ).not.toContain("#### Amends");
+  });
+
+  it("shows the newest amends, counts the earlier ones and caps the ids a line names", () => {
+    const ids = Array.from(
+      { length: MAX_AMEND_IDS + 3 },
+      (_, index) => `t${String(index + 1).padStart(2, "0")}`,
+    );
+    const amends = Array.from({ length: MAX_SHOWN_AMENDS + 2 }, (_, index) =>
+      entry(index + 1, {
+        follow_ons: ids.map((id) => ({ id, reason: "r" })),
+        adds: [{ id: "t20", reason: "r" }],
+      }),
+    );
+    const shown = renderStatus({
+      repo: REPO,
+      board: board({ amend: amends, plans_read_through: amends.length }),
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval,
+    });
+    expect(shown).toContain("2 earlier amends are in `board.json`.");
+    expect(shown).not.toContain("(#issuecomment-2)");
+    expect(shown).toContain(`(#issuecomment-${amends.length})`);
+    const line = shown
+      .split("\n")
+      .find((text) => text.includes(`#issuecomment-${amends.length})`))!;
+    expect(line).toContain("changed as a follow-on `t01`, `t02`, `t03`, `t04`; and 4 more");
+    expect(line).not.toContain("`t20`");
+  });
+
+  it("names only task ids, so no other text from the record reaches the comment", () => {
+    const shown = renderStatus({
+      repo: REPO,
+      board: board({
+        amend: [
+          entry(9, { named: ["t02", "@alice <b>"], drops: [{ id: "Fixes #1", reason: "r" }] }),
+        ],
+        plans_read_through: 9,
+      }),
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval,
+    });
+    const line = shown.split("\n").find((text) => text.includes("#issuecomment-9"))!;
+    expect(line).toContain("changed `t02`");
+    expect(line).not.toContain("alice");
+    expect(line).not.toContain("Fixes");
+  });
+});
+
+describe("failureNotice of an amend run", () => {
+  it("goes in the run's own comment, whatever the status comment shows", () => {
+    const notice = failureNotice({
+      issue: 42,
+      runId: "amend-42-d1",
+      statusRendered: false,
+      board: "not-shown",
+      cause: { step: "amend-drain", timedOut: false, detail: null },
+      amend: true,
+    });
+    expect(notice.marker).toBe(runMarker("amend-42-d1"));
+    expect(notice.body).toContain(
+      "This amend run failed at step `amend-drain`: writing to GitHub failed",
+    );
+    expect(notice.body).toContain("next plan run");
+    expect(notice.body).not.toContain("plan: run");
   });
 });

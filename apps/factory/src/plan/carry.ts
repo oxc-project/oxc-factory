@@ -1080,6 +1080,10 @@ export function mergeAmend(input: {
   };
   if (previous.carry === undefined) delete amended.carry;
   else amended.carry = previous.carry;
+  // The board's own kind and the last re-plan's what-changed list stand too: an implement, bug or
+  // bump board keeps the `source` its checks read, and an amend is no re-plan.
+  if (previous.source !== undefined) amended.source = previous.source;
+  if (previous.what_changed !== undefined) amended.what_changed = previous.what_changed;
   return amended;
 }
 

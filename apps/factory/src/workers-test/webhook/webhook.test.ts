@@ -156,16 +156,18 @@ describe("POST /webhook in the Workers runtime", () => {
     await run.dispose();
   });
 
-  it("starts an amend run from a writer's /plan comment, which changes nothing yet", async () => {
+  it("starts an amend run from a writer's /plan comment, which answers it on an issue with no board", async () => {
     const github = fakeGitHub();
     github.seedIssue({ number: ISSUE, title: "Plan this direction", labels: ["plan: approved"] });
     const body = "/plan drop t02";
+    // The comment the run re-reads by its id: the delivery's payload is never read.
+    const comment = github.seedComment(ISSUE, { body, user: "maintainer" });
     const trigger: PlanTrigger = {
       issue: ISSUE,
       kind: "amend",
       deliveryId: AMEND_DELIVERY,
       sender: "maintainer",
-      comment: 41,
+      comment: comment.id,
       sha256: planCommandSha256(body),
     };
     const run = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(trigger));
@@ -183,7 +185,7 @@ describe("POST /webhook in the Workers runtime", () => {
           user: MAINTAINER,
           labels: [{ name: "plan: approved" }],
         },
-        comment: { id: 41, body, user: MAINTAINER, updated_at: "2026-12-04T03:00:00Z" },
+        comment: { id: comment.id, body, user: MAINTAINER, updated_at: comment.updatedAt },
       },
     });
 
@@ -191,19 +193,27 @@ describe("POST /webhook in the Workers runtime", () => {
     // hash, never the body.
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ disposition: "started", id: planRunId(trigger) });
-    // Until the amend run lands, the run logs the command and ends as every run does, by
-    // advancing the board: it never plans, posts nothing and changes no label.
-    await run.step("amend-not-run");
+    // The issue has no board branch: the run drains the comment, answers it with the fixed
+    // no-board note, and changes no label and no board.
+    await run.step("amend-drain");
     await run.waitForStatus("complete");
-    expect(await run.output()).toEqual({
-      status: "skipped",
-      reason: "the factory does not run /plan commands yet",
+    const output = (await run.output()) as { status: string; reason: string; comment: string };
+    expect(output).toEqual({
+      status: "refused",
+      reason: "the issue has no approved board",
+      comment: expect.stringContaining(`/issues/${ISSUE}#issuecomment-`),
     });
-    // Its only write is the App's installation token, which every read needs.
+    // Its only writes are the App's installation token, which every read needs, and the one note.
     const writes = github.requests.filter(
       (request) => request.method !== "GET" && !request.url.endsWith("/access_tokens"),
     );
-    expect(writes).toEqual([]);
+    expect(writes).toEqual([
+      { method: "POST", url: expect.stringContaining(`/repos/${REPO}/issues/${ISSUE}/comments`) },
+    ]);
+    const notes = github.issue(ISSUE)!.comments.filter((posted) => posted.id !== comment.id);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.body).toContain("no approved board");
+    expect(notes[0]!.body).not.toContain(body);
 
     await run.dispose();
   });

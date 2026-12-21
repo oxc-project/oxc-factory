@@ -18,6 +18,7 @@ import {
   thousands,
   validatePlan,
   validateQuestions,
+  type AmendEntry,
   type ApprovalRecord,
   type Board,
   type BoardAnswer,
@@ -44,6 +45,8 @@ import {
 import { MAX_WEBSITE_URL_CHARS } from "../build/progress.ts";
 import {
   COMMENT_MARGIN,
+  MAX_AMEND_IDS,
+  MAX_SHOWN_AMENDS,
   MAX_STATUS_BYTES,
   renderStatus,
   STATUS_BUDGET,
@@ -110,6 +113,33 @@ function worstChanges(plan: ValidPlan): BoardChanges {
   };
 }
 
+/** The longest run id a Workflow takes, which an amend line links to on the website. */
+const RUN = "r".repeat(100);
+
+/**
+ * The longest amend record the status comment shows: one more amend than `MAX_SHOWN_AMENDS`, so
+ * the line that counts the earlier ones shows too, each by the longest login, from a comment with
+ * the longest id, with a run id at its longest, and naming more task ids than a line shows
+ * (`MAX_AMEND_IDS`), in every kind, so each line counts the rest.
+ */
+function worstAmends(): AmendEntry[] {
+  const ids = Array.from(
+    { length: MAX_AMEND_IDS + 1 },
+    (_, index) => `t${String(index + 1).padStart(2, "0")}`,
+  );
+  return Array.from({ length: MAX_SHOWN_AMENDS + 1 }, (_, index) => ({
+    comment: COMMENT_ID - MAX_SHOWN_AMENDS + index,
+    by: LOGIN,
+    run: RUN,
+    record: {
+      named: ids,
+      follow_ons: ids.map((id) => ({ id, reason: "r" })),
+      adds: ids.map((id) => ({ id, reason: "r" })),
+      drops: ids.map((id) => ({ id, reason: "r" })),
+    },
+  }));
+}
+
 /**
  * A board around `plan`'s summary, tasks, questions and out-of-scope list, with the longest
  * metadata the factory writes in place of its own (a `Board` passed in keeps only its `source`).
@@ -142,6 +172,10 @@ function worstBoard(
     answers_read_through: 0,
     // A re-plan's board shows what it changed; the worst list it can store is part of the bound.
     what_changed: worstChanges(plan),
+    // An approved board shows its amends (`/plan` commands since the approval); the other renders
+    // show none.
+    amend: worstAmends(),
+    plans_read_through: COMMENT_ID,
     ...(plan.source === undefined ? {} : { source: plan.source }),
   };
 }
@@ -199,7 +233,9 @@ export function worstTask(id: string): TaskStatus {
  * a note and one line linking every settled answer, `settledLines()`), which is all a plan at its
  * caps leaves room for; a board that carries none shows and counts none.
  * Each of them shows the longest what-changed list a re-plan can store (`worstChanges()`), which
- * the plan run adds to a board after `checkPlan()` has bounded the plan.
+ * the plan run adds to a board after `checkPlan()` has bounded the plan. The approved board also
+ * shows the longest amends section (`worstAmends()`): `/plan` commands change an approved board
+ * after every check here, so the section is bounded by its own caps, not by the plan.
  */
 export function worstStatusBytes(
   plan: ValidPlan & {
