@@ -1,0 +1,52 @@
+{
+  "setup": "set -eu\n# Rust: the toolchain rust-toolchain.toml pins, with clippy and rustfmt.\ncurl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none\nexport PATH=\"$HOME/.cargo/bin:$PATH\"\ncargo --version\nrustup component add clippy rustfmt\n# The tools oxc's AGENTS.md says are installed: just, cargo-insta, cargo-shear and ast-grep.\ncargo install --locked just cargo-insta cargo-shear ast-grep\n# The Node.js side: `just fmt` runs oxfmt, and the napi packages need the workspace's packages.\nvp install --frozen-lockfile\n",
+  "env": {
+    "INSTA_REQUIRE_FULL_MATCH": "1"
+  },
+  "cache_key_files": ["rust-toolchain.toml", "package.json"],
+  "instance": "standard-4",
+  "build_timeout_ms": 1200000,
+  "checks": {
+    "full": {
+      "command": "just fmt && for d in $(git status -s | cut -c4- | cut -d/ -f-2 | grep -E '^(crates|apps|napi|tasks)/' | sort -u); do [ -f $d/Cargo.toml ]||continue; (cd $d && just lint && just test)||exit; done",
+      "timeout_ms": 2700000
+    }
+  },
+  "build_cache": {
+    "paths": ["target/"],
+    "key_files": ["Cargo.lock", "rust-toolchain.toml", "Cargo.toml"]
+  },
+  "formatter_bots": ["autofix-ci[bot]"],
+  "pull_request": {
+    "title_pattern": "^(build|chore|ci|docs|feat|fix|perf|refactor|release|revert|style|test)\\([a-z0-9/_-]+(, ?[a-z0-9/_-]+)*\\)!?: .+",
+    "body_lines": [
+      "AI disclosure: this pull request was written and opened by oxc-factory's build agent, with no human author. The run id below names the run, whose log records the model that answered it."
+    ]
+  },
+  "labels": {
+    "priority_prefix": "- P",
+    "area_prefix": "A-"
+  },
+  "triage": {
+    "rerun": {
+      "commands": ["/triage"],
+      "author_reply": true,
+      "any_comment": true
+    },
+    "fast_path": true,
+    "shadow": true
+  },
+  "agents": {
+    "build": true,
+    "bump-deps": false,
+    "captain": false,
+    "plan": true,
+    "rebase": false,
+    "review": true,
+    "triage": true,
+    "self_filing": false
+  },
+  "review": {
+    "scope": "factory"
+  }
+}
