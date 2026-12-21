@@ -11,9 +11,11 @@
 import {
   MAX_ANSWER_CHARS,
   MAX_FEEDBACK,
+  MAX_SETTLED,
   thousands,
   validatePlan,
   validateQuestions,
+  type ApprovalRecord,
   type Board,
   type BoardAnswer,
   type BoardFeedback,
@@ -21,16 +23,25 @@ import {
   type PlanCheck,
   type QuestionsCheck,
   type QuestionsRevision,
+  type SettledEntry,
   type ValidPlan,
 } from "./board.ts";
 import type { RepoPolicy } from "../policy.ts";
 import { answeredInSameWords } from "./answers.ts";
-import { carryBoardErrors, type CarryCheckInput } from "./carry.ts";
+import {
+  carryBoardErrors,
+  carrySettled,
+  droppedAnswerErrors,
+  type CarryCheckInput,
+  type QuestionCarryInput,
+  type WriterComment,
+} from "./carry.ts";
 import { MAX_WEBSITE_URL_CHARS } from "../build/progress.ts";
 import {
   COMMENT_MARGIN,
   MAX_STATUS_BYTES,
   renderStatus,
+  settledLines,
   STATUS_BUDGET,
   type StatusLinks,
 } from "./report.ts";
@@ -68,7 +79,7 @@ const MAX_REASON_CHARS = 500;
  * metadata the factory writes in place of its own (a `Board` passed in keeps only its `source`).
  */
 function worstBoard(
-  plan: ValidPlan & { source?: "implement" | "bug" },
+  plan: ValidPlan & { source?: "implement" | "bug"; settled?: readonly SettledEntry[] },
   answers: BoardAnswer[],
 ): Board {
   return {
@@ -84,6 +95,9 @@ function worstBoard(
     questions: plan.questions,
     out_of_scope: plan.out_of_scope,
     answers,
+    // The settled list the board carries, each line cut to `SHOWN_SETTLED_BYTES`; a board that
+    // carries none (`fits()` in `implement.ts`, for one) renders and counts none.
+    ...(plan.settled === undefined ? {} : { settled: [...plan.settled] }),
     replan: false,
     answers_read_through: 0,
     ...(plan.source === undefined ? {} : { source: plan.source }),
@@ -113,9 +127,13 @@ export function worstLinks(plan: ValidPlan): StatusLinks {
  * the board waiting for a re-plan with `MAX_FEEDBACK` pieces of task feedback (each shown up to
  * `SHOWN_TEXT_CHARS`) and the longest Other answers, and the approved board while it builds,
  * with those answers and each task's state cell at its longest (a needs-person reason, attempt,
- * pull request and progress link), each with the longest links (`worstLinks()`).
+ * pull request and progress link), each with the longest links (`worstLinks()`). Every render
+ * also shows the settled list the board carries (`plan.settled`, as `carrySettled()` composes it),
+ * each entry's line cut to `SHOWN_SETTLED_BYTES`; a board that carries none shows and counts none.
  */
-export function worstStatusBytes(plan: ValidPlan & { source?: "implement" | "bug" }): number {
+export function worstStatusBytes(
+  plan: ValidPlan & { source?: "implement" | "bug"; settled?: readonly SettledEntry[] },
+): number {
   const recommended = plan.questions.map((question): BoardAnswer => ({
     question: question.id,
     asked_at: TIME,
@@ -202,7 +220,11 @@ export function worstStatusBytes(plan: ValidPlan & { source?: "implement" | "bug
  * A questions revision as the status comment reads it, around its own summary, outline and
  * questions: the longest metadata the factory writes in place of its own, as `worstBoard()`.
  */
-function questionsBoard(revision: QuestionsRevision, answers: BoardAnswer[]): Board {
+function questionsBoard(
+  revision: QuestionsRevision,
+  answers: BoardAnswer[],
+  settled: readonly SettledEntry[] = [],
+): Board {
   return {
     version: 1,
     repo: REPO,
@@ -219,6 +241,7 @@ function questionsBoard(revision: QuestionsRevision, answers: BoardAnswer[]): Bo
     out_of_scope: [],
     tasks: [],
     answers,
+    ...(settled.length === 0 ? {} : { settled: [...settled] }),
     replan: false,
     answers_read_through: 0,
   };
@@ -228,12 +251,16 @@ function questionsBoard(revision: QuestionsRevision, answers: BoardAnswer[]): Bo
  * The longest status comment a questions revision can reach, in UTF-8 bytes, but for
  * `COMMENT_MARGIN`: the revision's own summary, outline and questions, each question's longest
  * answer (an Other answer of `MAX_ANSWER_CHARS`, shown cut to `SHOWN_TEXT_CHARS`, with the link
- * to its comment), and the longest metadata and links (`worstLinks()`). At the planner's caps
- * (`MAX_DESIGN_QUESTIONS` questions and `MAX_OUTLINE` outline lines, each at its own limit) it is
- * the most a questions round can show, so `checkQuestions()` refuses a round whose comment would
- * not fit.
+ * to its comment), the settled list the revision carries (`settled`, each entry's line cut to
+ * `SHOWN_SETTLED_BYTES`), and the longest metadata and links (`worstLinks()`). At the planner's
+ * caps (`MAX_DESIGN_QUESTIONS` questions and `MAX_OUTLINE` outline lines, each at its own limit) it
+ * is the most a questions round can show, so `checkQuestions()` refuses a round whose comment
+ * would not fit.
  */
-export function worstQuestionsBytes(revision: QuestionsRevision): number {
+export function worstQuestionsBytes(
+  revision: QuestionsRevision,
+  settled: readonly SettledEntry[] = [],
+): number {
   const answers = revision.questions.map((question): BoardAnswer => ({
     question: question.id,
     asked_at: TIME,
@@ -244,7 +271,7 @@ export function worstQuestionsBytes(revision: QuestionsRevision): number {
     at: TIME,
     comment: COMMENT_ID,
   }));
-  const board = questionsBoard(revision, answers);
+  const board = questionsBoard(revision, answers, settled);
   return utf8Bytes(
     renderStatus({
       repo: REPO,
@@ -275,8 +302,23 @@ function longestParts(parts: readonly Part[]): string[] {
     .map((part) => `${part.name} ${thousands(part.bytes)} bytes`);
 }
 
+/**
+ * The settled questions as one part of a status comment, in UTF-8 bytes, or none when the board
+ * settles none. No plan can cut it — only a writer reopens a settled question — so the cut advice
+ * names it as it is, beside the parts the planner can shorten.
+ */
+function settledPart(settled: readonly SettledEntry[]): Part[] {
+  if (settled.length === 0) return [];
+  return [
+    {
+      name: "the settled questions, which no plan can cut, are",
+      bytes: utf8Bytes(settledLines({ repo: REPO, issue: BIG, settled }).join("\n")),
+    },
+  ];
+}
+
 /** The parts of `plan`'s status comment, in UTF-8 bytes. */
-function planParts(plan: ValidPlan): Part[] {
+function planParts(plan: ValidPlan & { settled?: readonly SettledEntry[] }): Part[] {
   return [
     { name: "the summary is", bytes: utf8Bytes(plan.summary) },
     // Shown twice before approval: in the table and on the task's quotable line.
@@ -289,11 +331,15 @@ function planParts(plan: ValidPlan): Part[] {
       name: `${question.id} and its options are`,
       bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
     })),
+    ...settledPart(plan.settled ?? []),
   ];
 }
 
 /** The parts of a questions revision's status comment, in UTF-8 bytes. */
-function questionsParts(revision: QuestionsRevision): Part[] {
+function questionsParts(
+  revision: QuestionsRevision,
+  settled: readonly SettledEntry[] = [],
+): Part[] {
   return [
     { name: "the summary is", bytes: utf8Bytes(revision.summary) },
     { name: "the outline is", bytes: utf8Bytes(revision.outline.join("")) },
@@ -301,6 +347,7 @@ function questionsParts(revision: QuestionsRevision): Part[] {
       name: `${question.id} and its options are`,
       bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
     })),
+    ...settledPart(settled),
   ];
 }
 
@@ -326,11 +373,13 @@ function sizeErrors(input: {
  * Why `plan`'s status comment would not fit (`worstStatusBytes()` over `STATUS_BUDGET`), naming
  * the longest parts it shows and how much to cut, for the fix-plan round; empty when it fits.
  */
-export function statusSizeErrors(plan: ValidPlan): string[] {
+export function statusSizeErrors(
+  plan: ValidPlan & { settled?: readonly SettledEntry[] },
+): string[] {
   return sizeErrors({
     what: "the plan",
     shows:
-      "the summary, the task titles, the done items, the questions and the out-of-scope list (not the briefs)",
+      "the summary, the task titles, the done items, the questions, the settled answers and the out-of-scope list (not the briefs)",
     bytes: worstStatusBytes(plan),
     parts: planParts(plan),
   });
@@ -341,13 +390,75 @@ export function statusSizeErrors(plan: ValidPlan): string[] {
  * `STATUS_BUDGET`), naming the longest parts it shows and how much to cut, for the
  * fix-questions round; empty when it fits.
  */
-export function questionsSizeErrors(revision: QuestionsRevision): string[] {
+export function questionsSizeErrors(
+  revision: QuestionsRevision,
+  settled: readonly SettledEntry[] = [],
+): string[] {
   return sizeErrors({
     what: "the questions revision",
-    shows: "the summary, the outline and the questions",
-    bytes: worstQuestionsBytes(revision),
-    parts: questionsParts(revision),
+    shows: "the summary, the outline, the questions and the settled answers",
+    bytes: worstQuestionsBytes(revision, settled),
+    parts: questionsParts(revision, settled),
   });
+}
+
+/**
+ * The previous board's questions, answers and settled list, the writers' comments that may reopen
+ * a settled question, and the previous board's approval record when it has one: what the carry
+ * composes a revision's settled list from (`carrySettled()`). A caller that passes none plans on
+ * no previous board, so the checks below find no dropped answer, no settled line and no cap.
+ */
+export interface PreviousQuestions {
+  /** The previous board's questions, answers and settled list, as `carrySettled()` reads them. */
+  previous: {
+    questions: readonly BoardQuestion[];
+    answers: readonly BoardAnswer[];
+    settled?: readonly SettledEntry[];
+  };
+  /** The comments by people who can push, which may ask for a settled question to be asked again. */
+  comments: readonly WriterComment[];
+  /** `approval.json`'s record when the previous board was approved; absent when it was not. */
+  approval?: ApprovalRecord | null;
+}
+
+/** What a revision's questions make of the previous board: the settled list, and why it may not. */
+interface QuestionHistory {
+  /** The settled list the board will carry, each entry whole with its answer. */
+  settled: SettledEntry[];
+  /** The dropped answers the carry refuses, and the settled list's cap, as `carry.ts` words them. */
+  errors: string[];
+}
+
+/**
+ * Why `questions` may not be asked beside `settled` settled questions, or an empty list: the
+ * board would hold more than `MAX_SETTLED` of them. Worded so the planner can act on it — no plan
+ * reopens or drops a settled question, only a writer can — by asking fewer questions and planning
+ * the rest on recommendations.
+ */
+function settledCapErrors(settled: number, questions: number): string[] {
+  if (settled + questions <= MAX_SETTLED) return [];
+  const room = Math.max(0, MAX_SETTLED - settled);
+  return [
+    `settled holds ${settled} of ${MAX_SETTLED}; ask at most ${room} ${room === 1 ? "question" : "questions"} and plan the rest on recommendations: a settled question stays settled unless a writer reopens it`,
+  ];
+}
+
+/**
+ * `questions` against the previous board `history`: the settled list the carry composes from the
+ * previous board and its approval record (`carrySettled()`), and every reason the plan may not
+ * ask them — an answer it would drop (`droppedAnswerErrors()`), and a settled list plus the
+ * questions that would pass `MAX_SETTLED`.
+ */
+function questionHistory(
+  history: PreviousQuestions,
+  questions: readonly BoardQuestion[],
+): QuestionHistory {
+  const input: QuestionCarryInput = { ...history, questions };
+  const { settled } = carrySettled(input);
+  return {
+    settled,
+    errors: [...droppedAnswerErrors(input), ...settledCapErrors(settled.length, questions.length)],
+  };
 }
 
 /**
@@ -361,6 +472,11 @@ export function questionsSizeErrors(revision: QuestionsRevision): string[] {
  * feedback merged the board (`carryBoardErrors()`): the check then also refuses a task the
  * feedback does not name and no follow-on lists that changed, a task dropped that no feedback
  * names, and a question the re-plan did not keep as it was. A plan run passes none.
+ *
+ * `previous` is the board the plan is planned on, when there is one: the check then also refuses
+ * a question whose answer the plan would drop (`droppedAnswerErrors()`) and a plan whose carried
+ * settled list plus its questions pass `MAX_SETTLED`, and counts the settled list the published
+ * board will show in its status comment. A plan run on a direction with no board passes none.
  */
 export function checkPlan(
   input: unknown,
@@ -369,12 +485,17 @@ export function checkPlan(
   counts?: Readonly<Record<string, number>>,
   paths?: readonly string[],
   carry?: CarryCheckInput,
+  previous?: PreviousQuestions,
 ): PlanCheck {
   const checked = validatePlan(input, policy, root, counts, paths);
   if (!checked.ok) return checked;
+  const history = previous === undefined ? null : questionHistory(previous, checked.plan.questions);
   const errors = [
     ...(carry === undefined ? [] : carryBoardErrors({ ...carry, plan: checked.plan })),
-    ...statusSizeErrors(checked.plan),
+    ...(history === null ? [] : history.errors),
+    ...statusSizeErrors(
+      history === null ? checked.plan : { ...checked.plan, settled: history.settled },
+    ),
   ];
   return errors.length > 0 ? { ok: false, errors } : checked;
 }
@@ -385,16 +506,32 @@ export function checkPlan(
  * is: the run goes on to the tasks, whose comment `checkPlan()` bounds. So does a round that asks
  * only questions the previous board's writers already answered in the same words (`previous`,
  * `previousAnswers()`): it asks nothing new.
+ *
+ * `history` is the board the round is asked on, when there is one: the check then refuses a
+ * question whose answer the round would drop, and a carried settled list plus the round's
+ * questions that pass `MAX_SETTLED`, and counts the settled list the revision will show. When
+ * `previous` is null, the round reads the same board from `history`.
  */
 export function checkQuestions(
   input: unknown,
   previousRound: number | null = null,
-  previous: { questions: readonly BoardQuestion[]; answers: readonly BoardAnswer[] } | null = null,
+  previous: {
+    questions: readonly BoardQuestion[];
+    answers: readonly BoardAnswer[];
+    settled?: readonly SettledEntry[];
+  } | null = null,
+  history: PreviousQuestions | null = null,
 ): QuestionsCheck {
+  const board = previous ?? history?.previous ?? null;
   const checked = validateQuestions(input, previousRound, (question) =>
-    answeredInSameWords(previous, question),
+    answeredInSameWords(board, question),
   );
   if (!checked.ok || checked.revision === null) return checked;
-  const errors = questionsSizeErrors(checked.revision);
+  const checkedHistory =
+    history === null ? null : questionHistory(history, checked.revision.questions);
+  const errors = [
+    ...(checkedHistory === null ? [] : checkedHistory.errors),
+    ...questionsSizeErrors(checked.revision, checkedHistory?.settled ?? []),
+  ];
   return errors.length > 0 ? { ok: false, errors } : checked;
 }
