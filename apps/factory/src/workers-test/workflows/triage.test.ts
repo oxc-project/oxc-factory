@@ -12,7 +12,9 @@
  */
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
+import { runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { filingAgent } from "../../agents.ts";
 import { BOARD_FILE } from "../../plan/board.ts";
 import { planBranch } from "../../plan/branch.ts";
 import { planRunId, statusMarker } from "../../plan/webhook.ts";
@@ -299,6 +301,53 @@ describe("the triage Workflow", () => {
       const after = fakeGitHub().issue(ISSUE)!;
       expect(after.comments).toHaveLength(1);
       expect(after.comments[0]!.body).toContain(`\`${triageRunId(again)}\``);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("files nothing from a failed run, on a repository that turns self filing on", async () => {
+    // Anyone can start a triage run and steer it, so none is ever reported (q2), whatever the
+    // repository asks for.
+    const github = fakeGitHub();
+    const head = github.branchTip("main")!;
+    const configured = await github.seedCommit({
+      message: "Turn self filing on",
+      parents: [head],
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/environment.json": JSON.stringify({
+          setup: "vp install",
+          agents: { self_filing: true },
+        }),
+        "apps/factory/scripts/logs.ts": "export {};\n",
+      },
+    });
+    github.seedBranch("main", configured);
+    fakeSandbox().scriptPrepare({ headSha: configured });
+    const filing = filingAgent(env, REPO);
+    await runInDurableObject(filing, async (_agent, state) => {
+      await state.storage.deleteAll();
+    });
+    fakeModel().answers([{ errorStatus: 413, errorMessage: "The prompt is too long" }]);
+    github.seedIssue({ number: ISSUE, title: TITLE, body: "It crashes.", user: "reporter" });
+    const trigger = opened("delivery-filing");
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("errored");
+      expect(
+        github.requests.filter(
+          (request) =>
+            request.method === "POST" &&
+            request.url === `https://api.github.com/repos/${REPO}/issues`,
+        ),
+      ).toEqual([]);
+      expect(await filing.ledger()).toMatchObject({ normal: 0, reserved: 0, kept: [] });
     } finally {
       await run.dispose();
     }

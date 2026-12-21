@@ -6,6 +6,7 @@
  * only delays work, and the caps below are enforced here. The scheduler (the plan agent's
  * `advance` run) gathers the facts and does the actions in steps.
  */
+import type { FailureWhy } from "../build/progress.ts";
 import type { FixRefusal } from "../fix-command.ts";
 import type { FindingCounts } from "../review/planned.ts";
 import type { Board } from "./board.ts";
@@ -63,6 +64,12 @@ export const STATUS_CAPS = {
  * request. `alreadyOnMain`: the run found the task's change already on the default branch, and
  * opened none. `uncheckedDone`: the implementer claimed the task was already done, and the
  * factory's check of that claim failed, which no retry changes.
+ *
+ * A failure also carries what the run recorded of it, when it did (`Builder.outcome()`): `why`,
+ * the typed failure from the task's progress record (`FailureWhy`), which the advance files from
+ * (`failureReports()`), and `base`, the commit the run was based on. Both are optional: a run that
+ * ended without a record has neither, and no run records its base until t06 does. Neither decides
+ * anything here.
  */
 export type RunOutcome =
   | { kind: "none" }
@@ -88,6 +95,10 @@ export type RunOutcome =
        * with one tick rather than retrying it.
        */
       uncheckedDone?: boolean;
+      /** The typed failure the task's progress record holds (`FailureWhy`), when it has one. */
+      why?: FailureWhy;
+      /** The commit the run was based on, once a run records it (t06). */
+      base?: string;
     };
 
 /** The task's pull request from `factory/build-<n>-<id>`, read live. */

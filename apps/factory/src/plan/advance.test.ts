@@ -4,10 +4,12 @@ import {
   buildPull,
   carriedStatus,
   closedOutFact,
+  failureReports,
   fixRequestFact,
   mayRemoveStop,
   previousBoard,
   pullFacts,
+  registryChange,
   replanBlockers,
   replanCheck,
   resumeFact,
@@ -16,8 +18,17 @@ import {
 } from "./advance.ts";
 import type { Board, BoardTask } from "./board.ts";
 import type { ListedEvent } from "./direction.ts";
-import { BOARD_BUDGET_MS, STATUS_CAPS } from "./schedule.ts";
-import { initialStatus, parseStatus, type BuildStatus } from "./status.ts";
+import type { FailureWhy } from "../build/progress.ts";
+import {
+  BOARD_BUDGET_MS,
+  MAX_RETRIES,
+  STATUS_CAPS,
+  nextActions,
+  type BoardFacts,
+  type RunOutcome,
+  type TaskFacts,
+} from "./schedule.ts";
+import { initialStatus, parseStatus, type BuildStatus, type TaskStatus } from "./status.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const SHA = "c".repeat(40);
@@ -367,5 +378,187 @@ describe("mayRemoveStop", () => {
     // A bot's label is not a stop.
     expect(mayRemoveStop([...events, labeled(9, "plan: stop", "x[bot]", "Bot")], 4)).toBe(true);
     expect(mayRemoveStop([...events, labeled(9, "plan: stop", "carol")], "unknown")).toBe(true);
+  });
+});
+
+describe("failureReports", () => {
+  const one = board([task("t01")]);
+  const ERROR: FailureWhy = { kind: "error", step: "verify", timeout: false };
+  const HEAD = "d".repeat(40);
+
+  /** The status the advance read: `t01` with `patch` applied. */
+  function before(patch: Partial<TaskStatus>): BuildStatus {
+    const status = initialStatus(one, SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, patch);
+    return status;
+  }
+
+  /** What the advance read of `t01`: its run, and its pull request when it has one. */
+  function facts(run: RunOutcome, pr: TaskFacts["pr"] = null): BoardFacts {
+    return {
+      stop: null,
+      resume: null,
+      closedOut: [],
+      personMerge: null,
+      fixRequest: null,
+      standingFixes: [],
+      tasks: { t01: { run, pr, review: "none" } },
+    };
+  }
+
+  /** The reports of one advance: `nextActions()` on `status`, then `failureReports()`. */
+  function advance(status: BuildStatus, read: BoardFacts) {
+    const schedule = nextActions(one, status, read, SHA);
+    const reports = failureReports({
+      repo: REPO,
+      issue: 42,
+      board: SHA,
+      before: status,
+      after: schedule.status,
+      tasks: read.tasks,
+    });
+    return { state: schedule.status.tasks[0]!.state, reports };
+  }
+
+  const failed = (why: FailureWhy | undefined, retry = true): RunOutcome => ({
+    kind: "failed",
+    ms: 1000,
+    retry,
+    ...(why === undefined ? {} : { why }),
+  });
+
+  it("files nothing for an attempt the scheduler retries", () => {
+    const status = before({ state: "building", attempt: 1, failures: 0 });
+    // It goes back to waiting, and the same advance starts its next attempt.
+    expect(advance(status, facts(failed(ERROR)))).toEqual({ state: "building", reports: [] });
+  });
+
+  it("files the task that just failed for good, naming its board revision and its run", () => {
+    const status = before({ state: "building", attempt: 2, failures: MAX_RETRIES });
+    const { state, reports } = advance(status, facts(failed(ERROR)));
+    expect(state).toBe("failed");
+    expect(reports).toEqual([
+      {
+        kind: "build",
+        repo: REPO,
+        issue: 42,
+        task: "t01",
+        rev: SHA,
+        run: `build-42-t01-${SHA.slice(0, 12)}-a2`,
+        why: ERROR,
+      },
+    ]);
+  });
+
+  it("files only the kinds q2 names: a lost sandbox, an error, no report", () => {
+    const filed = (why: FailureWhy) =>
+      advance(before({ state: "building", attempt: 1 }), facts(failed(why, false))).reports.map(
+        (report) => report.kind === "build" && report.why.kind,
+      );
+    expect(filed({ kind: "sandbox-lost" })).toEqual(["sandbox-lost"]);
+    expect(filed(ERROR)).toEqual(["error"]);
+    expect(filed({ kind: "no-report", turns: 2 })).toEqual(["no-report"]);
+    // A gate failure is judged by the base's CI, which t06 reads: nothing is filed here.
+    expect(filed({ kind: "gate", exitCode: 1 })).toEqual([]);
+    // The task's own failures are its retry's, its rounds' and a re-plan's.
+    expect(filed({ kind: "too-big", turns: 3 })).toEqual([]);
+    expect(filed({ kind: "not-implemented", reason: "no" })).toEqual([]);
+    expect(
+      filed({ kind: "area", outside: { shown: [], total: 1 }, links: { shown: [], total: 0 } }),
+    ).toEqual([]);
+    expect(filed({ kind: "unknown" })).toEqual([]);
+  });
+
+  it("files nothing for a failure that recorded no reason", () => {
+    const status = before({ state: "building", attempt: 1 });
+    expect(advance(status, facts(failed(undefined, false)))).toEqual({
+      state: "failed",
+      reports: [],
+    });
+  });
+
+  it("files a failed fix round that hands the task to a person, and not one that retries", () => {
+    const fixing = (cause: TaskStatus["fix_cause"]) =>
+      before({
+        state: "fixing",
+        attempt: 1,
+        fix_rounds: 1,
+        fix_cause: cause,
+        pr: 7,
+        head: HEAD,
+      });
+    const pr = {
+      number: 7,
+      state: "open" as const,
+      head: HEAD,
+      mergeable: true,
+      othersCommits: false,
+    };
+    // A writer's round never retries: the task needs a person, and its run is named by its round.
+    const writer = advance(fixing("writer"), facts(failed({ kind: "sandbox-lost" }), pr));
+    expect(writer.state).toBe("needs-person");
+    expect(writer.reports.map((report) => report.kind === "build" && report.run)).toEqual([
+      `build-42-t01-${SHA.slice(0, 12)}-a1-f1`,
+    ]);
+    // A review's round with rounds left goes back to review: it is retried, so nothing is filed.
+    expect(advance(fixing("review"), facts(failed({ kind: "sandbox-lost" }), pr))).toEqual({
+      state: "in-review",
+      reports: [],
+    });
+  });
+
+  it("files nothing for a task that was already given up, or gave up without a run's failure", () => {
+    const given = before({ state: "failed", attempt: 2, failures: 2, reason: "failed" });
+    expect(advance(given, facts(failed(ERROR, false))).reports).toEqual([]);
+    // A pull request closed without merging hands the task to a person: no run failed.
+    const review = before({ state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    const closed = {
+      number: 7,
+      state: "closed" as const,
+      head: HEAD,
+      mergeable: null,
+      othersCommits: false,
+    };
+    expect(advance(review, facts(failed(ERROR, false), closed))).toEqual({
+      state: "needs-person",
+      reports: [],
+    });
+    // The first advance reads no status: nothing ran yet.
+    expect(
+      failureReports({
+        repo: REPO,
+        issue: 42,
+        board: SHA,
+        before: null,
+        after: before({ state: "failed" }),
+        tasks: { t01: { run: failed(ERROR, false), pr: null, review: "none" } },
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("registryChange", () => {
+  it("puts a board that builds or stopped, with its revision and approved sha", () => {
+    const put = { issue: 42, revision: 5, approved: SHA };
+    expect(registryChange({ ...put, state: "building", closed: false })).toEqual({
+      kind: "put",
+      board: put,
+    });
+    expect(registryChange({ ...put, state: "stopped", closed: false })).toEqual({
+      kind: "put",
+      board: put,
+    });
+  });
+
+  it("removes a board that is done, or whose issue is closed", () => {
+    const input = { issue: 42, revision: 5, approved: SHA };
+    expect(registryChange({ ...input, state: "done", closed: false })).toEqual({
+      kind: "remove",
+      issue: 42,
+    });
+    expect(registryChange({ ...input, state: "building", closed: true })).toEqual({
+      kind: "remove",
+      issue: 42,
+    });
   });
 });

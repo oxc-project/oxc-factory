@@ -4,6 +4,9 @@
  * is unit-tested; the plan workflow reads GitHub and checks every person live.
  */
 import { z } from "zod";
+import { currentRunId } from "../build/trigger.ts";
+import type { BoardRecord } from "../filing/agent.ts";
+import { buildFailureReport, type BuildReport, type FileableBuildWhy } from "../filing/report.ts";
 import type { Board } from "./board.ts";
 import type { ListedEvent } from "./direction.ts";
 import {
@@ -13,8 +16,10 @@ import {
   type PullFacts,
   type ReviewedPull,
   type RunOutcome,
+  type TaskFacts,
 } from "./schedule.ts";
 import {
+  RUNNING_STATES,
   TASK_STATES,
   carryStatus,
   replanRefusal,
@@ -48,7 +53,10 @@ export interface Builder {
    * or fix round `fix_rounds + conflict_rounds` (a round raises exactly one of the two counters).
    * `approvedAt` is when that revision was approved (`approval.json`'s `at`), by which a run from
    * before runs were named by revision is told apart from a replaced board's
-   * (`legacyOutcome()`).
+   * (`legacyOutcome()`). A failure carries the typed reason the run recorded (`why`, from the
+   * task's progress record), which the advance files from (`failureReports()`), and the commit
+   * the run was based on (`base`), once a run records it; either is absent when the run recorded
+   * none.
    */
   outcome(issue: number, board: string, task: TaskStatus, approvedAt: string): Promise<RunOutcome>;
   /**
@@ -363,4 +371,89 @@ export function mayRemoveStop(events: readonly ListedEvent[], stop: number | "un
   if (stop === "unknown") return true;
   const newest = added(events, PLAN_LABELS.stop.name)[0];
   return newest === undefined || newest.id <= stop;
+}
+
+/**
+ * The build failures the advance files (q2): a lost sandbox, an error, no report. A `gate`
+ * failure files nothing here: whose fault it is depends on the base's CI, which t06 reads and
+ * files as `main:red` from its own step. Every other failure is the task's own, which its fix
+ * rounds, its retry and a re-plan handle.
+ */
+export const ADVANCE_FILED_WHY: ReadonlySet<FileableBuildWhy> = new Set<FileableBuildWhy>([
+  "sandbox-lost",
+  "error",
+  "no-report",
+]);
+
+/** The task states the scheduler gives up in: nothing more runs until a writer acts. */
+const GIVEN_UP: ReadonlySet<TaskStatus["state"]> = new Set<TaskStatus["state"]>([
+  "failed",
+  "needs-person",
+]);
+
+/**
+ * The reports an advance files (§12), one per task that this advance moved into `failed` or
+ * `needs-person` because its run failed: the task was building or fixing in `before`, the status
+ * the advance read, its run's outcome (`tasks`) is a failure whose recorded reason q2 names
+ * (`ADVANCE_FILED_WHY`), and it has given up in `after`, the status `nextActions()` returned.
+ * An attempt the scheduler retries (the task goes back to `waiting`, or a round back to review)
+ * files nothing, nor does a task that was already given up, a failure that recorded no reason,
+ * or a move into `needs-person` that no run's failure caused (a pull request closed, someone
+ * else's commit). Each report names the board revision (`board`) and the run that failed, named
+ * as the status named it before the advance (`currentRunId()`). Pure: the filing step files them
+ * (`fileReport()`).
+ */
+export function failureReports(input: {
+  repo: string;
+  issue: number;
+  board: string;
+  before: BuildStatus | null;
+  after: BuildStatus;
+  tasks: Readonly<Record<string, TaskFacts>>;
+}): BuildReport[] {
+  const reports: BuildReport[] = [];
+  for (const task of input.after.tasks) {
+    const was = input.before?.tasks.find((one) => one.id === task.id);
+    if (!was || !RUNNING_STATES.includes(was.state) || !GIVEN_UP.has(task.state)) continue;
+    const run = input.tasks[task.id]?.run;
+    if (run?.kind !== "failed" || run.why === undefined) continue;
+    if (!(ADVANCE_FILED_WHY as ReadonlySet<string>).has(run.why.kind)) continue;
+    const report = buildFailureReport({
+      repo: input.repo,
+      issue: input.issue,
+      task: task.id,
+      rev: input.board,
+      run: currentRunId(input.issue, input.board, was),
+      why: run.why,
+      base: null,
+    });
+    if (report?.kind === "build") reports.push(report);
+  }
+  return reports;
+}
+
+/** A change to the filing object's registry of boards: put a board, or remove one. */
+export type RegistryChange =
+  | { kind: "put"; board: BoardRecord }
+  | { kind: "remove"; issue: number };
+
+/**
+ * What an advance does to its board's entry in the filing object's registry (§4), the boards the
+ * sweep watches: a board that builds or stopped is put, with its revision and approved sha, so a
+ * board approved before the registry existed is registered by its next advance; a board that is
+ * done, or whose issue is closed (`closed`), is removed. `revision` is the number of revisions on
+ * `factory/plan-<n>` at the advance's tip. Pure: the advance's registry step writes it.
+ */
+export function registryChange(input: {
+  issue: number;
+  state: BuildStatus["state"];
+  closed: boolean;
+  revision: number;
+  approved: string;
+}): RegistryChange {
+  if (input.closed || input.state === "done") return { kind: "remove", issue: input.issue };
+  return {
+    kind: "put",
+    board: { issue: input.issue, revision: input.revision, approved: input.approved },
+  };
 }

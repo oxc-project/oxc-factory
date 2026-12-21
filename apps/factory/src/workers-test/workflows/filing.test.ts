@@ -4,12 +4,13 @@
  * (`src/filing/step.ts`) against the fake GitHub's live answers.
  *
  * The pure decisions are unit-tested in Node (`src/filing/decide.test.ts`); what is tested here is
- * the live object: the day's ledger and its cap, the key → issue map, the pending open that makes
- * an open safe on a step retry and with two callers, and the helper's writes — the adoption of a
- * marker match before every create, the new issue a closed key's issue is replaced with, one
- * `main:red` issue for several boards, the one marked comment a repeat edits, the reopen of an
- * issue closed as completed within a day, the day's note that waits for its write, the issue lease
- * that lets one of two callers comment, and a deleted issue's 410 read like a 404.
+ * the live object: the boards the sweep watches, the day's ledger and its cap, the key → issue
+ * map, the pending open that makes an open safe on a step retry and with two callers, and the
+ * helper's writes — the adoption of a marker match before every create, the new issue a closed
+ * key's issue is replaced with, one `main:red` issue for several boards, the one marked comment a
+ * repeat edits, the reopen of an issue closed as completed within a day, the day's note that waits
+ * for its write, the issue lease that lets one of two callers comment, and a deleted issue's 410
+ * read like a 404.
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -157,6 +158,23 @@ describe("the filing object", () => {
     await runInDurableObject(filing(), async (_agent, state) => {
       await state.storage.deleteAll();
     });
+  });
+
+  it("keeps the boards the sweep watches, and forgets one that is removed", async () => {
+    await filing().putBoard({ issue: 9, revision: 4, approved: REV });
+    await filing().putBoard({ issue: 3, revision: 2, approved: REV });
+    // A later advance puts the same board again, with its newer revision.
+    await filing().putBoard({ issue: 9, revision: 5, approved: REV });
+    expect(await filing().boards()).toEqual([
+      { issue: 3, revision: 2, approved: REV },
+      { issue: 9, revision: 5, approved: REV },
+    ]);
+    await filing().removeBoard(9);
+    expect(await filing().board(9)).toBeNull();
+    expect(await filing().boards()).toEqual([{ issue: 3, revision: 2, approved: REV }]);
+    // Removing a board the sweep does not watch changes nothing.
+    await filing().removeBoard(9);
+    expect(await filing().boards()).toEqual([{ issue: 3, revision: 2, approved: REV }]);
   });
 
   it("opens one issue for a report, and spends the day's budget", async () => {

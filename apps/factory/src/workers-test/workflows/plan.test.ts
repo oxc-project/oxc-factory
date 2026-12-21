@@ -14,14 +14,50 @@
  * revision and plans no task, and one that asks none plans the tasks in the same conversation. The
  * fakes answer the outside world: GitHub (`fakes/github.ts`), the model (`fakes/model.ts`) and the
  * sandbox container (`fakes/container.ts`).
+ *
+ * And the runs' filing (`src/filing/`), on a repository that turns `agents.self_filing` on: the
+ * advance's filing step files a task it gave up on through the one helper and reports the issue
+ * back, every advance keeps its board in the filing object's registry until the board is done or
+ * its issue is closed, a planner failure files once from mark-failed, and a filing error is logged
+ * and fails nothing.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
+import { filingAgent } from "../../agents.ts";
+import type { BuildAgent } from "../../build/agent.ts";
+import type { BuildResult } from "../../build/outcome.ts";
+import type { FailureWhy, TaskProgress } from "../../build/progress.ts";
+import { currentRunId } from "../../build/trigger.ts";
+import type { FilingAgent } from "../../filing/agent.ts";
+import { SELF_FILED_LABEL } from "../../filing/labels.ts";
+import { buildFailureReport, planFailureReport, reportKey } from "../../filing/report.ts";
+import { appCredentials, connectApp, parseRepo } from "../../github.ts";
+import type { PlanAgent } from "../../plan/agent.ts";
 import { planBoxLine, type Tick } from "../../plan/answers.ts";
-import { APPROVAL_FILE, BOARD_FILE, checkBoard } from "../../plan/board.ts";
+import { APPROVAL_FILE, BOARD_FILE, checkBoard, validatePlan } from "../../plan/board.ts";
 import { NO_POLICY } from "../../policy.ts";
-import { planBranch } from "../../plan/branch.ts";
+import {
+  planBranch,
+  readApprovedBoard,
+  readHistory,
+  writeRevision,
+  writeStatus,
+} from "../../plan/branch.ts";
+import { BOARD_BUDGET_MS, MAX_RETRIES } from "../../plan/schedule.ts";
+import { STATUS_FILE, type BuildStatus, type TaskStatus } from "../../plan/status.ts";
 import { BUG_HAND_OFF } from "../../plan/implement.ts";
 import { planRunId, statusMarker, type BugTrigger, type PlanTrigger } from "../../plan/webhook.ts";
+import { buildBranch } from "../../branches.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub, type FakeComment } from "../fakes/github.ts";
 import { fakeModel } from "../fakes/model.ts";
@@ -1713,5 +1749,448 @@ describe("the plan Workflow", () => {
     // The rest of the re-plan is not what this test is about.
     await replanRun.terminate();
     await replanRun.dispose();
+  }, 120_000);
+});
+
+/** The repository's config file, turning self filing on: off by default. */
+const SELF_FILING = JSON.stringify({ setup: "vp install", agents: { self_filing: true } });
+const AT = "2026-01-01T00:00:00Z";
+/** A pull request a finished task merged, and its head. */
+const MERGED_PR = 4;
+const MERGED_HEAD = "2".repeat(40);
+/** The failure the task's last build attempt recorded: one of the kinds q2 names. */
+const ERROR: FailureWhy = { kind: "error", step: "implement", timeout: false };
+
+/** The repository's filing records, as a step reaches them. */
+function filing(): DurableObjectStub<FilingAgent> {
+  return filingAgent(env, REPO);
+}
+
+/** The issues the factory created through `POST /issues`. */
+function createdIssues(): readonly { method: string; url: string }[] {
+  return fakeGitHub().requests.filter(
+    (request) => request.method === "POST" && request.url === `${API}/repos/${REPO}/issues`,
+  );
+}
+
+/** The issues the factory filed itself, as the fake holds them. */
+function selfFiled(): number[] {
+  const numbers: number[] = [];
+  for (let number = 1; number < 100; number++) {
+    const issue = fakeGitHub().issue(number);
+    if (issue?.labels.some((label) => label.name === SELF_FILED_LABEL)) numbers.push(number);
+  }
+  return numbers;
+}
+
+/** A plan `checkPlan()` accepts with one task, as an approved board holds it. */
+function approvedBoardText(): string {
+  const checked = validatePlan(PLAN, NO_POLICY);
+  if (!checked.ok) throw new Error(checked.errors.join("; "));
+  return JSON.stringify({
+    version: 1,
+    repo: REPO,
+    issue: ISSUE,
+    direction: { title: "A direction", sha256: "b".repeat(64), updated_at: AT },
+    base_sha: "c".repeat(40),
+    plan_run: `plan-${ISSUE}-1`,
+    planned_at: AT,
+    ...checked.plan,
+    answers: [],
+    replan: false,
+    answers_read_through: 0,
+  });
+}
+
+/** `t01`'s `status.json` entry. */
+function taskStatus(patch: Partial<TaskStatus>): TaskStatus {
+  return {
+    id: "t01",
+    state: "building",
+    attempt: 1,
+    failures: 0,
+    fix_rounds: 0,
+    conflict_rounds: 0,
+    fix_cause: null,
+    pr: null,
+    head: null,
+    reason: null,
+    ...patch,
+  };
+}
+
+/**
+ * Seeds the issue's approved board on `factory/plan-7`, in the App's own commits as the planner,
+ * the approval and the scheduler leave it: `board.json`, `approval.json` on top, then a status
+ * with `t01` as `task` says. Returns the approved revision.
+ */
+async function seedApprovedBoard(task: TaskStatus): Promise<string> {
+  const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return await runInDurableObject(namespace.getByName(`${REPO}#seed`), async () => {
+    const ref = parseRepo(REPO);
+    const { github, botLogin } = await connectApp(appCredentials(env), ref);
+    const repositoryId = (await github.rest.repos.get(ref)).data.node_id;
+    const board = approvedBoardText();
+    const approvedSha = await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: null,
+      parent: null,
+      files: { [BOARD_FILE]: board },
+      message: `Plan #${ISSUE}`,
+    });
+    await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: approvedSha,
+      parent: approvedSha,
+      files: {
+        [BOARD_FILE]: board,
+        [APPROVAL_FILE]: JSON.stringify({
+          approved_sha: approvedSha,
+          by: "maintainer",
+          event_id: 1,
+          at: AT,
+        }),
+      },
+      message: `Approve #${ISSUE}`,
+    });
+    const read = await readApprovedBoard(github, ref, ISSUE, botLogin);
+    if (read.kind !== "approved") throw new Error(`Not an approved board: ${JSON.stringify(read)}`);
+    const status: BuildStatus = {
+      version: 1,
+      board_sha: approvedSha,
+      state: "building",
+      stopped: null,
+      sandbox_ms: 0,
+      budget_ms: BOARD_BUDGET_MS,
+      handled_resume: 1,
+      tasks: [task],
+    };
+    await writeStatus(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      read,
+      parent: read.tip,
+      policy: NO_POLICY,
+      status,
+      message: `Advance the build of #${ISSUE}`,
+    });
+    return approvedSha;
+  });
+}
+
+/**
+ * Records in `t01`'s build agent that its run `runId` failed as `why` says, as the build Workflow
+ * records it: the result the scheduler reads, and the typed failure in the task's progress record.
+ */
+async function seedFailedRun(runId: string, approvedSha: string, why: FailureWhy): Promise<void> {
+  const namespace = env.BUILD_AGENT as DurableObjectNamespace<BuildAgent>;
+  await runInDurableObject(namespace.getByName(`${REPO}#${ISSUE}/t01`), async (_agent, state) => {
+    const result: BuildResult = { status: "failed", retry: true, reason: "it threw", ms: 1000 };
+    const progress: TaskProgress = {
+      approvedSha,
+      title: "Add the page",
+      commentId: null,
+      runs: [
+        {
+          runId,
+          attempt: 2,
+          round: null,
+          cause: null,
+          startedAt: 1,
+          stage: "implementing",
+          stageAt: 1,
+          updatedAt: 2,
+          end: { kind: "failed", retry: true, why },
+          endedAt: 2,
+        },
+      ],
+    };
+    await state.storage.put(`result:${runId}`, result);
+    await state.storage.put("progress", progress);
+  });
+}
+
+/** The direction issue as a writer's `plan: run` leaves it. */
+function seedPlanRun(): void {
+  fakeGitHub().seedIssue({
+    number: ISSUE,
+    title: "A direction",
+    body: "Plan this.",
+    user: "maintainer",
+    labels: ["plan: run"],
+    events: [{ event: "labeled", label: "plan: run", actor: "maintainer" }],
+  });
+}
+
+/** An `advance` trigger, as the plan agent's queue takes one. */
+function advanceTrigger(deliveryId: string): PlanTrigger {
+  return { issue: ISSUE, kind: "advance", reason: "build", deliveryId, sender: "maintainer" };
+}
+
+describe("the plan Workflow's filing", () => {
+  /** The runs each test opened, released after it. */
+  const opened: RunHandle[] = [];
+  let head = "";
+
+  beforeAll(setupFakes);
+  afterAll(teardownFakes);
+  beforeEach(async () => {
+    reset();
+    const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc-factory" });
+    github.seedPermission("maintainer", "admin");
+    head = await github.seedCommit({
+      message: "Seed the repository",
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/environment.json": SELF_FILING,
+        ".agents/skills/plan/SKILL.md": "---\nname: plan\ndescription: plan\n---\nPlan it.\n",
+        "apps/website/src/index.ts": "export {};\n",
+      },
+    });
+    github.seedBranch("main", head);
+    fakeSandbox().scriptPrepare({ headSha: head });
+    github.seedIssue({
+      number: ISSUE,
+      title: "A direction",
+      body: "Plan this.",
+      user: "maintainer",
+    });
+    await runInDurableObject(filing(), async (_agent, state) => {
+      await state.storage.deleteAll();
+    });
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const run of opened.splice(0)) {
+      await run.terminate().catch(() => {
+        // A run that never started has no instance to stop.
+      });
+      await run.dispose();
+    }
+  });
+
+  /** `startPlan()`, kept for the test's end. */
+  async function open(trigger: PlanTrigger): Promise<RunHandle> {
+    const run = await startPlan(trigger);
+    opened.push(run);
+    return run;
+  }
+
+  it("files a task the advance gave up on through the helper, and records the issue it is on", async () => {
+    const task = taskStatus({ attempt: 2, failures: MAX_RETRIES });
+    const approvedSha = await seedApprovedBoard(task);
+    const runId = currentRunId(ISSUE, approvedSha, task);
+    await seedFailedRun(runId, approvedSha, ERROR);
+    // An approved board from before the registry: it has no entry yet.
+    expect(await filing().board(ISSUE)).toBeNull();
+
+    const run = await open(advanceTrigger("filing-1"));
+    expect(await run.step("advance")).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", state: "failed" }] },
+      filings: [{ kind: "build", task: "t01", rev: approvedSha, run: runId, why: ERROR }],
+    });
+    const filed = (await run.step("advance-file")) as (number | null)[];
+    await run.waitForStatus("complete");
+
+    // One issue, the App's own with the factory's label, and the filing object maps the report's
+    // key to it: the step reported the number back.
+    expect(createdIssues()).toHaveLength(1);
+    expect(selfFiled()).toEqual(filed);
+    const report = buildFailureReport({
+      repo: REPO,
+      issue: ISSUE,
+      task: "t01",
+      rev: approvedSha,
+      run: runId,
+      why: ERROR,
+      base: null,
+    })!;
+    expect(await filing().keyed(reportKey(report))).toEqual({ repo: REPO, issue: filed[0] });
+    expect((await filing().ledger()).normal).toBe(1);
+
+    // The advance registered the board it advanced: its approved sha, and the revisions on the
+    // board branch at the tip it wrote.
+    const revisions = await runInDurableObject(
+      (env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>).getByName(`${REPO}#seed`),
+      async () => {
+        const ref = parseRepo(REPO);
+        const { github } = await connectApp(appCredentials(env), ref);
+        const tip = fakeGitHub().branchTip(planBranch(ISSUE))!;
+        return (await readHistory(github, ref, ISSUE, tip)).commits.length;
+      },
+    );
+    expect(await filing().board(ISSUE)).toEqual({
+      issue: ISSUE,
+      revision: revisions,
+      approved: approvedSha,
+    });
+
+    // The next advance gives up on nothing new: the task was already failed, so it files nothing.
+    const again = await open(advanceTrigger("filing-2"));
+    expect(await again.step("advance")).toMatchObject({ kind: "ok", filings: [] });
+    await again.waitForStatus("complete");
+    expect(createdIssues()).toHaveLength(1);
+  }, 120_000);
+
+  it("files nothing on an attempt it retries", async () => {
+    // The first failure is retried: the task goes back to waiting and builds again.
+    const task = taskStatus({ attempt: 1, failures: 0 });
+    const approvedSha = await seedApprovedBoard(task);
+    await seedFailedRun(currentRunId(ISSUE, approvedSha, task), approvedSha, ERROR);
+    const retried = await open(advanceTrigger("filing-3"));
+    expect(await retried.step("advance")).toMatchObject({ kind: "ok", filings: [] });
+    await retried.terminate();
+    expect(createdIssues()).toEqual([]);
+  }, 120_000);
+
+  it("files nothing for a repository with self filing off", async () => {
+    // The default branch without the config file: self filing is off by default.
+    const github = fakeGitHub();
+    const off = await github.seedCommit({
+      message: "Drop the config",
+      parents: [head],
+      files: { "AGENTS.md": "# Agents\n" },
+    });
+    github.seedBranch("main", off);
+    const task = taskStatus({ attempt: 2, failures: MAX_RETRIES });
+    const approvedSha = await seedApprovedBoard(task);
+    await seedFailedRun(currentRunId(ISSUE, approvedSha, task), approvedSha, ERROR);
+
+    const run = await open(advanceTrigger("filing-9"));
+    expect(await run.step("advance-file")).toEqual([null]);
+    await run.waitForStatus("complete");
+    expect(createdIssues()).toEqual([]);
+    expect(await filing().ledger()).toMatchObject({ normal: 0, reserved: 0 });
+  }, 120_000);
+
+  it("logs a filing error, and the advance goes on", async () => {
+    const warnings: unknown[] = [];
+    vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+      warnings.push(entry);
+    });
+    const task = taskStatus({ attempt: 2, failures: MAX_RETRIES });
+    const approvedSha = await seedApprovedBoard(task);
+    await seedFailedRun(currentRunId(ISSUE, approvedSha, task), approvedSha, ERROR);
+    // GitHub refuses the create.
+    fakeGitHub().failNext("POST", `/repos/${REPO}/issues`);
+
+    const run = await open(advanceTrigger("filing-4"));
+    expect(await run.step("advance-file")).toEqual([null]);
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "advanced" });
+    expect(JSON.stringify(warnings)).toContain("filing-failed");
+    expect(selfFiled()).toEqual([]);
+    // The rest of the advance ran: the status comment shows the failed task.
+    const status = JSON.parse(
+      fakeGitHub().fileOn(planBranch(ISSUE), STATUS_FILE) ?? "{}",
+    ) as BuildStatus;
+    expect(status.tasks[0]?.state).toBe("failed");
+  }, 120_000);
+
+  it("removes a board that is done, and one whose issue a person closed", async () => {
+    const approvedSha = await seedApprovedBoard(
+      taskStatus({ state: "ready", pr: MERGED_PR, head: MERGED_HEAD }),
+    );
+    fakeGitHub().seedPullRequest({
+      number: MERGED_PR,
+      title: "Build t01",
+      body: `Builds task \`t01\` of the plan for #${ISSUE}.`,
+      head: buildBranch(ISSUE, "t01"),
+      headSha: MERGED_HEAD,
+      state: "closed",
+      merged: true,
+      mergedAt: AT,
+    });
+    await filing().putBoard({ issue: ISSUE, revision: 3, approved: approvedSha });
+    const done = await open(advanceTrigger("filing-5"));
+    expect(await done.step("advance")).toMatchObject({ kind: "ok", status: { state: "done" } });
+    await done.waitForStatus("complete");
+    expect(await filing().board(ISSUE)).toBeNull();
+
+    // A person closes the issue: the next advance skips it, and the board leaves the registry.
+    await filing().putBoard({ issue: ISSUE, revision: 3, approved: approvedSha });
+    fakeGitHub().issue(ISSUE)!.state = "closed";
+    const closed = await open(advanceTrigger("filing-6"));
+    expect(await closed.step("advance")).toMatchObject({ kind: "skip", closed: true });
+    await closed.waitForStatus("complete");
+    expect(await filing().board(ISSUE)).toBeNull();
+  }, 120_000);
+
+  it("removes a re-planned board whose issue is closed before the new revision is approved", async () => {
+    const approvedSha = await seedApprovedBoard(taskStatus({ state: "waiting", attempt: 0 }));
+    await filing().putBoard({ issue: ISSUE, revision: 3, approved: approvedSha });
+    // A re-plan publishes a revision holding `board.json` alone: the branch is unapproved now.
+    const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+    await runInDurableObject(namespace.getByName(`${REPO}#seed`), async () => {
+      const ref = parseRepo(REPO);
+      const { github } = await connectApp(appCredentials(env), ref);
+      const repositoryId = (await github.rest.repos.get(ref)).data.node_id;
+      const tip = fakeGitHub().branchTip(planBranch(ISSUE))!;
+      await writeRevision(github, ref, {
+        repositoryId,
+        issue: ISSUE,
+        from: tip,
+        parent: tip,
+        files: { [BOARD_FILE]: approvedBoardText() },
+        message: `Re-plan #${ISSUE}`,
+      });
+    });
+    // A person closes the issue before anyone approves the new revision.
+    fakeGitHub().issue(ISSUE)!.state = "closed";
+
+    const run = await open(advanceTrigger("filing-10"));
+    expect(await run.step("advance")).toMatchObject({
+      kind: "skip",
+      reason: "no approved board",
+      closed: true,
+    });
+    await run.waitForStatus("complete");
+    expect(await filing().board(ISSUE)).toBeNull();
+  }, 120_000);
+
+  it("files a plan run that failed in the planner's own steps once, from mark-failed", async () => {
+    seedPlanRun();
+    // Workers AI refuses the questions turn, for the primary and the fallback: the planner's step.
+    fakeModel().answers([{ errorStatus: 413, errorMessage: "The prompt is too long" }]);
+    const trigger = planTrigger("filing-7");
+    const run = await open(trigger);
+    await run.waitForStatus("errored");
+
+    expect(createdIssues()).toHaveLength(1);
+    const report = planFailureReport({
+      repo: REPO,
+      issue: ISSUE,
+      rev: head,
+      run: planRunId(trigger),
+      cause: { step: "questions", timedOut: false },
+    })!;
+    expect(await filing().keyed(reportKey(report))).toEqual({ repo: REPO, issue: selfFiled()[0] });
+    // The run's own notice still went up.
+    expect(
+      fakeGitHub()
+        .issue(ISSUE)!
+        .comments.map((comment) => comment.body)
+        .join("\n"),
+    ).toContain("failed at step `questions`");
+  }, 120_000);
+
+  it("files nothing for a plan run that failed outside the planner's steps", async () => {
+    // No skill on the default branch: read-skill fails, the repository's failure, not the planner's.
+    const github = fakeGitHub();
+    const bare = await github.seedCommit({
+      message: "Drop the skill",
+      parents: [head],
+      files: { "AGENTS.md": "# Agents\n", ".agents/environment.json": SELF_FILING },
+    });
+    github.seedBranch("main", bare);
+    fakeSandbox().scriptPrepare({ headSha: bare });
+    seedPlanRun();
+    const run = await open(planTrigger("filing-8"));
+    await run.waitForStatus("errored");
+    expect(createdIssues()).toEqual([]);
+    expect((await filing().ledger()).normal).toBe(0);
   }, 120_000);
 });
