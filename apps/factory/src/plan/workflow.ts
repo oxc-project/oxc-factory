@@ -85,7 +85,6 @@ import {
   questionsOutputSchema,
   carriedQuestionsRound,
   planFields,
-  plannedFor,
   questionsRoundOf,
   type ApprovalRecord,
   type Board,
@@ -116,6 +115,7 @@ import {
 } from "./answers.ts";
 import {
   carryOutputSchema,
+  carrySettled,
   checkCarry,
   mergeAmend,
   mergeCarry,
@@ -219,7 +219,7 @@ import {
 } from "./status.ts";
 import { rejectedStep, trackSteps } from "./track-steps.ts";
 import { areaCounts, treePaths, type TreeRead } from "./count.ts";
-import { checkPlan, checkQuestions } from "./fit.ts";
+import { checkPlan, checkQuestions, type PreviousQuestions } from "./fit.ts";
 import {
   BUG_HAND_OFF,
   BUMP_HAND_OFF,
@@ -574,6 +574,21 @@ function timedOut(error: unknown, step: string | null): boolean {
   if (/timeout/i.test(String(name))) return true;
   // A prompt's error carries the planner's own text, which may mention a timeout.
   return !PLANNER_STEPS.has(step ?? "") && /\btimed out\b/i.test(String(message));
+}
+
+/**
+ * The previous board as the plan's checks read it (`PreviousQuestions`): its questions, answers
+ * and settled list, and the writers' comments that may reopen a settled question. Null when the
+ * run read no board. The checks read it whether or not the issue's title and body changed, so a
+ * dropped answer and a settled list past the cap are refused where the fix round can correct the
+ * output.
+ */
+function previousQuestions(
+  previousBoard: string | null,
+  direction: Direction,
+): PreviousQuestions | null {
+  const previous = previousAnswers(previousBoard);
+  return previous === null ? null : { previous, comments: direction.comments };
 }
 
 /**
@@ -1050,7 +1065,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * tasks, then, when it asks none, the plan itself in the same conversation. The plan is checked,
    * and published as a new revision on top of `boardTip` (the tip read before), with the previous
    * board's people's answers carried to the questions it asks again in the same words
-   * (`carryAnswers()`).
+   * (`carryAnswers()`), and its answered questions on the revision's settled list
+   * (`carrySettled()`).
    *
    * An answer run whose only change is task feedback carries the board instead
    * (`carriesOnlyFeedback()`): it asks no design question, and the planner returns just the tasks
@@ -1153,6 +1169,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       });
     }
 
+    // The previous board and the writers' comments, as the questions round and the plan checks
+    // read them (`previousQuestions()`).
+    const history = previousQuestions(previousBoard, direction);
+
     // The questions round: a plan that depends on a design decision asks it before it plans a
     // task, and publishes a questions revision instead.
     const asked = await this.#questionsRound(step, runId, {
@@ -1162,6 +1182,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       skill: skills.core,
       index: skills.index,
       previousBoard,
+      previous: history,
     });
     if (!asked.ok) return asked.result;
     if (asked.revision !== null) {
@@ -1198,7 +1219,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return read;
     });
     const first = await step.do("validate-plan", async () => {
-      const checked = checkPlan(output, policy.policy, root, counted.counts, counted.paths);
+      const checked = checkPlan(
+        output,
+        policy.policy,
+        root,
+        counted.counts,
+        counted.paths,
+        undefined,
+        history ?? undefined,
+      );
       log("plan", { runId, ...output, valid: checked.ok });
       if (!checked.ok) log("plan-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
       return checked;
@@ -1219,7 +1248,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         return read;
       });
       const second = await step.do("validate-fixed-plan", async () => {
-        const checked = checkPlan(fixed, policy.policy, root, fixedTree.counts, fixedTree.paths);
+        const checked = checkPlan(
+          fixed,
+          policy.policy,
+          root,
+          fixedTree.counts,
+          fixedTree.paths,
+          undefined,
+          history ?? undefined,
+        );
         log("plan", { runId, ...fixed, valid: checked.ok, attempt: 2 });
         if (!checked.ok) log("plan-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
         return checked;
@@ -1474,15 +1511,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       /** The extras `load_skill` answers from, as the questions prompt's `<skills>` block lists. */
       index: readonly SkillIndexEntry[];
       previousBoard: string | null;
+      /** The previous board and its writers' comments, when the run read one. */
+      previous: PreviousQuestions | null;
     },
   ): Promise<{ ok: true; revision: QuestionsRevision | null } | { ok: false; result: PlanResult }> {
     const repo = this.#repository;
     const previousRound = questionsRoundOf(input.previousBoard, input.direction.pin.sha256);
-    // A design question a writer already answered in the same words, for this title and body, is
-    // settled, not asked again: a round of only those plans the tasks (`checkQuestions()`).
-    const previous = plannedFor(input.previousBoard, input.direction.pin.sha256)
-      ? previousAnswers(input.previousBoard)
-      : null;
+    // A design question a writer already answered in the same words is settled, not asked again:
+    // a round of only those plans the tasks (`checkQuestions()`). The round reads the previous
+    // board whether or not the issue's title and body changed, as the carry does.
+    const previous = input.previous?.previous ?? null;
     const output = await step.prompt("questions", {
       prompt: questionsPrompt({
         repo,
@@ -1496,7 +1534,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "30 minutes",
     });
     const first = await step.do("validate-questions", async () => {
-      const checked = checkQuestions(output, previousRound, previous);
+      const checked = checkQuestions(output, previousRound, previous, input.previous);
       const settled = checked.ok && checked.revision === null && output.questions.length > 0;
       log("questions", { runId, ...output, valid: checked.ok, settled });
       if (!checked.ok) {
@@ -1511,7 +1549,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "20 minutes",
     });
     const second = await step.do("validate-fixed-questions", async () => {
-      const checked = checkQuestions(fixed, previousRound, previous);
+      const checked = checkQuestions(fixed, previousRound, previous, input.previous);
       const settled = checked.ok && checked.revision === null && fixed.questions.length > 0;
       log("questions", { runId, ...fixed, valid: checked.ok, attempt: 2, settled });
       if (!checked.ok) {
@@ -1537,7 +1575,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * design questions the task list depends on — on top of the board branch's tip, shows it in the
    * status comment, and labels the issue `plan: ready`, so a writer can answer its questions or
    * approve it. The previous board's people's answers are carried to the questions asked again in
-   * the same words (`carryAnswers()`); nothing is approved, so `plan: approved` goes.
+   * the same words (`carryAnswers()`), and every answered question rides the revision's settled
+   * list, whole with its answer, so `questions` asks only what is still open (`carrySettled()`);
+   * nothing is approved, so `plan: approved` goes.
    *
    * A carry re-plan's board comes ready-made (`mergeCarry()`): it is written as it is, but for
    * `planned_at`, which this run sets. Its questions, answers and questions round are the merge's,
@@ -1577,14 +1617,33 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           ? { merged: input.content.merged }
           : {
               ...input.content.plan,
-              // A tasks revision carries the answered design questions in the same words, with
-              // their kind, so their answers stay, and the direction's questions rounds, so a
-              // re-plan counts them.
+              // A tasks revision carries a design question's kind, and the direction's questions
+              // rounds, so a re-plan counts them; the carry below moves the answered ones onto
+              // the settled list.
               questions: carryQuestionKinds(previous, input.content.plan.questions),
               ...carriedQuestionsRound(input.previousBoard, direction.pin.sha256),
             };
     // Its own step, so a retried publish-board writes the very board it wrote before.
     const plannedAt = await step.do("planned-at", async () => new Date().toISOString());
+    // The revision's open questions and its settled list, composed from the previous board
+    // (`carrySettled()`): every answered question rides the settled list, whole with its answer,
+    // and `questions` holds only what is still open. Its own step, so a retried publish-board
+    // writes the same list.
+    const carried = await step.do("carry-settled", async () => {
+      // A carry re-plan's board is the merge itself: its settled list is the merge's.
+      if ("merged" in content) return null;
+      const settled = carrySettled({
+        previous: previous ?? { questions: [], answers: [] },
+        questions: content.questions,
+        comments: direction.comments,
+      });
+      log("settled", {
+        runId,
+        questions: settled.questions.length,
+        settled: settled.settled.length,
+      });
+      return settled;
+    });
     const published = await step.do("publish-board", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
       // Read again: the branch may have changed since load-direction.
@@ -1594,44 +1653,55 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       // A carry re-plan's board is the merge itself: its questions, its answers and its questions
       // round are the ones `mergeCarry()` kept, never carried again. Only `planned_at` is this
-      // run's, from the step above.
+      // run's, from the step above, and its settled list is named even when the board it merged
+      // was written before the list existed.
       let board: Board;
       if ("merged" in content) {
-        board = { ...content.merged, planned_at: plannedAt };
-      } else if ("phase" in content) {
-        board = {
-          version: 1,
-          repo,
-          issue: input.issue,
-          direction: direction.pin,
-          base_sha: headSha,
-          plan_run: runId,
-          planned_at: plannedAt,
-          phase: "questions",
-          questions_round: content.questions_round,
-          summary: content.summary,
-          questions: content.questions,
-          outline: content.outline,
-          out_of_scope: [],
-          tasks: [],
-          answers: carryAnswers(previous, content.questions, plannedAt),
-          replan: false,
-          answers_read_through: previous?.readThrough ?? 0,
-        };
+        board = { ...content.merged, settled: content.merged.settled ?? [], planned_at: plannedAt };
       } else {
-        board = {
-          version: 1,
-          repo,
-          issue: input.issue,
-          direction: direction.pin,
-          base_sha: headSha,
-          plan_run: runId,
-          planned_at: plannedAt,
-          ...content,
-          answers: carryAnswers(previous, content.questions, plannedAt),
-          replan: false,
-          answers_read_through: previous?.readThrough ?? 0,
-        };
+        // An answered question the planner returned in the same words rides `settled`, not
+        // `questions` (`carrySettled()`), and its answer goes with it, so `answers` holds one
+        // answer per open question only.
+        const questions = carried?.questions ?? content.questions;
+        const answers = carryAnswers(previous, questions, plannedAt);
+        const settled = carried?.settled ?? [];
+        board =
+          "phase" in content
+            ? {
+                version: 1,
+                repo,
+                issue: input.issue,
+                direction: direction.pin,
+                base_sha: headSha,
+                plan_run: runId,
+                planned_at: plannedAt,
+                phase: "questions",
+                questions_round: content.questions_round,
+                summary: content.summary,
+                questions,
+                outline: content.outline,
+                out_of_scope: [],
+                tasks: [],
+                answers,
+                settled,
+                replan: false,
+                answers_read_through: previous?.readThrough ?? 0,
+              }
+            : {
+                version: 1,
+                repo,
+                issue: input.issue,
+                direction: direction.pin,
+                base_sha: headSha,
+                plan_run: runId,
+                planned_at: plannedAt,
+                ...content,
+                questions,
+                answers,
+                settled,
+                replan: false,
+                answers_read_through: previous?.readThrough ?? 0,
+              };
       }
       // What the re-plan changed since the board it read, worked out here, where both boards
       // exist: field by field, never as a text compare, which would show a whole brief as changed.
@@ -1658,6 +1728,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         phase: board.phase ?? "tasks",
         tasks: board.tasks.length,
         questions: board.questions.length,
+        settled: board.settled?.length ?? 0,
       });
       return { ok: true as const, sha, board };
     });
@@ -1922,6 +1993,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         tasks: board.board.tasks,
         plannedAt: board.board.planned_at,
         feedback: board.board.feedback ?? [],
+        // An unrecorded reopen of a settled question is an answer given before the label.
+        ...(board.board.settled === undefined ? {} : { settled: board.board.settled }),
         expected: renderStatus({ repo, board: board.board, sha, branch, approval: null }),
         live: live?.body ?? null,
         quotes: replies.quotes,
@@ -2812,6 +2885,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         plannedAt: board.planned_at,
         feedback: board.feedback ?? [],
         phase: board.phase,
+        // A quote-reply of a settled question's line reopens it in place (`resolved.settled`).
+        ...(board.settled === undefined ? {} : { settled: board.settled }),
         edit: edit && writer ? { ...edit, sender } : null,
         comments: quotes,
       });
@@ -2849,6 +2924,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         board: {
           ...board,
           answers: resolved.answers,
+          // A reopen replaces a settled entry's answer in place: the spread of the old board
+          // would keep the answer it had.
+          settled: resolved.settled,
           ...(resolved.feedback.length > 0 ? { feedback: resolved.feedback } : {}),
           // A questions revision waits for its answers, not for a re-plan: it keeps its phase,
           // and the tasks run plans them once every design question has a writer's answer. A
