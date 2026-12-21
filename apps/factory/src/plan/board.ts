@@ -482,12 +482,13 @@ export interface Board extends ValidPlan {
   what_changed?: BoardChanges;
   /**
    * Which shortcut wrote the board without a planner run: `implement` for a board the factory
-   * wrote straight from the issue when a writer added `implement: run` (`implementBoard()`), and
-   * `bug` for one a bug hand-off wrote from the triage agent's investigation (`bugBoard()`).
-   * Absent for a planned board. Either way its area is every path (`IMPLEMENT_AREA`), and the
-   * build refuses the files an `implement: run` build refuses.
+   * wrote straight from the issue when a writer added `implement: run` (`implementBoard()`),
+   * `bug` for one a bug hand-off wrote from the triage agent's investigation (`bugBoard()`), and
+   * `bump` for one the weekly dependency upgrade's hand-off wrote (`bumpBoard()`), which the
+   * plan run approves itself. Absent for a planned board. Either way its area is every path
+   * (`IMPLEMENT_AREA`), and the build refuses the files an `implement: run` build refuses.
    */
-  source?: "implement" | "bug";
+  source?: "implement" | "bug" | "bump";
 }
 
 /** The board's file, alone in each revision's tree. */
@@ -1246,7 +1247,7 @@ const boardMeta = z.object({
     })
     .strict()
     .optional(),
-  source: z.enum(["implement", "bug"]).optional(),
+  source: z.enum(["implement", "bug", "bump"]).optional(),
 });
 
 type BoardMeta = z.infer<typeof boardMeta>;
@@ -1330,26 +1331,28 @@ const strictSettledEntry = z
 const strictSettled = z.array(strictSettledEntry).max(MAX_SETTLED);
 
 /**
- * The one task's area on a board a shortcut wrote (`source: "implement"` or `"bug"`): every path
- * (see `shortcutBoardErrors()`).
+ * The one task's area on a board a shortcut wrote (`source: "implement"`, `"bug"` or `"bump"`):
+ * every path (see `shortcutBoardErrors()`).
  */
 export const IMPLEMENT_AREA = "**";
 
 /** What a board a shortcut wrote is called in the checks' messages. */
-const SHORTCUT_NAME: Readonly<Record<"implement" | "bug", string>> = {
+const SHORTCUT_NAME: Readonly<Record<"implement" | "bug" | "bump", string>> = {
   implement: "an implement board",
   bug: "a bug board",
+  bump: "a bump board",
 };
 
 /**
- * Why a board with a `source` is not the one shape `implementBoard()` or `bugBoard()` writes: one
- * task, `t01`, with no dependencies and `IMPLEMENT_AREA` as its whole area, no questions, no
- * answers, and no re-plan. Its area names every path, but the build refuses the floor, the
- * policy's `triage_forbidden` and every file that runs in CI or at deploy (`implementForbidden()`
- * in `src/build/area.ts`), so the factory builds it: no other board gets an area this wide.
+ * Why a board with a `source` is not the one shape `implementBoard()`, `bugBoard()` or
+ * `bumpBoard()` writes: one task, `t01`, with no dependencies and `IMPLEMENT_AREA` as its whole
+ * area, no questions, no answers, and no re-plan. Its area names every path, but the build
+ * refuses the floor, the policy's `triage_forbidden` and every file that runs in CI or at deploy
+ * (`implementForbidden()` in `src/build/area.ts`), so the factory builds it: no other board gets
+ * an area this wide.
  */
 export function shortcutBoardErrors(
-  source: "implement" | "bug",
+  source: "implement" | "bug" | "bump",
   board: {
     tasks: readonly Record<string, unknown>[];
     questions: readonly unknown[];

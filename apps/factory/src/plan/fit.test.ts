@@ -544,6 +544,18 @@ function writerAnswer(id: string): BoardAnswer {
   };
 }
 
+describe("worstStatusBytes of a shortcut board", () => {
+  it("bounds a bump board as one approved as it is written, never the re-plan case", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const implement = worstStatusBytes({ ...checked.plan, source: "implement" });
+    expect(worstStatusBytes({ ...checked.plan, source: "bump" })).toBe(implement);
+    // A bug board can wait for a writer's approval, so its bound counts the feedback render.
+    expect(worstStatusBytes({ ...checked.plan, source: "bug" })).toBeGreaterThan(implement);
+  });
+});
+
 describe("checkPlan with a previous board", () => {
   /** q1 as the previous board asked it, and the answer a writer gave it. */
   const q1: BoardQuestion = {

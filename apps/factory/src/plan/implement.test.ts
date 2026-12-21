@@ -13,10 +13,12 @@ import { STATUS_BUDGET, worstStatusBytes } from "./fit.ts";
 import {
   BUG_HAND_OFF,
   bugBoard,
+  bumpBoard,
   changedAfterLabel,
   editedSinceLabel,
   implementBoard,
   type BugBoardInput,
+  type BumpBoardInput,
   type ImplementInput,
 } from "./implement.ts";
 import {
@@ -56,6 +58,13 @@ const BUG: BugHandOff = {
 };
 
 const bugInput: BugBoardInput = { ...input, runId: "bug-43-triage-43", bug: BUG };
+
+/** A week's bump board: the issue the cron files for it, at the same default head. */
+const bumpInput: BumpBoardInput = {
+  ...input,
+  runId: "bump-43-week-2026-12-08",
+  week: "2026-12-08",
+};
 
 describe("implementBoard", () => {
   it("writes one factory-built task with the whole area, which checkBoard accepts", () => {
@@ -222,6 +231,69 @@ describe("bugBoard", () => {
     // The shape is checked under the bug board's own name.
     expect(check({ ...good, tasks: [task, { ...task, id: "t02" }] })).toMatchObject({
       errors: ["board.json: a bug board has exactly one task, t01"],
+    });
+  });
+});
+
+describe("bumpBoard", () => {
+  const check = (board: unknown) => checkBoard(text(board), { repo: REPO, issue: 43 }, NO_POLICY);
+
+  it("writes the week's upgrade as one factory-built task with the whole area, which checkBoard accepts", () => {
+    const board = bumpBoard(bumpInput);
+    expect(board.source).toBe("bump");
+    expect(board.tasks).toHaveLength(1);
+    const [task] = board.tasks;
+    expect(task).toMatchObject({
+      id: "t01",
+      title: "Upgrade dependencies: week of 2026-12-08",
+      depends_on: [],
+      files: [IMPLEMENT_AREA],
+      build: "factory",
+      merge: "person",
+    });
+    expect(task!.brief).toContain(".agents/skills/bump-deps/SKILL.md");
+    expect(task!.brief).toContain("issue #43");
+    // Done items a reviewer checks without the skill in hand.
+    expect(task!.done.join("\n")).toContain("`vp run ready` passes");
+    expect(task!.done).toHaveLength(3);
+    expect(board.questions).toEqual([]);
+    expect(board.answers).toEqual([]);
+    expect(board.replan).toBe(false);
+    expect(check(board)).toEqual({ ok: true, board });
+  });
+
+  it("stays factory-built whatever the policy forbids, since the build refuses those paths", () => {
+    const policy: RepoPolicy = { ...NO_POLICY, triage_forbidden: ["apps/factory/src/"] };
+    const checked = checkBoard(text(bumpBoard(bumpInput)), { repo: REPO, issue: 43 }, policy);
+    expect(checked.ok && checked.board.tasks[0]!.build).toBe("factory");
+  });
+
+  it("fits its status comment, with one short task title", () => {
+    const board = bumpBoard(bumpInput);
+    expect(worstStatusBytes(board)).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(board.tasks[0]!.title.length).toBeLessThanOrEqual(100);
+  });
+
+  it("refuses any other shape, under the bump board's own name", () => {
+    const good = bumpBoard(bumpInput);
+    const task = good.tasks[0]!;
+    const tampered: Board[] = [
+      { ...good, tasks: [{ ...task, files: ["src/", IMPLEMENT_AREA] }] },
+      { ...good, tasks: [{ ...task, files: ["src/"] }] },
+      { ...good, tasks: [task, { ...task, id: "t02" }] },
+      { ...good, tasks: [{ ...task, id: "t02" }] },
+      { ...good, tasks: [{ ...task, depends_on: ["t01"] }] },
+      {
+        ...good,
+        questions: [{ id: "q1", text: "?", options: { a: "x", b: "y" }, recommended: "a" }],
+      },
+      { ...good, replan: true },
+      { ...good, tasks: [{ ...task, build: "person" }] },
+    ];
+    for (const board of tampered) expect(check(board).ok).toBe(false);
+    expect(check({ ...good, source: "planned" }).ok).toBe(false);
+    expect(check({ ...good, tasks: [task, { ...task, id: "t02" }] })).toMatchObject({
+      errors: ["board.json: a bump board has exactly one task, t01"],
     });
   });
 });

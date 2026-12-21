@@ -211,11 +211,12 @@ export interface BuildPromptInput {
    */
   answers?: readonly TaskAnswer[];
   /**
-   * The board's shortcut, when it has one: an `implement: run` board's task is the issue itself,
-   * and a bug hand-off's is the bug, whose brief is the triage agent's investigation. Both have
-   * every path but the ones the factory never commits from them as their area.
+   * The board's shortcut, when it has one: an `implement: run` board's task is the issue itself, a
+   * bug hand-off's is the bug, whose brief is the triage agent's investigation, and a bump board's
+   * is the week's dependency upgrade, whose brief is the bump-deps skill. Each has every path but
+   * the ones the factory never commits from it as its area.
    */
-  source?: "implement" | "bug";
+  source?: "implement" | "bug" | "bump";
   /**
    * The diff since the board's base, in the task's area, which the run read (`baseDiffSection()`):
    * absent for a review's or a writer's fix round, whose prompt is unchanged.

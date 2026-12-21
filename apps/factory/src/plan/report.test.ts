@@ -12,6 +12,7 @@ import { planOutputSchema, type Board, type BoardChanges, type SettledEntry } fr
 import type { PlannerCause, RefusalNote } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { STATUS_BUDGET } from "./fit.ts";
+import { BUMP_HAND_OFF, bumpBoard } from "./implement.ts";
 import { initialStatus } from "./status.ts";
 import { doneBoxes, doneLabel, shownStatus } from "./webhook.ts";
 import {
@@ -1093,6 +1094,51 @@ describe("renderStatus with a build status", () => {
     expect(body).toContain("Nothing is built yet.");
     expect(body).not.toContain("| State |");
     expect(shownStatus(body)).toBe(null);
+  });
+});
+
+describe("a bump board", () => {
+  const bump = bumpBoard({
+    repo: REPO,
+    issue: 42,
+    week: "2026-12-08",
+    direction: {
+      title: "Upgrade dependencies: week of 2026-12-08",
+      sha256: "a".repeat(64),
+      updated_at: "2026-12-08T00:00:00Z",
+    },
+    baseSha: "b".repeat(40),
+    runId: "bump-42-week-2026-12-08",
+    plannedAt: "2026-12-08T00:00:00Z",
+  });
+
+  it("renders the week's one task and the hand-off's own approval", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: bump,
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval: { by: BUMP_HAND_OFF, sha: SHA, commit: "c".repeat(40), at: "2026-12-08T10:00:00Z" },
+    });
+    expect(body).toContain("Upgrade dependencies: week of 2026-12-08");
+    expect(body).toContain("| factory | person |");
+    expect(body).toContain("**Approved** by `" + BUMP_HAND_OFF + "`");
+    expect(body).toContain("`plan: approved` added 2026-12-08T10:00:00Z");
+    // The hand-off approved it, so no writer is asked to.
+    expect(body).not.toContain("To approve this revision");
+    expect(body).toContain("Nothing is built yet.");
+  });
+
+  it("says nothing about a re-plan or a question, which it never has", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: bump,
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval: null,
+    });
+    expect(body).not.toContain("#### Questions");
+    expect(body).not.toContain("#### Task feedback");
   });
 });
 

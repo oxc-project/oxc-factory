@@ -91,18 +91,20 @@ export function boardTask(board: Board, id: string | undefined): BoardTask | nul
 }
 
 /**
- * The board's shortcut, when it has one (`source`): an `implement: run` board's or a bug
- * hand-off's, whose area is the whole repository.
+ * The board's shortcut, when it has one (`source`): an `implement: run` board's, a bug
+ * hand-off's or a bump board's, whose area is the whole repository.
  */
-function shortcutSource(board: Board): "implement" | "bug" | undefined {
-  return board.source === "implement" || board.source === "bug" ? board.source : undefined;
+function shortcutSource(board: Board): "implement" | "bug" | "bump" | undefined {
+  return board.source === "implement" || board.source === "bug" || board.source === "bump"
+    ? board.source
+    : undefined;
 }
 
 /**
  * The step budget the case's turn runs under, as the factory sets the turn's `maxSteps`: the
- * implement budget of the task's size on the board (the largest for an `implement: run` board or
- * a bug board, whose area is the whole repository, `implementStepBudget()`), or, for a case whose
- * board is missing, the case's cap.
+ * implement budget of the task's size on the board (the largest for an `implement: run` board, a
+ * bug board or a bump board, whose area is the whole repository, `implementStepBudget()`), or,
+ * for a case whose board is missing, the case's cap.
  */
 export function changeStepBudget(entry: ChangeCase, board: Board | null): number {
   if (board === null) return entry.caps.steps;
