@@ -21,6 +21,7 @@ import {
   type FixRefusal,
 } from "../fix-command.ts";
 import { describeError, log } from "../log.ts";
+import { fanOutMerged } from "../plan/merged.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import type { RepoPolicy } from "../policy.ts";
 import { mergeCommandProblem } from "../rebase/command.ts";
@@ -337,7 +338,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       merge = { status: "not-eligible", reason: posted.decision.reason };
     }
     // A merge by the App sends no webhook the relay forwards (`routeBuildClosed()` never sees it).
-    if (merge.status === "merged") await this.#handBack(step, "hand-back-merge", pr, runId);
+    if (merge.status === "merged") {
+      await this.#handBack(step, "hand-back-merge", pr, runId);
+      await this.#wakeBoards(step, pr, runId);
+    }
     // What GitHub reported of the merge, never what the merge call returned: the queue's head
     // moves on to its next entry on it.
     if (order.queued) await this.#handBackQueue(step, pr.number, pr.headSha, runId, merge, order);
@@ -802,6 +806,38 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       })
       .catch(() => {
         // The step's own error is recorded with the run; the next advance reads the same.
+      });
+  }
+
+  /**
+   * Wakes every open approved board after a merge the relay never forwards: the fan-out
+   * `src/index.ts` runs for a delivery (`fanOutMerged()`), for a pull request merged into the plan
+   * repository's default branch, named after this run so a replay starts no second advance. Best
+   * effort, as `#handBack()` is: a failed wake never fails the run, and the boards' next advance
+   * reads the same.
+   */
+  async #wakeBoards(step: ThinkWorkflowStep, pr: PullRequestContext, runId: string): Promise<void> {
+    if (!servesRepository(this.env.PLAN_REPO, this.#repository)) return;
+    await step
+      // No retries: a wake that fails is logged with the run, and every board's own next advance
+      // reads the default branch again.
+      .do("wake-boards", async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        // The default branch as it is now, never the payload's or the review's read of it.
+        const { data } = await github.rest.repos.get({ ...this.#repo });
+        if (pr.baseRef !== data.default_branch) return;
+        const result = await fanOutMerged({
+          github,
+          repo: this.#repository,
+          merged: { number: pr.number, headRef: pr.headRef, body: pr.body },
+          deliveryId: `${runId}-merged`,
+          wake: async (trigger) =>
+            (await planAgent(this.env, this.#repository, trigger.issue)).enqueueIfIdle(trigger),
+        });
+        log("plan-fan-out", { runId, pr: pr.number, ...result });
+      })
+      .catch(() => {
+        // The step's own error is recorded with the run; the boards' next advance reads the same.
       });
   }
 
