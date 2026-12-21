@@ -4,10 +4,21 @@
  * whatever report the model gives then. Pure, so it is unit-tested.
  */
 import type { BoardTask } from "../plan/board.ts";
-import type { FixCause } from "../plan/schedule.ts";
+import { BUILD_STEP_MS, FIX_STEP_MS, type FixCause } from "../plan/schedule.ts";
 
 /** Steps for a build or fix round's `implement` turn, by the task's size on the board. */
 export const STEP_BUDGETS: Readonly<Record<BoardTask["size"], number>> = { S: 100, M: 175, L: 250 };
+
+/**
+ * Steps for a bump task's `implement` turn: the weekly dependency upgrade moves many versions and
+ * the lockfile with them, and reads release notes for each major one, so it gets the largest
+ * budget whatever the task's size on the board (a bump board's task is `M`). The old bump-deps run
+ * allowed its upgrade turn three hours, which `BUMP_STEP_MS` keeps.
+ */
+export const BUMP_STEP_BUDGET = 250;
+
+/** The bump task's `implement` phase, in all: the three hours the old bump-deps upgrade turn had. */
+export const BUMP_STEP_MS = 3 * 60 * 60 * 1000;
 
 /** Steps for the `fix-gate` turn, which fixes one failed `vp run ready` on a change already made. */
 export const GATE_STEP_BUDGET = 80;
@@ -42,7 +53,8 @@ export const FIX_STEP_BUDGETS: Readonly<Record<BoardTask["size"], number>> = {
 /**
  * The `implement` turn's budget. An `implement: run` board's or a bug hand-off's one task is the
  * issue or the bug as written, which no planner sized (its board says `M`), and its area is the
- * whole repository, so it gets the largest. A review's or a writer's fix round gets
+ * whole repository, so it gets the largest. A bump task gets `BUMP_STEP_BUDGET`, the largest too,
+ * since a weekly upgrade is never small. A review's or a writer's fix round gets
  * `FIX_STEP_BUDGETS`; a conflict's round rebuilds the task on the new default head, so it gets
  * the build's.
  */
@@ -50,9 +62,30 @@ export function implementStepBudget(
   task: Pick<BoardTask, "size">,
   wide: boolean,
   fix: FixCause | null = null,
+  /** The board is a bump board's (`source: "bump"`), whose task is the weekly upgrade. */
+  bump = false,
 ): number {
+  if (bumpPhase(fix, bump)) return BUMP_STEP_BUDGET;
   const budgets = fix === "review" || fix === "writer" ? FIX_STEP_BUDGETS : STEP_BUDGETS;
   return budgets[wide ? "L" : task.size];
+}
+
+/**
+ * Whether the implement phase is a bump task's own: its first turn, or the rebuild a conflict
+ * needs. A review's or a writer's round changes what is already there, and keeps a fix's budget.
+ */
+function bumpPhase(fix: FixCause | null, bump: boolean): boolean {
+  return bump && fix !== "review" && fix !== "writer";
+}
+
+/**
+ * The implement phase's time limit, matching `implementStepBudget()`: a bump task's first turn and
+ * its conflict rebuild get `BUMP_STEP_MS`, a review's or a writer's round `FIX_STEP_MS`, and any
+ * other build `BUILD_STEP_MS`.
+ */
+export function implementStepMs(fix: FixCause | null = null, bump = false): number {
+  if (bumpPhase(fix, bump)) return BUMP_STEP_MS;
+  return fix ? FIX_STEP_MS : BUILD_STEP_MS;
 }
 
 /**
