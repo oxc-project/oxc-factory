@@ -66,10 +66,25 @@ describe("the factory's bundled skills", () => {
     }
   });
 
-  it("answers for a core path with the bundled skill that mirrors it", () => {
+  it("ships a default for every core path", () => {
+    expect(CORE_SKILL_PATHS).toHaveLength(7);
     for (const core of CORE_SKILL_PATHS) {
       const file = factoryCoreSkill(core);
-      if (file !== null) expect(file.path).toBe(core);
+      expect(file, core).not.toBeNull();
+      expect(file?.path).toBe(core);
+      expect(file?.source).toBe("factory");
+    }
+    expect(factoryCoreSkill(".agents/skills/captain/answer/SKILL.md")?.text).toMatch(
+      /^---\nname: answer\n/,
+    );
+  });
+
+  it("keeps every default's description within the cap as written, not cut", () => {
+    for (const core of CORE_SKILL_PATHS) {
+      const text = factoryCoreSkill(core)?.text ?? "";
+      const description = /^description: (.*)$/m.exec(text)?.[1] ?? "";
+      expect(description, core).not.toBe("");
+      expect(description.length, core).toBeLessThanOrEqual(MAX_DESCRIPTION_CHARS);
     }
   });
 });
