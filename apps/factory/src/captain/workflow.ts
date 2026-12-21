@@ -260,8 +260,9 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
   async #answer(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<CaptainResult> {
     const repo = this.#repository;
 
-    // The comment, read live by its id: never the payload's text. A request that does not stand
-    // ends the run with no reply, so nobody can make the App comment on demand.
+    // The comment, read live by its id: never the payload's text. A request that does not stand,
+    // or one whose body changed since the delivery (the trigger carries its hash), ends the run
+    // with no reply, so nobody can make the App comment on demand.
     const loaded = await step.do(
       "load-request",
       GITHUB_RETRY,
@@ -272,6 +273,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
           issue: trigger.issue,
           kind: trigger.kind,
           comment: trigger.comment,
+          bodyHash: trigger.bodyHash,
         });
         if ("problem" in read) return { refused: read.problem };
         log("request-loaded", {
