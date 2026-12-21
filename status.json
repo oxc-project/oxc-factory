@@ -128,6 +128,7 @@
           "apps/factory/src/plan/workflow.ts",
           "apps/factory/src/workers-test/cloudflare.config.ts",
           "apps/factory/src/workers-test/fakes/github.ts",
+          "apps/factory/src/workers-test/fakes/runs.test.ts",
           "apps/factory/src/workers-test/runner/prepare.test.ts",
           "apps/factory/src/workers-test/webhook/webhook.test.ts",
           "apps/factory/src/workers-test/worker.ts",
@@ -139,6 +140,8 @@
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/re-review.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/repositories.test.ts",
+          "apps/factory/src/workers-test/workflows/second.test.ts",
           "apps/factory/src/workers-test/workflows/sibling-merge.test.ts",
           "apps/factory/src/workers-test/workflows/weekly.test.ts"
         ],
@@ -164,6 +167,7 @@
           "apps/factory/src/plan/workflow.ts",
           "apps/factory/src/workers-test/cloudflare.config.ts",
           "apps/factory/src/workers-test/fakes/github.ts",
+          "apps/factory/src/workers-test/fakes/runs.test.ts",
           "apps/factory/src/workers-test/runner/prepare.test.ts",
           "apps/factory/src/workers-test/webhook/webhook.test.ts",
           "apps/factory/src/workers-test/worker.ts",
@@ -175,6 +179,8 @@
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/re-review.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/repositories.test.ts",
+          "apps/factory/src/workers-test/workflows/second.test.ts",
           "apps/factory/src/workers-test/workflows/sibling-merge.test.ts",
           "apps/factory/src/workers-test/workflows/weekly.test.ts"
         ],
