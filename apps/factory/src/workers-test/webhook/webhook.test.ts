@@ -13,7 +13,16 @@
  */
 import { env, exports } from "cloudflare:workers";
 import type { WorkflowIntrospector } from "cloudflare:test";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 import { planCommandSha256 } from "../../plan/amend-command.ts";
 import { type PlanTrigger, planRunId } from "../../plan/webhook.ts";
 import { rebaseRunId, type Trigger as RebaseTrigger } from "../../rebase/webhook.ts";
@@ -125,6 +134,11 @@ afterEach(async () => {
 describe("POST /webhook in the Workers runtime", () => {
   it("starts the plan agent's run from a signed plan: run delivery", async () => {
     const github = fakeGitHub();
+    // The delivery reads the repository's config, from its default branch's head.
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed the repository", files: { "README.md": "" } }),
+    );
     github.seedIssue({ number: ISSUE, title: "Plan this direction", labels: ["plan: run"] });
     const trigger: PlanTrigger = {
       issue: ISSUE,
@@ -158,6 +172,10 @@ describe("POST /webhook in the Workers runtime", () => {
 
   it("starts an amend run from a writer's /plan comment, which answers it on an issue with no board", async () => {
     const github = fakeGitHub();
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed the repository", files: { "README.md": "" } }),
+    );
     github.seedIssue({ number: ISSUE, title: "Plan this direction", labels: ["plan: approved"] });
     const body = "/plan drop t02";
     // The comment the run re-reads by its id: the delivery's payload is never read.
@@ -203,9 +221,13 @@ describe("POST /webhook in the Workers runtime", () => {
       reason: "the issue has no approved board",
       comment: expect.stringContaining(`/issues/${ISSUE}#issuecomment-`),
     });
-    // Its only writes are the App's installation token, which every read needs, and the one note.
+    // Its only writes are the tokens the delivery's config read and the run's reads take, each
+    // revoked after its read, and the one note.
     const writes = github.requests.filter(
-      (request) => request.method !== "GET" && !request.url.endsWith("/access_tokens"),
+      (request) =>
+        request.method !== "GET" &&
+        !request.url.endsWith("/access_tokens") &&
+        !request.url.endsWith("/installation/token"),
     );
     expect(writes).toEqual([
       { method: "POST", url: expect.stringContaining(`/repos/${REPO}/issues/${ISSUE}/comments`) },
@@ -379,6 +401,55 @@ describe("POST /webhook in the Workers runtime", () => {
     const ignored = await post(comment(IGNORED_DELIVERY));
     expect(await ignored.json()).toMatchObject({ disposition: "ignored" });
     expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("ignores a delivery for an agent the repository turns off, and says so in the log", async () => {
+    // The repository turns two agents off in its config: their deliveries start nothing, and the
+    // log names the switch that turned each one away.
+    const github = fakeGitHub();
+    github.seedBranch(
+      "main",
+      await github.seedCommit({
+        message: "Turn two agents off",
+        files: {
+          ".agents/environment.json": JSON.stringify({
+            setup: "true",
+            agents: { plan: false, triage: false },
+          }),
+        },
+      }),
+    );
+    github.seedIssue({ number: ISSUE, title: "Plan this direction", labels: ["plan: run"] });
+    const logs: Record<string, unknown>[] = [];
+    vi.spyOn(console, "log").mockImplementation((entry?: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    introspectors = await trackEveryWorkflow();
+
+    const plan = await post({ event: "issues", deliveryId: PLAN_DELIVERY, payload: planLabeled() });
+    expect(plan.status).toBe(202);
+    expect(await plan.json()).toEqual({
+      disposition: "ignored",
+      reason: "the repository turns plan off",
+    });
+
+    const triage = await post({
+      event: "issues",
+      deliveryId: TRIAGE_DELIVERY,
+      payload: opened(REPO),
+    });
+    expect(triage.status).toBe(202);
+    expect(await triage.json()).toEqual({
+      disposition: "ignored",
+      reason: "the repository turns triage off",
+    });
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "agent-off", agent: "plan", repo: REPO }),
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "agent-off", agent: "triage", repo: REPO }),
+    );
   });
 
   it("refuses an unsigned delivery and starts nothing", async () => {
