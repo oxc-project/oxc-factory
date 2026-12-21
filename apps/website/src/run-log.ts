@@ -162,6 +162,165 @@ export function skillLines(name: string, fields: Record<string, unknown>): strin
   }
 }
 
+/** A commit's short form, as GitHub shows it: the first seven characters. */
+function shortSha(sha: string): string {
+  return sha.length > 7 ? sha.slice(0, 7) : sha;
+}
+
+/** `2026-12-08 10:00 UTC` for an epoch-millisecond time, or "" when the value is not one. */
+function utcMinute(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "";
+  const date = new Date(value);
+  // A finite number can still be past a date's range, and `toISOString()` throws on that.
+  if (Number.isNaN(date.getTime())) return "";
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** The `#12, #14` list of the issues a sweep event names, or "" when it names none. */
+function issueList(value: unknown): string {
+  return items(value)
+    .filter((one): one is number => typeof one === "number" && Number.isFinite(one))
+    .map((issue) => `#${issue}`)
+    .join(", ");
+}
+
+/** The issue number a field holds, or null when it is not one. */
+function issueOf(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** The `sweep-main` event: what the default branch's checks said, and the hold's judgement. */
+function mainReadLine(fields: Record<string, unknown>): string | null {
+  const repo = asString(fields.repo);
+  const state = asString(fields.state);
+  if (!repo || !state) return null;
+  const facts: string[] = [];
+  const sha = asString(fields.sha);
+  if (sha) facts.push(`at ${shortSha(sha)}`);
+  const head = asString(fields.head);
+  if (head === "") facts.push("the head could not be read");
+  else if (head !== sha) facts.push(`the head moved to ${shortSha(head)}`);
+  if (fields.filing === false) facts.push("self filing off");
+  if (fields.held === true) facts.push("new builds held");
+  if (fields.released === true) facts.push("the hold released");
+  return `${repo}: main ${state}${facts.length === 0 ? "" : ` (${facts.join(", ")})`}`;
+}
+
+/** What each of the filing step's actions did, in words a reader of the log follows. */
+const FILED_VERBS: Readonly<Record<string, string>> = {
+  open: "filed as",
+  comment: "commented on",
+  reopen: "reopened",
+  // A `record` is the day's cap turning the report away, or an issue that already took today's
+  // comment (`filingDecision()`), and the event logs no reason: name neither of them.
+  record: "recorded without a new issue",
+  wait: "waiting to file",
+};
+
+/** The `sweep-filed` event: the kind of report the sweep filed, and what it did with it. */
+function filedLine(fields: Record<string, unknown>): string | null {
+  const repo = asString(fields.repo);
+  const kind = asString(fields.kind);
+  if (!repo || !kind) return null;
+  // The step logs a null action when the repository files nothing (`agents.self_filing` off).
+  if (fields.action === null) return `${repo}: ${kind} filed nothing (self filing off)`;
+  const verb = FILED_VERBS[asString(fields.action)];
+  if (verb === undefined) return null;
+  const issue = issueOf(fields.issue);
+  return `${repo}: ${kind} ${verb}${issue === null ? "" : ` #${issue}`}`;
+}
+
+/** The `sweep-kept` event: the reports the day's cap turned away, each with its kind and time. */
+function keptLines(fields: Record<string, unknown>): string[] | null {
+  const repo = asString(fields.repo);
+  const reports = fields.reports;
+  if (!repo || !Array.isArray(reports)) return null;
+  const lines = [
+    reports.length === 0
+      ? `${repo}: no report kept over the day's cap`
+      : `${repo}: ${counted(reports.length, "report")} kept over the day's cap`,
+  ];
+  for (const report of reports) {
+    if (!isRecord(report)) continue;
+    const kind = asString(report.kind);
+    const title = asString(report.title);
+    const text = kind === "" ? title : title === "" ? kind : `${kind}: ${title}`;
+    if (text === "") continue;
+    const at = utcMinute(report.at);
+    lines.push(at === "" ? text : `${at}  ${text}`);
+  }
+  return lines;
+}
+
+/** The `sweep-release` event: the boards the release woke, and those it left to their advance. */
+function releaseLine(fields: Record<string, unknown>): string | null {
+  const repo = asString(fields.repo);
+  if (!repo) return null;
+  const facts: string[] = [];
+  const started = issueList(fields.started);
+  if (started !== "") facts.push(`started ${started}`);
+  const busy = items(fields.busy).length;
+  if (busy > 0) facts.push(`${counted(busy, "board")} busy`);
+  const failed = items(fields.failed).length;
+  if (failed > 0) facts.push(`${counted(failed, "board")} failed to start`);
+  return facts.length === 0
+    ? `${repo}: released the hold, waking no board`
+    : `${repo}: released the hold: ${facts.join(", ")}`;
+}
+
+/** The `sweep-env` event: whether the stored environment failures say the environment is broken. */
+function environmentLine(fields: Record<string, unknown>): string | null {
+  const repo = asString(fields.repo);
+  if (!repo) return null;
+  return fields.broken === true
+    ? `${repo}: the environment is broken`
+    : `${repo}: the environment is not broken`;
+}
+
+/** The `sweep-close-main` event: the `main:red` issue the release closed, or that it found none. */
+function closeMainLine(fields: Record<string, unknown>): string | null {
+  const repo = asString(fields.repo);
+  if (!repo) return null;
+  const issue = issueOf(fields.issue);
+  return issue === null
+    ? `${repo}: no main:red issue to close`
+    : `${repo}: closed the main:red issue #${issue}`;
+}
+
+/** The `sweep-no-repository` event: a tick with no repository to sweep. */
+function noRepositoryLine(fields: Record<string, unknown>): string | null {
+  const tick = utcMinute(fields.tick);
+  return tick === "" ? "no repository to sweep" : `no repository to sweep at ${tick}`;
+}
+
+/**
+ * The readable lines for an event about a sweep, or null for any other event: the default branch
+ * read and the hold's judgement, each report the sweep filed, the reports the day's cap kept, the
+ * boards a release woke, the environment's state, and the `main:red` issue it closed. The fields
+ * are the ones `sweep/workflow.ts` logs; a shape this does not know reads as its fields.
+ */
+export function sweepLines(name: string, fields: Record<string, unknown>): string[] | null {
+  const one = (line: string | null) => (line === null ? null : [line]);
+  switch (name) {
+    case "sweep-main":
+      return one(mainReadLine(fields));
+    case "sweep-filed":
+      return one(filedLine(fields));
+    case "sweep-kept":
+      return keptLines(fields);
+    case "sweep-release":
+      return one(releaseLine(fields));
+    case "sweep-env":
+      return one(environmentLine(fields));
+    case "sweep-close-main":
+      return one(closeMainLine(fields));
+    case "sweep-no-repository":
+      return one(noRepositoryLine(fields));
+    default:
+      return null;
+  }
+}
+
 /** Keeps this run's structured logs and the platform events worth seeing; drops the rest. */
 export function toLogEntry(event: TelemetryEvent, runId: string): LogEntry | null {
   const { source } = event;
@@ -193,9 +352,9 @@ export function toLogEntry(event: TelemetryEvent, runId: string): LogEntry | nul
       };
     }
     const hasFields = Object.keys(fields).length > 0;
-    const lines = skillLines(name, fields);
-    // A skill event's lines say all its fields say, so the page shows the lines alone. A turn's
-    // end keeps its fields: they are its numbers, and the line only names the skills it loaded.
+    const lines = skillLines(name, fields) ?? sweepLines(name, fields);
+    // An event's lines say all its fields say, so the page shows the lines alone. A turn's end
+    // keeps its fields: they are its numbers, and the line only names the skills it loaded.
     const keepsFields = name === "turn-end";
     return {
       id,
