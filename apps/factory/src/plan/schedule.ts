@@ -7,6 +7,7 @@
  * `advance` run) gathers the facts and does the actions in steps.
  */
 import type { FailureWhy } from "../build/progress.ts";
+import type { CheckState } from "../filing/report.ts";
 import type { FixRefusal } from "../fix-command.ts";
 import type { FindingCounts } from "../review/planned.ts";
 import type { Board } from "./board.ts";
@@ -77,9 +78,10 @@ export const STATUS_CAPS = {
  *
  * A failure also carries what the run recorded of it, when it did (`Builder.outcome()`): `why`,
  * the typed failure from the task's progress record (`FailureWhy`), which the advance files from
- * (`failureReports()`), and `base`, the commit the run was based on. Both are optional: a run that
- * ended without a record has neither, and no run records its base until t06 does. Neither decides
- * anything here.
+ * (`failureReports()`), and `base`, the commit the run was based on (`RunProgress.baseSha`). Both
+ * are optional: a run that ended without a record has neither. `why` names the failure the
+ * advance files; `base` is what the advance reads the base's checks for on a gate failure
+ * (`TaskFacts.base`).
  */
 export type RunOutcome =
   | { kind: "none" }
@@ -157,10 +159,32 @@ export interface ReviewedPull {
   counts: FindingCounts | null;
 }
 
+/**
+ * What the advance read of a failed run's base (`TaskFacts.base`), on a gate failure and only
+ * then: a red base is the default branch's fault, not the task's, so the scheduler spends no retry
+ * and no round on it.
+ */
+export interface BaseFacts {
+  /** The commit the run was based on (`RunOutcome.failed.base`). */
+  sha: string;
+  /** What the checks on `sha` said: red, green, or unknown (a rate-limited or failed read). */
+  state: CheckState;
+  /**
+   * The default branch's current head, read when `state` is red: what the hold is judged by, and
+   * the head a task's one free retry is granted for. Null when it was not read.
+   */
+  main: { head: string; state: CheckState } | null;
+}
+
 export interface TaskFacts {
   run: RunOutcome;
   pr: PullFacts | null;
   review: ReviewVerdict;
+  /**
+   * What the advance read of the base a failed run of the task was based on (`BaseFacts`), when
+   * the run failed its gate: absent on every other run, and on one that recorded no base.
+   */
+  base?: BaseFacts;
   /**
    * The findings the review of `pr.head` posted, when `Builder.review()` read a recorded verdict:
    * null for one recorded before the factory kept them, and absent when no review of the head
@@ -199,6 +223,7 @@ export interface TaskFacts {
  *   unanswered, as a request that no longer stands is.
  * - `merged`: what the advance's one compare of the board's `base_sha` with the default branch
  *   head found reached it since, minus the files of the board's own work (`MergedWork`).
+ * - `hold`: whether new builds and fix rounds wait while the default branch is red (`hold`).
  * A task the map leaves out has no run, pull request or review; a read that fails must fail the
  * step, never leave a task out.
  */
@@ -215,6 +240,15 @@ export interface BoardFacts {
    * reached it since, minus the files of the board's own work (`MergedWork`).
    */
   merged: MergedWork;
+  /**
+   * Whether new builds and fix rounds wait, because the default branch's own checks are red: the
+   * advance reads the filing object's red-main record (`mainHeld()` in `filing/main.ts`), and a
+   * red read on a gate failure starts it too. While it holds, a lost run's trigger is still sent
+   * again, running runs finish and their sandbox time still counts, and a writer's `/fix` that
+   * `writerFix()` grants waits in the task's status for the release. False with
+   * `agents.self_filing` off: there is no hold then.
+   */
+  hold: boolean;
 }
 
 /**
@@ -308,11 +342,56 @@ function roundOf(task: TaskStatus): number {
   return task.fix_rounds + task.conflict_rounds;
 }
 
-/** What the rounds of `cause` have spent on the task, and their cap. */
+/** The rounds of `cause` the task has given back: 0 when it gave none back, or an older status. */
+function givenBack(task: TaskStatus, cause: FixCause | null): number {
+  return cause === "conflict"
+    ? (task.conflict_rounds_given_back ?? 0)
+    : (task.fix_rounds_given_back ?? 0);
+}
+
+/**
+ * What the rounds of `cause` have spent on the task, and their cap: the rounds dispatched minus
+ * the ones given back, since a round given back is not spent (`TaskStatus`).
+ */
 function roundsOf(task: TaskStatus, cause: FixCause | null): { spent: number; cap: number } {
   return cause === "conflict"
-    ? { spent: task.conflict_rounds, cap: MAX_CONFLICT_ROUNDS }
-    : { spent: task.fix_rounds, cap: MAX_FIX_ROUNDS };
+    ? { spent: task.conflict_rounds - givenBack(task, cause), cap: MAX_CONFLICT_ROUNDS }
+    : { spent: task.fix_rounds - givenBack(task, cause), cap: MAX_FIX_ROUNDS };
+}
+
+/**
+ * The task with one round of `cause` given back: a round that failed because the default branch
+ * was red is not the task's fault, so it spends none of its cap. The counters themselves only go
+ * up, since a round number names a run (`buildRunId()`'s `-f${round}`).
+ */
+function giveBack(task: TaskStatus, cause: FixCause | null): void {
+  if (cause === "conflict") task.conflict_rounds_given_back = givenBack(task, cause) + 1;
+  else task.fix_rounds_given_back = givenBack(task, cause) + 1;
+}
+
+/**
+ * Whether `base`, the base a failed run was based on, is red: the default branch's own checks
+ * failed there, so the failure is not the task's. An unknown read (a rate-limited one included)
+ * is not red: the scheduler goes on as it always did.
+ */
+function redBase(base: BaseFacts | undefined): boolean {
+  return base?.state === "red";
+}
+
+/**
+ * Whether a failed run based on a red base spends no retry: it does not, unless the base was red
+ * but the default branch's head is green again and this task's one free retry for that head was
+ * already granted. A red base whose head is not green (red, unknown, or not read) is still the
+ * default branch's fault. The head a free retry is granted for is kept in the status
+ * (`TaskStatus.free_retry`), so a task gets at most one for each head.
+ */
+function freeRetry(task: TaskStatus, base: BaseFacts | undefined): boolean {
+  if (!redBase(base)) return false;
+  const main = base!.main;
+  if (main === null || main.state !== "green") return true;
+  if (task.free_retry === main.head) return false;
+  task.free_retry = main.head;
+  return true;
 }
 
 function toPerson(task: TaskStatus, reason: string, notices: Notice[]): void {
@@ -399,7 +478,8 @@ function writerFix(
   if (built === "person") return { kind: "refuse", reason: "person" };
   if (task.state === "fixing") return { kind: "refuse", reason: "running" };
   if (task.state === "needs-person") {
-    if (task.fix_rounds >= MAX_FIX_ROUNDS) return { kind: "refuse", reason: "cap" };
+    // The rounds spent, minus the ones given back: a round given back is not spent.
+    if (roundsOf(task, null).spent >= MAX_FIX_ROUNDS) return { kind: "refuse", reason: "cap" };
     // Its pull request, read live: still open, and holding only the App's commits, so the round
     // moves the branch over nothing of anyone else's (the round checks both again).
     if (!pr || pr.number !== task.pr || pr.state !== "open") {
@@ -409,7 +489,7 @@ function writerFix(
     return { kind: "grant", id: task.id };
   }
   if (task.state !== "in-review" && task.state !== "ready") return { kind: "ignore" };
-  if (task.fix_rounds >= MAX_FIX_ROUNDS) return { kind: "refuse", reason: "cap" };
+  if (roundsOf(task, null).spent >= MAX_FIX_ROUNDS) return { kind: "refuse", reason: "cap" };
   if (wantsFix.has(task.id)) return { kind: "ignore" };
   return { kind: "grant", id: task.id };
 }
@@ -496,8 +576,15 @@ function reviewsOf(
  * request closes its task out (`facts.personMerge`), a task a writer closed out is merged if the
  * status passed in showed its box, the board is done when every task is merged, and stops when its
  * sandbox time reaches the budget.
+ * A gate failure is judged by the base the run was based on (`TaskFacts.base`): a red base is
+ * the default branch's fault, so the task spends no retry and the round spends no round, and the
+ * task waits for the hold to release. On a red base whose head is green again, a task gets one
+ * free retry for that head (`TaskStatus.free_retry`). A green or unknown base reads as it always
+ * did: the retry is spent.
  * Only then, while the board builds, are fix rounds and builds started, in board order, up to
- * `MAX_RUNNING_TASKS` running;
+ * `MAX_RUNNING_TASKS` running; while `facts.hold` says the default branch is red, nothing new
+ * starts: a lost run's trigger is still sent again, running runs finish, and a writer's granted
+ * `/fix` waits in the task's status for the release;
  * a task starts once every task it depends on is merged. A writer's `/fix` (`facts.fixRequest`)
  * takes a round on the task whose status names its pull request; one that starts nothing is
  * answered on the pull request, or ignored when a round it asked for runs anyway. A granted one
@@ -557,6 +644,8 @@ export function nextActions(
           failures: MAX_RETRIES,
           fix_rounds: 0,
           conflict_rounds: 0,
+          fix_rounds_given_back: 0,
+          conflict_rounds_given_back: 0,
         });
         Object.assign(task, { pr: null, head: null, reason: null });
         delete task.already_done_claim;
@@ -607,7 +696,18 @@ export function nextActions(
           task.already_done_claim = true;
           continue;
         }
+        const base = factsOf(task.id).base;
         if (fixing) {
+          // A round that failed because the default branch was red is not the task's fault: it
+          // gets its round back and goes back to review, and the task is observed again, as after
+          // a round a retry may change.
+          if (redBase(base)) {
+            giveBack(task, fixCause);
+            task.state = "in-review";
+            const cause = observePull(task, pr, review, notices);
+            if (cause) wantsFix.set(task.id, cause);
+            continue;
+          }
           // A review's or a conflict's round that failed in a way a retry may change takes another
           // round while rounds are left, if its pull request still wants one: it is observed
           // again, like a task in review. Not when its branch moved off the head the round started
@@ -625,6 +725,12 @@ export function nextActions(
             toPerson(task, `fix round ${roundOf(task)} failed`, notices);
           }
         } else {
+          // A build that failed because the default branch was red spends no retry either: it
+          // goes back to `waiting`, and the hold keeps it there until main is green again.
+          if (freeRetry(task, base)) {
+            Object.assign(task, { state: "waiting", pr: null, head: null });
+            continue;
+          }
           task.failures += 1;
           if (run.retry && task.failures <= MAX_RETRIES) {
             Object.assign(task, { state: "waiting", pr: null, head: null });
@@ -802,6 +908,14 @@ export function nextActions(
         continue;
       }
       const cause = wantsFix.get(task.id);
+      if (facts.hold) {
+        // The default branch is red: nothing new starts. A writer's granted `/fix` waits for the
+        // release in the task's status, as one with no free slot does, and every other round is
+        // decided again on a later advance.
+        const request = granted.get(task.id);
+        if (cause === "writer" && request) stillWaiting.set(task.id, request);
+        continue;
+      }
       if (running >= MAX_RUNNING_TASKS) {
         // No slot: a writer's granted request waits for one in the task's status.
         const request = granted.get(task.id);

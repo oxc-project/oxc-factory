@@ -12,7 +12,7 @@ import {
   type LiveRun,
   type RunRecord,
 } from "./outcome.ts";
-import { applyProgress, type TaskProgress } from "./progress.ts";
+import { applyProgress, runBaseOf, type TaskProgress } from "./progress.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { recordedReport, type BuildReport, type RecordedReport } from "./report.ts";
 import { buildRunId, type LegacyBuildTrigger } from "./trigger.ts";
@@ -163,18 +163,28 @@ export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
     approvedAt: number,
   ): Promise<RunOutcome> {
     const current = await this.#run(runId);
+    const progress = (await this.ctx.storage.get<TaskProgress>(PROGRESS_KEY)) ?? null;
     // The legacy id is read only when the new one shows nothing, so a failed read of it never
     // fails an advance whose run is known.
     if (current.recorded || current.live.status !== "missing") {
-      return runOutcome(current.recorded, current.live);
+      return this.#based(runOutcome(current.recorded, current.live), runBaseOf(progress, runId));
     }
     const legacy = await this.#run(legacyRunId);
-    const progress = (await this.ctx.storage.get<TaskProgress>(PROGRESS_KEY)) ?? null;
     const createdAt = this.getWorkflow(legacyRunId)?.createdAt?.getTime() ?? null;
     const proven =
       (progress?.approvedSha === board && progress.runs.some((run) => run.runId === legacyRunId)) ||
       (createdAt !== null && Number.isFinite(approvedAt) && createdAt > approvedAt);
-    return legacyOutcome(current, legacy, proven);
+    return this.#based(legacyOutcome(current, legacy, proven), runBaseOf(progress, legacyRunId));
+  }
+
+  /**
+   * `outcome` with the commit its run was based on (`RunProgress.baseSha`, from the task's
+   * progress record), which the scheduler reads to judge a gate failure by that commit's own
+   * checks (`RunOutcome.failed.base`): a failure the record holds no base for keeps none.
+   */
+  #based(outcome: RunOutcome, base: string | null): RunOutcome {
+    if (outcome.kind !== "failed" || base === null) return outcome;
+    return { ...outcome, base };
   }
 
   /** Run `runId`'s recorded result, and its Workflow's status when it recorded none. */

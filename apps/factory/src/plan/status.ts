@@ -64,6 +64,23 @@ export interface TaskStatus {
   fix_rounds: number;
   /** Conflict rounds dispatched on its pull request (`MAX_CONFLICT_ROUNDS` of them). */
   conflict_rounds: number;
+  /**
+   * Fix rounds given back, which a cap check never counts (`roundsOf()` in `schedule.ts`): a
+   * round that failed because the default branch's own checks were red is not the task's fault,
+   * so the scheduler gives it back. The counters only ever go up, since a round number names a
+   * run (`buildRunId()`'s `-f${round}`); every cap check reads the rounds spent minus the
+   * rounds given back. 0 on a status written before the factory kept it, and on one that never
+   * gave a round back (`parseStatus()` fills the 0 in).
+   */
+  fix_rounds_given_back?: number;
+  /** Conflict rounds given back, by the same rule as `fix_rounds_given_back`. */
+  conflict_rounds_given_back?: number;
+  /**
+   * The default branch head a task's one free retry was granted for (`nextActions()` in
+   * `schedule.ts`): a gate failure on a red base whose head is green again spends no retry, once
+   * per head. Absent until one is granted.
+   */
+  free_retry?: string;
   /** What the running fix round fixes; set exactly while `fixing`. */
   fix_cause: "review" | "conflict" | "writer" | null;
   /**
@@ -237,6 +254,10 @@ const statusSchema = z
           fix_rounds: count,
           // A status written before conflict rounds had a counter of their own reads as 0.
           conflict_rounds: count.default(0),
+          // So does one written before a round could be given back, and before a free retry.
+          fix_rounds_given_back: count.default(0),
+          conflict_rounds_given_back: count.default(0),
+          free_retry: sha.optional(),
           fix_cause: z.enum(["review", "conflict", "writer"]).nullable(),
           fix_comment: z.number().int().positive().optional(),
           pr: z.number().int().positive().nullable(),
@@ -339,11 +360,24 @@ function taskErrors(
   if (status.state === "fixing" && status.fix_rounds + status.conflict_rounds === 0) {
     errors.push(`${at}: fixing, but no fix round was dispatched`);
   }
-  if (status.fix_rounds > caps.fixRounds) {
-    errors.push(`${at}: ${status.fix_rounds} fix rounds, over ${caps.fixRounds}`);
+  // A round given back is not spent: the caps count the rounds spent minus those given back.
+  const fixGivenBack = status.fix_rounds_given_back ?? 0;
+  const conflictGivenBack = status.conflict_rounds_given_back ?? 0;
+  if (fixGivenBack > status.fix_rounds) {
+    errors.push(`${at}: ${fixGivenBack} fix rounds given back, of ${status.fix_rounds}`);
   }
-  if (status.conflict_rounds > caps.conflictRounds) {
-    errors.push(`${at}: ${status.conflict_rounds} conflict rounds, over ${caps.conflictRounds}`);
+  if (conflictGivenBack > status.conflict_rounds) {
+    errors.push(
+      `${at}: ${conflictGivenBack} conflict rounds given back, of ${status.conflict_rounds}`,
+    );
+  }
+  const fixSpent = status.fix_rounds - fixGivenBack;
+  if (fixSpent > caps.fixRounds) {
+    errors.push(`${at}: ${fixSpent} fix rounds, over ${caps.fixRounds}`);
+  }
+  const conflictSpent = status.conflict_rounds - conflictGivenBack;
+  if (conflictSpent > caps.conflictRounds) {
+    errors.push(`${at}: ${conflictSpent} conflict rounds, over ${caps.conflictRounds}`);
   }
   if ((status.state === "failed" || status.state === "needs-person") !== (status.reason !== null)) {
     errors.push(`${at}: a reason goes with failed and needs-person only`);
@@ -496,6 +530,8 @@ function freshTask(task: BoardTask): TaskStatus {
     failures: 0,
     fix_rounds: 0,
     conflict_rounds: 0,
+    fix_rounds_given_back: 0,
+    conflict_rounds_given_back: 0,
     fix_cause: null,
     pr: null,
     head: null,

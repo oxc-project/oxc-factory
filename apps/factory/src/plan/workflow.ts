@@ -15,7 +15,14 @@ import { progressComments, websiteUrl } from "../build/progress.ts";
 import { withClosingLine } from "../build/report.ts";
 import { branchState, branchTip } from "../changes.ts";
 import { deploymentCaps, readRepositoryConfig } from "../environment.ts";
-import { planFailureReport, type Report } from "../filing/report.ts";
+import { readBaseChecks } from "../filing/checks.ts";
+import { filingEnabled } from "../filing/decide.ts";
+import {
+  mainRedReport,
+  planFailureReport,
+  type CheckState,
+  type Report,
+} from "../filing/report.ts";
 import { fileReport } from "../filing/step.ts";
 import { fixCommandProblem, fixRefusalBody } from "../fix-command.ts";
 import {
@@ -34,6 +41,7 @@ import {
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
 import { POLICY_PATH, type RepoPolicy } from "../policy.ts";
+import { isRateLimited } from "../review/pr.ts";
 import {
   CLEANUP_STEP,
   GITHUB_RETRY,
@@ -45,11 +53,15 @@ import {
 import type { SkillIndexEntry } from "../skills.ts";
 import type { PlanAgent } from "./agent.ts";
 import {
+  advanceMainRead,
+  baseFacts,
   buildPull,
   closedOutFact,
   carriedStatus,
   failureReports,
   fixRequestFact,
+  gateFailures,
+  holdFact,
   mayRemoveStop,
   mergedPaths,
   personMergeFact,
@@ -168,6 +180,7 @@ import {
   closingPull,
   nextActions,
   type Action,
+  type BaseFacts,
   type ClosingPull,
   type MergedWork,
   type Notice,
@@ -253,6 +266,11 @@ type Advanced =
        * or `needs-person` on a failure q2 names. Absent from a result recorded before it existed.
        */
       filings?: Report[];
+      /**
+       * Whether this advance read the default branch's current head red, so its own step files
+       * `main:red` (`#fileMainRed()`). Absent from a result recorded before it existed.
+       */
+      mainRed?: boolean;
     };
 
 /**
@@ -2919,6 +2937,39 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
+   * The advance's `main:red` step (§1, §8): when this advance read the default branch's current
+   * head red, files `main:red` through `#file()`, in its own `step.do` — never through
+   * `#fileFailures()`'s, which runs only on a task the advance gave up on. One issue serves every
+   * board: the report's key names the repository, so a later red main comments on the issue the
+   * first one opened. Best effort (§12): a failure is logged, and the advance goes on.
+   */
+  async #fileMainRed(step: ThinkWorkflowStep, runId: string, red: boolean) {
+    if (!red) return;
+    await step
+      .do("advance-main-red", async () => {
+        let app;
+        try {
+          app = await connectApp(this.#creds, this.#repo);
+        } catch (error) {
+          log(
+            "filing-failed",
+            { runId, step: "advance-main-red", ...describeError(error) },
+            "warn",
+          );
+          return null;
+        }
+        const issues = await this.#file(app, runId, "advance-main-red", [
+          mainRedReport(this.#repository),
+        ]);
+        log("advance-main-red", { runId, issue: issues[0] ?? null });
+        return issues;
+      })
+      .catch(() => {
+        // Best effort: the step logs its own errors, and the advance goes on.
+      });
+  }
+
+  /**
    * The advance's registry step (§4): puts the board in the filing object's registry, the boards
    * the sweep watches, with its revision (the board branch's revisions at the advance's tip) and
    * approved sha, or removes it once the board is done or its issue is closed (`registryChange()`).
@@ -3255,6 +3306,59 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         };
       }
 
+      // A gate failure's base (§1, §8): the default branch's own checks on the commit the run was
+      // based on, read once per base. Red means the failure is the default branch's, not the
+      // task's, so the scheduler spends no retry and no round on it. On a red base the advance
+      // reads the default branch's current head too, which is what the hold is judged by and the
+      // head a free retry is granted for. A rate-limited read is unknown, never a failed advance.
+      const config = await readRepositoryConfig(github, this.#repository, runId);
+      const filing = filingEnabled(config);
+      const readChecks = async (
+        sha: string,
+      ): Promise<{ head: string | null; state: CheckState }> => {
+        try {
+          return await readBaseChecks(github, this.#repo, defaultBranch, sha);
+        } catch (error) {
+          if (!isRateLimited(error)) throw error;
+          log(
+            "advance-base-checks-limited",
+            { runId, issue, sha, ...describeError(error) },
+            "warn",
+          );
+          return { head: null, state: "unknown" };
+        }
+      };
+      const bases = new Map<string, { state: CheckState; main: BaseFacts["main"] }>();
+      let redHead = false;
+      for (const { task: id, base } of gateFailures(tasks)) {
+        let read = bases.get(base);
+        if (read === undefined) {
+          const baseRead = await readChecks(base);
+          let main: BaseFacts["main"] = null;
+          if (baseRead.state === "red" && baseRead.head !== null) {
+            const headRead = await readChecks(baseRead.head);
+            main = { head: baseRead.head, state: headRead.state };
+            // The advance reports its own read of the head: a red one starts the hold, and only
+            // the sweep's green reads release it (`recordMainRead()` in `filing/main.ts`).
+            if (filing) {
+              await filingAgent(this.env, repo).recordMain(
+                advanceMainRead(baseRead.head, headRead.state, Date.now()),
+              );
+            }
+            if (headRead.state === "red") redHead = true;
+          }
+          read = { state: baseRead.state, main };
+          bases.set(base, read);
+        }
+        const factsOf = tasks[id];
+        if (factsOf) tasks[id] = { ...factsOf, base: baseFacts({ sha: base, ...read }) };
+      }
+
+      // The hold (§8): the filing object's red-main record, read here, after this advance's own
+      // head read is recorded. A failed read fails the step, so it is retried, and is never read
+      // as "no hold". With `agents.self_filing` off there is no hold.
+      const hold = await holdFact(config, () => filingAgent(this.env, repo).mainHeld());
+
       // A person's merged pull request that named a task (`personBuildLine()`): read live here,
       // with its merger's write access, never trusted from the trigger.
       const personPull =
@@ -3272,7 +3376,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const schedule = nextActions(
         board,
         status,
-        { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks, merged },
+        { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks, merged, hold },
         read.approvedSha,
       );
       let tip = read.tip;
@@ -3296,7 +3400,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         carried,
         state: schedule.status.state,
         measures: schedule.status.measures,
-        facts: { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks, merged },
+        facts: {
+          stop,
+          resume,
+          closedOut,
+          personMerge,
+          fixRequest,
+          standingFixes,
+          tasks,
+          merged,
+          hold,
+        },
         actions: schedule.actions,
       });
       // Each task this advance marks stale, with the paths that mark it: the issue, the task, the
@@ -3356,6 +3470,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         closing: schedule.closing,
         closedBy,
         filings,
+        // Only with `agents.self_filing` on does the advance file anything at all.
+        mainRed: filing && redHead,
       };
     });
 
@@ -3378,6 +3494,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     }
 
     await this.#fileFailures(step, runId, advanced.filings ?? []);
+    await this.#fileMainRed(step, runId, advanced.mainRed === true);
     // The status names each attempt before it starts, so a dispatch lost here is sent again by
     // the next advance, and a repeat starts nothing new.
     const builds = advanced.actions.filter(
