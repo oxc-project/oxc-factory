@@ -11,11 +11,11 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 1,
-      "tasks": 3
+      "rounds": 3,
+      "tasks": 4
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 7
     }
   },
@@ -46,12 +46,12 @@
       "fix_cause": null,
       "fix_rounds": 2,
       "fix_rounds_given_back": 0,
-      "head": "8dbf928cd52cfac677ecee3c9f01fa407f9c8040",
+      "head": "dd4ba2891d57e5b8d2467bacc2db509480a47913",
       "id": "t02",
       "pr": 312,
-      "reason": "the review still blocks it after 2 fix rounds",
+      "reason": null,
       "review_counted": "8dbf928cd52cfac677ecee3c9f01fa407f9c8040",
-      "state": "needs-person"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -145,7 +145,7 @@
       "state": "waiting"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -156,15 +156,7 @@
       "id": "t07",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/commands.test.ts",
-          "apps/factory/src/commands.ts",
-          "apps/factory/src/environment.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     }
   ],
   "version": 1
