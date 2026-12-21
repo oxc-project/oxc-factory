@@ -12,14 +12,14 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 3
+      "tasks": 4
     },
     "needs_person": {
       "tasks": 0,
       "total": 8
     }
   },
-  "sandbox_ms": 27188110,
+  "sandbox_ms": 27257844,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -38,6 +38,14 @@
     {
       "attempt": 3,
       "conflict_rounds": 0,
+      "covered_by": [
+        "81957f8dd7eec13a2a1666e5e9498a7303a71fe5",
+        "4aacf2cc1b36c0824774a4e66c2e143881534f57",
+        "f20b334304a071265fcbe4a055a1c4ef99a05fdc",
+        "8c11511a9dcc1ad8f52cb67bb51c2c4aa9e0125b",
+        "da2d9f38dbd385d8aa098d575fed11a9ce2d9bf4",
+        "5ea4ad723179dd8d374f2c1c2cd4138bbdbd6b2a"
+      ],
       "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
@@ -45,7 +53,7 @@
       "id": "t02",
       "pr": null,
       "reason": null,
-      "state": "building"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -74,7 +82,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -83,18 +91,7 @@
       "id": "t05",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/fit.test.ts",
-          "apps/factory/src/plan/fit.ts",
-          "apps/factory/src/plan/report.test.ts",
-          "apps/factory/src/plan/report.ts",
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/fakes/github.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
