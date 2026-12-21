@@ -111,6 +111,7 @@
       "reason": null,
       "stale": {
         "paths": [
+          ".agents/skills/build/workers-test/SKILL.md",
           "apps/website/src/components/log-view.tsx",
           "apps/website/src/run-log.test.ts",
           "apps/website/src/run-log.ts",
