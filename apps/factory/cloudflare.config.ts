@@ -150,6 +150,17 @@ export default defineConfig({
         worker: WORKER,
         exportName: "RunnerCoordinator",
       }),
+      /**
+       * The `/sandbox` route's global limit, keyed by the connecting IP and never by the token,
+       * so a request with a junk token spends its share too. It is deliberately generous:
+       * GitHub-hosted runners share IP ranges across every customer, so several of this
+       * deployment's relays can arrive from one range within a minute, and a throttled relay is a
+       * lost sandbox. 300 upgrades a minute per IP leaves room for that and still bounds a flood.
+       */
+      SANDBOX_RATE_LIMIT: bindings.rateLimit({
+        namespace: "1001",
+        simple: { limit: 300, period: 60 },
+      }),
       BUMP_WORKFLOW: bindings.workflow({
         name: "bump-deps",
         worker: WORKER,
@@ -228,6 +239,13 @@ export default defineConfig({
        * characters, or no link is shown.
        */
       WEBSITE_URL: bindings.text("https://oxc-factory.void.app"),
+      /**
+       * The factory Worker's own URL, and the audience a sandbox relay's GitHub OIDC token must
+       * name: the relay asks GitHub for a token with this audience, and the `/sandbox` route
+       * checks the token's `aud` against this fixed binding, never against the request's origin.
+       * It is the deployed Worker's URL, `https://factory.<subdomain>.workers.dev`.
+       */
+      FACTORY_URL: bindings.text("https://factory.bchen-individual-account.workers.dev"),
       /**
        * The models each agent runs on, as JSON: `agents` keys each agent class's `snapshotName`
        * to its primary and fallback, `default` is the pair for an agent it names none for, and

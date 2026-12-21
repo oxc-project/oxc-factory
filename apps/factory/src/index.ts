@@ -6,6 +6,7 @@ import {
   rebaseQueueAgent,
   repositories,
   reviewAgent,
+  runnerCoordinator,
   triageAgent,
 } from "./agents.ts";
 import { ownRepository } from "./captain/config.ts";
@@ -31,6 +32,7 @@ import {
   route as routeReview,
   type Trigger as ReviewTrigger,
 } from "./review/webhook.ts";
+import { SANDBOX_PATH, sandboxRoute } from "./runner/route.ts";
 import {
   readsRerunRules,
   route as routeTriage,
@@ -349,11 +351,23 @@ export default {
    *   the first `TARGET_REPO` lists. `/triage` takes `{"issue": N, "repo": "owner/repo"}`;
    *   `repo` may be left out only when `TRIAGE_REPO` lists one repository, and then the run is
    *   on that one.
+   * - `GET /sandbox`: the relay's WebSocket upgrade, carrying the run's GitHub OIDC token in
+   *   `x-factory-oidc`. The route verifies it and forwards the upgrade to the repository's
+   *   coordinator, which claims the run (`src/runner/route.ts`).
    *
    * Nothing else is served.
    */
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
+    // The sandbox route is its own entry: a WebSocket upgrade is a GET, and the token check is
+    // this route's sign-in, so it comes before the method and bearer-token checks below.
+    if (pathname === SANDBOX_PATH) {
+      return sandboxRoute(request, {
+        FACTORY_URL: env.FACTORY_URL,
+        SANDBOX_RATE_LIMIT: env.SANDBOX_RATE_LIMIT,
+        coordinator: (repositoryId) => runnerCoordinator(env, repositoryId),
+      });
+    }
     if (!["/run", "/triage", "/webhook"].includes(pathname)) {
       return new Response("Not found", { status: 404 });
     }
