@@ -204,6 +204,8 @@ describe("statusText", () => {
       failures: 0,
       fix_rounds: 0,
       conflict_rounds: 0,
+      fix_rounds_given_back: 0,
+      conflict_rounds_given_back: 0,
       fix_cause: null,
       pr: null,
       head: null,

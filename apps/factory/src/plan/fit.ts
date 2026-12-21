@@ -49,7 +49,7 @@ import {
   STATUS_BUDGET,
   type StatusLinks,
 } from "./report.ts";
-import type { BuildStatus } from "./status.ts";
+import type { BuildStatus, TaskStatus } from "./status.ts";
 
 // The renderer cuts the status comment's done item lines to this budget, and the checks here bound
 // the longest render by it; it is defined beside the render, where the cut is made.
@@ -163,6 +163,30 @@ export function worstLinks(plan: ValidPlan): StatusLinks {
 }
 
 /**
+ * The worst a task's entry in the status comment can render (`worstStatusBytes()`): a task that
+ * needs a person, with the largest attempt, counts and pull request, the longest reason, and a
+ * writer's `/fix` waiting for a slot. The rounds given back are 0, as every status the factory
+ * builds sets them, and so is the free retry absent: neither shows in the comment.
+ */
+export function worstTask(id: string): TaskStatus {
+  return {
+    id,
+    state: "needs-person",
+    attempt: BIG,
+    failures: BIG,
+    fix_rounds: BIG,
+    conflict_rounds: BIG,
+    fix_rounds_given_back: 0,
+    conflict_rounds_given_back: 0,
+    fix_cause: null,
+    pr: BIG,
+    head: SHA,
+    reason: "x".repeat(MAX_REASON_CHARS),
+    fix_request: { comment: COMMENT_ID, pr: BIG, head: SHA },
+  };
+}
+
+/**
  * The longest status comment the factory shows for `plan`, in UTF-8 bytes, but for
  * `COMMENT_MARGIN`: the largest of the board as published (waiting for approval, each question on
  * its recommendation),
@@ -219,19 +243,7 @@ export function worstStatusBytes(
     sandbox_ms: BIG * 1000,
     budget_ms: BIG * 1000,
     handled_resume: BIG,
-    tasks: plan.tasks.map((task) => ({
-      id: task.id,
-      state: "needs-person",
-      attempt: BIG,
-      failures: BIG,
-      fix_rounds: BIG,
-      conflict_rounds: BIG,
-      fix_cause: null,
-      pr: BIG,
-      head: SHA,
-      reason: "x".repeat(MAX_REASON_CHARS),
-      fix_request: { comment: COMMENT_ID, pr: BIG, head: SHA },
-    })),
+    tasks: plan.tasks.map((task) => worstTask(task.id)),
   };
   const building = renderStatus({
     repo: REPO,

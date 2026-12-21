@@ -6,14 +6,17 @@ import {
   BOARD_BUDGET_MS,
   MAX_CONFLICT_ROUNDS,
   MAX_FIX_ROUNDS,
+  MAX_RETRIES,
   MAX_RUNNING_TASKS,
   STATUS_CAPS,
   UNCHECKED_DONE_REASON,
   closingPull,
   nextActions,
   type Action,
+  type BaseFacts,
   type BoardFacts,
   type PersonMerge,
+  type RunOutcome,
   type TaskFacts,
 } from "./schedule.ts";
 import {
@@ -75,6 +78,8 @@ const QUIET: BoardFacts = {
   tasks: {},
   // Nothing changed since the board's base: no task is marked stale.
   merged: { paths: [], pr: null },
+  // The default branch is green: nothing is held.
+  hold: false,
 };
 
 function facts(tasks: Record<string, Partial<TaskFacts>>, extra: Partial<BoardFacts> = {}) {
@@ -1906,5 +1911,252 @@ describe("the stale mark", () => {
     const next = nextActions(shortcut, status, { ...read, merged: { paths: null, pr: 9 } }, SHA);
     expect(next.status.tasks[1]!.stale).toBeUndefined();
     expect(kinds(next.actions)).toEqual([]);
+  });
+});
+
+describe("a gate failure on a red base", () => {
+  const MAIN = "f".repeat(40);
+  const RUN_BASE = "a".repeat(40);
+
+  /** The fact an advance reads of a failed run's base: the base's checks, and main's head. */
+  function base(
+    state: "red" | "green" | "unknown",
+    main: "red" | "green" | "unknown" | null = null,
+  ): BaseFacts {
+    return { sha: RUN_BASE, state, main: main === null ? null : { head: MAIN, state: main } };
+  }
+
+  /** A run that failed its gate, based on `at`. */
+  function gate(at: BaseFacts): RunOutcome {
+    return { kind: "failed", ms: 5, retry: true, why: { kind: "gate", exitCode: 1 }, base: at.sha };
+  }
+
+  /** A task's facts of a gate failure based on `at`: its run, and the base the advance read. */
+  function failed(at: BaseFacts, extra: Partial<TaskFacts> = {}): Partial<TaskFacts> {
+    return { run: gate(at), base: at, ...extra };
+  }
+
+  it("spends no retry on a red base, and leaves the task waiting while the hold lasts", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const next = nextActions(
+      b,
+      status,
+      facts({ t01: failed(base("red", "red")) }, { hold: true }),
+      SHA,
+    );
+    expect(next.status.tasks[0]).toMatchObject({ state: "waiting", failures: 0 });
+    // The hold keeps it there: nothing starts, and the run's time still counts.
+    expect(kinds(next.actions)).toEqual([]);
+    expect(next.status.sandbox_ms).toBe(5);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    // A repeat of the same facts changes nothing.
+    const again = nextActions(
+      b,
+      next.status,
+      facts({ t01: failed(base("red", "red")) }, { hold: true }),
+      SHA,
+    );
+    expect(again.status.tasks[0]).toMatchObject({ state: "waiting", failures: 0 });
+  });
+
+  it("spends the retry as today on a green base, and on an unknown one", () => {
+    const b = board([task("t01")]);
+    for (const state of ["green", "unknown"] as const) {
+      const status = withTask(b, "t01", { state: "building", attempt: 1 });
+      const next = nextActions(b, status, facts({ t01: failed(base(state)) }), SHA);
+      // The retry is spent, and the next attempt starts at once, as it always did.
+      expect(next.status.tasks[0]).toMatchObject({ state: "building", attempt: 2, failures: 1 });
+      expect(kinds(next.actions)).toEqual(["build t01#2"]);
+      expect(check(b, next.status)).toMatchObject({ ok: true });
+    }
+    // A failed run that recorded no base reads the same way.
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const bare: RunOutcome = {
+      kind: "failed",
+      ms: 5,
+      retry: true,
+      why: { kind: "gate", exitCode: 1 },
+    };
+    const next = nextActions(b, status, facts({ t01: { run: bare } }), SHA);
+    expect(next.status.tasks[0]).toMatchObject({ state: "building", attempt: 2, failures: 1 });
+  });
+
+  it("grants one free retry for a red base whose head is green again, once per head", () => {
+    const b = board([task("t01")]);
+    const green = base("red", "green");
+    const first = nextActions(
+      b,
+      withTask(b, "t01", { state: "building", attempt: 1 }),
+      facts({ t01: failed(green) }),
+      SHA,
+    );
+    // The free retry is not spent: the task builds again, and the status keeps the head it was
+    // granted for.
+    expect(first.status.tasks[0]).toMatchObject({ state: "building", attempt: 2, failures: 0 });
+    expect(first.status.tasks[0]!.free_retry).toBe(MAIN);
+    expect(check(b, first.status)).toMatchObject({ ok: true });
+    // The same head again: the retry is spent, as it always was.
+    const second = nextActions(
+      b,
+      withTask(b, "t01", { state: "building", attempt: 2, free_retry: MAIN }),
+      facts({ t01: failed(green) }),
+      SHA,
+    );
+    expect(second.status.tasks[0]).toMatchObject({ state: "building", attempt: 3, failures: 1 });
+    expect(second.status.tasks[0]!.free_retry).toBe(MAIN);
+  });
+
+  it("gives a failed fix round its round back, and never lowers the counters", () => {
+    const b = board([task("t01")]);
+    for (const cause of ["review", "conflict", "writer"] as const) {
+      const status = withTask(b, "t01", {
+        state: "fixing",
+        attempt: 1,
+        pr: 7,
+        head: HEAD,
+        fix_rounds: cause === "conflict" ? 0 : 1,
+        conflict_rounds: cause === "conflict" ? 1 : 0,
+        fix_cause: cause,
+      });
+      const next = nextActions(
+        b,
+        status,
+        facts({ t01: failed(base("red", "red"), { pr: openPr() }) }, { hold: true }),
+        SHA,
+      );
+      const t = next.status.tasks[0]!;
+      expect(t.state).toBe("in-review");
+      // The counters only go up: the round is given back, never subtracted.
+      expect(t.fix_rounds).toBe(cause === "conflict" ? 0 : 1);
+      expect(t.conflict_rounds).toBe(cause === "conflict" ? 1 : 0);
+      expect(t.fix_rounds_given_back).toBe(cause === "conflict" ? 0 : 1);
+      expect(t.conflict_rounds_given_back).toBe(cause === "conflict" ? 1 : 0);
+      expect(next.status.sandbox_ms).toBe(5);
+      // Nothing starts while the hold lasts, and the status passes the checks.
+      expect(kinds(next.actions)).toEqual([]);
+      expect(check(b, next.status)).toMatchObject({ ok: true });
+    }
+  });
+
+  it("counts the rounds spent minus the rounds given back, and keeps the raw counters", () => {
+    const b = board([task("t01")]);
+    // Two fix rounds given back: a third is left, and a writer's `/fix` is granted.
+    const status = withTask(b, "t01", {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      fix_rounds: MAX_FIX_ROUNDS + 1,
+      fix_rounds_given_back: 2,
+    });
+    expect(check(b, status)).toMatchObject({ ok: true });
+    const next = nextActions(
+      b,
+      status,
+      facts({ t01: { pr: openPr() } }, { fixRequest: { comment: 9, pr: 7 } }),
+      SHA,
+    );
+    const fix = next.actions.find((action) => action.kind === "fix");
+    // The run is named by the raw counters: the third round is `-f3`, not `-f1`.
+    expect(fix).toMatchObject({
+      kind: "fix",
+      task: "t01",
+      round: MAX_FIX_ROUNDS + 2,
+      cause: "writer",
+    });
+    expect(next.status.tasks[0]).toMatchObject({
+      state: "fixing",
+      fix_rounds: MAX_FIX_ROUNDS + 2,
+      fix_rounds_given_back: 2,
+    });
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    if (fix?.kind !== "fix") throw new Error("expected a fix round");
+    expect(buildRunId(buildTrigger(42, fix))).toContain(`-f${MAX_FIX_ROUNDS + 2}`);
+    // A review's round on a conflict task counts the conflict cap the same way.
+    const conflict = withTask(b, "t01", {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      conflict_rounds: MAX_CONFLICT_ROUNDS + 1,
+      conflict_rounds_given_back: 2,
+    });
+    expect(check(b, conflict)).toMatchObject({ ok: true });
+    const wanted = nextActions(
+      b,
+      conflict,
+      facts({ t01: { pr: openPr({ mergeable: false }) } }),
+      SHA,
+    );
+    expect(kinds(wanted.actions)).toContain(`fix t01#1.${MAX_CONFLICT_ROUNDS + 2} conflict`);
+  });
+
+  it("starts nothing while it holds, and keeps a granted /fix for the release", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    const request = { comment: 9, pr: 7 };
+    const held = facts({ t01: { pr: openPr() } }, { hold: true, fixRequest: request });
+    const next = nextActions(b, status, held, SHA);
+    // Granted, but kept for the release: no round starts, and the task records the request.
+    expect(kinds(next.actions)).toEqual([]);
+    expect(next.status.tasks[0]!.fix_request).toEqual({ comment: 9, pr: 7, head: HEAD });
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    // The release starts the round it kept, with no new comment from the writer.
+    const released = nextActions(
+      b,
+      next.status,
+      { ...held, hold: false, fixRequest: null, standingFixes: [9] },
+      SHA,
+    );
+    expect(kinds(released.actions)).toEqual(["fix t01#1.1 writer"]);
+  });
+
+  it("holds new builds, finishes running runs, and still counts a red-main run's time", () => {
+    const b = board([task("t01"), task("t02", ["t01"])]);
+    const building = withTask(b, "t01", { state: "building", attempt: 1 });
+    // A lost run's trigger is still sent again while it holds.
+    expect(kinds(nextActions(b, building, { ...QUIET, hold: true }, SHA).actions)).toEqual([
+      "build t01#1",
+    ]);
+    // A running run finishes: nothing starts beside it.
+    const running = facts({ t01: { run: { kind: "running" } } }, { hold: true });
+    const next = nextActions(b, building, running, SHA);
+    expect(next.status.tasks[0]!.state).toBe("building");
+    expect(next.actions).toEqual([]);
+    // Its gate fails on a red base: the time counts, and the task waits for the release.
+    const ended = facts({ t01: failed(base("red", "red")) }, { hold: true });
+    const after = nextActions(b, next.status, ended, SHA);
+    expect(after.status.sandbox_ms).toBe(5);
+    expect(after.status.tasks[0]).toMatchObject({ state: "waiting", failures: 0 });
+    expect(kinds(after.actions)).toEqual([]);
+    // The release builds it again, with no writer's resume.
+    const released = nextActions(b, after.status, { ...ended, hold: false }, SHA);
+    expect(kinds(released.actions)).toEqual(["build t01#2"]);
+  });
+
+  it("resets the given-back rounds when a resume restarts a failed task", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", {
+      state: "failed",
+      attempt: 2,
+      failures: MAX_RETRIES,
+      reason: "its build opened no pull request",
+      fix_rounds: 2,
+      fix_rounds_given_back: 1,
+      conflict_rounds: 1,
+      conflict_rounds_given_back: 1,
+    });
+    const next = nextActions(b, status, { ...QUIET, resume: 5 }, SHA);
+    expect(next.status.tasks[0]).toMatchObject({
+      state: "building",
+      attempt: 3,
+      failures: MAX_RETRIES,
+      fix_rounds: 0,
+      conflict_rounds: 0,
+      fix_rounds_given_back: 0,
+      conflict_rounds_given_back: 0,
+    });
+    expect(check(b, next.status)).toMatchObject({ ok: true });
   });
 });
