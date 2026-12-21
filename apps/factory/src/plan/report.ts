@@ -602,8 +602,16 @@ function stateCell(
     request === undefined
       ? ""
       : ` · [/fix](https://github.com/${repo}/pull/${request.pr}#issuecomment-${request.comment}) waits for a free slot`;
+  // The mark that the default branch changed a file in its area since the board was planned, with
+  // the merge that marked it; a compare that cannot tell names no pull request.
+  const stale =
+    task.stale === undefined
+      ? ""
+      : task.stale.pr === null
+        ? " · stale: the default branch changed too much to tell which of its files"
+        : ` · stale: [#${task.stale.pr}](https://github.com/${repo}/pull/${task.stale.pr}) merged files in its area`;
   const state = covered ? "merged with no pull request" : task.state;
-  return `${state}${attempt}${pr}${reason}${diff}${waiting}${link}`;
+  return `${state}${attempt}${pr}${reason}${diff}${waiting}${stale}${link}`;
 }
 
 /**
@@ -1635,6 +1643,20 @@ export function renderProblem(input: {
   return lines.join("\n");
 }
 
+/**
+ * One `stale` notice's line: the tasks it marks, and the merge that marked them when one did, or
+ * that the default branch changed their area on another advance. Never a path: the build reads
+ * those, and the plan's state cell says when the compare cannot tell which changed.
+ */
+function staleLine(repo: string, notice: Extract<Notice, { kind: "stale" }>): string {
+  const ids = notice.tasks.map((id) => inlineCode(id)).join(", ");
+  const what =
+    notice.pr === null
+      ? "files in their area changed on the default branch since this board was planned"
+      : `[#${notice.pr}](https://github.com/${repo}/pull/${notice.pr}) merged files in their area since this board was planned`;
+  return `- ${ids} may already be partly done: ${what}. The build reads what changed before it builds, and says so when the change already covers the task.`;
+}
+
 /** One notice's line: the task ids and reasons are the factory's, never agent text. */
 function noticeLine(repo: string, notice: Notice): string {
   switch (notice.kind) {
@@ -1648,6 +1670,8 @@ function noticeLine(repo: string, notice: Notice): string {
       return `- ${inlineCode(notice.task)} failed: ${inline(notice.reason)}. Adding \`${PLAN_LABELS.approved.name}\` again gives it one more attempt.`;
     case "ready":
       return `- Merge [#${notice.pr}](https://github.com/${repo}/pull/${notice.pr}) (${inlineCode(notice.task)}).`;
+    case "stale":
+      return staleLine(repo, notice);
     case "stopped":
       return notice.reason === "budget"
         ? `- The board stopped: its sandbox time is spent. Adding \`${PLAN_LABELS.approved.name}\` again resumes it with one more budget.`

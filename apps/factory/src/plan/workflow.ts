@@ -3,6 +3,12 @@ import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflo
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { filingAgent, planAgent } from "../agents.ts";
 import { buildBranch } from "../branches.ts";
+import {
+  shapeCompare,
+  siblingPull,
+  type BaseCompare,
+  type SiblingPull,
+} from "../build/base-diff.ts";
 import { createBuilder } from "../build/builder.ts";
 import { draftComments } from "../build/draft.ts";
 import { progressComments, websiteUrl } from "../build/progress.ts";
@@ -17,6 +23,7 @@ import {
   connectApp,
   ensureLabels,
   hasWriteAccess,
+  httpStatus,
   parseRepo,
   type Octokit,
   removeLabels,
@@ -44,6 +51,7 @@ import {
   failureReports,
   fixRequestFact,
   mayRemoveStop,
+  mergedPaths,
   personMergeFact,
   previousBoard,
   pullFacts,
@@ -161,6 +169,7 @@ import {
   nextActions,
   type Action,
   type ClosingPull,
+  type MergedWork,
   type Notice,
   type RunOutcome,
   type TaskFacts,
@@ -253,6 +262,7 @@ type Advanced =
 const MERGE_READ_REASONS: ReadonlySet<AdvanceReason> = new Set<AdvanceReason>([
   "pr-closed",
   "person-pr",
+  "default-branch-merged",
 ]);
 
 /** How many times an advance after a merge re-reads a pull request whose `mergeable` is null. */
@@ -3091,6 +3101,58 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         }
       }
 
+      // What reached the default branch since the board was planned (`build/base-diff.ts`): one
+      // compare of the board's base with the head read above, minus the files of this board's own
+      // work, which never marks its own tasks (`mergedPaths()`). One `pulls.listFiles` per pull
+      // request the status names, and the trigger's own person pull request; a list GitHub cut at
+      // its limit cannot be excluded, so the whole mark is unknown, as a refused compare is.
+      const ownPrs = new Set<number>();
+      for (const task of status?.tasks ?? []) {
+        if (task.pr !== null) ownPrs.add(task.pr);
+      }
+      if (trigger.reason === "person-pr" && trigger.pr !== undefined) ownPrs.add(trigger.pr);
+      const own: SiblingPull[] = [];
+      for (const pr of ownPrs) {
+        const listed = await github.paginate(github.rest.pulls.listFiles, {
+          ...this.#repo,
+          pull_number: pr,
+          per_page: 100,
+        });
+        own.push(siblingPull(pr, listed));
+      }
+      let compare: BaseCompare;
+      try {
+        const { data } = await github.rest.repos.compareCommitsWithBasehead({
+          ...this.#repo,
+          basehead: `${board.base_sha}...${head}`,
+          per_page: 100,
+        });
+        compare = shapeCompare({ status: data.status, commits: data.commits, files: data.files });
+      } catch (error) {
+        // A base commit that is gone, or a head with no history in common with it: no retry helps.
+        const code = httpStatus(error);
+        if (code !== 404 && code !== 422) throw error;
+        log("advance-merged-refused", { runId, issue, base: board.base_sha, head, code }, "warn");
+        compare = shapeCompare(null);
+      }
+      const merged: MergedWork = {
+        paths: mergedPaths(compare, own),
+        // Only a merge that woke the board names a pull request: a task marked on any other
+        // advance has none to name.
+        pr: trigger.reason === "default-branch-merged" ? (trigger.pr ?? null) : null,
+      };
+      log("advance-merged", {
+        runId,
+        issue,
+        base: board.base_sha,
+        head,
+        status: compare.status,
+        complete: compare.complete,
+        own: [...ownPrs],
+        paths: merged.paths,
+        pr: merged.pr,
+      });
+
       // Each person is checked live once per advance.
       const writers = new Map<string, Promise<boolean>>();
       const canPush = (login: string) => {
@@ -3210,7 +3272,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const schedule = nextActions(
         board,
         status,
-        { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks },
+        { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks, merged },
         read.approvedSha,
       );
       let tip = read.tip;
@@ -3234,9 +3296,24 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         carried,
         state: schedule.status.state,
         measures: schedule.status.measures,
-        facts: { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks },
+        facts: { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks, merged },
         actions: schedule.actions,
       });
+      // Each task this advance marks stale, with the paths that mark it: the issue, the task, the
+      // pull request it names and its paths (null when the compare cannot tell which changed).
+      for (const action of schedule.actions) {
+        if (action.kind !== "notify" || action.notice.kind !== "stale") continue;
+        for (const id of action.notice.tasks) {
+          const marked = schedule.status.tasks.find((task) => task.id === id);
+          log("board-stale-mark", {
+            runId,
+            issue,
+            task: id,
+            pr: marked?.stale?.pr ?? null,
+            paths: marked?.stale?.paths ?? null,
+          });
+        }
+      }
       for (const [index, task] of schedule.status.tasks.entries()) {
         const before = status?.tasks[index];
         if (before?.state !== task.state) {

@@ -19,6 +19,7 @@ import {
 import {
   amendStatus,
   carryStatus,
+  MAX_STALE_PATHS,
   initialStatus,
   measureBoard,
   parseStatus,
@@ -72,6 +73,8 @@ const QUIET: BoardFacts = {
   fixRequest: null,
   standingFixes: [],
   tasks: {},
+  // Nothing changed since the board's base: no task is marked stale.
+  merged: { paths: [], pr: null },
 };
 
 function facts(tasks: Record<string, Partial<TaskFacts>>, extra: Partial<BoardFacts> = {}) {
@@ -1764,5 +1767,144 @@ describe("closingPull", () => {
     const merged = nextActions(b, status, facts({ t01: { pr: openPr({ state: "merged" }) } }), SHA);
     expect(merged.status.state).toBe("done");
     expect(merged.closing).toBeNull();
+  });
+});
+
+describe("the stale mark", () => {
+  /** The status of `b` with each named task as its patch leaves it, measures included. */
+  function statusOf(b: Board, patches: Record<string, Partial<BuildStatus["tasks"][number]>>) {
+    const status = initialStatus(b, SHA, BOARD_BUDGET_MS);
+    for (const [id, patch] of Object.entries(patches)) {
+      Object.assign(
+        status.tasks.find((task) => task.id === id)!,
+        patch,
+      );
+    }
+    measureBoard(status, {});
+    return status;
+  }
+  const mark = (status: BuildStatus, id: string) =>
+    status.tasks.find((task) => task.id === id)!.stale;
+  /** The stale notices of `next`, which there must be at most one of. */
+  const staleNotices = (next: ReturnType<typeof nextActions>) =>
+    next.actions.flatMap((action) =>
+      action.kind === "notify" && action.notice.kind === "stale" ? [action.notice] : [],
+    );
+  /** A board whose second task waits on the first, which is in review. */
+  const waiting = () => {
+    const b = board([task("t01"), task("t02", ["t01"])]);
+    const status = statusOf(b, {
+      t01: { state: "in-review", attempt: 1, pr: 5, head: HEAD },
+    });
+    const read = facts({ t01: { pr: openPr({ number: 5 }) } });
+    return { b, status, read };
+  };
+
+  it("marks a waiting task whose area changed, and says so once for the advance", () => {
+    const { b, status, read } = waiting();
+    const next = nextActions(
+      b,
+      status,
+      { ...read, merged: { paths: ["docs/t02.md", "apps/factory/src/plan/report.ts"], pr: 12 } },
+      SHA,
+    );
+    expect(mark(next.status, "t02")).toEqual({ pr: 12, paths: ["docs/t02.md"] });
+    expect(next.actions).toEqual([
+      { kind: "notify", notice: { kind: "stale", tasks: ["t02"], pr: 12 } },
+    ]);
+    expect(next.changed).toBe(true);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("lists the paths of the task's area only, sorted, deduped and at most MAX_STALE_PATHS", () => {
+    const b = board([task("t01"), task("t02", ["t01"], { files: ["docs/"] })]);
+    const status = statusOf(b, { t01: { state: "in-review", attempt: 1, pr: 5, head: HEAD } });
+    const read = facts({ t01: { pr: openPr({ number: 5 }) } });
+    const many = Array.from({ length: MAX_STALE_PATHS + 5 }, (_, i) => `docs/${i}.md`);
+    const next = nextActions(
+      b,
+      status,
+      {
+        ...read,
+        merged: { paths: [...many, "docs/1.md", "apps/factory/src/plan/report.ts"], pr: null },
+      },
+      SHA,
+    );
+    expect(mark(next.status, "t02")).toEqual({
+      pr: null,
+      paths: [...many].sort().slice(0, MAX_STALE_PATHS),
+    });
+    expect(mark(next.status, "t02")!.paths).toHaveLength(MAX_STALE_PATHS);
+  });
+
+  it("marks every waiting task, with one notice for them all, when the compare cannot tell", () => {
+    const b = board([task("t01"), task("t02", ["t01"]), task("t03", ["t01"])]);
+    const status = statusOf(b, { t01: { state: "in-review", attempt: 1, pr: 5, head: HEAD } });
+    const read = facts({ t01: { pr: openPr({ number: 5 }) } });
+    const next = nextActions(b, status, { ...read, merged: { paths: null, pr: 9 } }, SHA);
+    expect(mark(next.status, "t02")).toEqual({ pr: 9, paths: null });
+    expect(mark(next.status, "t03")).toEqual({ pr: 9, paths: null });
+    expect(staleNotices(next)).toEqual([{ kind: "stale", tasks: ["t02", "t03"], pr: 9 }]);
+    expect(next.actions).toHaveLength(1);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("keeps a lasting mark's pull request, recomputes only its paths, and says nothing again", () => {
+    const { b, status, read } = waiting();
+    const before = statusOf(b, {
+      t01: { state: "in-review", attempt: 1, pr: 5, head: HEAD },
+      t02: { stale: { pr: 12, paths: ["docs/t02.md"] } },
+    });
+    const again = nextActions(
+      b,
+      before,
+      { ...read, merged: { paths: ["docs/t02.md", "docs/t01.md"], pr: 30 } },
+      SHA,
+    );
+    expect(mark(again.status, "t02")).toEqual({ pr: 12, paths: ["docs/t02.md"] });
+    expect(again.changed).toBe(false);
+    expect(again.actions).toEqual([]);
+    // A path that no longer changes clears the mark, and a new mark names no pull request of its
+    // own on an advance that was not a merge.
+    const cleared = nextActions(
+      b,
+      before,
+      { ...read, merged: { paths: ["docs/t01.md"], pr: null } },
+      SHA,
+    );
+    expect(mark(cleared.status, "t02")).toBeUndefined();
+    expect(cleared.changed).toBe(true);
+    const fresh = nextActions(
+      b,
+      status,
+      { ...read, merged: { paths: ["docs/t02.md"], pr: null } },
+      SHA,
+    );
+    expect(mark(fresh.status, "t02")).toEqual({ pr: null, paths: ["docs/t02.md"] });
+  });
+
+  it("drops the mark of a task that leaves waiting", () => {
+    const b = board([task("t01")]);
+    const status = statusOf(b, {
+      t01: { state: "waiting", stale: { pr: 12, paths: ["docs/t01.md"] } },
+    });
+    const next = nextActions(
+      b,
+      status,
+      { ...QUIET, merged: { paths: ["docs/t01.md"], pr: 12 } },
+      SHA,
+    );
+    expect(next.status.tasks[0]).toMatchObject({ state: "building" });
+    expect(next.status.tasks[0]!.stale).toBeUndefined();
+    expect(kinds(next.actions)).toEqual(["build t01#1"]);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("never marks a shortcut's board", () => {
+    const { b, status, read } = waiting();
+    const shortcut = { ...b, source: "implement" as const };
+    const next = nextActions(shortcut, status, { ...read, merged: { paths: null, pr: 9 } }, SHA);
+    expect(next.status.tasks[1]!.stale).toBeUndefined();
+    expect(kinds(next.actions)).toEqual([]);
   });
 });

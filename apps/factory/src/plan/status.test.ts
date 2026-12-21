@@ -347,3 +347,47 @@ describe("amendStatus", () => {
     expect(check(nextBoard, next)).toMatchObject({ ok: false });
   });
 });
+
+describe("a stale mark", () => {
+  it("accepts one on a waiting task, with paths or without, and a status without one", () => {
+    const b = board([task("t01"), task("t02")]);
+    expect(check(b, statusOf(b, [{ stale: { pr: 12, paths: ["docs/t01.md"] } }]))).toMatchObject({
+      ok: true,
+    });
+    // A compare that cannot tell names no path, and a mark made on another advance no pull
+    // request; a status an earlier factory wrote has no mark at all.
+    expect(check(b, statusOf(b, [{ stale: { pr: null, paths: null } }]))).toMatchObject({
+      ok: true,
+    });
+    expect(check(b, statusOf(b))).toMatchObject({ ok: true });
+  });
+
+  it("refuses one on a task that left waiting, and one with no changed path", () => {
+    const b = board([task("t01")]);
+    const building = statusOf(b, [
+      { state: "building", attempt: 1, stale: { pr: 12, paths: ["docs/t01.md"] } },
+    ]);
+    expect(check(b, building)).toMatchObject({
+      ok: false,
+      errors: expect.arrayContaining([expect.stringContaining("marked stale, but it is building")]),
+    });
+    const empty = statusOf(b, [{ stale: { pr: 12, paths: [] } }]);
+    expect(check(b, empty)).toMatchObject({
+      ok: false,
+      errors: expect.arrayContaining([
+        expect.stringContaining("marked stale with no changed path"),
+      ]),
+    });
+  });
+
+  it("starts a re-planned task without one", () => {
+    const b = board([task("t01")]);
+    const previous = {
+      board: b,
+      status: statusOf(b, [{ stale: { pr: 12, paths: ["docs/t01.md"] } }]),
+    };
+    const carried = carryStatus(previous, b, SHA2, BOARD_BUDGET_MS);
+    expect(carried.tasks[0]!.stale).toBeUndefined();
+    expect(parseStatus(JSON.stringify(carried), b, SHA2, STATUS_CAPS)).toMatchObject({ ok: true });
+  });
+});

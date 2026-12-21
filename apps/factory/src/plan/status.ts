@@ -111,6 +111,14 @@ export interface TaskStatus {
    * or drops it. Absent when there is none; only in `in-review`, `ready` and `needs-person`.
    */
   fix_request?: FixRequestStatus;
+  /**
+   * The mark that the default branch changed a file in its area since the board was planned
+   * (`nextActions()`): the build reads what changed before it builds (`build/base-diff.ts`), and
+   * reports the task `already_done` when the change already covers it. Only a `waiting` task
+   * carries one: a task that starts, or leaves `waiting` for any other state, loses it. Absent on
+   * a task that has none, and on a re-planned one (`carryStatus()`).
+   */
+  stale?: StaleMark;
 }
 
 /** `TaskStatus.fix_request`: a writer's granted `/fix` waiting for a free slot. */
@@ -118,6 +126,27 @@ export interface FixRequestStatus {
   comment: number;
   pr: number;
   head: string;
+}
+
+/**
+ * Most changed paths a `TaskStatus.stale` mark lists: more is not one read, and the build reads
+ * the whole diff since the board's base anyway (`build/base-diff.ts`).
+ */
+export const MAX_STALE_PATHS = 20;
+
+/** `TaskStatus.stale`: the mark on a `waiting` task whose area the default branch changed. */
+export interface StaleMark {
+  /**
+   * The pull request whose merge woke the board (a `default-branch-merged` advance), or null for
+   * a mark made on another advance. A mark keeps it while it lasts: a later recompute never flips
+   * it, so a mark never names a pull request that changed nothing of its own.
+   */
+  pr: number | null;
+  /**
+   * The changed paths in the task's area, sorted and deduped, at most `MAX_STALE_PATHS` of them;
+   * null when the compare cannot tell which files changed ("changed too much to tell").
+   */
+  paths: string[] | null;
 }
 
 /**
@@ -222,6 +251,13 @@ const statusSchema = z
               comment: z.number().int().positive(),
               pr: z.number().int().positive(),
               head: sha,
+            })
+            .strict()
+            .optional(),
+          stale: z
+            .object({
+              pr: z.number().int().positive().nullable(),
+              paths: z.array(z.string().min(1)).max(MAX_STALE_PATHS).nullable(),
             })
             .strict()
             .optional(),
@@ -330,6 +366,16 @@ function taskErrors(
     }
     if (status.fix_request.pr !== status.pr) {
       errors.push(`${at}: a waiting fix request on a pull request that is not its own`);
+    }
+  }
+  // The mark is a `waiting` task's: a task that starts, or leaves `waiting` for any other state,
+  // loses it (`nextActions()`), and a mark with no changed path would say nothing.
+  if (status.stale !== undefined) {
+    if (status.state !== "waiting") {
+      errors.push(`${at}: marked stale, but it is ${status.state}`);
+    }
+    if (status.stale.paths !== null && status.stale.paths.length === 0) {
+      errors.push(`${at}: marked stale with no changed path`);
     }
   }
   return errors;

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
+import { shapeCompare, siblingPull } from "../build/base-diff.ts";
+import { COMPARE_FILE_CAP } from "../review/merge.ts";
+import { LIST_FILES_LIMIT } from "../review/report.ts";
 import {
   MAX_LABELER_CHECKS,
   buildPull,
@@ -7,6 +10,7 @@ import {
   failureReports,
   fixRequestFact,
   mayRemoveStop,
+  mergedPaths,
   previousBoard,
   pullFacts,
   registryChange,
@@ -403,6 +407,7 @@ describe("failureReports", () => {
       fixRequest: null,
       standingFixes: [],
       tasks: { t01: { run, pr, review: "none" } },
+      merged: { paths: [], pr: null },
     };
   }
 
@@ -560,5 +565,55 @@ describe("registryChange", () => {
       kind: "remove",
       issue: 42,
     });
+  });
+});
+
+describe("mergedPaths", () => {
+  const file = (filename: string, previous_filename?: string) => ({
+    filename,
+    ...(previous_filename === undefined ? {} : { previous_filename }),
+  });
+  const compare = (files: ReturnType<typeof file>[], status = "ahead") =>
+    shapeCompare({ status, commits: [{ sha: TIP }], files });
+
+  it("takes what the compare lists, minus the board's own work, sorted and deduped", () => {
+    const own = siblingPull(7, [file("apps/factory/src/plan/report.ts")]);
+    expect(
+      mergedPaths(
+        compare([
+          file("docs/design/m2.md"),
+          file("apps/factory/src/plan/report.ts"),
+          // A rename counts at its old path and at its new one.
+          file("apps/factory/src/plan/status.ts", "apps/factory/src/plan/state.ts"),
+          file("docs/design/m2.md"),
+        ]),
+        [own],
+      ),
+    ).toEqual([
+      "apps/factory/src/plan/state.ts",
+      "apps/factory/src/plan/status.ts",
+      "docs/design/m2.md",
+    ]);
+  });
+
+  it("marks nothing when the compare is identical", () => {
+    expect(mergedPaths(compare([], "identical"), [])).toEqual([]);
+  });
+
+  it("cannot tell when the compare is cut, refused, or not ahead", () => {
+    const many = Array.from({ length: COMPARE_FILE_CAP }, (_, i) => file(`docs/${i}.md`));
+    expect(mergedPaths(compare(many), [])).toBeNull();
+    expect(mergedPaths(shapeCompare(null), [])).toBeNull();
+    expect(mergedPaths(compare([file("docs/a.md")], "diverged"), [])).toBeNull();
+    expect(mergedPaths(compare([file("docs/a.md")], "behind"), [])).toBeNull();
+  });
+
+  it("cannot tell when one of the board's own lists is cut", () => {
+    const cut = siblingPull(
+      7,
+      Array.from({ length: LIST_FILES_LIMIT }, (_, i) => file(`f${i}`)),
+    );
+    expect(cut.paths).toBeNull();
+    expect(mergedPaths(compare([file("docs/a.md")]), [cut])).toBeNull();
   });
 });

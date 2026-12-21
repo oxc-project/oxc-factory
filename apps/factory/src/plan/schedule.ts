@@ -10,7 +10,9 @@ import type { FailureWhy } from "../build/progress.ts";
 import type { FixRefusal } from "../fix-command.ts";
 import type { FindingCounts } from "../review/planned.ts";
 import type { Board } from "./board.ts";
+import { countAreaFiles } from "./count.ts";
 import {
+  MAX_STALE_PATHS,
   PR_STATES,
   RUNNING_STATES,
   initialStatus,
@@ -195,6 +197,8 @@ export interface TaskFacts {
  *   (`TaskStatus.fix_request`), the comment ids this advance re-read live and found still
  *   standing, as for `fixRequest`. A waiting request whose comment is not here is dropped
  *   unanswered, as a request that no longer stands is.
+ * - `merged`: what the advance's one compare of the board's `base_sha` with the default branch
+ *   head found reached it since, minus the files of the board's own work (`MergedWork`).
  * A task the map leaves out has no run, pull request or review; a read that fails must fail the
  * step, never leave a task out.
  */
@@ -206,6 +210,31 @@ export interface BoardFacts {
   fixRequest: { comment: number; pr: number } | null;
   standingFixes: readonly number[];
   tasks: Readonly<Record<string, TaskFacts>>;
+  /**
+   * What the advance's one compare of the board's `base_sha` with the default branch head says
+   * reached it since, minus the files of the board's own work (`MergedWork`).
+   */
+  merged: MergedWork;
+}
+
+/**
+ * The merged work since the board's base, as `mergedPaths()` in `advance.ts` reduces the advance's
+ * compare (`build/base-diff.ts`): the paths that are not this board's own, and the pull request
+ * whose merge woke the board.
+ */
+export interface MergedWork {
+  /**
+   * The changed paths, sorted and deduped, or null when the compare cannot tell which files
+   * changed: a cut compare or file list, a 404 or a 422, or a status other than `ahead`. Empty
+   * when nothing changed since the base, which marks nothing.
+   */
+  paths: string[] | null;
+  /**
+   * The pull request whose merge woke the board, from a `default-branch-merged` trigger, or null
+   * on every other advance. A task newly marked on this advance names it; a mark that lasts keeps
+   * the pull request it was made with.
+   */
+  pr: number | null;
 }
 
 /** Something a writer must see on the issue, posted as a short comment. */
@@ -215,6 +244,11 @@ export type Notice =
   | { kind: "needs-person"; task: string; reason: string }
   | { kind: "failed"; task: string; reason: string }
   | { kind: "ready"; task: string; pr: number }
+  /**
+   * The waiting tasks this advance marked `stale`, and the merge that woke the board when one did:
+   * one notice for them all, never one per task. `pr` is null when the compare cannot tell.
+   */
+  | { kind: "stale"; tasks: string[]; pr: number | null }
   | { kind: "stopped"; reason: StopReason }
   | { kind: "done" };
 
@@ -471,8 +505,10 @@ function reviewsOf(
  * decides it again (`waitingFix()`) until a slot frees: it is dropped, and answered, when the pull
  * request is no longer open, its head moved, its rounds are used or the board stops, and dropped
  * unanswered when its comment no longer stands, a review's or a conflict's round takes the task,
- * or the task merged. A newer request on the same pull request replaces it. The schedule names
- * the board's last pull request (`closingPull()`), whose merge closes the issue.
+ * or the task merged. A newer request on the same pull request replaces it. Finally each waiting
+ * task whose area `merged` finds a changed path in is marked `stale`, one notice names the tasks
+ * the advance marks, and a task that leaves `waiting` loses its mark. The schedule names the
+ * board's last pull request (`closingPull()`), whose merge closes the issue.
  */
 export function nextActions(
   board: Board,
@@ -808,6 +844,56 @@ export function nextActions(
     else delete task.fix_request;
   }
 
+  // The mark on a waiting task whose area the default branch changed since the board was planned
+  // (`build/base-diff.ts`): the build reads what changed before it builds, and reports the task
+  // `already_done` when the change already covers it. One compare serves every task, so a mark
+  // whose changed paths are gone is cleared here, an existing mark keeps its pull request and only
+  // its paths are recomputed, and a task that left `waiting` loses its mark. A shortcut's board
+  // (`source`) is never marked: its one task's area is every path, and no planner read what it
+  // changes. The approved board itself is never touched: the mark lives in `status.json` only.
+  const merged = facts.merged;
+  const newlyMarked: string[] = [];
+  let staleChanged = false;
+  for (const task of s.tasks) {
+    const area = board.tasks.find((other) => other.id === task.id)?.files ?? [];
+    const paths =
+      merged.paths === null
+        ? null
+        : [...new Set(merged.paths.filter((path) => countAreaFiles([path], area) > 0))]
+            .sort()
+            .slice(0, MAX_STALE_PATHS);
+    if (task.state !== "waiting" || board.source !== undefined || paths?.length === 0) {
+      if (task.stale !== undefined) {
+        delete task.stale;
+        staleChanged = true;
+      }
+      continue;
+    }
+    const was = task.stale;
+    const pr = was === undefined ? merged.pr : was.pr;
+    if (was === undefined) {
+      task.stale = { pr, paths };
+      newlyMarked.push(task.id);
+      staleChanged = true;
+    } else if (!samePaths(was.paths, paths)) {
+      task.stale = { pr, paths };
+      staleChanged = true;
+    }
+  }
+  // One notice for the whole advance, never one per task: the tasks it marks now or, when the
+  // compare cannot tell, every waiting task, since the advance marks them all. A repeat that
+  // changes no mark says nothing.
+  const staleTasks =
+    merged.paths === null
+      ? s.tasks.filter((task) => task.state === "waiting").map((task) => task.id)
+      : newlyMarked;
+  if (
+    staleTasks.length > 0 &&
+    (newlyMarked.length > 0 || (merged.paths === null && staleChanged))
+  ) {
+    notices.push({ kind: "stale", tasks: staleTasks, pr: merged.pr });
+  }
+
   // The board's measures, with each review this advance read counted once, by its head.
   s.measures = measureBoard(s, reviewsOf(s, factsOf));
 
@@ -819,6 +905,12 @@ export function nextActions(
     changed: JSON.stringify(s) !== JSON.stringify(status),
     closing: closingPull(s),
   };
+}
+
+/** Whether two stale marks list the same paths, null ("changed too much to tell") included. */
+function samePaths(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.length === b.length && a.every((path, index) => path === b[index]);
 }
 
 /**
