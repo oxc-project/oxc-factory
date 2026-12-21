@@ -5,24 +5,30 @@
  * follow-ons, the tasks it adds or drops, or a declaration that the feedback needs a broader
  * change than a re-plan may make. The previous board's other tasks, its questions, its answers and
  * its out-of-scope list land in the merged board as they were.
+ *
+ * An amend of an approved board merges through it too (`mergeAmend()`), and its check reads the
+ * approved board against the tip (`amendBoardErrors()`, `carryBoardErrors()`).
  */
 import { z } from "zod";
 import type { RepoPolicy } from "../policy.ts";
 import {
+  BOARD_FILE,
   MAX_TASKS,
+  amendEntrySchema,
   buildBy,
   issueText,
   mayOverlap,
   planTaskOutput,
+  stableJson,
   strictTask,
   thousands,
+  type AmendEntry,
   type Board,
   type BoardFeedback,
-  type BoardQuestion,
   type BoardTask,
   type CarryRecord,
   type DirectionPin,
-  type ValidPlan,
+  type OptionLetter,
 } from "./board.ts";
 
 /**
@@ -413,20 +419,21 @@ export function checkCarry(
 /**
  * The carry record the merged board holds: the named tasks the re-plan changed or dropped, the
  * follow-ons it changed with their reasons, and the tasks it added or dropped with theirs, in the
- * output's order.
+ * output's order. `named` is the id of each task the feedback or the `/plan` comment names: a
+ * re-plan passes its feedback's tasks, an amend the one task its comment names.
  */
-export function carryRecord(carry: CarryPlan, feedback: readonly BoardFeedback[]): CarryRecord {
-  const named = new Set(feedback.map((item) => item.task));
+export function carryRecord(carry: CarryPlan, named: readonly string[]): CarryRecord {
+  const names = new Set(named);
   const touched = [
-    ...carry.changes.filter((change) => named.has(change.task.id)).map((change) => change.task.id),
-    ...carry.drops.filter((drop) => named.has(drop.id)).map((drop) => drop.id),
+    ...carry.changes.filter((change) => names.has(change.task.id)).map((change) => change.task.id),
+    ...carry.drops.filter((drop) => names.has(drop.id)).map((drop) => drop.id),
   ];
   return {
     named: [...new Set(touched)],
     // A change the feedback does not name is a follow-on, which `checkCarry()` refuses without a
     // reason.
     follow_ons: carry.changes
-      .filter((change) => !named.has(change.task.id))
+      .filter((change) => !names.has(change.task.id))
       .map((change) => ({ id: change.task.id, reason: change.reason ?? "" })),
     adds: carry.adds.map((add) => ({ id: add.task.id, reason: add.reason })),
     drops: carry.drops.map((drop) => ({ id: drop.id, reason: drop.reason })),
@@ -462,8 +469,9 @@ function built(task: CarryTask, policy: RepoPolicy): BoardTask {
  * `validatePlan()` does not refuse a question that names a task now gone. The summary is the
  * previous board's unless the output gave one. The merged board takes the new run's `plan_run`,
  * `planned_at`, `base_sha` and direction pin, and the previous board's `answers_read_through` and
- * `questions_round`; it waits for no re-plan and starts with no feedback. It also holds the carry
- * record (`carryRecord()`), for the renders that show what changed.
+ * `questions_round` and its `settled` questions; it waits for no re-plan and starts with no
+ * feedback. It also holds the carry record (`carryRecord()`), for the renders that show what
+ * changed.
  *
  * A declaration of a broader change merges nothing: the run comments instead.
  */
@@ -501,19 +509,67 @@ export function mergeCarry(input: CarryMergeInput): Board {
     ...(previous.questions_round !== undefined
       ? { questions_round: previous.questions_round }
       : {}),
-    carry: carryRecord(carry, feedback),
+    ...(previous.settled !== undefined ? { settled: previous.settled } : {}),
+    carry: carryRecord(
+      carry,
+      feedback.map((item) => item.task),
+    ),
   };
 }
 
-/** The previous board, its feedback and its carry record, as `checkPlan()` reads them. */
+/**
+ * A board's questions and tasks, as `carryBoardErrors()` compares them: what a re-plan or an amend
+ * must keep. A `Board` and a plan's `ValidPlan` are both this shape.
+ */
+export interface CarryBoardPlan {
+  questions: CarryBoardQuestion[];
+  tasks: CarryBoardTask[];
+}
+
+/** A question, as `carryBoardErrors()` compares it. */
+export interface CarryBoardQuestion {
+  id: string;
+  text: string;
+  options: Partial<Record<OptionLetter, string>>;
+  recommended: string;
+  kind?: string;
+  tasks?: string[];
+}
+
+/** A task, as `carryBoardErrors()` compares it: its plan fields, and the builder it records. */
+export interface CarryBoardTask {
+  id: string;
+  title: string;
+  depends_on: string[];
+  files: string[];
+  changes?: string[];
+  brief: string;
+  done: string[];
+  size: "S" | "M" | "L";
+  build: string;
+  merge: string;
+}
+
+/**
+ * What `carryBoardErrors()` reads: the board to compare against, the tasks the feedback or the
+ * `/plan` comment names, and what the merge records it changed.
+ */
 export interface CarryCheckInput {
-  previous: Board;
-  feedback: readonly BoardFeedback[];
+  /**
+   * The board to compare against: the re-plan's previous board, or an amend's approved board.
+   */
+  previous: CarryBoardPlan;
+  /**
+   * The tasks the feedback names, by id. A re-plan passes its feedback; an amend passes none, and
+   * its record's `named` ids stand in for them.
+   */
+  feedback?: readonly { task: string }[];
+  /** What the merge records it changed, which lets those tasks differ from the previous board's. */
   record: CarryRecord;
 }
 
 /** A question's fields, as `carryBoardErrors()` compares them: the words and options it asks. */
-function questionFieldsOf(question: BoardQuestion): string {
+function questionFieldsOf(question: CarryBoardQuestion): string {
   return JSON.stringify([
     question.id,
     question.text,
@@ -524,8 +580,11 @@ function questionFieldsOf(question: BoardQuestion): string {
   ]);
 }
 
-/** A task's plan fields, as `carryBoardErrors()` compares them: never its `build` or `merge`. */
-function planFieldsOf(task: CarryTask | BoardTask): string {
+/**
+ * A task's fields, as `carryBoardErrors()` compares them: the plan's own, and the `build` and
+ * `merge` the board records, so a task nobody touched keeps the builder it was published with.
+ */
+function planFieldsOf(task: CarryBoardTask): string {
   return JSON.stringify([
     task.title,
     task.depends_on,
@@ -534,19 +593,30 @@ function planFieldsOf(task: CarryTask | BoardTask): string {
     task.brief,
     task.done,
     task.size,
+    task.build,
+    task.merge,
   ]);
 }
 
 /**
  * Why a merged board is not the re-plan its feedback allows, or an empty list: every task the
- * feedback does not name keeps the plan fields it had, and only a named task may go; the previous
- * board's questions stay as they were, but for a dropped task's id leaving their `tasks`, so an
- * answered question is never dropped. Worded like the file cap's, so the fix round knows what to
- * hand back.
+ * feedback does not name keeps the plan fields and builder it had, and only a named task may go;
+ * the previous board's questions stay as they were, but for a dropped task's id leaving their
+ * `tasks`, so an answered question is never dropped. Worded like the file cap's, so the fix round
+ * knows what to hand back.
+ *
+ * An amend's check (`amendBoardErrors()`) reads it too, with the approved board as the previous
+ * one and the record its amends have listed since: an untouched task is one no amend names, and a
+ * task an earlier amend changed stays allowed to differ.
  */
-export function carryBoardErrors(input: CarryCheckInput & { plan: ValidPlan }): string[] {
+export function carryBoardErrors(input: CarryCheckInput & { plan: CarryBoardPlan }): string[] {
   const { previous, feedback, record, plan } = input;
-  const named = new Set(feedback.map((item) => item.task));
+  // A task the record names, or lists as dropped, is one the merge was allowed to touch.
+  const named = new Set([
+    ...(feedback ?? []).map((item) => item.task),
+    ...record.named,
+    ...record.drops.map((drop) => drop.id),
+  ]);
   const followOns = new Set(record.follow_ons.map((followOn) => followOn.id));
   const added = new Set(record.adds.map((add) => add.id));
   const merged = new Map(plan.tasks.map((task) => [task.id, task]));
@@ -599,4 +669,188 @@ export function carryBoardErrors(input: CarryCheckInput & { plan: ValidPlan }): 
     }
   }
   return errors;
+}
+
+/**
+ * A committed `board.json`'s text, as an amend's check reads it: the plan fields
+ * `carryBoardErrors()` compares, its answers and direction pin as JSON text with sorted keys, and
+ * its amend record. It needs no policy, so the approval's reader checks an amend without one.
+ */
+export interface CarryBoardView {
+  /** The board's questions and tasks, as `carryBoardErrors()` compares them. */
+  plan: CarryBoardPlan;
+  /** Its `answers`, as JSON: an amend keeps the answers the board was approved with. */
+  answers: string;
+  /** Its `direction` pin, as JSON: an amend keeps the pin its approval was given for. */
+  direction: string;
+  /** Its amend record, cumulative since the approval, oldest first. */
+  amend: AmendEntry[];
+}
+
+const boardViewSchema = z.object({
+  questions: z.array(
+    z.object({
+      id: z.string(),
+      text: z.string(),
+      options: z.record(z.string(), z.string()),
+      recommended: z.string(),
+      kind: z.string().optional(),
+      tasks: z.array(z.string()).optional(),
+    }),
+  ),
+  tasks: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      depends_on: z.array(z.string()),
+      files: z.array(z.string()),
+      changes: z.array(z.string()).optional(),
+      brief: z.string(),
+      done: z.array(z.string()),
+      size: z.enum(["S", "M", "L"]),
+      build: z.string(),
+      merge: z.string(),
+    }),
+  ),
+  answers: z.unknown(),
+  direction: z.unknown(),
+  amend: z.array(amendEntrySchema).optional(),
+});
+
+/**
+ * A committed `board.json`'s text as `CarryBoardView`, or null when it is not a board. Loose on
+ * purpose: it reads the fields an amend's check compares and nothing else, so the check needs no
+ * policy and no run, and a board that fails `checkBoard()` is refused there, not here.
+ */
+export function carryBoardView(text: string): CarryBoardView | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const parsed = boardViewSchema.safeParse(json);
+  if (!parsed.success) return null;
+  const { questions, tasks, answers, direction, amend } = parsed.data;
+  return {
+    plan: { questions, tasks },
+    answers: stableJson(answers),
+    direction: stableJson(direction),
+    amend: amend ?? [],
+  };
+}
+
+/**
+ * The ids an approved board's amend record lists, as one carry record: every task the amends since
+ * the approval changed, added or dropped, with the reason the first amend that named it gave. The
+ * record is cumulative, so a task an earlier amend changed is still allowed to differ from the
+ * approved board after a later one, and the ids it lists are the ids the board has used.
+ */
+export function amendCarry(entries: readonly AmendEntry[]): CarryRecord {
+  const named: string[] = [];
+  const followOns = new Map<string, string>();
+  const adds = new Map<string, string>();
+  const drops = new Map<string, string>();
+  for (const entry of entries) {
+    for (const id of entry.record.named) if (!named.includes(id)) named.push(id);
+    for (const followOn of entry.record.follow_ons) {
+      if (!followOns.has(followOn.id)) followOns.set(followOn.id, followOn.reason);
+    }
+    for (const add of entry.record.adds) if (!adds.has(add.id)) adds.set(add.id, add.reason);
+    for (const drop of entry.record.drops) {
+      if (!drops.has(drop.id)) drops.set(drop.id, drop.reason);
+    }
+  }
+  const listed = (ids: ReadonlyMap<string, string>) =>
+    [...ids].map(([id, reason]) => ({ id, reason }));
+  return { named, follow_ons: listed(followOns), adds: listed(adds), drops: listed(drops) };
+}
+
+/**
+ * Why `tip`, the `board.json` text at an approved board branch's tip, is not the approved board
+ * `approved` plus the amends the tip's own record lists, or an empty list: its questions, its
+ * answers and its direction pin are as they were approved, and every task the cumulative record
+ * does not name keeps the plan fields and builder it was approved with (`carryBoardErrors()`, with
+ * the approved board as the previous one). The summary, the amend record and the `/plan` mark may
+ * change; a task an earlier amend changed stays listed, so a second amend does not make the first
+ * one's task look changed.
+ */
+export function amendBoardErrors(approved: string, tip: string): string[] {
+  const before = carryBoardView(approved);
+  const after = carryBoardView(tip);
+  if (before === null || after === null) return [`${BOARD_FILE} is not a board`];
+  const errors = carryBoardErrors({
+    previous: before.plan,
+    record: amendCarry(after.amend),
+    plan: after.plan,
+  });
+  if (after.direction !== before.direction) {
+    errors.push("the direction pin changed: an amend keeps the pin its approval was given for");
+  }
+  if (after.answers !== before.answers) {
+    errors.push("the answers changed: an amend keeps the answers the board was approved with");
+  }
+  return errors;
+}
+
+/** What one amend changed, as the run that published it read the `/plan` comment. */
+export interface AmendInput {
+  /** The `/plan` comment's id. */
+  comment: number;
+  /** Its author's login. */
+  by: string;
+  /** The amend run that published it. */
+  run: string;
+  /** The task the comment names: the edited or the dropped one; null for an add. */
+  task: string | null;
+  /** The checked output of the amend's planner turn (`checkCarry()`), or a drop made in code. */
+  carry: CarryPlan;
+  /** The highest `/plan` comment id handled once this amend is published. */
+  readThrough: number;
+}
+
+/**
+ * The board an amend publishes: the previous board with the checked output's changed tasks, its
+ * add or its drop applied (`mergeCarry()`), and everything else as it was. It keeps the previous
+ * board's `direction`, `base_sha`, `plan_run` and `planned_at`, so the direction pin its approval
+ * was given for stands, and the previous board's `carry` record, which is the last re-plan's. Its
+ * own record goes on the cumulative `amend` list, after the earlier amends', with the comment, its
+ * author and the run, and `plans_read_through` advances to `readThrough`. `task` names the task the
+ * comment names, so the record lists it; an add names none, so it changes no other task.
+ */
+export function mergeAmend(input: {
+  previous: Board;
+  policy: RepoPolicy;
+  amend: AmendInput;
+}): Board {
+  const { previous, policy, amend } = input;
+  const merged = mergeCarry({
+    previous,
+    feedback: [],
+    carry: amend.carry,
+    policy,
+    // The previous board's own mark and pin: an amend never takes a run's.
+    run: {
+      plan_run: previous.plan_run,
+      planned_at: previous.planned_at,
+      base_sha: previous.base_sha,
+      direction: previous.direction,
+    },
+  });
+  const amended: Board = {
+    ...merged,
+    amend: [
+      ...(previous.amend ?? []),
+      {
+        comment: amend.comment,
+        by: amend.by,
+        run: amend.run,
+        record: carryRecord(amend.carry, amend.task === null ? [] : [amend.task]),
+      },
+    ],
+    plans_read_through: amend.readThrough,
+  };
+  if (previous.carry === undefined) delete amended.carry;
+  else amended.carry = previous.carry;
+  return amended;
 }

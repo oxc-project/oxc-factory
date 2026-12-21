@@ -338,6 +338,23 @@ export interface CarryRecord {
   drops: { id: string; reason: string }[];
 }
 
+/**
+ * One amend of an approved board, as `board.json` records it: the `/plan` comment that asked for
+ * it, its author, the amend run that published it, and what it changed. The board's `amend` list is
+ * cumulative since the approval (`mergeAmend()`), so a task an earlier amend changed stays listed
+ * after a later one, and the ids the list names are the ids the board has used.
+ */
+export interface AmendEntry {
+  /** The `/plan` comment's id. */
+  comment: number;
+  /** The comment's author's login. */
+  by: string;
+  /** The amend run that published it. */
+  run: string;
+  /** What it changed, in the shape a re-plan's `carry` record has. */
+  record: CarryRecord;
+}
+
 /** The direction issue a plan was made from, pinned by a hash of its title and body. */
 export interface DirectionPin {
   title: string;
@@ -400,6 +417,18 @@ export interface Board extends ValidPlan {
    * by task feedback merged (`mergeCarry()`), absent on one a plan run planned.
    */
   carry?: CarryRecord;
+  /**
+   * The amends the board has had since it was approved, oldest first (`mergeAmend()`): the `/plan`
+   * comments that changed it, with what each changed. Cumulative, so a task an earlier amend
+   * changed is still listed after a later one. Absent on a board no amend has touched.
+   */
+  amend?: AmendEntry[];
+  /**
+   * The highest issue comment id an amend run has handled for a `/plan` command, like
+   * `answers_read_through`: a comment at or below it is never handled again. Absent on a board no
+   * amend run has read.
+   */
+  plans_read_through?: number;
   /**
    * Which shortcut wrote the board without a planner run: `implement` for a board the factory
    * wrote straight from the issue when a writer added `implement: run` (`implementBoard()`), and
@@ -651,6 +680,22 @@ export function clip(text: string, max: number): string {
 /** `n` with commas between groups of three digits: 4,612. */
 export function thousands(n: number): string {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/** `value` with every object's keys sorted, so equal values serialize alike (`stableJson()`). */
+export function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedKeys);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, inner]) => [key, sortedKeys(inner)]),
+  );
+}
+
+/** `value` as JSON with every object's keys sorted: equal values give the same text. */
+export function stableJson(value: unknown): string {
+  return JSON.stringify(sortedKeys(value));
 }
 
 /** The value at `path` in `input`, or undefined. */
@@ -1061,6 +1106,29 @@ const answerShape = z.object({
   comment: z.number().int().positive().nullable(),
 });
 
+/** The shape of a `CarryRecord`: a re-plan's `carry`, and each amend entry's `record`. */
+const carryRecordShape = z
+  .object({
+    named: z.array(z.string()),
+    follow_ons: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
+    adds: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
+    drops: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
+  })
+  .strict();
+
+/**
+ * One amend of an approved board, as `board.json` records it (`AmendEntry`), read from the board's
+ * text before any check: an amend's check reads the record it lists (`amendCarry()`).
+ */
+export const amendEntrySchema = z
+  .object({
+    comment: z.number().int().positive(),
+    by: z.string().min(1),
+    run: z.string().min(1),
+    record: carryRecordShape,
+  })
+  .strict();
+
 const boardMeta = z.object({
   version: z.literal(1),
   repo: z.string(),
@@ -1110,15 +1178,9 @@ const boardMeta = z.object({
     )
     .max(MAX_FEEDBACK)
     .optional(),
-  carry: z
-    .object({
-      named: z.array(z.string()),
-      follow_ons: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
-      adds: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
-      drops: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
-    })
-    .strict()
-    .optional(),
+  carry: carryRecordShape.optional(),
+  amend: z.array(amendEntrySchema).optional(),
+  plans_read_through: z.number().int().nonnegative().optional(),
   source: z.enum(["implement", "bug"]).optional(),
 });
 
@@ -1614,6 +1676,7 @@ export function checkBoard(
       );
     }
   }
+  errors.push(...amendErrors(board));
   if (errors.length > 0) return { ok: false, errors };
   const {
     version,
@@ -1645,9 +1708,51 @@ export function checkBoard(
       ...(round === 1 || round === 2 ? { questions_round: round } : {}),
       ...(board.feedback !== undefined ? { feedback: board.feedback } : {}),
       ...(board.carry !== undefined ? { carry: board.carry } : {}),
+      ...(board.amend !== undefined ? { amend: board.amend } : {}),
+      ...(board.plans_read_through !== undefined
+        ? { plans_read_through: board.plans_read_through }
+        : {}),
       ...(source === null ? {} : { source }),
     },
   };
+}
+
+/**
+ * Why a board's amend record and its `/plan` mark do not hold together, or an empty list: the
+ * record is cumulative since the approval, oldest first, with each comment once; every comment it
+ * records is at or below `plans_read_through`, the mark an amend run advances; and every id it
+ * names is a task's. The record and the mark are bookkeeping: `checkBoard()` checks them, and no
+ * check compares them with another board.
+ */
+function amendErrors(board: BoardMeta): string[] {
+  const amend = board.amend ?? [];
+  const readThrough = board.plans_read_through;
+  const errors: string[] = [];
+  const ids = new Set<string>();
+  for (const [index, entry] of amend.entries()) {
+    const before = amend[index - 1];
+    if (before !== undefined && entry.comment <= before.comment) {
+      errors.push(
+        `${BOARD_FILE}: amend.${index} records comment ${entry.comment}, after amend.${index - 1}'s ${before.comment}; the record is cumulative, oldest first, each comment once`,
+      );
+    }
+    if (readThrough === undefined || entry.comment > readThrough) {
+      errors.push(
+        `${BOARD_FILE}: amend.${index} records comment ${entry.comment}, but plans_read_through is ${readThrough === undefined ? "absent" : String(readThrough)}; an amend run marks every comment it handles`,
+      );
+    }
+    const named = [
+      ...entry.record.named,
+      ...entry.record.follow_ons.map((followOn) => followOn.id),
+      ...entry.record.adds.map((add) => add.id),
+      ...entry.record.drops.map((drop) => drop.id),
+    ];
+    for (const id of named) {
+      if (!/^t\d{2}$/.test(id)) ids.add(`${BOARD_FILE}: amend.${index} names ${id}, not a task id`);
+    }
+  }
+  errors.push(...ids);
+  return errors;
 }
 
 const approvalSchema = z
