@@ -50,6 +50,12 @@ export interface LogEntry {
   title: string;
   /** For events: a one-line preview of the fields, and all of them as pretty JSON. */
   summary?: string;
+  /**
+   * For events the page reads in words (the skills a run got, loaded, left out or fell back
+   * to): the facts as lines, one each. They replace `fieldsJson`, or sit above it when the
+   * event has more to say than its lines do (a turn's numbers).
+   */
+  details?: string[];
   fieldsJson?: string;
   exec?: {
     /** `factory` for the workflow's own commands, or the agent tool that ran it. */
