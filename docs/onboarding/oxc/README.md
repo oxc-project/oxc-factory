@@ -44,6 +44,11 @@ name stay where they are: the new skill still uses `ast-grep`, `cargo-insta` and
    list `oxc-project/oxc` in `TRIAGE_REPO`, `REVIEW_REPO` and `PLAN_REPO`, for example
    `bindings.text("oxc-project/oxc-factory,oxc-project/oxc")`, and deploy. Leave `CAPTAIN_REPO`,
    `REBASE_REPO` and `TARGET_REPO` as they are: oxc turns those agents off.
+   In the same pull request, add `oxc-project/oxc` to `PLAN_REPOS` in
+   `apps/website/src/plan-board.ts`, which must stay equal to `PLAN_REPO`, and deploy the website
+   too: the plan agent's status and builds comments link each oxc board to
+   `https://oxc-factory.void.app/plans/oxc-project/oxc/<issue>`, and the board page refuses a
+   repository that list does not name, so every oxc board link would show "not found".
    The build cache needs a `BUILD_CACHE` R2 bucket on the deployment. Today's deployment binds
    none, so a warm logs `status: "unbound"` and nothing is cached until someone binds one.
 5. **The App's permissions on oxc.** Install the `oxc-captain` App on oxc with the permissions it
@@ -77,22 +82,34 @@ GitHub-hosted runner.
   2.66 GiB, and the whole checkout 2.83 GiB, which is 14.2% of `standard-4`'s 20 GiB disk. Both
   cargo commands take 3 min 24 s, and the whole job 4 min 12 s on a 4 vCPU runner, inside the
   default 8-minute build limit. The pack asks for 20 minutes because the sandbox's setup adds
-  rustup, the four tools built by `cargo install` and `pnpm install`, and the build also
-  archives and uploads the cache. It stays under the deployment's 30-minute cap.
-- **Build cache `target/`.** t01 measured `target/` at 1.79 GiB cold, 0.55 GiB of it the
-  dependencies alone, well inside the deployment's 20 GiB cache cap. It is keyed on `Cargo.lock`,
-  `rust-toolchain.toml` and `Cargo.toml`, and restored at every sandbox start. Cargo's registry
-  and git cache (0.16 GiB) live in `~/.cargo`, outside the workspace, so they are not cache paths:
-  the setup installs them into the snapshot, which every run restores. A pull request never writes
-  the cache; it is warmed from the default branch only.
+  rustup, the four prebuilt tools and `pnpm install` to those two cargo commands, and the build
+  also archives and uploads the cache. It stays under the deployment's 30-minute cap.
+- **Build cache `target/`.** The factory warms the cache only from what the setup leaves in the
+  configured paths, so the setup ends with the compile t01 measured:
+  `cargo build --locked -p oxlint` and `cargo test --locked --no-run -p oxc_linter`.
+  (`cargo install` would not do: it builds in a temporary directory, never in `target/`.) t01
+  measured the resulting `target/` at 1.79 GiB, 0.55 GiB of it the dependencies alone, well inside
+  the deployment's 20 GiB cache cap. Once the deployment binds a `BUILD_CACHE` bucket, the
+  environment build uploads it under the environment's key, which changes with the setup and the
+  cache key files (`Cargo.lock` and `pnpm-lock.yaml` by default, plus `rust-toolchain.toml`,
+  `Cargo.toml` and `package.json`), and every sandbox start restores it before the agent runs;
+  until then the warm logs `status: "unbound"` and every run compiles cold. Cargo's registry and
+  git cache (0.16 GiB) live in `~/.cargo`, outside the workspace, so they are not cache paths: the
+  warm compile downloads them into the snapshot, which every run restores. A pull request never
+  writes the cache: only the environment build, on the default branch, warms it.
 - **Toolchain.** The setup installs the toolchain `rust-toolchain.toml` pins, with clippy and
   rustfmt, plus `just`, `cargo-insta`, `cargo-shear` and `ast-grep` (the tools oxc's `AGENTS.md`
-  says are installed), and runs `vp install --frozen-lockfile` for the Node.js side that
-  `just fmt` and the napi packages need. `INSTA_REQUIRE_FULL_MATCH=1` makes a changed snapshot
-  fail the check instead of being written, as oxc's CI has it.
-- **Checks.** `checks.full` runs `just fmt`, then `just lint` and `just test` for every crate the
-  change touches: a path under `crates/`, `apps/`, `napi/` or `tasks/` whose directory holds a
-  `Cargo.toml`. It reads `git status`, so it sees new files, and it runs one crate's checks once
+  says are installed) as prebuilt binaries through `cargo-binstall`, as oxc's `just init` does,
+  with `cargo-shear` at the version `just init` pins, and runs `vp install --frozen-lockfile` for
+  the Node.js side that `just fmt` and the napi packages need. `INSTA_REQUIRE_FULL_MATCH=1` makes
+  a changed snapshot fail the check instead of being written, as oxc's CI has it.
+- **Checks.** `checks.full` runs `just fmt`, then `just lint -p <crate>` and
+  `just test -p <crate>` for every crate the change touches, as oxc's `.agents/verification.md`
+  asks: a directory under `crates/`, `apps/`, `napi/` or `tasks/` that holds a `Cargo.toml`, by
+  the package name that file declares (`napi/parser` is `oxc_parser_napi`, so the directory's
+  name would not do). It passes `-p` because `just` runs every recipe from the justfile's
+  directory, so changing into the crate's directory first would lint and test the whole
+  workspace. It reads `git status`, so it sees new files, and it runs one crate's checks once
   however many of its files changed. `just fmt` formats rather than only checks, so the check
   formats the change; oxc's CI stays the merge gate, and a change that touches no crate gets
   formatting only. A fix round runs the same check, because oxc has no `ready:changed`
@@ -121,7 +138,8 @@ GitHub-hosted runner.
 - **`formatter_bots`.** `autofix-ci[bot]` pushes `just fmt` commits to pull request branches; its
   commits do not refuse a fix round on a build branch, while a person's still do.
 - **`policy.json`.** bump-deps may not change oxc's source (it is off, but a deployment that
-  turned it on would be limited to manifests and the lockfile), and a planned task may not change
+  turned it on would be limited to the manifests and `pnpm-lock.yaml`: `triage_forbidden` bars it
+  from `Cargo.lock`, `rust-toolchain.toml` and `.cargo/` too), and a planned task may not change
   `Cargo.lock`, `rust-toolchain.toml` or `.cargo/`, because oxc's fixes do not change dependencies
   and Renovate owns them. `auto_merge` lists nothing, so a person merges every pull request the
   factory opens, as oxc's "Out of scope" says.
@@ -129,7 +147,8 @@ GitHub-hosted runner.
 ## What this pack does not do
 
 - It does not delete `triage.yml`, retire the bot's labels or turn writes on: that is step 7.
-- It does not add a runner workflow, a second deployment, or a website change.
+- It does not add a runner workflow or a second deployment, and it does not make the website
+  change step 4 names: that lands with the bindings, when oxc joins.
 - It does not replace Renovate, autofix.ci or oxc's labeler, and it merges nothing without a
   person.
 - It does not set GitHub issue types, which the bot set to `Bug`, `Feature` or `Task`; oxc's
