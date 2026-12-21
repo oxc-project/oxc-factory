@@ -141,7 +141,7 @@ describe("handOffFiles", () => {
 });
 
 describe("bugHandOff", () => {
-  it("carries the investigation, and never approves the board", () => {
+  it("carries the investigation, and leaves the board waiting unless the run approves it", () => {
     expect(bugHandOff(investigation())).toEqual({
       summary: "truncateTail drops the last line.",
       steps: "Run `vpx repro.ts`.",
@@ -149,6 +149,16 @@ describe("bugHandOff", () => {
       rootCause: "`src/tools.ts:17` slices one character too many.",
       files: ["src/tools.ts", "src/tools.test.ts"],
       approved: false,
+    });
+  });
+
+  it("approves the board where the repository's config opts in", () => {
+    const handOff = bugHandOff(investigation(), true);
+    expect(handOff.approved).toBe(true);
+    // Nothing else about the investigation changes: the plan run still treats its text as data.
+    expect(handOff).toMatchObject({
+      summary: "truncateTail drops the last line.",
+      files: ["src/tools.ts", "src/tools.test.ts"],
     });
   });
 
@@ -179,9 +189,17 @@ describe("bugHandOff", () => {
 
 describe("renderHandOff", () => {
   it("says the board waits for a writer's plan: approved", () => {
-    const text = renderHandOff({ status: "handed-off" });
+    const text = renderHandOff({ status: "handed-off", approved: false });
     expect(text).toContain("handed it to the factory's plan agent");
     expect(text).toContain("adding `plan: approved` to this issue has the build agent build it");
+  });
+
+  it("says the repository's opt-in approved the board, not a person", () => {
+    const text = renderHandOff({ status: "handed-off", approved: true });
+    expect(text).toContain("This repository's config builds such a bug");
+    expect(text).toContain("the hand-off approves the board it writes");
+    expect(text).toContain("a person still merges it");
+    expect(text).not.toContain("adding `plan: approved`");
   });
 
   it("says why it did not hand the bug over", () => {

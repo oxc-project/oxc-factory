@@ -24,6 +24,7 @@ import { handOffToPlan, loadIssue, setState } from "./issue.ts";
 import {
   NO_LABEL_RULES,
   STATE_LABELS,
+  fastPathAllowed,
   finalState,
   keptState,
   labelRules,
@@ -182,12 +183,19 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         labels: loaded.issue.labels,
         kept,
       });
-      return { ...loaded, rules: labelRules(config.labels), kept };
+      return {
+        ...loaded,
+        rules: labelRules(config.labels),
+        kept,
+        fastPath: config.triage.fast_path,
+      };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     const { issue } = loaded;
     // A run whose load-issue ran before the repository's rules were read replays without them.
     const rules = loaded.rules ?? NO_LABEL_RULES;
+    // Whether this repository builds a confirmed bug with no writer's approval (`triage.fast_path`).
+    const fastPath = loaded.fastPath ?? false;
     const kept: TriageState | null = loaded.kept ?? null;
     // A run whose load-issue ran before `since` existed replays without it.
     const since: string | null = loaded.since ?? null;
@@ -259,17 +267,32 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
           : // In a step, so a replay reads the decision the comment was posted with, never the
             // bindings as a later deploy has them.
             await step.do("decide-hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
-              // An assigned bug's fix is its assignees', as an assigned feature request is left
-              // to them (`#assignOwners()`): read live, never from the agent or the issue's text.
-              const { github } = await connectApp(this.#creds, this.#repo);
-              const assignees = await this.#assignees(github, issue.number);
+              // Read live, never from the agent or the issue's text: an assigned bug's fix is its
+              // assignees', as an assigned feature request is left to them (`#assignOwners()`),
+              // and the fast path reads the issue's author and labels.
+              const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+              const { data: current } = await github.rest.issues.get({
+                ...this.#repo,
+                issue_number: issue.number,
+              });
+              const assignees = (current.assignees ?? []).map((user) => user.login);
               if (assignees.length > 0) {
                 log("bug-not-handed-off", { runId, reason: "assigned", assignees });
                 return { status: "not-handed-off", reason: assignedReason(assignees) };
               }
               // The hand-off reaches only a plan agent that serves this issue's repository.
               if (servesRepository(this.env.PLAN_REPO, this.#repository)) {
-                return { status: "handed-off" };
+                // Where the repository opts in, the hand-off approves the board it writes, so the
+                // factory builds it with no writer in between. Never for the factory's own issue:
+                // that is its report, filed for a person (`fastPathAllowed()`).
+                const approved =
+                  fastPath &&
+                  fastPathAllowed(
+                    { user: current.user ?? undefined, labels: current.labels },
+                    botLogin,
+                  );
+                log("bug-approval", { runId, fastPath, approved });
+                return { status: "handed-off", approved };
               }
               const reason = "the factory's plan agent serves another repository";
               log("bug-not-handed-off", { runId, reason }, "warn");
@@ -345,7 +368,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     let outcome = handOff;
     if (handOff?.status === "handed-off") {
       try {
-        outcome = await this.#handOff(issue.number, investigation, since, runId, step);
+        outcome = await this.#handOff(
+          issue.number,
+          investigation,
+          since,
+          runId,
+          handOff.approved === true,
+          step,
+        );
       } catch (error) {
         await postComment("comment-hand-off-failed", {
           status: "not-handed-off",
@@ -457,19 +487,21 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
 
   /**
    * Hands the bug to the issue's plan agent: a `bug` trigger carrying the capped investigation
-   * (`bugHandOff()`), which never approves the board, named after this run, so a retried
-   * step finds the run it started instead of starting another. Directly, not through a webhook:
-   * the plan run reads the issue and the policy live and refuses an issue that already has a
-   * board. A `plan:` or `implement:` label added since the run loaded the issue (checked in a step
-   * of its own just before) hands it to the plan agent already, so nothing is enqueued then; nor
-   * is anything when the issue has an assignee, read live in each attempt of the step. A trigger
-   * the queue drops fails the step, so it is tried again.
+   * (`bugHandOff()`), which approves the board only where `approved` says the repository
+   * opts in, named after this run, so a retried step finds the run it started instead of starting
+   * another. Directly, not through a webhook: the plan run reads the issue and the policy live
+   * and refuses an issue that already has a board. A `plan:` or `implement:` label added since
+   * the run loaded the issue (checked in a step of its own just before) hands it to the plan
+   * agent already, so nothing is enqueued then; nor is anything when the issue has an assignee,
+   * read live in each attempt of the step. A trigger the queue drops fails the step, so it is
+   * tried again.
    */
   async #handOff(
     issue: number,
     investigation: Investigation,
     since: string | null,
     runId: string,
+    approved: boolean,
     step: ThinkWorkflowStep,
   ): Promise<HandOff> {
     // Its own step, before the one that enqueues: a retry of that one must not read the label its
@@ -501,15 +533,15 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         issue,
         kind: "bug",
         deliveryId: runId,
-        bug: bugHandOff(investigation),
+        bug: bugHandOff(investigation, approved),
       };
       const result = await (await planAgent(this.env, this.#repository, issue)).enqueue(trigger);
       if (result.disposition === "dropped") {
         log("bug-not-handed-off", { runId, ...result }, "warn");
         throw new Error("the plan agent's queue did not take the bug hand-off");
       }
-      log("bug-handed-off", { runId, ...result });
-      return { status: "handed-off" };
+      log("bug-handed-off", { runId, approved, ...result });
+      return { status: "handed-off", approved };
     });
   }
 }
