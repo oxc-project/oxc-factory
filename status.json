@@ -1,7 +1,7 @@
 {
   "board_sha": "09ecce7ea22e7923f85d03e2c42057ad384f231b",
   "budget_ms": 43200000,
-  "handled_resume": 40094592158,
+  "handled_resume": 40130082177,
   "measures": {
     "findings": {
       "blocking": 1,
@@ -88,16 +88,16 @@
       "state": "merged"
     },
     {
-      "attempt": 2,
+      "attempt": 3,
       "conflict_rounds": 0,
-      "failures": 2,
+      "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
       "head": null,
       "id": "t06",
       "pr": null,
-      "reason": "build attempt 2 failed in a way a retry cannot change",
-      "state": "failed"
+      "reason": null,
+      "state": "building"
     },
     {
       "attempt": 0,
@@ -109,6 +109,22 @@
       "id": "t07",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          ".agents/skills/triage/SKILL.md",
+          "apps/factory/src/plan/report.ts",
+          "apps/factory/src/plan/webhook.ts",
+          "apps/factory/src/triage/report.test.ts",
+          "apps/factory/src/triage/report.ts",
+          "apps/factory/src/workers-test/workflows/captain.test.ts",
+          "apps/factory/src/workers-test/workflows/compaction.test.ts",
+          "apps/factory/src/workers-test/workflows/filing.test.ts",
+          "apps/factory/src/workers-test/workflows/plan.test.ts",
+          "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/triage.test.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -121,6 +137,19 @@
       "id": "t08",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/run-queue.ts",
+          "apps/factory/src/triage/webhook.ts",
+          "apps/factory/src/workers-test/workflows/captain.test.ts",
+          "apps/factory/src/workers-test/workflows/compaction.test.ts",
+          "apps/factory/src/workers-test/workflows/filing.test.ts",
+          "apps/factory/src/workers-test/workflows/plan.test.ts",
+          "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/triage.test.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -158,6 +187,20 @@
       "id": "t11",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "AGENTS.md",
+          "docs/agents/README.md",
+          "docs/agents/build.md",
+          "docs/agents/captain.md",
+          "docs/agents/environments.md",
+          "docs/agents/models.md",
+          "docs/agents/plan.md",
+          "docs/agents/rebase.md",
+          "docs/agents/triage.md"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     }
   ],
