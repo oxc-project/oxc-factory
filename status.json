@@ -4,10 +4,10 @@
   "handled_resume": 40110547965,
   "measures": {
     "findings": {
-      "blocking": 2,
+      "blocking": 3,
       "question": 0,
-      "reviews": 5,
-      "suggestion": 7,
+      "reviews": 6,
+      "suggestion": 9,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -15,7 +15,7 @@
       "tasks": 3
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 7
     }
   },
@@ -45,9 +45,9 @@
       "head": "8dbf928cd52cfac677ecee3c9f01fa407f9c8040",
       "id": "t02",
       "pr": 312,
-      "reason": null,
-      "review_counted": "0dfda6a7b69f64a89ca1c1860fa203dcd38e8ec7",
-      "state": "in-review"
+      "reason": "the review still blocks it after 2 fix rounds",
+      "review_counted": "8dbf928cd52cfac677ecee3c9f01fa407f9c8040",
+      "state": "needs-person"
     },
     {
       "attempt": 1,
