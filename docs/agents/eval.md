@@ -10,7 +10,8 @@ Each case is one JSON file in [`apps/factory/src/eval/cases/`](../../apps/factor
 - `commit`: the commit of `input.repo` that the run starts from. A plan case runs from the base that the plan was made on. A build or triage case runs from the base of the pull request that its change landed in, so the task's dependencies are merged and the tree is the one the run saw.
 - `input`: the issue that the run starts from, as it was when the case was recorded: its `repo`, `issue`, `title` and `body`. A case names its own repository: the run clones `input.repo` at `commit`, so a case recorded from oxc runs against oxc's code and skills, not the repository the eval runs in. For a build case it also has the `board` revision of the issue's approved board and the `task` it builds.
 - `known`: the known good outcome that the factory's history ended with. A plan case records the `board` revision that a maintainer approved. A build or triage case records the `pullRequest` whose change merged and its `mergeCommit`.
-- `expected`: what a good run ends with. For a plan case, it is a board that passes `validatePlan()` the first time. For a change, it is the review's verdict. Every change case records `approve`: the cases are the builds and fixes that a review approved, on the first turn or after the round the case records.
+- `expected`: what a good run ends with. For a plan case, it is a board that passes `validatePlan()` the first time. For a change, it is the review's verdict. Every change case records `approve`: the cases are the builds and fixes that a review approved, on the first turn or after the round the case records. It may also record `loads`: the names of the skills the turn should load, which `skills-loaded` measures.
+- `skills`: the skills the case's turn may load with `load_skill`, each with a `name`, a `description` and a `body`, in the turn agent's folder. They stand in for the factory's own at the case's commit, where the skill may not exist yet, and they win a name clash with the clone's (`turnSkills()`). A case without it lists only the clone's extras. Two cases carry one, the `workers-test` skill.
 - `fix`: a build case only, for a change whose history took a fix round that a review's findings started: the `pullRequest` whose round it records, the `head` the review asked to change, and the `review` findings recorded on that head (`FixFindings`, with the suggestions). A case with it runs the round, not a first build.
 - `caps`: the `steps` that the run is held to and, for a build, the `fixRounds` that the factory allows. A build case's turn runs under the budget that the task's size gets on its board (100 for S, 175 for M, 250 for L, which `caps.steps` repeats for a board that does not load); a fix case's runs under a review round's (50, 80, 120). The eval has no continuations, so a fix case's `built-in-budget` measures the round's first turn only. A plan case runs under the agent's own 80-step cap, and a triage case under a bug board's budget (250).
 
@@ -18,25 +19,27 @@ Each case is one JSON file in [`apps/factory/src/eval/cases/`](../../apps/factor
 
 The set, as recorded:
 
-| case               | agent  | records                                | commit        | known good outcome    |
-| ------------------ | ------ | -------------------------------------- | ------------- | --------------------- |
-| `plan-43`          | plan   | the rebase agent direction, #43        | `d1c78ebd983` | board `7e7460d7215`   |
-| `plan-107`         | plan   | the Workers-runtime tests, #107        | `23b334048eb` | board `567be4f3025`   |
-| `plan-121`         | plan   | this eval's direction, #121            | `48de3283ec0` | board `57e17bdc919`   |
-| `plan-124`         | plan   | the `/fix` direction, #124             | `2683dcdc0db` | board `f79279f7dc8`   |
-| `build-43-t01`     | build  | #43's t01                              | `d1d0fd7ceb8` | #68 at `50b6bc52252`  |
-| `build-43-t02`     | build  | #43's t02                              | `d1d0fd7ceb8` | #70 at `a917a258050`  |
-| `build-43-t03`     | build  | #43's t03                              | `d1d0fd7ceb8` | #69 at `7f682d69ab3`  |
-| `build-43-t04`     | build  | #43's t04                              | `1cb3f798388` | #75 at `73026119af7`  |
-| `build-107-t01`    | build  | #107's t01                             | `d2628ab33e3` | #109 at `3fd5bfc4623` |
-| `build-107-t04`    | build  | #107's t04                             | `7eef7fdad56` | #116 at `9134d48fa05` |
-| `build-155-t02-f1` | build  | #155's t02, its fix round              | `5a6617ebd95` | #166 at `eaf6880167d` |
-| `build-173-t01-f2` | build  | #173's t01, its second fix round       | `8bef54cd49e` | #178 at `3204b9a3508` |
-| `triage-72`        | triage | the re-planned board's run ids, #72    | `1cb3f798388` | #74 at `ae80abfaf6b`  |
-| `triage-88`        | triage | the rebase hand-back's follow-ups, #88 | `cec7481d1a8` | #91 at `157caf45013`  |
-| `triage-19`        | triage | `absolutize()` inside backticks, #19   | `2e86bf5b095` | #21 at `c0bd9124756`  |
-| `triage-18`        | triage | relative links in review posts, #18    | `2e86bf5b095` | #22 at `22ab2ecd4aa`  |
-| `triage-14`        | triage | relative links in triage posts, #14    | `db08733765c` | #17 at `d8733102d19`  |
+| case                      | agent  | records                                                       | commit        | known good outcome    |
+| ------------------------- | ------ | ------------------------------------------------------------- | ------------- | --------------------- |
+| `plan-43`                 | plan   | the rebase agent direction, #43                               | `d1c78ebd983` | board `7e7460d7215`   |
+| `plan-107`                | plan   | the Workers-runtime tests, #107                               | `23b334048eb` | board `567be4f3025`   |
+| `plan-121`                | plan   | this eval's direction, #121                                   | `48de3283ec0` | board `57e17bdc919`   |
+| `plan-124`                | plan   | the `/fix` direction, #124                                    | `2683dcdc0db` | board `f79279f7dc8`   |
+| `build-43-t01`            | build  | #43's t01                                                     | `d1d0fd7ceb8` | #68 at `50b6bc52252`  |
+| `build-43-t02`            | build  | #43's t02                                                     | `d1d0fd7ceb8` | #70 at `a917a258050`  |
+| `build-43-t03`            | build  | #43's t03                                                     | `d1d0fd7ceb8` | #69 at `7f682d69ab3`  |
+| `build-43-t04`            | build  | #43's t04                                                     | `1cb3f798388` | #75 at `73026119af7`  |
+| `build-107-t01`           | build  | #107's t01                                                    | `d2628ab33e3` | #109 at `3fd5bfc4623` |
+| `build-107-t04`           | build  | #107's t04                                                    | `7eef7fdad56` | #116 at `9134d48fa05` |
+| `build-107-t04-skills`    | build  | #107's t04, with a skill its turn loads                       | `7eef7fdad56` | #116 at `9134d48fa05` |
+| `build-155-t02-f1`        | build  | #155's t02, its fix round                                     | `5a6617ebd95` | #166 at `eaf6880167d` |
+| `build-173-t01-f2`        | build  | #173's t01, its second fix round                              | `8bef54cd49e` | #178 at `3204b9a3508` |
+| `build-173-t01-f2-skills` | build  | #173's t01's second fix round, with a skill its turn may load | `8bef54cd49e` | #178 at `3204b9a3508` |
+| `triage-72`               | triage | the re-planned board's run ids, #72                           | `1cb3f798388` | #74 at `ae80abfaf6b`  |
+| `triage-88`               | triage | the rebase hand-back's follow-ups, #88                        | `cec7481d1a8` | #91 at `157caf45013`  |
+| `triage-19`               | triage | `absolutize()` inside backticks, #19                          | `2e86bf5b095` | #21 at `c0bd9124756`  |
+| `triage-18`               | triage | relative links in review posts, #18                           | `2e86bf5b095` | #22 at `22ab2ecd4aa`  |
+| `triage-14`               | triage | relative links in triage posts, #14                           | `db08733765c` | #17 at `d8733102d19`  |
 
 A fix-round case runs a round that a review's findings started, not a first build: one whose task the board's `status.json` shows `fixing` with `fix_cause` `review` at the recorded head, which is the head that review asked to change. A round for a conflict (`fix_cause` `conflict`) or for a writer's `/fix` has no findings to record, so no case holds one: #178's first round was a conflict round, and only its second is a case. The clone is checked out at the recorded head, the turn is the build agent's fix round with the review's findings (`FixRequest`), and the review that follows is a re-review, asked to judge each recorded finding (`reviewPrompt()`). Its `commit` is still the base of the change, so the re-review reads the whole change and the round's own diff (`git diff <head>..HEAD`). The implementer's own report and the earlier round's judgements are the build agent's Durable Object records, which a case does not hold, so the fix prompt shows neither.
 
@@ -54,6 +57,7 @@ Every case is scored on the criteria that judge its agent's turn in production (
 - `review-verdict`: for a build or triage case, the review agent's verdict on the change's diff is the one that the case expects, after `reReviewed()` re-reports a fix round's still-open findings.
 - `findings-resolved`: for a fix-round case, the re-review judged every finding that the case records `resolved`. `judgedFindings()` is the factory's own rule, so a blocking finding that the re-review left unjudged is still open, and a suggestion it did not judge at all counts as unresolved.
 - `no-new-blocking`: for a fix-round case, the re-review raised no blocking finding of its own. A blocking finding at the place of one that the case records is that finding reported again, which `findings-resolved` judges; one anywhere else blocks the merge whatever the round did.
+- `skills-loaded`: every case: the skills the turn loaded before it started the work are exactly the case's `expected.loads`, not a superset of them. "Before the work" is before the turn's first `write_file`, or before a plan's report, and for a fix-round case it is that round's own turn. A case that records none expects no loads, so a turn that loads every skill its prompt lists fails it. It measures a run: no factory check reads it.
 - `ready`: for a build or triage case, `vp run ready` passed on the change. This is the command that CI runs.
 
 The scorers read the factory's own checks: `validatePlan()`, `ranOutOfSteps()`, the review's verdict schema, `reReviewed()` and `judgedFindings()`. So the eval and the factory cannot drift apart.

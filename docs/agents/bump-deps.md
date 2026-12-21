@@ -2,7 +2,7 @@
 
 Keeps a repository's dependencies and toolchain up to date.
 
-The Monday cron and `POST /run` no longer start this agent. They start [the weekly dependency upgrade](plan.md#the-weekly-dependency-upgrade) instead: a `weekly` run files the week's issue and hands it to the plan agent as a one-task board that the factory approves itself (#208). This agent and its Workflow stay until that board's build replaces them. Each run of it does these steps:
+The Monday cron and `POST /run` no longer start this agent. They start [the weekly dependency upgrade](plan.md#the-weekly-dependency-upgrade) instead: a `weekly` run files the week's issue and hands it to the plan agent as a one-task board that the factory approves itself (#208). That board's build replaced this agent and its Workflow (#208), so the skill it used to read, [`.agents/skills/bump-deps/SKILL.md`](../../.agents/skills/bump-deps/SKILL.md), is now the build's bump task's: the build reads it beside its own core skill, through the GitHub API at the commit it clones, and the factory ships no default for it, so a repository whose dependencies it upgrades commits one. The rest of this page is the agent's history, and the rules its pull request still follows. Each run of it did these steps:
 
 1. Clones the repository into a fresh sandbox and runs `vp install`.
 2. Reads the repository's [policy](policy.md), if it has one, and the skill, [`.agents/skills/bump-deps/SKILL.md`](../../.agents/skills/bump-deps/SKILL.md). The run fails without a skill, or with an invalid policy.
