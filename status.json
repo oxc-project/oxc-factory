@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 1,
-      "tasks": 7
+      "tasks": 8
     },
     "needs_person": {
       "tasks": 0,
@@ -124,10 +124,10 @@
       "pr": 320,
       "reason": null,
       "review_counted": "637241143eed95ad9bb452583c7bbbfbdabb5cb3",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -138,24 +138,7 @@
       "id": "t08",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/run-queue.ts",
-          "apps/factory/src/triage/webhook.ts",
-          "apps/factory/src/workers-test/workflows/amend.test.ts",
-          "apps/factory/src/workers-test/workflows/captain.test.ts",
-          "apps/factory/src/workers-test/workflows/closing.test.ts",
-          "apps/factory/src/workers-test/workflows/compaction.test.ts",
-          "apps/factory/src/workers-test/workflows/filing.test.ts",
-          "apps/factory/src/workers-test/workflows/fix-command.test.ts",
-          "apps/factory/src/workers-test/workflows/person-pr.test.ts",
-          "apps/factory/src/workers-test/workflows/rebase.test.ts",
-          "apps/factory/src/workers-test/workflows/sibling-merge.test.ts",
-          "apps/factory/src/workers-test/workflows/weekly.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 1,
