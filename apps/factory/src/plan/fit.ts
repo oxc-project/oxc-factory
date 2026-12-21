@@ -221,6 +221,29 @@ export function worstTask(id: string): TaskStatus {
 }
 
 /**
+ * The worst a task's entry renders while it waits for a writer's confirm (`worstStatusBytes()`):
+ * the state cell names the `/plan confirm` command, and the task has no attempt, pull request or
+ * reason yet. `worstStatusBytes()` charges this render too, so a longer confirm cell never
+ * outgrows the bound.
+ */
+export function worstConfirmTask(id: string): TaskStatus {
+  return {
+    id,
+    state: "needs-confirm",
+    attempt: 0,
+    failures: 0,
+    fix_rounds: 0,
+    conflict_rounds: 0,
+    fix_rounds_given_back: 0,
+    conflict_rounds_given_back: 0,
+    fix_cause: null,
+    pr: null,
+    head: null,
+    reason: null,
+  };
+}
+
+/**
  * The longest status comment the factory shows for `plan`, in UTF-8 bytes, but for
  * `COMMENT_MARGIN`: the largest of the board as published (waiting for approval, each question on
  * its recommendation),
@@ -290,11 +313,26 @@ export function worstStatusBytes(
     build: { status, tip: SHA },
     links: worstLinks(plan),
   });
+  // A board whose tasks all wait for a writer's confirm: the state cell names the command, and the
+  // approved board's own worst case is the longer one, so this render never wins today. It is
+  // charged anyway, so a change to the confirm cell cannot outgrow the bound unnoticed.
+  const confirming = renderStatus({
+    repo: REPO,
+    board: worstBoard(plan, other),
+    sha: SHA,
+    branch: `factory/plan-${BIG}`,
+    approval: { by: LOGIN, at: TIME, sha: SHA, commit: SHA },
+    build: {
+      status: { ...status, tasks: plan.tasks.map((task) => worstConfirmTask(task.id)) },
+      tip: SHA,
+    },
+    links: worstLinks(plan),
+  });
   // An implement board and a bump board are approved as they are written, so they never take
   // feedback. A bug board that waits for a writer's approval can, so it takes the re-plan case's
   // longest comment.
   if (plan.source === "implement" || plan.source === "bump") {
-    return Math.max(...[published, building].map(utf8Bytes));
+    return Math.max(...[published, building, confirming].map(utf8Bytes));
   }
   // Waiting for the re-plan that task feedback starts: every piece at its longest.
   const feedback: BoardFeedback[] = Array.from({ length: MAX_FEEDBACK }, () => ({
@@ -313,7 +351,7 @@ export function worstStatusBytes(
     approval: null,
     links: worstLinks(plan),
   });
-  return Math.max(...[published, building, replanning].map(utf8Bytes));
+  return Math.max(...[published, building, confirming, replanning].map(utf8Bytes));
 }
 
 /**

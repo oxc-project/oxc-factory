@@ -944,6 +944,24 @@ describe("renderStatus with a build status", () => {
     expect(body).not.toContain("Task t01:");
   });
 
+  it("shows how to confirm a task an amend added or edited, with no close-out box", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, { state: "needs-confirm", run_key: TIP });
+    Object.assign(status.tasks[1]!, { state: "needs-confirm" });
+    const body = render(status);
+    expect(body).toContain("| needs-confirm · comment `/plan confirm t01` to confirm its brief |");
+    // A person's task waits the same way, and its cell names the same command.
+    expect(body).toContain("| needs-confirm · comment `/plan confirm t02` to confirm its brief |");
+    // No box, so the state never reads as a close-out tick.
+    expect(body).not.toContain("Close out");
+    expect(body).not.toContain(doneLabel("t01"));
+    expect(body).not.toContain(doneLabel("t02"));
+    // Once a writer confirms them, they show the state a fresh task has.
+    status.tasks[0]!.state = "waiting";
+    status.tasks[1]!.state = "person-builds";
+    expect(render(status)).not.toContain("/plan confirm");
+  });
+
   it("cuts a long reason in the state cell, never through an escape", () => {
     const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
     Object.assign(status.tasks[0]!, {
@@ -1870,8 +1888,8 @@ describe("the amend notes", () => {
     expect(body).not.toContain("@");
   });
 
-  it("says the factory does not run add, edit or confirm yet", () => {
-    for (const command of ["add", "edit", "confirm"] as const) {
+  it("says the factory does not run add or edit yet", () => {
+    for (const command of ["add", "edit"] as const) {
       const body = renderAmendNotRun({ repo: REPO, issue: 42, comment: 7, command });
       expect(body.startsWith(amendMarker(42, 7))).toBe(true);
       expect(body).toContain(`it does not run \`/plan ${command}\` yet`);

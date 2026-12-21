@@ -212,6 +212,7 @@ import {
   RUNNING_STATES,
   STATUS_FILE,
   amendStatus,
+  confirmStatus,
   parseStatus,
   type BuildStatus,
 } from "./status.ts";
@@ -260,7 +261,12 @@ export type PlanResult =
   | { status: "advanced"; tip: string; actions: number }
   | { status: "on-hold"; reason: string; comment: string }
   /** An amend run changed the approved board for its `/plan` comment: `tip` is the new revision. */
-  | { status: "amended"; tip: string; task: string; comment: number };
+  | { status: "amended"; tip: string; task: string; comment: number }
+  /**
+   * An amend run confirmed a task's brief for its `/plan confirm tNN` comment, so the task may
+   * start: `tip` is the revision whose `status.json` says so.
+   */
+  | { status: "confirmed"; tip: string; task: string; comment: number };
 
 /**
  * Most `/plan` comments one drain handles (`#drainAmends()`). Each is read by its id and its
@@ -276,6 +282,8 @@ const DROP_REASON = "dropped by a writer's /plan drop";
 type AmendOutcome =
   /** The task left the board, in the revision `tip`. */
   | { kind: "dropped"; comment: number; task: string; tip: string }
+  /** The task may start, in the revision `tip`. */
+  | { kind: "confirmed"; comment: number; task: string; tip: string }
   /** The factory answered with a note (`url`) and changed nothing but the mark. */
   | { kind: "refused"; comment: number; reason: string; url: string }
   /** A bot's comment, or one by someone who cannot push: no reply at all. */
@@ -288,7 +296,7 @@ interface Drained {
   outcomes: AmendOutcome[];
   /** The comments it left for the issue's next run, past `MAX_DRAINED`. */
   left: number;
-  /** The board it changed, to show in the status comment; null when no task changed. */
+  /** The board it changed, to show in the status comment; null when the drain changed no task. */
   shown: {
     board: Board;
     status: BuildStatus;
@@ -2869,12 +2877,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           ? { status: "skipped", reason: "the /plan comment was handled already" }
           : own.kind === "dropped"
             ? { status: "amended", tip: own.tip, task: own.task, comment: own.comment }
-            : own.kind === "refused"
-              ? { status: "refused", reason: own.reason, comment: own.url }
-              : {
-                  status: "skipped",
-                  reason: "the comment's author cannot push, or is not a person",
-                };
+            : own.kind === "confirmed"
+              ? { status: "confirmed", tip: own.tip, task: own.task, comment: own.comment }
+              : own.kind === "refused"
+                ? { status: "refused", reason: own.reason, comment: own.url }
+                : {
+                    status: "skipped",
+                    reason: "the comment's author cannot push, or is not a person",
+                  };
     await step.do("record-end", async () => {
       log("run-end", { runId, ...result });
     });
@@ -2901,10 +2911,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * `renderAmendNotRun()`), and changes nothing but the mark: an issue with no approved board, a
    * board on hold, stopped (by a writer or its budget) or whose direction pin no longer matches the
    * issue (`plan/answers.ts` compares the same title and hash), and the command's own checks
-   * against the board (`commandRefusal()`). `/plan add`, `edit` and `confirm` are answered that
-   * the factory does not run them yet (#264 t06, t07). A `/plan drop` removes the task in code
-   * (`mergeAmend()`), keeps every other task's status (`amendStatus()`), and writes both files in
-   * one commit (`writeAmend()`); the status comment is then rendered from the new board and tip.
+   * against the board (`commandRefusal()`). `/plan add` and `edit` are answered that the factory
+   * does not run them yet (#264 t07). A `/plan drop` removes the task in code (`mergeAmend()`),
+   * keeps every other task's status (`amendStatus()`), and writes both files in one commit
+   * (`writeAmend()`); a `/plan confirm tNN` moves the task a writer confirms to the state a fresh
+   * task has (`confirmStatus()`), so the advance that ends the run starts it, and writes the status
+   * with the mark. The status comment is then rendered from the new board and tip.
    *
    * One step: every attempt reads the board and the mark again, so a retry never handles a comment
    * twice. A note is posted before the mark passes its comment, so a retry updates it.
@@ -3032,7 +3044,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
 
       const outcomes: AmendOutcome[] = [];
-      let dropped = false;
+      // Whether the drain changed a task, which the status comment then shows again.
+      let wrote = false;
       const note = async (id: number, body: string, reason: string): Promise<AmendOutcome> => {
         const url = await upsertMarkedComment(
           github,
@@ -3079,7 +3092,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         if (Date.parse(live!.created_at) <= approvedAt) return refuse(id, { kind: "no-board" });
         if (stopped) return refuse(id, { kind: "stopped" });
         if (moved) return refuse(id, { kind: "direction-moved" });
-        if (command.command !== "drop") {
+        if (command.command === "add" || command.command === "edit") {
           const reason = `the factory does not run ${command.command} yet`;
           return note(
             id,
@@ -3091,6 +3104,33 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         const states = new Map(status.tasks.map((task) => [task.id, task.state]));
         const refusal = commandRefusal(command, board.tasks, states);
         if (refusal !== null) return refuse(id, refusal);
+        if (command.command === "confirm") {
+          // The task waits for its brief to be confirmed: the confirm writes the status that lets it
+          // start, in the state a fresh task has and under the revision the amend named, and the
+          // advance that ends this run starts it. Only `status.json` changes, and the mark passes
+          // the comment.
+          const task = board.tasks.find((item) => item.id === command.task)!;
+          const tip = await writeAmend(github, this.#repo, {
+            repositoryId: repository.node_id,
+            issue,
+            read,
+            parent: read.tip,
+            policy: current.policy,
+            board: `${JSON.stringify({ ...board, plans_read_through: Math.max(mark, id) }, null, 2)}\n`,
+            status: confirmStatus(status, task),
+            message: `Confirm ${command.task} on the board of #${issue}\n\nRun ${runId}, for comment ${id}.`,
+          });
+          wrote = true;
+          log("amend-confirmed", {
+            runId,
+            issue,
+            comment: id,
+            task: command.task,
+            from: read.tip,
+            tip,
+          });
+          return { kind: "confirmed", comment: id, task: command.task, tip };
+        }
         const next = mergeAmend({
           previous: board,
           policy: current.policy,
@@ -3120,7 +3160,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           status: amendStatus({ board, status }, next, read.tip),
           message: `Drop ${command.task} from the board of #${issue}\n\nRun ${runId}, for comment ${id}.`,
         });
-        dropped = true;
+        wrote = true;
         log("amend-dropped", {
           runId,
           issue,
@@ -3145,7 +3185,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         }
         const outcome = await handle(id);
         outcomes.push(outcome);
-        if (outcome.kind === "dropped") stale = true;
+        if (outcome.kind === "dropped" || outcome.kind === "confirmed") stale = true;
         if (current.kind === "ok") mark = Math.max(mark, id);
       }
       if (stale) current = await load();
@@ -3165,7 +3205,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         log("amend-mark", { runId, issue, from: read.tip, tip, mark });
       }
       let shown: Drained["shown"] = null;
-      if (dropped) {
+      if (wrote) {
         const after = await load();
         if (after.kind === "ok") {
           shown = {
