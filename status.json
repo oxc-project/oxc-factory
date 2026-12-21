@@ -11,8 +11,8 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 3,
-      "tasks": 9
+      "rounds": 4,
+      "tasks": 10
     },
     "needs_person": {
       "tasks": 0,
@@ -165,10 +165,10 @@
       "pr": 333,
       "reason": null,
       "review_counted": "8d8fef8cc9bfd05daf4767f540f51f9e128d97b0",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -179,21 +179,7 @@
       "id": "t12",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/captain/agent.ts",
-          "apps/factory/src/filing/weekly-workflow.ts",
-          "apps/factory/src/filing/weekly.test.ts",
-          "apps/factory/src/filing/weekly.ts",
-          "apps/factory/src/rebase/queue.ts",
-          "apps/factory/src/run-queue.ts",
-          "apps/factory/src/workers-test/queues/rebase-queue.test.ts",
-          "apps/factory/src/workers-test/queues/run-queue.test.ts",
-          "apps/factory/src/workers-test/queues/support.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 1,
