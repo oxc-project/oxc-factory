@@ -181,6 +181,73 @@ describe("the board's measures", () => {
   });
 });
 
+describe("a task the default branch already covers", () => {
+  it("accepts covered_by on a merged task with no pull request", () => {
+    const b = board([task("t01"), task("t02")]);
+    const status = statusOf(b, [
+      { state: "merged", attempt: 1, pr: null, head: null, covered_by: [HEAD, HEAD2] },
+    ]);
+    expect(check(b, status)).toMatchObject({ ok: true });
+    expect(status.tasks[0]!.covered_by).toEqual([HEAD, HEAD2]);
+  });
+
+  it("refuses covered_by on a task that did not merge, and beside a pull request", () => {
+    const b = board([task("t01")]);
+    const open = statusOf(b, [{ state: "in-review", attempt: 1, pr: 7, head: HEAD }]);
+    open.tasks[0]!.covered_by = [HEAD2];
+    expect(check(b, open)).toMatchObject({ ok: false });
+
+    const merged = statusOf(b, [
+      { state: "merged", attempt: 1, pr: 7, head: HEAD, covered_by: [HEAD2] },
+    ]);
+    merged.state = "done";
+    expect(check(b, merged)).toMatchObject({ ok: false });
+  });
+
+  it("accepts an already-done claim only while the task needs a person", () => {
+    const b = board([task("t01")]);
+    const reason = "its claim that the task is already done failed the factory's check";
+    const status = statusOf(b, [
+      { state: "needs-person", attempt: 1, reason, already_done_claim: true },
+    ]);
+    expect(check(b, status)).toMatchObject({ ok: true });
+    status.tasks[0]!.already_done_claim = false;
+    expect(check(b, status)).toMatchObject({ ok: true });
+    status.tasks[0]!.already_done_claim = true;
+    status.tasks[0]!.state = "failed";
+    expect(check(b, status)).toMatchObject({ ok: false });
+  });
+
+  it("parses a status written before the new fields, and keeps a covered task's commits on a carry", () => {
+    const b = board([task("t01")]);
+    const covered = statusOf(b, [
+      { state: "merged", attempt: 1, pr: null, head: null, covered_by: [HEAD] },
+    ]);
+    covered.state = "done";
+    expect(check(b, covered)).toMatchObject({ ok: true });
+    // A status an earlier factory wrote names neither field, and still parses.
+    const written = JSON.parse(JSON.stringify(covered)) as BuildStatus;
+    delete written.tasks[0]!.covered_by;
+    expect(check(b, written)).toMatchObject({ ok: true });
+
+    const carried = carryStatus(
+      { board: b, status: covered },
+      board([task("t01"), task("t02")]),
+      SHA2,
+      BOARD_BUDGET_MS,
+    );
+    expect(carried.tasks[0]).toMatchObject({
+      state: "merged",
+      pr: null,
+      head: null,
+      covered_by: [HEAD],
+    });
+    expect(
+      parseStatus(JSON.stringify(carried), board([task("t01"), task("t02")]), SHA2, STATUS_CAPS),
+    ).toMatchObject({ ok: true });
+  });
+});
+
 describe("amendStatus", () => {
   it("keeps an untouched entry byte for byte, drops a dropped task and restarts a changed one", () => {
     const before = board([task("t01"), task("t02"), task("t03")]);

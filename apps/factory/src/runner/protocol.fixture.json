@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "connect": {
+    "path": "/sandbox",
+    "header": "x-factory-oidc",
+    "run_header": "x-factory-run-id",
+    "jti_header": "x-factory-jti"
+  },
+  "exec": {
+    "request": {
+      "type": "exec",
+      "request_id": "req-1",
+      "argv": [
+        "git",
+        "clone",
+        "--depth=1",
+        "--",
+        "https://github.com/oxc-project/oxc-factory.git",
+        "/workspace"
+      ],
+      "cwd": "/",
+      "env": {
+        "CI": "1",
+        "PATH": "/opt/vite-plus/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      },
+      "stdin": "",
+      "timeout_ms": 900000,
+      "mask": ["ghs_exampleCloneToken"]
+    },
+    "response": {
+      "type": "exec_result",
+      "request_id": "req-1",
+      "exit_code": 0,
+      "stdout": "Cloning into '/workspace'...\n",
+      "stderr": ""
+    }
+  },
+  "destroy": {
+    "request": {
+      "type": "destroy",
+      "request_id": "req-2"
+    },
+    "response": {
+      "type": "destroyed",
+      "request_id": "req-2",
+      "exit_code": 0
+    }
+  }
+}

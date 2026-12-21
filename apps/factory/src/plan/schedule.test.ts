@@ -8,6 +8,7 @@ import {
   MAX_FIX_ROUNDS,
   MAX_RUNNING_TASKS,
   STATUS_CAPS,
+  UNCHECKED_DONE_REASON,
   closingPull,
   nextActions,
   type Action,
@@ -205,6 +206,129 @@ describe("nextActions", () => {
     next = nextActions(b, status, failed, SHA);
     expect(next.status.tasks[0]).toMatchObject({ state: "failed", attempt: 2, failures: 2 });
     expect(kinds(next.actions)).toEqual(["notify failed"]);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("closes a task whose run found it already on main as merged, with no pull request", () => {
+    const b = board([task("t01"), task("t02", ["t01"])]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const commits = ["1".repeat(40), "2".repeat(40)];
+    const covered = facts({
+      t01: { run: { kind: "succeeded", ms: 1000, alreadyOnMain: { commits } } },
+    });
+    const next = nextActions(b, status, covered, SHA);
+    // No pull request, no head, no hand-off to a person: the task is done, and says what covers it.
+    expect(next.status.tasks[0]).toMatchObject({
+      state: "merged",
+      pr: null,
+      head: null,
+      reason: null,
+      covered_by: commits,
+    });
+    expect(next.status.sandbox_ms).toBe(1000);
+    expect(kinds(next.actions)).toEqual(["build t02#1"]);
+    expect(next.status.tasks[1]!.state).toBe("building");
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("is done when every task's run found it already on main", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const covered = facts({
+      t01: { run: { kind: "succeeded", ms: 1, alreadyOnMain: { commits: [] } } },
+    });
+    const next = nextActions(b, status, covered, SHA);
+    expect(next.status.state).toBe("done");
+    expect(next.status.tasks[0]!.covered_by).toEqual([]);
+    expect(kinds(next.actions)).toEqual(["notify done"]);
+    expect(next.buildingLabel).toBe(false);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("closes a fixing task whose round found it already on main, dropping its closed pull request", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", {
+      state: "fixing",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      fix_rounds: 1,
+      fix_cause: "conflict",
+    });
+    const commits = ["3".repeat(40)];
+    const covered = facts({
+      t01: {
+        run: { kind: "succeeded", ms: 2, alreadyOnMain: { commits } },
+        pr: openPr({ state: "closed" }),
+      },
+    });
+    const next = nextActions(b, status, covered, SHA);
+    // Neither hand-off fires: the task merged with no pull request, its closed one left behind.
+    expect(next.status.tasks[0]).toMatchObject({
+      state: "merged",
+      pr: null,
+      head: null,
+      fix_cause: null,
+      covered_by: commits,
+    });
+    expect(kinds(next.actions)).toEqual(["notify done"]);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("sends an already-done claim the factory could not check to a person, and one tick closes it", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const claim = facts({
+      t01: { run: { kind: "failed", ms: 5, retry: false, uncheckedDone: true } },
+    });
+    // A tick that arrives with the failure counts for nothing: the comment showed no box yet.
+    const same = nextActions(b, status, { ...claim, closedOut: ["t01"] }, SHA);
+    expect(same.status.tasks[0]).toMatchObject({
+      state: "needs-person",
+      already_done_claim: true,
+      reason: UNCHECKED_DONE_REASON,
+      failures: 0,
+    });
+    expect(kinds(same.actions)).toEqual(["notify needs-person"]);
+    expect(check(b, same.status)).toMatchObject({ ok: true });
+    // The next advance reads the tick on the box the comment rendered.
+    const ticked = nextActions(b, same.status, facts({}, { closedOut: ["t01"] }), SHA);
+    expect(ticked.status.tasks[0]).toMatchObject({ state: "merged", pr: null, head: null });
+    expect(ticked.status.tasks[0]!.already_done_claim).toBeUndefined();
+    expect(ticked.status.tasks[0]!.reason).toBeNull();
+    expect(ticked.status.state).toBe("done");
+    expect(check(b, ticked.status)).toMatchObject({ ok: true });
+  });
+
+  it("fails a draft task's unchecked claim as an attempt, in a status the checks accept", () => {
+    const b = board([task("t01", [], { build: "draft" })]);
+    const status = withTask(b, "t01", { state: "building", attempt: 1 });
+    const claim = facts({
+      t01: { run: { kind: "failed", ms: 5, retry: false, uncheckedDone: true } },
+    });
+    const next = nextActions(b, status, claim, SHA);
+    // A draft task never waits for a person, so its failed claim fails the attempt: the status the
+    // advance writes passes the factory's own check, rather than one it refuses.
+    expect(next.status.tasks[0]).toMatchObject({
+      state: "failed",
+      reason: "build attempt 1 failed in a way a retry cannot change",
+    });
+    expect(next.status.tasks[0]!.already_done_claim).toBeUndefined();
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+  });
+
+  it("clears an already-done claim when a resume restarts the task", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", {
+      state: "needs-person",
+      attempt: 1,
+      reason: UNCHECKED_DONE_REASON,
+      already_done_claim: true,
+    });
+    const next = nextActions(b, status, facts({}, { resume: 5 }), SHA);
+    expect(next.status.tasks[0]).toMatchObject({ state: "building", attempt: 2, reason: null });
+    expect(next.status.tasks[0]!.already_done_claim).toBeUndefined();
+    expect(kinds(next.actions)).toEqual(["build t01#2"]);
     expect(check(b, next.status)).toMatchObject({ ok: true });
   });
 

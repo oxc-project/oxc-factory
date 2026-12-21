@@ -582,7 +582,8 @@ function questionLines(board: Board): string[] {
 /**
  * A task's state cell: the state, its pull request, why it needs a person, its drafted diff, a
  * writer's `/fix` waiting for a free slot (`TaskStatus.fix_request`, a fixed phrase linking the
- * comment), and its progress comment.
+ * comment), and its progress comment. A task the default branch already covers merged with no
+ * pull request (`TaskStatus.covered_by`), and says so.
  */
 function stateCell(
   repo: string,
@@ -590,6 +591,7 @@ function stateCell(
   progress: string | null,
   draft: string | null,
 ): string {
+  const covered = task.state === "merged" && task.covered_by !== undefined;
   const pr = task.pr === null ? "" : ` [#${task.pr}](https://github.com/${repo}/pull/${task.pr})`;
   const attempt = task.attempt > 1 ? ` (attempt ${task.attempt})` : "";
   const reason = task.reason === null ? "" : `: ${cutShown(cell(task.reason), SHOWN_REASON_CHARS)}`;
@@ -600,7 +602,8 @@ function stateCell(
     request === undefined
       ? ""
       : ` · [/fix](https://github.com/${repo}/pull/${request.pr}#issuecomment-${request.comment}) waits for a free slot`;
-  return `${task.state}${attempt}${pr}${reason}${diff}${waiting}${link}`;
+  const state = covered ? "merged with no pull request" : task.state;
+  return `${state}${attempt}${pr}${reason}${diff}${waiting}${link}`;
 }
 
 /**
@@ -702,6 +705,11 @@ function hours(ms: number): string {
 function buildLines(board: Board, build: { status: BuildStatus; tip: string }): string[] {
   const { status } = build;
   const merged = status.tasks.filter((task) => task.state === "merged").length;
+  // The tasks the default branch already covers merged with no pull request: the count names them
+  // apart from the ones a pull request merged.
+  const covered = status.tasks.filter(
+    (task) => task.state === "merged" && task.covered_by !== undefined,
+  ).length;
   const state =
     status.state === "stopped"
       ? `**Stopped** (${status.stopped === "budget" ? "its sandbox time is spent" : "a writer added `plan: stop`"})`
@@ -709,7 +717,7 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
         ? "**Done**: every task is merged"
         : "**Building**";
   const lines = [
-    `${state}. ${merged} of ${status.tasks.length} tasks merged; sandbox time ${hours(status.sandbox_ms)} of ${hours(status.budget_ms)}.`,
+    `${state}. ${merged} of ${status.tasks.length} tasks merged${covered === 0 ? "" : `, ${covered} of them already on the default branch, with no pull request`}; sandbox time ${hours(status.sandbox_ms)} of ${hours(status.budget_ms)}.`,
     "",
   ];
   if (status.state === "building") {
@@ -726,24 +734,38 @@ function buildLines(board: Board, build: { status: BuildStatus; tip: string }): 
       "",
     );
   }
-  // A person's task shows its box once its dependencies are merged, a draft once it is drafted:
-  // the only boxes the scheduler honors (`nextActions()`).
+  // A person's task shows its box once its dependencies are merged, a draft once it is drafted,
+  // and a task whose already-done claim failed while it needs a person: the only boxes the
+  // scheduler honors (`nextActions()`).
   const boxes = board.tasks.filter((task, index) => {
-    const state = status.tasks[index]?.state;
-    if (state === "drafted") return true;
-    if (state !== "person-builds") return false;
+    const state = status.tasks[index];
+    if (state?.state === "drafted") return true;
+    if (state?.state === "needs-person") return state.already_done_claim === true;
+    if (state?.state !== "person-builds") return false;
     return task.depends_on.every(
       (dep) => status.tasks.find((other) => other.id === dep)?.state === "merged",
     );
   });
+  // Whether the task's box is the claim that its work is already on the default branch, rather than
+  // a person's pull request to merge.
+  const claim = (id: string): boolean =>
+    status.tasks.find((task) => task.id === id)?.already_done_claim === true;
   if (boxes.length > 0) {
     lines.push(
       "#### Close out",
       "",
       `When a person's pull request for one of these tasks (or for its drafted diff) is merged by someone who can push, a body line of \`Builds #${board.issue} t<NN>\` closes that task out with no tick. Otherwise someone who can push ticks its box. Other ticks, and ticks on an older version of this comment, are undone.`,
       "",
-      ...boxes.map(
-        (task) => `- [ ] ${doneLabel(task.id)} My pull request for ${cell(task.id)} is merged`,
+      ...(boxes.some((task) => claim(task.id))
+        ? [
+            "A task that says it is already on the default branch is ticked once someone who can push has checked that its work is there.",
+            "",
+          ]
+        : []),
+      ...boxes.map((task) =>
+        claim(task.id)
+          ? `- [ ] ${doneLabel(task.id)} already on the default branch`
+          : `- [ ] ${doneLabel(task.id)} My pull request for ${cell(task.id)} is merged`,
       ),
       "",
     );

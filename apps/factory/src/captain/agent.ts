@@ -211,7 +211,7 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
     return {
       ...base,
       maxSteps: CAPTAIN_STEP_BUDGET,
-      activeTools: [...READ_TOOL_NAMES, ...(this.container?.running === true ? SANDBOX_TOOLS : [])],
+      activeTools: [...READ_TOOL_NAMES, ...(this.sandbox.running ? SANDBOX_TOOLS : [])],
     };
   }
 
