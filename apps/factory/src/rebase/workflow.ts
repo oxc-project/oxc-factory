@@ -41,7 +41,7 @@ import {
   PREPARE_STEP,
   prepareSandbox,
   readPolicy,
-  readSkillAt,
+  readSkillsAt,
 } from "../steps.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
@@ -243,14 +243,31 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     // The repository's config, stored with the environment file prepare read.
     const config = await step.do("read-config", async () => this.agent.repositoryConfig());
 
-    // From the default branch's head, through the API: the pull request must not be able to
-    // rewrite the skill its conflicts are resolved by, and its code has already run in the
-    // sandbox (`vp install`).
-    const skill = await step.do("read-skill", GITHUB_RETRY, async () => {
+    // The rebaser's skills at the default branch's head, through the API: the pull request must
+    // not be able to rewrite the skill its conflicts are resolved by, or the extras the rebase may
+    // load, and its code has already run in the sandbox (`vp install`). The bodies go into the
+    // agent's own store inside this step, so no later step carries them and the log keeps only
+    // names and sizes.
+    const skills = await step.do("read-skills", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      const content = await readSkillAt(github, this.#repo, prepared.baseSha, SKILL_PATH);
-      log("skill", { runId, path: SKILL_PATH, at: prepared.baseSha, content });
-      return content;
+      const read = await readSkillsAt(
+        github,
+        this.#repo,
+        prepared.baseSha,
+        runId,
+        "rebase",
+        SKILL_PATH,
+      );
+      await this.agent.storeSkills(runId, "rebase", read.skills);
+      log("skill", {
+        runId,
+        path: SKILL_PATH,
+        at: prepared.baseSha,
+        chars: read.core.text.length,
+        source: read.core.source,
+        extras: read.index.length,
+      });
+      return { core: read.core.text, index: read.index };
     });
 
     const report = await step.prompt("rebase", {
@@ -260,7 +277,8 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
         baseRef: pr.baseRef,
         baseSha: prepared.baseSha,
         state: pr.state,
-        skill,
+        skill: skills.core,
+        index: skills.index,
         pr: { number: pr.number, author: pr.author, title: pr.title, body: pr.body },
       }),
       output: rebaseSchema,
