@@ -56,6 +56,7 @@ import {
   localTools,
   readBoard,
   readCaseFiles,
+  readExtraSkills,
   readPolicy,
   readRootNames,
   readSkill,
@@ -154,6 +155,7 @@ async function planScore(
     policy: policy.policy,
     root: await readRootNames(dir),
     skill: await readSkill(dir, PLAN_SKILL_PATH),
+    cloneSkills: await readExtraSkills(dir, "plan"),
     limit,
   });
 }
@@ -202,6 +204,9 @@ async function changeScore(
   // reviewer, and a round builds under the skill its board was built under.
   const skill = await readSkill(dir, BUILD_SKILL_PATH);
   const reviewSkill = await readSkill(dir, REVIEW_SKILL_PATH);
+  // The turn's extras are the clone's at the case's commit too, for the same reason: the round
+  // builds under the skills its board was built under, not under the ones its own change adds.
+  const cloneSkills = await readExtraSkills(dir, "build");
   if (entry.agent === "build" && entry.fix !== undefined) {
     const checked = await checkoutCommit(dir, entry.fix.head);
     if (!checked.passed) {
@@ -223,6 +228,7 @@ async function changeScore(
     reviewTools: reviewTools(dir),
     skill,
     reviewSkill,
+    cloneSkills,
     board,
     diff: () => commitChange(dir, entry.commit),
     ready: async () => {

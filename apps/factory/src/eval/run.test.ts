@@ -145,6 +145,13 @@ function triageCase(id = "triage-107"): TriageCase {
   };
 }
 
+/** A skill a case carries, as `CaseSkill` states it. */
+const CASE_SKILL = {
+  name: "workers-test",
+  description: "Write a Workers-runtime test in workerd.",
+  body: "# Workers-runtime tests\n\nDrive the real Worker with the fakes.",
+};
+
 /** Tools a scripted model never calls: the cases here report without reading. */
 const UNUSED_TOOLS: EvalTools = {
   async runCommand() {
@@ -333,6 +340,7 @@ describe("runPlanCase", () => {
     expect(score.criteria).toEqual([
       { criterion: "finished", passed: true, reason: "" },
       { criterion: "plan-valid", passed: true, reason: "" },
+      { criterion: "skills-loaded", passed: true, reason: "" },
     ]);
     expect(score.passed).toBe(true);
   });
@@ -389,6 +397,7 @@ describe("runChangeCase", () => {
       { criterion: "finished", passed: true, reason: "" },
       { criterion: "built-in-budget", passed: true, reason: "" },
       { criterion: "review-verdict", passed: true, reason: "" },
+      { criterion: "skills-loaded", passed: true, reason: "" },
       { criterion: "ready", passed: true, reason: "" },
     ]);
     expect(score.passed).toBe(true);
@@ -429,7 +438,7 @@ describe("runChangeCase", () => {
       },
     });
     expect(ran).toBe(1);
-    expect(score.criteria[3]).toEqual({
+    expect(score.criteria[4]).toEqual({
       criterion: "ready",
       passed: false,
       reason: "vp run ready failed on the change",
@@ -485,6 +494,7 @@ describe("runChangeCase", () => {
       { criterion: "finished", passed: true, reason: "" },
       { criterion: "built-in-budget", passed: false, reason: "the run did not build the change" },
       { criterion: "review-verdict", passed: false, reason: "no review recorded a verdict" },
+      { criterion: "skills-loaded", passed: true, reason: "" },
       { criterion: "ready", passed: false, reason: "vp run ready failed on the change" },
     ]);
   });
@@ -545,6 +555,56 @@ describe("runChangeCase", () => {
   });
 });
 
+describe("runChangeCase on a case's skills", () => {
+  it("scores the turn's loads against the case's expected loads", async () => {
+    const entry: BuildCase = {
+      ...buildCase(),
+      skills: [CASE_SKILL],
+      expected: { kind: "change", verdict: "approve", loads: ["workers-test"] },
+    };
+    const { model, requests } = recording([
+      callStep("load_skill", { name: "workers-test" }),
+      buildReportStep(BUILD_REPORT),
+      reviewStep(REVIEW),
+    ]);
+    const score = await runChangeCase(entry, { ...CHANGE_RUN, client: model });
+    expect(score.criteria.find((one) => one.criterion === "skills-loaded")).toEqual({
+      criterion: "skills-loaded",
+      passed: true,
+      reason: "",
+    });
+    expect(score.passed).toBe(true);
+    const prompt = requests[0]?.messages[0];
+    const text = prompt?.role === "user" ? prompt.text : "";
+    expect(text).toContain("<skills>");
+    expect(text).toContain(`- workers-test: ${CASE_SKILL.description}`);
+    const loaded = requests[1]?.messages.at(-1);
+    expect(loaded?.role === "tool" ? loaded.result : "").toContain(CASE_SKILL.body);
+  });
+
+  it("fails a run that loads a skill the case does not expect", async () => {
+    const entry: BuildCase = {
+      ...buildCase(),
+      skills: [CASE_SKILL],
+      expected: { kind: "change", verdict: "approve", loads: [] },
+    };
+    const score = await runChangeCase(entry, {
+      ...CHANGE_RUN,
+      client: scripted([
+        callStep("load_skill", { name: "workers-test" }),
+        buildReportStep(BUILD_REPORT),
+        reviewStep(REVIEW),
+      ]),
+    });
+    expect(score.criteria.find((one) => one.criterion === "skills-loaded")).toEqual({
+      criterion: "skills-loaded",
+      passed: false,
+      reason: "the turn loaded workers-test; the case expects (none)",
+    });
+    expect(score.passed).toBe(false);
+  });
+});
+
 describe("runChangeCase on a fix-round case", () => {
   it("runs the recorded round's fix turn, then scores the re-review's findings", async () => {
     const { model, requests } = recording([
@@ -557,6 +617,7 @@ describe("runChangeCase on a fix-round case", () => {
     const score = await runChangeCase(fixCase(), { ...CHANGE_RUN, client: model });
     expect(score.criteria.map((criterion) => criterion.criterion)).toEqual(FIX_CRITERIA);
     expect(score.criteria.map((criterion) => criterion.passed)).toEqual([
+      true,
       true,
       true,
       true,
@@ -731,7 +792,7 @@ describe("runChangeCase in a temporary clone", () => {
       "export const ran = true;\n",
     );
     expect(readyRuns).toBe(1);
-    expect(score.criteria[3]).toEqual({ criterion: "ready", passed: true, reason: "" });
+    expect(score.criteria[4]).toEqual({ criterion: "ready", passed: true, reason: "" });
     expect(score.passed).toBe(true);
   });
 });

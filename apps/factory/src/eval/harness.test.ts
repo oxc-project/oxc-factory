@@ -118,6 +118,13 @@ function scripted(steps: readonly EvalModelStep[]): {
 
 const SKILL = "# Plan\n\nSplit the direction into tasks.";
 
+/** A skill a case carries, as `CaseSkill` states it. */
+const CASE_SKILL = {
+  name: "workers-test",
+  description: "Write a Workers-runtime test in workerd.",
+  body: "# Workers-runtime tests\n\nDrive the real Worker with the fakes.",
+};
+
 function files(): Record<string, string> {
   return {
     "/workspace/src/flag.ts": "export const flag = true;\n",
@@ -144,7 +151,72 @@ describe("runPlanTurn", () => {
       expect(prompt.text).toContain("Title: The eval runner");
       expect(prompt.text).toContain(SKILL);
     }
-    expect([...request!.tools]).toEqual(["run_command", "write_file", "fetch_url", "report_plan"]);
+    expect([...request!.tools]).toEqual([
+      "run_command",
+      "write_file",
+      "fetch_url",
+      "load_skill",
+      "report_plan",
+    ]);
+  });
+
+  it("offers load_skill, answers it from the case's skills, and records the load", async () => {
+    const entry = { ...planCase(), skills: [CASE_SKILL] };
+    const { model, requests } = scripted([
+      call("c1", "load_skill", { name: "workers-test" }),
+      call("c2", "load_skill", { name: "workers-test" }),
+      call("c3", "load_skill", { name: "no-such-skill" }),
+      call("c4", "report_plan", PLAN),
+    ]);
+    const turn = await runPlanTurn({
+      entry,
+      model,
+      tools: temporaryClone(files()).tools,
+      skill: SKILL,
+    });
+    expect(turn.finished).toBe(true);
+    expect(turn.loads).toEqual(["workers-test"]);
+    const results = requests[3]!.messages.flatMap((message) =>
+      message.role === "tool" ? [message.result] : [],
+    );
+    expect(results[0]).toContain('<skill name="workers-test">');
+    expect(results[0]).toContain(CASE_SKILL.body);
+    expect(results[1]).toContain("is already loaded in this turn: read the copy above");
+    expect(results[2]).toContain("No skill is named `no-such-skill`.");
+    expect(results[2]).toContain("The skills you can load: workers-test.");
+  });
+
+  it("lists the case's skills and the clone's extras in the turn's prompt", async () => {
+    const { model, requests } = scripted([call("c1", "report_plan", PLAN)]);
+    await runPlanTurn({
+      entry: { ...planCase(), skills: [CASE_SKILL] },
+      model,
+      tools: temporaryClone(files()).tools,
+      skill: SKILL,
+      cloneSkills: [
+        {
+          path: ".agents/skills/plan/lint/SKILL.md",
+          text: "---\nname: lint\ndescription: Run the linter first.\n---\n\nBody.\n",
+          source: "repo",
+        },
+      ],
+    });
+    const prompt = requests[0]!.messages[0];
+    const text = prompt?.role === "user" ? prompt.text : "";
+    expect(text).toContain("<skills>");
+    expect(text).toContain(`- lint: Run the linter first.`);
+    expect(text).toContain(`- workers-test: ${CASE_SKILL.description}`);
+  });
+
+  it("records no load for a turn that loads nothing, so an empty expectation can pass", async () => {
+    const { model } = scripted([call("c1", "report_plan", PLAN)]);
+    const turn = await runPlanTurn({
+      entry: planCase(),
+      model,
+      tools: temporaryClone(files()).tools,
+      skill: SKILL,
+    });
+    expect(turn.loads).toEqual([]);
   });
 
   it("runs the model's tools in the clone and ends on the report", async () => {
@@ -222,7 +294,7 @@ describe("runPlanTurn", () => {
     const results = requests[3]!.messages.filter((message) => message.role === "tool");
     expect(results.map((message) => (message.role === "tool" ? message.result : ""))).toEqual([
       "Exit code: 3",
-      'Error: there is no tool named "no_such_tool"; the tools are run_command, write_file, fetch_url, report_plan.',
+      'Error: there is no tool named "no_such_tool"; the tools are run_command, write_file, fetch_url, load_skill, report_plan.',
       expect.stringContaining("the input does not match"),
     ]);
   });
@@ -344,11 +416,52 @@ describe("runChangeTurn", () => {
       "run_command",
       "write_file",
       "fetch_url",
+      "load_skill",
       "think_final_answer",
     ]);
     // The tool's result reaches the second call, as the sandbox answers it.
     const result = requests[1]!.messages.at(-1);
     expect(result?.role === "tool" ? result.result : "").toContain("export const flag = true;");
+  });
+
+  it("counts only the loads before the turn's first write_file", async () => {
+    const entry = {
+      ...buildCase(),
+      skills: [CASE_SKILL, { ...CASE_SKILL, name: "lint", description: "Run the linter." }],
+    };
+    const { model } = scripted([
+      call("c1", "load_skill", { name: "workers-test" }),
+      call("c2", "write_file", { path: "a.ts", content: "export const a = 1;\n" }),
+      call("c3", "load_skill", { name: "lint" }),
+      call("c4", "think_final_answer", BUILD_REPORT),
+    ]);
+    const turn = await runChangeTurn({
+      entry,
+      model,
+      tools: temporaryClone(files()).tools,
+      system: "",
+      prompt: CHANGE_PROMPT,
+      skills: { "workers-test": { body: CASE_SKILL.body, source: "factory", hash: "0" } },
+    });
+    expect(turn.finished).toBe(true);
+    expect(turn.loads).toEqual(["workers-test"]);
+  });
+
+  it("counts every load of a turn that writes nothing", async () => {
+    const entry = { ...buildCase(), skills: [CASE_SKILL] };
+    const { model } = scripted([
+      call("c1", "load_skill", { name: "workers-test" }),
+      call("c2", "think_final_answer", BUILD_REPORT),
+    ]);
+    const turn = await runChangeTurn({
+      entry,
+      model,
+      tools: temporaryClone(files()).tools,
+      system: "",
+      prompt: CHANGE_PROMPT,
+      skills: { "workers-test": { body: CASE_SKILL.body, source: "factory", hash: "0" } },
+    });
+    expect(turn.loads).toEqual(["workers-test"]);
   });
 
   it("offers a triage case's turn the build report, since the build agent fixes its bug", async () => {

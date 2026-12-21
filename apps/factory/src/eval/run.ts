@@ -14,6 +14,7 @@
  */
 import type { Board } from "../plan/board.ts";
 import type { RepoPolicy } from "../policy.ts";
+import type { SkillFile } from "../skills.ts";
 import { type ChangeCase, type EvalCase, isFixCase, type PlanCase } from "./case.ts";
 import {
   type ChangeDiff,
@@ -27,6 +28,7 @@ import {
   reviewCallInput,
 } from "./change.ts";
 import {
+  changeTurnSkills,
   type EvalModel,
   type EvalTools,
   runChangeTurn,
@@ -126,14 +128,17 @@ export interface PlanRunOptions {
   root: readonly string[];
   /** The repository's plan skill at the case's commit, as the plan prompt shows it. */
   skill: string;
+  /** The extras at the case's clone, which join the case's skills in the turn's index. */
+  cloneSkills?: readonly SkillFile[];
   /** The most model calls the turn may make; the case's cap when absent. */
   limit?: number;
 }
 
 /**
  * Runs one plan case and scores it: the harness runs the turn on the case's clone, and
- * `scoreCase()` reads what it ended with — whether it finished, and whether the plan it reported
- * passed `validatePlan()` the first time it was checked.
+ * `scoreCase()` reads what it ended with — whether it finished, whether the plan it reported
+ * passed `validatePlan()` the first time it was checked, and the skills it loaded before its
+ * report.
  */
 export async function runPlanCase(entry: PlanCase, options: PlanRunOptions): Promise<CaseScore> {
   const turn = await runPlanTurn({
@@ -141,6 +146,7 @@ export async function runPlanCase(entry: PlanCase, options: PlanRunOptions): Pro
     model: options.client,
     tools: options.tools,
     skill: options.skill,
+    ...(options.cloneSkills === undefined ? {} : { cloneSkills: options.cloneSkills }),
     limit: options.limit,
   });
   const outcome: EvalOutcome = {
@@ -152,7 +158,12 @@ export async function runPlanCase(entry: PlanCase, options: PlanRunOptions): Pro
     plan:
       turn.plan === null
         ? null
-        : { plan: turn.plan, policy: options.policy, root: [...options.root] },
+        : {
+            plan: turn.plan,
+            policy: options.policy,
+            root: [...options.root],
+            loads: [...turn.loads],
+          },
   };
   return scoreCase(entry, outcome);
 }
@@ -174,6 +185,8 @@ export interface ChangeRunOptions {
   skill: string;
   /** The repository's review skill at the case's commit, as the review's prompt shows it. */
   reviewSkill: string;
+  /** The extras at the case's clone for the build agent, which join the case's skills. */
+  cloneSkills?: readonly SkillFile[];
   /**
    * The board the case builds: a build case's approved board, checked with `checkBoard()`, or a
    * triage case's bug board (`caseBugBoard()`).
@@ -193,8 +206,8 @@ export interface ChangeRunOptions {
  * step budget — and then, when the turn reported the change built, `vp run ready` runs in the
  * clone and the review agent is asked for its verdict over the diff the turn left, reading the
  * clone with `run_command`. `scoreCase()` reads whether the turn finished, whether it built within
- * its steps, `vp run ready`'s result, the review's verdict and, for a fix-round case, how the
- * re-review judged each recorded finding. A turn that reported the task not built is not verified
+ * its steps, `vp run ready`'s result, the review's verdict, the skills the turn loaded before its
+ * first `write_file` and, for a fix-round case, how the re-review judged each recorded finding. A turn that reported the task not built is not verified
  * or reviewed: there is nothing to verify.
  */
 export async function runChangeCase(
@@ -202,9 +215,13 @@ export async function runChangeCase(
   options: ChangeRunOptions,
 ): Promise<CaseScore> {
   const budget = options.limit ?? changeStepBudget(entry, options.board);
+  // The turn's skills: the case's, and the extras at its clone, as the prompt's `<skills>` block
+  // lists them and `load_skill` answers from them.
+  const skills = changeTurnSkills(entry, options.cloneSkills);
   const prepared = changePrompt({
     entry,
     skill: options.skill,
+    index: skills.index,
     board: options.board,
     steps: budget,
   });
@@ -215,6 +232,7 @@ export async function runChangeCase(
     tools: options.tools,
     system: changeSystemPrompt(),
     prompt: prepared.prompt,
+    skills: skills.skills,
     limit: budget,
   });
   const outcome = (finished: boolean, reason: string, change: ChangeRun | null): EvalOutcome => ({
@@ -235,6 +253,7 @@ export async function runChangeCase(
   }
   const change: ChangeRun = {
     built: reported.built,
+    loads: [...turn.loads],
     steps: turn.steps,
     verdict: null,
     fix: null,

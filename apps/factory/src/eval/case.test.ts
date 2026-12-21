@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { MAX_LOADS_PER_TURN } from "../skills.ts";
 import { knownText, loadCases, parseCase } from "./case.ts";
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -71,6 +72,15 @@ function fixRound(): Record<string, unknown> {
         { path: "AGENTS.md", line: 139, severity: "suggestion", body: "Name the new test." },
       ],
     },
+  };
+}
+
+/** A skill a case carries, as `CaseSkill` states it. */
+function caseSkill(): Record<string, unknown> {
+  return {
+    name: "workers-test",
+    description: "Write a Workers-runtime test in workerd.",
+    body: "# Workers-runtime tests\n\nDrive the real Worker with the fakes.",
   };
 }
 
@@ -191,6 +201,66 @@ describe("parseCase", () => {
     expect(errorsOf({ ...planCase(), caps: { steps: 0, fixRounds: 0 } })).toEqual([
       expect.stringMatching(/^caps\.steps: /),
     ]);
+  });
+});
+
+describe("parseCase on a case's skills", () => {
+  it("parses a case that carries a skill and expects the loads it causes", () => {
+    const build = {
+      ...buildCase(),
+      skills: [caseSkill()],
+      expected: { kind: "change", verdict: "approve", loads: ["workers-test"] },
+    };
+    expect(parseCase(JSON.stringify(build))).toEqual({ ok: true, case: build });
+    const plan = {
+      ...planCase(),
+      skills: [caseSkill()],
+      expected: { kind: "plan", loads: [] },
+    };
+    expect(parseCase(JSON.stringify(plan))).toEqual({ ok: true, case: plan });
+  });
+
+  it("refuses a skill whose name, description or body is not a skill's", () => {
+    expect(
+      errorsOf({ ...buildCase(), skills: [{ ...caseSkill(), name: "Workers_Test" }] }),
+    ).toEqual([expect.stringMatching(/^skills\.0\.name: /)]);
+    expect(errorsOf({ ...buildCase(), skills: [{ ...caseSkill(), description: "" }] })).toEqual([
+      expect.stringMatching(/^skills\.0\.description: /),
+    ]);
+    expect(errorsOf({ ...buildCase(), skills: [{ ...caseSkill(), body: "  " }] })).toEqual([
+      expect.stringMatching(/^skills\.0\.body: /),
+    ]);
+    expect(errorsOf({ ...buildCase(), skills: [{ ...caseSkill(), path: "x" }] })).toEqual([
+      expect.stringMatching(/^skills\.0: /),
+    ]);
+  });
+
+  it("refuses a description over the index's limit, and one skill named twice", () => {
+    expect(
+      errorsOf({
+        ...buildCase(),
+        skills: [{ ...caseSkill(), description: "x".repeat(301) }],
+      }),
+    ).toEqual([expect.stringMatching(/^skills\.0\.description: /)]);
+    expect(errorsOf({ ...buildCase(), skills: [caseSkill(), caseSkill()] })).toEqual([
+      expect.stringMatching(/^skills: must not name one skill twice$/),
+    ]);
+  });
+
+  it("refuses a load that is not a skill name, or more loads than a turn allows", () => {
+    expect(
+      errorsOf({
+        ...buildCase(),
+        expected: { kind: "change", verdict: "approve", loads: ["Workers_Test"] },
+      }),
+    ).toEqual([expect.stringMatching(/^expected\.loads\.0: /)]);
+    const many = Array.from({ length: MAX_LOADS_PER_TURN + 1 }, (_, index) => `skill-${index}`);
+    expect(
+      errorsOf({
+        ...buildCase(),
+        expected: { kind: "change", verdict: "approve", loads: many },
+      }),
+    ).toEqual([expect.stringMatching(/^expected\.loads: /)]);
   });
 });
 

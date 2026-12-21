@@ -1,9 +1,9 @@
 /**
- * The eval's tools: the three a turn's model may call in the workspace, and the report tool a turn
- * must end in. Their names, descriptions and input schemas are the agent's (`getTools()` in
- * `src/sandbox-agent.ts` and each step's `output`), so a model meets the same tools it meets in
- * production; the harness and the AI Gateway client both build their tools from here, and the
- * local runner reads the input with the same schema.
+ * The eval's tools: the four a turn's model may call (the three workspace tools and `load_skill`),
+ * and the report tool a turn must end in. Their names, descriptions and input schemas are the
+ * agent's (`getTools()` in `src/sandbox-agent.ts` and each step's `output`), so a model meets the
+ * same tools it meets in production; the harness and the AI Gateway client both build their tools
+ * from here, and the local runner reads the input with the same schema.
  *
  * The report tool of a change's turn is the name the factory's `step.prompt` gives it
  * (`think_final_answer`), because the build prompt names it in its step budget; the schema behind
@@ -14,6 +14,7 @@ import { z } from "zod";
 import { buildSchema } from "../build/report.ts";
 import { planOutputSchema } from "../plan/board.ts";
 import { reviewSchema } from "../review/report.ts";
+import { LOAD_SKILL_TOOL } from "../skills.ts";
 
 /** `run_command`: a bash command in the clone. */
 export const RUN_COMMAND = "run_command";
@@ -21,6 +22,11 @@ export const RUN_COMMAND = "run_command";
 export const WRITE_FILE = "write_file";
 /** `fetch_url`: reads a page from an allowed host. */
 export const FETCH_URL = "fetch_url";
+/**
+ * `load_skill`: loads one of the skills the prompt's `<skills>` block lists. Its name is the
+ * production tool's (`LOAD_SKILL_TOOL`), so a model meets the same tool in the eval as in a run.
+ */
+export const LOAD_SKILL = LOAD_SKILL_TOOL.name;
 /** The report tool: the plan a turn ends in, as the plan step's structured output. */
 export const REPORT_PLAN = "report_plan";
 /**
@@ -51,6 +57,9 @@ export const WRITE_FILE_DESCRIPTION =
 
 export const FETCH_URL_DESCRIPTION = `Fetch release notes, a changelog, an issue, or package metadata. Allowed hosts: ${FETCH_ALLOWED_HOSTS.join(", ")}.`;
 
+/** What `load_skill` tells the model, word for word from the production tool. */
+export const LOAD_SKILL_DESCRIPTION = LOAD_SKILL_TOOL.description;
+
 export const REPORT_PLAN_DESCRIPTION =
   "Return the plan for the direction: the summary, the tasks with their file areas and done conditions, the questions that block it, and what it leaves out. Calling it ends the turn, so call it once you have read what you need.";
 
@@ -78,6 +87,11 @@ export const writeFileInput = z.object({
 
 export const fetchUrlInput = z.object({
   url: z.string().describe("An https URL on an allowed host"),
+});
+
+/** `load_skill`'s input, as `SandboxAgent.getTools()` states it: the skill's name, and nothing else. */
+export const loadSkillInput = z.object({
+  name: z.string().describe("The skill's name, as the prompt's `<skills>` block lists it"),
 });
 
 /** The plan a turn reports, with the agent's own schema, so a report the factory would refuse fails. */
