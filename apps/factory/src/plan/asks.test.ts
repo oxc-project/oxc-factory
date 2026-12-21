@@ -91,6 +91,23 @@ describe("openAsks", () => {
     ]);
   });
 
+  it("lists the waiting tasks a merge marked stale, once for each pull request", () => {
+    expect(
+      openAsks(
+        status([
+          task("t01", { stale: { pr: 12, paths: ["docs/t01.md"] } }),
+          task("t02", { stale: { pr: 12, paths: null } }),
+          task("t03", { stale: { pr: null, paths: ["docs/t03.md"] } }),
+          // Only a waiting task carries a mark: one that left waiting asks nothing.
+          task("t04", { state: "building", attempt: 1, stale: { pr: 12, paths: ["docs/t04.md"] } }),
+        ]),
+      ),
+    ).toEqual([
+      { kind: "stale", tasks: ["t01", "t02"], pr: 12 },
+      { kind: "stale", tasks: ["t03"], pr: null },
+    ]);
+  });
+
   it("says when the board stopped, and asks nothing of a done one", () => {
     expect(openAsks(status([], { state: "stopped", stopped: "budget" }))).toEqual([
       { kind: "stopped", reason: "budget" },

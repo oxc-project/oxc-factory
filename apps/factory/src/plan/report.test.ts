@@ -1044,6 +1044,21 @@ describe("renderStatus with a build status", () => {
     expect(body).toContain("| merged with no pull request |");
   });
 
+  it("shows the stale mark on the task's line, with the merge that marked it", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, { stale: { pr: 12, paths: ["docs/a.md"] } });
+    expect(render(status)).toContain(
+      `| waiting · stale: [#12](https://github.com/${REPO}/pull/12) merged files in its area |`,
+    );
+    // A compare that cannot tell names no pull request.
+    Object.assign(status.tasks[0]!, { stale: { pr: null, paths: null } });
+    expect(render(status)).toContain(
+      "| waiting · stale: the default branch changed too much to tell which of its files |",
+    );
+    delete status.tasks[0]!.stale;
+    expect(render(status)).not.toContain("stale");
+  });
+
   it("shows a close-out box for a failed already-done claim, and reads its tick", () => {
     const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
     Object.assign(status.tasks[0]!, {
@@ -1120,6 +1135,29 @@ describe("renderProblem and renderNotices", () => {
       "A merged pull request whose body holds a `Builds #<n> t<NN>` line, merged by someone who can push, closes the task with no tick",
     );
     expect(body).toContain("otherwise tick its box in the plan");
+  });
+
+  it("says a merge marked tasks stale, by its number and their ids, never by a path", () => {
+    const body = renderNotices(
+      runMarker("advance-42-x-advance"),
+      REPO,
+      [{ kind: "stale", tasks: ["t01", "t02"], pr: 12 }],
+      "https://example.com/status",
+    );
+    expect(body).toContain("`t01`, `t02` may already be partly done");
+    expect(body).toContain(`[#12](https://github.com/${REPO}/pull/12) merged files in their area`);
+    expect(body).not.toContain("docs/");
+    // A mark made on another advance names no pull request, and says what changed instead.
+    const cut = renderNotices(
+      runMarker("advance-42-x-advance"),
+      REPO,
+      [{ kind: "stale", tasks: ["t01"], pr: null }],
+      "https://example.com/status",
+    );
+    expect(cut).toContain(
+      "files in their area changed on the default branch since this board was planned",
+    );
+    expect(cut).not.toContain("/pull/");
   });
 
   it("names tasks and pull requests, and neutralizes reasons", () => {

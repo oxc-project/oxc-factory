@@ -4,6 +4,7 @@
  * is unit-tested; the plan workflow reads GitHub and checks every person live.
  */
 import { z } from "zod";
+import { type BaseCompare, type SiblingPull } from "../build/base-diff.ts";
 import { currentRunId } from "../build/trigger.ts";
 import type { BoardRecord } from "../filing/agent.ts";
 import { buildFailureReport, type BuildReport, type FileableBuildWhy } from "../filing/report.ts";
@@ -259,6 +260,26 @@ export function buildPull<T extends ListedPull>(
     (newest, pull) => (newest && newest.number > pull.number ? newest : pull),
     null,
   );
+}
+
+/**
+ * The merged work since the board's base (`BoardFacts.merged`): the paths the advance's compare of
+ * the board's `base_sha` with the default branch head lists (`shapeCompare()` in
+ * `build/base-diff.ts`), minus the files of this board's own work, sorted and deduplicated; or null
+ * when the compare cannot tell which files changed. `own` is one `SiblingPull` per pull request of
+ * the board's own work: each one its `status.json` names, and a `person-pr` trigger's. A list
+ * GitHub cut at `LIST_FILES_LIMIT` may miss a path of the board's own, so it cannot be excluded,
+ * and the whole mark is unknown, as a cut compare (`COMPARE_FILE_CAP`), a refused compare (404 or
+ * 422, which `shapeCompare(null)` shapes with a null status) and a status other than `ahead` are.
+ * `identical` changes nothing between the two commits, so it marks nothing. Pure, so it is
+ * unit-tested; the workflow makes the calls.
+ */
+export function mergedPaths(compare: BaseCompare, own: readonly SiblingPull[]): string[] | null {
+  if (compare.status === "identical") return [];
+  if (!compare.complete) return null;
+  if (own.some((pull) => pull.paths === null)) return null;
+  const excluded = new Set(own.flatMap((pull) => pull.paths ?? []));
+  return [...new Set(compare.paths.filter((path) => !excluded.has(path)))].sort();
 }
 
 const looseStatus = z.object({

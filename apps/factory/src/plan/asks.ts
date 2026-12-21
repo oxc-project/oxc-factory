@@ -100,13 +100,25 @@ export async function minimizeSupersededAsks(
 /**
  * Everything a writer must act on in the build as `status` stands, as notices: each pull request
  * ready to merge, each task that needs a person, failed, is drafted or is a person's to build,
- * and a stopped board. A done board asks no one: the advance closes the issue itself. The notices comment lists these, not only what this advance
+ * each waiting task the default branch changed the area of since the board was planned
+ * (`TaskStatus.stale`), and a stopped board. A done board asks no one: the advance closes the
+ * issue itself. The notices comment lists these, not only what this advance
  * changed, so minimizing the earlier one hides no ask that is still open. Pure, so it is
  * unit-tested.
  */
 export function openAsks(status: BuildStatus): Notice[] {
   const asks: Notice[] = [];
   const people: string[] = [];
+  // The marks, one notice per pull request that made them, so a merge that woke the board is
+  // named once: a mark made on another advance names none.
+  const stale = new Map<number | null, string[]>();
+  for (const task of status.tasks) {
+    if (task.state !== "waiting" || task.stale === undefined) continue;
+    const ids = stale.get(task.stale.pr) ?? [];
+    ids.push(task.id);
+    stale.set(task.stale.pr, ids);
+  }
+  for (const [pr, ids] of stale) asks.push({ kind: "stale", tasks: ids, pr });
   for (const task of status.tasks) {
     switch (task.state) {
       case "ready":
