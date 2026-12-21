@@ -12,10 +12,10 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 2
+      "tasks": 4
     },
     "needs_person": {
-      "tasks": 2,
+      "tasks": 0,
       "total": 9
     }
   },
@@ -36,7 +36,6 @@
       "state": "merged"
     },
     {
-      "already_done_claim": true,
       "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
@@ -45,8 +44,8 @@
       "head": null,
       "id": "t02",
       "pr": null,
-      "reason": "its claim that the task is already done failed the factory's check",
-      "state": "needs-person"
+      "reason": null,
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -64,7 +63,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
       "fix_cause": null,
@@ -73,7 +72,7 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
@@ -88,7 +87,6 @@
       "state": "waiting"
     },
     {
-      "already_done_claim": true,
       "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
@@ -97,8 +95,8 @@
       "head": null,
       "id": "t06",
       "pr": null,
-      "reason": "its claim that the task is already done failed the factory's check",
-      "state": "needs-person"
+      "reason": null,
+      "state": "merged"
     },
     {
       "attempt": 0,
