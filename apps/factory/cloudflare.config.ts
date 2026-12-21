@@ -134,6 +134,14 @@ export default defineConfig({
         exportName: "RebaseQueueAgent",
       }),
       SNAPSHOT_REGISTRY: bindings.durableObject({ worker: WORKER, exportName: "SnapshotRegistry" }),
+      /**
+       * The R2 bucket holding each repository's warmed build cache (`src/build-cache.ts`): the
+       * environment build uploads the paths its `.agents/environment.json` names under
+       * `build_cache` once per environment key, and every sandbox start restores them. The bucket
+       * must exist in the account (`cf r2 bucket create factory-build-cache`); a repository that
+       * names no `build_cache.paths` never touches it.
+       */
+      BUILD_CACHE: bindings.r2({ name: "factory-build-cache" }),
       RUNNER_COORDINATOR: bindings.durableObject({
         worker: WORKER,
         exportName: "RunnerCoordinator",

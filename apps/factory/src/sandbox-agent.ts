@@ -56,6 +56,14 @@ import {
 } from "./sandbox-generation.ts";
 import { ContainerSandbox, type Sandbox, type SandboxStartOptions } from "./sandbox.ts";
 import {
+  CACHE_RESTORE_MS,
+  cacheBudget,
+  restoreBuildCache,
+  warmBuildCache,
+  type CacheBucket,
+  type CacheExec,
+} from "./build-cache.ts";
+import {
   DEFAULT_CONFIG,
   chooseEnvironmentStart,
   deploymentCaps,
@@ -232,8 +240,12 @@ class Phases {
   }
 }
 
-/** Bump to invalidate stored snapshots when what goes into them changes outside the hash. */
-const SNAPSHOT_VERSION = 2;
+/**
+ * Bump to invalidate stored snapshots when what goes into them changes outside the hash. 3: the
+ * build cache's paths left the environment snapshot (`src/build-cache.ts`), so a snapshot taken
+ * before that change is rebuilt instead of restored with those paths inside.
+ */
+const SNAPSHOT_VERSION = 3;
 
 async function snapshotKey(): Promise<string> {
   const digest = await crypto.subtle.digest(
@@ -1024,6 +1036,48 @@ export abstract class SandboxAgent extends Think<Env> {
     return result;
   }
 
+  /** The build cache's commands, in the sandbox this attempt started (`src/build-cache.ts`). */
+  #cacheExec(attempt: number): CacheExec {
+    return (argv, options) => this.#exec(argv, { attempt, ...options, source: "build-cache" });
+  }
+
+  /**
+   * The deployment's build cache bucket, narrowed to what `src/build-cache.ts` uses: an object's
+   * size, a range of its bytes, and a multipart upload. A part crosses at a time, so a cache
+   * larger than a Worker's memory still moves.
+   */
+  #cacheBucket(): CacheBucket {
+    const bucket = this.env.BUILD_CACHE;
+    return {
+      async head(key) {
+        const object = await bucket.head(key);
+        return object ? { size: object.size } : null;
+      },
+      async get(key, range) {
+        const object = await bucket.get(key, { range });
+        if (!object || !("arrayBuffer" in object)) return null;
+        return { bytes: new Uint8Array(await object.arrayBuffer()) };
+      },
+      async createUpload(key) {
+        const upload = await bucket.createMultipartUpload(key);
+        return {
+          async part(number, bytes) {
+            const uploaded = await upload.uploadPart(number, bytes);
+            return uploaded.etag;
+          },
+          async complete(parts) {
+            await upload.complete(
+              parts.map((part) => ({ partNumber: part.number, etag: part.etag })),
+            );
+          },
+          async abort() {
+            await upload.abort();
+          },
+        };
+      },
+    };
+  }
+
   /** The agent's `run_command`: a login shell, and output cut to what fits in a turn. */
   async #runCommand(command: string, timeoutSeconds?: number): Promise<CommandResult> {
     const result = await this.#exec(["bash", "-lc", command], {
@@ -1059,7 +1113,8 @@ export abstract class SandboxAgent extends Think<Env> {
    * repository's environment snapshot, building it first when it is missing or stale, then
    * fetches the default branch's head. Without one, or when the environment fails, it starts
    * from the tools snapshot and clones afresh. Either way it then checks out the pull request,
-   * if any, and runs `vp install`, which on a restored environment only installs what changed.
+   * if any, restores the repository's build cache when it configures one (`build_cache`), and
+   * runs `vp install`, which on a restored environment only installs what changed.
    *
    * `cloneToken` (a read-only token for private repositories) reaches only the `git clone` and
    * `git fetch` processes, through git's environment config: it is not in argv, `.git/config`
@@ -1181,6 +1236,27 @@ export abstract class SandboxAgent extends Think<Env> {
       this.#assertOk(
         "git checkout",
         await this.#exec(["git", "checkout", "--quiet", "--detach", sha], { attempt }),
+      );
+    }
+    // Every sandbox start gets the repository's warmed build cache before the agent runs, and
+    // before the install, so the install has what the cache holds; a missing or failed restore
+    // only makes this run slower.
+    if (request && request.environment.build_cache.paths.length > 0) {
+      const cacheKey = await environmentKey(await snapshotKey(), repo, request);
+      const restored = await phases.time("cacheRestore", () =>
+        restoreBuildCache({
+          exec: this.#cacheExec(attempt),
+          bucket: this.#cacheBucket(),
+          repo,
+          key: cacheKey,
+          workspace: WORKSPACE,
+          remainingMs: cacheBudget(CACHE_RESTORE_MS),
+        }).catch((error: unknown) => ({ status: "failed" as const, error: String(error) })),
+      );
+      log(
+        "build-cache-restore",
+        { runId, repo, key: cacheKey, ...restored },
+        restored.status === "failed" ? "warn" : "info",
       );
     }
     const install = await phases.time("install", () =>
@@ -1307,10 +1383,12 @@ export abstract class SandboxAgent extends Think<Env> {
    * with the tools, the default branch's `request.commit` fetched with the clone token, then the
    * setup script, run without it and with the environment's `env`. Nothing untrusted has run by
    * then: the commit, the file and the setup all come from the default branch. Before the
-   * snapshot, `#cleanGitDir()` removes the git config and hooks the setup left, so a restored
-   * workspace starts like a fresh clone. The sandbox is destroyed afterwards, so no process
-   * the setup left running survives into the run, which restores the snapshot like any later
-   * run.
+   * snapshot, the build warms the repository's build cache: it uploads the configured paths
+   * (`build_cache`) once per key and removes them from the workspace, so the cache is where a
+   * run gets them and the snapshot holds none. `#cleanGitDir()` then removes the git config and
+   * hooks the setup left, so a restored workspace starts like a fresh clone. The sandbox is
+   * destroyed afterwards, so no process the setup left running survives into the run, which
+   * restores the snapshot like any later run.
    */
   async #buildEnvironment(
     repo: string,
@@ -1375,6 +1453,33 @@ export abstract class SandboxAgent extends Think<Env> {
         Date.now() - setupStarted >= setupLimitS * 1000;
       throw new (timedOut ? BuildTimedOut : Error)(
         `setup ${timedOut ? "ran out of time" : `failed with exit code ${setup.exitCode}`}\n${truncateTail(setup.stdout + setup.stderr, 4000)}`,
+      );
+    }
+    // The cache is where a run gets the paths it warms, so none of them may enter the snapshot:
+    // the build uploads them once per key, then takes them out of the workspace.
+    const cachePaths = request.environment.build_cache.paths;
+    if (cachePaths.length > 0) {
+      const warm = await phases.time("cacheWarm", () =>
+        warmBuildCache({
+          exec: this.#cacheExec(attempt),
+          bucket: this.#cacheBucket(),
+          repo,
+          key,
+          paths: cachePaths,
+          workspace: WORKSPACE,
+          maxBytes: deploymentCaps(this.env).maxCacheBytes,
+          // The snapshot comes next, so the warm stops before its reserve is spent.
+          remainingMs: () => (deadline.expired ? 0 : deadline.remainingMs() - SNAPSHOT_RESERVE_MS),
+        }).catch((error: unknown) => ({ status: "failed" as const, error: String(error) })),
+      );
+      log(
+        "build-cache-warm",
+        { runId: await this.#currentRunId(), repo, key, ...warm },
+        warm.status === "failed" ? "warn" : "info",
+      );
+      this.#assertOk(
+        "clean build cache",
+        await this.#exec(["rm", "-rf", "--", ...cachePaths], { attempt }),
       );
     }
     await this.#cleanGitDir(attempt);
