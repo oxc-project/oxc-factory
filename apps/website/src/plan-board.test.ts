@@ -963,6 +963,7 @@ describe("a bump board", () => {
             "The factory's weekly dependency upgrade, filed as issue #43: follow `.agents/skills/bump-deps/SKILL.md`.",
           done: [
             "Every version `.agents/skills/bump-deps/SKILL.md` lists is at its newest allowed version, or the pull request says why it is left alone.",
+            "Each re-pinned action is the commit its `# vX.Y.Z` comment names, and no other file under `.github/` changed.",
             "`vp run ready` passes on the final state.",
           ],
         },
@@ -990,7 +991,7 @@ describe("a bump board", () => {
     expect(view.tasks.map((shown) => [shown.id, shown.title, shown.files])).toEqual([
       ["t01", "Upgrade dependencies: week of 2026-12-07", ["**"]],
     ]);
-    expect(view.tasks[0]?.done).toHaveLength(2);
+    expect(view.tasks[0]?.done).toHaveLength(3);
     expect(view.tasks[0]?.status).toMatchObject({ state: "building", attempt: 1 });
     expect(view.approval).toEqual({
       approvedSha: C,
