@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 1,
-      "tasks": 6
+      "tasks": 7
     },
     "needs_person": {
       "tasks": 0,
@@ -95,7 +95,7 @@
       "pr": 337,
       "reason": null,
       "review_counted": "da27b597d661b571863d13ad578ffc6a8dd17340",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -127,7 +127,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -138,32 +138,7 @@
       "id": "t08",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/branch.test.ts",
-          "apps/factory/src/workers-test/cloudflare.config.ts",
-          "apps/factory/src/workers-test/fakes/github.test.ts",
-          "apps/factory/src/workers-test/fakes/github.ts",
-          "apps/factory/src/workers-test/fakes/runs.test.ts",
-          "apps/factory/src/workers-test/runner/prepare.test.ts",
-          "apps/factory/src/workers-test/webhook/webhook.test.ts",
-          "apps/factory/src/workers-test/worker.ts",
-          "apps/factory/src/workers-test/workflows/amend.test.ts",
-          "apps/factory/src/workers-test/workflows/build.test.ts",
-          "apps/factory/src/workers-test/workflows/captain.test.ts",
-          "apps/factory/src/workers-test/workflows/closing.test.ts",
-          "apps/factory/src/workers-test/workflows/fix-command.test.ts",
-          "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
-          "apps/factory/src/workers-test/workflows/person-pr.test.ts",
-          "apps/factory/src/workers-test/workflows/re-review.test.ts",
-          "apps/factory/src/workers-test/workflows/rebase.test.ts",
-          "apps/factory/src/workers-test/workflows/repositories.test.ts",
-          "apps/factory/src/workers-test/workflows/second.test.ts",
-          "apps/factory/src/workers-test/workflows/sibling-merge.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
