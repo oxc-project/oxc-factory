@@ -104,6 +104,7 @@ import {
   fixMarker,
   incompleteMarker,
   mergeDecision,
+  mergeKind,
   mergeMarker,
   placeFindings,
   policyRefusal,
@@ -114,8 +115,6 @@ import {
   reviewMarker,
   reviewSchema,
   plannedTaskRefusal,
-  type AppKind,
-  type Eligibility,
   type MergeDecision,
   type PlannedTask,
   type PreviousReview,
@@ -955,22 +954,25 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const verdict = effectiveVerdict(review);
     // A planned task must also obey the repository's policy, read from the base
     // commit like the skill, so the pull request cannot change the rules it is merged under; a
-    // planned task also its approved board, read against that policy.
+    // planned task also its approved board, read against that policy, which names the kind it
+    // merges under (`mergeKind()`): the weekly upgrade's board gives its pull request the bump
+    // checks.
     const paths = changedPaths(files);
-    const kind = appKind(pr.eligibility);
-    const policy = kind ? await readPolicyFile(github, ref, baseSha, runId) : null;
-    const links = kind ? await nonFilePaths(github, ref, [pr.headSha, baseSha], paths) : null;
+    const own = mergeKind(pr.eligibility);
+    const policy = own ? await readPolicyFile(github, ref, baseSha, runId) : null;
     const plannedTask =
       pr.eligibility.eligible && pr.eligibility.as === "planned-task" && policy
         ? await this.#readTask(github, { ...pr.eligibility, pr: pr.number }, policy)
         : null;
+    const kind = mergeKind(pr.eligibility, plannedTask?.ok === true ? plannedTask : null);
+    const links = own ? await nonFilePaths(github, ref, [pr.headSha, baseSha], paths) : null;
     // The import check's evidence, read at the reviewed head and at the base commit the review
     // compared against, so the diff is the one the review read.
     const imports =
       policy?.ok === true
         ? await this.#importEvidence(github, policy.policy, files, pr.headSha, baseSha, runId)
         : null;
-    // A bump-deps pull request's own checks read each checked file at the same two commits.
+    // The weekly upgrade's own checks read each checked file at the same two commits.
     const bump =
       kind === "bump-deps" && policy?.ok === true
         ? await this.#bumpEvidence(github, paths, pr.headSha, baseSha, runId)
@@ -1423,12 +1425,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
               log("merge-stopped", { runId, queue: true, ...stop });
               return leaveQueue(github, nodeId, runId, stop);
             }
-            const kind = appKind(pr.eligibility);
-            const refused = kind
+            const refused = mergeKind(pr.eligibility)
               ? await this.#policyAtMerge(
                   github,
                   pr,
-                  kind,
                   current.base.ref,
                   current.changed_files,
                   runId,
@@ -1521,10 +1521,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   /**
-   * What the bump checks read for a bump-deps pull request: every changed path, and the content of
-   * each checked one (`bumpCheckedFiles()`) at the reviewed head `headSha` and at the base commit
-   * it merges into, as `BumpFile` holds what the contents API sends. Null when a read fails, which
-   * the checks refuse the merge on, without `final`, so another review can read it.
+   * What the bump checks read for the weekly upgrade's pull request: every changed path, and the
+   * content of each checked one (`bumpCheckedFiles()`) at the reviewed head `headSha` and at the
+   * base commit it merges into, as `BumpFile` holds what the contents API sends. Null when a read
+   * fails, which the checks refuse the merge on, without `final`, so another review can read it.
    */
   async #bumpEvidence(
     github: Octokit,
@@ -1553,16 +1553,15 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   /**
-   * `policyRefusal()` for a pull request of `kind` against the policy at the tip of `baseRef` now,
-   * `importsDenied()` against the files' imports at the reviewed head, for a bump-deps pull
-   * request `bumpRefusal()` against its checked files at the reviewed head and at that newest base,
-   * and for a planned task `plannedTaskRefusal()` against its approved board read now under that
-   * policy, or null if they allow it.
+   * `policyRefusal()` for a pull request of the kind it merges under against the policy at the tip
+   * of `baseRef` now, `importsDenied()` against the files' imports at the reviewed head, for the
+   * weekly upgrade's pull request `bumpRefusal()` against its checked files at the reviewed head
+   * and at that newest base, and for a planned task `plannedTaskRefusal()` against its approved
+   * board read now under that policy, or null if they allow it.
    */
   async #policyAtMerge(
     github: Octokit,
     pr: PullRequestContext,
-    kind: AppKind,
     baseRef: string,
     changedFiles: number,
     runId: string,
@@ -1578,9 +1577,16 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     const changed = files.map(toChangedFile);
     const paths = changedPaths(changed);
     const policy = await readPolicyFile(github, ref, baseSha, runId);
+    // The board names the kind the pull request merges under (`mergeKind()`), read before the
+    // policy's lists, which name it.
+    const plannedTask =
+      pr.eligibility.eligible && pr.eligibility.as === "planned-task"
+        ? await this.#readTask(github, { ...pr.eligibility, pr: pr.number }, policy)
+        : null;
+    const kind = mergeKind(pr.eligibility, plannedTask?.ok === true ? plannedTask : null);
     const links = await nonFilePaths(github, ref, [pr.headSha, baseSha], paths);
     const fileCount = { listed: files.length, changed: changedFiles };
-    let refused = policyRefusal({ paths, policy, links, fileCount }, kind);
+    let refused = kind ? policyRefusal({ paths, policy, links, fileCount }, kind) : null;
     if (!refused && policy.ok) {
       // The head is pinned to the one the review read (`pr.headSha`), so the diff is of what it
       // reviewed, against the base branch it is about to merge into.
@@ -1600,12 +1606,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
             ) ?? importsDenied(policy.policy, imports))
           : importsDenied(policy.policy, imports);
     }
-    if (!refused && pr.eligibility.eligible && pr.eligibility.as === "planned-task") {
-      const plannedTask = await this.#readTask(
-        github,
-        { ...pr.eligibility, pr: pr.number },
-        policy,
-      );
+    // A bump board's task merges under the bump checks, which replace its area's
+    // (`mergeDecision()`); a planned task's area decides, as its board has it.
+    if (!refused && kind === "planned-task" && plannedTask) {
       refused = plannedTaskRefusal({ paths, plannedTask });
     }
     if (!refused || refused.merge) return null;
@@ -1634,15 +1637,13 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         log("merge-stopped", { runId, ...stop });
         return stop;
       }
-      const kind = appKind(pr.eligibility);
-      if (kind) {
+      if (mergeKind(pr.eligibility)) {
         // The policy (and a planned task's board) may have changed on the default branch while
         // the checks ran: check the pull request against the policy it is about to be merged
         // under.
         const refused = await this.#policyAtMerge(
           github,
           pr,
-          kind,
           current.base.ref,
           current.changed_files,
           runId,
@@ -1802,12 +1803,6 @@ async function nonFilePaths(
     }
   }
   return links;
-}
-
-/** The kind of App pull request the policy's `auto_merge` must allow, or null for a maintainer's. */
-function appKind(eligibility: Eligibility): AppKind | null {
-  if (!eligibility.eligible || eligibility.as === "maintainer") return null;
-  return eligibility.as;
 }
 
 function mergedOutcome(sha: string | null): MergeOutcome {

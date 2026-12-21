@@ -109,7 +109,7 @@ const PACKAGE_BUMPED = `{
 
 /** The refusal a bump's content problems come back as. */
 function contentRefusal(problems: string): string {
-  return `a bump-deps pull request may only move dependencies between registry versions, re-pin actions and fix source in a planned task's files, and this one does not: ${problems}. A person must merge it`;
+  return `a weekly upgrade's pull request may only move dependencies between registry versions, re-pin actions and fix source in a planned task's files, and this one does not: ${problems}. A person must merge it`;
 }
 
 describe("bumpRefusal: package.json", () => {
@@ -420,7 +420,7 @@ describe("bumpRefusal: a source fix", () => {
     expect(bumpRefusal(policy(), evidence(["apps/factory/src/index.ts"]))).toEqual({
       merge: false,
       reason:
-        'this bump-deps pull request changes `apps/factory/src/index.ts`, which the repository\'s policy does not list under auto_merge["planned-task"], so a person must merge this pull request',
+        "this weekly upgrade's pull request changes `apps/factory/src/index.ts`, which the repository's policy does not list under auto_merge[\"planned-task\"], so a person must merge this pull request",
       final: true,
     });
     expect(
@@ -431,7 +431,7 @@ describe("bumpRefusal: a source fix", () => {
     ).toEqual({
       merge: false,
       reason:
-        'this bump-deps pull request changes `apps/factory/src/review/report.ts`, which the repository\'s policy lists under auto_merge_except["planned-task"], so a person must merge this pull request',
+        "this weekly upgrade's pull request changes `apps/factory/src/review/report.ts`, which the repository's policy lists under auto_merge_except[\"planned-task\"], so a person must merge this pull request",
       final: true,
     });
   });
@@ -442,12 +442,12 @@ describe("bumpRefusal: evidence", () => {
     expect(bumpRefusal(policy(), evidence(["package.json", "apps/factory/src/index.ts"]))).toEqual({
       merge: false,
       reason:
-        "the factory did not read `package.json` at the reviewed head and at the base commit, so it cannot check what this bump-deps pull request changes to them",
+        "the factory did not read `package.json` at the reviewed head and at the base commit, so it cannot check what this weekly upgrade's pull request changes to them",
     });
     expect(bumpRefusal(policy(), null)).toEqual({
       merge: false,
       reason:
-        "the factory could not read the files this bump-deps pull request changes, so it cannot check them",
+        "the factory could not read the files this weekly upgrade's pull request changes, so it cannot check them",
     });
   });
 

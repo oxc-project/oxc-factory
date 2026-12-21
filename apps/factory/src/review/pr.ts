@@ -148,9 +148,12 @@ export function headControlledByAuthor(pr: {
  *   Whether its task is still on the approved board is read with the policy when the review
  *   decides, and again before the merge (`readPlannedTask()`).
  * - the factory's own bump-deps pull request: opened by the App from `factory/bump-deps` in this
- *   repository, with every commit authored by the App. A commit someone else pushed leaves it
- *   eligible for a review, but not for the factory to merge (`mergeDecision()` refuses one
- *   anyway, until its own file checks land).
+ *   repository, with every commit authored by the App, as the weekly upgrade's pull request was
+ *   before it became a board task. A commit someone else pushed leaves it eligible for a review,
+ *   but not for the factory to merge (`mergeDecision()` refuses one anyway). A bump task's pull
+ *   request comes from a build branch, so it is read as a planned task here; its board's `source`
+ *   makes it the weekly upgrade's, and it merges under those bump rules (`mergeKind()` in
+ *   `report.ts`).
  *
  * Before all of these: a head the factory itself rebased holds the conflict resolutions its
  * agent chose, code the pull request's author never wrote, so it is refused however eligible
@@ -195,7 +198,7 @@ async function eligibility(
       if (!(await onlyAppCommits(github, ref, pr.number, pr.botLogin))) {
         return {
           eligible: false,
-          reason: "someone else pushed commits to this bump-deps pull request",
+          reason: "someone else pushed commits to this weekly upgrade's pull request",
         };
       }
       return { eligible: true, as: "bump-deps" };

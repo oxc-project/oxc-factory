@@ -374,7 +374,7 @@ describe("the App's own pull requests", () => {
     const { pr } = await load(mocked);
     expect(pr.eligibility).toEqual({
       eligible: false,
-      reason: "someone else pushed commits to this bump-deps pull request",
+      reason: "someone else pushed commits to this weekly upgrade's pull request",
     });
   });
 

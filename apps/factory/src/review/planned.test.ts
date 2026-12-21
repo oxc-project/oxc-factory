@@ -27,9 +27,14 @@ type Entry = { id: string; state: string; pr: number | null };
 function board(
   tasks: { id: string; files: string[]; build: "factory" | "person" | "draft" }[],
   statusTasks: Entry[] | null = tasks.map((task) => ({ id: task.id, state: "in-review", pr: 7 })),
+  source?: "implement" | "bug" | "bump",
 ): Checked {
   const status = statusTasks && { tasks: statusTasks };
-  return { ok: true, board: { tasks }, status } as unknown as Checked;
+  return {
+    ok: true,
+    board: { tasks, ...(source === undefined ? {} : { source }) },
+    status,
+  } as unknown as Checked;
 }
 
 describe("reviewTaskOf", () => {
@@ -47,7 +52,19 @@ describe("reviewTaskOf", () => {
       brief: "Do A.",
       done: ["a"],
       files: ["a/"],
+      source: null,
     });
+  });
+
+  it("reads the board's source beside the task, which names the weekly upgrade's", () => {
+    const bump = JSON.stringify({
+      source: "bump",
+      tasks: [{ id: "t01", title: "A", brief: "Do A.", done: ["a"], files: ["**"] }],
+    });
+    expect(reviewTaskOf(bump, "t01")).toMatchObject({ source: "bump" });
+    // A source the factory does not know is none, so the prompt never calls it the upgrade's.
+    expect(reviewTaskOf(bump.replace('"bump"', '"other"'), "t01")).toMatchObject({ source: null });
+    expect(reviewTaskOf(text, "t01")).toMatchObject({ source: null });
   });
 
   it("reads nothing from a missing task, a malformed one or text that is not JSON", () => {
@@ -69,7 +86,18 @@ describe("plannedTaskOf", () => {
 
   it("gives the task's files from the approved board", () => {
     const checked = board([{ id: "t01", files: ["docs/"], build: "factory" }]);
-    expect(plannedTaskOf(checked, planned)).toEqual({ ok: true, files: ["docs/"] });
+    expect(plannedTaskOf(checked, planned)).toEqual({ ok: true, files: ["docs/"], source: null });
+  });
+
+  it("carries the board's source, which names the weekly upgrade's task", () => {
+    expect(plannedTaskOf(board([t01], undefined, "bump"), planned)).toEqual({
+      ok: true,
+      files: ["docs/"],
+      source: "bump",
+    });
+    expect(plannedTaskOf(board([t01], undefined, "implement"), planned)).toMatchObject({
+      source: "implement",
+    });
   });
 
   it("refuses a board that fails the checks, a missing task and a person's task", () => {
@@ -90,6 +118,7 @@ describe("plannedTaskOf", () => {
       expect(plannedTaskOf(board([t01], [{ id: "t01", state, pr: 7 }]), planned)).toEqual({
         ok: true,
         files: ["docs/"],
+        source: null,
       });
     }
   });
@@ -126,7 +155,7 @@ describe("plannedTaskRefusal", () => {
     expect(
       plannedTaskRefusal({
         paths: ["docs/a.md", "apps/factory/src/review/report.ts"],
-        plannedTask: { ok: true, files: ["docs/"] },
+        plannedTask: { ok: true, files: ["docs/"], source: null },
       }),
     ).toEqual({
       merge: false,
@@ -135,7 +164,10 @@ describe("plannedTaskRefusal", () => {
       final: true,
     });
     expect(
-      plannedTaskRefusal({ paths: ["docs/a.md"], plannedTask: { ok: true, files: ["docs/"] } }),
+      plannedTaskRefusal({
+        paths: ["docs/a.md"],
+        plannedTask: { ok: true, files: ["docs/"], source: null },
+      }),
     ).toBeNull();
   });
 });
