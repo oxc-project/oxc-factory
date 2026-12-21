@@ -12,6 +12,7 @@ import {
   isOwnRevision,
   planBranch,
   readApprovedBoard,
+  readBoardBranch,
   readHistory,
   statusText,
   writeAmend,
@@ -664,6 +665,51 @@ describe("readApprovedBoard", () => {
       kind: "problem",
       tip: AMEND_SHA,
       problem: expect.stringContaining("without a status.json beside it"),
+    });
+  });
+});
+
+describe("readBoardBranch", () => {
+  const ref = { owner: "oxc-project", repo: "oxc-factory" };
+
+  it("returns the previous board's approval record when the branch holds one", async () => {
+    const client = branchClient(approvedBranch([]));
+    expect(await readBoardBranch(client, ref, BOARD_ISSUE, BOT)).toEqual({
+      tip: APPROVAL_SHA,
+      problem: null,
+      board: APPROVED_TEXT,
+      approved: true,
+      // The record a re-plan settles the board's recommendations by, parsed as it is stored.
+      approval: {
+        approved_sha: APPROVED_SHA,
+        by: "alice",
+        event_id: 7,
+        at: "2026-12-04T01:00:00Z",
+      },
+    });
+  });
+
+  it("returns no approval record for a board no one approved, or an unreadable approval.json", async () => {
+    const unapproved = branchClient([
+      { sha: APPROVED_SHA, parents: [], files: { "board.json": APPROVED_TEXT } },
+    ]);
+    expect(await readBoardBranch(unapproved, ref, BOARD_ISSUE, BOT)).toMatchObject({
+      tip: APPROVED_SHA,
+      approved: false,
+      approval: null,
+    });
+    const unreadable = branchClient([
+      {
+        sha: APPROVAL_SHA,
+        parents: [APPROVED_SHA],
+        files: { "board.json": APPROVED_TEXT, "approval.json": "{" },
+      },
+      { sha: APPROVED_SHA, parents: [], files: { "board.json": APPROVED_TEXT } },
+    ]);
+    expect(await readBoardBranch(unreadable, ref, BOARD_ISSUE, BOT)).toMatchObject({
+      tip: APPROVAL_SHA,
+      approved: true,
+      approval: null,
     });
   });
 });

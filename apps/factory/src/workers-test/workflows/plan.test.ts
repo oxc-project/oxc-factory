@@ -24,7 +24,10 @@
  * And the settled list (`carrySettled()`): an answered question rides `settled` while `questions`
  * asks only what is still open, a quote-reply of a settled line reopens it in place and re-plans
  * (alone, and beside a detail tick in one run), the plan step refuses a reword no writer's comment
- * asked for, and an unrecorded reopen blocks an approval.
+ * asked for, and an unrecorded reopen blocks an approval. A re-plan of an approved board settles
+ * its remaining recommendations as the approver's `accepted` answers, at the approval time, and
+ * both prompts say the board was approved: an approval recorded by this run's own approval run,
+ * and one whose `approval.json` predates the carry, settle the same way.
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -754,6 +757,123 @@ async function writeBoardAt(sha: string, board: Record<string, unknown>): Promis
       files: { [BOARD_FILE]: `${JSON.stringify(board, null, 2)}\n` },
       message: `Plan #${ISSUE}`,
     });
+  });
+}
+
+/**
+ * A writer's `plan: approved` on the issue, as their label and its event leave it: the label,
+ * and the time the approval run records. Returns that time.
+ */
+function approveBoard(): string {
+  const issue = fakeGitHub().issue(ISSUE);
+  if (issue === undefined) throw new Error("the issue is missing");
+  const at = new Date(Date.now() + 60_000).toISOString();
+  issue.labels.push({ name: "plan: approved", color: "ededed", description: "" });
+  issue.events.push({
+    id: 999_996,
+    event: "labeled",
+    actor: { login: "maintainer", id: 1, type: "User" },
+    createdAt: at,
+    label: "plan: approved",
+  });
+  return at;
+}
+
+/**
+ * Whether the plan run's two prompts, from request `asked` on, both name the approval at `at`:
+ * the questions round's and the plan's. Read by their own phrases, since a build run the fakes
+ * started may add requests of its own beside them.
+ */
+function approvalPrompts(asked: number, at: string): boolean {
+  const turns = fakeModel()
+    .requests.slice(asked)
+    .map((turn) => turn.lastUserText);
+  const line = `The previous plan was approved by maintainer at ${at}`;
+  return [DESIGN_TEST, PLAN_TEST].every((phrase) =>
+    turns.some((text) => text.includes(phrase) && text.includes(line)),
+  );
+}
+
+/** The issue's board branch as the factory's own reader reads it now. */
+async function readBranchNow(): Promise<Awaited<ReturnType<typeof readApprovedBoard>>> {
+  const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return await runInDurableObject(namespace.getByName(`${REPO}#seed`), async () => {
+    const ref = parseRepo(REPO);
+    const { github, botLogin } = await connectApp(appCredentials(env), ref);
+    return await readApprovedBoard(github, ref, ISSUE, botLogin);
+  });
+}
+
+/**
+ * Seeds an approved board on `factory/plan-7` as one approved before the carry settled its
+ * recommendations leaves it: `board.json` with a recommended answer and no settled list, and
+ * `approval.json` on top, by `maintainer` at `at`. No `status.json`: nothing builds yet, so a
+ * writer's `plan: run` may re-plan it. Returns the approved revision.
+ */
+async function seedOldApprovedBoard(at: string): Promise<string> {
+  const checked = validatePlan(DETAIL_PLAN, NO_POLICY);
+  if (!checked.ok) throw new Error(checked.errors.join("; "));
+  const plannedAt = "2026-01-01T00:00:00Z";
+  // A board as one planned before the settled list existed left it: its question answered by the
+  // planner's recommendation, and no `settled` key at all.
+  const board = `${JSON.stringify(
+    {
+      version: 1,
+      repo: REPO,
+      issue: ISSUE,
+      direction: { title: "A direction", sha256: "b".repeat(64), updated_at: plannedAt },
+      base_sha: "c".repeat(40),
+      plan_run: `plan-${ISSUE}-1`,
+      planned_at: plannedAt,
+      ...checked.plan,
+      answers: [
+        {
+          question: "q1",
+          asked_at: plannedAt,
+          kind: "recommended",
+          option: "a",
+          text: null,
+          by: null,
+          at: null,
+          comment: null,
+        },
+      ],
+      replan: false,
+      answers_read_through: 0,
+    },
+    null,
+    2,
+  )}\n`;
+  const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return await runInDurableObject(namespace.getByName(`${REPO}#seed`), async () => {
+    const ref = parseRepo(REPO);
+    const { github } = await connectApp(appCredentials(env), ref);
+    const repositoryId = (await github.rest.repos.get(ref)).data.node_id;
+    const approvedSha = await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: null,
+      parent: null,
+      files: { [BOARD_FILE]: board },
+      message: `Plan #${ISSUE}`,
+    });
+    await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: approvedSha,
+      parent: approvedSha,
+      files: {
+        [BOARD_FILE]: board,
+        [APPROVAL_FILE]: JSON.stringify({
+          approved_sha: approvedSha,
+          by: "maintainer",
+          event_id: 1,
+          at,
+        }),
+      },
+      message: `Approve #${ISSUE}`,
+    });
+    return approvedSha;
   });
 }
 
@@ -1953,6 +2073,148 @@ describe("the plan Workflow", () => {
     expect(bodies).toContain(`quote-replies not recorded yet (comments ${reopen.id})`);
     expect(fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE)).toBeNull();
     await run.dispose();
+  }, 180_000);
+
+  it("settles an approved board's recommendations as its approver's accepted answers, and names the approval", async () => {
+    // A board with one detail question, answered by the planner's recommendation.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: DETAIL_PLAN }] },
+    ]);
+    const run = await startPlan(planTrigger("delivery-120"));
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { sha: string };
+    await run.dispose();
+    const planned = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, published.sha) ?? "",
+    ) as WrittenBoard;
+    expect(planned.answers).toMatchObject([{ question: "q1", kind: "recommended", option: "a" }]);
+    expect(planned.settled).toEqual([]);
+
+    // A writer approves it. The run is stopped at the approval commit, before its reconcile
+    // writes a status: no task builds, so the re-plan below is not refused for one.
+    const at = approveBoard();
+    const approval = await startPlan(approveTrigger("delivery-121"));
+    const approvalCommit = (await approval.step("record")) as string;
+    await approval.terminate();
+    await approval.dispose();
+    expect(approvalCommit).not.toBe(published.sha);
+    // The branch's trees are still the factory's, and the approval changed no board: the
+    // approved commit holds board.json alone, the approval commit the same board.json and the
+    // record (approvedTreeProblem(), through readApprovedBoard()).
+    const read = await readBranchNow();
+    expect(read).toMatchObject({
+      kind: "approved",
+      approvedSha: published.sha,
+      tip: approvalCommit,
+    });
+    expect(read.kind === "approved" ? read.approvedBoard : null).toBe(
+      fakeGitHub().fileAt(BOARD_FILE, published.sha),
+    );
+
+    // A writer plans again: the recommendation the approval took is that approver's accepted
+    // answer, at the approval time, and both prompts say the board was approved.
+    const asked = fakeModel().requests.length;
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: DETAIL_PLAN }] },
+    ]);
+    const replan = await startPlan(planAgain("delivery-122"));
+    await replan.waitForStatus("complete");
+    const output = (await replan.output()) as { status: string; sha: string };
+    expect(output.status).toBe("published");
+    await replan.dispose();
+    const revision = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, output.sha) ?? "") as WrittenBoard;
+    expect(revision.questions).toEqual([]);
+    expect(revision.settled).toEqual([
+      {
+        id: "q1",
+        text: DETAIL_PLAN.questions[0]!.text,
+        options: { a: "/about", b: "/team" },
+        recommended: "a",
+        kind: "detail",
+        answer: {
+          question: "q1",
+          asked_at: expect.any(String),
+          kind: "accepted",
+          option: "a",
+          text: null,
+          by: "maintainer",
+          at,
+          comment: null,
+        },
+      },
+    ]);
+    // Both prompts name the approval: the questions round's, and the plan's.
+    expect(approvalPrompts(asked, at)).toBe(true);
+  }, 240_000);
+
+  it("refuses a re-plan that rewords an approved recommendation no writer's comment reopened", async () => {
+    const at = "2026-12-20T09:00:00Z";
+    await seedOldApprovedBoard(at);
+    // The approved board as the branch holds it, before the run.
+    const approvedText = fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE);
+    expect(approvedText).toContain(`"recommended": "a"`);
+    const reworded = {
+      ...DETAIL_PLAN,
+      questions: [
+        {
+          ...DETAIL_PLAN.questions[0]!,
+          text: "Which path should the page's route use?",
+        },
+      ],
+    };
+
+    // A re-plan that asks the question in other words would drop the answer the approval took,
+    // and no writer's comment asks for it: both turns are refused.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: reworded }] },
+      { when: PLAN_FIX_TEST, toolCalls: [{ name: "think_final_answer", args: reworded }] },
+    ]);
+    const refused = await startPlan(planTrigger("delivery-123"));
+    await refused.waitForStatus("complete");
+    const output = (await refused.output()) as { status: string; errors: string[] };
+    expect(output.status).toBe("plan-invalid");
+    expect(output.errors.join("\n")).toContain(
+      "q1: is answered, but the re-plan asks it in other words",
+    );
+    // The plan-invalid comment says the plan failed twice, and nothing was published.
+    const bodies =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.map((comment) => comment.body)
+        .join("\n") ?? "";
+    expect(bodies).toContain("failed the factory's checks twice");
+    // Nothing was published: the branch still holds the approved board as it was (its
+    // reconcile's advance writes a status on top, never a board).
+    expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(approvedText);
+    await refused.dispose();
+  }, 240_000);
+
+  it("settles an approved board whose approval.json predates the carry the same way", async () => {
+    const at = "2026-12-20T09:00:00Z";
+    const approved = await seedOldApprovedBoard(at);
+    // The board as it was approved: a recommended answer, and no settled list.
+    const old = boardAt(approved) as { settled?: unknown };
+    expect(old.settled).toBeUndefined();
+
+    const asked = fakeModel().requests.length;
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: DETAIL_PLAN }] },
+    ]);
+    const replan = await startPlan(planTrigger("delivery-124"));
+    await replan.waitForStatus("complete");
+    const output = (await replan.output()) as { status: string; sha: string };
+    expect(output.status).toBe("published");
+    await replan.dispose();
+    const revision = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, output.sha) ?? "") as WrittenBoard;
+    expect(revision.questions).toEqual([]);
+    expect(revision.settled).toMatchObject([
+      { id: "q1", answer: { kind: "accepted", option: "a", by: "maintainer", at } },
+    ]);
+    expect(approvalPrompts(asked, at)).toBe(true);
   }, 180_000);
 
   it("carries a feedback-only re-plan, keeping every unnamed task, question and answer as it was", async () => {
