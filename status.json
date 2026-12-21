@@ -15,11 +15,11 @@
       "tasks": 4
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 9
     }
   },
-  "sandbox_ms": 47579042,
+  "sandbox_ms": 47713831,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -63,6 +63,7 @@
       "state": "merged"
     },
     {
+      "already_done_claim": true,
       "attempt": 1,
       "conflict_rounds": 0,
       "failures": 0,
@@ -71,8 +72,8 @@
       "head": null,
       "id": "t04",
       "pr": null,
-      "reason": null,
-      "state": "building"
+      "reason": "its claim that the task is already done failed the factory's check",
+      "state": "needs-person"
     },
     {
       "attempt": 0,
@@ -110,11 +111,17 @@
       "reason": null,
       "stale": {
         "paths": [
+          "apps/factory/src/plan/workflow.ts",
           "apps/factory/src/workers-test/fakes/github.ts",
           "apps/factory/src/workers-test/runner/prepare.test.ts",
+          "apps/factory/src/workers-test/workflows/closing.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-command.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
+          "apps/factory/src/workers-test/workflows/person-pr.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/re-review.test.ts",
-          "apps/factory/src/workers-test/workflows/rebase.test.ts"
+          "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/sibling-merge.test.ts"
         ],
         "pr": null
       },
@@ -132,11 +139,18 @@
       "reason": null,
       "stale": {
         "paths": [
+          "apps/factory/src/plan/branch.test.ts",
+          "apps/factory/src/plan/workflow.ts",
           "apps/factory/src/workers-test/fakes/github.ts",
           "apps/factory/src/workers-test/runner/prepare.test.ts",
+          "apps/factory/src/workers-test/workflows/closing.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-command.test.ts",
+          "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
+          "apps/factory/src/workers-test/workflows/person-pr.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/re-review.test.ts",
-          "apps/factory/src/workers-test/workflows/rebase.test.ts"
+          "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/sibling-merge.test.ts"
         ],
         "pr": null
       },
