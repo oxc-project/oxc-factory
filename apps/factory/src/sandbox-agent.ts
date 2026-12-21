@@ -54,20 +54,35 @@ import {
   SandboxGenerations,
   StaleAttempt,
 } from "./sandbox-generation.ts";
-import { ContainerSandbox, type Sandbox } from "./sandbox.ts";
+import { ContainerSandbox, type Sandbox, type SandboxStartOptions } from "./sandbox.ts";
 import {
+  CACHE_RESTORE_MS,
+  cacheBudget,
+  restoreBuildCache,
+  warmBuildCache,
+  type CacheBucket,
+  type CacheExec,
+} from "./build-cache.ts";
+import {
+  DEFAULT_CONFIG,
   chooseEnvironmentStart,
+  deploymentCaps,
   environmentKey,
   environmentSnapshotName,
   recordBuildFailure,
+  sandboxLimits,
   unexpectedGitConfig,
   type EnvironmentRequest,
+  type Instance,
+  type RepositoryConfig,
 } from "./environment.ts";
 
 /** The storage key prefix under which `onChatError()` records a failed turn, by submission. */
 const TURN_FAILURE_PREFIX = "turnFailure:";
 /** Durable Object storage: the models `prepare()` chose for the run (`ModelChoice`). */
 const MODELS_KEY = "models";
+/** Durable Object storage: the repository's config `prepare()` read with its environment. */
+const CONFIG_KEY = "config";
 /** Keep the sandbox for 30 minutes after the last command. */
 const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
 /**
@@ -81,8 +96,6 @@ const SANDBOX_IMAGE = "cloudflare/debian-trixie";
  */
 export const READY_CHANGED = "ready:changed";
 
-/** Sized for `vp run ready`: 1 vCPU, 6 GiB memory. */
-const SANDBOX_INSTANCE = "standard-2";
 /** Default per-command limit for agent commands, in seconds. */
 const COMMAND_TIMEOUT_S = 600;
 /** How long to wait for a destroyed sandbox to exit before failing the prepare step. */
@@ -124,13 +137,12 @@ const BOOTSTRAP_SCRIPT = [
 ].join("\n");
 
 /**
- * Time limit for building a repository's environment, from starting the tools to saving the
- * snapshot, the setup included. It is well under the prepare step's timeout (`PREPARE_STEP`), so
- * a build that runs out still leaves the step time to fall back to a fresh clone and install,
- * and to record the failure.
+ * What the build keeps of its budget for the snapshot when it starts the setup. The build's own
+ * limit is the repository's (`.agents/environment.json`'s `build_timeout_ms`), cut to the
+ * deployment's cap, and is well under the prepare step's timeout (`PREPARE_STEP`), so a build
+ * that runs out still leaves the step time to fall back to a fresh clone and install, and to
+ * record the failure.
  */
-const ENVIRONMENT_BUILD_MS = 8 * 60 * 1000;
-/** What the build keeps of its budget for the snapshot when it starts the setup. */
 const SNAPSHOT_RESERVE_MS = 2 * 60 * 1000;
 /** Default time limit for the bootstrap, in seconds. */
 const BOOTSTRAP_TIMEOUT_S = 600;
@@ -228,8 +240,12 @@ class Phases {
   }
 }
 
-/** Bump to invalidate stored snapshots when what goes into them changes outside the hash. */
-const SNAPSHOT_VERSION = 2;
+/**
+ * Bump to invalidate stored snapshots when what goes into them changes outside the hash. 3: the
+ * build cache's paths left the environment snapshot (`src/build-cache.ts`), so a snapshot taken
+ * before that change is rebuilt instead of restored with those paths inside.
+ */
+const SNAPSHOT_VERSION = 3;
 
 async function snapshotKey(): Promise<string> {
   const digest = await crypto.subtle.digest(
@@ -284,6 +300,13 @@ export interface Prepared {
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** The container size a config instance asks for: its named size, or the resources it names. */
+function containerInstance(instance: Instance): SandboxStartOptions["instance"] {
+  return typeof instance === "string"
+    ? instance
+    : { vcpu: instance.vcpu, memoryMib: instance.memory_mib, diskMb: instance.disk_mb };
+}
 
 /**
  * Git settings for a draft's diff that the workspace's own config could otherwise change: no
@@ -344,6 +367,12 @@ export abstract class SandboxAgent extends Think<Env> {
   #runId: string | undefined;
   /** The repository environment's `env`. Persisted by `prepare`. */
   #sandboxEnv: Record<string, string> | undefined;
+  /** The repository's config, from memory or storage. Set by `prepare`. */
+  #config: RepositoryConfig | undefined;
+  /** The instance `prepare()` starts every sandbox at, from the config and the caps. */
+  #sandboxInstance: Instance | undefined;
+  /** The environment build limit `prepare()` uses, from the config and the caps. */
+  #buildMs: number | undefined;
   /** The run this sandbox served before the current `prepare()`, for the discard log. */
   #previousRunId: string | undefined;
   /** Which `prepare()` attempt may use the sandbox; see `src/sandbox-generation.ts`. */
@@ -695,6 +724,11 @@ export abstract class SandboxAgent extends Think<Env> {
     }
   }
 
+  /** The repository's config, as `prepare()` read it, for the Workflow's own steps. */
+  async repositoryConfig(): Promise<RepositoryConfig> {
+    return await this.#currentConfig();
+  }
+
   /**
    * Whether an agent tool found the sandbox gone that the last `prepare()` started: its workspace,
    * and the agent's change in it, are lost, which no turn in this run can recover from.
@@ -751,7 +785,7 @@ export abstract class SandboxAgent extends Think<Env> {
     // Internet is needed for git clone and the npm registry. No env or secrets are passed in.
     await sandbox.start({
       ...(snapshot ? { snapshot: snapshot.id } : { image: SANDBOX_IMAGE }),
-      instance: SANDBOX_INSTANCE,
+      instance: containerInstance(this.#sandboxInstance ?? DEFAULT_CONFIG.instance),
       // The image's default command exits immediately, which stops the container and kills
       // every exec (exit 137). Keep it alive; commands run through `exec`.
       entrypoint: ["sleep", "infinity"],
@@ -897,10 +931,29 @@ export abstract class SandboxAgent extends Think<Env> {
     return this.#runId;
   }
 
+  /**
+   * The repository's config, from memory or storage. Set by `prepare`; every default for a run
+   * that has not prepared one.
+   */
+  async #currentConfig(): Promise<RepositoryConfig> {
+    this.#config ??= (await this.ctx.storage.get<RepositoryConfig>(CONFIG_KEY)) ?? DEFAULT_CONFIG;
+    return this.#config;
+  }
+
   /** The repository environment's `env`, from memory or storage. Set by `prepare`. */
   async #currentSandboxEnv(): Promise<Record<string, string>> {
     this.#sandboxEnv ??= (await this.ctx.storage.get<Record<string, string>>("sandboxEnv")) ?? {};
     return this.#sandboxEnv;
+  }
+
+  /**
+   * Sets the repository's config every later step reads: its checks (`verify()`), its pull
+   * request rules and the bots its branches tolerate. A stale `attempt` sets nothing.
+   */
+  async #setConfig(config: RepositoryConfig, attempt: number): Promise<void> {
+    this.#generations.assertCurrent(attempt, "config");
+    this.#config = config;
+    await this.ctx.storage.put(CONFIG_KEY, config);
   }
 
   /**
@@ -983,6 +1036,48 @@ export abstract class SandboxAgent extends Think<Env> {
     return result;
   }
 
+  /** The build cache's commands, in the sandbox this attempt started (`src/build-cache.ts`). */
+  #cacheExec(attempt: number): CacheExec {
+    return (argv, options) => this.#exec(argv, { attempt, ...options, source: "build-cache" });
+  }
+
+  /**
+   * The deployment's build cache bucket, narrowed to what `src/build-cache.ts` uses: an object's
+   * size, a range of its bytes, and a multipart upload. A part crosses at a time, so a cache
+   * larger than a Worker's memory still moves.
+   */
+  #cacheBucket(): CacheBucket {
+    const bucket = this.env.BUILD_CACHE;
+    return {
+      async head(key) {
+        const object = await bucket.head(key);
+        return object ? { size: object.size } : null;
+      },
+      async get(key, range) {
+        const object = await bucket.get(key, { range });
+        if (!object || !("arrayBuffer" in object)) return null;
+        return { bytes: new Uint8Array(await object.arrayBuffer()) };
+      },
+      async createUpload(key) {
+        const upload = await bucket.createMultipartUpload(key);
+        return {
+          async part(number, bytes) {
+            const uploaded = await upload.uploadPart(number, bytes);
+            return uploaded.etag;
+          },
+          async complete(parts) {
+            await upload.complete(
+              parts.map((part) => ({ partNumber: part.number, etag: part.etag })),
+            );
+          },
+          async abort() {
+            await upload.abort();
+          },
+        };
+      },
+    };
+  }
+
   /** The agent's `run_command`: a login shell, and output cut to what fits in a turn. */
   async #runCommand(command: string, timeoutSeconds?: number): Promise<CommandResult> {
     const result = await this.#exec(["bash", "-lc", command], {
@@ -1018,7 +1113,8 @@ export abstract class SandboxAgent extends Think<Env> {
    * repository's environment snapshot, building it first when it is missing or stale, then
    * fetches the default branch's head. Without one, or when the environment fails, it starts
    * from the tools snapshot and clones afresh. Either way it then checks out the pull request,
-   * if any, and runs `vp install`, which on a restored environment only installs what changed.
+   * if any, restores the repository's build cache when it configures one (`build_cache`), and
+   * runs `vp install`, which on a restored environment only installs what changed.
    *
    * `cloneToken` (a read-only token for private repositories) reaches only the `git clone` and
    * `git fetch` processes, through git's environment config: it is not in argv, `.git/config`
@@ -1054,6 +1150,27 @@ export abstract class SandboxAgent extends Think<Env> {
       attempt,
     );
     const request = options.environment;
+    // The repository's config, from the environment file the prepare step read: its instance,
+    // build limit, checks and pull request rules. A repository without one keeps every default.
+    const config: RepositoryConfig = request?.environment ?? DEFAULT_CONFIG;
+    const limits = sandboxLimits(config, deploymentCaps(this.env));
+    const capped =
+      limits.instance !== config.instance || limits.buildMs !== config.build_timeout_ms;
+    log(
+      "sandbox-limits",
+      {
+        runId,
+        instance: limits.instance,
+        buildMs: limits.buildMs,
+        requestedInstance: config.instance,
+        requestedBuildMs: config.build_timeout_ms,
+      },
+      capped ? "warn" : "info",
+    );
+    this.#sandboxInstance = limits.instance;
+    this.#buildMs = limits.buildMs;
+    // The config every later step reads, `verify()` included.
+    await this.#setConfig(config, attempt);
     // The repository's env applies from its setup on (`#startEnvironment()`), never earlier.
     await this.#setSandboxEnv({}, attempt);
     const phases = new Phases();
@@ -1121,6 +1238,27 @@ export abstract class SandboxAgent extends Think<Env> {
         await this.#exec(["git", "checkout", "--quiet", "--detach", sha], { attempt }),
       );
     }
+    // Every sandbox start gets the repository's warmed build cache before the agent runs, and
+    // before the install, so the install has what the cache holds; a missing or failed restore
+    // only makes this run slower.
+    if (request && request.environment.build_cache.paths.length > 0) {
+      const cacheKey = await environmentKey(await snapshotKey(), repo, request);
+      const restored = await phases.time("cacheRestore", () =>
+        restoreBuildCache({
+          exec: this.#cacheExec(attempt),
+          bucket: this.#cacheBucket(),
+          repo,
+          key: cacheKey,
+          workspace: WORKSPACE,
+          remainingMs: cacheBudget(CACHE_RESTORE_MS),
+        }).catch((error: unknown) => ({ status: "failed" as const, error: String(error) })),
+      );
+      log(
+        "build-cache-restore",
+        { runId, repo, key: cacheKey, ...restored },
+        restored.status === "failed" ? "warn" : "info",
+      );
+    }
     const install = await phases.time("install", () =>
       this.#exec(["vp", "install"], { attempt, timeoutSeconds: 900 }),
     );
@@ -1171,7 +1309,7 @@ export abstract class SandboxAgent extends Think<Env> {
     if (start.action === "restore") {
       snapshot = start.snapshot;
     } else {
-      const deadline = new Deadline(ENVIRONMENT_BUILD_MS);
+      const deadline = new Deadline(this.#buildMs ?? DEFAULT_CONFIG.build_timeout_ms);
       try {
         snapshot = await this.#buildEnvironment(repo, request, name, key, gitEnv, phases, {
           attempt,
@@ -1245,10 +1383,12 @@ export abstract class SandboxAgent extends Think<Env> {
    * with the tools, the default branch's `request.commit` fetched with the clone token, then the
    * setup script, run without it and with the environment's `env`. Nothing untrusted has run by
    * then: the commit, the file and the setup all come from the default branch. Before the
-   * snapshot, `#cleanGitDir()` removes the git config and hooks the setup left, so a restored
-   * workspace starts like a fresh clone. The sandbox is destroyed afterwards, so no process
-   * the setup left running survives into the run, which restores the snapshot like any later
-   * run.
+   * snapshot, the build warms the repository's build cache: it uploads the configured paths
+   * (`build_cache`) once per key and removes them from the workspace, so the cache is where a
+   * run gets them and the snapshot holds none. `#cleanGitDir()` then removes the git config and
+   * hooks the setup left, so a restored workspace starts like a fresh clone. The sandbox is
+   * destroyed afterwards, so no process the setup left running survives into the run, which
+   * restores the snapshot like any later run.
    */
   async #buildEnvironment(
     repo: string,
@@ -1313,6 +1453,33 @@ export abstract class SandboxAgent extends Think<Env> {
         Date.now() - setupStarted >= setupLimitS * 1000;
       throw new (timedOut ? BuildTimedOut : Error)(
         `setup ${timedOut ? "ran out of time" : `failed with exit code ${setup.exitCode}`}\n${truncateTail(setup.stdout + setup.stderr, 4000)}`,
+      );
+    }
+    // The cache is where a run gets the paths it warms, so none of them may enter the snapshot:
+    // the build uploads them once per key, then takes them out of the workspace.
+    const cachePaths = request.environment.build_cache.paths;
+    if (cachePaths.length > 0) {
+      const warm = await phases.time("cacheWarm", () =>
+        warmBuildCache({
+          exec: this.#cacheExec(attempt),
+          bucket: this.#cacheBucket(),
+          repo,
+          key,
+          paths: cachePaths,
+          workspace: WORKSPACE,
+          maxBytes: deploymentCaps(this.env).maxCacheBytes,
+          // The snapshot comes next, so the warm stops before its reserve is spent.
+          remainingMs: () => (deadline.expired ? 0 : deadline.remainingMs() - SNAPSHOT_RESERVE_MS),
+        }).catch((error: unknown) => ({ status: "failed" as const, error: String(error) })),
+      );
+      log(
+        "build-cache-warm",
+        { runId: await this.#currentRunId(), repo, key, ...warm },
+        warm.status === "failed" ? "warn" : "info",
+      );
+      this.#assertOk(
+        "clean build cache",
+        await this.#exec(["rm", "-rf", "--", ...cachePaths], { attempt }),
       );
     }
     await this.#cleanGitDir(attempt);
@@ -1483,41 +1650,65 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   /**
-   * The factory's own check, independent of what the agent reported: `vp run ready`. With
-   * `changedSince`, the commit the workspace's change is made on (a fix round's), the repository's
-   * own `ready:changed` script instead when its root `package.json` defines one: HEAD is first
-   * moved to that commit, keeping the working tree and index (where git refuses the move, as in a
-   * merge in progress, the whole `ready` runs), so the whole change is uncommitted,
-   * which is what `--changed` tools read, whatever the agent committed. It is the same kind of
-   * command from the same workspace as `ready`, and the full `ready` stays the repository's
-   * required check before a merge. The factory lists and commits changes against the commit,
-   * never HEAD, so the move changes nothing it reads.
+   * The factory's own check, independent of what the agent reported: the repository's full check
+   * (`.agents/environment.json`'s `checks.full`, `vp run ready` by default), or its fix-round
+   * check (`checks.fix`, `vp run ready:changed` by default) with `changedSince`, the commit the
+   * workspace's change is made on. The default fix check runs only when the repository's root
+   * `package.json` defines its script, as today; an explicitly configured one runs as it is.
+   * HEAD is first moved to that commit, keeping the working tree and index (where git refuses the
+   * move, as in a merge in progress, the full check runs instead), so the whole change is
+   * uncommitted, which is what `--changed` tools read, whatever the agent committed. It is the
+   * same kind of command from the same workspace as the full check, and the full check stays the
+   * repository's required check before a merge. The factory lists and commits changes against
+   * the commit, never HEAD, so the move changes nothing it reads.
    */
   async verify(
-    options: { changedSince?: string } = {},
+    options: {
+      changedSince?: string;
+      /** The repository's checks; the factory's own when absent. */
+      checks?: RepositoryConfig["checks"];
+    } = {},
   ): Promise<{ ok: boolean; log: string; exitCode: number; command: string }> {
+    const checks = options.checks ?? (await this.#currentConfig()).checks;
     const since = options.changedSince;
-    const changed =
-      since !== undefined && FULL_SHA.test(since) && (await this.#definesScript(READY_CHANGED));
-    // Git refuses the move mid-merge or with unmerged paths: the whole `ready` runs then.
-    let moved = false;
-    if (changed) {
-      const reset = await this.#exec(["git", "reset", "--soft", "--quiet", since]);
-      moved = reset.exitCode === 0;
-      if (!moved) {
-        const reason = reset.stderr.trim().split("\n")[0] ?? "";
-        const runId = await this.#currentRunId();
-        log("verify-reset-refused", { runId, exitCode: reset.exitCode, reason }, "warn");
+    let check = checks.full;
+    if (since !== undefined && FULL_SHA.test(since)) {
+      // A configured fix check runs as it is; the default one only when the repository defines it.
+      const configured =
+        checks.fix.command !== DEFAULT_CONFIG.checks.fix.command ||
+        (await this.#definesScript(READY_CHANGED));
+      if (configured) {
+        check = checks.fix;
+        const reset = await this.#exec(["git", "reset", "--soft", "--quiet", since]);
+        if (reset.exitCode !== 0) {
+          const reason = reset.stderr.trim().split("\n")[0] ?? "";
+          const runId = await this.#currentRunId();
+          log("verify-reset-refused", { runId, exitCode: reset.exitCode, reason }, "warn");
+          check = checks.full;
+        }
       }
     }
-    const command = moved ? READY_CHANGED : "ready";
-    const result = await this.#exec(["vp", "run", command], { timeoutSeconds: 1800 });
+    const result = await this.#check(
+      check.command,
+      Math.max(1, Math.ceil(check.timeout_ms / 1000)),
+    );
     return {
       ok: result.exitCode === 0,
       log: truncateTail(result.stdout + result.stderr, 8000),
       exitCode: result.exitCode,
-      command: `vp run ${command}`,
+      command: check.command,
     };
+  }
+
+  /**
+   * Runs one of the repository's checks. A plain `vp run <script>` runs as argv, as the factory
+   * always has; anything else runs through the shell, so a configured command may use its own
+   * syntax, with the PATH the agent's own commands get.
+   */
+  async #check(command: string, timeoutSeconds: number): Promise<CommandResult> {
+    const script = /^vp run ([A-Za-z0-9:_-]+)$/.exec(command);
+    if (script) return this.#exec(["vp", "run", script[1]!], { timeoutSeconds });
+    return this.#exec(["bash", "-lc", command], { timeoutSeconds });
   }
 
   /** Whether the workspace's root `package.json` defines script `name`; false when unreadable. */

@@ -15,6 +15,8 @@ Someone who can push adds the `plan: run` label to an open issue. Then:
 5. The factory checks the plan. See [Checks on the plan](#checks-on-the-plan).
 6. It commits `board.json` to `factory/plan-<number>`, a branch whose history holds only board revisions. It updates one status comment on the issue with the plan and the commit SHA of the board. It removes `plan: approved`, and labels the issue `plan: ready`. From the moment it starts planning until the run ends, published or not, the issue carries `plan: planning`, so a run in progress shows. Answer runs that plan again set it too, and so does the tasks run.
 
+An answer run that records only task feedback does not plan the whole board again. It keeps the previous board and plans only the tasks the feedback changes. See [Changing a task](#changing-a-task).
+
 ## Design questions
 
 A design question is a question where a different option would give a different task list. That means different tasks, different file areas or different dependencies. Two kinds of question are design questions whatever that test says:
@@ -46,6 +48,8 @@ The agent returns:
 - up to 12 tasks, each with a file area, a brief, done conditions and a size;
 - up to 5 questions with options.
 
+A re-plan that only task feedback asks for returns only the tasks the feedback changes, the tasks it adds and drops, or a declaration of a broader change. It never returns the whole board. See [Changing a task](#changing-a-task).
+
 The skill and the system prompt tell the agent two things. A task's area also holds every file that its change must touch, the callers of what it changes included. The agent finds them by searching the clone. When that pulls in the files of another task, the agent merges the two tasks or makes one depend on the other.
 
 A task may also name the paths that its build creates or edits (`changes`, at most 20). Each is a file at the commit that the planner read, or one that the build creates.
@@ -63,15 +67,18 @@ The factory checks these things:
 - that two tasks that may run at once have areas that cannot overlap;
 - that no task's area matches more than 40 files at the commit that the planner read. This is a size proxy. The plan run counts the files in a step of its own, between the plan step and this check, and again for the plan's one more try. A board checked at build time passes no counts, as for the names at the root;
 - that a task's `changes`, when it names any, resolve against the same tree to files in its area. A path that names no file at the commit is one that the task creates. A task that names none is not refused. Like the counts, only the plan run reads the tree, so no approval runs this check;
-- the sizes: each field's limit (a brief has none of its own), at most 64 KiB of JSON, and a status comment of at most 28,672 bytes of UTF-8. This is half of GitHub's comment limit, less 4,096 that the factory keeps for what it adds once the board is approved and building.
+- the sizes: each field's limit (a brief has none of its own), at most 64 KiB of JSON, and a status comment of at most 28,672 bytes of UTF-8. This is half of GitHub's comment limit, less 4,096 that the factory keeps for what it adds once the board is approved and building;
+- for a re-plan that only task feedback asked for, one more check over the merged board: a task the feedback does not name, and that is not a follow-on, may not have changed, only a task the feedback names as a whole may be gone, and the previous board's questions must be as they were, but for a dropped task's id leaving a question's `tasks`. See [Changing a task](#changing-a-task).
 
 The status comment shows these things:
 
 - the summary;
 - a table of the tasks;
-- a line for each task to quote-reply;
+- a line for each task to quote-reply, and one line for each of its done items;
+- what a re-plan changed, with a link that compares it with the board it read;
 - the questions;
-- the out-of-scope list.
+- the out-of-scope list;
+- a refused re-plan's note, when one was refused.
 
 The brief, files, changes and done conditions of each task are on the board page of the website, which the id of each task links to. They are also in `board.json` at the revision shown. GitHub's UI did not save ticks on a status comment of about 33 KB, which showed every brief whole. So the comment stays well under that size.
 
@@ -86,7 +93,7 @@ A plan that fails gets one more try with the errors. The errors name each task b
 
 A run that fails in another way says so, in a comment of its own. The comment names the step where it failed, and why, in a fixed phrase. Examples are "the sandbox could not be prepared" or "the planner timed out". It adds the HTTP status of the GitHub API, or the exit code of a sandbox command, when there is one. The status comment keeps showing a board that can still be answered and approved. Only when there is no such board does the notice take the place of the status comment. There is no such board when there is none yet, or when one waits for a re-plan, or when the run committed a revision and failed to show it.
 
-When the planner fails at any of its steps (`plan`, `fix-plan`, `questions` or `fix-questions`), the notice also says why its turn ended. Examples are "the model API returned 503" or "the model ended its turn without returning the plan". This comes from the factory's own classification of the error, which the agent logs in full as `turn-error`. When the output of a turn failed its schema, the notice names up to three of its failing paths. Each has the code of the issue and, when the issue names one, the type that Zod expected. An example is `questions[0].options[0]`: expected `string`, `invalid_type`. A key that the model chose is shown as `?`. The notice also gives the count of the rest. All of this is read from the path, code and expected type of the Zod issues, never from their messages.
+When the planner fails at any of its steps (`plan`, `fix-plan`, `questions`, `fix-questions`, `carry` or `fix-carry`), the notice also says why its turn ended. Examples are "the model API returned 503" or "the model ended its turn without returning the plan". This comes from the factory's own classification of the error, which the agent logs in full as `turn-error`. When the output of a turn failed its schema, the notice names up to three of its failing paths. Each has the code of the issue and, when the issue names one, the type that Zod expected. An example is `questions[0].options[0]`: expected `string`, `invalid_type`. A key that the model chose is shown as `?`. The notice also gives the count of the rest. All of this is read from the path, code and expected type of the Zod issues, never from their messages.
 
 The factory, not the agent, sets who builds each task and who merges it:
 
@@ -137,14 +144,54 @@ Ticks by people who cannot push are undone.
 
 To change one task without a label, someone who can push quote-replies its line `Task tNN:` in the status comment (under "How to change the plan"). They write what should change below the quote. One comment can cover several tasks. The factory records the feedback on the board with who gave it and the revision that it was about. It plans again with it, as it does for answers.
 
+Each done item has a line of its own, `Task tNN done M:`, so a writer can quote-reply one item instead of the whole task. The factory records that feedback as being about that item alone. A re-plan may then change only that item: the task's other fields and its other done items stay as they were.
+
 A comment that quotes the whole status comment gives no feedback or answer, with a note. The factory ignores these, with a note:
 
 - feedback on a task that the board does not have;
+- feedback on a done item that the task does not have, or whose quoted text is not that item's now (a re-plan can renumber an item);
 - feedback whose quoted title is not the title of the task now;
 - feedback written before the current board was planned (the task may have changed since);
 - feedback after approval.
 
 `plan: approved` is refused while a writer's feedback is not recorded yet.
+
+#### A re-plan that only task feedback asks for
+
+When nothing but task feedback changed since the board was planned, the factory keeps the board and plans only what the feedback changes. It does not plan the whole board again. This happens in an answer run, and only when all of these hold:
+
+- The run is an answer run. A `plan: run` label and the tasks run always plan the whole board.
+- The previous board waits for a re-plan, and it holds task feedback.
+- No answer changed after the board was planned, except an option tick on a detail question. A design question's answer or an Other answer may change the task list, so the factory plans the whole board for it.
+- The title and hash of the issue are the same as when the board was planned. The issue's `updated_at` does not count, because every comment and label moves it.
+- The default branch's head is the commit the board was planned from.
+- Every comment by someone who can push, written after the board was planned, is a quote-reply. A comment with text of its own before the quote plans the whole board. So does a comment edited after the board was planned, because it may say something else than the planner read. A comment whose edit time the factory cannot read counts as edited. A command to the captain is not an amendment, so it does not count.
+
+The run takes the plan run's steps up to `read-skill`, and its own from there: `carry`, `validate-carry`, `merge-carry`, `count-carry-files` and `check-carry`, and after a refused turn `fix-carry`, `validate-fixed-carry`, `merge-fixed-carry`, `count-fixed-carry-files` and `check-fixed-carry`. Then it publishes the board as a plan does (`publish-board`, `status`, `labels`, `comment`, `minimize-asks`). It asks no design question, so the questions round does not run.
+
+The planner then returns only what the feedback changes:
+
+- the tasks the feedback names, changed (`by: "feedback"`);
+- the **follow-ons**: tasks one hop from a task the feedback names as a whole (`by: "follow-on"`, each with a short reason). One hop means that one depends on the other, or that their file areas or `changes` may overlap. The factory works this out from the previous board alone, so a wider area does not reach further;
+- the tasks it adds, each with a new id and a reason;
+- the tasks it drops, each with a reason. Only a task the feedback names as a whole may go. A done item is changed in its task, never dropped;
+- a new summary, when the feedback changes it;
+- or, when the feedback needs more than that, a declaration of a **broader change** alone, with one short reason, and no task changed.
+
+The factory refuses every other change. A task that no feedback names and that is not a follow-on may not change at all, whatever reason the planner gives. Each reason is at most 200 characters. The planner gets one more try with the errors, as it does for a plan. A second failure reports on the issue and publishes nothing.
+
+The factory then merges the returned tasks into the previous board. Everything the feedback does not touch stays as it was: the other tasks with the `build` and `merge` they recorded, the questions, the answers, the settled questions and the out-of-scope list. A task that the re-plan drops leaves the `tasks` of a question that named it. The merged board waits for no re-plan and holds no feedback.
+
+The merged board then passes every check a plan passes, as one board. One more check reads the previous board: a task the feedback does not name, and that is not a follow-on, may not have changed, only a task the feedback names as a whole may be gone, and the previous questions must be as they were.
+
+Every tasks re-plan shows a **What changed** section in the status comment. It compares the new revision with the board it read, task by task and field by field: the summary, the tasks whose fields changed (with a follow-on's reason), the tasks added and dropped, and the questions that no longer name a dropped task. A link compares the two revisions on GitHub. A first plan, and a re-plan whose previous board is a questions revision, has no such section.
+
+When the planner declares a broader change, the factory changes nothing. It comments on the issue with the planner's reason, in a code block, and two ways forward:
+
+- quote-reply the `Task tNN:` line of each task the change needs beyond the feedback, and write what should change below the quote;
+- or comment what should change and add `plan: run`, for a full re-plan of the board.
+
+The status comment then shows the board as it stands, with a note that the re-plan was refused and a link to that comment. It no longer says that the factory is planning again.
 
 ### Approving
 

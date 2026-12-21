@@ -18,19 +18,38 @@ import { reportKey, reportSource, type Report } from "./report.ts";
 /** The most repeat lines the one repeat comment holds; later repeats stay in the record alone. */
 export const MAX_REPEAT_LINES = 10;
 
-/** `text` as an HTML comment's value: only letters, digits and `. _ ~ : / @ # -` stay. */
-function markerValue(text: string): string {
-  return text.replaceAll(/[^A-Za-z0-9._~:/@#-]/g, "_");
+/**
+ * A report key's hash, as 16 hex digits (FNV-1a, 64-bit): the marker holds this, never the key, so
+ * a person reading a filed issue learns nothing of the run, the revision or the comment behind it.
+ * A key holds only letters, digits and `. _ ~ : / @ # -`, so its hash is stable across runtimes.
+ */
+export function keyHash(key: string): string {
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  let hash = 0xcbf29ce484222325n;
+  for (const character of key) {
+    hash = ((hash ^ BigInt(character.codePointAt(0) ?? 0)) * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, "0");
 }
 
 /** The marker of a filed issue's body, by which a repeat of its key finds it again. */
 export function filedMarker(key: string): string {
-  return `<!-- oxc-factory:self-filed key=${markerValue(key)} -->`;
+  return `<!-- oxc-factory:self-filed key-hash=${keyHash(key)} -->`;
+}
+
+/**
+ * Whether `body` is the body of the issue `key` filed: the one place a marker is matched. A step
+ * reads it only on an issue the App authored that carries `SELF_FILED_LABEL`, so a person's issue
+ * that copies a marker matches nothing.
+ */
+export function hasFiledMarker(body: string | null | undefined, key: string): boolean {
+  return body !== null && body !== undefined && body.includes(filedMarker(key));
 }
 
 /** The marker of the one comment a key's repeats go in. */
 export function repeatMarker(key: string): string {
-  return `<!-- oxc-factory:self-filed-comment key=${markerValue(key)} -->`;
+  return `<!-- oxc-factory:self-filed-comment key-hash=${keyHash(key)} -->`;
 }
 
 /** `#225` for a positive whole number, `#?` for anything else: a title and body hold no other text. */
@@ -59,14 +78,14 @@ export function reportPhrase(report: Report): string {
       return "the review found its sandbox gone on every retry, so it posted no review";
     case "main":
       return "the default branch's own checks are red, so every build would fail the same way";
-    case "env":
-      return "the factory's own check is red on a base whose checks are green, so the factory's environment is broken, not the change";
     case "stuck":
       return "the run has not moved for longer than the factory allows, so nothing will finish it";
     case "idle":
       return "the factory's own pull request has waited for a person to merge it longer than the factory allows";
     case "command":
       return "a writer's command has had no answer from the factory";
+    case "env":
+      return "the environment's build failed twice in a row, so every run in this repository waits for it to be fixed";
   }
 }
 
@@ -85,14 +104,14 @@ export function reportTitle(report: Report): string {
       return `Factory: ${issueLabel(report.pr)} review posted nothing (${reportSource(report)})`;
     case "main":
       return "Factory: the default branch is red";
-    case "env":
-      return "Factory: the factory's own check is red";
     case "stuck":
       return `Factory: ${issueLabel(report.issue)} ${taskId(report.task) ?? "a task"} run is stuck`;
     case "idle":
       return `Factory: ${issueLabel(report.pr)} App pull request is idle`;
     case "command":
       return `Factory: ${issueLabel(report.issue)} a command has no answer`;
+    case "env":
+      return "Factory: the environment is broken";
   }
 }
 
@@ -109,14 +128,14 @@ function headline(report: Report): string {
       return `**Review failure** (${kind}): pull request ${issueLabel(report.pr)} at ${inlineCode(report.rev)}, run ${inlineCode(report.run)} in ${repo}.`;
     case "main":
       return `**Red default branch**: ${repo}.`;
-    case "env":
-      return `**Broken environment**: ${repo}.`;
     case "stuck":
       return `**Stuck run** (${kind}): ${issueLabel(report.issue)} ${taskLabel(report.task)}, run ${inlineCode(report.run)} in ${repo}.`;
     case "idle":
       return `**Idle App pull request** (${kind}): pull request ${issueLabel(report.pr)} in ${repo}.`;
     case "command":
       return `**Unanswered command** (${kind}): ${issueLabel(report.issue)}, comment ${inlineCode(String(report.comment))} in ${repo}.`;
+    case "env":
+      return `**Broken environment** (${kind}): ${repo}.`;
   }
 }
 
@@ -137,6 +156,7 @@ function websiteLink(report: Report, website: string | null): string | null {
     case "command":
       return `[The plan on the website](${website}/plans/${report.issue})`;
     case "main":
+      return `[The build agent on the website](${website}/agents/build)`;
     case "env":
       return `[The build agent on the website](${website}/agents/build)`;
   }
@@ -161,8 +181,9 @@ function utcStamp(now: number): string {
 
 /**
  * The one comment a repeat of `key` goes in: the first repeat starts it, each later one adds a
- * line, and a repeat past `MAX_REPEAT_LINES` is null, so it stays in the ledger's kept records
- * alone. `current` is the comment as it is, or null when the key has none yet.
+ * line, and a repeat past `MAX_REPEAT_LINES` is null: the comment is left as it is, and the
+ * repeat leaves only the day's note (`filed()`), since the issue already shows the problem and
+ * its last ten sightings. `current` is the comment as it is, or null when the key has none yet.
  */
 export function repeatComment(input: {
   key: string;

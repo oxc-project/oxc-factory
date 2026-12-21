@@ -18,15 +18,17 @@ import { fakeSandbox } from "./fakes/container.ts";
 
 export { default } from "../index.ts";
 // Everything but the agent classes is the production export: the Workflows, and the plain
-// Durable Objects `RebaseQueueAgent` and `SnapshotRegistry`.
+// Durable Objects `FilingAgent`, `RebaseQueueAgent`, `SnapshotRegistry` and `RunnerCoordinator`.
 export {
   BuildWorkflow,
   BumpDepsWorkflow,
   CaptainWorkflow,
+  FilingAgent,
   PlanWorkflow,
   RebaseQueueAgent,
   RebaseWorkflow,
   ReviewWorkflow,
+  RunnerCoordinator,
   SnapshotRegistry,
   TriageWorkflow,
 } from "../index.ts";

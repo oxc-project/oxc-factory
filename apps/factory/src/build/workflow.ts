@@ -23,12 +23,14 @@ import {
   appCredentials,
   connectApp,
   fileAt,
+  httpStatus,
   parseRepo,
   type AppCredentials,
   type FileChange,
   type Octokit,
   type RepoRef,
 } from "../github.ts";
+import type { RepositoryConfig } from "../environment.ts";
 import { describeError, log } from "../log.ts";
 import { TRANSIENT_BACKOFF_MS, TRANSIENT_RETRIES, isTransient } from "../turn-error.ts";
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
@@ -59,6 +61,15 @@ import {
 } from "../steps.ts";
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations, implementForbidden } from "./area.ts";
+import {
+  readsBaseDiff,
+  shapeCompare,
+  siblingPull,
+  taskBaseDiff,
+  type BaseCompare,
+  type SiblingPull,
+  type TaskBaseDiff,
+} from "./base-diff.ts";
 import {
   GATE_STEP_BUDGET,
   MAX_CONTINUATIONS,
@@ -150,6 +161,16 @@ type LoadedTask =
       approvedSha: string;
       /** The approved board's task ids, in board order; absent in a result recorded before. */
       tasks?: string[];
+      /**
+       * The board's `base_sha`, the default branch's head the planner read: what the run compares
+       * the cloned head with (`base-diff.ts`). Optional, so a task loads without it.
+       */
+      baseSha?: string;
+      /**
+       * The pull requests of the board's other tasks, from `status.tasks[].pr`: their file lists
+       * mark the paths a sibling task already changed. Optional, so a task loads without it.
+       */
+      siblingPrs?: number[];
       /** For a `fix` trigger, what the round fixes; set by `#loadFix()` in load-task. */
       fix: FixRequest | null;
       /**
@@ -252,6 +273,9 @@ function timedOut(error: unknown, step: string | null): boolean {
 
 /** The fix-gate turn's time limit. */
 const GATE_TURN_MS = 60 * 60 * 1000;
+
+/** A verify step's limit: the largest check (`MAX_CHECK_MS`, 60 minutes) and room to record it. */
+const VERIFY_STEP_TIMEOUT = "65 minutes";
 
 /** Whether `step` is one of the build's `step.prompt` steps, whose errors carry the agent's text. */
 function isPromptStep(step: string | null): boolean {
@@ -438,6 +462,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     );
     // The default branch's head when it was cloned: the policy and the skill are read there.
     const headSha = prepared.baseSha;
+    // The repository's config: its checks, its pull request rules and the bots its branches
+    // tolerate, which prepare stored with the environment file it read.
+    const config = await step.do("read-config", async () => this.agent.repositoryConfig());
     // The commit the change is made on, listed against and committed onto: the pull request's
     // head for a review's or a writer's fix round, else the default branch's head. A conflict
     // rebuilds the task there, with the pull request's head kept in the clone for reference.
@@ -491,6 +518,69 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       return failed(`${SKILL_PATH} is missing or invalid`, false, { kind: "skill" });
     const skill = skillRead.content;
 
+    // What reached the default branch since the board's base, in the task's area (`base-diff.ts`):
+    // a task built long after its board was planned must not redo a merged sibling's work. A first
+    // attempt and a conflict rebuild build on the default branch's head, so they read it; a
+    // review's or a writer's round works on the pull request, whose prompt is unchanged.
+    const boardBase = loaded.baseSha;
+    const baseDiff: TaskBaseDiff | null =
+      boardBase === undefined || !readsBaseDiff(fix?.cause ?? null)
+        ? null
+        : await step.do("build-base-diff", GITHUB_RETRY, async (): Promise<TaskBaseDiff> => {
+            const { github } = await connectApp(this.#creds, this.#repo);
+            let compare: BaseCompare;
+            try {
+              const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                ...this.#repo,
+                basehead: `${boardBase}...${base}`,
+                per_page: 100,
+              });
+              compare = shapeCompare({
+                status: data.status,
+                commits: data.commits,
+                files: data.files,
+              });
+            } catch (error) {
+              // A base that is gone, or a head with no history in common with it: no retry helps.
+              const status = httpStatus(error);
+              if (status !== 404 && status !== 422) throw error;
+              log(
+                "build-base-diff-refused",
+                { runId, task: task.id, base: boardBase, head: base, status },
+                "warn",
+              );
+              compare = shapeCompare(null);
+            }
+            // The board's other tasks' pull requests: the paths they already changed are marked in
+            // the prompt, and a list GitHub cut at its cap leaves the whole diff incomplete.
+            const siblings: SiblingPull[] = [];
+            for (const pr of loaded.siblingPrs ?? []) {
+              const listed = await github.paginate(github.rest.pulls.listFiles, {
+                ...this.#repo,
+                pull_number: pr,
+                per_page: 100,
+              });
+              siblings.push(siblingPull(pr, listed));
+            }
+            const diff = taskBaseDiff({
+              base: boardBase,
+              head: base,
+              compare,
+              files: task.files,
+              siblings,
+            });
+            log("build-base-diff", {
+              runId,
+              task: task.id,
+              base: boardBase,
+              head: base,
+              commits: diff.commits,
+              paths: diff.paths,
+              complete: diff.complete,
+            });
+            return diff;
+          });
+
     await this.#progress(step, "progress-implementing", progress, { stage: "implementing" });
     const steps = implementStepBudget(task, wide, fix?.cause ?? null);
     // The phase's start, for its continuations' share of the limit.
@@ -512,6 +602,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         task,
         answers,
         ...(shortcut ? { source: shortcut } : {}),
+        ...(baseDiff ? { baseDiff } : {}),
         steps,
         ...(fix ? { fix } : {}),
       }),
@@ -587,9 +678,19 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     report = built;
     await this.#progress(step, "progress-verifying", progress, { stage: "verifying" });
     // Do not take the agent's word for it.
-    let verified: Verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
+    let verified: Verified = await step.do("verify", { timeout: VERIFY_STEP_TIMEOUT }, async () => {
       log("build-report", { runId, ...built });
-      return this.#verify(built, false, task, wide, policy, base, runId, fix !== undefined);
+      return this.#verify(
+        built,
+        false,
+        task,
+        wide,
+        policy,
+        base,
+        runId,
+        fix !== undefined,
+        config.checks,
+      );
     });
     if (!verified.ok && "gate" in verified) {
       const failedGate = verified;
@@ -628,8 +729,18 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         stage: "verifying-again",
       });
       const checked = report;
-      verified = await step.do("verify-again", { timeout: "40 minutes" }, async () =>
-        this.#verify(checked, gateRanOut, task, wide, policy, base, runId, fix !== undefined),
+      verified = await step.do("verify-again", { timeout: VERIFY_STEP_TIMEOUT }, async () =>
+        this.#verify(
+          checked,
+          gateRanOut,
+          task,
+          wide,
+          policy,
+          base,
+          runId,
+          fix !== undefined,
+          config.checks,
+        ),
       );
     }
     if (!verified.ok) {
@@ -723,19 +834,24 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         // A report that does not match its schema is no report: what the turn left is checked as
         // it stands, as for the fix-gate turn.
         const selfReport = turn === INVALID_REPORT ? null : turn;
-        const checked = await step.do("self-review-verify", { timeout: "40 minutes" }, async () => {
-          log("build-report", { runId, round: "self-review", ...selfReport });
-          return this.#verify(
-            selfReport ?? report,
-            true,
-            task,
-            wide,
-            policy,
-            base,
-            runId,
-            fix !== undefined,
-          );
-        });
+        const checked = await step.do(
+          "self-review-verify",
+          { timeout: VERIFY_STEP_TIMEOUT },
+          async () => {
+            log("build-report", { runId, round: "self-review", ...selfReport });
+            return this.#verify(
+              selfReport ?? report,
+              true,
+              task,
+              wide,
+              policy,
+              base,
+              runId,
+              fix !== undefined,
+              config.checks,
+            );
+          },
+        );
         const outcome = await step.do("self-review-outcome", async () => {
           const used = await this.agent.turnSteps();
           const decided = selfReviewOutcome({
@@ -857,6 +973,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         branch,
         base: defaultBranch,
         botLogin,
+        formatterBots: config.formatter_bots,
       });
       if (foreign.length > 0) {
         log("build-branch-has-other-commits", { runId, branch, commits: foreign });
@@ -906,7 +1023,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         if (all) return all;
       }
 
-      const title = buildPrTitle(task, trigger.issue);
+      const title = buildPrTitle(task, trigger.issue, config.pull_request.title_pattern);
       // Built on the cloned commit, so the default branch's newer commits are merged, never
       // reverted; a review's fix round goes on top of the pull request's head.
       const commit = await commitChanges(github, ref, {
@@ -970,6 +1087,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           report: finalReport,
           sensitive: paths.filter(isSensitivePath),
           closes,
+          bodyLines: config.pull_request.body_lines,
           ...(verified.ok && verified.command ? { gate: verified.command } : {}),
           website: websiteUrl(this.env.WEBSITE_URL),
         }),
@@ -1091,6 +1209,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       source: checked.board.source ?? null,
       approvedSha: read.approvedSha,
       tasks: checked.board.tasks.map((one) => one.id),
+      baseSha: checked.board.base_sha,
+      // The board's other tasks' pull requests: their files mark what they already changed.
+      siblingPrs: status.tasks.flatMap((one) =>
+        one.id !== task.id && one.pr !== null ? [one.pr] : [],
+      ),
       fix: null,
       closes: closing !== null && closing.task === task.id && closing.pr === current.pr,
     };
@@ -1285,10 +1408,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     headSha: string,
     runId: string,
     /**
-     * A fix round: the gate may be the repository's `ready:changed` for the round's change since
-     * `headSha` (`SandboxAgent.verify()`). CI's full `vp run ready` still gates the merge.
+     * A fix round: the gate may be the repository's fix check for the round's change since
+     * `headSha` (`SandboxAgent.verify()`). CI's full check still gates the merge.
      */
     fixRound: boolean,
+    /** The repository's checks, from its config (`.agents/environment.json`). */
+    checks: RepositoryConfig["checks"],
   ): Promise<Verified> {
     // Out of steps, Think lets the model only report, so a forced report's `implemented: false`
     // says nothing about the task: the fix-gate turn's change is checked as it stands.
@@ -1343,10 +1468,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       );
       if (settings) return { ok: false, ended: settings };
     }
-    // A draft's change is only under `.github/`, which `vp run ready` does not run, and nothing of
-    // it is committed: a person checks it when they apply it.
+    // A draft's change is only under `.github/`, which the repository's check does not run, and
+    // nothing of it is committed: a person checks it when they apply it.
     if (task.build === "draft") return { ok: true };
-    const result = await this.agent.verify(fixRound ? { changedSince: headSha } : {});
+    const result = await this.agent.verify(
+      fixRound ? { changedSince: headSha, checks } : { checks },
+    );
     log(
       "verify",
       { runId, ok: result.ok, command: result.command, log: result.ok ? undefined : result.log },

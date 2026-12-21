@@ -11,11 +11,15 @@
 import {
   MAX_ANSWER_CHARS,
   MAX_FEEDBACK,
+  MAX_QUESTIONS,
+  MAX_TASKS,
+  TASK_CHANGE_FIELDS,
   thousands,
   validatePlan,
   validateQuestions,
   type Board,
   type BoardAnswer,
+  type BoardChanges,
   type BoardFeedback,
   type BoardQuestion,
   type PlanCheck,
@@ -25,7 +29,7 @@ import {
 } from "./board.ts";
 import type { RepoPolicy } from "../policy.ts";
 import { answeredInSameWords } from "./answers.ts";
-import { carryBoardErrors, type CarryCheckInput } from "./carry.ts";
+import { MAX_CARRY_REASON_CHARS, carryBoardErrors, type CarryCheckInput } from "./carry.ts";
 import { MAX_WEBSITE_URL_CHARS } from "../build/progress.ts";
 import {
   COMMENT_MARGIN,
@@ -64,6 +68,38 @@ const COMMENT_ID = 999_999_999_999;
 const MAX_REASON_CHARS = 500;
 
 /**
+ * The longest what-changed list a re-plan of `plan` can store on its board, as the status comment
+ * shows it, bounded by the plan's own limits because `statusSizeErrors()` never sees the previous
+ * board: every task of the new board with every field changed and a follow-on's reason at
+ * `MAX_CARRY_REASON_CHARS` (`MAX_TASKS` tasks at most, since the board holds no more), `MAX_TASKS`
+ * tasks added and `MAX_TASKS` dropped, each by id and a 100-character title, and `MAX_QUESTIONS`
+ * questions that each no longer name `MAX_TASKS` dropped ids. The renderer shows at most
+ * `MAX_CHANGED_ROWS` rows, so its cap is part of this bound too.
+ */
+function worstChanges(plan: ValidPlan): BoardChanges {
+  const ids = Array.from(
+    { length: MAX_TASKS },
+    (_, index) => `t${String(index + 1).padStart(2, "0")}`,
+  );
+  const title = "T".repeat(100);
+  return {
+    previous_sha: SHA,
+    summary: true,
+    tasks: plan.tasks.map((task) => ({ id: task.id, fields: [...TASK_CHANGE_FIELDS] })),
+    added: ids.map((id) => ({ id, title })),
+    dropped: ids.map((id) => ({ id, title })),
+    questions: Array.from({ length: MAX_QUESTIONS }, (_, index) => ({
+      id: `q${index + 1}`,
+      removed: ids,
+    })),
+    follow_ons: plan.tasks.map((task) => ({
+      id: task.id,
+      reason: "r".repeat(MAX_CARRY_REASON_CHARS),
+    })),
+  };
+}
+
+/**
  * A board around `plan`'s summary, tasks, questions and out-of-scope list, with the longest
  * metadata the factory writes in place of its own (a `Board` passed in keeps only its `source`).
  */
@@ -86,6 +122,8 @@ function worstBoard(
     answers,
     replan: false,
     answers_read_through: 0,
+    // A re-plan's board shows what it changed; the worst list it can store is part of the bound.
+    what_changed: worstChanges(plan),
     ...(plan.source === undefined ? {} : { source: plan.source }),
   };
 }
@@ -113,7 +151,9 @@ export function worstLinks(plan: ValidPlan): StatusLinks {
  * the board waiting for a re-plan with `MAX_FEEDBACK` pieces of task feedback (each shown up to
  * `SHOWN_TEXT_CHARS`) and the longest Other answers, and the approved board while it builds,
  * with those answers and each task's state cell at its longest (a needs-person reason, attempt,
- * pull request and progress link), each with the longest links (`worstLinks()`).
+ * pull request and progress link), each with the longest links (`worstLinks()`). Each of them
+ * shows the longest what-changed list a re-plan can store (`worstChanges()`), which the plan run
+ * adds to a board after `checkPlan()` has bounded the plan.
  */
 export function worstStatusBytes(plan: ValidPlan & { source?: "implement" | "bug" }): number {
   const recommended = plan.questions.map((question): BoardAnswer => ({
@@ -330,7 +370,7 @@ export function statusSizeErrors(plan: ValidPlan): string[] {
   return sizeErrors({
     what: "the plan",
     shows:
-      "the summary, the task titles, the done items, the questions and the out-of-scope list (not the briefs)",
+      "the summary, the task titles, the done items, the questions, the out-of-scope list and a re-plan's what-changed list (not the briefs)",
     bytes: worstStatusBytes(plan),
     parts: planParts(plan),
   });

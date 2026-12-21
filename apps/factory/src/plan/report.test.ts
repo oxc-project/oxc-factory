@@ -8,13 +8,15 @@ import {
   shownRevision,
   tickChanges,
 } from "./answers.ts";
-import { planOutputSchema, type Board } from "./board.ts";
+import { planOutputSchema, type Board, type BoardChanges } from "./board.ts";
 import type { PlannerCause, RefusalNote } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { STATUS_BUDGET } from "./fit.ts";
 import { initialStatus } from "./status.ts";
 import { doneBoxes, doneLabel, shownStatus } from "./webhook.ts";
 import {
+  MAX_CHANGED_ROWS,
+  boardChanges,
   closingMarker,
   renderClosing,
   failureDetail,
@@ -296,6 +298,194 @@ describe("renderStatus", () => {
     });
     expect(body).not.toContain("Questions");
     expect(body).not.toContain("Out of scope");
+  });
+});
+
+describe("boardChanges", () => {
+  const PREVIOUS = "a".repeat(40);
+
+  it("names the fields that changed, field by field, and nothing else", () => {
+    const before = board();
+    const after = board({
+      summary: "Another plan.",
+      tasks: [
+        { ...before.tasks[0]!, brief: "Read `src/` first.", done: ["it runs"] },
+        before.tasks[1]!,
+      ],
+    });
+    expect(boardChanges(JSON.stringify(before), PREVIOUS, after)).toEqual({
+      previous_sha: PREVIOUS,
+      summary: true,
+      tasks: [{ id: "t01", fields: ["brief", "done"] }],
+      added: [],
+      dropped: [],
+      questions: [],
+      follow_ons: [],
+    });
+  });
+
+  it("lists the tasks added and dropped, by id and title", () => {
+    const before = board();
+    const after = board({
+      tasks: [before.tasks[0]!, { ...before.tasks[1]!, id: "t03", title: "Then that" }],
+    });
+    expect(boardChanges(JSON.stringify(before), PREVIOUS, after)).toMatchObject({
+      tasks: [],
+      added: [{ id: "t03", title: "Then that" }],
+      dropped: [{ id: "t02", title: "Then this" }],
+    });
+  });
+
+  it("is null when there is no tasks board to compare", () => {
+    expect(boardChanges(null, PREVIOUS, board())).toBeNull();
+    expect(boardChanges(JSON.stringify(board()), null, board())).toBeNull();
+    expect(boardChanges("not a board", PREVIOUS, board())).toBeNull();
+    expect(
+      boardChanges(JSON.stringify({ ...board(), phase: "questions" }), PREVIOUS, board()),
+    ).toBeNull();
+    expect(
+      boardChanges(JSON.stringify(board()), PREVIOUS, board({ phase: "questions" })),
+    ).toBeNull();
+  });
+
+  it("takes a carry's follow-on reasons and the ids its merge removed from questions", () => {
+    const question = {
+      id: "q1",
+      text: "Which?",
+      options: { a: "x", b: "y" },
+      recommended: "a" as const,
+    };
+    const before = board({ questions: [{ ...question, tasks: ["t01", "t02"] }] });
+    const after = board({
+      questions: [{ ...question, tasks: ["t01"] }],
+      tasks: [before.tasks[0]!],
+      carry: {
+        named: ["t02"],
+        follow_ons: [{ id: "t01", reason: "The test follows the brief." }],
+        adds: [],
+        drops: [{ id: "t02", reason: "It goes." }],
+      },
+    });
+    expect(boardChanges(JSON.stringify(before), PREVIOUS, after)).toMatchObject({
+      tasks: [],
+      dropped: [{ id: "t02", title: "Then this" }],
+      questions: [{ id: "q1", removed: ["t02"] }],
+      follow_ons: [{ id: "t01", reason: "The test follows the brief." }],
+    });
+  });
+
+  it("shows no follow-on reasons and no question removals without a carry record", () => {
+    const question = {
+      id: "q1",
+      text: "Which?",
+      options: { a: "x", b: "y" },
+      recommended: "a" as const,
+    };
+    const before = board({ questions: [{ ...question, tasks: ["t01", "t02"] }] });
+    const after = board({
+      questions: [{ ...question, tasks: ["t01"] }],
+      tasks: [before.tasks[0]!],
+    });
+    expect(boardChanges(JSON.stringify(before), PREVIOUS, after)).toMatchObject({
+      questions: [],
+      follow_ons: [],
+    });
+  });
+
+  it("names a dropped id once, however often the previous board's question named it", () => {
+    const question = {
+      id: "q1",
+      text: "Which?",
+      options: { a: "x", b: "y" },
+      recommended: "a" as const,
+    };
+    const before = board({ questions: [{ ...question, tasks: ["t01", "t02", "t02"] }] });
+    const after = board({
+      questions: [{ ...question, tasks: ["t01"] }],
+      tasks: [before.tasks[0]!],
+      carry: {
+        named: ["t02"],
+        follow_ons: [],
+        adds: [],
+        drops: [{ id: "t02", reason: "It goes." }],
+      },
+    });
+    expect(boardChanges(JSON.stringify(before), PREVIOUS, after)).toMatchObject({
+      questions: [{ id: "q1", removed: ["t02"] }],
+    });
+  });
+});
+
+describe("the what-changed list", () => {
+  const branch = "factory/plan-42";
+  const PREVIOUS = "a".repeat(40);
+  const changes = (overrides: Partial<BoardChanges> = {}): BoardChanges => ({
+    previous_sha: PREVIOUS,
+    summary: true,
+    tasks: [{ id: "t01", fields: ["brief", "done"] }],
+    added: [{ id: "t03", title: "And this" }],
+    dropped: [{ id: "t04", title: "Not this" }],
+    questions: [{ id: "q1", removed: ["t04"] }],
+    follow_ons: [{ id: "t01", reason: "The test follows the brief." }],
+    ...overrides,
+  });
+  const render = (list: BoardChanges) =>
+    renderStatus({
+      repo: REPO,
+      board: board({ what_changed: list }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+
+  it("lists the changes with a compare link between the two revisions", () => {
+    const body = render(changes());
+    expect(body).toContain("#### What changed");
+    expect(body).toContain(`https://github.com/${REPO}/commit/${PREVIOUS}`);
+    expect(body).toContain(`https://github.com/${REPO}/compare/${PREVIOUS}...${SHA}`);
+    expect(body).toContain("- The summary changed.");
+    expect(body).toContain("- t01: brief, done. Follow-on: The test follows the brief.");
+    expect(body).toContain("- t03 added: And this");
+    expect(body).toContain("- t04 dropped: Not this");
+    expect(body).toContain("- q1 no longer names t04");
+  });
+
+  it("neutralizes the planner's reasons and the titles it shows", () => {
+    const body = render(
+      changes({
+        follow_ons: [{ id: "t01", reason: "a </details> b" }],
+        added: [{ id: "t03", title: "<summary>x</summary>" }],
+      }),
+    );
+    const row = body.split("\n").find((line) => line.startsWith("- t01: "))!;
+    expect(row).toContain("&lt;/details>");
+    expect(row).not.toContain("</details>");
+    expect(body).toContain("- t03 added: &lt;summary>x&lt;/summary>");
+  });
+
+  it("caps the rows, leaving the rest to the compare link", () => {
+    const many = Array.from({ length: MAX_CHANGED_ROWS + 5 }, (_, index) => ({
+      id: `t${index + 10}`,
+      title: "Added",
+    }));
+    const body = render(changes({ tasks: [], questions: [], follow_ons: [], added: many }));
+    expect(body).toContain("…and more, which the compare link shows.");
+    expect(body.match(/added:/g)).toHaveLength(MAX_CHANGED_ROWS - 1);
+  });
+
+  it("says what it compared when the summary and the tasks did not change", () => {
+    const body = render(
+      changes({ summary: false, tasks: [], added: [], dropped: [], questions: [], follow_ons: [] }),
+    );
+    expect(body).toContain("- Nothing changed in the summary or the tasks.");
+    // Never a claim about the whole plan: a full re-plan can change its questions or its
+    // out-of-scope list, which this list does not compare.
+    expect(body).not.toContain("the plan is the same as the board before it");
+  });
+
+  it("shows no section on a board that stores no list", () => {
+    const body = renderStatus({ repo: REPO, board: board(), sha: SHA, branch, approval: null });
+    expect(body).not.toContain("#### What changed");
   });
 });
 

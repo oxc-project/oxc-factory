@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
+import { renderCommands } from "../commands.ts";
 import { rebasePrompt, SKILL_PATH, SYSTEM_PROMPT } from "./prompt.ts";
+import { MERGE_COMMAND, MERGE_LABEL, REBASE_SKIP_LABEL } from "./webhook.ts";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -30,13 +32,14 @@ describe("rebasePrompt", () => {
     expect(prompt.match(/<\/pull_request>/g)).toHaveLength(1);
   });
 
-  it("points the rebase at the default branch's head and the skill's verification", () => {
+  it("points the rebase at the default branch's head and the factory's own check", () => {
     const prompt = rebasePrompt(INPUT);
     expect(prompt).toContain(`Pull request #7, checked out at ${HEAD}`);
     expect(prompt).toContain("into `main` (`origin/main`, at " + BASE + ")");
     expect(prompt).toContain("git rebase origin/main");
     expect(prompt).toContain("it has merge conflicts with the default branch's head");
-    expect(prompt).toContain("`vp run ready` unless it names another command");
+    expect(prompt).toContain("Run `vp run ready`, the check the factory runs on the rebased state");
+    expect(prompt).not.toContain("unless it names another command");
   });
 
   it("says why a behind pull request is rebased, and asks for the report", () => {
@@ -53,6 +56,21 @@ describe("SYSTEM_PROMPT", () => {
     expect(SYSTEM_PROMPT).toContain("Never weaken checks");
     expect(SYSTEM_PROMPT).toContain("Keep both sides' intent");
     expect(SYSTEM_PROMPT).toContain("Report what you saw");
+  });
+
+  it("names vp run ready as the factory's check, with no skill-named alternative", () => {
+    expect(SYSTEM_PROMPT).toContain("`vp run ready`");
+    expect(SYSTEM_PROMPT).toContain("the check the factory runs on the rebased state");
+    expect(SYSTEM_PROMPT).not.toContain("unless its skill names another command");
+  });
+
+  it("renders the rebase agent's share of the command reference", () => {
+    expect(SYSTEM_PROMPT).toContain(renderCommands("rebase"));
+    // The texts a writer uses to queue this pull request, and to keep the factory off it.
+    expect(SYSTEM_PROMPT).toContain(`\`${MERGE_COMMAND}\``);
+    expect(SYSTEM_PROMPT).toContain(`\`${MERGE_LABEL}\``);
+    expect(SYSTEM_PROMPT).toContain(`\`${REBASE_SKIP_LABEL}\``);
+    expect(SYSTEM_PROMPT).toContain("never a label or a command that is not here");
   });
 
   it("describes the report the factory reads", () => {

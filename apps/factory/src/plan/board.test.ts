@@ -862,6 +862,32 @@ describe("checkBoard", () => {
     });
   });
 
+  it("keeps the what-changed list a re-plan stored, and refuses one that is not its shape", () => {
+    const changes = {
+      previous_sha: "c".repeat(40),
+      summary: true,
+      tasks: [{ id: "t01", fields: ["brief", "done"] }],
+      added: [{ id: "t03", title: "And this" }],
+      dropped: [{ id: "t04", title: "Not this" }],
+      questions: [{ id: "q1", removed: ["t04"] }],
+      follow_ons: [{ id: "t02", reason: "It follows." }],
+    };
+    const kept = { ...board(), what_changed: changes };
+    expect(checkBoard(JSON.stringify(kept), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: kept,
+    });
+    // A field the list does not name, and a key it does not hold, are both refused.
+    const field = { ...changes, tasks: [{ id: "t01", fields: ["build"] }] };
+    expect(
+      checkBoard(JSON.stringify({ ...board(), what_changed: field }), expected, NO_POLICY).ok,
+    ).toBe(false);
+    const extra = { ...changes, note: "x" };
+    expect(
+      checkBoard(JSON.stringify({ ...board(), what_changed: extra }), expected, NO_POLICY).ok,
+    ).toBe(false);
+  });
+
   it("keeps task feedback on a board that waits for its re-plan, and refuses it elsewhere", () => {
     const item = {
       task: "t02",

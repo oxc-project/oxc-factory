@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   MAX_REPEAT_LINES,
   filedMarker,
+  hasFiledMarker,
+  keyHash,
   repeatComment,
   repeatMarker,
   reportBody,
@@ -9,7 +11,7 @@ import {
 } from "./text.ts";
 import {
   buildFailureReport,
-  envBrokenReport,
+  environmentBrokenReport,
   idlePullRequestReport,
   incompleteReviewReport,
   mainRedReport,
@@ -26,6 +28,9 @@ const REV = "a".repeat(40);
 const RUN = "build-7-aaaaaaaa";
 const WEBSITE = "https://factory.example.com";
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
+
+/** An environment's stored failure record: two failed builds in a row for one key. */
+const BROKEN = { key: "environment-key", at: NOW, count: 2 };
 
 /** A build whose gate failed: the `build:gate` source, which the base's checks judge first. */
 const BUILD: BuildReport = {
@@ -48,7 +53,9 @@ describe("reportTitle", () => {
       reportTitle(incompleteReviewReport({ repo: REPO, pr: 123, rev: REV, run: "review-9-bbbb" })),
     ).toBe("Factory: #123 review posted nothing (post-incomplete)");
     expect(reportTitle(mainRedReport(REPO))).toBe("Factory: the default branch is red");
-    expect(reportTitle(envBrokenReport(REPO))).toBe("Factory: the factory's own check is red");
+    expect(reportTitle(environmentBrokenReport(REPO, BROKEN) as Report)).toBe(
+      "Factory: the environment is broken",
+    );
     expect(
       reportTitle(
         stuckRunReport({ repo: REPO, issue: 225, task: "t01", run: RUN, agent: "build" }),
@@ -81,12 +88,26 @@ describe("reportBody", () => {
   it("holds the kind, the run, the factory's phrase and the website link, and nothing else", () => {
     expect(reportBody(BUILD, { website: WEBSITE })).toBe(
       [
-        `<!-- oxc-factory:self-filed key=${reportKey(BUILD)} -->`,
+        filedMarker(reportKey(BUILD)),
         `**Build failure** (\`gate\`): #225 \`t01\` at \`${REV}\`, run \`${RUN}\` in \`${REPO}\`.`,
         "",
         "`vp run ready` failed with exit code 1, and again after one round fixing it",
         "",
         `[The run on the website](${WEBSITE}/agents/build/runs/${RUN})`,
+      ].join("\n"),
+    );
+  });
+
+  it("says a broken environment in the factory's own words, with a link to the website", () => {
+    const report = environmentBrokenReport(REPO, BROKEN) as Report;
+    expect(reportBody(report, { website: WEBSITE })).toBe(
+      [
+        filedMarker(reportKey(report)),
+        `**Broken environment** (\`broken\`): \`${REPO}\`.`,
+        "",
+        "the environment's build failed twice in a row, so every run in this repository waits for it to be fixed",
+        "",
+        `[The build agent on the website](${WEBSITE}/agents/build)`,
       ].join("\n"),
     );
   });
@@ -134,11 +155,29 @@ describe("reportBody", () => {
 });
 
 describe("filedMarker", () => {
-  it("names the key, and cannot close the comment", () => {
-    expect(filedMarker("build:gate:a/b#1/t01@x")).toBe(
-      "<!-- oxc-factory:self-filed key=build:gate:a/b#1/t01@x -->",
+  it("holds a hash of the key, never the key, and cannot close the comment", () => {
+    const key = "build:gate:a/b#1/t01@x";
+    expect(filedMarker(key)).toBe(`<!-- oxc-factory:self-filed key-hash=${keyHash(key)} -->`);
+    expect(filedMarker(key)).toMatch(/^<!-- oxc-factory:self-filed key-hash=[0-9a-f]{16} -->$/);
+    expect(filedMarker(key)).not.toContain(key);
+    expect(filedMarker("a --> b")).toMatch(
+      /^<!-- oxc-factory:self-filed key-hash=[0-9a-f]{16} -->$/,
     );
-    expect(filedMarker("a --> b")).toBe("<!-- oxc-factory:self-filed key=a_--__b -->");
+  });
+
+  it("matches only the body of the issue its own key filed", () => {
+    const key = reportKey(BUILD);
+    expect(hasFiledMarker(`${filedMarker(key)}\n**Build failure**`, key)).toBe(true);
+    expect(hasFiledMarker("a person's body", key)).toBe(false);
+    expect(hasFiledMarker(`${filedMarker("idle:idle:a/b#1")}\n`, key)).toBe(false);
+    expect(hasFiledMarker(null, key)).toBe(false);
+    expect(hasFiledMarker(undefined, key)).toBe(false);
+  });
+
+  it("hashes a key the same way every time, and tells two keys apart", () => {
+    expect(keyHash("main:red:a/b")).toBe(keyHash("main:red:a/b"));
+    expect(keyHash("main:red:a/b")).not.toBe(keyHash("main:red:a/c"));
+    expect(keyHash("")).toHaveLength(16);
   });
 });
 

@@ -17,6 +17,7 @@ import {
   planRunId,
   route,
   routeBuildClosed,
+  routeDefaultBranchMerged,
   shownStatus,
   statusRevisionMarker,
   triggerLabel,
@@ -643,5 +644,81 @@ describe("routeBuildClosed", () => {
       true,
     );
     expect(ignored("issues", closed("factory/build-42-t01"))).toBe(true);
+  });
+});
+
+describe("routeDefaultBranchMerged", () => {
+  function mergedPull(
+    options: {
+      merged?: boolean;
+      headRef?: string;
+      headRepo?: string | null;
+      baseRef?: string;
+      defaultBranch?: string;
+      sender?: string;
+      action?: string;
+      repo?: string;
+      body?: string;
+    } = {},
+  ): WebhookPayload {
+    const headRepo = options.headRepo === undefined ? REPO : options.headRepo;
+    const sender = options.sender ?? "bob";
+    return {
+      action: options.action ?? "closed",
+      sender: { login: sender, type: sender.endsWith("[bot]") ? "Bot" : "User" },
+      repository: { full_name: options.repo ?? REPO },
+      pull_request: {
+        number: 300,
+        state: "closed",
+        merged: options.merged ?? true,
+        body: options.body ?? "",
+        head: {
+          ref: options.headRef ?? "feature/thing",
+          ...(headRepo === null ? { repo: null } : { repo: { full_name: headRepo } }),
+        },
+        base: {
+          ref: options.baseRef ?? "main",
+          repo: { default_branch: options.defaultBranch ?? "main" },
+        },
+      } as WebhookPayload["pull_request"],
+    };
+  }
+
+  it("returns the merged pull request's number, head ref and body, and reads nothing", () => {
+    for (const event of ["pull_request", "pull_request_target"]) {
+      expect(routeDefaultBranchMerged(event, mergedPull({ body: "Some work.\n" }), REPO)).toEqual({
+        merged: { number: 300, headRef: "feature/thing", body: "Some work.\n" },
+      });
+    }
+  });
+
+  it("answers for a build branch's merge too, so both routes fire for one delivery", () => {
+    const payload = mergedPull({ headRef: "factory/build-42-t01" });
+    expect(routeDefaultBranchMerged("pull_request", payload, REPO)).toEqual({
+      merged: { number: 300, headRef: "factory/build-42-t01", body: "" },
+    });
+    expect(routeBuildClosed("pull_request", payload, REPO, DELIVERY)).toEqual({
+      trigger: { issue: 42, kind: "advance", reason: "pr-closed", pr: 300, deliveryId: DELIVERY },
+    });
+  });
+
+  it("ignores a closed unmerged pull request, another base branch and another repository", () => {
+    const ignored = (payload: WebhookPayload) =>
+      "ignore" in routeDefaultBranchMerged("pull_request", payload, REPO);
+    expect(ignored(mergedPull({ merged: false }))).toBe(true);
+    expect(ignored(mergedPull({ baseRef: "release" }))).toBe(true);
+    expect(ignored(mergedPull({ defaultBranch: "trunk" }))).toBe(true);
+    expect(ignored(mergedPull({ repo: "x/y" }))).toBe(true);
+  });
+
+  it("ignores a bot's delivery, a head in another repository, other actions and events", () => {
+    const ignored = (event: string, payload: WebhookPayload) =>
+      "ignore" in routeDefaultBranchMerged(event, payload, REPO);
+    expect(ignored("pull_request", mergedPull({ sender: "oxc-captain[bot]" }))).toBe(true);
+    expect(ignored("pull_request", mergedPull({ headRepo: "eve/fork" }))).toBe(true);
+    expect(ignored("pull_request", mergedPull({ headRepo: null }))).toBe(true);
+    expect(ignored("pull_request", mergedPull({ action: "opened" }))).toBe(true);
+    expect(ignored("issues", mergedPull())).toBe(true);
+    expect(ignored("issue_comment", mergedPull())).toBe(true);
   });
 });

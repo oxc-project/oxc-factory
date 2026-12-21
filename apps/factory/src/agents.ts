@@ -13,10 +13,12 @@ import { getAgentByName } from "agents";
 import type { BuildAgent } from "./build/agent.ts";
 import type { BumpAgent } from "./bump-deps/agent.ts";
 import type { CaptainAgent } from "./captain/agent.ts";
+import type { FilingAgent } from "./filing/agent.ts";
 import type { PlanAgent } from "./plan/agent.ts";
 import type { RebaseAgent } from "./rebase/agent.ts";
 import type { RebaseQueueAgent } from "./rebase/queue.ts";
 import type { ReviewAgent } from "./review/agent.ts";
+import type { RunnerCoordinator } from "./runner/coordinator.ts";
 import type { TriageAgent } from "./triage/agent.ts";
 
 /**
@@ -89,6 +91,29 @@ export function rebaseQueueAgent(
   repository: string,
 ): DurableObjectStub<RebaseQueueAgent> {
   const namespace = env.REBASE_QUEUE_AGENT as DurableObjectNamespace<RebaseQueueAgent>;
+  return namespace.getByName(repository);
+}
+
+/**
+ * The repository's runner coordinator, one per repository, keyed by the repository's numeric id
+ * rather than its name: the record it writes at dispatch and the one the sandbox route fetches
+ * through the verified `repository_id` are then the same object.
+ */
+export function runnerCoordinator(
+  env: Env,
+  repositoryId: string | number,
+): DurableObjectStub<RunnerCoordinator> {
+  const namespace = env.RUNNER_COORDINATOR as DurableObjectNamespace<RunnerCoordinator>;
+  return namespace.getByName(String(repositoryId));
+}
+
+/**
+ * The repository's filing records: one plain Durable Object per repository (no container, no
+ * sandbox), which holds its key → issue map, its day's ledger, its boards and its pending opens
+ * (`src/filing/agent.ts`).
+ */
+export function filingAgent(env: Env, repository: string): DurableObjectStub<FilingAgent> {
+  const namespace = env.FILING_AGENT as DurableObjectNamespace<FilingAgent>;
   return namespace.getByName(repository);
 }
 

@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
+import { recommendedAnswers } from "./answers.ts";
 import type {
   AmendEntry,
+  ApprovalRecord,
   Board,
+  BoardAnswer,
   BoardFeedback,
+  BoardQuestion,
   BoardTask,
   CarryRecord,
   SettledEntry,
@@ -12,9 +16,12 @@ import {
   MAX_CARRY_REASON_CHARS,
   amendBoardErrors,
   amendCarry,
+  carryBoardErrors,
   carryOutputSchema,
   carryRecord,
+  carrySettled,
   checkCarry,
+  droppedAnswerErrors,
   followOnReach,
   mergeAmend,
   mergeCarry,
@@ -24,6 +31,14 @@ import {
 
 const SHA = "a".repeat(40);
 const NEXT = "b".repeat(40);
+const ASKED = "2026-12-04T00:00:00Z";
+const LATER = "2026-12-05T00:00:00Z";
+const APPROVAL: ApprovalRecord = {
+  approved_sha: SHA,
+  by: "maintainer",
+  event_id: 3,
+  at: "2026-12-04T03:00:00Z",
+};
 
 function task(id: string, files: string[], extra: Partial<BoardTask> = {}): BoardTask {
   return {
@@ -857,5 +872,312 @@ describe("mergeAmend", () => {
     });
     // The second amend does not make the first amend's task look changed.
     expect(amendBoardErrors(approved, JSON.stringify(second, null, 2))).toEqual([]);
+  });
+});
+
+/** A question as a plan asks it. */
+function question(id: string, extra: Partial<BoardQuestion> = {}): BoardQuestion {
+  return {
+    id,
+    text: `Which way for ${id}?`,
+    options: { a: "this", b: "that" },
+    recommended: "a",
+    ...extra,
+  };
+}
+
+/** A writer's answer to `question`, as an answer run records it. */
+function answered(asked: BoardQuestion, extra: Partial<BoardAnswer> = {}): BoardAnswer {
+  return {
+    question: asked.id,
+    asked_at: ASKED,
+    kind: "option",
+    option: asked.recommended,
+    text: null,
+    by: "writer",
+    at: "2026-12-04T01:00:00Z",
+    comment: null,
+    ...extra,
+  };
+}
+
+/** The settled entry `asked` becomes, with `answer`: a question whole, naming no tasks. */
+function entry(asked: BoardQuestion, answer: BoardAnswer): SettledEntry {
+  return {
+    id: asked.id,
+    text: asked.text,
+    options: asked.options,
+    recommended: asked.recommended,
+    ...(asked.kind === undefined ? {} : { kind: asked.kind }),
+    answer,
+  };
+}
+
+/** A comment by someone who can push, as the reword gate reads it. */
+function said(body: string, createdAt = LATER) {
+  return { body, createdAt };
+}
+
+describe("carrySettled", () => {
+  it("moves an answered open question onto the settled list, naming no tasks", () => {
+    const Q1 = question("q1", { kind: "detail", tasks: ["t01"] });
+    const Q2 = question("q2");
+    const previous = {
+      questions: [Q1, Q2],
+      answers: [answered(Q1), ...recommendedAnswers([Q2], ASKED)],
+    };
+    const carried = carrySettled({ previous, questions: [], comments: [] });
+    // A settled question names no tasks: task ids do not survive a re-plan's renumbering, so its
+    // answer is every task's (`answersForTask()`).
+    expect(carried.settled).toEqual([entry(Q1, answered(Q1))]);
+    expect(carried.settled[0]).not.toHaveProperty("tasks");
+    expect(carried.questions).toEqual([]);
+    // One carried from before is written the same way, with no tasks either.
+    const raw = { ...entry(question("q3"), answered(question("q3"))), tasks: ["t02"] };
+    const before = carrySettled({
+      previous: { questions: [], answers: [], settled: [raw] },
+      questions: [],
+      comments: [],
+    });
+    expect(before.settled[0]).not.toHaveProperty("tasks");
+    // The recommendation nobody chose has no answer to carry, so it goes with its plan.
+    expect(carried.settled.map((settled) => settled.id)).toEqual(["q1"]);
+  });
+
+  it("keeps a question asked again in the same words settled, out of the questions", () => {
+    const Q1 = question("q1");
+    const settled = [entry(Q1, answered(Q1))];
+    const carried = carrySettled({
+      previous: { questions: [], answers: [], settled },
+      questions: [question("q1")],
+      comments: [],
+    });
+    expect(carried).toEqual({ questions: [], settled });
+    // An answered question still open, re-asked in the same words, moves onto the settled list too:
+    // `questions` holds only the questions still open, so the cap counts none of the answered ones.
+    const open = { questions: [Q1], answers: [answered(Q1)] };
+    expect(carrySettled({ previous: open, questions: [question("q1")], comments: [] })).toEqual({
+      questions: [],
+      settled: [entry(Q1, answered(Q1))],
+    });
+    // A comment that names it without a reword asks for no reopen: the answer stays with it.
+    expect(
+      carrySettled({
+        previous: open,
+        questions: [question("q1")],
+        comments: [said("q1 is the one that matters here")],
+      }),
+    ).toEqual({ questions: [], settled: [entry(Q1, answered(Q1))] });
+  });
+
+  it("turns approved recommendations into accepted answers when given the approval record", () => {
+    const Q1 = question("q1");
+    const previous = { questions: [Q1], answers: recommendedAnswers([Q1], ASKED) };
+    expect(carrySettled({ previous, questions: [], comments: [] }).settled).toEqual([]);
+    const carried = carrySettled({ previous, questions: [], comments: [], approval: APPROVAL });
+    expect(carried.settled).toEqual([
+      entry(Q1, {
+        question: "q1",
+        asked_at: ASKED,
+        kind: "accepted",
+        option: "a",
+        text: null,
+        by: "maintainer",
+        at: APPROVAL.at,
+        comment: null,
+      }),
+    ]);
+  });
+
+  it("carries a settled entry from before as it is, and drops one a writer reopened", () => {
+    const Q1 = question("q1");
+    const settled = [entry(Q1, answered(Q1))];
+    const reworded = [question("q1", { text: "Which way, now?" })];
+    const previous = { questions: [], answers: [], settled };
+    // Without a comment naming it, the answer stands: the reword is refused
+    // (`droppedAnswerErrors()`), and the question is not asked again.
+    expect(carrySettled({ previous, questions: reworded, comments: [] })).toEqual({
+      questions: [],
+      settled,
+    });
+    // A writer's comment after the answer reopens it: the entry goes and the question is asked.
+    expect(
+      carrySettled({ previous, questions: reworded, comments: [said("About q1: ask again.")] }),
+    ).toEqual({ questions: reworded, settled: [] });
+  });
+});
+
+describe("droppedAnswerErrors", () => {
+  const Q1 = question("q1");
+  const previous = { questions: [Q1], answers: [answered(Q1)] };
+  const reworded = [{ ...Q1, text: "Which way, now?" }];
+
+  it("refuses an answer the re-plan drops by asking its question in other words", () => {
+    expect(droppedAnswerErrors({ previous, questions: reworded, comments: [] })).toEqual([
+      "q1: is answered, but the re-plan asks it in other words, so its answer would go; keep the question as it was, or ask the new question as q2 — unless a comment by someone who can push, after the answer, names q1",
+    ]);
+  });
+
+  it("keeps an answer whose words are the same, and lets a recommendation go", () => {
+    expect(droppedAnswerErrors({ previous, questions: [question("q1")], comments: [] })).toEqual(
+      [],
+    );
+    expect(droppedAnswerErrors({ previous, questions: [], comments: [] })).toEqual([]);
+    const unanswered = { questions: [Q1], answers: recommendedAnswers([Q1], ASKED) };
+    expect(
+      droppedAnswerErrors({ previous: unanswered, questions: reworded, comments: [] }),
+    ).toEqual([]);
+    // The approval made the recommendation the approver's answer, so it may not go either.
+    expect(
+      droppedAnswerErrors({
+        previous: unanswered,
+        questions: reworded,
+        comments: [],
+        approval: APPROVAL,
+      }),
+    ).toHaveLength(1);
+  });
+
+  it("refuses a settled question's reword without a writer's comment after its answer", () => {
+    const settled = [entry(Q1, answered(Q1))];
+    const before = { questions: [], answers: [], settled };
+    expect(
+      droppedAnswerErrors({ previous: before, questions: reworded, comments: [] }),
+    ).toHaveLength(1);
+    expect(
+      droppedAnswerErrors({ previous: before, questions: reworded, comments: [said("q1 again")] }),
+    ).toEqual([]);
+  });
+
+  it("matches qN as a whole word, and only a comment written strictly after the answer", () => {
+    const names = (body: string, createdAt = LATER) =>
+      droppedAnswerErrors({ previous, questions: reworded, comments: [said(body, createdAt)] });
+    expect(names("About q1: ask again.")).toEqual([]);
+    expect(names("> Question q1: Which way for q1?\n\nthis")).toEqual([]);
+    // q10 is another question: `q1` is no whole word in it.
+    expect(names("q10 is another question")).toHaveLength(1);
+    expect(names("the q1x box")).toHaveLength(1);
+    // The answer's own comment lands at the answer's time, so it does not count for itself.
+    expect(names("> Question q1: Which way for q1?\n\nthis", "2026-12-04T01:00:00Z")).toHaveLength(
+      1,
+    );
+    expect(names("About q1: ask again.", "2026-12-04T00:59:59Z")).toHaveLength(1);
+  });
+
+  it("does not reopen an answer for a comment that quotes the whole status comment", () => {
+    // A writer's quote reply of the whole status comment quotes every `Question qN:` line too, so
+    // counting it would reopen every answer at once: the loss #261 exists to stop.
+    const whole = said(
+      "> Board: [`board.json`](https://example.test/board.json)\n> Question q1: Which way for q1?\n> Question q2: Which way for q2?\n\nplease look at this again",
+    );
+    expect(droppedAnswerErrors({ previous, questions: reworded, comments: [whole] })).toHaveLength(
+      1,
+    );
+    // A settled entry is kept the same way, so `carrySettled()` does not reopen it either.
+    const settled = [entry(Q1, answered(Q1))];
+    const before = { questions: [], answers: [], settled };
+    expect(carrySettled({ previous: before, questions: reworded, comments: [whole] })).toEqual({
+      questions: [],
+      settled,
+    });
+    expect(
+      droppedAnswerErrors({ previous: before, questions: reworded, comments: [whole] }),
+    ).toHaveLength(1);
+    // A plain comment after the answer still reopens it.
+    expect(
+      droppedAnswerErrors({ previous, questions: reworded, comments: [said("ask q1 again")] }),
+    ).toEqual([]);
+  });
+
+  it("names the smallest id the previous board and the plan leave free", () => {
+    const Q3 = question("q3");
+    const before = {
+      questions: [Q1, question("q2")],
+      answers: [answered(Q1), ...recommendedAnswers([question("q2")], ASKED)],
+      settled: [entry(Q3, answered(Q3))],
+    };
+    const plan = [{ ...Q1, text: "Which way, now?" }, question("q4")];
+    expect(droppedAnswerErrors({ previous: before, questions: plan, comments: [] })[0]).toContain(
+      "ask the new question as q5",
+    );
+  });
+
+  it("refuses a settled list the carry would grow past the cap, never cutting it", () => {
+    const many = Array.from({ length: 17 }, (_, index) => question(`q${index + 1}`));
+    const before = { questions: many, answers: many.map((asked) => answered(asked)) };
+    expect(droppedAnswerErrors({ previous: before, questions: [], comments: [] })).toEqual([
+      "17 questions would be settled, and a board holds 16 at most; this direction has settled as many as it may, so a person must plan it again",
+    ]);
+  });
+});
+
+describe("#237: the answers a tasks board must not lose", () => {
+  it("holds five answered questions in settled while the plan asks a sixth", () => {
+    const five = ["q1", "q2", "q3", "q4", "q5"].map((id) => question(id));
+    const previous = { questions: five, answers: five.map((asked) => answered(asked)) };
+    const sixth = question("q6");
+    const carried = carrySettled({ previous, questions: [sixth], comments: [] });
+    // The five open questions' cap counts only the one still open.
+    expect(carried.questions).toEqual([sixth]);
+    expect(carried.settled.map((settled) => settled.id)).toEqual(["q1", "q2", "q3", "q4", "q5"]);
+    expect(droppedAnswerErrors({ previous, questions: [sixth], comments: [] })).toEqual([]);
+  });
+});
+
+describe("carryBoardErrors and the questions", () => {
+  const questions = [question("q1", { kind: "design" })];
+  const previous = board(TASKS, { questions, answers: recommendedAnswers(questions, ASKED) });
+  const record: CarryRecord = { named: ["t01"], follow_ons: [], adds: [], drops: [] };
+  const plan = (asked: BoardQuestion[]) => ({
+    summary: previous.summary,
+    questions: asked,
+    out_of_scope: previous.out_of_scope,
+    tasks: TASKS,
+  });
+
+  it("refuses a dropped question and a reworded one, with the messages it always had", () => {
+    expect(carryBoardErrors({ previous, feedback: [FEEDBACK], record, plan: plan([]) })).toEqual([
+      "q1: is a question on the previous board, but the re-plan drops it; a re-plan driven by feedback keeps the questions and answers it had, so an answered question is never lost",
+    ]);
+    expect(
+      carryBoardErrors({
+        previous,
+        feedback: [FEEDBACK],
+        record,
+        plan: plan([question("q1", { kind: "design", text: "Which way, now?" })]),
+      }),
+    ).toEqual([
+      "q1: is reworded, but a re-plan driven by feedback keeps the previous board's questions and answers as they are",
+    ]);
+    expect(
+      carryBoardErrors({ previous, feedback: [FEEDBACK], record, plan: plan(questions) }),
+    ).toEqual([]);
+  });
+});
+
+describe("mergeCarry and the settled list", () => {
+  it("carries the previous board's settled list unchanged", () => {
+    const settled = [entry(question("q2"), answered(question("q2")))];
+    const previous = board(TASKS, { settled });
+    const checked = checkCarry(
+      output({ tasks: [change("t01", "feedback", { title: "Task t01, fixed" })] }),
+      previous,
+      [FEEDBACK],
+    );
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const merged = mergeCarry({
+      previous,
+      feedback: [FEEDBACK],
+      carry: checked.carry,
+      policy: NO_POLICY,
+      run: {
+        plan_run: "plan-2-new",
+        planned_at: LATER,
+        base_sha: NEXT,
+        direction: previous.direction,
+      },
+    });
+    expect(merged.settled).toEqual(settled);
+    expect(merged.settled).toBe(previous.settled);
   });
 });

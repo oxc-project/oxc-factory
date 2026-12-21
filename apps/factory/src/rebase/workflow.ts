@@ -29,6 +29,7 @@ import {
   type Octokit,
   type RepoRef,
 } from "../github.ts";
+import type { RepositoryConfig } from "../environment.ts";
 import { describeError, log } from "../log.ts";
 import { readLabeled } from "../plan/direction.ts";
 import { changedPaths, toChangedFile } from "../review/merge.ts";
@@ -239,6 +240,8 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
       await this.#comment(ended, trigger, runId, step);
       return ended;
     }
+    // The repository's config, stored with the environment file prepare read.
+    const config = await step.do("read-config", async () => this.agent.repositoryConfig());
 
     // From the default branch's head, through the API: the pull request must not be able to
     // rewrite the skill its conflicts are resolved by, and its code has already run in the
@@ -267,8 +270,10 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
       log("rebase", { runId, ...report });
     });
 
-    const verified = await step.do("verify", { timeout: "40 minutes" }, async () => {
-      return await this.#verify(report, prepared.baseSha, pr, loaded.paths, runId);
+    // The step outlasts the largest check (`MAX_CHECK_MS`, 60 minutes), so a configured check's
+    // own time limit is the one that ends it.
+    const verified = await step.do("verify", { timeout: "65 minutes" }, async () => {
+      return await this.#verify(report, prepared.baseSha, pr, loaded.paths, runId, config.checks);
     });
     if (!verified.ok) {
       const ended: Ended = { status: "failed", reason: verified.reason, headSha: pr.headSha };
@@ -408,6 +413,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     pr: PullRequest,
     paths: DiffPaths,
     runId: string,
+    checks: RepositoryConfig["checks"],
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     if (!report.finished) {
       return { ok: false, reason: report.reason.trim() || "it reported no reason." };
@@ -439,14 +445,17 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
     const { github } = await connectApp(this.#creds, this.#repo);
     const policy = await readPolicy(github, this.#repo, baseSha, runId);
 
-    const result = await this.agent.verify();
+    const result = await this.agent.verify({ checks });
     log(
       "verify",
-      { runId, ok: result.ok, log: result.ok ? undefined : result.log },
+      { runId, ok: result.ok, command: result.command, log: result.ok ? undefined : result.log },
       result.ok ? "info" : "warn",
     );
     if (!result.ok) {
-      return { ok: false, reason: "`vp run ready` failed on the rebased branch in the sandbox." };
+      return {
+        ok: false,
+        reason: `\`${result.command}\` failed on the rebased branch in the sandbox.`,
+      };
     }
 
     // The pull request's own head, as the resolution check compares against: each path the

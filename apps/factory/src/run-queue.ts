@@ -29,6 +29,12 @@ const ACTIVE = new Set<string>(ACTIVE_STATUSES);
 export type Disposition = "started" | "queued" | "duplicate" | "dropped";
 
 /**
+ * `enqueueIfIdle()`'s answer: `started`, `busy` (an active or pending run holds the queue, so
+ * nothing was started or queued), or `duplicate` (its run already exists and finished).
+ */
+export type IdleDisposition = "started" | "busy" | "duplicate";
+
+/**
  * The trigger's run already exists, but its status could not be read: it may be running, or it
  * may have finished. It is kept in view (`UNTRACKED_KEY`) so nothing starts beside it.
  */
@@ -84,6 +90,32 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
       this.#enqueue(trigger, id, authority.kind, first.order, canPush),
     );
     return { disposition: second ?? "dropped", id };
+  }
+
+  /**
+   * Starts `trigger` only when the queue is idle: no run active, none pending. One decision
+   * inside `blockConcurrencyWhile`, so a caller that must not queue anything — a fan-out that
+   * wakes every open board after a merge (`plan/merged.ts`) — neither takes the pending slot nor
+   * is dropped by one; the queue answers `busy` instead. Nothing is queued on its behalf: the run
+   * that holds the queue ends by advancing its board anyway.
+   */
+  async enqueueIfIdle(trigger: T): Promise<IdleDisposition> {
+    const id = this.runId(trigger);
+    return await this.ctx.blockConcurrencyWhile(async () => {
+      if (await this.#activeRun()) return "busy";
+      if (await this.ctx.storage.get<T>(PENDING_KEY)) return "busy";
+      try {
+        return (await this.#start(trigger)) === "duplicate" ? "duplicate" : "started";
+      } catch (error) {
+        // Its run exists, but its status could not be read: it may be live, so never start a
+        // second one beside it.
+        if (error instanceof RunStateUnknown) {
+          log(`${this.agentName}-idle-unknown`, { runId: id, ...describeError(error) }, "warn");
+          return "busy";
+        }
+        throw error;
+      }
+    });
   }
 
   /** Applies `decide()`; null when it asks for the live check first. */

@@ -16,6 +16,26 @@ Write in simple English: short sentences and common words, so a reader whose fir
 - Dependencies only where a task needs another task's code. Tasks without a dependency may run at the same time, so their file areas must not overlap.
 - Questions only when the plan depends on the answer. Give a recommendation with each one. A maintainer answers by ticking an option, or with their own text. Then the factory has you plan again, with the answers on the previous board. So make each question possible to answer in one line, and keep the options clearly different. Keep an answered question unchanged (same id, text, options and recommendation), so its answer stays on the board.
 
+## A re-plan that only task feedback asks for
+
+A maintainer can quote-reply a task's line in the status comment, or one of its done items' lines (`Task tNN done M:`), and write what should change. When nothing else changed, the factory does not ask you to plan the board again. It asks only for the tasks that feedback changes, and it merges them into the previous board itself. So never return the whole plan then, and never plan the other tasks again.
+
+Return only these:
+
+- the tasks the feedback names, changed, with `by: "feedback"`;
+- the **follow-ons**: tasks one hop from a task the feedback names as a whole, with `by: "follow-on"` and a `reason` of one sentence. One hop means that one depends on the other, or that their file areas or `changes` may overlap. The factory works that out from the previous board alone, so a wider area reaches nothing;
+- the tasks to add, each with an id no task has and a `reason`;
+- the tasks to drop, each with a `reason`. Only a task the feedback names as a whole may go: a done item is changed in its task, never dropped;
+- a new summary, when the feedback changes it.
+
+Everything else stays as it was: the other tasks, the questions, the answers and the out-of-scope list. Do not reword a question, and do not rename a task, to make room for the change.
+
+A done item's quote names that item alone. You may change only that item: give the task back with every other field and every other done item as the previous board has them.
+
+Some feedback needs more than this: a task that no feedback names, a different direction, a question changed. Then return a **broader change** alone, with one short reason, and change nothing else. The factory refuses that re-plan and comments on the issue, so that a writer can quote the other tasks' lines or plan the whole board again with `plan: run`. Never return the whole board to make such a change.
+
+Each reason is at most 200 characters. A changed task keeps its id from the previous board.
+
 ## Size and dependencies
 
 - **The cap.** A task's area is what one build reads and changes. It holds at most 40 files at the commit you plan from (`MAX_TASK_FILES` in `apps/factory/src/plan/board.ts`). The factory counts the files that each task's area matches at that commit. It refuses a plan over the cap, and names the task and its count. Split the task, or make its area smaller, down to the files the work needs. A task that names a package's whole `src/` is several tasks.
