@@ -231,8 +231,10 @@
           "docs/agents/environments.md",
           "docs/agents/models.md",
           "docs/agents/plan.md",
+          "docs/agents/policy.md",
           "docs/agents/rebase.md",
-          "docs/agents/triage.md"
+          "docs/agents/triage.md",
+          "docs/design/captain-agent.md"
         ],
         "pr": null
       },
