@@ -1,7 +1,7 @@
 {
   "board_sha": "ec8cb685dc8c64f176746ff55f2f81b4434beded",
   "budget_ms": 43200000,
-  "handled_resume": 40094604636,
+  "handled_resume": 40130086336,
   "measures": {
     "findings": {
       "blocking": 0,
@@ -36,16 +36,16 @@
       "state": "merged"
     },
     {
-      "attempt": 2,
+      "attempt": 3,
       "conflict_rounds": 0,
-      "failures": 2,
+      "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
       "head": null,
       "id": "t02",
       "pr": null,
-      "reason": "build attempt 2 failed in a way a retry cannot change",
-      "state": "failed"
+      "reason": null,
+      "state": "building"
     },
     {
       "attempt": 1,
@@ -83,6 +83,17 @@
       "id": "t05",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/plan/fit.test.ts",
+          "apps/factory/src/plan/fit.ts",
+          "apps/factory/src/plan/report.test.ts",
+          "apps/factory/src/plan/report.ts",
+          "apps/factory/src/plan/workflow.ts",
+          "apps/factory/src/workers-test/fakes/github.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -95,6 +106,19 @@
       "id": "t06",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/plan/amend-command.test.ts",
+          "apps/factory/src/plan/amend-command.ts",
+          "apps/factory/src/plan/fit.test.ts",
+          "apps/factory/src/plan/fit.ts",
+          "apps/factory/src/plan/report.test.ts",
+          "apps/factory/src/plan/report.ts",
+          "apps/factory/src/plan/workflow.ts",
+          "apps/factory/src/workers-test/fakes/github.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -107,6 +131,15 @@
       "id": "t07",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/plan/prompt.test.ts",
+          "apps/factory/src/plan/prompt.ts",
+          "apps/factory/src/plan/workflow.ts",
+          "apps/factory/src/workers-test/fakes/github.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -119,6 +152,14 @@
       "id": "t08",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "AGENTS.md",
+          "apps/factory/src/commands.ts",
+          "docs/agents/plan.md"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     }
   ],
