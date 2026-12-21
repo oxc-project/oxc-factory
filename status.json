@@ -139,10 +139,10 @@
     },
     {
       "attempt": 1,
-      "conflict_rounds": 0,
+      "conflict_rounds": 1,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": null,
+      "fix_cause": "conflict",
       "fix_rounds": 1,
       "fix_rounds_given_back": 0,
       "head": "811c34e7d7c298f25da57398f6f1a588a4e6a804",
@@ -150,7 +150,7 @@
       "pr": 318,
       "reason": null,
       "review_counted": "281551a158c8401ee0f084c5a2221e74416579ba",
-      "state": "in-review"
+      "state": "fixing"
     },
     {
       "attempt": 0,
@@ -181,6 +181,9 @@
       "stale": {
         "paths": [
           "apps/factory/src/captain/agent.ts",
+          "apps/factory/src/filing/weekly-workflow.ts",
+          "apps/factory/src/filing/weekly.test.ts",
+          "apps/factory/src/filing/weekly.ts",
           "apps/factory/src/rebase/queue.ts",
           "apps/factory/src/run-queue.ts",
           "apps/factory/src/workers-test/queues/rebase-queue.test.ts",
@@ -241,6 +244,7 @@
           "AGENTS.md",
           "docs/agents/README.md",
           "docs/agents/build.md",
+          "docs/agents/bump-deps.md",
           "docs/agents/captain.md",
           "docs/agents/environments.md",
           "docs/agents/models.md",
